@@ -340,7 +340,7 @@ func attemptUploadRebuild(service *Service, artifactID string, meanwhile func())
 		}
 		defer op.abandon()
 		meanwhile()
-		valid, err := service.readForkTree(op.fork)
+		valid, err := service.readForkTree(ctx, op.write)
 		if err != nil {
 			return err
 		}

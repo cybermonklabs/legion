@@ -492,21 +492,14 @@ func readsAndWritesLinearly(head, shape, tail string, full int, uncounted string
 // its blocks from a growthStep-th of them to all of them (growsLinearly), and each write goes into
 // a document of its own, built and seeded before the count starts.
 //
-// Replaced blocks that stand apart are not linear. ygo's Delete and Insert walk the fragment from
-// its start to the index each is given (crdt/yxml.go leftChildAt, deleteChildRange, in the pinned
-// sjawhar/ygo v1.55.1-sami.2), and a replaced block between two kept ones is a run of its own, so a
-// document whose every other block changes type costs a walk per replaced block, as it did before
-// runs were batched. That shape is held to ygo's own walks instead: the statements Update executes
-// are no more than alternatingAllowance times those of a Delete and an Insert at each replaced
-// index on the same document, and the bytes it allocates grow less than linearSlack times as fast
-// as its blocks (countGrowthVerdict). On one machine at a load of 105 to 121, back to back, it took
-// 134 ms and 5.83 s of CPU at 4,096 and 16,384 blocks (2.1 and 1.6 times ygo's walks), the Update
-// before sjawhar/legion#1892 112 ms and 5.65 s (1.6 and 1.6 times); the write that typed its batch
-// from the live fragment's children, walking the whole fragment once more per replaced block, took
-// 936 ms at 4,096 (12.7 times). Counted, Update executes 1.0 to 1.2 times the statements of ygo's
-// walks, and 1.4 to 1.5 times them with that walk put back, since a walk executes few statements
-// for each child; the slice of every child it allocates for each replaced block grows its bytes
-// with the square of the blocks too.
+// Replaced blocks that stand apart are linear too. A replaced block between two kept ones is a run
+// of its own, and ygo's Delete and Insert find the child at the index each is given from the
+// fragment's nearest search marker (crdt/yxml.go leftChildAt, deleteChildRange, in the pinned
+// fork), which the run before left there, so each run costs its distance from that run; the growth
+// row "replacing every other heading with a paragraph" holds it. The shape is also held to ygo's
+// own calls: the statements Update executes are no more than alternatingAllowance times those of
+// a Delete and an Insert at each replaced index on the same document, and the bytes it allocates
+// grow less than linearSlack times as fast as its blocks (countGrowthVerdict).
 func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 	t.Parallel()
 	growEachLinearly(t, updateRows())
@@ -548,6 +541,7 @@ func updateRows() []linearRow {
 		{"seeding paragraphs", "", "a\n\n", updateSeedTarget},
 		{"seeding a quote of rules", "", "> ***\n", updateShapeTarget},
 		{"replacing headings with paragraphs", "#\n", "a\n\n", updateShapeTarget},
+		{"replacing every other heading with a paragraph", "#\n\na\n\n", "a\n\na\n\n", updateShapeTarget},
 		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n", updateShapeTarget},
 	} {
 		rows = append(rows, linearRow{test.name, test.target / len(test.to) * len(test.to), "", func(size int) func() (string, error) {
@@ -576,8 +570,9 @@ func updateRows() []linearRow {
 // alternatingUpdateRow and alternatingWalksRow are the two writes TestUpdateIsLinearInTheBlockCount
 // compares where every other block is replaced, each of a document of headings and paragraphs in
 // turn, the size being its blocks: Update writing a tree of as many paragraphs, and ygo's own
-// Delete and Insert at each index Update replaces. Every heading is a run of its own, between two
-// paragraphs Update keeps.
+// Delete and Insert at each index Update replaces, of the very paragraph Update writes there
+// (createTypeFromElementNode), so the two write the same content and differ only in Update's own
+// work. Every heading is a run of its own, between two paragraphs Update keeps.
 var (
 	alternatingUpdateRow = linearRow{"replacing every other block: Update", 0, "", func(blocks int) func() (string, error) {
 		doc, fragment, err := alternatingDocument(blocks)
@@ -595,27 +590,30 @@ var (
 		if err != nil {
 			return failedInput(err)
 		}
+		paragraph, err := ParseRendering("a\n")
+		if err != nil {
+			return failedInput(err)
+		}
 		return func() (string, error) {
-			doc.Transact(func(txn *crdt.Transaction) {
+			err := doc.TransactE(func(txn *crdt.Transaction) error {
 				for index := 0; index < blocks; index += 2 {
 					fragment.Delete(txn, index, 1)
-					fragment.InsertElement(txn, index, crdt.NewYXmlElement("paragraph"))
+					element, err := createTypeFromElementNode(txn, paragraph.Children[0])
+					if err != nil {
+						return err
+					}
+					fragment.Insert(txn, index, element)
 				}
+				return nil
 			})
-			return fmt.Sprintf("replaced %d blocks", (blocks+1)/2), nil
+			return fmt.Sprintf("replaced %d blocks", (blocks+1)/2), err
 		}
 	}}
 )
 
 // alternatingDocument is a document of blocks blocks, headings and paragraphs in turn.
 func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
-	seed, err := ParseRendering(strings.Repeat("#\n\na\n\n", blocks/2))
-	if err != nil {
-		return nil, nil, err
-	}
-	doc := crdt.New()
-	fragment := doc.GetXmlFragment("prosemirror")
-	return doc, fragment, updateDocument(doc, fragment, seed)
+	return scatteredSeed(strings.Repeat("#\n\na\n\n", blocks/2))
 }
 
 // writesAndReadsBack is the call that writes want into fragment of doc and answers the blocks it
@@ -641,13 +639,17 @@ func failedInput(err error) func() (string, error) {
 	return func() (string, error) { return "", fmt.Errorf("building the input: %w", err) }
 }
 
-// alternatingAllowance is how many times the statements of ygo's own index walks replacing every
-// other block Update's may be (TestUpdateIsLinearInTheBlockCount). Update's work beside the walks
-// - building each block and comparing the trees - grows linearly while the walks grow
-// quadratically, so the ratio falls as the document grows: 1.0 to 1.2 at the sizes the test counts,
-// and 1.4 to 1.5 with the walk of the live fragment once more per replaced block put back. A count
-// moves with no load, so the allowance sits between the two.
-const alternatingAllowance = 1.25
+// alternatingAllowance is how many times the statements of ygo's own Delete and Insert replacing
+// every other block, each inserting the very paragraph Update writes there (alternatingWalksRow),
+// Update's may be (TestUpdateIsLinearInTheBlockCount). With the pinned fork's child search markers
+// both grow linearly, so the ratio is Update's own work for each block - comparing each kept block
+// and aligning the runs - and does not move with the blocks: at the head that pinned
+// cybermonklabs/ygo v1.55.1-legion.8 it was 1.41 at 512 blocks and 1.40 at 4,096. A count moves with
+// no load, so 1.6 leaves room only for a small change of that work, and a walk of the live fragment
+// once more per replaced block, which grows with the blocks, is far past it: at that head, with the
+// walk put back (a Children() call before each run's Delete), the ratio was 6.01 at 512 blocks and
+// 37.73 at 4,096.
+const alternatingAllowance = 1.6
 
 // writeUpdate writes tree into fragment in one transaction of doc.
 func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
@@ -926,12 +928,13 @@ func TestLinearRowHelper(t *testing.T) {
 	}
 }
 
-// allLinearRows is every row of this file, which TestLinearRowHelper finds a row among by its name.
+// allLinearRows is every row of this file and of display_body_test.go, which TestLinearRowHelper
+// finds a row among by its name.
 func allLinearRows() []linearRow {
 	var rows []linearRow
 	for _, group := range [][]linearRow{
 		delimiterRows(), runRows(), tablePipeRows(), footnoteRows(), bareURLRows(), unclosedRawHTMLRows(), updateRows(),
-		{alternatingUpdateRow, alternatingWalksRow},
+		{alternatingUpdateRow, alternatingWalksRow}, bodyCommentRows(),
 	} {
 		rows = append(rows, group...)
 	}
@@ -945,23 +948,29 @@ func allLinearRows() []linearRow {
 // starts a run's parallel tests only once every serial test of that run has ended, so ordinarily
 // at most one measured call runs at a time and nothing else runs beside it. leakedCallGuard
 // (below) is what keeps that true even once a call has missed its own deadline and gone on running
-// in the background. Every measured call reads it through timedWindow or cpuOf
-// (heavy_bodies_test.go).
+// in the background. cpuTimeOf's timed windows read the same clock
+// (cputest.TimedWithoutCollections), and so does cpuOf (heavy_bodies_test.go).
 func processCPUTime() time.Duration { return cputest.Process() }
 
 // cpuTimeOf is the CPU time one run of an operation takes, for a test that holds one run to a
 // budget of CPU time rather than to a growth (heavyBodyCPUBudget). prepare builds one run's input,
 // untimed, and returns the run, as the small and large of cputest.Growth do. cputest.Measure picks
 // how many runs one timed window holds, so the clock resolves the window, and divides by them;
-// every run's input is built before its window opens (timedWindow), since the input is not the
-// code under test.
+// every run's input is built before its window opens, since the input is not the code under test.
+//
+// The collector is stopped in each window (cputest.TimedWithoutCollections), because a
+// collection's CPU time depends on when it lands rather than on the call. A timed window may run
+// inside the goroutine runWithDeadline starts, which a call that misses its deadline leaves running
+// past its test's end, so its error is reported by the caller waiting on runWithDeadline, on its
+// test's own goroutine (timedWithDeadline); such a call may also never return to restore the
+// collector, so runWithDeadline restores it as well.
 func cpuTimeOf(prepare func() (run func())) (time.Duration, error) {
 	return cputest.Measure(func(count int) (time.Duration, error) {
 		runs := make([]func(), count)
 		for i := range runs {
 			runs[i] = prepare()
 		}
-		return timedWindow(func() {
+		return cputest.TimedWithoutCollections(windowMemoryLimit, func() {
 			for _, run := range runs {
 				run()
 			}
@@ -969,57 +978,12 @@ func cpuTimeOf(prepare func() (run func())) (time.Duration, error) {
 	})
 }
 
-// timedWindow is the CPU time this process spends running op, with the garbage collector settled
-// before op starts and stopped while it runs, so the time is op's own work alone.
-//
-// A collection inside the window adds CPU time that depends on when it lands rather than on op.
-// Whether one lands depends on the heap goal the untimed setup and the tests before it leave
-// behind, so a small size's write can run with no collection at all while a full-size write runs
-// one or two. A collection's own CPU time varies several times over between cycles, since its
-// idle mark workers run on every processor the single-threaded write leaves idle and
-// processCPUTime counts them. Either way the full size's time grows against the small size's
-// without the work growing.
-//
-// Stopping the collector hides nothing a regression would show: work that grows quadratically
-// does so on op's own goroutine, and allocation that grows quadratically still pays inside the
-// window for the fresh memory it touches. The heap may grow to windowMemoryLimit while the
-// collector is stopped, so a regression that allocates without bound is collected rather than
-// killing the process; a window that reaches the limit comes back with an error naming its
-// collections, since that collection would put its noise back into the time.
-//
-// timedWindow reports through no *testing.T. It runs inside the goroutine runWithDeadline starts,
-// which a call that misses its deadline leaves running past its test's end, and testing panics the
-// whole binary on a Fail from such a goroutine; the caller waiting on runWithDeadline reports the
-// error on its test's own goroutine (timedWithDeadline). A call that misses its deadline may also
-// never return to restore the collector, so runWithDeadline restores it as well.
-func timedWindow(op func()) (time.Duration, error) {
-	runtime.GC()
-	defer debug.SetGCPercent(debug.SetGCPercent(-1))
-	limit := min(debug.SetMemoryLimit(-1), windowMemoryLimit)
-	defer debug.SetMemoryLimit(debug.SetMemoryLimit(limit))
-	cycles := gcCycles()
-	before := processCPUTime()
-	op()
-	took := processCPUTime() - before
-	if collected := gcCycles() - cycles; collected != 0 {
-		return took, fmt.Errorf("%d collections ran inside a timed window, which grew the heap to the %d MiB memory limit; their CPU time is in its %s", collected, limit>>20, took.Round(time.Millisecond))
-	}
-	return took, nil
-}
-
-// windowMemoryLimit is the most memory timedWindow lets a window grow the heap to with the
-// collector stopped, unless the process already runs under a lower limit. A window times the parse
-// of one body that a test holds to a budget (heavyBodyCPUBudget), or of many runs of a smaller one
-// that hold about 50 of the clock's steps of work (cputest.Measure), around a second's even at
-// gVisor's 10 ms step.
+// windowMemoryLimit is the most memory this file's timed windows let the runtime hold with the
+// collector stopped (cputest.TimedWithoutCollections's limit), unless the process already runs
+// under a lower limit. A window times the parse of one body that a test holds to a budget
+// (heavyBodyCPUBudget), or of many runs of a smaller one that hold about 50 of the clock's steps
+// of work (cputest.Measure), around a second's even at gVisor's 10 ms step.
 const windowMemoryLimit = 3 << 30
-
-// gcCycles is how many collections this process has completed.
-func gcCycles() uint64 {
-	sample := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
-	metrics.Read(sample)
-	return sample[0].Value.Uint64()
-}
 
 // collectorSettings is GOGC and the memory limit as they stand, read without changing either.
 func collectorSettings() (percent int, limit int64) {
@@ -1032,7 +996,7 @@ func collectorSettings() (percent int, limit int64) {
 // running past their own deadline - a count, not a single flag, so two concurrently leaking calls
 // sharing one label cannot be mistaken for one clearing when either returns. Go cannot cancel a
 // goroutine mid-computation, so this is the only way a later call can tell that measuring right
-// now would share processCPUTime's process-wide counter with CPU a still-running earlier call
+// now would share cputest.Process's process-wide counter with CPU a still-running earlier call
 // keeps spending. runWithDeadline adds to it the instant a deadline misses and removes from it
 // only once that call's own goroutine finally returns; leakedCallGuard reads it.
 var leaking struct {
@@ -1073,10 +1037,11 @@ func leakedCallGuard(what string) string {
 // receive, at no CPU cost, for as long as the test binary runs. cleared, non-nil only on a
 // deadline miss, closes the instant that goroutine deregisters op's own entry - the signal
 // waitForLeakToClear waits on, rather than polling. err is op's own, a timed window's verdict
-// (timedWindow), handed back only with an op that returned in time: a late op's is dropped with it,
-// since no test waits for it any more. It hands back the collector's settings as it found them on
-// either return, since an op stopped inside timedWindow that misses its deadline would
-// otherwise leave the collector stopped for every later test in the binary.
+// (cputest.TimedWithoutCollections), handed back only with an op that returned in time: a late
+// op's is dropped with it, since no test waits for it any more. It hands back the collector's
+// settings as it found them on either return, since an op stopped inside a timed window that
+// misses its deadline would otherwise leave the collector stopped for every later test in the
+// binary.
 func runWithDeadline(what string, deadline time.Duration, op func() (time.Duration, error)) (took time.Duration, onTime bool, cleared <-chan struct{}, err error) {
 	percent, limit := collectorSettings()
 	defer debug.SetMemoryLimit(limit)
@@ -1160,7 +1125,7 @@ func TestRunWithDeadlineReportsAHangPromptly(t *testing.T) {
 // TestLeakedCallBlocksTheNextMeasurement proves leakedCallGuard directly: once a synthetic op has
 // missed its own deadline and is still running, a second, otherwise-healthy call through
 // timedWithDeadline refuses to start - naming the first call - rather than silently sharing its
-// still-accruing CPU (processCPUTime is this whole process's, not per-goroutine). The op is held
+// still-accruing CPU (cputest.Process is this whole process's, not per-goroutine). The op is held
 // until the guard has answered, so it is still running when asked, however late the test runs.
 func TestLeakedCallBlocksTheNextMeasurement(t *testing.T) {
 	const deadline = 20 * time.Millisecond
@@ -1183,7 +1148,7 @@ func TestLeakedCallBlocksTheNextMeasurement(t *testing.T) {
 }
 
 // TestAMissedDeadlineLeavesTheCollectorAsItWas proves runWithDeadline hands back the collector as
-// it found it when a call misses its deadline inside timedWindow, where the collector is
+// it found it when a call misses its deadline inside a timed window, where the collector is
 // stopped: the call may never return to restore it, and a collector left stopped would hold every
 // later test in this binary to the window's memory limit with no collection below it.
 func TestAMissedDeadlineLeavesTheCollectorAsItWas(t *testing.T) {
@@ -1191,7 +1156,7 @@ func TestAMissedDeadlineLeavesTheCollectorAsItWas(t *testing.T) {
 	stopped, release := make(chan struct{}), make(chan struct{})
 	runtime.GC() // so the window's own collection takes no part of the deadline
 	_, onTime, cleared, _ := runWithDeadline("synthetic hang inside a timed window", time.Second, func() (time.Duration, error) {
-		return timedWindow(func() {
+		return cputest.TimedWithoutCollections(windowMemoryLimit, func() {
 			close(stopped)
 			<-release
 		})
@@ -1257,7 +1222,7 @@ func TestALateCallFinishingAfterItsTestDoesNotPanicHelper(t *testing.T) {
 	t.Run("a call that misses its deadline", func(t *testing.T) {
 		timedWithDeadline(t, lateCallWhat, time.Second, func() (time.Duration, error) {
 			defer close(finished)
-			return timedWindow(func() {
+			return cputest.TimedWithoutCollections(windowMemoryLimit, func() {
 				close(stopped)
 				<-release
 				runtime.GC() // a collection inside the window, once its test has ended

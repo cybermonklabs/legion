@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
 import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PAGE_KEYS_ATTRIBUTE, PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
@@ -84,8 +85,14 @@ export function shownSpan(box: Element): Span {
  *  it opens on or makes active by arrow keys or by an update (`MultiSelect`'s `showOption`,
  *  including `showOption(activeRow)`) all end here. */
 export function scrollToShow(box: Element, span: Span, shown: Span): void {
-  if (span.top < shown.top) box.scrollTop -= shown.top - span.top;
-  else if (span.bottom > shown.bottom) box.scrollTop += span.bottom - shown.bottom;
+  let by = 0;
+  if (span.top < shown.top) by = span.top - shown.top;
+  else if (span.bottom > shown.bottom) by = span.bottom - shown.bottom;
+  // Every box this scrolls is an open panel's own, fixed over the page with a scroll box of its
+  // own (`scrollPanelToShow`'s panel, and the shared list's in `MultiSelect`'s `showOption`):
+  // this brings a control or an option into that box, and moves no box the page's
+  // place-keeping watches.
+  if (by !== 0) box.scrollTop += by;
 }
 
 /** The side of its panel `child` sticks to, `top` or `bottom`, as the shared list's text box and
@@ -182,20 +189,24 @@ function leastHeight(panel: HTMLElement): number {
  * around it that is `fixed` or `sticky`: a scroll of what holds that box need not move the anchor,
  * and would move the page under a panel that stays where it stood.
  */
-function moveAnchor(anchor: Element, by: number): void {
+function moveAnchor(anchor: HTMLElement, by: number): void {
   let left = by;
-  for (let box: Element | null = anchor; box !== null && left !== 0; box = box.parentElement) {
+  for (let box: HTMLElement | null = anchor; box !== null && left !== 0; box = box.parentElement) {
     const { overflowY, position } = getComputedStyle(box);
-    const page = box === document.scrollingElement;
+    // The page itself is the root element, which is what scrolls the page in this app's
+    // standards-mode document; the page's scroll is read and written as the page's (`null`).
+    const page = box === document.documentElement;
     if (box !== anchor && (page || overflowY === "auto" || overflowY === "scroll")) {
+      const scroller = page ? null : box;
       const shown = page ? { bottom: window.innerHeight, top: 0 } : uncoveredSpan(box, anchor);
       const at = anchor.getBoundingClientRect();
+      const scrolled = whereTheReaderIs(scroller);
       const step =
         left > 0
-          ? Math.min(left, box.scrollHeight - box.clientHeight - box.scrollTop, at.top - shown.top)
-          : Math.max(left, -box.scrollTop, at.bottom - shown.bottom);
+          ? Math.min(left, box.scrollHeight - box.clientHeight - scrolled, at.top - shown.top)
+          : Math.max(left, -scrolled, at.bottom - shown.bottom);
       if (Math.sign(step) === Math.sign(left)) {
-        box.scrollTop += step;
+        moveTheBox(scroller, step);
         left -= at.top - anchor.getBoundingClientRect().top;
       }
     }

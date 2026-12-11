@@ -64,10 +64,14 @@ type renderer struct {
 	// and wroteBlankEmptyCode records one written with a line between them (emptyCodeWrittenBare).
 	bareEmptyCode, wroteBlankEmptyCode bool
 	// spanBudget is how many more empty cells the tables' spans may add: maxSpanCells, or none in
-	// a spanless render (renderSpanless).
-	spanBudget   int
-	err          error
-	blockOffsets []BlockOffset
+	// a spanless render (renderSpanless), and spansCutShort records that the budget ran out while
+	// a table asked for more: a span's tail or a rowspan's cover tableGrid shortened, or a gap it
+	// stopped filling. While nothing was cut short, every block writes what it writes with any
+	// budget that lasts, which is what lets a splice continue the render (Layout.finish).
+	spanBudget    int
+	spansCutShort bool
+	err           error
+	blockOffsets  []BlockOffset
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
 	layout *Layout
@@ -101,9 +105,10 @@ func Render(doc *Node) (string, error) {
 // at a time (ReadBackBlock) reads it so. It runs once for each block a write changed, where a
 // budget for each render would let a write across many tables add maxSpanCells cells for every one
 // of them; a render of the whole document, the one a write stores or reads back (NewMisread),
-// spends one budget in all.
+// spends one budget in all. Its document holds that one block alone, so it is no render of a
+// whole document (renderBlockAlone).
 func renderSpanless(doc *Node) (string, error) {
-	r, err := render(doc, 0)
+	r, err := renderBlockAlone(doc, 0)
 	if err != nil {
 		return "", err
 	}
@@ -115,12 +120,10 @@ func renderSpanless(doc *Node) (string, error) {
 // tables' spans add, and the next has what is left.
 type SpanBudget struct{ cells int }
 
-// NewSpanBudget is a whole budget.
 func NewSpanBudget() *SpanBudget {
 	return &SpanBudget{cells: maxSpanCells}
 }
 
-// Render is Render spending b.
 func (b *SpanBudget) Render(doc *Node) (string, error) {
 	r, err := render(doc, b.cells)
 	if err != nil {
@@ -130,8 +133,6 @@ func (b *SpanBudget) Render(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-// RenderWithBlockOffsets renders a document and records each identified block's
-// byte range in the returned markdown. It validates doc first.
 func RenderWithBlockOffsets(doc *Node) (string, []BlockOffset, error) {
 	return renderWithBlockOffsets(doc, true)
 }
@@ -143,8 +144,6 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 	return renderWithBlockOffsets(d.doc, false)
 }
 
-// renderWithBlockOffsets is the markdown of doc and its blocks' byte ranges in it, validating doc
-// first only when validate says so (renderDocument).
 func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
 	r, err := renderDocument(doc, maxSpanCells, validate, false)
 	if err != nil {
@@ -153,17 +152,35 @@ func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, er
 	return r.b.String(), r.blockOffsets, nil
 }
 
-// render writes doc, its tables' spans adding at most spanCells empty cells (tableGrid), after
-// validating doc.
 func render(doc *Node, spanCells int) (*renderer, error) {
 	return renderDocument(doc, spanCells, true, false)
 }
 
-// renderDocument is render, validating doc first only when validate says so and recording the
-// renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
-// the tree it validated once already. A nil or non-doc tree is refused either way, every refusal
-// of the renderer's own runs either way, and a panic is an ErrPanic either way.
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+// renderBlockAlone is the render of a document made to hold one top-level block and nothing the
+// block does not hold - the read-back of that block alone (ReadBackBlock, blockPaddingCounts,
+// readBackBlock) - which is no render of a whole document: it calls neither the count the
+// edit-cost probe keeps (observeWholeRender) nor the hook a process installs (OnWholeRender),
+// both of which renderDocument calls and both of which count whole documents alone.
+func renderBlockAlone(doc *Node, spanCells int) (*renderer, error) {
+	return renderTree(doc, spanCells, true, false)
+}
+
+// renderDocument is render of a whole document, validating doc first only when validate says so
+// and recording the renderer's layout as well when recordLayout says so: ValidDocument's
+// rendering passes false for the tree it validated once already. A nil or non-doc tree is
+// refused either way, every refusal of the renderer's own runs either way, and a panic is an
+// ErrPanic either way.
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
+	observeWholeRender()
+	// Every render of a whole document passes here, so this is where they are counted
+	// (OnWholeRender).
+	countWholeRender()
+	return renderTree(doc, spanCells, validate, recordLayout)
+}
+
+// renderTree is renderDocument of a tree that is a whole document or one block read back alone
+// (renderBlockAlone).
+func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
 	// The renderer reads back what it writes (blockKinds, parseInlineWithDefinitions).
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
@@ -171,6 +188,9 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 			return nil, fmt.Errorf("%w: Render wants a doc, got nil", ErrSchema)
 		}
 		return nil, fmt.Errorf("%w: Render wants a doc, got %q", ErrSchema, doc.Type)
+	}
+	if err := wholeDocumentStandIn(doc, "a render"); err != nil {
+		return nil, err
 	}
 	if validate {
 		if err := doc.Validate(); err != nil {
@@ -208,9 +228,6 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-// renderBlocks writes doc's blocks, an empty code block in a typed block in a spread list item as
-// its fences alone when bareEmptyCode says so, its tables' spans adding at most spanCells cells,
-// recording the layout of its top-level blocks when recordLayout says so.
 func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
 	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
@@ -234,8 +251,6 @@ func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCe
 	return r
 }
 
-// holdsBrowserOnlyShape reports whether markdown, read as Parse reads it, holds a shape this
-// parser reads only as the browser editor's parser does (browserOnlyShape).
 func holdsBrowserOnlyShape(markdown []byte) bool {
 	_, rest, unclosed := parseFrontmatterBlock(markdown)
 	root, err := blockReader.parse(markdown[rest:], unclosed, readBackBudget(), fromStart)
@@ -276,20 +291,30 @@ func (labels footnoteLabelSet) refersTo(label string) bool {
 	return labels.keys[FootnoteLabelKey(label)] || labels.lowered[strings.ToLower(label)]
 }
 
+// newFootnoteLabelSet is an empty label set, which add fills.
+func newFootnoteLabelSet() footnoteLabelSet {
+	return footnoteLabelSet{keys: make(map[string]bool), lowered: make(map[string]bool)}
+}
+
+// add records one footnote definition's label in the set.
+func (labels *footnoteLabelSet) add(label string) {
+	labels.keys[FootnoteLabelKey(label)] = true
+	labels.lowered[strings.ToLower(label)] = true
+	runeCount := 0
+	for range label {
+		runeCount++
+	}
+	labels.longestRuneCount = max(labels.longestRuneCount, runeCount)
+	labels.hasBracket = labels.hasBracket || strings.Contains(label, "[")
+}
+
 func definedFootnoteLabels(doc *Node) footnoteLabelSet {
-	labels := footnoteLabelSet{keys: make(map[string]bool), lowered: make(map[string]bool)}
+	labels := newFootnoteLabelSet()
 	var walk func(*Node)
 	walk = func(node *Node) {
 		if node.Type == "footnote_definition" {
 			if label, ok := node.Attrs["label"].(string); ok {
-				labels.keys[FootnoteLabelKey(label)] = true
-				labels.lowered[strings.ToLower(label)] = true
-				runeCount := 0
-				for range label {
-					runeCount++
-				}
-				labels.longestRuneCount = max(labels.longestRuneCount, runeCount)
-				labels.hasBracket = labels.hasBracket || strings.Contains(label, "[")
+				labels.add(label)
 			}
 		}
 		for _, child := range node.Children {
@@ -300,8 +325,6 @@ func definedFootnoteLabels(doc *Node) footnoteLabelSet {
 	return labels
 }
 
-// blocks writes the document's top-level blocks (renderBlocks), each separated from the next by a
-// blank line, recording each block's layout when the render records one.
 func (r *renderer) blocks(nodes []*Node, prefix string) {
 	otherMarkers := otherListMarkers(nodes)
 	for i, n := range nodes {
@@ -342,21 +365,13 @@ func (r *renderer) blocksNoTrailing(nodes []*Node, prefix string) {
 // two lists side by side read back as one.
 func otherListMarkers(blocks []*Node) []bool {
 	other := make([]bool, len(blocks))
-	previous := -1
+	var markers listMarkers
 	for index, block := range blocks {
-		if block.Type == "paragraph" && len(block.Children) == 0 {
-			continue
-		}
-		if isList(block) && previous >= 0 && blocks[previous].Type == block.Type {
-			other[index] = !other[previous]
-		}
-		previous = index
+		other[index] = markers.next(markerClass(block))
 	}
 	return other
 }
 
-// listItemMarker is the marker a list item is written with: `- `, or `N. ` in an ordered list, or,
-// in a list written with its kind's other marker (otherListMarkers), `* ` or `N) `.
 func listItemMarker(ordered bool, number int, other bool) string {
 	switch {
 	case ordered && other:
@@ -660,8 +675,6 @@ func itemWritesOnly(item, block *Node) bool {
 	return len(children) == 1 && children[0] == block
 }
 
-// opensWithUnwrittenParagraph reports whether item's first block is an empty paragraph with another
-// block after it, which the renderer writes as nothing, the next block on the marker's line.
 func opensWithUnwrittenParagraph(item *Node) bool {
 	children := item.Children
 	return len(children) > 1 && children[0].Type == "paragraph" && len(children[0].Children) == 0
@@ -766,7 +779,6 @@ func (r *renderer) writeCodeLinePrefix(rest, prefix string) {
 	r.writeSyntax(prefix)
 }
 
-// blankLineAhead reports whether text's first line, its last included, holds only spaces and tabs.
 func blankLineAhead(text string) bool {
 	end := strings.IndexByte(text, '\n')
 	if end < 0 {
@@ -775,7 +787,6 @@ func blankLineAhead(text string) bool {
 	return strings.Trim(text[:end], " \t") == ""
 }
 
-// emptyCode reports whether code block node holds no text.
 func emptyCode(node *Node) bool {
 	for _, child := range node.Children {
 		if child.Text != "" {
@@ -800,7 +811,6 @@ func codeBlockFence(node *Node) string {
 	return strings.Repeat(string(fence), max(longest, 2)+1)
 }
 
-// longestRun is the length of the longest run of char in text, zero where text holds none.
 func longestRun(text string, char byte) int {
 	longest, run := 0, 0
 	for index := range len(text) {
@@ -924,8 +934,6 @@ func escapeLinkDestination(href string, escapePipes bool) string {
 	return escapeDestination(href, escapePipes, "&amp;")
 }
 
-// escapeImageSource writes an image's address as its destination (escapeDestination), an
-// ampersand that would open a character reference written as `\&`.
 func escapeImageSource(src string, escapePipes bool) string {
 	return escapeDestination(src, escapePipes, `\&`)
 }
@@ -970,7 +978,6 @@ func escapeDestination(href string, escapePipes bool, ampersand string) string {
 	return written.String()
 }
 
-// asciiControl reports whether char is an ASCII control character, U+0000 to U+001F or U+007F.
 func asciiControl(char rune) bool {
 	return char < ' ' || char == 0x7f
 }
@@ -1051,7 +1058,6 @@ func holdsHardBreak(nodes []*Node) bool {
 	return false
 }
 
-// hardBreaksAsSpaces is nodes with each hard break a space carrying no marks.
 func hardBreaksAsSpaces(nodes []*Node) []*Node {
 	out := make([]*Node, len(nodes))
 	for index, n := range nodes {
@@ -1098,8 +1104,6 @@ func writtenTree(node *Node, lineBreaks bool) *Node {
 	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: marks, Children: children}
 }
 
-// renderedMarks is marks without those the rendering does not write, in their order, and whether
-// that is marks itself: nil when none is written, a slice of its own when some are not.
 func renderedMarks(marks []Mark) ([]Mark, bool) {
 	rendered := 0
 	for _, mark := range marks {
@@ -1175,10 +1179,6 @@ func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 	return out, kept
 }
 
-// holdsLineBreakToWrite reports whether writtenLineBreaks gives nodes, a textblock's inline nodes
-// with no two adjacent text runs under equal marks (childrenAsWritten), back otherwise: a hard
-// break with isInline, a line feed in text outside code, or a text it does not keep as it is (an
-// empty one, or one with attributes or children).
 func holdsLineBreakToWrite(nodes []*Node) bool {
 	for _, node := range nodes {
 		switch node.Type {
@@ -1216,8 +1216,6 @@ func nulAsReplacement(text string) string {
 	return strings.ReplaceAll(text, "\x00", "\uFFFD")
 }
 
-// holdsNul reports whether node holds, in its own text or attributes, a U+0000 that
-// withNulsWritten writes.
 func holdsNul(node *Node) bool {
 	if strings.IndexByte(node.Text, 0) >= 0 {
 		return true
@@ -1242,10 +1240,6 @@ func attrsHoldNul(attrs Attrs) bool {
 	return false
 }
 
-// nulsWrittenTree is node, the tree writtenTree gives, with each U+0000 under it written
-// (withNulsWritten): node itself where nothing under it holds one. It copies only a node holdsNul
-// reports and the nodes above it, and shares every other node, its attributes and its marks, as
-// asWritten's contract says.
 func nulsWrittenTree(node *Node) *Node {
 	children, kept := node.Children, true
 	for index, child := range children {

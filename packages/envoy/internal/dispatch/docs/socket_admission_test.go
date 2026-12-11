@@ -17,8 +17,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/reearth/ygo/persistence"
-
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -640,73 +638,12 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 // (insideFirstLoadStore), which LoadDoc makes once takePreload has found nothing.
 func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocuments(t, database, 1)[0]
-	reading, release := make(chan struct{}), make(chan struct{})
-	var releaseOnce sync.Once
-	letLoad := func() { releaseOnce.Do(func() { close(release) }) }
-	testcleanup.Add(t, letLoad)
-	// The load holds inside its own read of the store, once that read has returned and before
-	// Load hands it back, which is where LoadDoc makes it: after takePreload has found nothing.
-	store := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID, during: func() {
-		close(reading)
-		<-release
-	}}
-	store.armed.Store(true)
-	service := New(Deps{
-		Store:       database,
-		Persistence: store,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Settle:      time.Hour,
-	})
-	testcleanup.Add(t, func() {
-		letLoad()
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	testcleanup.Add(t, server.Close)
-	offered := make(chan struct{})
-	var offeredOnce sync.Once
-	service.afterSocketPreload = func(room string, _ *persistence.LoadResult) {
-		if room == artifactID {
-			offeredOnce.Do(func() { close(offered) })
-		}
-	}
-	loaded := make(chan error, 1)
-	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
-	select {
-	case <-reading:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's load never read the store, so nothing here is tested")
-	}
-
-	cold := dialSocketAsync(t, server.URL, artifactID)
-	select {
-	case <-offered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the cold socket never offered its read while the room loaded, so nothing here is tested")
-	}
+	service, artifactID, finish := heldLoadWithOfferedPreload(t)
 	if _, stored := service.preloads.Load(artifactID); !stored {
 		t.Fatal("the cold socket's offer was not stored while the room loaded, so nothing here is tested")
 	}
 
-	letLoad()
-	if err := <-loaded; err != nil {
-		t.Fatalf("load the room: %v", err)
-	}
-	socket := <-cold
-	if socket.err != nil {
-		t.Fatalf("the cold socket was refused (%v), want it admitted to the resident room", socket.err)
-	}
-	testcleanup.Add(t, func() { _ = socket.connection.Close() })
-	_ = socket.connection.SetReadDeadline(time.Now().Add(roomWait(t)))
-	if _, message, err := socket.connection.ReadMessage(); err != nil {
-		t.Fatalf("the cold socket's first frame = %q (%v), want the room's sync", message, err)
-	}
+	_ = finish()
 	if _, kept := service.preloads.Load(artifactID); kept {
 		t.Error("a preload offered while the room loaded is still held after that load, want none: no load of this room will ever read it")
 	}

@@ -240,6 +240,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		return outcome
 	}
 	ledger := &Ledger{service: s, ownTx: true}
+	defer ledger.Discard()
 	settle.cursor = s.cursorOf(settle.doc)
 	ctx := withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
 	tx, err := s.store.Pool.Begin(ctx)
@@ -824,7 +825,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	versioning := contentChanged && !st.latest.holds(markdown)
+	versioning := contentChanged && !st.latest.holds(ctx, tx, room, markdown)
 	settledVersion := st.latest.Number
 	if versioning {
 		settledVersion++

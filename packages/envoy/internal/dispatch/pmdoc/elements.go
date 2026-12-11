@@ -41,13 +41,7 @@ const nodeGuard = 2
 // (MaxDocumentElements). It is not ErrSchema: the markdown is well formed, and too large to store.
 var ErrTooManyElements = errors.New("document too large to store")
 
-// elementCount is what the markdown one caller write sends makes, across every parse of it. A
-// write's WriteBudget carries it, so every parse of that write's markdown spends it; a limit of
-// zero counts nothing, as a read-back's does. It holds only the write's totals: what one parse
-// tracks while it runs is that parse's parseCount, which goes with the parse.
 type elementCount struct {
-	// limit is the most elements the write may make, and made the elements its parses have made
-	// (weigh).
 	limit, made int
 	// nodes is what goldmark has made while parsing the write's markdown, counted as it goes:
 	// every block it opens and every line a block reads (elementBlockCounter), every node a
@@ -55,6 +49,15 @@ type elementCount struct {
 	// (emphasisDelimiters.OnMatch), and every table cell (lazyTableRows). Past nodeGuard*limit the
 	// parse stops making them.
 	nodes int
+	// standIn is the offset in the parsed source past which its bytes are the server's own - the
+	// stand-in footnote definitions one block's parse reads its calls against
+	// (WithStandInDefinitions, readRenderingBlock) - which charge nothing, or 0 where the server
+	// wrote none: the mirror of the server bytes a source opens with (parseCount.server).
+	standIn int
+	// measuring says the parse weighs every node it reads and refuses none past the limit: a
+	// measure of one top-level block's bytes sums what the whole document's parse weighs there,
+	// and its caller holds the sum of the blocks to the limit itself (Layout.Measure).
+	measuring bool
 }
 
 func newElementCount(limit int) elementCount {
@@ -73,31 +76,29 @@ type parseCount struct {
 	at, last int
 	stopped  bool
 	// server is how many bytes the parsed source opens with that the server wrote ahead of the
-	// caller's markdown - parseTableRows's header - which charge nothing.
-	server int
+	// caller's markdown - parseTableRows's header - which charge nothing, and standIn the offset
+	// past which the bytes are the server's own, 0 where none are (elementCount).
+	server, standIn int
+	// measuring is elementCount's.
+	measuring bool
 	// parent and children are the textblock the inline count last read and its child count then.
 	parent   ast.Node
 	children int
 }
 
-// elementCountKey is the context key of a counting parse's parseCount.
 var elementCountKey = parser.NewContextKey()
 
-// countParse starts the count of one parse of the write's markdown in pc, whose source opens with
-// server bytes the server wrote, or returns nil for a budget that counts no elements.
 func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
 	if c.limit == 0 {
 		return nil
 	}
-	count := &parseCount{write: c, at: -1, server: server}
+	count := &parseCount{write: c, at: -1, server: server, standIn: c.standIn, measuring: c.measuring}
 	pc.Set(elementCountKey, count)
 	return count
 }
 
-// charge counts n nodes goldmark made at offset in the parsed source and reports whether the
-// count has passed the guard. Nodes in the server's own prefix charge nothing.
 func (p *parseCount) charge(n, offset int) bool {
-	if p.passed() || offset < p.server {
+	if p.passed() || offset < p.server || p.standIn > 0 && offset >= p.standIn {
 		return p.passed()
 	}
 	p.write.nodes += n
@@ -108,12 +109,10 @@ func (p *parseCount) charge(n, offset int) bool {
 	return false
 }
 
-// passed reports whether the parse has passed its write's limit.
 func (p *parseCount) passed() bool {
 	return p.at >= 0
 }
 
-// countedElements is the count of the parse pc belongs to, or nil for a parse that counts none.
 func countedElements(pc parser.Context) *parseCount {
 	count, _ := pc.Get(elementCountKey).(*parseCount)
 	return count
@@ -126,7 +125,6 @@ func countedElements(pc parser.Context) *parseCount {
 // (TestEveryNodeOfTheSchemaWeighsWhatItMakes): each node class weighed below that let the heaviest
 // document of it the limit admitted pass the 256 MiB a request may hold.
 const (
-	// inlineWeight is a piece of inline syntax, a mark or a line of text.
 	inlineWeight = 1
 	// autolinkWeight is an autolink: the text and the link mark the Proof tree makes of it, where
 	// goldmark keeps no text node.
@@ -176,8 +174,6 @@ const (
 	escapeWeight = 1
 )
 
-// nodeWeight is what one node of goldmark's tree, read from source, weighs: elementWeight, and
-// escapeWeight for each escape a text node outside a code span carries.
 func nodeWeight(node ast.Node, source []byte) int {
 	weight := elementWeight(node)
 	if text, ok := node.(*ast.Text); ok && node.Parent().Kind() != ast.KindCodeSpan {
@@ -186,8 +182,6 @@ func nodeWeight(node ast.Node, source []byte) int {
 	return weight
 }
 
-// escapes is how many backslash escapes of punctuation and runs shaped as character references
-// (characterReferenceLength), decoded or not, value holds.
 func escapes(value []byte) int {
 	count := 0
 	for index := 0; index < len(value); index++ {
@@ -207,8 +201,6 @@ func escapes(value []byte) int {
 	return count
 }
 
-// elementWeight is what one node of goldmark's tree weighs, the blocks the Proof tree makes of it
-// that goldmark's tree has no node for included.
 func elementWeight(node ast.Node) int {
 	switch {
 	case node.Kind() == ast.KindDocument:
@@ -272,7 +264,6 @@ var weighed = []struct {
 	{"each piece of inline syntax, mark and line of text", inlineWeight},
 }
 
-// weights is how a refusal of a write's elements names the weights (weighed).
 var weights = func() string {
 	named := make([]string, len(weighed))
 	for index, entry := range weighed {
@@ -294,9 +285,6 @@ var weights = func() string {
 // inline text to before it sends.
 const MaxDocumentBytes = contracts.MarkdownDocumentMaxBytes
 
-// DocumentSize is what markdown measures as an upload of it is measured (ParseForWrite): its bytes,
-// against MaxDocumentBytes, and the elements the upload's parse makes of it - elementWeight over the
-// tree goldmark builds, front matter apart - against MaxDocumentElements.
 type DocumentSize struct {
 	Bytes int
 	// Elements is the markdown's weight when Counted. Goldmark stops building the tree once it has
@@ -306,10 +294,8 @@ type DocumentSize struct {
 	Counted  bool
 }
 
-// TooLong reports whether the markdown is past MaxDocumentBytes.
 func (s DocumentSize) TooLong() bool { return s.Bytes > MaxDocumentBytes }
 
-// TooHeavy reports whether the markdown makes more than MaxDocumentElements.
 func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDocumentElements }
 
 // MeasureDocument is the DocumentSize of markdown, a whole document. Its elements are counted
@@ -322,37 +308,52 @@ func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDoc
 // tree nested that deep, and writes such short rows only where it leaves browser-made spans
 // unwritten.
 func MeasureDocument(markdown string) DocumentSize {
-	size := DocumentSize{Bytes: len(markdown)}
+	_, _, _, size := measureMarkdown(markdown)
+	return size
+}
+
+// measureMarkdown is what one parse of markdown, a whole document, counts of it: the elements
+// its tree weighs, the nodes goldmark made reading it, which the parse's guard counts, the cells
+// it padded its tables' short rows with on a write's budget, and the DocumentSize those give
+// (MeasureDocument). A parse that refused the markdown, or whose guard stopped it, weighs
+// nothing: the size is then uncounted, and the counts are what it made before it stopped. It is
+// the whole measure a layout's own stands in for (Layout.Measure), and the one a document no
+// block of which reads alone still takes.
+func measureMarkdown(markdown string) (weight, nodes, padding int, size DocumentSize) {
+	size = DocumentSize{Bytes: len(markdown)}
+	budget := NewWriteBudget()
 	source := []byte(markdown)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
-	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, NewWriteBudget(), 0)
+	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, budget, 0)
+	nodes, padding = budget.elements.nodes, budget.cells
 	if err != nil || count.passed() {
-		return size
+		return 0, nodes, padding, size
 	}
 	if refused, _ := pc.Get(tablePaddingErrorKey).(error); refused != nil {
-		return size
+		return 0, nodes, padding, size
 	}
 	for node := root; node != nil; node = nextInTree(root, node) {
-		size.Elements += nodeWeight(node, source[rest:])
+		weight += nodeWeight(node, source[rest:])
 	}
-	size.Counted = true
-	return size
+	size.Elements, size.Counted = weight, true
+	return weight, nodes, padding, size
 }
 
 // weigh charges the write the elements root, read from source, makes, which the parse p counts
 // made, and records where they take it past its limit. root is weighed without recursion, so a tree
 // nested as deep as the guard allows costs no stack. A tree the guard stopped is not weighed, and a
-// parse that counts nothing (a nil p) weighs nothing.
+// parse that counts nothing (a nil p) weighs nothing. A measuring parse weighs every node and
+// records nothing: its caller holds the sum to the limit (elementCount.measuring).
 func (p *parseCount) weigh(root ast.Node, source []byte) {
 	if p == nil || p.passed() {
 		return
 	}
 	for node := root; node != nil; node = nextInTree(root, node) {
-		if p.server > 0 && nodeOffset(node) < p.server {
+		if offset := nodeOffset(node); p.server > 0 && offset < p.server || p.standIn > 0 && offset >= p.standIn {
 			continue
 		}
 		p.write.made += nodeWeight(node, source)
-		if p.write.made > p.write.limit {
+		if !p.measuring && p.write.made > p.write.limit {
 			p.at = nodeOffset(node)
 			return
 		}
@@ -417,7 +418,6 @@ func (b *WriteBudget) RefusePlainText(texts ...string) error {
 		ErrTooManyElements, weight, plainTextSyntax, b.elements.limit, weights)
 }
 
-// nextInTree is the node after node in a walk of root's tree in document order.
 func nextInTree(root, node ast.Node) ast.Node {
 	if child := node.FirstChild(); child != nil {
 		return child
@@ -431,8 +431,6 @@ func nextInTree(root, node ast.Node) ast.Node {
 	return nil
 }
 
-// nodeOffset is where node starts in the parsed source, or where the nearest ancestor that records
-// one starts.
 func nodeOffset(node ast.Node) int {
 	for ; node != nil; node = node.Parent() {
 		if text, ok := node.(*ast.Text); ok {
@@ -481,7 +479,6 @@ func (elementBlockCounter) Open(parent ast.Node, reader gmtext.Reader, pc parser
 	return ast.NewCodeBlock(), parser.NoChildren
 }
 
-// Continue keeps the raw block a passed limit opens to the end of what it is in, reading nothing.
 func (elementBlockCounter) Continue(ast.Node, gmtext.Reader, parser.Context) parser.State {
 	return parser.Continue | parser.NoChildren
 }

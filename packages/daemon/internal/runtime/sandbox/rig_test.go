@@ -32,6 +32,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/util/flowcontrol"
 
@@ -375,6 +376,8 @@ type fakeStore struct {
 	homes     map[string]string
 	unretired map[claim.Token]bool
 	claims    []supervise.Claim
+	agents    map[string]map[claim.Agent]claim.Role
+	planErr   error
 }
 
 // runningClaim is a claim of an issue that runs a process (token:state), in tree.
@@ -383,8 +386,31 @@ type runningClaim struct{ tree, claim string }
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		closed: map[string]bool{}, running: map[string]runningClaim{}, homes: map[string]string{},
-		unretired: map[claim.Token]bool{},
+		unretired: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
 	}
+}
+
+func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Agent]claim.Role, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.planErr != nil {
+		return nil, s.planErr
+	}
+	return maps.Clone(s.agents[issue]), nil
+}
+
+// failPlan makes every later read of a plan's agents fail with err; nil clears it.
+func (s *fakeStore) failPlan(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.planErr = err
+}
+
+// plan sets the agents of issue's plan in force.
+func (s *fakeStore) plan(issue string, agents map[claim.Agent]claim.Role) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.agents[issue] = agents
 }
 
 func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, error) {
@@ -491,14 +517,15 @@ func claudeWorkerSpec(t *testing.T) runtime.SpawnSpec {
 const claudeTranscriptID = "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 
 func claudeTranscript(role claim.Role) string {
-	return claudeConfigDir(role) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
+	return claudeConfigDir(claim.Agent(role)) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
 }
 
 // claudeResumeSpec is claudeWorkerSpec relaunched on the transcript a replaced pod's role
 // recorded, the session a Claude claim records (packages/claude-envoy's legion-claim.ts).
 func claudeResumeSpec(t *testing.T) runtime.SpawnSpec {
 	spec := claudeWorkerSpec(t)
-	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", claudeTranscript(spec.Role)
+	slot, _ := spec.Claim.Slot()
+	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", claudeTranscript(claim.Role(slot))
 	return spec
 }
 
@@ -565,6 +592,8 @@ type rig struct {
 	noController bool
 	// hooks, when set, sees the runtime's Sandbox gets and deletes (withSandboxHooks).
 	hooks *sandboxHooks
+	// podReads, when set, runs before each pod Get the runtime sends (withPodReads).
+	podReads func(ctx context.Context, name string) error
 	// limit, when set, is the client-side rate limiter the runtime's requests wait on
 	// (withClientLimiter); secretGetsAsked counts each Secret get the runtime asked for, by name,
 	// whether or not the limiter let it through.
@@ -585,6 +614,10 @@ type rig struct {
 	commandsMu sync.Mutex
 	commands   map[claim.Token][]shimwire.Frame
 	wanted     map[claim.Token]bool
+	// holdStart holds every start answer until the channel closes. commandsMu guards it.
+	holdStart <-chan struct{}
+	// legacyCredentialHello omits CredentialWait for a launcher built before the wait.
+	legacyCredentialHello bool
 	// leakCheckTag and leakCheckInstalled are what every fake launcher's hello says of the shared
 	// public leak check: its pin, "" for none, and whether it holds that pin installed
 	// (withLeakCheckHello). refuseLeakCheck, when set, is the cause every fake launcher answers
@@ -790,6 +823,45 @@ func (h hookedSandboxes) Get(ctx context.Context, name string, opts metav1.GetOp
 	return u, err
 }
 
+// withPodReads hands the runtime a typed client that runs read before each pod Get it sends, on
+// that request's own context, and answers read's error in place of the API server's answer where
+// read gives one: a read the API server is slow to answer, say. Only the runtime's requests go
+// through it; its informers list and watch on the fake itself.
+func withPodReads(read func(ctx context.Context, name string) error) rigOption {
+	return func(g *rig, _ *Options) { g.podReads = read }
+}
+
+// hookedKube is a typed client that runs read before each pod Get (withPodReads).
+type hookedKube struct {
+	kubernetes.Interface
+	read func(ctx context.Context, name string) error
+}
+
+func (k hookedKube) CoreV1() corev1client.CoreV1Interface {
+	return hookedCore{k.Interface.CoreV1(), k.read}
+}
+
+type hookedCore struct {
+	corev1client.CoreV1Interface
+	read func(ctx context.Context, name string) error
+}
+
+func (c hookedCore) Pods(namespace string) corev1client.PodInterface {
+	return hookedPods{c.CoreV1Interface.Pods(namespace), c.read}
+}
+
+type hookedPods struct {
+	corev1client.PodInterface
+	read func(ctx context.Context, name string) error
+}
+
+func (p hookedPods) Get(ctx context.Context, name string, opts metav1.GetOptions) (*corev1.Pod, error) {
+	if err := p.read(ctx, name); err != nil {
+		return nil, err
+	}
+	return p.PodInterface.Get(ctx, name, opts)
+}
+
 // withHeldSandboxEvents holds the runtime's Sandbox watch at the first event hold picks until
 // release is closed, and every event behind it with it, as a watch the API server is slow to
 // deliver holds them: meanwhile the API answers the write that event carries and the runtime's
@@ -827,9 +899,40 @@ func heldReleaseRecord(event watch.Event) bool {
 	return ok && event.Type == watch.Modified && recordsRelease(u, u.GetUID())
 }
 
+// withHeldPodEvents holds the runtime's pod watch at the first event hold picks until release is
+// closed, and every event behind it with it, as withHeldSandboxEvents holds the Sandbox watch:
+// meanwhile the API holds the pod that event carries and the runtime's pod store does not, as an
+// informer that has not yet delivered a pod the Agent Sandbox controller made a moment ago. Only
+// the informers' watch goes through it; every request reads the tracker.
+func withHeldPodEvents(release <-chan struct{}, hold func(watch.Event) bool) rigOption {
+	return func(g *rig, _ *Options) {
+		g.kube.PrependWatchReactor("pods", func(a k8stesting.Action) (bool, watch.Interface, error) {
+			var opts metav1.ListOptions
+			if w, ok := a.(k8stesting.WatchActionImpl); ok {
+				opts = w.ListOptions
+			}
+			inner, err := g.kube.Tracker().Watch(podsGVR, a.GetNamespace(), opts)
+			if err != nil {
+				return true, nil, err
+			}
+			return true, holdEvents(inner, release, hold), nil
+		})
+	}
+}
+
+// heldPodAdd picks the add of the pod named name, the event that would first put it in the
+// runtime's pod store (withHeldPodEvents).
+func heldPodAdd(name string) func(watch.Event) bool {
+	return func(event watch.Event) bool {
+		pod, ok := event.Object.(*corev1.Pod)
+		return ok && event.Type == watch.Added && pod.Name == name
+	}
+}
+
 // heldEvents is a watch whose events are inner's, in inner's order, the first event hold picks and
-// every one after it held until release is closed (withHeldSandboxEvents). inner is read at once
-// into a queue, so the tracker's bounded fake watcher never fills while the events wait.
+// every one after it held until release is closed (withHeldSandboxEvents, withHeldPodEvents).
+// inner is read at once into a queue, so the tracker's bounded fake watcher never fills while the
+// events wait.
 type heldEvents struct {
 	inner   watch.Interface
 	events  chan watch.Event
@@ -939,6 +1042,9 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	if g.limit != nil {
 		dyn, kube = limitedDynamic{dyn, g.limit}, limitedKube{kube, g.limit, g.askedSecret}
+	}
+	if g.podReads != nil {
+		kube = hookedKube{kube, g.podReads}
 	}
 	g.clients = runtimeClients{informers: kubeClients{dyn: g.dyn, kube: g.kube}, requests: kubeClients{dyn: dyn, kube: kube}}
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
@@ -1554,14 +1660,14 @@ func (g *rig) launcher(token claim.Token) {
 	}
 	g.wanted[token] = true
 	g.commandsMu.Unlock()
-	if launcherOf(g, token) != nil || g.pod(SandboxName(token)) == nil {
+	if launcherSessionOf(g, token) != nil || g.pod(SandboxName(token)) == nil {
 		return
 	}
 	g.connect(token)
 }
 
-// launcherOf is the session the runtime holds for token's launcher, or nil.
-func launcherOf(g *rig, token claim.Token) *launcherSession {
+// launcherSessionOf is the session the runtime holds for token's launcher, or nil.
+func launcherSessionOf(g *rig, token claim.Token) *launcherSession {
 	g.r.launchers.mu.Lock()
 	defer g.r.launchers.mu.Unlock()
 	return g.r.launchers.sessions[token]
@@ -1624,6 +1730,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace,
+		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -1655,9 +1762,17 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				g.commands = map[claim.Token][]shimwire.Frame{}
 			}
 			g.commands[token] = append(g.commands[token], frame)
+			holdStart := g.holdStart
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
 			case shimwire.LauncherStart, shimwire.LauncherStop:
+				if _, start := frame.(shimwire.LauncherStart); start && holdStart != nil {
+					select {
+					case <-holdStart:
+					case <-g.ctx.Done():
+						return
+					}
+				}
 				if _, stop := frame.(shimwire.LauncherStop); stop && g.heldStops != nil {
 					<-g.heldStops
 				}

@@ -56,7 +56,6 @@ const tabWidth = 4
 // per typed block than the renderer counts it.
 const maxBlockNesting = 100
 
-// leafKind is the code block the line being read stands in, if any.
 type leafKind uint8
 
 const (
@@ -203,22 +202,58 @@ func inCode(ranges []codeRange, offset int) bool {
 	return found
 }
 
+// codeSink is what one walk of a body's lines reports (walkCodeLines): each fenced and indented
+// code block, with the code context its opening line opened - the fence's character and width,
+// or an indented block - and the start of each line that ends the paragraph above it. A sink
+// that wants only one of the two keeps nothing of the other, so a walk made for it allocates
+// nothing per code block it does not want.
+type codeSink interface {
+	codeBlock(block codeRange, opened CodeAt)
+	paragraphEnds(at int)
+}
+
+// codeBlockSink keeps every block and every break, which is what codeBlocks answers.
+type codeBlockSink struct {
+	blocks []codeRange
+	breaks []int
+}
+
+func (s *codeBlockSink) codeBlock(block codeRange, _ CodeAt) { s.blocks = append(s.blocks, block) }
+
+func (s *codeBlockSink) paragraphEnds(at int) { s.breaks = append(s.breaks, at) }
+
 // codeBlocks is the fenced and indented code blocks of body, in order, each from the first byte
 // of its opening line to the end of its last line, and the offsets where a paragraph ends, in
-// order too: both are read in the one walk of the body's lines. The walk holds the containers
-// open at the line (stack), whether the line before it was a paragraph's - which is what an
-// indented line needs not to be to open a block of its own - and the code block the line stands
-// in, if any. A block's range runs from the start of its opening line, containers' markers
-// included, since nothing of a line before the code is a reference. A break is the start of a
-// line that ends the paragraph above it, which is where a code span's search for its closing
-// run ends too (appendCodeSpans).
+// order too: both are read in the one walk of the body's lines (walkCodeLines, which says how
+// each is read).
 func codeBlocks(body string) (blocks []codeRange, breaks []int) {
+	var sink codeBlockSink
+	walkCodeLines(body, &sink)
+	return sink.blocks, sink.breaks
+}
+
+// walkCodeLines reads the lines of body once and reports to sink the fenced and indented code
+// blocks it finds and the offsets where a paragraph ends. The walk holds the containers open at
+// the line (stack), whether the line before it was a paragraph's - which is what an indented
+// line needs not to be to open a block of its own - and the code block the line stands in, if
+// any. A block's range runs from the start of its opening line, containers' markers included,
+// since nothing of a line before the code is a reference. A break is the start of a line that
+// ends the paragraph above it, which is where a code span's search for its closing run ends too
+// (appendCodeSpans).
+//
+// It is the one reading of where a code block begins and ends in this package: codeBlocks keeps
+// what it reports, and CodeAtOffsets answers the code context of chosen offsets from it, so the
+// fence and container rules are written once (code_carry.go).
+func walkCodeLines(body string, sink codeSink) {
 	var stack []container
 	paragraph := false
 	leaf := noLeaf
 	start, last := 0, 0
 	var fenceChar byte
 	fenceWidth := 0
+	// A block's range reaches the sink beside the code context its opening line opened: a
+	// fenced block's character and width, an indented block's Indented. Both are read where the
+	// block ends, off the walk's own variables, so the walk holds nothing in a closure.
 
 	for at := 0; at < len(body); {
 		end, next := lineBounds(body, at)
@@ -229,7 +264,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 		case fencedLeaf:
 			if matched == len(stack) {
 				if column-col <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth) {
-					blocks = append(blocks, codeRange{start: start, end: next})
+					sink.codeBlock(codeRange{start: start, end: next}, CodeAt{FenceChar: fenceChar, FenceWidth: fenceWidth})
 					leaf = noLeaf
 				}
 				at = next
@@ -238,7 +273,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 			// The line left the containers the fence opened in, and no code block is carried on
 			// by a line that leaves them: the block ends with the line before this one, which is
 			// then read as any other.
-			blocks = append(blocks, codeRange{start: start, end: at})
+			sink.codeBlock(codeRange{start: start, end: at}, CodeAt{FenceChar: fenceChar, FenceWidth: fenceWidth})
 			leaf = noLeaf
 		case indentedLeaf:
 			if matched == len(stack) {
@@ -253,7 +288,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 					continue
 				}
 			}
-			blocks = append(blocks, codeRange{start: start, end: last})
+			sink.codeBlock(codeRange{start: start, end: last}, CodeAt{Indented: true})
 			leaf = noLeaf
 		}
 
@@ -280,7 +315,6 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 			}
 			if body[indent] == '>' {
 				if around+1 > maxBlockNesting {
-					// A quote past the bound opens nothing: its `>` is the line's own text.
 					break
 				}
 				around++
@@ -345,8 +379,6 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 			indent, column = indentEnd(body, content, end, col)
 		}
 
-		// A line opening a container of its own - a list item's marker, a `>` - interrupts the
-		// paragraph above it.
 		ends := depth > matched
 		heading := false
 		prose := false
@@ -358,8 +390,6 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 			// parser measured reads there.
 			ends, heading = true, true
 		case indent >= end || thematic:
-			// A line blank past the containers it carries - a bare `>` among them - and a
-			// thematic break open nothing and end the paragraph above them.
 			ends = true
 		case column-col >= 4 && !paragraph:
 			leaf, start, last = indentedLeaf, at, next
@@ -377,14 +407,13 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 				prose = true
 			}
 		default:
-			// Four columns or more under a paragraph are that paragraph's own text.
 			prose = true
 		}
 		if ends {
-			breaks = append(breaks, at)
+			sink.paragraphEnds(at)
 		}
 		if heading {
-			breaks = append(breaks, next)
+			sink.paragraphEnds(next)
 		}
 		// A line that carries none of the containers it stands in, opens nothing and continues
 		// the paragraph above it is that paragraph's own text: the containers stay open for the
@@ -398,11 +427,10 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 
 	switch leaf {
 	case fencedLeaf:
-		blocks = append(blocks, codeRange{start: start, end: len(body)})
+		sink.codeBlock(codeRange{start: start, end: len(body)}, CodeAt{FenceChar: fenceChar, FenceWidth: fenceWidth})
 	case indentedLeaf:
-		blocks = append(blocks, codeRange{start: start, end: last})
+		sink.codeBlock(codeRange{start: start, end: last}, CodeAt{Indented: true})
 	}
-	return blocks, breaks
 }
 
 // matchContainers reads the line [at, end) through the containers of stack: how many of them, in
@@ -436,9 +464,6 @@ func matchContainers(body string, at, end int, stack []container) (matched, cont
 	return
 }
 
-// quoteContent is where the content of the block quote whose `>` stands at marker, in column
-// col, begins and the column there: past the marker and past the one space or tab that may
-// follow it, which the quote takes as its own.
 func quoteContent(body string, marker, end, col int) (int, int) {
 	past, column := marker+1, col+1
 	if past < end {
@@ -478,7 +503,6 @@ func listMarker(body string, marker, end, col int, paragraph bool) (content, col
 		}
 		past++
 	}
-	// The bullet, or the `.` or `)` an ordered marker ends with: the last byte of either.
 	listType = body[past-1]
 	width := col + past - marker
 	spaces, spacesColumn := indentEnd(body, past, end, width)
@@ -554,10 +578,6 @@ func isSetextUnderline(body string, from, end int) bool {
 	return isBlank(body, at, end)
 }
 
-// footnoteDefinition answers whether the line beginning at from, past its indentation, opens a
-// footnote definition - `[^label]:` with a label of at least one character that holds no
-// bracket, no space and no tab - and where its own content begins, past the colon and the one
-// space or tab that may follow it.
 func footnoteDefinition(body string, from, end int) (int, bool) {
 	if from+1 >= end || body[from] != '[' || body[from+1] != '^' {
 		return from, false
@@ -580,9 +600,6 @@ func footnoteDefinition(body string, from, end int) (int, bool) {
 	return at, true
 }
 
-// indentEnd is past the spaces and tabs starting at at, within [at, end), and the column there,
-// read from column col: a tab advances to the next four-column stop. It lands on end where the
-// rest of the line is blank.
 func indentEnd(body string, at, end, col int) (int, int) {
 	for at < end {
 		switch body[at] {
@@ -598,9 +615,6 @@ func indentEnd(body string, at, end, col int) (int, int) {
 	return at, col
 }
 
-// indentTo is where the spaces and tabs starting at at reach column want, and the column there:
-// the indentation a container takes off a line, the rest of it being the line's own. A tab is
-// never split, so one straddling want lands past it.
 func indentTo(body string, at, end, col, want int) (int, int) {
 	for at < end && col < want {
 		switch body[at] {
@@ -702,7 +716,6 @@ func lineBounds(body string, offset int) (end, next int) {
 	return end, end + 1
 }
 
-// isBlank reports whether [at, end) holds nothing but spaces and tabs.
 func isBlank(body string, at, end int) bool {
 	for ; at < end; at++ {
 		if body[at] != ' ' && body[at] != '\t' {
@@ -732,9 +745,6 @@ func fenceOpener(body string, at, end int) (char byte, width int, ok bool) {
 	return char, width, true
 }
 
-// closesFence reports whether a line's content at at, its own indentation read as under four
-// columns, closes a fence of char opened with width characters: a run of char at least as long,
-// and nothing after it but spaces and tabs.
 func closesFence(body string, at, end int, char byte, width int) bool {
 	past := at
 	for past < end && body[past] == char {

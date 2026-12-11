@@ -91,19 +91,23 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	if mark.Kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
 	}
-	err := s.applyLive(ctx, artifactID, mark.By, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-		fragment := doc.GetXmlFragment(fragmentName)
-		valid, err := startTree(current, doc)
+	err := s.applyLiveWriting(ctx, artifactID, mark.By, func(txn *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
+		fragment := txn.GetXmlFragment(fragmentName)
+		valid, err := startTree(current, txn)
 		if err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
-		tree := valid.Node()
-
-		var markErr error
-		transact(func(txn *crdt.Transaction) {
-			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, nil, mark)
-		})
-		return markErr
+		marked, err := markQuoteInTxn(txn, fragment, valid.Node(), quote, occurrence, nil, mark)
+		if err != nil {
+			return pmdoc.ValidDocument{}, err
+		}
+		// The mark goes on the fragment's text, so the tree read above is not the tree the write
+		// leaves. The operation takes the marked tree from here rather than reading the document
+		// again inside the same speculation (liveMutation): marking a range leaves every node's
+		// type, attributes and structure as they were, so the tree the mark was written over with
+		// that mark on its text is the tree a read back would give, block ids included
+		// (pmdoc.MarkTreeRange; dispatch://INFRA-7453, section 9, MarkQuote).
+		return writtenDocument(marked)
 	})
 	if err != nil {
 		return Anchored{}, err
@@ -134,16 +138,22 @@ func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) 
 	return Anchored{Quote: quote, BlockID: blockID}, nil
 }
 
-// markQuoteInTxn finds quote in doc and writes the supplied mark within txn.
-func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
+// markQuoteInTxn finds quote in doc and writes the supplied mark within txn, and answers doc with
+// that mark on the text it covers: the tree the fragment now holds, which the write takes in
+// place of reading the document again (pmdoc.MarkTreeRange).
+func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (*pmdoc.Node, error) {
 	range_, err := pmdoc.FindQuote(doc, quote, occurrence, near)
 	if err != nil {
-		return pmdoc.Range{}, err
+		return nil, err
 	}
 	if err := pmdoc.MarkRange(txn, fragment, range_, spec.pmMark()); err != nil {
-		return pmdoc.Range{}, documentSchemaError(err)
+		return nil, documentSchemaError(err)
 	}
-	return range_, nil
+	marked, err := pmdoc.MarkTreeRange(doc, range_, spec.pmMark())
+	if err != nil {
+		return nil, documentSchemaError(err)
+	}
+	return marked, nil
 }
 
 // VerifyMark returns what a browser-written mark anchors to, now or after its next document
@@ -327,38 +337,37 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 // recorded (suggestionKind).
 func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-		fragment := doc.GetXmlFragment(fragmentName)
-		// Read before the Yjs transaction opens: the state vector takes the document lock.
-		since := authoredClock(ctx, artifactID, doc)
-		valid, err := startTree(current, doc)
+	err := s.applyLiveWriting(ctx, artifactID, actor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
+		fragment := txn.GetXmlFragment(fragmentName)
+		// The clock the write has reached, read inside the speculation: the line between the
+		// text this operation inserts and everything the write wrote before it.
+		since := txn.StateVector()[authoredClient(ctx, artifactID)]
+		valid, err := startTree(current, txn)
 		if err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		tree := valid.Node()
 		range_, _, ok := pmdoc.FindMark(tree, string(MarkSuggestion), id)
 		if !ok {
-			return ErrAnchorOrphaned
+			return pmdoc.ValidDocument{}, ErrAnchorOrphaned
 		}
 		attrs, ok := pmdoc.MarkAttrs(tree, string(MarkSuggestion), id)
 		if !ok {
-			return fmt.Errorf("%w: suggestion mark %q has no attributes", ErrDocSchema, id)
+			return pmdoc.ValidDocument{}, fmt.Errorf("%w: suggestion mark %q has no attributes", ErrDocSchema, id)
 		}
 		kind, err = suggestionKind(attrs, id)
 		if err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 
 		splice := (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
 		if !splice {
-			var unmarkErr error
-			transact(func(txn *crdt.Transaction) {
-				unmarkErr = documentSchemaError(pmdoc.Unmark(txn, fragment, string(MarkSuggestion), id))
-			})
-			if unmarkErr != nil {
-				return unmarkErr
+			if err := documentSchemaError(pmdoc.Unmark(txn, fragment, string(MarkSuggestion), id)); err != nil {
+				return pmdoc.ValidDocument{}, err
 			}
-			return nil
+			// Unmarking changes the fragment's text marks, so the operation reads the tree it
+			// leaves back inside the same speculation (liveMutation).
+			return pmdoc.ValidDocument{}, nil
 		}
 
 		// An accept is one implicit operation, so every run its own update inserts is its own and
@@ -370,22 +379,21 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// left in a block with no id at all - the far half of a split, which no caller can
 		// address either - is simply not tracked, so the check under-reports there rather than
 		// naming a block nobody can name.
-		write := func(next *pmdoc.Node) error {
+		write := func(next *pmdoc.Node) (pmdoc.ValidDocument, error) {
 			written := editBatch{tree: next, operations: 1}
-			return recordInsertedText(ctx, artifactID, id, fragment, since, written.writes, func() error {
-				var updateErr error
-				transact(func(txn *crdt.Transaction) {
-					updateErr = pmdoc.Update(txn, fragment, next)
-				})
-				return updateErr
-			})
+			if err := recordInsertedText(ctx, artifactID, id, fragment, since, nil, written.writes, func() error {
+				return pmdoc.Update(txn, fragment, next)
+			}); err != nil {
+				return pmdoc.ValidDocument{}, err
+			}
+			return writtenDocument(next)
 		}
 		// A reject is not checked: it removes the text a browser insert added, which gives back
 		// the document the insert started from.
 		if !accept {
 			next, err := rejectedInsert(tree, id)
 			if err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 			return write(next)
 		}
@@ -402,7 +410,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		if code {
 			replacement = codeReplacement(acceptedCode(tree, with, at, range_))
 		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget, tree); err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		// Accepted text stays inside every ask and comment anchor the suggestion lay wholly inside,
 		// as an edit's replacement does, and the suggestion's own mark goes with the text it
@@ -416,20 +424,20 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		}
 		next, err := valid.Splice(range_, replacement)
 		if err != nil {
-			return acceptSpliceRefusal(err)
+			return pmdoc.ValidDocument{}, acceptSpliceRefusal(err)
 		}
 		// Where the suggestion lies in the document the accept started from, which every refusal
 		// below reads against the tree it holds then (matchedBlocks).
 		found, err := matchedBlocks(valid, range_)
 		if err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		// The browser editor's table plugin pads a table the accept cut to its width, as it does
 		// after a reject, before anything reads the accept back, where the browser's accept writes
 		// the replacement where Splice does (padsLikeTheBrowser).
 		if padsLikeTheBrowser(tree, range_, at, inline) {
 			if next, err = padCutTables(next, found, budget); err != nil {
-				return acceptSpliceRefusal(err)
+				return pmdoc.ValidDocument{}, acceptSpliceRefusal(err)
 			}
 		}
 		// The checks below read the blocks this accept changed, several of them the same blocks:
@@ -438,29 +446,29 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		backs := blockReadBacks{}
 		if code {
 			if err := refuseAcceptedCodeThatReshapes(valid, next, found, at, with, backs); err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 		}
 		next = settleAccepted(valid, next, found, with)
 		if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		if !insideAsk(at) {
 			if err := refuseUnreadableAccept(valid, next, found, range_, at, with, replacement, backs); err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 			if err := refuseReshapedAccept(valid, next, found, range_, at, with, replacement, backs); err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 		}
 		if err := pmdoc.RepeatedBlockID(tree, next, replacement); err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+			return pmdoc.ValidDocument{}, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
 		}
 		if err := refuseBrokenAsks(tree, next); err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		if err := refuseMisreadAccept(tree, next, with); err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		return write(next)
 	})

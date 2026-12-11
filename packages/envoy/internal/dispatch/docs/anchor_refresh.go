@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,7 +24,6 @@ type anchoredMark struct {
 	pending *PendingAnchor
 }
 
-// markRef is the mark identity the row anchors to.
 func (m anchoredMark) markRef() pmdoc.MarkRef {
 	return pmdoc.MarkRef{Type: m.markType, ID: m.anchor.MarkID}
 }
@@ -95,7 +95,6 @@ func (s *Service) openAnchoredMarks(ctx context.Context, source Queryer, artifac
 	return marks, nil
 }
 
-// pendingAnchor is the registration of row id among pending, nil when it has none.
 func pendingAnchor(pending []*PendingAnchor, id string) *PendingAnchor {
 	for _, row := range pending {
 		if row.ID == id {
@@ -105,7 +104,6 @@ func pendingAnchor(pending []*PendingAnchor, id string) *PendingAnchor {
 	return nil
 }
 
-// anchorTable is the table whose rows carry a mark of markType.
 func anchorTable(markType string) string {
 	if markType == string(MarkComment) || markType == string(MarkSuggestion) {
 		return "comments"
@@ -120,9 +118,6 @@ func commentMarkType(table string) string {
 	return `'dispatchAsk'`
 }
 
-// changedAnchor is an open anchor whose quote or orphaned flag its current tree mark changes.
-// comment is whether its row is a comment's (a comment or a suggestion) rather than an ask's, and
-// event builds the row's refresh event once the write phase reaches it.
 type changedAnchor struct {
 	mark      anchoredMark
 	refreshed model.Anchor
@@ -130,8 +125,6 @@ type changedAnchor struct {
 	event     func() (model.Event, error)
 }
 
-// refreshedAnchors is the changed anchors of one table as the columns its update writes, one
-// entry per anchor, in the order found.
 type refreshedAnchors struct {
 	table    string
 	ids      []string
@@ -172,7 +165,10 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 			keys = append(keys, mark.markRef())
 		}
 	}
-	found := pmdoc.FindMarks(tree, keys)
+	found, err := s.anchorMarks(ctx, artifactID, tree, keys)
+	if err != nil {
+		return err
+	}
 	var changed []changedAnchor
 	for _, mark := range anchors {
 		if skipped(mark) {
@@ -267,6 +263,75 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 		}
 		return nil
 	})
+}
+
+// anchorMarks is where each of keys stands in the document a refresh judges: its quote, its
+// range and its attributes, as pmdoc.FindMarks reads them over a whole tree. A key no text run
+// carries is absent, which the refresh reads as orphaned.
+//
+// tree answers it wherever the caller holds the document whole, which is every refresh outside
+// an agent edit's write. An agent edit's batch runs on a sparse document - every top-level block
+// it never read is a stand-in holding none of that block's content (pmdoc.StandIn) - and a walk
+// of that tree would find a mark in no untouched block and orphan it. The keys are read before
+// the speculation this opens (openAnchoredMarks, under the owner's lock the write holds, so the
+// set is the one the base reads), and the answer comes from one streamed pass over the write's
+// own state instead (streamAnchorMarks), at a cost in proportion to the anchored text and with
+// no block read.
+func (s *Service) anchorMarks(ctx context.Context, artifactID string, tree *pmdoc.Node, keys []pmdoc.MarkRef) (map[pmdoc.MarkRef]pmdoc.MarkFound, error) {
+	if len(keys) == 0 {
+		// Nothing runs where no anchor is open, whatever tree the caller holds.
+		return nil, nil
+	}
+	if !holdsUnreadBlock(tree) {
+		return pmdoc.FindMarks(tree, keys), nil
+	}
+	write := joinedLiveWrite(ctx, artifactID)
+	if write == nil {
+		return nil, fmt.Errorf("refresh the document's anchors: the tree holds a block no read of this transaction filled, and the transaction holds no write of %s", artifactID)
+	}
+	return s.streamAnchorMarks(write, keys)
+}
+
+// streamAnchorMarks is where each of keys stands in the state write's operations left, read in
+// one speculation on the document they ran on with the write's own updates as priors, which
+// restores that document: the pass walks the live text item by item and builds each key's quote
+// by pmdoc.FindMarks' rule (pmdoc.StreamAnchorQuotes), so it reads no block, holds no tree and
+// allocates only in proportion to the anchored text. A key no text item holds is absent, as
+// FindMarks leaves an orphan out.
+func (s *Service) streamAnchorMarks(write *liveWrite, keys []pmdoc.MarkRef) (map[pmdoc.MarkRef]pmdoc.MarkFound, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	doc, err := s.speculationDocument(write)
+	if err != nil {
+		return nil, err
+	}
+	var found map[pmdoc.MarkRef]pmdoc.MarkFound
+	if _, _, err := s.speculateOperation(write, doc, func(txn *crdt.Transaction) error {
+		currentBlockWork().streamedPass("anchors")
+		var streamErr error
+		found, streamErr = pmdoc.StreamAnchorQuotes(txn, txn.GetXmlFragment(fragmentName), keys)
+		return streamErr
+	}); err != nil {
+		return nil, err
+	}
+	return found, nil
+}
+
+// holdsUnreadBlock reports whether tree is a sparse document holding a top-level block no read
+// filled (pmdoc.StandIn): a walk of such a tree reads none of that block's content. A stand-in
+// stands nowhere but a document's own children, so this reads those children and nothing under
+// them, and every tree outside an agent edit's batch answers false in one pass over them.
+func holdsUnreadBlock(tree *pmdoc.Node) bool {
+	if tree == nil {
+		return false
+	}
+	for _, child := range tree.Children {
+		if child.Unfilled() {
+			return true
+		}
+	}
+	return false
 }
 
 // anchorRefreshEvent builds the anchor-refresh event of anchor's row as its update leaves it: the
@@ -381,10 +446,6 @@ func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[
 	return asks, nil
 }
 
-// loadAnchorRefreshedCommentPayloads reads each comment of ids as its refresh event carries it,
-// with the name and place of the artifact its anchor is on, by id: one read each of the rows with
-// their anchors' artifacts, their mentions and their deliveries. Every id must name an anchored
-// comment.
 func loadAnchorRefreshedCommentPayloads(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.CommentEventPayload, error) {
 	payloads := make(map[string]model.CommentEventPayload, len(ids))
 	if len(ids) == 0 {
@@ -415,7 +476,6 @@ func loadAnchorRefreshedCommentPayloads(ctx context.Context, tx pgx.Tx, ids []st
 	return payloads, nil
 }
 
-// anchorArtifactPlace is the name and place of the artifact a comment's anchor is on.
 type anchorArtifactPlace struct{ name, projectKey, slug string }
 
 // loadAnchorRefreshedComments reads each comment of ids with its mentions and deliveries, by id,
@@ -507,8 +567,6 @@ func loadAnchorRefreshedComments(ctx context.Context, tx pgx.Tx, ids []string) (
 	return comments, places, nil
 }
 
-// loadAnchorRefreshedCommentMentions appends each mention of the comments of ids to its comment
-// in comments, in target order.
 func loadAnchorRefreshedCommentMentions(ctx context.Context, tx pgx.Tx, ids []string, comments map[string]model.Comment) error {
 	rows, err := tx.Query(ctx, `
 		select comment_id::text, target, delivery, resolved_session_id
@@ -536,8 +594,6 @@ func loadAnchorRefreshedCommentMentions(ctx context.Context, tx pgx.Tx, ids []st
 	return nil
 }
 
-// loadAnchorRefreshedCommentDeliveries appends each delivery of the comments of ids to its
-// comment in comments, in target and attempt order.
 func loadAnchorRefreshedCommentDeliveries(ctx context.Context, tx pgx.Tx, ids []string, comments map[string]model.Comment) error {
 	rows, err := tx.Query(ctx, `
 		select comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at

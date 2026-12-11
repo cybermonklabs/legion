@@ -71,10 +71,8 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if cause != "" {
 		return nil, 0, uploadRebuildRefused(cause)
 	}
-	// The rebuild retires every client the replaced history's state vector names. The clients an
-	// earlier rebuild retired are stored already, and the insert keeps them.
-	retired := op.fork.StateVector()
-	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
+	retired := op.doc.StateVector()
+	seed, err := encodeDocumentTreeHolding(tree, tree, op.doc.GetMap(marksMapName).Entries())
 	if err != nil {
 		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}
@@ -98,23 +96,17 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	}); err != nil {
 		return nil, 0, err
 	}
-	fork, err := op.write.reseatRebuilt(seed)
+	private, err := op.write.reseatRebuilt(seed)
 	if err != nil {
 		return nil, 0, err
 	}
-	op.fork = fork
+	op.doc = private
 	s.log().Info("dispatch: an upload past the decode cap rebuilt its document's history",
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
 		"head", report.Head, "replaced_history_clients", len(retired))
 	return seed, persistence.Version(report.Head), nil
 }
 
-// uploadRebuildRefused is the refusal of an upload past the decode cap that could not rebuild its
-// document, for cause, with the next step that cause asks for: roomOpenHere (holdRoomForRebuild's,
-// or rebuildUpload's own for a fork read warm) and roomOpenElsewhere, close the document and upload
-// again after two minutes; roomUnanswered, upload again after two minutes; roomOtherBuild, upload
-// again once the deploy has ended; and roomRebuilding (rebuildUpload's for ErrDocumentLive), read
-// the document again and upload again.
 func uploadRebuildRefused(cause string) error {
 	next := closeThenUpload
 	switch cause {
@@ -129,9 +121,6 @@ func uploadRebuildRefused(cause string) error {
 		ErrDocumentTooLarge, maxUpdateItems, cause, next)
 }
 
-// readRetiredClients is the clients the document's rebuilds retired (doc_retired_clients), read
-// through q, nil for a document no rebuild retired a client of. A client is stored as the bits of
-// its uint64 in a bigint (retiredColumn).
 func readRetiredClients(ctx context.Context, q Queryer, artifactID string) (map[crdt.ClientID]struct{}, error) {
 	rows, err := q.Query(ctx, `select client from doc_retired_clients where artifact_id = $1`, artifactID)
 	if err != nil {
@@ -155,8 +144,6 @@ func readRetiredClients(ctx context.Context, q Queryer, artifactID string) (map[
 	return retired, nil
 }
 
-// retiredColumn is retired as doc_retired_clients stores it: each client's uint64 as the bigint of
-// the same bits, in the order of the clients.
 func retiredColumn(retired crdt.StateVector) []int64 {
 	clients := slices.Sorted(maps.Keys(retired))
 	column := make([]int64, len(clients))

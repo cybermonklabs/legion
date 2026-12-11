@@ -42,16 +42,13 @@ func walk(doc *Node, visit func(n *Node, path []int, pos, end int) bool) {
 	walkNode(doc, nil, 0, sizes, 0, visit)
 }
 
-// walkNode visits node, the index'th node of the walk in pre-order, and its subtree. sizes holds
-// every visited node's size by its pre-order index, as measure records them. It returns the index of
-// the node after node's subtree, and false once a visitor has stopped the walk.
 func walkNode(node *Node, path []int, pos int, sizes []int, index int, visit func(n *Node, path []int, pos, end int) bool) (int, bool) {
 	end := pos + sizes[index]
 	if !visit(node, path, pos, end) {
 		return 0, false
 	}
 	index++
-	if isOpaqueNodeType(node.Type) {
+	if isOpaqueNode(node) {
 		return index, true
 	}
 
@@ -84,6 +81,8 @@ func measure(node *Node, sizes *[]int) int {
 	size := 0
 	switch {
 	case node == nil:
+	case node.Unfilled():
+		size = node.standInSize()
 	case isOpaqueNodeType(node.Type):
 		size = opaqueNodeSize(node.Type, node.Text)
 	default:
@@ -103,7 +102,7 @@ func measure(node *Node, sizes *[]int) int {
 // of the slice, never a wrong size.
 func walkedCount(node *Node) int {
 	count := 1
-	if node == nil || isOpaqueNodeType(node.Type) {
+	if node == nil || isOpaqueNode(node) {
 		return count
 	}
 	for _, child := range node.Children {
@@ -112,14 +111,19 @@ func walkedCount(node *Node) int {
 	return count
 }
 
+// isOpaqueNode reports whether node is one walk visits without entering its children: a node of an
+// opaque type, or an unfilled stand-in, which holds none of its block's content and stands for all
+// of it (sparse.go).
+func isOpaqueNode(node *Node) bool {
+	return node.Unfilled() || isOpaqueNodeType(node.Type)
+}
+
 // isOpaqueNodeType reports whether a node of nodeType is one walk visits without entering its
 // children, which take no position: a text run or a leaf.
 func isOpaqueNodeType(nodeType string) bool {
 	return nodeType == "text" || isLeafNodeType(nodeType)
 }
 
-// opaqueNodeSize is the size of an opaque node (isOpaqueNodeType) of nodeType holding text: a text
-// run is its text's UTF-16 length, counted without copying it (len16), a leaf one position.
 func opaqueNodeSize(nodeType, text string) int {
 	if nodeType == "text" {
 		return len16(text)

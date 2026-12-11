@@ -63,22 +63,52 @@ func BlockPointers(tree *Node) []BlockPointer {
 			}
 			held[id] = struct{}{}
 		}
-		for _, name := range manifest.pointerAttributes[node.Type] {
-			refs, _ := stringSlice(node.Attrs[name])
-			for _, ref := range refs {
-				target, canonical := text.CanonicalBlockRef(ref)
-				if !canonical {
-					continue
-				}
-				declared := typ.Attributes.Get(name)
-				pointers = append(pointers, BlockPointer{
-					Block: id, BlockType: node.Type, Attribute: name, Ref: ref, Target: target,
-					Targets: declared.Targets, Scope: declared.Scope,
-				})
-			}
-		}
+		pointers = appendBlockPointers(pointers, manifest, typ, id, node.Type, node.Attrs)
 		return true
 	})
+	return pointers
+}
+
+// BlockPointersOf is what BlockPointers lists for one typed block: each reference the `block[]`
+// attributes of attrs hold, in the order the manifest declares those attributes and the block
+// writes their values, under the block id id and the block type blockType, each with the targets
+// and the scope that type's declaration gives the attribute. A block of a type the manifest does
+// not declare, and a schema declaring no `block[]` attribute, list none. The id is taken as the
+// markdown writes it, each U+0000 as U+FFFD, which is how BlockPointers lists it.
+//
+// It parses nothing and walks no tree, so a caller holding a block's id, type and attributes -
+// the version's index, listing the pointers of the blocks a write derived - lists them with no
+// read of the document. It does not apply the document's repeated-id rule: BlockPointers lists
+// nothing for a typed block repeating the id of a typed block before it in document order, and a
+// caller listing block by block keeps the first typed holder of each id itself.
+func BlockPointersOf(id, blockType string, attrs Attrs) []BlockPointer {
+	manifest := active.Load()
+	typ, typed := manifest.types[blockType]
+	if len(manifest.linkKinds) == 0 || !typed {
+		return nil
+	}
+	return appendBlockPointers(nil, manifest, typ, nulAsReplacement(id), blockType, attrs)
+}
+
+// appendBlockPointers appends to pointers each canonical reference the `block[]` attributes of
+// attrs hold, those of a typed block of type blockType, whose declaration is typ, under the
+// block id id: a value that is no canonical block reference (ParseBlockPointerValue), and one
+// that is no list of strings, is skipped.
+func appendBlockPointers(pointers []BlockPointer, manifest *compiledManifest, typ BlockTypeSchema, id, blockType string, attrs Attrs) []BlockPointer {
+	for _, name := range manifest.pointerAttributes[blockType] {
+		refs, _ := stringSlice(attrs[name])
+		for _, ref := range refs {
+			target, canonical := text.CanonicalBlockRef(ref)
+			if !canonical {
+				continue
+			}
+			declared := typ.Attributes.Get(name)
+			pointers = append(pointers, BlockPointer{
+				Block: id, BlockType: blockType, Attribute: name, Ref: ref, Target: target,
+				Targets: declared.Targets, Scope: declared.Scope,
+			})
+		}
+	}
 	return pointers
 }
 

@@ -198,23 +198,26 @@ func (s *Service) writeDocumentAskStates(
 		return ask, wanted
 	}
 	var writes *issueAskStateWrites
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+	err := s.applyLiveWriting(ctx, artifactID, actor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
 		if current.Node() == nil {
 			// Settlement reads none of its ask blocks either (settleRoomWithin).
 			s.log().Warn("dispatch: leave the ask blocks of a document outside Proof schema as they are", "artifact", artifactID)
-			return nil
+			return pmdoc.ValidDocument{}, nil
 		}
 		var err error
 		writes, err = readIssueAskStateWrites(ctx, tx, artifactID, owner, current.Node(), given, markUnindexed, twoBuilds)
 		if err != nil || writes.empty() {
-			return err
+			return current, err
 		}
-		// The writes are made on the fork as it stands (rewriteLive), each on the block carrying its
-		// id, as settlement makes its repairs (repairLive), and each repeat on the block at its place
-		// (markRepeatedAskBlocks), all in one rewrite of the fork, whose tree is the one current read.
-		// A document none of them changes is left as it was, and applyLive writes nothing for it.
-		_, err = rewriteLive(doc, nil, writes.apply)
-		return err
+		// The writes are made on the document as the speculation holds it (rewriteInTransaction),
+		// each on the block carrying its id, as settlement makes its repairs (repairLive), and
+		// each repeat on the block at its place (markRepeatedAskBlocks), all in one rewrite. A
+		// document none of them changes is left as it was, and applyLive writes nothing for it.
+		left, err := rewriteInTransaction(txn, writes.apply)
+		if err != nil {
+			return pmdoc.ValidDocument{}, err
+		}
+		return writtenDocument(left)
 	})
 	switch {
 	case err == nil, errors.Is(err, websocket.ErrNoChanges):

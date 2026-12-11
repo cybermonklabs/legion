@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -60,10 +58,14 @@ import (
 // growth is what one write leaves a document, as refuseGrowth weighs it. The live state it leaves
 // is checked apart (refuseUndecodable), once the write has let go of the tree before it.
 type growth struct {
-	// before and after are the document's renderings before the write and after it, and unchanged
-	// whether they are the same.
 	before, after string
-	unchanged     bool
+	// beforeLayout and afterLayout are what the whole render or splice that wrote each of those
+	// renderings recorded of its top-level blocks, nil where no layout stands for it: the
+	// measure then reads each block's own weight, node count and table padding from the layout
+	// rather than parsing the document again (pmdoc.Layout.Measure, the plan's P8b), so a write
+	// weighs itself with no parse of an untouched block.
+	beforeLayout, afterLayout *pmdoc.Layout
+	unchanged                 bool
 	// margin is the margin records the write changed, and anchors the actor ids its anchor marks
 	// gained.
 	margin  *marginWatch
@@ -90,21 +92,31 @@ func refuseGrowth(g growth) error {
 		return err
 	}
 	if !g.unchanged && !g.serverState() {
-		if err := weighRendering(g.before, g.after); err != nil {
+		if err := weigh(renderingWithLayout(g.before, g.beforeLayout), renderingWithLayout(g.after, g.afterLayout)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// weighRendering is the refusal of after, a document's rendering once a write has run, against
-// before, its rendering until then (weigh).
 func weighRendering(before, after string) error {
 	return weigh(renderingOf(before), renderingOf(after))
 }
 
-// rendering is a document's rendering as weigh judges it: its length, and what an upload's parse
-// measures of it (pmdoc.MeasureDocument), which is measured only when a judgement turns on it.
+// renderingWithLayout is markdown measured from layout, the record of the render that wrote it:
+// the summed weight, node count and table padding of its blocks, which is what
+// pmdoc.MeasureDocument answers of the same markdown. A rendering with no layout is parsed whole
+// (renderingOf), as every caller outside an edit's path measures it.
+func renderingWithLayout(markdown string, layout *pmdoc.Layout) rendering {
+	if layout == nil {
+		return renderingOf(markdown)
+	}
+	return rendering{bytes: len(markdown), measured: sync.OnceValue(func() pmdoc.DocumentSize {
+		_, _, _, size := layout.Measure(markdown)
+		return size
+	})}
+}
+
 type rendering struct {
 	bytes    int
 	measured func() pmdoc.DocumentSize
@@ -156,36 +168,25 @@ const maxMarginRecordBytes = 256 << 10
 // of one, and its write (applyMargin) shares the steps that open and record an applyLive
 // operation but is weighed by this bound alone: it leaves the rendering and the anchor marks as
 // they were.
+// marginWatch is what one operation changed in the document's margin, read inside that
+// operation's own speculation (applyMargin): was and now are the record each key the operation
+// wrote held before and after it, and held is the text the whole margin holds after it, read
+// there and 0 where no record grew, since only a margin that grew can be refused by its bound.
+// The speculation's rollback puts the old records back, so every value here is read before it.
 type marginWatch struct {
-	marks *crdt.YMap
-	was   map[string]any
+	was, now map[string]any
+	held     int
 }
 
-// watchMargin records the margin records the writes fork takes next change, until stop.
-func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
-	watch = &marginWatch{marks: fork.GetMap(marksMapName)}
-	stop = watch.marks.Observe(func(event crdt.YMapEvent) {
-		for key, change := range event.Keys {
-			if _, seen := watch.was[key]; seen {
-				continue
-			}
-			if watch.was == nil {
-				watch.was = map[string]any{}
-			}
-			watch.was[key] = change.OldValue
-		}
-	})
-	return watch, stop
-}
-
-// refusal is the refusal of a write that leaves a margin record it changed holding more than
-// maxMarginRecordBytes of text and more than it held, or the margin holding more than
-// maxMarginBytes and more than it held, or nil. A write that changes no record weighs nothing here.
+// refusal is the margin bound's refusal of what the operation wrote, or nil. An operation that
+// wrote no margin record has no watch at all, and refuses nothing.
 func (w *marginWatch) refusal() error {
+	if w == nil {
+		return nil
+	}
 	grew := 0
 	for key, was := range w.was {
-		now, _ := w.marks.Get(key)
-		text, wasText := marginText(now), marginText(was)
+		text, wasText := marginText(w.now[key]), marginText(was)
 		if text > maxMarginRecordBytes && text > wasText {
 			return fmt.Errorf("%w: a comment's margin record - its body, its replies and its suggestion's replacement - holds at most %s (%d bytes) of text, and this change would make one hold %d bytes (it held %d); shorten the comment or the suggestion, or start a new thread",
 				ErrDocumentTooLarge, binarySize(maxMarginRecordBytes), maxMarginRecordBytes, text, wasText)
@@ -195,11 +196,9 @@ func (w *marginWatch) refusal() error {
 	if grew <= 0 {
 		return nil
 	}
-	held := 0
-	w.marks.ForEach(func(_ string, record any) { held += marginText(record) })
-	if held > maxMarginBytes {
+	if w.held > maxMarginBytes {
 		return fmt.Errorf("%w: a document's margin holds at most %s (%d bytes) of comment and suggestion text, and this change would make it hold %d bytes (it held %d); shorten the comment or the suggestion. A document keeps every comment it has had, so one whose margin is full takes more once it is split",
-			ErrDocumentTooLarge, binarySize(maxMarginBytes), maxMarginBytes, held, held-grew)
+			ErrDocumentTooLarge, binarySize(maxMarginBytes), maxMarginBytes, w.held, w.held-grew)
 	}
 	return nil
 }
@@ -214,16 +213,34 @@ const maxAnchorBytes = maxMarginBytes
 // anchorWatch is a write's document tree before it and after it, whose anchor marks refusal
 // weighs. before is nil for a write that repairs a tree outside the schema (applyLive), whose marks
 // are weighed as a new document's would be: against none.
-type anchorWatch struct{ before, after *pmdoc.Node }
+//
+// An agent edit reads only the blocks it touches, so a walk of its trees would see the marks of
+// those blocks alone. Such a batch hands the two sums its token passes read instead
+// (anchorMarkSum, pmdoc.StreamDocumentTokenAndMarks), which are the sums anchorText takes of the
+// whole document, and leaves the trees nil.
+type anchorWatch struct {
+	before, after *pmdoc.Node
+	// beforeSum and afterSum are the sums the token passes read, and summed says they are the
+	// ones to weigh.
+	beforeSum, afterSum int
+	summed              bool
+}
 
-// refusal is the refusal of a write that leaves the anchor marks of the document holding more than
-// maxAnchorBytes of text and more than they held, or nil.
+// text is the anchor-mark text of the document tree stands for: the sum the token pass read for
+// a sparse batch, and a walk of the tree otherwise.
+func (w anchorWatch) text(tree *pmdoc.Node, sum int) int {
+	if w.summed {
+		return sum
+	}
+	return anchorText(tree)
+}
+
 func (w anchorWatch) refusal() error {
-	held := anchorText(w.after)
+	held := w.text(w.after, w.afterSum)
 	if held <= maxAnchorBytes {
 		return nil
 	}
-	was := anchorText(w.before)
+	was := w.text(w.before, w.beforeSum)
 	if held <= was {
 		return nil
 	}
@@ -231,9 +248,31 @@ func (w anchorWatch) refusal() error {
 		ErrDocumentTooLarge, binarySize(maxAnchorBytes), maxAnchorBytes, held, was)
 }
 
-// anchorText is the text the anchor marks on tree's text carry: every string in each comment's,
-// suggestion's and ask's mark, counted once however many texts the mark covers. No tree carries
-// none.
+// anchorMarkSum is a visitor for the document token's streaming pass that sums what anchorText
+// sums over a tree: the text of the attributes of the first occurrence of each comment, ask and
+// suggestion mark identity. It keeps a key for each identity it has seen and nothing of the
+// document's text.
+func anchorMarkSum() (visit pmdoc.MarkVisitor, sum func() int) {
+	seen := map[string]bool{}
+	text := 0
+	return func(markType string, attrs pmdoc.Attrs) {
+			switch MarkKind(markType) {
+			case MarkAsk, MarkComment, MarkSuggestion:
+			default:
+				return
+			}
+			id, _ := attrs["id"].(string)
+			key := markType + "\x00" + id
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+			text += textIn(map[string]any(attrs))
+		}, func() int {
+			return text
+		}
+}
+
 func anchorText(tree *pmdoc.Node) int {
 	seen := map[string]bool{}
 	text := 0
@@ -255,8 +294,6 @@ func anchorText(tree *pmdoc.Node) int {
 	return text
 }
 
-// binarySize is bytes as a refusal names a bound: in mebibytes or kibibytes where it is a whole
-// number of them.
 func binarySize(bytes int) string {
 	switch {
 	case bytes%(1<<20) == 0:
@@ -286,7 +323,6 @@ func marginText(record any) int {
 	return text
 }
 
-// textIn is the length of every string in value, at any depth.
 func textIn(value any) int {
 	text := 0
 	switch value := value.(type) {
@@ -304,9 +340,6 @@ func textIn(value any) int {
 	return text
 }
 
-// heavier reports whether after makes more elements than before, as an upload's parse counts them.
-// Markdown whose parse stopped at the guard makes more than any the parse read whole, and two that
-// both stopped are compared by their bytes, all either measure says of them.
 func heavier(before, after pmdoc.DocumentSize) bool {
 	switch {
 	case after.Counted && before.Counted:
@@ -320,8 +353,6 @@ func heavier(before, after pmdoc.DocumentSize) bool {
 	}
 }
 
-// elements is how many elements size names: its count, or more than the limit where the parse
-// stopped at the guard.
 func elements(size pmdoc.DocumentSize) string {
 	if size.Counted {
 		return fmt.Sprint(size.Elements)
@@ -329,25 +360,22 @@ func elements(size pmdoc.DocumentSize) string {
 	return fmt.Sprintf("more than %d", pmdoc.MaxDocumentElements)
 }
 
-// refuseUndecodable is the refusal of a write that leaves fork, its transaction's copy of the live
-// document, a state ygo could not decode as one update, or nil. ygo decodes at most maxUpdateItems
-// structs in one update, and each struct takes at least one clock tick, so a state whose clocks sum
-// to no more than that is not decoded. A state past the cap is refused whether or not the write
-// grew the document: storing it would leave every read unable to load it. An upload's state past
-// the cap is stored as a fresh history instead, unless a room of the document may be open in a
-// case holdRoomForRebuild names (recordLiveOperation, rebuildUpload).
-func refuseUndecodable(fork *crdt.Doc) error {
-	var clocks uint64
-	for _, clock := range fork.StateVector() {
-		clocks += clock
-	}
-	if clocks <= maxUpdateItems {
+// refuseUndecodable is the refusal of a write that leaves the document a state ygo could not
+// decode as one update, or nil. read is what the write's own speculation read of the state it
+// left (speculation): ygo decodes at most maxUpdateItems structs in one update, and each struct
+// takes at least one clock tick, so a state whose clocks sum to no more than that is not
+// decoded. Past that sum the verdict is the number of structs the document's full encode would
+// write, which the speculation reports without encoding anything
+// (crdt.WithEncodeStructCount): ygo refuses an update of more than maxUpdateItems structs, so
+// that count against the cap is the decode's own verdict, with no encode, decode or copy. A
+// state past the cap is refused whether or not the write grew the document: storing it would
+// leave every read unable to load it. An upload's state past the cap is stored as a fresh
+// history instead, unless a room of the document may be open in a case holdRoomForRebuild names
+// (recordLiveOperation, rebuildUpload).
+func refuseUndecodable(read speculation) error {
+	if read.clocks <= maxUpdateItems || read.structs <= maxUpdateItems {
 		return nil
 	}
-	state := crdt.EncodeStateAsUpdateV1(fork, nil)
-	if err := crdt.ApplyUpdateV1(newDocumentCopy(), state, nil); err != nil {
-		return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
-			ErrDocumentTooLarge, maxUpdateItems)
-	}
-	return nil
+	return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
+		ErrDocumentTooLarge, maxUpdateItems)
 }

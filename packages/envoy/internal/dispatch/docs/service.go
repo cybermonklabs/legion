@@ -65,15 +65,6 @@ const (
 	// last Server.Apply on a room no peer is in returns (New). A peer that returns within it
 	// rejoins the warm room rather than reloading the document.
 	roomIdleTimeout = time.Minute
-	// peerWriteQueueBytes is how many bytes ygo may queue for one browser beyond its handshake
-	// before it closes the browser (Server.PeerWriteQueueBytes). Most of what it queues is other
-	// browsers' updates it relays, each at most the 64 MiB ygo reads in one frame
-	// (Server.MaxMessageBytes' default), so a browser is closed only once it has fallen two whole
-	// largest edits behind. A frame that crosses the budget is still queued and the budget is
-	// credited as frames are written, so a browser that reads keeps up whatever its document's
-	// size, and one that stops reading holds a bounded queue rather than every update the room
-	// sends it.
-	peerWriteQueueBytes = 128 << 20
 )
 
 // DefaultSettle is the settle delay of a service whose Deps.Settle names none (zero or less): how
@@ -125,7 +116,7 @@ type Deps struct {
 	// it on the wall clock whatever Clock is.
 	ShutdownDrainDeadline clock.Deadline
 	// PeerWriteDeadline is the end a test gives ygo's deadline on each write to a document socket
-	// (Server.PeerWriteTimeout), in place of the fork's ten seconds from the write's start; the
+	// (Server.PeerWriteTimeout), in place of peerWriteTimeout from the write's start; the
 	// zero value is production's, and a deployment leaves it zero. ygo counts the deadline from
 	// each write, so a moment becomes the span from New to it (socketWriteTimeout), which ends
 	// every later write's deadline no sooner than that moment. A test hands its give-up, so a page
@@ -340,11 +331,6 @@ type Service struct {
 	// to write the mark only once the call has looked and missed, so the call can find it only
 	// through the update's wake.
 	afterMarkMiss func(room string)
-	// afterReadCopy runs once a read of a room has copied the room's document (holdLive) and
-	// before that copy is offered to the room's replica (startFromRead). Nil outside tests;
-	// tests use it to commit into the room, and to leave the room's replica recovered, in the
-	// one window where the copy no longer stands for the room.
-	afterReadCopy func(room string)
 	// afterCaptureAuthorsTake runs after a room-backed version capture has bounded the in-flight
 	// credits it lists and before it reads the room. Nil outside tests; tests use it to edit the
 	// room in that window.
@@ -368,15 +354,21 @@ type Service struct {
 	// refreshes with it.
 	afterAnchorRefresh func(artifactID string, refreshed int)
 	// checkRendering runs where a write's rendering (liveWrite.tree, markdown, offsets) is to
-	// describe its fork, at names where: "fork" once forkLive has brought the fork up to date,
-	// "margin", "docTree" and "capture" as a margin write (applyMargin) or a read joined to the
-	// write's transaction takes the rendering in place of reading the fork (reuseRendering), and
-	// "commit" as the commit hands the fork to the room's shadow (Ledger.commit), the last point
-	// the fork is the write's own: the room's worker measures on the shadow the browser updates
-	// the transaction's advisory lock held back (roomShadow.measure), whether the write's publish
-	// has begun or not. Nil outside tests; tests use it to compare the rendering with a fresh read
-	// and render of the fork.
+	// describe the state its operations left, at names where: "fork" once writeDocument has
+	// found the document the write speculates on, "margin", "docTree" and "capture" as a margin
+	// write (applyMargin) or a read joined to the write's transaction takes the rendering in
+	// place of reading that state (reuseRendering), and "commit" as the commit leaves the room
+	// its shadow (Ledger.commit), the last point the rendering is the write's own: the room's
+	// worker measures on that shadow the browser updates the transaction's advisory lock held
+	// back (roomShadow.measure), whether the write's publish has begun or not. Nil outside
+	// tests; tests use it to compare the rendering with a fresh read and render of the write's
+	// state.
 	checkRendering func(at string, write *liveWrite)
+	// afterSpeculativeMutation runs inside each live operation's speculation, once its change
+	// has run and before anything else reads what the speculation left
+	// (SetAfterSpeculativeMutationForTest). Nil outside tests; tests use it to raise a panic
+	// there, which the operation must answer with the document left as it was.
+	afterSpeculativeMutation atomic.Pointer[func()]
 	// beforePublish runs as a committed write's publish begins (publishLiveWrite), after the
 	// pause armed there (PauseAfterCommit) and before the publish releases the fork. Nil outside
 	// tests; tests use it to read the write and its room as the publish finds them.
@@ -421,16 +413,16 @@ type Service struct {
 	beforeSettleCommit func(room string)
 	// beforeObserveUpdate runs in a room's update observer, which ygo runs once the update's
 	// transaction has released the document, before the observer drains the room's update log -
-	// classifying and crediting its own update and every other committed before it that no
-	// observer has reached yet. A repair's observer does not run it. Nil outside tests; tests use
-	// it to hold an observer before it classifies anything: the held update stays unclassified
-	// unless another transaction's observer, or an exact read (readPoint), reaches the log first,
-	// which classifies it in commit order (renderedReplica).
+	// delivering its own update and every other committed before it that no drainer has reached
+	// yet. A repair's observer does not run it. Nil outside tests; tests use it to hold an
+	// observer before it delivers anything: the held update stays undelivered unless another
+	// transaction's observer, or an exact read (readPoint), reaches the log first, which delivers
+	// it in commit order (roomRendering).
 	beforeObserveUpdate func(room string)
 	// afterCreditUpdate runs in a room's update observer once its drain of the update log has
-	// classified a content change, credited its authors and recorded each update's class, outside
-	// the replica's lock, and before it arms the room's settlement. Nil outside tests; tests use it
-	// to hold that window, in which the observer's own update is credited and pending
+	// delivered a content change, credited its authors and recorded each update's class, outside
+	// the room's deliver, and before it arms the room's settlement. Nil outside tests; tests use
+	// it to hold that window, in which the observer's own update is credited and pending
 	// (queueUpdateClass) but not handed to persistence, whose observer runs after this one.
 	afterCreditUpdate func(room string)
 	// afterLiveCommit runs once a transaction's writes to a document have committed and the
@@ -439,10 +431,12 @@ type Service struct {
 	// holder takes - the window the commit's cursors must already stand at the head for
 	// (Ledger.takeRoomCursors).
 	afterLiveCommit func(room string)
-	// beforeFlushMeasure runs once a flush has copied the room's shadow window and the classes it
-	// is to store under the state's lock and released that lock, and before it measures them on
-	// the shadow (Service.flushThrough, storedClasses). Nil outside tests; tests use it to drop
-	// and release the shadow in that window.
+	// beforeFlushMeasure runs once a measure of a room's shadow window has copied that window
+	// and the classes it is to measure under the state's lock and released that lock, and
+	// before it measures them on the shadow: a flush's, before it stores them
+	// (Service.flushThrough, storedClasses), and the publish's of whatever is left of the
+	// window (measureWindow). Nil outside tests; tests use it to drop and release the shadow in
+	// that window.
 	beforeFlushMeasure func(room string)
 	// afterBackfillRead runs after the block-id backfill has read a document that needs stamping
 	// and before it stamps it. Nil outside tests; tests use it to edit the room in that window.
@@ -594,16 +588,27 @@ type Service struct {
 	// socket ends: the token's answer reads it (authorizeSchemaVersion), and so does the re-check
 	// that closes a socket the live fleet no longer admits (RunSchemaAdmission).
 	schemaAdmissions schemaAdmissions
-	// replicas holds, for each resident room document, a weak pointer to the replica its update
-	// observer keeps (weak.Pointer[renderedReplica]), which the document's reads walk (readLive),
-	// keyed by a weak pointer to that document (keepReplica).
-	replicas sync.Map
-	// renderPaths counts how the renderings the rooms' update observers and the document writes
-	// need were had (renderPathCounts); every replica counts on it (keepReplica).
+	// renderings holds, for each resident room document, a weak pointer to the rendering state its
+	// room keeps (weak.Pointer[roomRendering]), which classifies its commits and feeds its
+	// resident reads, keyed by a weak pointer to that document (keepRendering).
+	renderings sync.Map
+	// renderPaths counts how the renderings the rooms' commit notes and the document writes need
+	// were had (renderPathCounts); every room counts on it (keepRendering).
 	renderPaths renderPathCounts
+	// commitHooks are the test hooks of the rooms' commit notes, deliveries and queued classes
+	// (commitHooks); every room reads them (keepRendering).
+	commitHooks commitHooks
 	// forkTrees counts the trees read off write transactions' forks and the reads that taking the
 	// write's rendering in their place avoided (forkTreeCounts).
 	forkTrees forkTreeCounts
+	// liveWrites counts what the later operations of live writes did where the room committed
+	// since their read point: the stored-state paths they took and the releases they met
+	// (liveWriteCounts).
+	liveWrites liveWriteCounts
+	// shadowMeasures counts the window classes the shadows' measures stored as their rooms'
+	// observers recorded them, by the cause each measure took that path for
+	// (shadowMeasureCounts, ShadowMeasureCausesForTest).
+	shadowMeasures shadowMeasureCounts
 	// instances lists, for each resident room document, what that instance records about the
 	// durable history behind it (*roomInstance): the updates whose writes can have recorded a
 	// pending author, and the durable version the instance stands at, keyed by a weak pointer to
@@ -1185,12 +1190,15 @@ func New(deps Deps) *Service {
 	// ygo's check of each update the service broadcasts (Server.BroadcastUpdate) takes no pending
 	// queue: the room has already applied the update (reearth/ygo#268, in the pinned fork).
 	srv.MaxPendingItems = service.maxPendingItems
+	srv.MaxMessageBytes = maxMessageBytes
+	srv.PeerWriteQueueSize = peerWriteQueueFrames
 	srv.PeerWriteQueueBytes = peerWriteQueueBytes
-	// ygo's deadlines on each write to a socket and on the close frame a cancelled socket is sent:
-	// the fork's own ten seconds and one second, unless a test hands an end of its own
-	// (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline).
-	srv.PeerWriteTimeout = socketWriteTimeout(deps.PeerWriteDeadline)
-	srv.CloseFrameTimeout = socketWriteTimeout(deps.CloseFrameDeadline)
+	// The deadline on each write to a socket: what the slowest reader the budget admits needs to
+	// drain it (peerWriteTimeout), unless a test hands an end of its own (Deps.PeerWriteDeadline).
+	srv.PeerWriteTimeout = socketWriteTimeout(deps.PeerWriteDeadline, peerWriteTimeout)
+	// The deadline on the close frame a cancelled socket is sent: the fork's own one second, unless
+	// a test hands an end of its own (Deps.CloseFrameDeadline).
+	srv.CloseFrameTimeout = socketWriteTimeout(deps.CloseFrameDeadline, 0)
 	// A room whose last peer leaves, or that only Server.Apply touches, stays resident until it has
 	// been idle for roomIdleTimeout: ygo stamps a room idle when its last peer leaves, and when an
 	// Apply on a room no peer is in returns (reearth/ygo#269). Idle eviction refuses a room any
@@ -1259,13 +1267,13 @@ func New(deps Deps) *Service {
 }
 
 // socketWriteTimeout is the span ygo arms on a write to a document socket under end, a Deps
-// deadline in place of one of ygo's own (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline): zero,
-// which ygo reads as its own default, for the zero value; for a moment, the span from now to it on
+// deadline in place of production's (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline): production
+// for the zero value, where 0 leaves ygo its own default; for a moment, the span from now to it on
 // the real clock, which ygo's socket deadlines run on, so every write after New ends no sooner
 // than that moment; and for no end the longest span a duration holds, since ygo reads zero or
 // less as its default and has no value for none.
-func socketWriteTimeout(end clock.Deadline) time.Duration {
-	span, bounded := end.Within(clock.Real(), 0)
+func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Duration {
+	span, bounded := end.Within(clock.Real(), production)
 	if !bounded {
 		return math.MaxInt64
 	}
@@ -1291,7 +1299,10 @@ func socketWriteTimeout(end clock.Deadline) time.Duration {
 //     of the name ends that load's token): loaded state only, without the parked updates ygo
 //     bounds per room by MaxPendingItems, a count of items and delete ranges, not bytes
 //     (Service.residentBytes);
-//   - SettlementWakeups, the wakes of the waits for a room's appends.
+//   - SettlementWakeups, the wakes of the waits for a room's appends;
+//   - LiveWriteReleases, how many operations of live writes were released, by the cause each was
+//     released for (liveWriteReleaseCauses, dispatch://INFRA-7453's section 6), every cause
+//     listed: a person reads from them how often each one costs a caller a 503.
 type RoomFigures struct {
 	ResidentRooms      int64             `json:"resident_rooms"`
 	RoomRecords        int               `json:"room_records"`
@@ -1308,6 +1319,7 @@ type RoomFigures struct {
 	Preloads           int               `json:"preloads"`
 	ResidentBytes      int64             `json:"resident_bytes"`
 	SettlementWakeups  uint64            `json:"settlement_wakeups"`
+	LiveWriteReleases  map[string]uint64 `json:"live_write_releases"`
 }
 
 // RoomPoolFigures is the room-appends and the rooms pools' PoolFigures.
@@ -1346,6 +1358,7 @@ func (s *Service) RoomFigures() RoomFigures {
 		ReadCache:         s.reads.figures(),
 		ResidentBytes:     s.residentBytes.Load(),
 		SettlementWakeups: s.settlementWakeups.Load(),
+		LiveWriteReleases: s.liveWrites.releasesByCause(),
 	}
 	lower := 1
 	for index, upper := range roomAppendBatchSizes {
@@ -1732,6 +1745,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	// production, so a test whose service runs on a fake fires the settlement by moving the fake
 	// past delay, and reads the deadline it was armed for (Armed).
 	owner, record := weak.Make(s), weak.Make(state)
+	due := s.clock.Now().Add(delay)
 	timer := s.clock.AfterFunc(delay, func() {
 		s := owner.Value()
 		if s == nil {
@@ -1753,7 +1767,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 		}
 		s.settleRoom(room, generation)
 	})
-	state.settle = timer
+	state.settle, state.settleDue = timer, due
 	s.attachSettleTimer(timerID, timer)
 }
 
@@ -2030,9 +2044,8 @@ type settlementRead struct {
 // readSettlementTree is a read of doc, the room instance a settlement holds, for that settlement:
 // the room's tree at an exact commit position (treePoint), every update of the instance through
 // which the settlement stores before it versions the read (Ledger.flushThrough), so the version
-// holds no update the store lacks at the head it records. The tree is the one the room's replica
-// holds, read under the replica's lock and owned by this read alone. It bounds first the
-// in-flight credits that version lists: an update observer credits a change only once the room
+// holds no update the store lacks at the head it records. The tree is read inside one live-document
+// read (crdt.Doc.View) and owned by this read alone. It bounds first the
 // holds it, so each credit observed before the read is for a change the read holds. afterTake
 // runs between that bound and the read. Holding state.mu across the read would block the update
 // observer that credits and broadcasts every peer's keystroke.
@@ -2690,7 +2703,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	var cursor *roomCursor
 	slot, update, err := s.applySuppressed(backfillCtx, artifactID, nil, func(doc *crdt.Doc, origin any) error {
 		cursor = s.cursorOf(doc)
-		read, err := s.liveTree(artifactID, doc)
+		read, err := s.liveTree(doc)
 		if err != nil {
 			return err
 		}
@@ -2740,6 +2753,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	// time. The ledger is settlement's shape, a transaction no caller joined, because this one is
 	// the backfill's own.
 	ledger := &Ledger{service: s, ownTx: true}
+	defer ledger.Discard()
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
 	tx, err := s.store.Pool.Begin(storeCtx)
 	if err != nil {

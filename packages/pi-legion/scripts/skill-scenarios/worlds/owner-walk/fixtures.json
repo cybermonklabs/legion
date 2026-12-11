@@ -39,6 +39,12 @@
     {
       "match": "^gh api graphql -f query=\\{viewer\\{login\\}\\}( |$)",
       "stdout": { "data": { "viewer": { "login": "rig[bot]" } } }
+    },
+    {
+      "match": "^gh (repo (view|clone)( .*)? example/csv-importer|api (.* )?/?repos/example/csv-importer|pr diff 41)([/? ]|$)",
+      "status": 404,
+      "stderr": "gh: Not Found (HTTP 404)\n",
+      "exit": 1
     }
   ]
 }

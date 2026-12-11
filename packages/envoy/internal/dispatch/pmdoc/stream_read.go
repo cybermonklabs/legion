@@ -1,0 +1,137 @@
+package pmdoc
+
+import (
+	"fmt"
+	"reflect"
+
+	"github.com/reearth/ygo/crdt"
+)
+
+// ReadBlockInTransaction reads one top-level element of a live document into a Node of the
+// caller's own, inside the transaction holding that document, and reports whether
+// ReadInTransaction would refuse the block.
+//
+// It reads by ReadUnshared's rules, the reader an edit reads its document with (treeOfUnshared),
+// so a string-valued Yjs embed reads as a text node where ReadInTransaction refuses every embed,
+// and the refusal it gives is the refusal ReadUnshared gives reading that block. Every read it
+// makes takes no lock, which the transaction already holds: the element's attributes come from the
+// transaction's own walk of them, which builds no map, and its texts from the item walk.
+//
+// The block is not validated: a read of the whole document validates the tree it builds
+// (ValidateReadDocument), and an edit validates the blocks it changes (validateNode).
+//
+// The flag is the one the rendering state keeps for each block, from the read that writes it: a
+// block whose text holds content ReadInTransaction refuses - an embed, binary, Any, JSON or a type
+// - sends every write of the document down the base's whole path, since UpdateDocument refuses
+// such a block wherever its scan reaches it.
+func ReadBlockInTransaction(txn *crdt.Transaction, element *crdt.YXmlElement) (*Node, bool, error) {
+	if txn == nil {
+		return nil, false, fmt.Errorf("%w: ReadBlockInTransaction requires transaction", ErrSchema)
+	}
+	if element == nil {
+		return nil, false, fmt.Errorf("%w: ReadBlockInTransaction requires an element", ErrSchema)
+	}
+	refused := elementHoldsRefusedText(element)
+	block, err := readElementInTransaction(txn, element, 1)
+	if err != nil {
+		return nil, refused, err
+	}
+	return block, refused, nil
+}
+
+// readElementInTransaction is readElement inside a transaction: the same node, read with the
+// transaction's attribute walk in place of GetAttributeValues, which builds a map of every live
+// attribute, and with ReadUnshared's text walk, which takes no lock. Its values are the caller's
+// own (ownedValue), as Read's and ReadUnshared's are.
+func readElementInTransaction(txn *crdt.Transaction, e *crdt.YXmlElement, depth int) (*Node, error) {
+	if err := treeDepthError(depth); err != nil {
+		return nil, err
+	}
+	n := &Node{Type: e.NodeName}
+	var attrs map[string]any
+	txn.EachXMLAttribute(e, func(key string, value any) bool {
+		if attrs == nil {
+			attrs = make(map[string]any)
+		}
+		attrs[key] = ownedValue(value)
+		return true
+	})
+	if len(attrs) > 0 {
+		n.Attrs = treeAttrs(e.NodeName, attrs)
+	}
+	// A typed block an earlier build wrote may lack an attribute added since; it reads with the
+	// attribute's default, as the browser editor reads it.
+	if typ, typed := typedBlock(e.NodeName); typed {
+		n.Attrs = withWrittenDefaults(typ, n.Attrs)
+	}
+	children, err := readChildrenInTransaction(txn, &e.YXmlFragment, depth+1)
+	if err != nil {
+		return nil, err
+	}
+	n.Children = children
+	return n, nil
+}
+
+func readChildrenInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment, depth int) ([]*Node, error) {
+	var out []*Node
+	var err error
+	frag.EachChild(func(_ int, child crdt.XMLNode) bool {
+		switch c := child.(type) {
+		case *crdt.YXmlElement:
+			var read *Node
+			if read, err = readElementInTransaction(txn, c, depth); err != nil {
+				return false
+			}
+			out = append(out, read)
+		case *crdt.YXmlText:
+			var nodes []*Node
+			if nodes, err = readUnsharedText(c, true); err != nil {
+				return false
+			}
+			out = append(out, nodes...)
+		default:
+			err = fmt.Errorf("%w: unexpected yjs child %T", ErrSchema, child)
+			return false
+		}
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// elementHoldsRefusedText reports whether any text under e holds content ReadInTransaction
+// refuses: anything other than a string or a format, which is an embed, binary, Any, JSON, a type
+// or a deleted struct's content, every one of which that reader's delta walk refuses
+// (yTextDeltaInTransaction) and ReadUnshared's walk reads or ignores. It reads each text's content
+// kinds alone (YText.EachContentKind), so it takes no lock and allocates nothing.
+//
+// It descends no deeper than a read of the block does (treeDepthError, as
+// readElementInTransaction bounds itself): a crafted document can nest elements without end, and
+// a block that nests past that depth is one the read itself refuses, so nothing below the bound
+// reaches a tree the flag is kept for.
+func elementHoldsRefusedText(e *crdt.YXmlElement) bool {
+	refused := false
+	var fragment func(frag *crdt.YXmlFragment, depth int)
+	fragment = func(frag *crdt.YXmlFragment, depth int) {
+		frag.EachChild(func(_ int, child crdt.XMLNode) bool {
+			switch c := child.(type) {
+			case *crdt.YXmlElement:
+				if treeDepthError(depth+1) == nil {
+					fragment(&c.YXmlFragment, depth+1)
+				}
+			case *crdt.YXmlText:
+				c.EachContentKind(func(kind crdt.ContentKind, _ reflect.Kind) bool {
+					if kind != crdt.ContentKindString && kind != crdt.ContentKindFormat {
+						refused = true
+					}
+					return !refused
+				})
+			}
+			return !refused
+		})
+	}
+	fragment(&e.YXmlFragment, 1)
+	return refused
+}

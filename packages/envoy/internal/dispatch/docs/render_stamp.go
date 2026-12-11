@@ -1,8 +1,5 @@
 package docs
 
-// A version's render stamp: what a version write records of the state its markdown was rendered
-// from, and the text read that serves that markdown rather than rendering the document again.
-
 import (
 	"context"
 	"fmt"
@@ -50,18 +47,24 @@ const RenderStampValues = `(select version from head),
 			where u.artifact_id = $1 and u.version = (select version from head))`
 
 // renderStampOf is the stamp a version write of tree stores: the tree's document token and this
-// build's renderer version. A nil tree, or one holding a value no token encodes (nodeToken), is
-// the empty stamp, which stores neither and reads as an unstamped version does; the warning of
-// such a tree goes to logger, the writing service's (logTo).
-func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) RenderStamp {
+// build's renderer version. token is that token where the write encoded it already
+// (renderedTree.token) - an agent edit's batch takes its own verdict from that very encoding
+// (editBatch.outcome), so the stamp encodes no tree a third time - and "" where this must
+// encode it. A nil tree, or one holding a value no token encodes (nodeToken), is the empty
+// stamp, which stores neither and reads as an unstamped version does; the warning of such a
+// tree goes to logger, the writing service's (logTo).
+func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node, token string) RenderStamp {
 	if tree == nil {
 		return RenderStamp{}
 	}
-	token, err := nodeToken(tree)
-	if err != nil {
-		logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
-			"artifact", artifactID, "error", err)
-		return RenderStamp{}
+	if token == "" {
+		encoded, err := nodeToken(tree)
+		if err != nil {
+			logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
+				"artifact", artifactID, "error", err)
+			return RenderStamp{}
+		}
+		token = encoded
 	}
 	renderer := pmdoc.RendererVersion
 	return RenderStamp{Token: &token, Renderer: &renderer}
@@ -79,7 +82,7 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	if rendered.tree == nil || rendered.markdown != markdown {
 		return RenderStamp{}
 	}
-	return renderStampOf(l.logger(), artifactID, rendered.tree)
+	return renderStampOf(l.logger(), artifactID, rendered.tree, rendered.token)
 }
 
 // storedVersionSQL reads, for the room $1 names, everything a stored text read weighs, in one

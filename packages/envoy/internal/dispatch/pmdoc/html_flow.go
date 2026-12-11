@@ -54,9 +54,6 @@ func recordHTMLFlowLine(kind ast.HTMLBlockType, continued bool, start int, pc pa
 	recorded[start] = kind
 }
 
-// htmlFlowLines is which kind of block of HTML the browser editor's parser opens on each paragraph
-// line it reads as opening one, by where that line starts, recorded on the document node stands in
-// (htmlFlowLinesAttr), or nil where the document holds none.
 func htmlFlowLines(node ast.Node) map[int]ast.HTMLBlockType {
 	for node.Parent() != nil {
 		node = node.Parent()
@@ -178,8 +175,6 @@ func readAloneBeforeABlankLine(node ast.Node) bool {
 func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
 	indent, position := 0, 0
 	for ; position < len(line); position++ {
-		// A tab spans the columns to the next multiple of four from where it stands, which is
-		// goldmark's util.IndentWidth over the bytes a caller holds.
 		if line[position] == ' ' {
 			indent++
 		} else if line[position] == '\t' {
@@ -231,8 +226,6 @@ func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
 	for char := next(); isASCIILetter(char) || char >= '0' && char <= '9' || char == '-'; char = next() {
 		index++
 	}
-	// The name ends at the line's end, a slash, a `>`, a space or a tab, and ends the tag
-	// nowhere else.
 	if char := next(); char != 0 && char != '/' && char != '>' && !htmlSpace(char) {
 		return 0
 	}
@@ -283,6 +276,41 @@ func htmlBlockStart(line string, interrupt bool) bool {
 	return kind != 0 && !(interrupt && kind == ast.HTMLBlockType7)
 }
 
+// HTMLBlockStartOutlivingABlankLine is the kind of block of HTML value opens at the start of one
+// of its lines and no blank line ends: 1 for an opening `<pre>`, `<script>`, `<style>` or
+// `<textarea>` tag, 2 for `<!--`, 3 for `<?`, 4 for `<!` and an ASCII letter and 5 for
+// `<![CDATA[`, as CommonMark numbers the seven kinds of block of HTML, and 0 where it opens none
+// of them. A block of one of those kinds runs to an end marker of its own (`</pre>`, `-->`, `?>`,
+// `>`, `]]>`) and takes every line up to it, blank lines among them, where a block of kind 6 or of
+// kind 7 ends at the first blank line. So a block of a document holding such a start can read
+// back by itself and still change how the block after it reads (NarrowedVerbatimBlocks), which is
+// what a caller counting them asks.
+//
+// It answers the start alone and says nothing of where the block ends: a value holding `<pre>` and
+// `</pre>` answers 1 as one holding `<pre>` by itself does. value is read as markdown lines, each
+// from its own start, which is where a block of HTML opens, and the first line opening one of
+// those kinds gives the answer. A caller reading an inline HTML node's value, which the renderer
+// writes wherever the node stands (VerbatimTextCause), so learns whether that value opens such a
+// block where it lands at the start of a line, and a caller reading a block's own rendering
+// whether the block holds one.
+//
+// It is the package's one reading of that grammar (htmlFlowKind), the reading the reader refuses a
+// line by and the writer escapes a `<` by.
+func HTMLBlockStartOutlivingABlankLine(value string) int {
+	for line := value; line != ""; {
+		switch kind := htmlFlowKind(line, 0); kind {
+		case ast.HTMLBlockType1, ast.HTMLBlockType2, ast.HTMLBlockType3, ast.HTMLBlockType4, ast.HTMLBlockType5:
+			return int(kind)
+		}
+		end := htmlLineEnd(line)
+		if end < 0 {
+			return 0
+		}
+		line = line[end+1:]
+	}
+	return 0
+}
+
 // completeAttributes reads a complete opening tag's attributes from line[*at] on, state by state
 // as micromark's html-flow does (completeAttributeNameBefore and the states after it), up to the
 // tag's `>`: it leaves *at there, or at a character that is not `>`, which no complete tag holds,
@@ -308,7 +336,6 @@ func completeAttributes[T string | []byte](line T, at *int) bool {
 		case nameBefore:
 			switch {
 			case current == '/':
-				// The tag's own closing slash: only a `>` may follow it.
 				*at++
 				return true
 			case nameStart(current):
@@ -384,7 +411,6 @@ func htmlLineEnd[T string | []byte](line T) int {
 	return -1
 }
 
-// htmlOpensWith reports whether line opens with prefix.
 func htmlOpensWith[T string | []byte](line T, prefix string) bool {
 	if len(line) < len(prefix) {
 		return false
@@ -397,7 +423,6 @@ func htmlOpensWith[T string | []byte](line T, prefix string) bool {
 	return true
 }
 
-// htmlIndexByte is where char first stands in line, or -1 where it stands nowhere in it.
 func htmlIndexByte[T string | []byte](line T, char byte) int {
 	for index := range len(line) {
 		if line[index] == char {

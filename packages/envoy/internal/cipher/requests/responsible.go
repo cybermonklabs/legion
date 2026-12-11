@@ -7,7 +7,6 @@ package requests
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -56,12 +55,11 @@ func issueKeyOfClaim(claim string) string {
 // that person, which requester reads at each request); for a fleet machine's own session, the
 // person its account's entry names (BROKER_VM_EXCHANGE_ACCOUNTS, Exchange.MappedProjects); for a
 // pod, assignee, the person its claim's issue is assigned to. "" when none names a person, and
-// then the request is listed
-// for everyone signed in, as it was before, so no request waits where nobody sees it. A person's
-// pod has no claim. So after the setting drops its account, or maps it to another person, a
-// request it makes is everyone's. Create calls this once, as it makes the request, and stores the
-// answer (credential_requests.notify), so a request made before such a change keeps the Inbox it
-// was listed in.
+// then the request is listed for everyone signed in, so no request waits where nobody sees it. A
+// person's pod has no claim. So after the setting drops its account, or maps it to another
+// person, a request it makes is everyone's. Create calls this once, as it makes the request, and
+// stores the answer (credential_requests.notify), so a request made before such a change keeps
+// the Inbox it was listed in.
 func (m *Machine) responsiblePerson(e enrollmentRow, req policy.Requester, assignee string) string {
 	person := req.Operator
 	if person == "" {
@@ -105,7 +103,7 @@ func (m *Machine) claimAssignee(ctx context.Context, e enrollmentRow, set *polic
 		return ""
 	}
 	unread := func(err error, boundReached bool) string {
-		slog.Warn(AssigneeUnreadMessage, "issue", key, "enrollment", e.ID, "error", err.Error(), "bound_reached", boundReached)
+		m.logger().Warn(AssigneeUnreadMessage, "issue", key, "enrollment", e.ID, "error", err.Error(), "bound_reached", boundReached)
 		return ""
 	}
 	requester, err := m.requester(ctx, m.Store.Pool, e, facts)
@@ -115,7 +113,7 @@ func (m *Machine) claimAssignee(ctx context.Context, e enrollmentRow, set *polic
 	if decided, err := m.evaluate(set, names, requester, reason); err != nil || decided.state != "pending" || decided.approver != record.AnyoneApprover {
 		return ""
 	}
-	bounded, cancel := context.WithTimeout(ctx, assigneeBound)
+	bounded, cancel := m.clock().WithTimeout(ctx, assigneeBound)
 	defer cancel()
 	// The read runs on its own goroutine so the bound holds even for a reader that does not
 	// watch its context; its answer, if it comes later, goes into the buffered channel and is

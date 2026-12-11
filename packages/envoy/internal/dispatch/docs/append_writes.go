@@ -191,6 +191,20 @@ const appendUpdatesJoinedStatement = `
 	)
 	insert into doc_compaction_owed (artifact_id) select $1::uuid where $5 on conflict do nothing`
 
+// stampAppendedUpdatesStatement dates the rows named in $1, the documents, and $2, their
+// versions, at the moment it runs, clock_timestamp(), in place of the transaction's start that
+// doc_updates.created_at defaults to (store/migrations/0001_init.up.sql:31-33). A joined
+// transaction's commit stamps the rows its live writes appended with it, as the last statement of
+// its write phase's one batch (Ledger.stampAppendedRows), so those rows are as old as the write's
+// commit and not as old as its transaction; every other insert into doc_updates keeps the
+// column's default. The rows are the appending transaction's own, written under the document's
+// advisory lock it holds until it commits, so no other writer's row is behind the two arrays and
+// nothing reads the rows between their insert and this statement.
+const stampAppendedUpdatesStatement = `
+	update doc_updates set created_at = clock_timestamp()
+	from unnest($1::uuid[], $2::bigint[]) as appended(artifact_id, version)
+	where doc_updates.artifact_id = appended.artifact_id and doc_updates.version = appended.version`
+
 // appendPlan is what one write owes: statements, in the order the transaction runs them, and
 // last, the version the last of its updates takes (0 for a write that appends none). A caller
 // puts them on its transaction's write phase (send), or queues them into a batch it commits
@@ -204,12 +218,10 @@ type appendPlan struct {
 	last       persistence.Version
 }
 
-// queue adds one statement to the plan, with what to say when it fails.
 func (p *appendPlan) queue(what, sql string, args ...any) {
 	p.add(writeStatement{sql: sql, args: args, what: what})
 }
 
-// add adds a statement a builder made (pendingAuthorsStatement, updateOwedStatement).
 func (p *appendPlan) add(statement writeStatement) {
 	p.statements = append(p.statements, statement)
 }
@@ -341,7 +353,6 @@ type writeStatement struct {
 	what string
 }
 
-// exec runs the statement in tx.
 func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
 		return fmt.Errorf("%s: %w", s.what, err)
@@ -349,13 +360,10 @@ func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// write puts the statement on tx's write phase, so a transaction whose writes are queued runs it
-// in its own batch (writeExec), and one whose writes are not runs it at once.
 func (s writeStatement) write(ctx context.Context, tx pgx.Tx) error {
 	return writeExec(ctx, tx, s.what, s.sql, s.args...)
 }
 
-// queueWrite queues the statement on a write phase's batch, for a caller already building one.
 func (s writeStatement) queueWrite(b *store.WriteBatch) {
 	b.Queue(s.what, s.sql, s.args...)
 }

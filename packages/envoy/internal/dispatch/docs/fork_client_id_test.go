@@ -32,30 +32,38 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 			room.Transact(typeParagraph(room, "old"))
 			service := &Service{srv: newRoomServer(websocket.NewServer())}
 			write := &liveWrite{artifactID: "r", clientID: 7, state: newRoomState()}
-			var fork *crdt.Doc
-			var err error
+			authored := room
 			if cold {
 				service.persistence = &forkHistoryStore{update: crdt.EncodeStateAsUpdateV1(room, nil)}
-				fork, err = service.coldFork(context.Background(), write, 1)
+				if err := service.coldFork(context.Background(), write, 1); err != nil {
+					t.Fatal(err)
+				}
+				authored = write.private
+				if write.clientID != authored.ClientID() {
+					t.Fatalf("write client ID = %d, private document client ID = %d", write.clientID, authored.ClientID())
+				}
 			} else {
-				fork, err = service.warmFork(write, room)
+				// A warm write speculates on the room itself, and the room already holds the
+				// client the write was opened with, so the first speculation draws another
+				// before it writes anything (speculateOperation).
+				if _, _, err := service.speculateOperation(write, room, func(*crdt.Transaction) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if fork.ClientID() == 7 {
+			if write.clientID == 7 {
 				t.Fatal("the fixture did not rotate the colliding client ID")
 			}
-			if write.clientID != fork.ClientID() {
-				t.Fatalf("write client ID = %d, fork client ID = %d", write.clientID, fork.ClientID())
+			update, _, err := service.speculateOperation(write, authored, func(txn *crdt.Transaction) error {
+				typeParagraph(authored, "new")(txn)
+				return nil
+			})
+			if err != nil || len(update) == 0 {
+				t.Fatalf("the write's own speculation answered %d bytes and %v, want an update authored by its client", len(update), err)
 			}
-			fork.Transact(typeParagraph(fork, "new"))
-			tracked, err := pmdoc.AuthoredTextRuns(fork.GetXmlFragment(fragmentName), write.clientID, 0, nil)
-			if err != nil {
+			if tracked, err := pmdoc.AuthoredTextRuns(authored.GetXmlFragment(fragmentName), write.clientID, 0, nil); err != nil {
 				t.Fatal(err)
-			}
-			if len(tracked) == 0 {
-				t.Fatal("the write's client ID tracks none of its inserted text")
+			} else if len(tracked) != 0 {
+				t.Fatal("the speculation left its text in the document it ran on")
 			}
 		})
 	}

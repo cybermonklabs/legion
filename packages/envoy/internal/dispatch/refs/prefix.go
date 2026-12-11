@@ -20,8 +20,6 @@ import (
 // id. A prefix more items carry is listed to this bound.
 const prefixCandidateLimit = 10
 
-// prefixLimit is prefixCandidateLimit as the `limit` of every query of this file and of
-// target_prefixes.go.
 var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 
 // Candidate is one item an id prefix names, as ResolvePrefix answers with and
@@ -67,9 +65,6 @@ type Candidate struct {
 	DeletedBy     *model.Actor      `json:"deleted_by,omitempty"`
 }
 
-// ErrPrefixAmbiguous is the refusal of an id prefix two items or more carry, with the matches for
-// the caller to choose from, in id order. Candidates holds at most prefixCandidateLimit of them:
-// a prefix more items carry is refused with that many listed.
 type ErrPrefixAmbiguous struct {
 	Prefix     string
 	Candidates []Candidate
@@ -183,13 +178,6 @@ func ResolvePrefix(ctx context.Context, q Queryer, who model.Actor, kind string,
 	return choosePrefixCandidate(kind, prefix, found)
 }
 
-// readPrefixCandidates is every candidate of kind whose id starts with prefix, looked for where
-// scope says among the items who may see and read as viewer reads them, in id order and at most
-// prefixCandidateLimit of them: the read ResolvePrefix answers from, and the one the resolver
-// picks a short id's whole id from (Reader.resolveItem). A prefix text.IsIDPrefix refuses, a kind
-// it does not know and a scope the kind cannot have are no candidate, answered without a query.
-// An error is a failure reaching the database alone, whose text holds nothing of the reference
-// (ResolvePrefix).
 func readPrefixCandidates(ctx context.Context, q Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	if !text.IsIDPrefix(prefix) {
 		return nil, nil
@@ -207,11 +195,6 @@ func readPrefixCandidates(ctx context.Context, q Queryer, who model.Actor, kind 
 	return nil, nil
 }
 
-// choosePrefixCandidate is ResolvePrefix's answer among found, every candidate of kind the read of
-// prefix found, in id order: the one item pickPrefixCandidate picks, pgx.ErrNoRows where found
-// holds none, and ErrPrefixAmbiguous, which lists them all, where it holds two or more and no id
-// among them wins. ResolvePrefixes answers each of its ids by it too, so a short id names the
-// same item either way.
 func choosePrefixCandidate(kind, prefix string, found []Candidate) (Candidate, error) {
 	if candidate, ok := pickPrefixCandidate(kind, prefix, found); ok {
 		return candidate, nil
@@ -433,9 +416,6 @@ func artifactPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, 
 	return found, rows.Err()
 }
 
-// artifactCandidate is one document row as a candidate: addressed as the graph addresses it
-// (documentParent.parent) and owned by its issue, where an issue owns it. origins are the
-// server's, whose dashboard URLs in name are references (FirstLine).
 func artifactCandidate(document documentParent, name string, origins text.Origins) Candidate {
 	candidate := Candidate{Kind: "artifact", ID: *document.id, FirstLine: FirstLine(name, origins)}
 	if parent := document.parent(); parent != nil {
@@ -551,7 +531,6 @@ func (a *queryArgs) visible(who *model.Actor, kind, address string) string {
 	return VisibleKind(kind, address, a.seen)
 }
 
-// andVisible is ` and ` the predicate visible renders, and nothing where who is nil.
 func (a *queryArgs) andVisible(who *model.Actor, kind, address string) string {
 	if who == nil {
 		return ""
@@ -566,7 +545,6 @@ func (a *queryArgs) andVisible(who *model.Actor, kind, address string) string {
 // hex digit where a uuid has a hyphen, as a prefix of an id whose hyphens it drops does - and
 // nothing is then queried, since nothing can match.
 func uuidRange(prefix string) (lower, upper string, ok bool) {
-	// The canonical form a uuid's text is compared as: 8-4-4-4-12 hex digits.
 	const canonical = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 	if len(prefix) > len(canonical) {
 		return "", "", false

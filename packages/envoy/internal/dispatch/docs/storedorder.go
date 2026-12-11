@@ -25,7 +25,7 @@ import (
 //
 //  1. Classes. An update's content_changed is measured against the state its stored prefix folds
 //     to: true when either side does not render, otherwise whether the rendered markdown differs
-//     (the measure updateChangesMarkdown applies to a live update).
+//     (the measure the room's commit note applies to a live update, roomRendering.note).
 //  2. Versions. A version's markdown is the render of the fold through its doc_update_version. A
 //     version another renderer version wrote, or none stamped (renderer_version), holds that
 //     render where its markdown reads as it (readsAs): a renderer change leaves every
@@ -687,4 +687,178 @@ func StoredOrderDocuments(ctx context.Context, q Queryer) ([]string, error) {
 		return nil, fmt.Errorf("list documents: %w", err)
 	}
 	return ids, nil
+}
+
+// StoredTree is a document's state at one stored cursor, as TreesAtVersions reads it: the tree it
+// folds to, where it folds to one, and how it was read.
+type StoredTree struct {
+	// Cursor is the stored update the state stands at (doc_updates.version), as it was asked for.
+	Cursor int64
+	// Tree is the document at that cursor, and nil where there is none: a cursor the stored
+	// history no longer reaches and records no version of, one past its head, and one whose tree
+	// or whose stored markdown was refused (Refused).
+	Tree *pmdoc.Node
+	// FromMarkdown says the state was read from the stored markdown of the version at the cursor
+	// rather than folded from the stored updates, which is what a cursor below the base comes
+	// back as. The parse of a rendering is not the tree that rendering was written from - a front
+	// matter node that is not first never parses back, a fence's info string is trimmed - so such
+	// a tree shows the state and proves nothing of what the live tree held.
+	FromMarkdown bool
+	// Refused is the refusal of the state's tree, and empty where nothing was refused: pmdoc's
+	// refusal of the stored markdown of a cursor read back through the parse, the reader's
+	// refusal of a folded tree outside the schema, or the fold's refusal of an update that does
+	// not apply to the history before it. A refused state carries no tree.
+	Refused string
+	// Markdown is the stored rendering the state was read from, and "" where the state was
+	// folded from the stored updates, which reads no version's markdown. A reader that renders
+	// the state's own parse again and compares the two needs the bytes the version holds, which
+	// no render of the tree gives back: another renderer version may have spelled the same tree
+	// otherwise (the narrowed-share diagnostic of `envoy-dispatch agent-edit-share`,
+	// dispatch://INFRA-7453's plan, section 19).
+	Markdown string
+	// OtherRenderer says a renderer version other than this build's, or none, stamped that
+	// markdown (renderer_version, pmdoc.OtherRenderer), so its spelling of a node may differ
+	// from this build's with no misread behind it. It is false for a state the fold read.
+	OtherRenderer bool
+}
+
+// TreesAtVersions is the document's state at each of cursors, in the order they were asked for,
+// read in one repeatable-read, read-only transaction (CheckStoredOrder reads a document in one
+// too). It folds the stored base and the updates after it, as the stored-order check folds them,
+// and takes the tree at each cursor the fold reaches. A cursor the stored base already folds past
+// - one a compaction left below the base (Compact) - is read instead from the stored markdown of
+// the version recorded at it, parsed with pmdoc.ParseRendering and marked FromMarkdown; where
+// pmdoc refuses that markdown, or no version stands at that cursor, the state comes back with no
+// tree.
+//
+// The error is a failure to read the document; what the stored history itself breaks is in the
+// states, so one document the fold refuses does not stop a caller reading the next. The measure
+// of agent edits reads every state a request could have seen this way (`envoy-dispatch
+// agent-edit-share`, dispatch://INFRA-7453's plan, section 18).
+func TreesAtVersions(ctx context.Context, db StoredOrderDB, artifactID string, cursors []int64) ([]StoredTree, error) {
+	trees := make([]StoredTree, len(cursors))
+	for at, cursor := range cursors {
+		trees[at].Cursor = cursor
+	}
+	if len(trees) == 0 {
+		return trees, nil
+	}
+	if err := inStoredStateTx(ctx, db, "the fold of the document's states", func(tx pgx.Tx) error {
+		return treesAtVersionsTx(ctx, tx, artifactID, trees)
+	}); err != nil {
+		return nil, err
+	}
+	return trees, nil
+}
+
+// treesAtVersionsTx reads each state of trees inside one transaction: the cursors the stored
+// history still reaches are folded in one pass (foldTreesAtVersions), and every other one is read
+// back from the markdown of the version stored at it (treeFromStoredMarkdown).
+func treesAtVersionsTx(ctx context.Context, tx pgx.Tx, artifactID string, trees []StoredTree) error {
+	var base int64
+	if err := tx.QueryRow(ctx, `
+		select coalesce(min(version), 0) from doc_updates where artifact_id = $1
+	`, artifactID).Scan(&base); err != nil {
+		return fmt.Errorf("read the document's stored base: %w", err)
+	}
+	folded := make(map[int64][]int, len(trees))
+	for at := range trees {
+		if base > 0 && trees[at].Cursor >= base {
+			folded[trees[at].Cursor] = append(folded[trees[at].Cursor], at)
+			continue
+		}
+		if err := treeFromStoredMarkdown(ctx, tx, artifactID, &trees[at]); err != nil {
+			return err
+		}
+	}
+	if len(folded) == 0 {
+		return nil
+	}
+	return foldTreesAtVersions(ctx, tx, artifactID, folded, trees)
+}
+
+// foldTreesAtVersions folds the document's stored updates in version order, one row at a time, up
+// to the highest cursor asked for, and reads the tree at each cursor folded names. An update that
+// does not apply to the fold before it leaves it and every cursor after it refused: the states
+// above such a row cannot be read.
+func foldTreesAtVersions(ctx context.Context, tx pgx.Tx, artifactID string, folded map[int64][]int, trees []StoredTree) error {
+	var highest int64
+	for cursor := range folded {
+		highest = max(highest, cursor)
+	}
+	rows, err := tx.Query(ctx, `
+		select version, update from doc_updates where artifact_id = $1 and version <= $2 order by version
+	`, artifactID, highest)
+	if err != nil {
+		return fmt.Errorf("read the document's stored updates: %w", err)
+	}
+	defer rows.Close()
+	doc := newDocumentCopy()
+	for rows.Next() {
+		var version int64
+		var update []byte
+		if err := rows.Scan(&version, &update); err != nil {
+			return fmt.Errorf("scan a stored document update: %w", err)
+		}
+		if err := decodeStoredState(doc, update); err != nil {
+			refusal := fmt.Sprintf("update %d does not apply to the fold before it: %v", version, err)
+			for cursor, wanted := range folded {
+				if cursor >= version {
+					for _, at := range wanted {
+						trees[at].Refused = refusal
+					}
+				}
+			}
+			return nil
+		}
+		wanted := folded[version]
+		if len(wanted) == 0 {
+			continue
+		}
+		// The tree is the fold's own copy (treeOf, pmdoc.Read), which the updates after it
+		// cannot change: a state is kept while the later ones are folded.
+		tree, err := treeOf(doc)
+		if err != nil {
+			for _, at := range wanted {
+				trees[at].Refused = err.Error()
+			}
+			continue
+		}
+		for _, at := range wanted {
+			trees[at].Tree = tree
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the document's stored updates: %w", err)
+	}
+	return nil
+}
+
+// treeFromStoredMarkdown reads one state back from the stored markdown of the version recorded at
+// its cursor, the one reading left of a state the stored history no longer folds to, and keeps
+// that markdown and the renderer version stamped on it beside the tree. A cursor no version
+// stands at comes back with no tree and no markdown, and markdown pmdoc refuses comes back
+// carrying its refusal and the bytes refused.
+func treeFromStoredMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, state *StoredTree) error {
+	var markdown string
+	var stamp *int
+	switch err := tx.QueryRow(ctx, `
+		select coalesce(markdown, ''), renderer_version from artifact_versions
+		where artifact_id = $1 and doc_update_version = $2 order by number limit 1
+	`, artifactID, state.Cursor).Scan(&markdown, &stamp); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the version stored at update %d: %w", state.Cursor, err)
+	}
+	state.FromMarkdown = true
+	state.Markdown = markdown
+	state.OtherRenderer = pmdoc.OtherRenderer(stamp)
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		state.Refused = err.Error()
+		return nil
+	}
+	state.Tree = tree
+	return nil
 }

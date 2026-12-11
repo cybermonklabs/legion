@@ -5,16 +5,10 @@ import (
 	"fmt"
 )
 
-// ErrUnknownBlockType reports a retype to a type the block schema does not declare.
 var ErrUnknownBlockType = errors.New("unknown typed block")
 
-// ErrBlockNotRetypable reports a retype of a block that is neither a paragraph nor a typed block.
 var ErrBlockNotRetypable = errors.New("block cannot be retyped")
 
-// RetypeBlock turns the block carrying blockID into a typed block in place. A
-// paragraph becomes the new block's body and receives a fresh identity from the
-// document closer; a typed block keeps its body and takes the new type's
-// attributes. The typed wrapper keeps blockID.
 func RetypeBlock(doc *Node, blockID, typeName string, attributes Attrs) (*Node, error) {
 	if doc == nil || doc.Type != "doc" {
 		return nil, fmt.Errorf("%w: RetypeBlock wants a doc", ErrSchema)
@@ -29,7 +23,7 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes Attrs) (*Node, 
 
 	targetPath, _, found := findBlock(doc, blockID)
 	if !found {
-		return nil, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
+		return nil, missingBlock(doc, blockID)
 	}
 	target := nodeAtPath(doc, targetPath)
 	_, typed := typedBlock(target.Type)
@@ -37,8 +31,7 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes Attrs) (*Node, 
 		return nil, fmt.Errorf("%w: %w: block %q is a %s; retype accepts a paragraph or a typed block", ErrSchema, ErrBlockNotRetypable, blockID, target.Type)
 	}
 
-	out := cloneNode(doc)
-	body := nodeAtPath(out, targetPath)
+	out, body := pathCopy(doc, targetPath)
 	children := body.Children
 	if !typed {
 		body.Attrs = cloneAttrs(body.Attrs)
@@ -55,7 +48,10 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes Attrs) (*Node, 
 	}
 	retyped := &Node{Type: typeName, Attrs: attrs, Children: children}
 	replaceNodeAtPath(out, targetPath, retyped)
-	if err := validateTransformed(out, doc); err != nil {
+	if err := validateChanged(out, targetPath[0]); err != nil {
+		return nil, err
+	}
+	if err := refuseUncreatable(out.Children[targetPath[0]:targetPath[0]+1], func() *Node { return doc }); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -183,8 +179,6 @@ func SetBlockBody(doc *Node, blockID string, children []*Node, attributes Attrs)
 	return out, nil
 }
 
-// validateTransformed is the validation of out, the tree a transform made from doc: out is within
-// the schema, and it adds no element this build cannot create (refuseUncreatable).
 func validateTransformed(out, doc *Node) error {
 	if err := out.Validate(); err != nil {
 		return err

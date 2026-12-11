@@ -362,8 +362,6 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 			return
 		}
 	}
-	// changes says whether each block repaired without its answer still changes from what
-	// settlement found.
 	changes := make([]bool, len(r.inStep))
 	for index, answer := range r.inStep {
 		answer.node.Attrs = maps.Clone(answer.found)
@@ -950,10 +948,6 @@ type invalidAskBlock struct {
 	reason error
 }
 
-// validateEditedAskBlocks refuses an edit that leaves an ask unreadable - holding what settlement
-// cannot read, breaking its content rule, or past the bound its wording shares - when the edit
-// wrote or changed it. It reads an ask as settlement reads it (readAskBlockStrictly), so the
-// refusal is the reason settlement would have flagged the block with.
 func validateEditedAskBlocks(before, after *pmdoc.Node) error {
 	return refuseChangedAsks(before, after, readAskBlockStrictly, nodeToken)
 }
@@ -1000,7 +994,6 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 	return refusal
 }
 
-// askFingerprints is each ask in tree by its block id, as fingerprint gives it.
 func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, error)) (map[string]string, error) {
 	held := make(map[string]string)
 	var err error
@@ -1042,8 +1035,6 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 	return added
 }
 
-// readableAskBlockIDs is the block id of every ask block in tree the parser reads; none for a nil
-// tree.
 func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -1058,14 +1049,7 @@ func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	return ids
 }
 
-// addedAskBlocks is each readable ask block in after whose block id no readable ask block in
-// before carries, in after's document order, with its question: one an edit inserted, copied from
-// another document, retyped another block into, or repaired after a browser left it unreadable,
-// wherever it lands - a blockquote, a list item - as the parser reads it, so an opener quoted in
-// code adds none. One the edit moved, reworded or left alone keeps its id and is not among them. An
-// id two blocks repeat is named once, for the first.
 func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
-	// An id once named joins held, so a later block repeating it is not named again.
 	held := readableAskBlockIDs(before)
 	added := []AddedAskBlock{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {

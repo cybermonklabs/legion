@@ -6,11 +6,9 @@ import (
 	"strings"
 )
 
-// MarkerKind names the markdown marker a textblock renders before its own text.
 type MarkerKind string
 
 const (
-	// MarkerNone is a block the renderer writes no marker for, such as a paragraph outside a list.
 	MarkerNone    MarkerKind = ""
 	MarkerHeading MarkerKind = "heading"
 	MarkerOrdered MarkerKind = "ordered list"
@@ -28,7 +26,6 @@ type BlockMarker struct {
 	Other  bool
 }
 
-// Markdown renders the marker the way the document renderer writes it, for error text.
 func (m BlockMarker) Markdown() string {
 	switch m.Kind {
 	case MarkerHeading:
@@ -81,8 +78,6 @@ func MarkerAt(doc *Node, position int) (BlockMarker, bool) {
 	return marker, found
 }
 
-// HeadingLevel is the level of a heading node, as the renderer writes it: its `level` attribute,
-// in whichever number type the tree holds it, and 1 when it holds none.
 func HeadingLevel(node *Node) int {
 	return int(num(node.Attrs["level"], 1))
 }
@@ -116,7 +111,6 @@ func textblockMarker(doc, node *Node, path []int) BlockMarker {
 	return BlockMarker{}
 }
 
-// TextblockAt is the textblock whose content holds a position.
 type TextblockAt struct {
 	Node *Node
 	// Ancestors are the nodes around it, the nearest first and the document last.
@@ -125,8 +119,6 @@ type TextblockAt struct {
 	Content Range
 }
 
-// ContainingTextblock returns the textblock whose content holds position, and reports false when
-// position is in none.
 func ContainingTextblock(doc *Node, position int) (TextblockAt, bool) {
 	var at TextblockAt
 	found := false
@@ -154,6 +146,10 @@ func (at TextblockAt) OneLine() bool {
 // SetHeadingLevel returns a copy of doc with the level of the heading whose own text begins at
 // position set to level. A `replace` that carried a heading marker through `find` is renaming the
 // heading, so a different level in its replacement is how the caller says "and make it that one".
+//
+// It copies the path to that heading and shares every node off it with doc, as an operation on a
+// document does (pathCopy): doc is left as it was, and a block of a sparse document no edit read
+// stays the stand-in it is.
 func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 	var target []int
 	walk(doc, func(node *Node, path []int, pos, _ int) bool {
@@ -166,8 +162,7 @@ func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 	if target == nil {
 		return nil, fmt.Errorf("%w: heading at position %d", ErrTargetNotFound, position)
 	}
-	out := cloneNode(doc)
-	heading := nodeAtPath(out, target)
+	out, heading := pathCopy(doc, target)
 	// The size of a map's make is a hint that nothing reads, so it names the attributes copied
 	// below rather than them and the level set after: a sum of a length is what CodeQL's
 	// go/allocation-size-overflow refuses, and the map holds the same entries either way.
@@ -193,8 +188,6 @@ func HeadingMarker(quote string) string {
 	return marker
 }
 
-// unbalancedInlineDelimiters are the inline marks a quote is matched through (renderedMarkdownQuote),
-// each written as a pair.
 var unbalancedInlineDelimiters = []string{"**", "`"}
 
 // UnbalancedInlineMark reports the inline delimiter a quote opens and never closes. Such a quote

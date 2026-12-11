@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 )
 
-// TokenSpan is where one block-id node's token representation lies in an EncodeTokenJSON buffer.
 type TokenSpan struct {
 	ID         string
 	Start, End int
@@ -56,8 +55,10 @@ func (d ValidDocument) TokenJSON(blocks *[]TokenSpan) ([]byte, error) {
 	return encodeTokenJSON(d.doc, blocks)
 }
 
-// encodeTokenJSON is EncodeTokenJSON without the validation, for a tree its caller has validated.
 func encodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
+	if err := wholeDocumentStandIn(n, "a document token"); err != nil {
+		return nil, err
+	}
 	encoder := tokenEncoder{blocks: blocks}
 	encoded, err := encoder.node(nil, n)
 	if err != nil {
@@ -88,7 +89,6 @@ type tokenRange struct {
 	start, end int
 }
 
-// node appends n's token representation to dst, recording a span for it when it carries a block id.
 func (e *tokenEncoder) node(dst []byte, n *Node) ([]byte, error) {
 	span := -1
 	if e.blocks != nil {
@@ -159,7 +159,6 @@ func (e *tokenEncoder) nodeMarks(dst []byte, marks []Mark) ([]byte, error) {
 	return append(dst, ']'), nil
 }
 
-// mark appends one mark's encoding: its type, then its canonical attributes unless there are none.
 func (e *tokenEncoder) mark(dst []byte, mark Mark) ([]byte, error) {
 	dst = append(dst, `{"type":`...)
 	dst = appendTokenString(dst, mark.Type)
@@ -173,8 +172,6 @@ func (e *tokenEncoder) mark(dst []byte, mark Mark) ([]byte, error) {
 	return append(dst, '}'), nil
 }
 
-// pushNodeEntries pushes the attributes of a node of type nodeType that its token keeps
-// (tokenAttrKept) and returns where they start on the entry stack.
 func (e *tokenEncoder) pushNodeEntries(nodeType string, attrs Attrs) (start int) {
 	start = len(e.entries)
 	server := serverAttributes(nodeType)
@@ -186,8 +183,6 @@ func (e *tokenEncoder) pushNodeEntries(nodeType string, attrs Attrs) (start int)
 	return start
 }
 
-// pushEntries pushes attrs' non-nil entries, the entries of a mark's attributes or of a map nested
-// in a value, and returns where they start on the entry stack.
 func (e *tokenEncoder) pushEntries(attrs map[string]any) (start int) {
 	start = len(e.entries)
 	for name, value := range attrs {
@@ -225,9 +220,6 @@ func (e *tokenEncoder) object(dst []byte, start int) ([]byte, error) {
 	return append(dst, '}'), nil
 }
 
-// value appends an attribute value in canonical form (canonicalTokenValue): int, int64 and float32
-// as float64, []string as an array of strings, and []any, Attrs and map[string]any recursively.
-// Every other type is what encoding/json makes of it, error included.
 func (e *tokenEncoder) value(dst []byte, value any) ([]byte, error) {
 	switch v := value.(type) {
 	case nil:
@@ -348,7 +340,6 @@ func appendTokenFloat(dst []byte, f float64) ([]byte, error) {
 	}
 	dst = strconv.AppendFloat(dst, f, format, -1, 64)
 	if format == 'e' {
-		// Clean up e-09 to e-9.
 		if n := len(dst); n >= 4 && dst[n-4] == 'e' && dst[n-3] == '-' && dst[n-2] == '0' {
 			dst[n-2] = dst[n-1]
 			dst = dst[:n-1]
@@ -357,8 +348,6 @@ func appendTokenFloat(dst []byte, f float64) ([]byte, error) {
 	return dst, nil
 }
 
-// serverAttributes is the attribute schema of a node of type nodeType when it is a typed block,
-// whose server-owned attributes a token leaves out, or nil.
 func serverAttributes(nodeType string) BlockAttributes {
 	typ, _ := typedBlock(nodeType)
 	return typ.Attributes
@@ -377,8 +366,6 @@ type tokenMark struct {
 	Attrs Attrs  `json:"attrs,omitempty"`
 }
 
-// tokenAttrs is a node's attributes as its token holds them, built whole: the attributes
-// tokenAttrKept keeps, in canonical form.
 func tokenAttrs(nodeType string, attrs Attrs) Attrs {
 	server := serverAttributes(nodeType)
 	out := make(Attrs)

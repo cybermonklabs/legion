@@ -125,10 +125,10 @@ const publishedLossTimeout = 10 * time.Second
 // The read is a point-in-time statement, as the spec says it must be: a deletion landing after it
 // is not reported, and a deletion landing before it is. A room is read as of one moment under its
 // document lock (readLive), since the room's peers write it while the check walks it, and the walk
-// (pmdoc.AuthoredTextRuns) takes no lock. The room's update observer has already brought its
-// replica up to date with this write, so the check reads the write's own blocks rather than a copy
-// of the whole document. It takes no Yjs transaction of its own, which would hold the room's
-// document lock, and so every browser's update to the room, for the whole walk.
+// (pmdoc.AuthoredTextRuns) takes no lock. The check reads the write's own blocks inside one read
+// of the live document through its cached fragment (readLive) rather than copying the whole
+// document. It takes no Yjs transaction of its own, which would hold the room's write lock, and so
+// every browser's update to the room, for the whole walk.
 func (s *Service) recordPublishedLoss(write *liveWrite) {
 	if write.loss == nil {
 		write.lost, write.lostVerdict = nil, true
@@ -158,8 +158,8 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 
 // lostAtStoredHead is write's lost operations on the document at its stored head: this process's
 // room - caught up through rooms first when others says another process may have stored what it
-// lacks - or the stored document when no room is resident here or its catch-up did not bring it
-// to the head.
+// lacks - the write's own document where the head is still the write's own commit
+// (lostAtTheWritesOwnCommit), or the stored document when neither stands.
 func (s *Service) lostAtStoredHead(ctx context.Context, rooms Queryer, write *liveWrite, others bool) ([]int, error) {
 	room := write.artifactID
 	if live := s.srv.GetDoc(room); live != nil {
@@ -171,14 +171,20 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms Queryer, write *li
 		if current {
 			var lost []int
 			var lossErr error
-			if err := s.readLive(room, live, func(doc *crdt.Doc) {
-				lost, lossErr = write.loss.lost(doc)
+			if err := s.readLive(live, func(_ *crdt.ApplyView, fragment *crdt.YXmlFragment) {
+				lost, lossErr = write.loss.lostInFragment(fragment)
 			}); err != nil {
-				return nil, fmt.Errorf("copy the room: %w", err)
+				return nil, fmt.Errorf("read the room: %w", err)
 			}
 			return lost, lossErr
 		}
 	}
+	if lost, judged, err := s.lostAtTheWritesOwnCommit(ctx, write); judged || err != nil {
+		return lost, err
+	}
+	// The stored head's own load, which a cold write whose head stands where its commit left it
+	// never reaches: the base's whole load, counted `loaded` and tagged loss.
+	currentBlockWork().loadedState(blockWorkLossState)
 	loaded, err := s.persistence.Load(ctx, room)
 	if err != nil {
 		return nil, fmt.Errorf("load the stored document: %w", err)
@@ -190,4 +196,33 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms Queryer, write *li
 		}
 	}
 	return write.loss.lost(doc)
+}
+
+// lostAtTheWritesOwnCommit is write's lost operations judged on the document the write holds of
+// its own - a cold write's private document, the stored history it decoded (coldFork) - with its
+// updates applied, and judged true where that document is the stored head: the write's last
+// append is the greatest stored version, so nothing has been appended since its commit and the
+// head is the state the write left. It reads that state in one speculation that restores the
+// document, so a cold write whose head is its own loads nothing here, the second load the base
+// makes of a history it already holds.
+//
+// It answers judged false where the write holds no document of its own, where it appended
+// nothing, and where the head has moved since its last append - another process stored an update
+// after the commit - and the verdict is then read from the stored head's load, as the base reads
+// it. The head is read after the other processes have stored their rooms' updates
+// (recordPublishedLoss), so an update one of them held is already in it; the read is one row of
+// the stored history's numbering and no load of the document.
+func (s *Service) lostAtTheWritesOwnCommit(ctx context.Context, write *liveWrite) ([]int, bool, error) {
+	if write.private == nil || len(write.versions) == 0 {
+		return nil, false, nil
+	}
+	head, err := s.readStoredHead(ctx, write.artifactID)
+	if err != nil {
+		return nil, false, err
+	}
+	if head != int64(write.versions[len(write.versions)-1]) {
+		return nil, false, nil
+	}
+	lost, err := lostInState(write.loss, write.private, write.priors())
+	return lost, true, err
 }

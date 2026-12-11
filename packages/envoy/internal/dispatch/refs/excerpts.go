@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Execer is the statement surface shared by a pool and a transaction.
 type Execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
@@ -35,7 +34,7 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 	for i, mention := range located {
 		starts[i] = mention.Offset
 	}
-	holders := innermostBlocks(blocks, starts)
+	holders := innermostBlocks(everyBlock(blocks), starts)
 	excerpts := make(map[Target]model.GraphExcerpt)
 	for i, mention := range located {
 		if holders[i] < 0 {
@@ -176,13 +175,9 @@ func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, h
 		}
 		seen[target] = struct{}{}
 		row := stored[target]
-		// RecordExcerpts' guard: a row holding this version's excerpt or a later one's is left
-		// as it is, and moves nothing.
 		if row.version != nil && *row.version >= version {
 			continue
 		}
-		// What the route serves: a stored block and text once the version is set and the text is
-		// not null, the document's name otherwise.
 		servedBefore := row.version != nil && row.text != nil
 		var blockBefore, textBefore string
 		if servedBefore {
@@ -202,7 +197,6 @@ func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, h
 	return moved, nil
 }
 
-// excerptColumns is excerpts as the unnested columns RecordExcerpts' statement reads.
 func excerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockIDs, texts []string) {
 	kinds = make([]string, 0, len(excerpts))
 	ids = make([]string, 0, len(excerpts))

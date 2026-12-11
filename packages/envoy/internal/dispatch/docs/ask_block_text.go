@@ -79,15 +79,15 @@ func (s *Service) SetAskBlockText(
 	actor model.Actor,
 ) (AskBlockText, error) {
 	var stored *AskBlockText
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-		valid, err := startTree(current, doc)
+	err := s.applyLiveWriting(ctx, artifactID, actor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
+		valid, err := startTree(current, txn)
 		if err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		tree := valid.Node()
 		block, emptyQuestion, err := askBlockToEdit(tree, blockID)
 		if err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		// A block read leniently is weighed on its empty question alone. No document edit
 		// repairs it: a delete may not leave a decision it changes unreadable
@@ -102,10 +102,10 @@ func (s *Service) SetAskBlockText(
 		// it is refused, and repaired where a person writes it (refuseAskContentEdit).
 		if emptyQuestion {
 			if err := refuseEmptyQuestionEdit(block, edit); err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 		} else if err := refuseAskContentEdit(tree, block); err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		want := AskBlockText{
 			Question: block.question,
@@ -140,36 +140,34 @@ func (s *Service) SetAskBlockText(
 			// What an options edit would delete that only the document holds is weighed before
 			// the children are built, over the pairing they are built on (refuseLostOptionWords).
 			if err := refuseLostOptionWords(block, edit); err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 			children, err := askBlockChildren(block, edit, pmdoc.NewWriteBudget())
 			if err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 			next, err = pmdoc.SetBlockBody(tree, blockID, children, attributes)
 			if err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 		} else {
 			// Attributes alone: every child keeps its nodes, its marks and its identity.
 			next, err = pmdoc.SetBlockAttributes(tree, blockID, attributes)
 			if err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 		}
 		if err := verifyAskBlockRoundTrip(next, blockID, want, wroteBody); err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		stored = &want
 		if next.EqualWithBlockIDs(tree) {
-			return nil
+			return valid, nil
 		}
-		fragment := doc.GetXmlFragment(fragmentName)
-		var updateErr error
-		transact(func(transaction *crdt.Transaction) {
-			updateErr = pmdoc.Update(transaction, fragment, next)
-		})
-		return updateErr
+		if err := pmdoc.Update(txn, txn.GetXmlFragment(fragmentName), next); err != nil {
+			return pmdoc.ValidDocument{}, err
+		}
+		return writtenDocument(next)
 	})
 	// An edit that re-sends the values the block already holds writes nothing, which the live
 	// path reports as ErrNoChanges. It is the same ask the caller asked for, so it succeeds.
@@ -188,8 +186,6 @@ func (s *Service) SetAskBlockText(
 	return *stored, nil
 }
 
-// askBlockBodyChanges reports whether edit still names a part of the body to rewrite, after the
-// parts it names but does not change have been dropped (withoutUnchanged).
 func askBlockBodyChanges(current askBlock, edit AskBlockEdit) bool {
 	edit = withoutUnchanged(current, edit)
 	return edit.Question != nil || edit.Options != nil
@@ -284,9 +280,6 @@ func askBlockLists(block *pmdoc.Node) []*pmdoc.Node {
 	return lists
 }
 
-// optionListOf is the list an options edit writes, out of the lists a block holds: its one list,
-// or nil where it holds none and every option sent is new. A block holding more than one is
-// refused the edit (askBlockChildren).
 func optionListOf(lists []*pmdoc.Node) *pmdoc.Node {
 	if len(lists) != 1 {
 		return nil
@@ -390,8 +383,6 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 	return compareAskBlockText(reparsed, want)
 }
 
-// decidedWording is writeDecidedWording for ask as it stands, for a repair to make again on
-// another tree (repairLive): a block it cannot give the wording is left as it is.
 func decidedWording(ask model.Ask) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
 		changed, err := writeDecidedWording(node, ask)
@@ -467,9 +458,6 @@ func askBlockToEdit(tree *pmdoc.Node, blockID string) (block askBlock, emptyQues
 	return lenient, true, nil
 }
 
-// collectedAskBlock is the ask block blockID of tree as settlement's own collector reads it,
-// either parsed or, in unreadable, with the node and the reason the parse refused it. err is the
-// collector's own refusal of the tree, or that the tree holds no such block.
 func collectedAskBlock(tree *pmdoc.Node, blockID string) (askBlock, *invalidAskBlock, error) {
 	blocks, invalid, err := collectAskBlocksForSettlement(tree)
 	if err != nil {
@@ -604,7 +592,6 @@ func normalizeAskQuestion(question string) string {
 	return strings.TrimSpace(strings.Join(parts, "\n\n"))
 }
 
-// normalizeAskOptions trims each label and description, as parseAskBlock does.
 func normalizeAskOptions(options []model.AskOption) []model.AskOption {
 	normalized := make([]model.AskOption, 0, len(options))
 	for _, option := range options {
@@ -694,10 +681,6 @@ func quotedAskChild(child *pmdoc.Node) (string, error) {
 	return fmt.Sprintf("%s (%s) reads %q", name, child.Type, strings.TrimSpace(markdown)), nil
 }
 
-// renderBlock is the markdown of one block, rendered as the whole of a document holding it alone:
-// the renderer takes a document, and a caller quoting a block in a refusal or weighing two blocks
-// by what they write (rendersTheSame) has one block. A tree the renderer refuses is its caller's
-// to read, as pmdoc.Render leaves it.
 func renderBlock(block *pmdoc.Node) (string, error) {
 	return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block}})
 }

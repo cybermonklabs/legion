@@ -14,7 +14,7 @@ import (
 // gave up on, so every later pass would read GitHub in full and record nothing until a restart.
 func TestNoBucketYetNoPass(t *testing.T) {
 	t.Parallel()
-	h := newHarnessBeforeTheListener(t, reviewerAppID)
+	h := newHarnessBeforeTheListener(t, verdictAppID)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
