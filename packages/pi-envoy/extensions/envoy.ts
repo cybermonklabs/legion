@@ -2999,14 +2999,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // Startup and returned frames share the reply registry before queuing at the attempt owner.
   // The owned action reads current saved facts after credential lookup too: a Stop can add its
-  // withdrawal while that lookup waits, without taking the owner. `replied`, which a returned
-  // frame's handoff gives and a restart's recovery (`recoverInterruptedCommands`) does not, is
-  // told the reply's address and outcome once Dispatch has it, posted or landed: never for an
-  // attempt the Stop withdrew, nor for one whose command finished, which get no reply here.
-  const recoverCommandReply = (
-    address: CommandReceipt,
-    replied?: (posted: CommandReportAddress) => void
-  ): Promise<true> => {
+  // withdrawal while that lookup waits, without taking the owner. A recovered final reply records
+  // the take its live final reply would, for a restart's recovery (`recoverInterruptedCommands`)
+  // and a returned frame alike: one that names no outcome, as for a shell whose result is unknown
+  // or a command a restart interrupted, reads `not known` in the list, as a command not answered
+  // yet does, so the session records the take once Dispatch has the reply, posted or landed. One
+  // that names an outcome is the list's own proof. An attempt the Stop withdrew, and one whose
+  // command finished, get no reply here, so no take either.
+  const recoverCommandReply = (address: CommandReceipt): Promise<true> => {
     const key = handledAttemptKey(address.message_id, address.attempt);
     return answerCommand(address, () =>
       actOnAttempt(key, async () => {
@@ -3047,7 +3047,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           attempt: address.attempt,
           ...(outcome === undefined ? {} : { command_outcome: outcome }),
         };
-        replied?.(posted);
+        if (outcome === undefined) recordTake(address.session_id, address.message_id);
         return posted;
       })
     );
@@ -3820,16 +3820,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // A pending command runs, or is refused, below.
         const reply = command.state === "pending" ? undefined : recoveredCommandReply(command);
         if (reply !== undefined) {
-          finishCommand(
-            recoverCommandReply(command, (posted) => {
-              // A final reply that names no outcome, as for a shell whose result is unknown,
-              // reads `not known` in the list, as a command not answered yet does, so the
-              // session records the take once Dispatch has the reply.
-              if (posted.command_outcome === undefined) {
-                recordTake(posted.session_id, posted.message_id);
-              }
-            })
-          );
+          // The recovered reply records its take where it names no outcome (`recoverCommandReply`).
+          finishCommand(recoverCommandReply(command));
           return;
         }
         if (command.state === "pending" && pendingKind === "shell") {

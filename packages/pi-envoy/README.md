@@ -617,6 +617,7 @@ The proof is a message the host wrote: a typed turn whose tag names the message,
 A local shell-report card can be written while its final reply POST is pending, so its details identify new input but prove no take.
 The plugin writes a take entry (`envoy-dispatch-message-taken`) for a `pi.sendUserMessage` turn, a BTW whose answer Dispatch took, a command whose final reply Dispatch took without an outcome, and a `/` command the host ran that printed nothing, which posts no reply: the host's answer that it handled the command is the command's end.
 An attempt a Stop withdrew gets no take entry, since no answer posts on it.
+A restart's recovery of a command's final reply records the take the live final reply would, so one that names no outcome gets the take entry once Dispatch has it.
 The entry holds the session's id and the Dispatch message's id; a text turn's entry also holds its message key so new input is recognized after resume.
 A command whose outcome reads `ran`, `refused` or `not_sent` is taken whatever the file holds; `not_known` is also what a command still running reads, so it needs the entry.
 A handled attempt, a claim or a frame received proves nothing: a message the host still holds, one whose frame has not reached the plugin, as at a start or a resume, and one an older release took on a path that left no proof, are all left out until the session takes them or they leave the 72 hours.

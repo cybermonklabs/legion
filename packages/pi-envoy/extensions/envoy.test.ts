@@ -147,6 +147,7 @@ import { NATIVE_WRITE_RECEIPT_ENTRY, NativeWriteReceipts } from "../src/native-w
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
+import { MESSAGE_TAKEN_ENTRY, messageTaken, sessionTakes } from "../src/untaken-messages";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   ANY_CLIENT_INSTANCE,
@@ -21629,6 +21630,87 @@ console.log(JSON.stringify(args));
           command_outcome: "not_sent",
         },
       ]);
+      expect(inputs).toEqual([]);
+    });
+
+    // A restart's recovery of a command's final reply records the take its live final reply would
+    // (`recoverCommandReply`). The reply to a command a restart interrupted names no outcome and
+    // reads `not known` in the list, so the session records the take of its message once Dispatch
+    // has the reply, and the list's reader (`sessionTakes`) counts that message taken. A pending
+    // command's moved refusal names its `not_sent` outcome, the list's own proof, and records none.
+    test("a resumed Pi command's recovered reply that names no outcome records its take, and a pending command's not-sent refusal records none", async () => {
+      const entries = [
+        {
+          type: "custom",
+          customType: COMMAND_RECEIPT_ENTRY,
+          data: {
+            session_id: "ses_delivery",
+            message_id: DIRECT_MESSAGE_ID,
+            attempt: 1,
+            state: "spent",
+          },
+        },
+        {
+          type: "custom",
+          customType: COMMAND_RECEIPT_ENTRY,
+          data: {
+            session_id: "ses_delivery",
+            message_id: NEXT_MESSAGE_ID,
+            attempt: 1,
+            state: "pending",
+            body: "/example",
+            confirmed_at_ms: Date.now(),
+            mode: "steer",
+          },
+        },
+      ];
+      const { fixture, inputs, replied, replies } = await bootDirectSession(
+        "resume-command-reply-take",
+        {
+          entries,
+          sendUserInput: async () => {
+            throw new Error("a restored command ran");
+          },
+        }
+      );
+      await replied(2);
+      // The take goes with the reply's own action on its attempt, before the command is saved
+      // answered.
+      await until("both recovered replies to be saved answered", () => {
+        const receipts = commandReceipts(fixture.entries, "ses_delivery");
+        return [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID].every(
+          (id) => receipts.get(handledAttemptKey(id, 1))?.state === "answered"
+        );
+      });
+      expect(new Map(replies.map(({ path, body }) => [path, body]))).toEqual(
+        new Map([
+          [
+            `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+            {
+              actor: { kind: "session", id: "ses_delivery" },
+              attempt: 1,
+              body: INTERRUPTED_COMMAND_REPLY,
+            },
+          ],
+          [
+            `/api/v1/messages/${NEXT_MESSAGE_ID}/reply`,
+            {
+              actor: { kind: "session", id: "ses_delivery" },
+              attempt: 1,
+              body: "The message was not sent: this session closed before the command ran.",
+              command_outcome: "not_sent",
+            },
+          ],
+        ])
+      );
+      expect(
+        fixture.entries
+          .filter((entry) => entry.customType === MESSAGE_TAKEN_ENTRY)
+          .map((entry) => entry.data)
+      ).toEqual([messageTaken("ses_delivery", DIRECT_MESSAGE_ID)]);
+      expect(sessionTakes([...entries, ...fixture.entries], "ses_delivery").taken).toEqual(
+        new Set([DIRECT_MESSAGE_ID])
+      );
       expect(inputs).toEqual([]);
     });
 
