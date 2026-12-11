@@ -205,6 +205,30 @@ var (
 	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
 
+// scopeRule is a rule a route, or one authority rule of a row, names as the alternative to its
+// OAuth scopes: a request whose credential lacks one of them is admitted when the rule admits it,
+// which the router decides once the project the route writes is known (gateControllerRule,
+// gateV2Authorities). The zero value names none, and the scopes alone decide.
+type scopeRule uint8
+
+const (
+	noScopeRule scopeRule = iota
+	// controllerRule admits the registered Legion controller of the project the route writes:
+	// a credential that proves the session that project's binding names (controllerRole), in that
+	// project alone. The write it admits checks the binding again inside its transaction
+	// (commitSettingsWrite), so a controller replaced or cleared after the request was admitted is
+	// refused. Only a route classed scopeProject may name it (undecidableWrites).
+	controllerRule
+)
+
+// String names the rule as the OpenAPI document writes it.
+func (rule scopeRule) String() string {
+	if rule == controllerRule {
+		return "controller"
+	}
+	return ""
+}
+
 // routeDecl is one route as the file that declares it states it. Every route of this package is a
 // file of its own, route_<path>+<method>.go (internal/dispatch/routefile says how a pattern is
 // written into the name, and TestEachRouteIsDeclaredInTheFileItsNameNames holds each file to it),
@@ -306,6 +330,10 @@ type routeDecl struct {
 	// rewrites the path value, so a short id reaches exactly the scopes the whole id reaches, and
 	// a route that needs none with a whole id needs none with a prefix.
 	OAuthScopes routeScopeSet
+	// OAuthAlternative is the rule that admits a request whose credential lacks OAuthScopes
+	// (scopeRule): controllerRule on a route that writes a project's settings, which the project's
+	// registered Legion controller writes without the settings scope. The zero value names none.
+	OAuthAlternative scopeRule
 
 	// Read is the read class of a GET route: what it writes when it serves a request, the note
 	// that says so, and how it answers a read at a past time, its as_of kind (AsOf) with what it
@@ -689,6 +717,11 @@ func (s *server) routes() []apiRoute {
 	for index, route := range routes {
 		if !route.decoded() {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
+		}
+		// What the controller rule admits, in the same words on every route that names it
+		// (controllerRuleText), written here for the reason the as_of paragraph is.
+		if route.OAuthAlternative == controllerRule {
+			routes[index].Description += controllerRuleText
 		}
 	}
 	// The approve-only token's admission is compiled here, once, and the routes carry the result

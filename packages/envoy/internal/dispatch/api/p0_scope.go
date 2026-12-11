@@ -74,46 +74,11 @@ func refuseP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, pr
 	if !makesP0WithoutScope(writer.credential, named, stored) {
 		return "", nil
 	}
-	role, err := controllerP0Role(ctx, q, writer, project)
+	role, err := controllerRole(ctx, q, writer, project)
 	if err != nil || role != "" {
 		return role, err
 	}
 	return "", missingScopeError(model.ScopeP0, p0ScopeRefusal)
-}
-
-const controllerP0RoleName = "controller"
-
-func canUseControllerRole(writer issueWriter, project string) bool {
-	return writer.actor.Proven && credentialProvesSession(writer.actor) &&
-		(writer.callerProject == "" || writer.callerProject == project)
-}
-
-// controllerP0Select finds the binding by its project key and matches the credential's session.
-const controllerP0Select = `select 1 from project_controllers where project_key = $1 and session = $2`
-
-// controllerP0Role returns "controller" for a proven, in-scope writer whose session matches
-// the written project's binding. This read takes no row lock.
-func controllerP0Role(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
-	if !canUseControllerRole(writer, project) {
-		return "", nil
-	}
-	role, err := queryControllerP0Role(ctx, q, controllerP0Select, project, writer.actor.ID)
-	if err != nil {
-		return "", fmt.Errorf("read the controller of %s: %w", project, err)
-	}
-	return role, nil
-}
-
-func queryControllerP0Role(ctx context.Context, q queryer, statement, project, session string) (string, error) {
-	var matched int
-	err := q.QueryRow(ctx, statement, project, session).Scan(&matched)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return controllerP0RoleName, nil
 }
 
 // makesP0WithoutScope is the rule of refuseP0WithoutScope as a predicate: whether a write that
@@ -330,7 +295,7 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 	default:
 		return patchP0NoController, nil
 	}
-	role, err := controllerP0Role(ctx, q, writer, project)
+	role, err := controllerRole(ctx, q, writer, project)
 	if err != nil {
 		return patchP0NoController, err
 	}
@@ -346,7 +311,7 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 	if decision == patchP0NoController {
 		return "", nil
 	}
-	role, err := queryControllerP0Role(ctx, tx, controllerP0Select+` for share`, project, session)
+	role, err := lockControllerRole(ctx, tx, project, session)
 	if err != nil {
 		return "", fmt.Errorf("lock the controller of %s: %w", project, err)
 	}
@@ -439,7 +404,7 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWr
 	if role == specWriterArchitectRole && (!standing.provenSessions || writer.actor.Proven) {
 		return "", nil
 	}
-	role, err = controllerP0Role(ctx, q, writer, project)
+	role, err = controllerRole(ctx, q, writer, project)
 	if err != nil || role != "" {
 		return role, err
 	}

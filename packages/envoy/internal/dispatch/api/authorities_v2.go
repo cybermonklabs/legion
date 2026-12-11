@@ -125,11 +125,27 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 				resolved = true
 			}
 			for _, scope := range rule.Scopes {
-				if !actor.Credential.Holds(scope) {
-					refuseMissingScope(w, r, scope, fmt.Sprintf(
-						"this request's credential does not hold the %s scope, which %s requires", scope, rule))
+				if actor.Credential.Holds(scope) {
+					continue
+				}
+				// A rule that names the controller rule admits the project's controller in place
+				// of the scope; the project check has run, so the project the row writes is known.
+				if rule.Alternative == controllerRule {
+					admitted, ok, err := s.admitController(r, route, actor)
+					if err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+					if ok {
+						r = admitted
+						continue
+					}
+					refuseMissingScope(w, r, scope, controllerRuleRefusal(scope))
 					return
 				}
+				refuseMissingScope(w, r, scope, fmt.Sprintf(
+					"this request's credential does not hold the %s scope, which %s requires", scope, rule))
+				return
 			}
 		}
 		if addressing, ok := decoded.body.(sessionAddressing); ok {

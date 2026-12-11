@@ -112,7 +112,7 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := commitSettingsWrite(r.Context(), tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -191,7 +191,7 @@ func (s *server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := commitSettingsWrite(r.Context(), tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

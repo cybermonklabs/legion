@@ -117,7 +117,7 @@ func (s *server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := commitSettingsWrite(r.Context(), tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -18,6 +18,7 @@ var _ = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	// Turning a project's proven-sessions setting off is a write of a setting, as turning it on is
 	// (project_proven_sessions.go).
-	OAuthScopes: settingsScope,
-	Shape:       routeShape{Status: http.StatusOK, Response: model.Project{}},
+	OAuthScopes:      settingsScope,
+	OAuthAlternative: controllerRule,
+	Shape:            routeShape{Status: http.StatusOK, Response: model.Project{}},
 })

@@ -25,6 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: putArchitectureSourceInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.ArchitectureSource{}},
 		Scope: scopeProject, ProjectOf: projectPathProject, OAuthScopes: settingsScope,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, sourceInputRefusal, sourceUnreadableRefusal},
+		OAuthAlternative: controllerRule,
+		Refusals:         []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, sourceInputRefusal, sourceUnreadableRefusal},
 	}
 })

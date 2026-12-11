@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Add a repository as an architecture source of a project, or change the branch of the source it is {branch}, after proving the GitHub App can read it and that branch is the name of a branch it has; a missing branch, a commit SHA, a relative ref (main~1, HEAD) or a refs/ path is 409 SOURCE_ACCESS naming the value and the repository, as a credential problem is, and nothing is written. A re-save resets the source's sync bookkeeping and keeps its components. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
+    "description": "Add a repository as an architecture source of a project, or change the branch of the source it is {branch}, after proving the GitHub App can read it and that branch is the name of a branch it has; a missing branch, a commit SHA, a relative ref (main~1, HEAD) or a refs/ path is 409 SOURCE_ACCESS naming the value and the repository, as a credential problem is, and nothing is written. A re-save resets the source's sync bookkeeping and keeps its components. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise). The project's registered Legion controller writes it without the settings scope, on a broker credential that proves the controller's session, for its own project alone; a controller replaced or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written.",
     "operationId": "putApiV1ProjectsByKeyArchitectureSourcesByOwnerByRepo",
     "parameters": [
       {
@@ -69,13 +69,14 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-alternative": "controller",
     "x-oauth-scopes": [
       "settings"
     ],
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Remove one architecture source of a project and the components it projected; every other source's components stay. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
+    "description": "Remove one architecture source of a project and the components it projected; every other source's components stay. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise). The project's registered Legion controller writes it without the settings scope, on a broker credential that proves the controller's session, for its own project alone; a controller replaced or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written.",
     "operationId": "deleteApiV1ProjectsByKeyArchitectureSourcesByOwnerByRepo",
     "parameters": [
       {
@@ -136,6 +137,7 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-alternative": "controller",
     "x-oauth-scopes": [
       "settings"
     ],

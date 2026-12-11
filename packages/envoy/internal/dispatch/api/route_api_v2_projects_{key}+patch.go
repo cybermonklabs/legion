@@ -44,10 +44,13 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: projectV2{}},
 		// Each member that writes a setting needs the settings scope, whatever its value; gated_steps,
 		// which the daemon publishes at every boot with a credential holding no scope, needs none.
+		// The project's registered controller writes its own project's default assignee and
+		// proven-sessions setting without the scope (controllerRule); the default repository belongs
+		// to the deployment, which the rule does not reach.
 		Authorities: []authorityRule{
-			{Where: authorityWhere{In: partBody, Name: "default_assignee"}, Scopes: settingsScope},
+			{Where: authorityWhere{In: partBody, Name: "default_assignee"}, Scopes: settingsScope, Alternative: controllerRule},
 			{Where: authorityWhere{In: partBody, Name: "default_repository"}, Scopes: settingsScope},
-			{Where: authorityWhere{In: partBody, Name: "proven_sessions"}, Scopes: settingsScope},
+			{Where: authorityWhere{In: partBody, Name: "proven_sessions"}, Scopes: settingsScope, Alternative: controllerRule},
 		},
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Refusals: []apicode.Refusal{

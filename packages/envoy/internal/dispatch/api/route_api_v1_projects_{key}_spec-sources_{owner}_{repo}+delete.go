@@ -12,7 +12,8 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).deleteSpecSource,
 	// No Successor: a merge on main adds this route after /api/v2's freeze, and it awaits its
 	// /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so its answers link GET /api/v2.
-	WriteClass:  scopeProject,
-	OAuthScopes: settingsScope,
-	Shape:       routeShape{Status: http.StatusNoContent},
+	WriteClass:       scopeProject,
+	OAuthScopes:      settingsScope,
+	OAuthAlternative: controllerRule,
+	Shape:            routeShape{Status: http.StatusNoContent},
 })

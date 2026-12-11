@@ -329,6 +329,9 @@ type authorityRule struct {
 	Value  string
 	Absent bool
 	Scopes routeScopeSet
+	// Alternative is the rule that admits a request whose credential lacks Scopes (scopeRule),
+	// decided by the gate once it knows the project the route writes; the zero value names none.
+	Alternative scopeRule
 }
 
 // projectPath names the object of a route's path whose project a write belongs to, which is the
@@ -440,6 +443,10 @@ type routeRow struct {
 
 	// OAuthScopes are the scopes every request to the route needs (gateRouteScopes).
 	OAuthScopes routeScopeSet
+	// OAuthAlternative is the rule that admits a request whose credential lacks OAuthScopes
+	// (routeDecl.OAuthAlternative), decided once the project the route writes is known
+	// (gateControllerRule).
+	OAuthAlternative scopeRule
 	// Authorities are the scopes one value of a request needs beside OAuthScopes (R1.8).
 	Authorities []authorityRule
 	// CreatesCredential marks a whole route a box sign-in with approve cannot call.
@@ -601,8 +608,9 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
-		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
-		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
+		Shape: declaration.Shape,
+		IDs:   declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

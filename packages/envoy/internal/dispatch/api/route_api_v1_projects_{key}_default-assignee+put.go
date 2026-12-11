@@ -15,10 +15,11 @@ var _ = declareRoute(routeDecl{
 		"A credential that holds the person scope is recorded as its person; any other credential that " +
 		"proves no session names its session in the session query parameter. To provide the first default " +
 		"assignee during project creation, an agent can use POST /api/v1/projects.",
-	Handler:     (*server).putProjectDefaultAssignee,
-	Successor:   successorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass:  scopeProject,
-	OAuthScopes: settingsScope,
+	Handler:          (*server).putProjectDefaultAssignee,
+	Successor:        successorIs(http.MethodPatch, "/projects/{key}"),
+	WriteClass:       scopeProject,
+	OAuthScopes:      settingsScope,
+	OAuthAlternative: controllerRule,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: projectDefaultAssignee{}, Request: projectDefaultAssigneeInput{},
 	},

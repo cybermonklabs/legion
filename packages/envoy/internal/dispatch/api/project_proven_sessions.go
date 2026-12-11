@@ -90,7 +90,7 @@ func (s *server) storeProjectProvenSessions(ctx context.Context, key string, act
 	if err != nil || event == nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitSettingsWrite(ctx, tx); err != nil {
 		return err
 	}
 	s.publish(ctx, *event)

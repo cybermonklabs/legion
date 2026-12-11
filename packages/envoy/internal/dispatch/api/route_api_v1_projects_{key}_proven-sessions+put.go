@@ -27,10 +27,11 @@ var _ = declareRoute(routeDecl{
 		"use their own tokens. A shared token cannot prove a session. Enabling the check before those tokens " +
 		"are ready blocks architect writes and role-holder publications from the shared token until a person " +
 		"turns the setting off. The refused writes do not change stored data.",
-	Handler:     (*server).putProjectProvenSessions,
-	Successor:   successorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass:  scopeProject,
-	OAuthScopes: settingsScope,
+	Handler:          (*server).putProjectProvenSessions,
+	Successor:        successorIs(http.MethodPatch, "/projects/{key}"),
+	WriteClass:       scopeProject,
+	OAuthScopes:      settingsScope,
+	OAuthAlternative: controllerRule,
 	// The answer is the project as GET /api/v1/projects lists it (project_proven_sessions.go). A
 	// bearer names its session in actor, which a caller may leave out.
 	Shape: routeShape{

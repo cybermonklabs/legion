@@ -18,7 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:        requestBody{Kind: bodyJSON, Type: deliveryRankOrderInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: deliveryRankOrder{}},
 		Scope:       scopeProject, ProjectOf: projectPathProject, OAuthScopes: settingsScope,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, {Condition: apicode.SettingValueInvalid, Code: apicode.InvalidBody}},
+		OAuthAlternative: controllerRule,
+		Refusals:         []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, {Condition: apicode.SettingValueInvalid, Code: apicode.InvalidBody}},
 	}
 })
 
@@ -77,7 +78,7 @@ func (s *server) putDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := tx.Commit(r.Context()); err != nil {
+		if err := commitSettingsWrite(r.Context(), tx); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

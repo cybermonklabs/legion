@@ -76,7 +76,8 @@
         "name": "default_assignee",
         "scopes": [
           "settings"
-        ]
+        ],
+        "alternative": "controller"
       },
       {
         "in": "body",
@@ -90,7 +91,8 @@
         "name": "proven_sessions",
         "scopes": [
           "settings"
-        ]
+        ],
+        "alternative": "controller"
       }
     ],
     "x-refusal-codes": {
