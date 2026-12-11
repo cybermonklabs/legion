@@ -1,0 +1,44 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "metrics",
+    srcs = [
+        "claim_series.go",
+        "families.go",
+        "github.go",
+        "kube.go",
+        "labels.go",
+        "lock_wait.go",
+        "metrics.go",
+        "pod_source.go",
+        "pool.go",
+        "recorders.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/metrics",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "@com_github_prometheus_client_golang//prometheus",
+        "@com_github_prometheus_client_golang//prometheus/collectors",
+        "@com_github_prometheus_client_golang//prometheus/promhttp",
+    ],
+)
+
+go_test(
+    name = "metrics_test",
+    srcs = [
+        "catalogue_test.go",
+        "github_test.go",
+        "inventory_test.go",
+        "kube_test.go",
+        "labels_test.go",
+        "lock_observer_test.go",
+        "lock_wait_test.go",
+        "pod_source_test.go",
+        "pool_source_test.go",
+        "pool_test.go",
+        "recorder_values_test.go",
+        "recorders_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":metrics"],
+)

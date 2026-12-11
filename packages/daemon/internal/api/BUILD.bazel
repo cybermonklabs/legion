@@ -88,6 +88,7 @@ go_library(
         "recordfields.go",
         "release_names.go",
         "requests.go",
+        "route_patterns.go",
         "server.go",
         "settings.go",
         "shaping.go",

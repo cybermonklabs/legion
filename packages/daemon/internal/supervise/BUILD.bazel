@@ -11,6 +11,7 @@ go_library(
     name = "supervise",
     srcs = [
         "adoption_background.go",
+        "all_states.go",
         "answer.go",
         "budgets.go",
         "compact.go",
