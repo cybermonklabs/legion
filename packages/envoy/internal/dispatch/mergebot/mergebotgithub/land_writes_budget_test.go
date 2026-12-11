@@ -37,7 +37,7 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 					if r.Method == "POST" {
 						w.WriteHeader(http.StatusCreated)
 					}
-					fmt.Fprint(w, `{"id":501}`)
+					_, _ = fmt.Fprint(w, `{"id":501}`)
 				})
 				writer := mergebotgithub.NewLandWrites(client, pool)
 				var err error
@@ -54,9 +54,19 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 					t.Fatalf("refused %s %s quota sent %d requests with error %v", operation, quota, writes, err)
 				}
 				var reservations int
-				if err:=pool.QueryRow(t.Context(),`select count(*) from merge_window_post_attempts where installation=$1`,githubapp.InstallationScope(7)).Scan(&reservations);err!=nil{t.Fatal(err)}
-				want:=1;if quota=="minute"{want=60}else if quota=="hour"{want=400}
-				if reservations!=want{t.Fatalf("shared reservations=%d want=%d",reservations,want)}
+				if err := pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where installation=$1`, githubapp.InstallationScope(7)).Scan(&reservations); err != nil {
+					t.Fatal(err)
+				}
+				want := 1
+				switch quota {
+				case "minute":
+					want = 60
+				case "hour":
+					want = 400
+				}
+				if reservations != want {
+					t.Fatalf("shared reservations=%d want=%d", reservations, want)
+				}
 			})
 		}
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -538,7 +539,9 @@ func runtimeTree(t *testing.T) {
 				case <-time.After(30 * time.Second):
 					t.Fatalf("dispatch was not accepted\n%s", h.process.Output.String())
 				}
-				h.process.Cmd.Process.Kill()
+				if err := h.process.Cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+					t.Fatalf("kill dispatch for restart: %v", err)
+				}
 				<-h.process.Exited
 				close(h.release)
 				h.startServer()
@@ -668,10 +671,11 @@ func (h *mergeBotRuntime) makeMergeGroups(different bool) []runtimeQueueEntry {
 		h.origin.Git(h.t, oracle, "checkout", p.Head, "--", p.Files[0])
 		h.origin.Git(h.t, oracle, "add", "-A")
 		if h.scenario.Name == "two-candidates" {
-			if i == 1 {
+			switch i {
+			case 1:
 				runtimeWrite(h.t, filepath.Join(oracle, "prefix-only.txt"), []byte("different earlier tree\n"))
 				h.origin.Git(h.t, oracle, "add", "prefix-only.txt")
-			} else if i == 2 {
+			case 2:
 				h.origin.Git(h.t, oracle, "rm", "--quiet", "--force", "prefix-only.txt")
 			}
 		}

@@ -36,7 +36,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if left.IssueKey != "" {
 		if err := lockPatchOwners(ctx, tx, left.IssueKey); err != nil {
 			return false, err
@@ -101,9 +101,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	}
 	body := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\nReason: %s.\n", left.Number, left.Head, left.Staging, left.Repo, reason)
 	evidence := left.Test
-	if left.Reason == mergebot.LeftConflict {
+	switch left.Reason {
+	case mergebot.LeftConflict:
 		body += "Run: none (no commit was built)\nFiles:\n"
-	} else if left.Reason == mergebot.LeftUnknown || left.Reason == mergebot.LeftStalled {
+	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		if left.Run > 0 {
 			body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
 		} else {
@@ -117,15 +118,15 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		}
 		body += "Cause details:\n"
 		evidence = left.Detail
-	} else if left.Reason == mergebot.LeftStaleStack {
+	case mergebot.LeftStaleStack:
 		body += "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n"
-	} else if left.Reason == mergebot.LeftCancelledThrice {
+	case mergebot.LeftCancelledThrice:
 		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
 		if !left.RetryAfter.IsZero() {
 			body += fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
 		}
 		body += "Cancelled work:\n"
-	} else {
+	default:
 		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
 	}
 	suffix := ""

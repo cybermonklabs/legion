@@ -70,7 +70,7 @@ func TestFlakyRecordLookupReadsASharedProducerOnce(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "artifacts": []any{mainRecordArtifact(1, 10, "2026-12-09T01:00:00Z", zipped), mainRecordArtifact(2, 10, "2026-12-09T02:00:00Z", zipped)}})
 		case "/repos/" + repo + "/actions/runs/10":
 			producerReads.Add(1)
-			fmt.Fprintf(w, `{"id":10,"path":%q,"head_branch":"main","head_repository":{"full_name":%q},"conclusion":"success"}`, mergebotgithub.MainRecordWorkflow, repo)
+			_, _ = fmt.Fprintf(w, `{"id":10,"path":%q,"head_branch":"main","head_repository":{"full_name":%q},"conclusion":"success"}`, mergebotgithub.MainRecordWorkflow, repo)
 		case "/repos/" + repo + "/actions/artifacts/1/zip", "/repos/" + repo + "/actions/artifacts/2/zip":
 			w.Header().Set("Location", "http://"+r.Host+"/storage/record")
 			w.WriteHeader(http.StatusFound)
@@ -104,7 +104,7 @@ func TestFlakyRecordRechecksProducerConclusionWithCachedBytes(t *testing.T) {
 			if failed.Load() {
 				conclusion = "failure"
 			}
-			fmt.Fprintf(w, `{"id":10,"path":%q,"head_branch":"main","head_repository":{"full_name":%q},"conclusion":%q}`, mergebotgithub.MainRecordWorkflow, repo, conclusion)
+			_, _ = fmt.Fprintf(w, `{"id":10,"path":%q,"head_branch":"main","head_repository":{"full_name":%q},"conclusion":%q}`, mergebotgithub.MainRecordWorkflow, repo, conclusion)
 		case "/repos/" + repo + "/actions/artifacts/1/zip":
 			w.Header().Set("Location", "http://"+r.Host+"/storage/record")
 			w.WriteHeader(http.StatusFound)
@@ -145,7 +145,7 @@ func TestFlakyRecordByteCacheEvictsBeforeExceedingItsBound(t *testing.T) {
 		case "/repos/" + repo + "/actions/artifacts":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{mainRecordArtifact(artifact.Load(), 10, "2026-12-09T02:00:00Z", zipped)}})
 		case "/repos/" + repo + "/actions/runs/10":
-			fmt.Fprintf(w, `{"id":10,"path":%q,"head_branch":"main","head_repository":{"full_name":%q},"conclusion":"success"}`, mergebotgithub.MainRecordWorkflow, repo)
+			_, _ = fmt.Fprintf(w, `{"id":10,"path":%q,"head_branch":"main","head_repository":{"full_name":%q},"conclusion":"success"}`, mergebotgithub.MainRecordWorkflow, repo)
 		case "/repos/" + repo + "/actions/artifacts/1/zip", "/repos/" + repo + "/actions/artifacts/2/zip":
 			w.Header().Set("Location", "http://"+r.Host+"/storage/record")
 			w.WriteHeader(http.StatusFound)

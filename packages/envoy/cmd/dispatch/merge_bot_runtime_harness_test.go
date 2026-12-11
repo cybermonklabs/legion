@@ -301,11 +301,11 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		request.Header = r.Header.Clone()
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
-			record.Status, record.Answer = 502, err.Error()+"\n"
-			http.Error(w, err.Error(), 502)
+			record.Status, record.Answer = http.StatusBadGateway, err.Error()+"\n"
+			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		answer, _ := io.ReadAll(response.Body)
 		record.Status, record.Answer = response.StatusCode, string(answer)
 		for key, values := range response.Header {
