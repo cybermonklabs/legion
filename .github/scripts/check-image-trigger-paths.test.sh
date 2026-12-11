@@ -2672,9 +2672,12 @@ run_check "$root"
 check "a draft term as one && conjunct beside an event term passes" "$(is "$status" 0)"
 
 echo "case: the router's shape: a merge_group-only call behind a draft-skipped changes job"
-# The call's if: is ci.yaml's worker-image job's: a merge group's first attempt, whose change the
-# changes job's Bazel answer reaches. So the pull_request and push triggers start no build through
-# it, and the merge_group trigger is held to the build's inputs both ways.
+# The call's if: is a merge group's first attempt, whose change the changes job's Bazel answer
+# reaches, as ci.yaml's worker-image job's merge-group run is. So the pull_request and push
+# triggers start no build through it, and the merge_group trigger is held to the build's inputs
+# both ways. Its first conjunct is the term PINNED_IMAGE_GATES excuses on ci.yaml's worker-image
+# job, which the check passes over unread: without it, a tree holding ci.yaml fails that entry as
+# one that gates nothing.
 ci_router() {
   local root=$1
   cat > "$root/.github/workflows/image.yaml" <<'YAML'
@@ -2716,7 +2719,7 @@ jobs:
         run: bazel/bazel-select.sh
   worker-image:
     needs: changes
-    if: github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && fromJSON(inputs.audit || '{"mode":"none"}').mode != 'none') && github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/image.yaml
 YAML
 }
@@ -2744,8 +2747,8 @@ for old, new in (
      "      worker_image: ${{ steps.filter.outputs.worker_image }}\n      pull_request: " + expression + "\n"),
     ("      - id: filter\n",
      "      - id: event\n        run: bazel/bazel-select.sh event-fields > event-fields.json\n      - id: filter\n"),
-    ("if: github.event_name == 'merge_group' && github.run_attempt == '1' && needs",
-     "if: needs.changes.outputs.pull_request == 'true' && needs"),
+    ("&& github.event_name == 'merge_group' && github.run_attempt == '1' && needs",
+     "&& needs.changes.outputs.pull_request == 'true' && needs"),
 ):
     if text.count(old) != 1:
         sys.exit(f"pull_request_output: {path} holds {old!r} {text.count(old)} times, not once")
@@ -2901,7 +2904,7 @@ check "  and says the key names none" "$(contains "$out" "step id 'tag', which m
 root=$(fixture router-push-only)
 ci_router "$root"
 declare_also "$root" packages/other/readme.md
-sed -i "s|if: github.event_name == 'merge_group' \&\& github.run_attempt == '1' \&\& needs|if: github.event_name == 'push' \&\& needs|" \
+sed -i "s|\&\& github.event_name == 'merge_group' \&\& github.run_attempt == '1' \&\& needs|\&\& github.event_name == 'push' \&\& needs|" \
   "$root/.github/workflows/ci.yaml"
 run_check "$root"
 check "a call admitting only push is left alone" "$(is "$status" 0)"
