@@ -8072,7 +8072,17 @@ Up to 32 reports wait while the role has no connection, and a 33rd drops the old
 A process of no role has its `ended` line and no report.
 The daemon applies each report once, under the event id `memory-guard-kill:<guard>:<sequence>`, so a report sent twice tells the role once.
 It credits the report to the issue, the role and the pod that the connection authenticated as, and never to anything the report says.
-It then queues one message to that role's topic, `notifications.role.<role token>` (`memoryGuardNote`, `packages/daemon/internal/workflow/engine.go`), with the sizes in binary units (`3.13 GiB`).
+
+Valid reports with a receiver wait in the daemon's own queue, in receipt order for each launcher, while its other frames keep serving.
+The queue keeps the original report and authenticated identity across connection closure, redial and replacement, for issue pods and the controller's pod alike.
+Each receiver call has a 30-second bound; a failed call logs one warning naming the issue, pod, guard, sequence, pid, attempt number and error, then waits with capped backoff before another attempt.
+Retries end on success, daemon shutdown or 24 hours from that report's arrival at the daemon, including time spent behind an earlier report, and shutdown or expiry cancels an in-flight call.
+The report's own timestamp does not set this deadline.
+Each report still pending at shutdown or expiry has one identified `pending kill report lost` warning with its last attempt number (0 if no receiver call began); the queue is in memory and does not survive a daemon restart.
+
+Graceful shutdown waits for the report workers and their loss warnings within the daemon's existing stop budget, including a boot that fails before observation starts.
+
+On a successful application, the daemon queues one message to that role's topic, `notifications.role.<role token>` (`memoryGuardNote`, `packages/daemon/internal/workflow/engine.go`), with the sizes in binary units (`3.13 GiB`).
 The message names the process as the lines do, by its executable's base name or its `comm`, escaped and cut, and prints no argument, since an argument may hold a credential that no masking rule names, and the role that started the process already has its arguments:
 
 ```text
@@ -8092,11 +8102,15 @@ A note can be lost in each of these cases, and in each the `ended` line stays in
 - The launcher dropped the report, with one of its lines above:
   32 reports already waited, or the connection's answer carried no settings, or, for a report of a role's agent, no `agentKills`.
 
-- The launcher wrote the report on a connection that the daemon then replaced:
+- The launcher wrote the report, but the connection ended before the daemon read the frame:
   the launcher counts a report as sent once it is written, and does not send it again.
+  A report the daemon already queued survives a closed or replaced connection.
 
-- The daemon dropped the report, with a warning in its own log, and kept the connection open:
-  a report that fails the frame's own checks, and a valid report it could not record, because its store write failed or the bounded time it gives each report ran out.
+- The daemon refused the report because it failed the frame's own checks or had no receiver for that pod kind:
+  it warns, drops that report without retry and keeps the connection open.
+
+- The report was still queued when its 24-hour arrival deadline or daemon shutdown ended retries:
+  the daemon logs that report as lost, including its issue, pod, guard, sequence and pid.
   The launcher counted the report as sent once it was written, so it does not send it again.
 
 - The workflow dropped the report, with a line in the daemon's log, because the daemon records no such issue.

@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  Retry memory-guard kill reports for issue and controller pods in receipt order,
+  without blocking launcher frames or losing queued reports on reconnect. Each
+  receiver call is bounded to 30 seconds. Retries stop at daemon shutdown or 24
+  hours from each report's arrival, with an identified warning for every pending
+  report lost at either bound. Graceful shutdown waits for those workers and loss
+  warnings within its existing stop budget, including a failed boot.
+time: 2026-12-11T08:06:06Z
+custom:
+    Issue: memory-guard-kill-report-retry

@@ -939,9 +939,10 @@ func (e KeptPodUnrecorded) Unwrap() error { return e.Err }
 // import is acyclic, and a second copy of the report would be one more shape to keep in step for
 // no reader that needs it.
 //
-// An error, a store that did not answer among them, is returned to the session, which logs it
-// and drops the report: nothing acknowledges the frame, so the launcher does not send it again,
-// and the guard's kill line in the pod's own log is then the one record of the kill.
+// The runtime queues valid reports in receipt order per launcher, independently of its connection.
+// It logs each error and retries the same report with its authenticated identity, bounding every
+// attempt, until success, daemon shutdown or 24 hours from arrival. Shutdown and expiry log each
+// pending report as lost; nothing acknowledges the frame or persists the queue across a restart.
 type MemoryGuardKilled func(ctx context.Context, issue string, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error
 
 // ControllerMemoryGuardKilled is the daemon's reading of one process the controller pod's launcher
@@ -957,8 +958,8 @@ type MemoryGuardKilled func(ctx context.Context, issue string, token claim.Token
 // there is no issue to name, and MemoryGuardKilled, whose note is told to a role of an issue, has
 // nothing to take it with.
 //
-// It takes the wire's own frame for the reason MemoryGuardKilled does, and an error is returned
-// to the session, which logs it and drops the report, as MemoryGuardKilled's is.
+// It takes the wire's own frame for the reason MemoryGuardKilled does, with the same ordered,
+// connection-independent retries and identified losses at shutdown or 24 hours from arrival.
 type ControllerMemoryGuardKilled func(ctx context.Context, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error
 
 // VolumeReported is the daemon's reading of one sweep of an issue pod's volume, as the cache

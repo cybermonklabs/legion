@@ -669,6 +669,9 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 // (patientDynamic, patientKube).
 func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	r.dyn, r.kube, r.lifetime = patientDynamic{c.requests.dyn, r}, patientKube{c.requests.kube, r}, ctx
+	// Kill reports outlive a launcher connection, but not the runtime that received them.
+	// No launcher can connect before startup has set this lifetime and wait clock.
+	r.launchers.memoryKills.ctx, r.launchers.memoryKills.clock = ctx, r.clock
 	sandboxes := c.informers.dyn.Resource(sandboxGVR).Namespace(r.namespace)
 	pods := c.informers.kube.CoreV1().Pods(r.namespace)
 	services := c.informers.kube.CoreV1().Services(r.namespace)

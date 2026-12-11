@@ -422,7 +422,8 @@ func memoryKillReport(sequence uint64) shimwire.LauncherMemoryKill {
 
 // serveLauncherPipe runs session's frame loop on one end of a pipe and answers a writer on the
 // other, the launcher's, and a channel closed once the loop has returned. A write to the pipe
-// returns once the loop has read it, which is after the loop has handled every frame before it.
+// returns once the loop has read it, after it has handled every earlier frame. Handling a memory
+// kill report queues its receiver call; it does not wait for that call to finish.
 func serveLauncherPipe(t *testing.T, session *launcherSession) (*shimwire.Writer, <-chan struct{}) {
 	t.Helper()
 	server, peer := net.Pipe()
@@ -523,8 +524,8 @@ func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWith
 	if call != (controllerMemoryKillCall{token: controllerToken, podUID: "pod-c", report: report, bounded: true}) {
 		t.Fatalf("the controller's receiver was called with %+v, want the session's %s and pod-c, the report %+v, and a bounded context", call, controllerToken, report)
 	}
-	// The write returns once the loop has read it, so the state's write returns only once the
-	// report has been handled.
+	// The write returns once the loop has read it, after the report was queued. Its receiver
+	// call above is the independent evidence that the report reached the controller's receiver.
 	sendFrame(t, w, shimwire.LauncherState{})
 	select {
 	case call := <-issueCalls:
