@@ -10,11 +10,13 @@ body: |-
   needs to stay a list. Inside a quote, the line that a paragraph's final line feed leaves empty
   keeps the quote's `>`, so the quote no longer splits in two. A paragraph's or a heading's final
   hard breaks are written as nothing, where a backslash was written that read back as text, and a
-  heading of level 1 or 2 that ended in a hard break read back as two paragraphs. Inside a list
+  heading of level 1 or 2 that ended in a hard break read back as two paragraphs. A final run of
+  breaks that holds a soft line break is written as nothing too, as the browser writers write it,
+  where its soft break was written as a space that ended the block. Inside a list
   item, a sublist whose first item is empty, written right after a table, now takes a blank line
   where its marker alone would read as one more row of the table or as an underline of the words
-  before it. A bold or italic run of spaces or tabs alone right beside another bold or italic run
-  is written with underscores, so its delimiters do not run into the other run's `*`.
+  before it. A bold or italic mark that holds only spaces or tabs keeps its text and its mark right
+  beside another bold or italic mark, even when the two marks store different delimiters.
   An emoji or another character past U+FFFF beside a bold, italic or struck-through run of spaces
   or tabs is written as one character reference, and so is an emoji right after a delimiter run
   that closes an italic space and opens a bold-italic one, as `A`, an italic space and a
@@ -35,6 +37,11 @@ body: |-
   that letter is written as a character reference. When an emoji, flag or ZWJ sequence at a
   mark's edge stands beside a letter, both browser writers encode the characters needed to keep
   that mark in both readers. Each encoded character past U+FFFF is written as one reference.
+  Both browser writers keep bold and italic marks whose stored delimiters differ too, also where
+  one stands inside another bold or italic run. A list item whose first paragraph holds only a
+  soft line break, or hard breaks that end in one, is written as an item whose first paragraph is
+  empty: right after a table, its sublist starts on the item's marker line, where a marker alone
+  would read as one more row of the table.
 
   Typing over all of a task paragraph's words replaces only those words. The task keeps its box
   and the code block or sublist under it, rather than merging their content into the paragraph.

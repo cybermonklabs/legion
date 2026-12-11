@@ -36,7 +36,8 @@ import (
 // run of hard breaks of a paragraph or a heading (childrenAsWritten), since CommonMark has no form
 // for a hard break at the end of a block: a backslash there reads back as text, a heading of level
 // 1 or 2 that holds one is written setext, which then reads back as paragraphs, and one of level 3
-// to 6 writes it as a trailing space.
+// to 6 writes it as a trailing space. A final run that holds a soft line break is written as nothing
+// too, where the soft break would have been written as a space that ends the block.
 // A list after a table among an item's blocks takes a blank line before it where its first item
 // holds only an empty paragraph: an ordered list always, or a bullet list when a paragraph holding
 // text stands right before the table (continuesTable). Its marker would otherwise read as one more
@@ -44,13 +45,19 @@ import (
 // right after a table's last row keeps its list on its marker's line (listAfterTable), for the same
 // reason.
 // A strong or emphasis mark whose whole span holds spaces or tabs alone uses `__` or `_` beside
-// another `*` mark, rather than fuse their delimiter runs (spaceOnlyMark). A character past U+FFFF
-// beside a text under a space-only strong, emphasis or strikethrough mark is written as one
-// character reference (hasSpaceOnlyDelimiter), since the browser reads one UTF-16 unit for flanking
-// where Go reads a whole rune. So is such a character that Go's reader counts as punctuation right
-// after a delimiter run that closes a mark over a text of spaces or tabs and opens another mark of
-// the same delimiter, as an italic over a space and the bold text after it is closed after the space
-// and opened again inside the bold (fusesAfterSpaces): the browser lets that run close only before
+// another `*` mark, rather than fuse their delimiter runs (spaceOnlyMark, chooseDelimiters), and
+// each open mark keeps the delimiter it was written with for the fusion and flanking checks. Where
+// no writing with those underscores reads back, as where the rule of three refuses a pair to an
+// asterisk run beside one, the run is searched again with the mark written with `*`
+// (runSpelling.starredSpaces). A mark on a space that, in the stored tree, also holds the last
+// word of a text merged from runs whose markers differ does not hold spaces alone, and keeps the
+// writing it had before underscores (runEnds). A character past U+FFFF beside a text under a
+// space-only strong, emphasis or strikethrough mark is written as one character reference
+// (hasSpaceOnlyDelimiter), since the browser reads one UTF-16 unit for flanking where Go reads a
+// whole rune. So is such a character that Go's reader counts as punctuation right after a
+// delimiter run that closes a mark with whitespace or punctuation before it
+// (closesBeforeAstralPunctuation), as an italic over a space and the bold text after it is closed
+// after the space and opened again inside the bold: the browser lets that run close only before
 // whitespace or punctuation.
 //
 // Version 8 writes a carriage return as `&#13;` in a text node outside code, in a link or image
@@ -103,6 +110,10 @@ type renderer struct {
 	// tree as the caller gave it (htmlOnBreakLines): indentHTMLLine judges the line of those alone,
 	// and writeInlineHTML their later lines.
 	breakLineHTML map[*Node]bool
+	// runEnds is the marks at the end of each text of the tree being written that asWritten
+	// merged from runs whose strong or emphasis markers differ (asWrittenWithRunEnds), which
+	// spaceOnlyMark reads; nil where it merged none.
+	runEnds runEnds
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
@@ -246,7 +257,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	// breaks the browser editor holds that markdown has no form for are written as it draws them,
 	// but the final run of hard breaks of a paragraph or a heading, which no markdown ends a block
 	// with, is written as nothing, as the browser editor's writers write it.
-	written := asWritten(doc)
+	written, ends := asWrittenWithRunEnds(doc)
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
@@ -257,14 +268,14 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, ends, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, ends, true, spanCells, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -275,8 +286,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, ends runEnds, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, runEnds: ends, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -1209,7 +1220,36 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // document with no anchor mark, no line break to rewrite and no U+0000 is doc itself. What it
 // returns is only read.
 func asWritten(doc *Node) *Node {
-	return nulsWrittenTree(writtenTree(doc, true, true))
+	return nulsWrittenTree(writtenTreeRecording(doc, true, true, nil), nil)
+}
+
+// runEnds is, for each text asWritten merged from runs whose marks differ only in a strong or
+// emphasis marker, the marks of the last of those runs: the merged text carries the first run's
+// marks, which decide what the writer closes and opens around it, and its end carries the last
+// run's, which a mark of the text after it continues. A mark that continues one of a merged text's
+// words holds more than spaces or tabs though the text's own marks do not hold it
+// (spaceOnlyMark). It is nil where asWritten merged no such runs, and allocated only where it
+// does; its keys follow the copies asWritten makes after a merge (writtenLineBreaks,
+// nulsWrittenTree), and the table cell writer adds one for the last piece of a code text it splits
+// (codePipesOutOfCode). A heading's hard breaks written as spaces leave its texts as they are
+// (hardBreaksAsSpaces).
+type runEnds map[*Node][]Mark
+
+// asWrittenWithRunEnds is asWritten's tree with its runEnds, for the writers of its inline
+// Markdown: Render, the layout's splicer and the exchange writer.
+func asWrittenWithRunEnds(doc *Node) (*Node, runEnds) {
+	var ends runEnds
+	written := nulsWrittenTree(writtenTreeRecording(doc, true, true, &ends), &ends)
+	return written, ends
+}
+
+// record keeps end, the marks of the last run merged into written, which differ from written's own
+// only in a strong or emphasis marker (runEnds).
+func (ends *runEnds) record(written *Node, end []Mark) {
+	if *ends == nil {
+		*ends = runEnds{}
+	}
+	(*ends)[written] = end
 }
 
 // writtenTree is node as asWritten writes it but for the U+0000s under it, which nulsWrittenTree
@@ -1221,8 +1261,14 @@ func asWritten(doc *Node) *Node {
 // alike also merges runs whose marks differ only in unwritten attributes.
 // StripAnchorMarks leaves those distinct because its result is a tree a write keeps.
 func writtenTree(node *Node, lineBreaks, alike bool) *Node {
+	return writtenTreeRecording(node, lineBreaks, alike, nil)
+}
+
+// writtenTreeRecording is writtenTree recording in ends, where it is not nil, the end of each
+// text it merges from runs whose markers differ (runEnds).
+func writtenTreeRecording(node *Node, lineBreaks, alike bool, ends *runEnds) *Node {
 	marks, marksKept := renderedMarks(node.Marks)
-	children, childrenKept := childrenAsWritten(node, lineBreaks, alike)
+	children, childrenKept := childrenAsWritten(node, lineBreaks, alike, ends)
 	if marksKept && childrenKept {
 		return node
 	}
@@ -1260,10 +1306,14 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // of level 1 or 2 that holds a break is written setext (heading) and one of level 3 to 6 writes it
 // as a trailing space, so the block is written as its inline nodes before that run, and one of hard
 // breaks alone as an empty one. Every hard break before the run is written as it is, a heading's by
-// heading, and a soft break is a space by then. Nothing here writes a U+0000, which nulsWrittenTree
-// writes after every one of these decisions is taken, so each is taken on the values as they are:
-// two runs whose links differ only in a U+0000 and a U+FFFD stay two runs.
-func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
+// heading, and a soft break is a space by then. A final run that holds a soft line break goes
+// first, before that soft break is written as a space that would end the block in whitespace, as
+// the browser editor's writers write such a run as nothing too. Nothing here writes a U+0000, which
+// nulsWrittenTree writes after every one of these decisions is taken, so each is taken on the
+// values as they are: two runs whose links differ only in a U+0000 and a U+FFFD stay two runs.
+// Where ends is not nil it records the end of each text merged from runs whose markers differ
+// (runEnds).
+func childrenAsWritten(node *Node, lineBreaks, alike bool, ends *runEnds) ([]*Node, bool) {
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
 	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"
 	children := node.Children
@@ -1272,17 +1322,28 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 	var out []*Node
 	merged := false
 	for index, child := range children {
-		clean := writtenTree(child, childLineBreaks, alike)
+		clean := writtenTreeRecording(child, childLineBreaks, alike, ends)
 		var previous *Node
 		if out != nil {
 			previous = out[len(out)-1]
 		} else if index > 0 {
 			previous = children[index-1]
 		}
-		mergeable := previous != nil && previous.Type == "text" && clean.Type == "text" &&
-			(marksEqual(previous.Marks, clean.Marks) || alike && sameWrittenMarks(previous.Marks, clean.Marks))
+		// equal is whether the two runs' marks are equal, so that a merge of them records no end.
+		var mergeable, equal bool
+		if previous != nil && previous.Type == "text" && clean.Type == "text" {
+			equal = marksEqual(previous.Marks, clean.Marks)
+			mergeable = equal || alike && sameWrittenMarks(previous.Marks, clean.Marks)
+		}
 		if mergeable && merged {
 			previous.Text += clean.Text
+			switch {
+			case ends == nil:
+			case equal:
+				delete(*ends, previous)
+			default:
+				ends.record(previous, clean.Marks)
+			}
 			continue
 		}
 		if out == nil && (mergeable || clean != child) {
@@ -1291,6 +1352,9 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 		}
 		if mergeable {
 			out[len(out)-1] = &Node{Type: "text", Attrs: previous.Attrs, Text: previous.Text + clean.Text, Marks: previous.Marks, Children: previous.Children}
+			if ends != nil && !equal {
+				ends.record(out[len(out)-1], clean.Marks)
+			}
 			merged = true
 			continue
 		}
@@ -1303,27 +1367,41 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 	if kept {
 		out = children
 	}
+	// A final run that holds a soft line break goes before that break is written as a space, which
+	// would end the block in whitespace.
+	for at := len(out) - 1; textblock && at >= 0 && out[at].Type == "hardbreak"; at-- {
+		if attrsOf[HardbreakAttrs](out[at].Attrs.Core).IsInline.Value() {
+			out, kept = withoutFinalBreaks(out, kept)
+			break
+		}
+	}
 	if textblock && holdsLineBreakToWrite(out) {
-		out = writtenLineBreaks(out)
+		out = writtenLineBreaks(out, ends)
 		kept = false
 	}
 	// Every hard break left here is a line break: holdsLineBreakToWrite names any soft break, which
 	// writtenLineBreaks writes as a space.
 	if textblock {
-		end := len(out)
-		for end > 0 && out[end-1].Type == "hardbreak" {
-			end--
-		}
-		switch {
-		case end == len(out):
-		case end == 0:
-			out, kept = nil, false
-		default:
-			// Capped, so an append to the written slice never overwrites node's own children.
-			out, kept = out[:end:end], false
-		}
+		out, kept = withoutFinalBreaks(out, kept)
 	}
 	return out, kept
+}
+
+// withoutFinalBreaks is nodes, a textblock's inline nodes, without their final run of hard breaks,
+// and whether that is the slice the caller's node holds, which nodes is where kept says so.
+func withoutFinalBreaks(nodes []*Node, kept bool) ([]*Node, bool) {
+	end := len(nodes)
+	for end > 0 && nodes[end-1].Type == "hardbreak" {
+		end--
+	}
+	switch {
+	case end == len(nodes):
+		return nodes, kept
+	case end == 0:
+		return nil, false
+	}
+	// Capped, so an append to the written slice never overwrites node's own children.
+	return nodes[:end:end], false
 }
 
 func holdsLineBreakToWrite(nodes []*Node) bool {
@@ -1395,12 +1473,20 @@ func attrsHoldNul(attrs map[string]any) bool {
 	return false
 }
 
-func nulsWrittenTree(node *Node) *Node {
+// nulsWrittenTree is node with each U+0000 written (withNulsWritten); where ends is not nil, the
+// copy of a merged text keeps the merged text's end (runEnds).
+func nulsWrittenTree(node *Node, ends *runEnds) *Node {
 	children, kept := node.Children, true
 	for index, child := range children {
-		written := nulsWrittenTree(child)
+		written := nulsWrittenTree(child, ends)
 		if written == child {
 			continue
+		}
+		if ends != nil {
+			if end, held := (*ends)[child]; held {
+				(*ends)[written] = end
+				delete(*ends, child)
+			}
 		}
 		if kept {
 			children, kept = slices.Clone(children), false
@@ -1439,14 +1525,21 @@ func withNulsWritten(node *Node, children []*Node) *Node {
 // in text outside code followed by more than whitespace a hard break (asWritten), adjacent text
 // with the same marks merged, as the parser reads it. Whether only whitespace follows a node is
 // read once for the textblock, walking back from its end (onlyWhitespaceAfter), so a textblock of
-// many lines costs one walk of its nodes, not a walk of the rest of them at each line.
-func writtenLineBreaks(nodes []*Node) []*Node {
+// many lines costs one walk of its nodes, not a walk of the rest of them at each line. Where ends
+// is not nil, the text a merged text's end is written in takes over that end (runEnds).
+func writtenLineBreaks(nodes []*Node, ends *runEnds) []*Node {
 	out := make([]*Node, 0, len(nodes))
-	appendText := func(text string, marks []Mark) {
+	// from is the node the last text appended to out ends with, nil after any other node.
+	var from *Node
+	appendText := func(text string, marks []Mark, source *Node) {
 		if text == "" {
 			return
 		}
+		from = source
 		if last := len(out) - 1; last >= 0 && out[last].Type == "text" && marksEqual(out[last].Marks, marks) {
+			if ends != nil && *ends != nil {
+				delete(*ends, out[last])
+			}
 			out[last] = &Node{Type: "text", Text: out[last].Text + text, Marks: marks}
 			return
 		}
@@ -1462,7 +1555,7 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 	for index, node := range nodes {
 		switch {
 		case node.Type == "hardbreak" && attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value():
-			appendText(" ", nil)
+			appendText(" ", nil, nil)
 		case node.Type == "text" && !HasMark(node, "inlineCode") && strings.Contains(node.Text, "\n"):
 			value := node.Text
 			lastNonWhitespace := len(strings.TrimRightFunc(value, unicode.IsSpace))
@@ -1470,22 +1563,30 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 			for {
 				lineEnd := strings.IndexByte(value[lineStart:], '\n')
 				if lineEnd < 0 {
-					appendText(value[lineStart:], node.Marks)
+					appendText(value[lineStart:], node.Marks, node)
 					break
 				}
 				lineEnd += lineStart
-				appendText(value[lineStart:lineEnd], node.Marks)
+				appendText(value[lineStart:lineEnd], node.Marks, node)
 				if lastNonWhitespace <= lineEnd+1 && onlyWhitespaceAfter[index] {
-					appendText("\n", node.Marks)
+					appendText("\n", node.Marks, node)
 				} else {
 					out = append(out, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
+					from = nil
 				}
 				lineStart = lineEnd + 1
 			}
 		case node.Type == "text":
-			appendText(node.Text, node.Marks)
+			appendText(node.Text, node.Marks, node)
 		default:
 			out = append(out, node)
+			from = nil
+		}
+		if ends != nil && from == node {
+			if end, held := (*ends)[node]; held {
+				(*ends)[out[len(out)-1]] = end
+				delete(*ends, node)
+			}
 		}
 	}
 	return out

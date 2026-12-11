@@ -168,16 +168,66 @@ func (r *renderer) closesAfterPunctuation() bool {
 	return start == 0 || flankingNeutral(before)
 }
 
+// inlineMarks is the marks a text is written under, outermost first, with the delimiter each is
+// written with (delimiter): `*` or `~` (markDelimiter), `_` for a strong or emphasis mark
+// chooseDelimiters writes with underscores, or 0 for a mark written with no delimiter run. The
+// schema lets a text carry one mark of each of the five rendered types, so written holds the
+// delimiters of the first five; a mark past those, which only a text holding one type twice
+// reaches, is written with its markDelimiter.
+type inlineMarks struct {
+	marks   []Mark
+	written [5]byte
+}
+
+func inlineMarksOf(marks []Mark) inlineMarks {
+	out := inlineMarks{marks: marks}
+	for depth := range min(len(marks), len(out.written)) {
+		out.written[depth] = markDelimiter(marks[depth])
+	}
+	return out
+}
+
+// delimiter is the delimiter the mark at depth of marks is written with.
+func (marks inlineMarks) delimiter(depth int) byte {
+	if depth < len(marks.written) {
+		return marks.written[depth]
+	}
+	return markDelimiter(marks.marks[depth])
+}
+
+// chooseDelimiters sets the delimiter each mark of marks opens with past those it shares with
+// active, the marks written open before it, which keep the delimiter they were opened with. A
+// strong or emphasis mark whose whole span holds spaces or tabs alone (spaceOnlyMark) is written
+// with `__` or `_` where a `*` run stands beside it: the one the outermost mark active closes
+// before it writes, or the one the outermost mark of following, the marks not yet opened after
+// it, opens, so that the two runs do not fuse into one. Where underscores is false
+// (runSpelling.starredSpaces) every such mark keeps `*`.
+func (r *renderer) chooseDelimiters(marks *inlineMarks, active inlineMarks, nodes []*Node, index int, following []Mark, underscores bool) {
+	common := sharedMarks(active.marks, marks.marks)
+	copy(marks.written[:min(common, len(marks.written))], active.written[:])
+	if !underscores {
+		return
+	}
+	after := sharedMarks(marks.marks, following)
+	besideStars := common < len(active.marks) && active.delimiter(common) == '*' ||
+		after < len(marks.marks) && after < len(following) && markDelimiter(following[after]) == '*'
+	for depth := common; depth < min(len(marks.marks), len(marks.written)); depth++ {
+		if marks.written[depth] == '*' && besideStars && r.spaceOnlyMark(nodes, index, marks.marks[depth]) {
+			marks.written[depth] = '_'
+		}
+	}
+}
+
 // opensBeforePunctuation reports whether the text after nodes[index], written under next, opens a
 // delimiter run with nothing closed before it and whitespace or punctuation after it - the text's
 // own first character, or a link's or code span's syntax opened inside the run: a run that opens
 // only after one of them.
-func opensBeforePunctuation(nodes []*Node, index int, next, following []Mark) bool {
-	if index+1 >= len(nodes) || nodes[index+1].Type != "text" || sharedMarks(next, following) != len(next) || len(following) == len(next) || markDelimiter(following[len(next)]) == 0 {
+func opensBeforePunctuation(nodes []*Node, index int, next, following inlineMarks) bool {
+	if index+1 >= len(nodes) || nodes[index+1].Type != "text" || sharedMarks(next.marks, following.marks) != len(next.marks) || len(following.marks) == len(next.marks) || following.delimiter(len(next.marks)) == 0 {
 		return false
 	}
-	for _, mark := range following[len(next)+1:] {
-		if markDelimiter(mark) == 0 {
+	for depth := len(next.marks) + 1; depth < len(following.marks); depth++ {
+		if following.delimiter(depth) == 0 {
 			return true
 		}
 	}
@@ -188,15 +238,15 @@ func opensBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 // written behind one fused delimiter run: the marks of before past shared close and those of after
 // past shared open, and the outermost of each, the last closed and the first opened, are written
 // with the same delimiter character, which the parser reads as one run.
-func fusesRuns(before, after []Mark, shared int) bool {
-	return shared < len(before) && shared < len(after) && markDelimiter(before[shared]) != 0 && markDelimiter(before[shared]) == markDelimiter(after[shared])
+func fusesRuns(before, after inlineMarks, shared int) bool {
+	return shared < len(before.marks) && shared < len(after.marks) && before.delimiter(shared) != 0 && before.delimiter(shared) == after.delimiter(shared)
 }
 
 // writtenWith reports whether every one of marks is written with the delimiter run of delimiter,
 // so that the marks write one run of that character and nothing else.
-func writtenWith(marks []Mark, delimiter byte) bool {
-	for _, mark := range marks {
-		if markDelimiter(mark) != delimiter {
+func writtenWith(marks inlineMarks, from int, delimiter byte) bool {
+	for depth := from; depth < len(marks.marks); depth++ {
+		if marks.delimiter(depth) != delimiter {
 			return false
 		}
 	}
@@ -208,29 +258,29 @@ func writtenWith(marks []Mark, delimiter byte) bool {
 // with whitespace or punctuation after it: the next text's own first character, or the syntax of
 // another mark opened inside the run. Such a run closes and opens only after whitespace or
 // punctuation too (flankingFused).
-func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bool {
+func fusesBeforePunctuation(nodes []*Node, index int, next, following inlineMarks) bool {
 	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
 		return false
 	}
-	shared := sharedMarks(next, following)
-	if !fusesRuns(next, following, shared) || !writtenWith(next[shared:], markDelimiter(next[shared])) {
+	shared := sharedMarks(next.marks, following.marks)
+	if !fusesRuns(next, following, shared) || !writtenWith(next, shared, next.delimiter(shared)) {
 		return false
 	}
-	return !writtenWith(following[shared:], markDelimiter(next[shared])) || flankingNeutral(firstRune(nodes[index+1].Text))
+	return !writtenWith(following, shared, next.delimiter(shared)) || flankingNeutral(firstRune(nodes[index+1].Text))
 }
 
 // delimiterRunAfter reports whether the markdown written right after the text nodes[index],
 // written under next, begins with a delimiter run: the innermost mark the text closes there, or,
 // where it closes none, the first mark the text after it, written under following, opens.
-func delimiterRunAfter(nodes []*Node, index int, next, following []Mark) bool {
+func delimiterRunAfter(nodes []*Node, index int, next, following inlineMarks) bool {
 	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
-		return adjacentDelimiter(next) != 0
+		return adjacentDelimiter(next.marks) != 0
 	}
-	shared := sharedMarks(next, following)
-	if shared < len(next) {
-		return adjacentDelimiter(next) != 0
+	shared := sharedMarks(next.marks, following.marks)
+	if shared < len(next.marks) {
+		return adjacentDelimiter(next.marks) != 0
 	}
-	return shared < len(following) && markDelimiter(following[shared]) != 0
+	return shared < len(following.marks) && following.delimiter(shared) != 0
 }
 
 // opensLabel reports whether a `[` is written right after a text written under marks, the node
@@ -475,19 +525,15 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
 	r.htmlLine = 0
-	var active []Mark
-	// The bit at an active mark's depth records its underscore spelling. No slice or map is
-	// needed: the schema bounds a text's visible marks.
-	var underscores uint
+	var active inlineMarks
 	closeActive := func(from int) {
-		for depth := len(active) - 1; depth >= from; depth-- {
-			if underscores&(1<<depth) != 0 {
-				r.writeSyntax(underscoreMark(active[depth]))
+		for depth := len(active.marks) - 1; depth >= from; depth-- {
+			if active.delimiter(depth) == '_' {
+				r.writeSyntax(underscoreMark(active.marks[depth]))
 			} else {
-				r.closeInlineMark(active[depth], escapePipes)
+				r.closeInlineMark(active.marks[depth], escapePipes)
 			}
 		}
-		underscores &= (1 << from) - 1
 	}
 	// Text transitions record the closing and opening syntax together; other nodes close it all.
 	closeAll := func() {
@@ -515,14 +561,28 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// which a www URL may follow, so the link is written again only where no mark closed or
 			// opened before it: the first writing wrote nothing and changed no state to take back.
 			bareHere := wwwBare
-			var next, following []Mark
+			var next, following inlineMarks
 			var common, after int
 			var flankFirst bool
 			for {
-				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
-				common = sharedMarks(active, next)
+				orderedNext, orderedFollowing := orderMarks(active.marks, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
+				next, following = inlineMarksOf(orderedNext), inlineMarksOf(orderedFollowing)
+				common = sharedMarks(active.marks, next.marks)
+				r.chooseDelimiters(&next, active, nodes, index, following.marks, !spelling.starredSpaces)
+				after = sharedMarks(next.marks, following.marks)
+				// The marks the next text shares with this one keep their delimiters, and a mark
+				// it opens is chosen as that text will choose it, for the flanking checks of the run
+				// between the two (fusesBeforePunctuation, delimiterRunAfter).
+				copy(following.written[:min(after, len(following.written))], next.written[:])
+				if !spelling.starredSpaces && index+1 < len(nodes) && r.hasSpaceOnlyDelimiter(nodes, index+1) {
+					_, afterFollowing := orderMarks(next.marks, orderedFollowing, nodes, index+1, escapePipes, wwwBare, spelling)
+					r.chooseDelimiters(&following, next, nodes, index+1, afterFollowing, true)
+				}
 				marksFrom := r.b.Len()
-				closedUnderscore := underscores>>common != 0
+				closedUnderscore := false
+				for depth := common; depth < len(active.marks); depth++ {
+					closedUnderscore = closedUnderscore || active.delimiter(depth) == '_'
+				}
 				closeActive(common)
 				closed := r.b.Len()
 				if fusesRuns(active, next, common) {
@@ -531,20 +591,15 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				}
 				// A delimiter run the marks just closed, with nothing opened after it, stands
 				// before this text's first character.
-				afterRun := len(active) != common && len(next) == common && first.flanking ||
-					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
+				afterRun := len(active.marks) != common && len(next.marks) == common && first.flanking ||
+					fusesRuns(active, next, common) && writtenWith(next, common, next.delimiter(common)) && first.flankingFused
 				flankFirst = !flankingNeutral(firstRune(n.Text)) &&
-					(len(next) == common && closedUnderscore || afterRun && r.closesAfterPunctuation()) ||
-					index > 0 && firstRune(n.Text) > 0xffff && hasSpaceOnlyDelimiter(nodes, index-1) ||
-					r.fusesAfterSpaces(nodes, index, active, next, common)
-				// A space-only run beside another asterisk mark uses the other delimiter,
-				// rather than fusing the two runs into syntax neither reader can pair.
-				after = sharedMarks(next, following)
-				besideStars := common < len(active) && markDelimiter(active[common]) == '*' ||
-					after < len(next) && after < len(following) && markDelimiter(following[after]) == '*'
-				for depth, mark := range next[common:] {
-					if markDelimiter(mark) == '*' && besideStars && spaceOnlyMark(nodes, index, mark) {
-						underscores |= 1 << (common + depth)
+					(len(next.marks) == common && closedUnderscore || afterRun && r.closesAfterPunctuation()) ||
+					index > 0 && firstRune(n.Text) > 0xffff && r.hasSpaceOnlyDelimiter(nodes, index-1) ||
+					r.closesBeforeAstralPunctuation(nodes, index, active, next, common)
+				for depth := common; depth < len(next.marks); depth++ {
+					mark := next.marks[depth]
+					if next.delimiter(depth) == '_' {
 						r.writeSyntax(underscoreMark(mark))
 					} else {
 						r.openInlineMark(mark, nodes, index, spelling.codeAlone)
@@ -553,7 +608,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
 				flankFirst = flankFirst || first.flankingAll && wroteRun && !flankingNeutral(firstRune(n.Text))
-				if position.atLineStart && (len(active) != common || len(next) != common) {
+				if position.atLineStart && (len(active.marks) != common || len(next.marks) != common) {
 					position.afterMarker = true
 				}
 				if !bareHere || !isBareWWWLink(n, visibleMarks(n.Marks), escapePipes) || r.wwwMayFollow() {
@@ -590,24 +645,24 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				spelling.flankingFused && fusesBeforePunctuation(nodes, index, next, following) ||
 				spelling.flankingAll && delimiterRunAfter(nodes, index, next, following)
 			flankLast := beforeRun && !flankingNeutral(lastRune(n.Text)) ||
-				index+1 < len(nodes) && lastRune(n.Text) > 0xffff && hasSpaceOnlyDelimiter(nodes, index+1)
+				index+1 < len(nodes) && lastRune(n.Text) > 0xffff && r.hasSpaceOnlyDelimiter(nodes, index+1)
 			// The brackets rule follows the marks actually written, not hasLink: an autolink's
 			// link mark is stripped above. The verdict itself was taken when the link opened.
 			label := labelBracketsNone
-			if containsMark(next, "link") {
+			if containsMark(next.marks, "link") {
 				label = r.labelBrackets
 			}
 			text := escapeContext{
 				footnoteLabels: r.footnoteLabels,
 				tableCell:      escapePipes,
 				label:          label,
-				followed:       index+1 < len(nodes) || len(next) > 0,
-				beforeLabel:    index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]),
+				followed:       index+1 < len(nodes) || len(next.marks) > 0,
+				beforeLabel:    index+1 < len(nodes) && opensLabel(next.marks, following.marks, nodes[index+1]),
 				heading:        context.heading,
 				paragraph:      context.paragraph,
-				marked:         len(next) > 0,
-				opener:         adjacentDelimiter(next[common:]),
-				closer:         adjacentDelimiter(next[after:]),
+				marked:         len(next.marks) > 0,
+				opener:         adjacentDelimiter(next.marks[common:]),
+				closer:         adjacentDelimiter(next.marks[after:]),
 				flankFirst:     flankFirst,
 				flankLast:      flankLast,
 				cuts:           cuts,
@@ -617,7 +672,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.writeInlineText(n, &position, prefix, text)
 		case "hardbreak":
 			closeAll()
-			active = nil
+			active = inlineMarks{}
 			// A hard break is a backslash or two spaces before the newline. After text that
 			// already ends in a backslash the first form reads as one escaped backslash and a
 			// soft break, losing the line break, so the break is written as two spaces there.
@@ -650,20 +705,20 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
 			closeAll()
-			active = nil
+			active = inlineMarks{}
 			image := attrsOf[ImageAttrs](n.Attrs.Core)
 			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
 			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
 			closeAll()
-			active = nil
+			active = inlineMarks{}
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
 			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			closeAll()
-			active = nil
+			active = inlineMarks{}
 			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]")
 			position.atLineStart, position.atTextStart = false, false
@@ -686,12 +741,16 @@ func underscoreMark(mark Mark) string {
 
 // spaceOnlyMark reports whether the whole contiguous span of mark around nodes[index] holds
 // only spaces or tabs, including texts carrying other marks inside it. It stops at the first
-// node of the span that holds anything else, on either side of nodes[index].
-func spaceOnlyMark(nodes []*Node, index int, mark Mark) bool {
+// node of the span that holds anything else, on either side of nodes[index]. A text before
+// nodes[index] that asWritten merged from runs whose markers differ carries the first run's
+// marks, and its end, which touches the text after it, the last run's (runEnds): mark continues
+// into it where either holds mark, as where the stored tree's last run holds the mark it carries
+// on into a space.
+func (r *renderer) spaceOnlyMark(nodes []*Node, index int, mark Mark) bool {
 	spaces := func(node *Node) bool {
 		return node.Type == "text" && node.Text != "" && blankText(node.Text)
 	}
-	for at := index - 1; at >= 0 && containsSameMark(nodes[at].Marks, mark); at-- {
+	for at := index - 1; at >= 0 && (containsSameMark(nodes[at].Marks, mark) || containsSameMark(r.runEnds[nodes[at]], mark)); at-- {
 		if !spaces(nodes[at]) {
 			return false
 		}
@@ -707,30 +766,41 @@ func spaceOnlyMark(nodes []*Node, index int, mark Mark) bool {
 // hasSpaceOnlyDelimiter identifies the neighbour whose encoded whitespace requires punctuation
 // outside its delimiter too. An astral neighbour is encoded whole because the browser's flanking
 // check otherwise classifies just one UTF-16 unit, unlike Go's rune-based check.
-func hasSpaceOnlyDelimiter(nodes []*Node, index int) bool {
+func (r *renderer) hasSpaceOnlyDelimiter(nodes []*Node, index int) bool {
 	for _, mark := range nodes[index].Marks {
-		if markDelimiter(mark) != 0 && spaceOnlyMark(nodes, index, mark) {
+		if markDelimiter(mark) != 0 && r.spaceOnlyMark(nodes, index, mark) {
 			return true
 		}
 	}
 	return false
 }
 
-// fusesAfterSpaces reports whether the text nodes[index] begins with a character past U+FFFF that
-// Go's reader counts as punctuation, such as an emoji, right after a fused delimiter run
-// (fusesRuns) that closes the marks of active, written over a text of only spaces or tabs, and
-// opens marks of next, with whitespace or punctuation before the run (closesAfterPunctuation): the
-// character reference the text's last space or tab is written as. An italic over a space and the
-// text after it, which bold also covers, is written closed after the space and opened again inside
-// the bold, so this run closes a writing of the space alone, though the italic's whole span holds
-// more than spaces (spaceOnlyMark). Go's reader lets the run close before the character. The
-// browser reads one UTF-16 unit of it, which its flanking check counts as neither whitespace nor
-// punctuation, so the run cannot close there. Written as one character reference, the character is
-// punctuation to both readers.
-func (r *renderer) fusesAfterSpaces(nodes []*Node, index int, active, next []Mark, common int) bool {
+// closesBeforeAstralPunctuation reports whether the text nodes[index] begins with a character past
+// U+FFFF that Go's reader counts as punctuation, such as an emoji or a flag, right after a
+// delimiter run that closes marks of active past common with whitespace or punctuation before it
+// (closesAfterPunctuation), where no mark of next past common opens with another delimiter between
+// the run and the character. Go's reader lets the run close before the character. The browser
+// reads one UTF-16 unit of it, which its flanking check counts as neither whitespace nor
+// punctuation, so the run cannot close there unless a `*`, `_` or `~` stands before it, beside
+// which micromark lets a run close. Written as one character reference, the character is
+// punctuation to both readers. An italic over a space and the bold text after it is one such
+// run: it is closed after the space and opened again inside the bold, though the italic's whole
+// span holds more than spaces (spaceOnlyMark).
+func (r *renderer) closesBeforeAstralPunctuation(nodes []*Node, index int, active, next inlineMarks, common int) bool {
 	first := firstRune(nodes[index].Text)
-	return index > 0 && first > 0xffff && flankingNeutral(first) && fusesRuns(active, next, common) &&
-		blankText(nodes[index-1].Text) && r.closesAfterPunctuation()
+	if first <= 0xffff || !flankingNeutral(first) || common == len(active.marks) || !r.closesAfterPunctuation() {
+		return false
+	}
+	written := r.b.Bytes()
+	run := written[len(written)-1]
+	start := len(written) - 1
+	for start > 0 && written[start-1] == run {
+		start--
+	}
+	if start > 0 && (written[start-1] == '*' || written[start-1] == '_' || written[start-1] == '~') {
+		return false
+	}
+	return writtenWith(next, common, run)
 }
 
 // endLine judges the line just written when its text began with a lineCandidate: the character is

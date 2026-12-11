@@ -30,11 +30,14 @@ export type TextSelectionClass = {
 /** The delimiter a strong or an emphasis mark's `marker` attribute names. */
 type Marker = "*" | "_";
 
-/** One text of the paragraph a `set-inline` edit sets, with the attention marks and markers on it. */
-export type InlineRun = {
-  readonly text: string;
-  readonly marks?: readonly { readonly type: "strong" | "emphasis"; readonly marker: Marker }[];
-};
+/** A mark a `set-inline` run carries: strong or emphasis with the marker it stores, or
+ *  strikethrough, which stores none. */
+type InlineMark =
+  | { readonly type: "strong" | "emphasis"; readonly marker: Marker }
+  | { readonly type: "strike_through"; readonly marker?: never };
+
+/** One text of the paragraph a `set-inline` edit sets, with the marks and markers on it. */
+export type InlineRun = { readonly text: string; readonly marks?: readonly InlineMark[] };
 
 /** One edit, made in the live editor over a seed. A word is found where it first stands. */
 export type Edit =
@@ -81,16 +84,20 @@ export type Edit =
       readonly mark?: "strong" | "emphasis" | "strike_through";
     }
   /** `breaks` hard break nodes put in by a transaction right after `word`, or where it stood where
-   *  `empty` deletes it first. */
+   *  `empty` deletes it first, the last of them a soft line break (`isInline`) where `softLast`;
+   *  then, where `tighten`, every list and list item made tight, as the editor's Enter and Tab
+   *  make them. */
   | {
       readonly kind: "insert-breaks";
       readonly word: string;
       readonly breaks: number;
       readonly empty: boolean;
+      readonly softLast?: boolean;
+      readonly tighten?: boolean;
     }
   /** The first paragraph's whole inline content set by a transaction to `runs`, in order, each
-   *  mark with the marker it names, which no keystroke picks and an imported or a collaborator's
-   *  document can hold. */
+   *  strong or emphasis mark with the marker it names, which no keystroke picks and an imported or
+   *  a collaborator's document can hold. */
   | { readonly kind: "set-inline"; readonly runs: readonly InlineRun[] }
   /** Each of `words` deleted in turn, as Backspace over it deletes it, and then, where `tighten`,
    *  every list and list item made tight, as the editor's Enter and Tab make them. */
@@ -445,6 +452,14 @@ const italic = (text: string, marker: Marker): InlineRun => ({
   text,
   marks: [{ type: "emphasis", marker }],
 });
+const boldItalic = (text: string, marker: Marker): InlineRun => ({
+  text,
+  marks: [
+    { type: "strong", marker },
+    { type: "emphasis", marker },
+  ],
+});
+const struck = (text: string): InlineRun => ({ text, marks: [{ type: "strike_through" }] });
 for (const [name, runs] of [
   ["italic Zed (`_`) then a bold space (`*`)", [italic("Zed", "_"), bold(" ", "*")]],
   [
@@ -484,6 +499,14 @@ for (const [name, runs] of [
 ] as const)
   add(name, "X\n", { kind: "set-inline", runs });
 
+/** The containers a `set-inline` row's paragraph stands in, each with its seed. */
+const inlineContainers = [
+  ["a paragraph", "X\n"],
+  ["a quote", "> X\n"],
+  ["a list item", "- X\n"],
+] as const;
+type InlineContainer = (typeof inlineContainers)[number][0];
+
 // A word mark beside a space-only mark must open and close in both readers, even when an emoji,
 // flag or ZWJ sequence stands beside its delimiter. The last row keeps Milkdown's placement of
 // the space outside the italic words when it joins the two italics.
@@ -505,26 +528,118 @@ for (const [name, runs] of [
   ],
   [
     "A, an italic space, a bold-italic emoji and x",
-    [
-      { text: "A" },
-      italic(" ", "*"),
-      {
-        text: "😀",
-        marks: [
-          { type: "strong", marker: "*" },
-          { type: "emphasis", marker: "*" },
-        ],
-      },
-      { text: "x" },
-    ],
+    [{ text: "A" }, italic(" ", "*"), boldItalic("😀", "*"), { text: "x" }],
   ],
 ] as const)
-  for (const [container, seed] of [
-    ["a paragraph", "X\n"],
-    ["a quote", "> X\n"],
-    ["a list item", "- X\n"],
-  ] as const)
+  for (const [container, seed] of inlineContainers)
     add(`emoji edge: ${name}, in ${container}`, seed, { kind: "set-inline", runs });
+
+// Bold and italic runs whose stored markers differ from those of the runs beside them, around a
+// run of spaces or tabs alone under bold, italic or both, beside letters, punctuation, emoji, flags
+// and a struck-through letter: each mark keeps the marker the transaction gives it, and every
+// writing must keep each mark, space and word in both readers. The first input stands in each
+// container, every other in one; the names are those writers_keep_tree_test.go gives the same
+// trees.
+const mixedMarkerInputs: readonly (readonly [
+  name: string,
+  container: InlineContainer | undefined,
+  runs: readonly InlineRun[],
+])[] = [
+  [
+    "bold Zed marked _, a bold-italic space marked *, bold More marked *",
+    undefined,
+    [bold("Zed", "_"), boldItalic(" ", "*"), bold("More", "*")],
+  ],
+  [
+    "mixed-marker sweep 1: an italic double space, bold-italic x and an italic flag",
+    "a list item",
+    [italic("  ", "*"), boldItalic("x", "_"), italic("🇺🇸", "*")],
+  ],
+  [
+    "mixed-marker sweep 2: bold-italic punctuation, a bold flag, a bold-italic tab and a bold emoji",
+    "a list item",
+    [boldItalic("!", "_"), bold("🇺🇸", "_"), boldItalic("\t", "*"), bold("😀", "*")],
+  ],
+  [
+    "mixed-marker sweep 3: bold d, a bold-italic double space and bold words",
+    "a list item",
+    [bold("d", "_"), boldItalic("  ", "*"), bold("a b", "*")],
+  ],
+  [
+    "mixed-marker sweep 4: italic x, a bold emoji, a bold-italic double space and bold punctuation",
+    "a list item",
+    [italic("x", "*"), bold("😀", "_"), boldItalic("  ", "*"), bold("!", "*")],
+  ],
+  [
+    "mixed-marker sweep 5: a bold emoji, a bold-italic space and a bold emoji",
+    "a list item",
+    [bold("😀", "_"), boldItalic(" ", "*"), bold("😀", "*")],
+  ],
+  [
+    "mixed-marker sweep 6: bold Zed and a flag, a bold-italic space and a bold flag",
+    "a quote",
+    [bold("Zed🇺🇸", "*"), boldItalic(" ", "_"), bold("🇺🇸", "_")],
+  ],
+  [
+    "mixed-marker sweep 7: bold words, a bold-italic double space, a bold flag and strikethrough x",
+    "a quote",
+    [bold("a b", "_"), boldItalic("  ", "*"), bold("🇺🇸", "*"), struck("x")],
+  ],
+  [
+    "mixed-marker sweep 8: bold words, a bold-italic tab and bold punctuation",
+    "a quote",
+    [bold("a b", "_"), boldItalic("\t", "*"), bold("!", "*")],
+  ],
+  [
+    "mixed-marker sweep 9: bold-italic d, italic x, a bold-italic tab and italic punctuation",
+    "a quote",
+    [boldItalic("d", "*"), italic("x", "*"), boldItalic("\t", "_"), italic("!", "_")],
+  ],
+  [
+    "mixed-marker sweep 10: a bold emoji, a bold-italic space and bold punctuation",
+    "a quote",
+    [bold("😀", "_"), boldItalic(" ", "*"), bold("!", "*")],
+  ],
+  [
+    "mixed-marker sweep 11: an italic double space, bold-italic words with different markers and italic words",
+    "a paragraph",
+    [italic("  ", "*"), boldItalic("Zed", "_"), boldItalic("Zed", "*"), italic("Zed", "*")],
+  ],
+  [
+    "mixed-marker sweep 12: an italic double space, bold-italic x, italic d and bold x",
+    "a paragraph",
+    [italic("  ", "*"), boldItalic("x", "_"), italic("d", "*"), bold("x", "_")],
+  ],
+  [
+    "mixed-marker sweep 13: an italic double space, bold-italic Zed and an italic emoji",
+    "a paragraph",
+    [italic("  ", "_"), boldItalic("Zed", "*"), italic("😀", "_")],
+  ],
+  [
+    "mixed-marker sweep 14: an italic space, bold-italic d and italic punctuation",
+    "a paragraph",
+    [italic(" ", "*"), boldItalic("d", "_"), italic("!", "*")],
+  ],
+  [
+    "mixed-marker sweep 15: bold words, a bold-italic space and bold x",
+    "a paragraph",
+    [bold("a b", "_"), boldItalic(" ", "*"), bold("x", "*")],
+  ],
+  [
+    "mixed-marker sweep 16: italic d, bold Zed, a bold-italic double space and a bold flag",
+    "a paragraph",
+    [italic("d", "*"), bold("Zed", "_"), boldItalic("  ", "*"), bold("🇺🇸", "*")],
+  ],
+  [
+    "mixed-marker sweep 17: bold-italic x, bold punctuation, a bold-italic double space and bold punctuation",
+    "a paragraph",
+    [boldItalic("x", "*"), bold("!", "_"), boldItalic("  ", "*"), bold("!", "*")],
+  ],
+];
+for (const [name, only, runs] of mixedMarkerInputs)
+  for (const [container, seed] of inlineContainers)
+    if (only === undefined || only === container)
+      add(`${name}, in ${container}`, seed, { kind: "set-inline", runs });
 
 // A paragraph's final run of hard breaks, put in as nodes: one to three breaks after Zed, or in a
 // paragraph of breaks alone, at the top level and in each container; and alone in an item's first
@@ -561,6 +676,28 @@ for (const [what, seed] of [
       breaks,
       empty: true,
     });
+
+// A sub-item on the line right after a table in a tight item, over a sublist that opens with an
+// empty item, whose first paragraph holds only a soft line break, or hard breaks that end in one:
+// a paragraph both writers write as nothing, so the sub-item must write its sublist on its
+// marker's line, and the sublist must stay in it; at the top level and in a quote.
+const softBreakSeed = "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n\n    -\n    - Kid\n";
+for (const [what, breaks] of [
+  ["only a soft line break", 1],
+  ["two hard breaks and a soft line break", 3],
+] as const) {
+  const edit: Edit = {
+    kind: "insert-breaks",
+    word: "Z",
+    breaks,
+    empty: true,
+    softLast: true,
+    tighten: true,
+  };
+  const name = `a sub-item right after a table whose first paragraph holds ${what}, over a sublist, every list tight`;
+  add(name, softBreakSeed, edit);
+  add(`${name}, in a quote`, quote(softBreakSeed), edit);
+}
 
 // A heading that ends in a run of hard breaks: Shift+Enter at the end of Zed, and one or two breaks
 // put in as nodes, after Zed or in a heading of breaks alone, at levels 1 and 2, which a heading
@@ -731,6 +868,17 @@ function typeText(view: View, text: string): void {
     view.dispatch(insert());
 }
 
+/** Every list and list item of `view`'s document made tight in one transaction, as the editor's
+ *  Enter and Tab make them. */
+function tightenEveryList(view: View): void {
+  const tr = view.state.tr;
+  view.state.doc.descendants((node, pos) => {
+    if ("spread" in node.attrs && node.attrs.spread !== false)
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, spread: false });
+  });
+  view.dispatch(tr);
+}
+
 /** Makes `edit` in the live editor `view`. */
 export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionClass): void {
   const placeCaret = (at: number) =>
@@ -802,10 +950,11 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
       if (edit.empty) view.dispatch(view.state.tr.delete(at, at + edit.word.length));
       else at += edit.word.length;
       const { hardbreak } = view.state.schema.nodes;
-      const breaks = Array.from({ length: edit.breaks }, () =>
-        hardbreak.create({ isInline: false })
+      const breaks = Array.from({ length: edit.breaks }, (_, index) =>
+        hardbreak.create({ isInline: edit.softLast === true && index === edit.breaks - 1 })
       );
       view.dispatch(view.state.tr.insert(at, breaks));
+      if (edit.tighten) tightenEveryList(view);
       return;
     }
     case "set-inline": {
@@ -824,7 +973,11 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
       const texts = edit.runs.map(({ text, marks }) =>
         schema.text(
           text,
-          marks?.map(({ type, marker }) => schema.marks[type].create({ marker }))
+          marks?.map((mark) =>
+            mark.type === "strike_through"
+              ? schema.marks.strike_through.create()
+              : schema.marks[mark.type].create({ marker: mark.marker })
+          )
         )
       );
       view.dispatch(view.state.tr.replaceWith(from, to, texts));
@@ -835,13 +988,7 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
         const at = wordPosition(view.state.doc, word);
         view.dispatch(view.state.tr.delete(at, at + word.length));
       }
-      if (!edit.tighten) return;
-      const tr = view.state.tr;
-      view.state.doc.descendants((node, pos) => {
-        if ("spread" in node.attrs && node.attrs.spread !== false)
-          tr.setNodeMarkup(pos, undefined, { ...node.attrs, spread: false });
-      });
-      view.dispatch(tr);
+      if (edit.tighten) tightenEveryList(view);
       return;
     }
   }

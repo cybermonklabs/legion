@@ -148,8 +148,8 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 	if err := exchangeTreeError(doc); err != nil {
 		return "", err
 	}
-	written := asWritten(doc)
-	writer := exchangeWriter{labels: definedFootnoteLabels(written), revision: revision}
+	written, ends := asWrittenWithRunEnds(doc)
+	writer := exchangeWriter{labels: definedFootnoteLabels(written), revision: revision, runEnds: ends}
 	for _, block := range written.Children {
 		if err := writer.collect(block, 1); err != nil {
 			return "", err
@@ -188,6 +188,10 @@ type exchangeWriter struct {
 	longest  int
 	deepest  int
 	size     int
+
+	// runEnds is the written tree's (asWrittenWithRunEnds), so that each inline body is written as
+	// the document's rendering writes it.
+	runEnds runEnds
 }
 
 type exchangeBlock struct {
@@ -255,7 +259,7 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 		// nodes (RenderExchange), where a line feed in text is a hard break, so the HTML after it
 		// is written so too.
 		paragraph := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: block.Children}}}
-		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false)
+		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), w.runEnds, false, 0, false)
 		if r.err != nil {
 			return "", r.err
 		}
