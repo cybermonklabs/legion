@@ -8,7 +8,8 @@
  *
  *  mainResults keeps #8471's recorded losses, separate from knownLoss's skip list. Unmeasured
  *  compatibility variants assert typed-word loss and record the rest. Merge-base mode asserts
- *  recorded losses, doubled headers and deliberate deletes; every other row records and passes.
+ *  recorded losses, doubled headers, deliberate deletes and the typed-word loss of the marker-only
+ *  producer's page-before-api rows; every other row records and passes.
  *  The README gives the run commands and the full topology/expectation table. */
 
 import { binaryB, harnessProcessCount } from "../harness-processes";
@@ -56,6 +57,10 @@ const TABLES_TWO_LATER = "witness-tables-two-processes-2-md";
  *  lost the word the page typed on every surface, and the two header deletes left `AA1` and `AA2`
  *  with no loss. */
 const recorded: readonly Recorded[] = [
+  // The fixture producer's two replaces never read KEPT in either order (`pageBeforeApi` holds
+  // the page's carry until both are appended), so its `page-before-api` rows, like its
+  // `api-while-held` ones, are loss rows at main: item 2 reads KTARGET and KEPT is lost. Its
+  // deletion controls are K-markdown-replace-rewrite and K-markdown-replace-delete-item.
   {
     documents: {
       1: { "api-while-held": LISTS_ONE, "page-before-api": LISTS_ONE },
@@ -167,13 +172,14 @@ export const doubledHeader: PlacementExpectation = {
  *  - `lost as at main`: exactly the words `main` lost, on every surface the judge read;
  *  - `deletion control`: the same delete as with the change: its placement, its deleted words, and
  *    no word a step deletes on purpose standing anywhere;
- *  - `typed-word loss asserted; rest recorded`: an unmeasured compatibility limit asserts only
- *    that the typist's net added words are absent; its other observations have no main oracle;
+ *  - `typed-word loss asserted; rest recorded`: a limit with no main record (an unmeasured
+ *    compatibility variant, or the marker-only producer's page-before-api row at merge base)
+ *    asserts only that the typist's net added words are absent; its other observations have no
+ *    main oracle;
  *  - `recorded only`: its verdict is recorded and the row passes;
  *  - `not producible`: the schema result. */
 export type RowClass =
   | "preserved"
-  | "preserved control"
   | "one copy"
   | "doubled header"
   | "lost as at main"
@@ -245,18 +251,34 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     return { class: "not producible", why: "the live schema cannot produce the step" };
   }
   const placement = witnessCase.placement?.[order];
-  if (witnessCase.id.startsWith("K-markdown-markers") && order === "page-before-api") {
-    return {
-      class: "preserved control",
-      why: "the marker-only API write reads the page's KEPT before writing; main already keeps it",
-      ...placed(placement),
-    };
-  }
   const main = mainResults.get(`${witnessCase.id} ${order} ${topology.processes}`);
   const promoters = witnessCase.steps
     .filter(({ edit }) => edit.kind === "row-removed" && edit.text === "H1")
     .map(({ writer }) => writer);
   const deletes = isDeletionControl(witnessCase, order);
+  const structural = witnessCase.placement !== undefined && witnessCase.line !== 6;
+  const typist = typistOf(witnessCase);
+  const limit = (why: string): RowExpectation => {
+    if (main !== undefined) {
+      return { class: "lost as at main", lost: main.lost, why: `${why}; ${main.record}` };
+    }
+    const steps = [
+      ...(witnessCase.before ?? []),
+      ...witnessCase.steps,
+      ...(witnessCase.after ?? []),
+    ];
+    const { added } = netChange(steps.filter(({ writer }) => writer === typist));
+    return {
+      class: "typed-word loss asserted; rest recorded",
+      lost: added,
+      why: `${why}; no main record for this variant: typed-word loss asserted; rest recorded`,
+    };
+  };
+  const retypedByApi = witnessCase.steps.some(
+    ({ edit, writer }) =>
+      writer === "api" &&
+      (edit.kind === "document-replaced" || edit.kind === "list-retyped-in-turn")
+  );
   if (row.mergeBase) {
     if (promoters.length >= 2) {
       const why = main?.record ?? "decision D6: the API's and a page's promotions both stay";
@@ -267,6 +289,13 @@ export function rowExpectation(row: RowPlace): RowExpectation {
       return { class: "deletion control", why, ...placed(placement) };
     }
     if (main !== undefined) return { class: "lost as at main", lost: main.lost, why: main.record };
+    // The fixture producer's rows have main records, so this row is the marker-only producer's.
+    if (structural && retypedByApi && order === "page-before-api") {
+      return limit(
+        "Verification v24: the API's first read precedes the page's KEPT, and the page's " +
+          "incoming frames stay held through its second write, so no read sees KEPT carried"
+      );
+    }
     return {
       class: "recorded only",
       why: "the witness child recorded no loss of this case and order at main",
@@ -288,32 +317,9 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     const why = "a deletion control: the delete it names";
     return { class: "deletion control", why, ...placed(placement) };
   }
-  const structural = witnessCase.placement !== undefined && witnessCase.line !== 6;
-  const typist = typistOf(witnessCase);
-  const limit = (why: string): RowExpectation => {
-    if (main !== undefined) {
-      return { class: "lost as at main", lost: main.lost, why: `${why}; ${main.record}` };
-    }
-    const steps = [
-      ...(witnessCase.before ?? []),
-      ...witnessCase.steps,
-      ...(witnessCase.after ?? []),
-    ];
-    const { added } = netChange(steps.filter(({ writer }) => writer === typist));
-    return {
-      class: "typed-word loss asserted; rest recorded",
-      lost: added,
-      why: `${why}; no main record for this variant: typed-word loss asserted; rest recorded`,
-    };
-  };
   if (row.crossBuild && structural && typist !== undefined && previous(typist)) {
     return limit("decision D1: the typist's page runs the previous release, so it carries nothing");
   }
-  const retypedByApi = witnessCase.steps.some(
-    ({ edit, writer }) =>
-      writer === "api" &&
-      (edit.kind === "document-replaced" || edit.kind === "list-retyped-in-turn")
-  );
   const apiPrevious = row.crossBuild && topology.writers.api === "b";
   if (structural && retypedByApi && apiPrevious) {
     return limit(

@@ -457,18 +457,24 @@ function apiEffect(
 }
 
 /** `page-before-api`: with the API's write parked after its first append on its process, the
- *  page's outgoing frames must reach its room, which must not show the API's step yet. */
+ *  page's outgoing frames must reach its room, which must not show the API's step yet. The page's
+ *  incoming frames, and with them any carry of its typing, are released only once the API's write
+ *  has answered for every replace it makes, so no replace is computed from a room that holds it. */
 async function pageBeforeApi(driving: Driving): Promise<void> {
   const api = processOf(driving, "api");
   const prepared = stepOf(driving, "api");
   await armAppendPause(driving.artifactId, api);
   note(driving, "armed the API process's after-first-append pause", { process: api });
+  let answered = false;
   const write = prepared
     .run({ artifactId: driving.artifactId, issueKey: driving.issueKey, process: api })
     .then(
       () => undefined,
       (error: unknown) => error
-    );
+    )
+    .finally(() => {
+      answered = true;
+    });
   const parked = await appendParked(driving.artifactId, api, "30s");
   note(driving, "the API write parked", { parked });
   if (!parked) {
@@ -491,6 +497,17 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
   note(driving, "released the API process's pause", {
     parked: await releaseAppendPause(driving.artifactId, api),
   });
+  // The write answers only once every replace it makes is appended: `preparedStep.run` awaits
+  // its gesture, and `api-markdown-replace` awaits each `createIssueArtifact` in turn, each with
+  // the document base read just before it (`api-markdown-markers` reads and writes each type in
+  // turn too), so both of K-markdown-replace's replaces are appended before the page's incoming
+  // frames are released.
+  await expect
+    .poll(() => answered, {
+      message: "the API write answered for every replace before the page's incoming frames",
+      timeout: remaining(driving, 60_000),
+    })
+    .toBe(true);
   const failed = await write;
   if (failed !== undefined) throw failed;
   note(driving, "the API write answered", { process: api });
@@ -500,6 +517,14 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
         "while its write was parked"
     );
   }
+  const edit = prepared.step.edit;
+  let replaces = 0;
+  if (edit.kind === "document-replaced") replaces = edit.with.length;
+  if (edit.kind === "list-retyped-in-turn") replaces = edit.types.length;
+  note(driving, "the API appended every replace before the page's incoming frames", {
+    process: api,
+    replaces,
+  });
   release(driving, "B", "in");
 }
 

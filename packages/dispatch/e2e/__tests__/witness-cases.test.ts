@@ -467,7 +467,6 @@ test("a placement stands only in an order its case runs in, and names the words 
     }
   }
   expect(deleting).toEqual([
-    "K-markdown-replace page-before-api: KEPT",
     "K-markdown-replace-delete-item api-while-held: KEPT",
     "K-markdown-replace-delete-item page-before-api: KEPT",
     "K-markdown-replace-rewrite api-while-held: KEPT",
@@ -589,17 +588,24 @@ test("strong-run seeds continue past the typing quote, and the placement keeps e
   }
 });
 
-test("the marker-only retype keeps KEPT in both orders, while the fixture replacements name only the typed KEPT as deliberately lost", () => {
+test("fixture replaces carry KEPT unless they rewrite or delete item 2", () => {
   const markers = byId.get("K-markdown-markers");
   expect(markers?.steps[0]?.edit).toEqual({
     kind: "list-retyped-in-turn",
     text: "KTARGET",
     types: ["ordered_list", "bullet_list"],
   });
-  for (const placement of Object.values(markers?.placement ?? {})) {
-    expect(placement?.deleted).toBeUndefined();
-    expect(placement?.words).toContainEqual({ marks: [], word: "KEPT" });
+  for (const id of ["K-markdown-markers", "K-markdown-replace"]) {
+    const entry = byId.get(id);
+    if (entry === undefined) throw new Error(`no case ${id}`);
+    for (const placement of Object.values(entry.placement ?? {})) {
+      expect(placement?.deleted, id).toBeUndefined();
+      expect(placement?.words, id).toContainEqual({ marks: [], word: "KEPT" });
+    }
   }
+  const replace = byId.get("K-markdown-replace")?.placement;
+  expect(replace?.["page-before-api"]).toBeDefined();
+  expect(replace?.["page-before-api"]).toEqual(replace?.["api-while-held"]);
   for (const id of ["K-markdown-replace-delete-item", "K-markdown-replace-rewrite"]) {
     const entry = byId.get(id);
     if (entry === undefined) throw new Error(`no case ${id}`);

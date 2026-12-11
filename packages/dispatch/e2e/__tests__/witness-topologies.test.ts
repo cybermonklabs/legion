@@ -212,30 +212,79 @@ test("table line 6: only the API and an old page promote, so AA1 and AA2 stay", 
   expect(misplaced(promoted(), wanted)).not.toEqual([]);
 });
 
-test("merge-base mode separates recorded loss, doubled headers, deliberate delete and recorded-only controls", () => {
+test("merge-base mode separates recorded loss, doubled headers, deliberate deletes, typed-word loss and recorded-only rows", () => {
   const classification = (id: string, order: OrderId) =>
     rowExpectation({ ...plan(id, order, "default"), mergeBase: true });
   expect(classification("K-tab", "a-first").class).toBe("lost as at main");
   expect(classification("T-two-header-deletes", "a-first").class).toBe("doubled header");
-  const deletion = classification("K-markdown-replace", "page-before-api");
-  expect(deletion.class).toBe("deletion control");
   const base = fixture("witness-K-bullet").pm_json;
-  expect(resultFailures(deletion, judged(named("K-markdown-replace"), base))).toEqual([]);
-  expect(resultFailures(deletion, judged(named("K-markdown-replace"), typed(base)))).not.toEqual(
-    []
-  );
-  const control = classification("K-markdown-markers", "page-before-api");
-  expect(control.class).toBe("preserved control");
-  expect(resultFailures(control, judged(named("K-markdown-markers"), base))).not.toEqual([]);
-  expect(resultFailures(control, judged(named("K-markdown-markers"), typed(base)))).toEqual([]);
-  expect(misplaced(typed(base), control)).toEqual([]);
-  const crossBuildControl = rowExpectation(
-    plan("K-markdown-markers", "page-before-api", "default")
-  );
-  expect(crossBuildControl.class).toBe("preserved control");
+  const replace = named("K-markdown-replace");
+  const rewrite = named("K-markdown-replace-rewrite");
+  const rewritten = fixture("witness-K-ordered-rewritten").pm_json;
+  for (const order of ["api-while-held", "page-before-api"] as const) {
+    const loss = classification(replace.id, order);
+    expect(loss).toMatchObject({ class: "lost as at main", lost: ["KEPT"] });
+    expect(resultFailures(loss, judged(replace, base))).toEqual([]);
+    expect(resultFailures(loss, judged(replace, typed(base)))).not.toEqual([]);
+    const deletion = classification(rewrite.id, order);
+    expect(deletion.class).toBe("deletion control");
+    expect(resultFailures(deletion, judged(rewrite, rewritten))).toEqual([]);
+    expect(misplaced(rewritten, deletion)).toEqual([]);
+    expect(classification("K-markdown-replace-delete-item", order).class).toBe("deletion control");
+  }
+  const markers = named("K-markdown-markers");
+  const typedLoss = { class: "typed-word loss asserted; rest recorded", lost: ["KEPT"] };
+  const loss = classification(markers.id, "page-before-api");
+  expect(loss).toMatchObject(typedLoss);
+  expect(resultFailures(loss, judged(markers, base))).toEqual([]);
+  expect(resultFailures(loss, judged(markers, typed(base)))).not.toEqual([]);
+  for (const variant of ["strong", "checked", "unchecked"]) {
+    expect(classification(`${markers.id}-${variant}`, "page-before-api")).toMatchObject(typedLoss);
+  }
+  expect(classification(markers.id, "api-while-held").class).toBe("recorded only");
   expect(classification("K-tab-strong", "a-first").class).toBe("recorded only");
   expect(mainResults.size).toBe(33);
   expect(mainResults.get("K-tab b-offline 2")).toBeUndefined();
+});
+
+test("the marker-only producer's page-before-api rows carry KEPT on current pages and lose it under D1 and R4", () => {
+  const markers = named("K-markdown-markers");
+  const base = fixture("witness-K-bullet").pm_json;
+  const current = rowExpectation(plan(markers.id, "page-before-api", "default", false));
+  expect(current.class).toBe("preserved");
+  expect(resultFailures(current, judged(markers, typed(base)))).toEqual([]);
+  expect(resultFailures(current, judged(markers, base))).not.toEqual([]);
+  expect(misplaced(typed(base), current)).toEqual([]);
+  expect(misplaced(base, current)).not.toEqual([]);
+  expect(topologiesOf(markers, 2)).toEqual(["default", "api-b"]);
+  const limits = [
+    ["default", "decision D1"],
+    ["api-b", "R4's limit"],
+  ] as const;
+  const typedLoss = { class: "typed-word loss asserted; rest recorded", lost: ["KEPT"] };
+  for (const [variant, why] of limits) {
+    const limit = rowExpectation(plan(markers.id, "page-before-api", variant));
+    expect(limit).toMatchObject(typedLoss);
+    expect(limit.why).toStartWith(why);
+  }
+});
+
+test("the fixture producer has the same classification in both orders", () => {
+  const replace = named("K-markdown-replace");
+  for (const variant of topologiesOf(replace, 2)) {
+    for (const crossBuild of [false, true]) {
+      for (const mergeBase of [false, true]) {
+        const [held, before] = (["api-while-held", "page-before-api"] as const).map((order) => {
+          const { why: _why, ...expectation } = rowExpectation({
+            ...plan(replace.id, order, variant, crossBuild),
+            mergeBase,
+          });
+          return { crossBuild, mergeBase, variant, ...expectation };
+        });
+        expect(before).toEqual(held);
+      }
+    }
+  }
 });
 
 test("variant reports and record files do not collide, and default names stay unchanged", () => {

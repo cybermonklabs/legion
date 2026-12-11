@@ -22,8 +22,8 @@ import {
 } from "./structural-carry-fixture";
 import { withTwoEditors } from "./two-editors";
 
-/** The 28 original records are all required; the captured reconnect is added once a browser run
- *  produces it. Its own carry row fails, naming the file, until that capture is saved. */
+/** The 28 original records and the real reconnect capture are required by the replay and carry
+ *  rows; the reconnect retains the room's SyncStep2 and the severed connection's unsent frames. */
 const RECORDS = 28;
 
 interface DeltaOp {
