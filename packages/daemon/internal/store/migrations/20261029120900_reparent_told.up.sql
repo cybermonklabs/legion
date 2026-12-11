@@ -9,4 +9,6 @@
 --
 -- Null is a root never told, which is every row this migration leaves behind; the daemon reads it
 -- as the empty string.
+--
+-- It carries no way back.
 alter table issues add column told_parent text;

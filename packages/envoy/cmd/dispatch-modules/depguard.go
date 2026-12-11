@@ -152,12 +152,25 @@ func inPrefixList(str string, list []string) (bool, int) {
 	return strings.HasPrefix(str, entry), idx
 }
 
+// globRegexps holds globRegexp's compiled expression for each glob it has compiled, by the glob.
+// The expression depends on the glob alone, and a process compiles the same globs again and again:
+// (*checker).decide runs compileRule over write's rules and again over the committed ones, the
+// order, Cipher and test-support rules each repeat the files entries of the modules' claims, and a
+// test process runs check many times. The map grows only with the distinct files entries that the
+// process compiles; a glob that does not compile is not kept. The rules share each *regexp.Regexp,
+// which the regexp package makes safe for concurrent use but for configuration methods such as
+// Longest, and no caller calls one.
+var globRegexps sync.Map
+
 // globRegexp compiles a files entry, a gobwas glob with / as its separator as depguard compiles
 // it, to an anchored regular expression: ** matches any text, * and ? any text and any one
 // character within one path element, [...] a class, and \ escapes the next character. It refuses
 // an alternation ({a,b}): gobwas glob v0.2.3 matches no file for some of them (**/a/{**/,}*.go
 // matches neither /r/a/b.go nor /r/a/c/b.go), so write writes none and this reader reads none.
 func globRegexp(glob string) (*regexp.Regexp, error) {
+	if re, ok := globRegexps.Load(glob); ok {
+		return re.(*regexp.Regexp), nil
+	}
 	var b strings.Builder
 	b.WriteString("^")
 	runes := []rune(glob)
@@ -202,7 +215,11 @@ func globRegexp(glob string) (*regexp.Regexp, error) {
 		}
 	}
 	b.WriteString("$")
-	return regexp.Compile(b.String())
+	re, err := regexp.Compile(b.String())
+	if err == nil {
+		globRegexps.Store(glob, re)
+	}
+	return re, err
 }
 
 // escapeGlob writes name so that a files entry matches it literally.

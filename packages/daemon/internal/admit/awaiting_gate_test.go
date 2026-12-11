@@ -448,7 +448,7 @@ func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testin
 	})
 
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "approved-gate",
-		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3}, admission.engine, admission); err != nil {
+		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice}, admission.engine, admission); err != nil {
 		t.Fatalf("approve gate: %v", err)
 	}
 	resumed := issue(t, pool, root.Key)
@@ -610,7 +610,7 @@ func TestAResumeWithTheGateOpenAdvancesTheAdmittedChildren(t *testing.T) {
 	})
 
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "approved-gate",
-		intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3}, admission.engine, admission); err != nil {
+		intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice}, admission.engine, admission); err != nil {
 		t.Fatalf("approve gate: %v", err)
 	}
 	if got := issue(t, pool, "LEGION-752"); got.Phase != phase.Admitted {
@@ -906,7 +906,7 @@ func TestAQuestionAndARegistrationAtOneSequenceAreBothKept(t *testing.T) {
 		t.Fatalf("root after a registration and a question at one sequence = %#v, want it waiting on version 4 from 50", got)
 	}
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
-		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(51)})
+		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(51), Actor: alice})
 	nextFinished(t, pool, admission)
 	if task := lastArchitectTask(t, pool, "LEGION-100"); !strings.Contains(task, "Still with the person: ask ask-q") {
 		t.Fatalf("resume task = %q, want the question at the registration's sequence named", task)
@@ -941,7 +941,7 @@ func TestAnOutOfOrderQuestionIsListedAtTheResume(t *testing.T) {
 func TestAnApprovalAnswerWaitsForItsReview(t *testing.T) {
 	t.Parallel()
 	answer := intake.DispatchAskClosed{Key: "LEGION-100", Ask: "ask-approval", Kind: "approval", State: "answered", Actor: alice, Mark: seqMark(21)}
-	review := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(21)}
+	review := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(21), Actor: alice}
 	for _, tc := range []struct {
 		name   string
 		order  []intake.Fact
@@ -974,7 +974,7 @@ func TestAnApprovalAnswerWaitsForItsReview(t *testing.T) {
 func TestAPersonsAnswerOfTheApprovalRequest(t *testing.T) {
 	t.Parallel()
 	answer := intake.DispatchAskClosed{Key: "LEGION-100", Ask: "ask-approval", Kind: "approval", State: "answered", Actor: alice, Mark: seqMark(11)}
-	review := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(11)}
+	review := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(11), Actor: alice}
 	for _, tc := range []struct {
 		name string
 		gate *record.DesignGate
@@ -1045,7 +1045,7 @@ func TestTheResumeTaskWithTheGateOpenGivesNoHandBackAdvice(t *testing.T) {
 		applyFact(t, pool, admission, "q1", openedBy("ask-q1", 10))
 		applyFact(t, pool, admission, "q2", openedBy("ask-q2", 11))
 		applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
-			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(12)})
+			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(12), Actor: alice})
 		nextFinished(t, pool, admission)
 		task := lastArchitectTask(t, pool, "LEGION-100")
 		if !strings.Contains(task, "ask ask-q1") || !strings.Contains(task, "ask ask-q2") || strings.Contains(task, "Handing") || strings.Contains(task, "hand") {
@@ -1192,7 +1192,7 @@ func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {
 		{
 			name:     "a person approved before the registration read Dispatch",
 			fact:     intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, ApprovedVersion: 4},
-			live:     intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4},
+			live:     intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Actor: alice},
 			resumeAt: phase.Planning,
 		},
 		{
@@ -1368,8 +1368,12 @@ func TestAnOlderReviewAppliedLateLeavesTheNewerWaitUnanswered(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
 			handBackOnAClosedGate(t, pool, admission)
-			applyFact(t, pool, admission, "late-v3-review", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
-				Kind: kind, Version: 3, Reason: "name the rollback path"})
+			// The approval is a person's, so it is the rule of the older version that answers nothing.
+			late := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: kind, Version: 3, Reason: "name the rollback path"}
+			if kind == intake.DispatchArtifactApproved {
+				late.Actor = alice
+			}
+			applyFact(t, pool, admission, "late-v3-review", late)
 			if got := issue(t, pool, "LEGION-100"); got.Phase != phase.AwaitingPerson || got.Answered() {
 				t.Fatalf("root after a late v3 review over a wait on v4 = %#v, want it still waiting unanswered", got)
 			}
@@ -1530,7 +1534,7 @@ func TestAChangesRequestBetweenARegistrationsReadAndItsApplyAnswersTheWait(t *te
 func TestAnApprovalThatOpensTheGateAnswersAWaitWhateverItsTime(t *testing.T) {
 	t.Parallel()
 	approval := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
-		Version: 4, Mark: record.EventMark{Seq: 8, At: handedBackAt.Add(-time.Minute)}}
+		Version: 4, Mark: record.EventMark{Seq: 8, At: handedBackAt.Add(-time.Minute)}, Actor: alice}
 
 	t.Run("an approval before the wait, applied by the seed and the catch-up", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1566,7 +1570,7 @@ func TestAnApprovalThatOpensTheGateAnswersAWaitWhateverItsTime(t *testing.T) {
 		fact intake.DispatchArtifact
 	}{
 		{name: "an approval of an older version", gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4},
-			fact: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Mark: record.EventMark{Seq: 11}}},
+			fact: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Mark: record.EventMark{Seq: 11}, Actor: alice}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -1707,7 +1711,7 @@ func TestAPersonsReviewOfTheSpecAnswersARootWaitingOnItsQuestion(t *testing.T) {
 		task     []string
 	}{
 		{name: "an approval", answered: true, task: []string{"primary document version 4", "was approved"},
-			fact: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: after}},
+			fact: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: after, Actor: alice}},
 		{name: "a changes request", answered: true, task: []string{"requested changes", "version 4", "name the rollback path"},
 			fact: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: 4,
 				Reason: "name the rollback path", Mark: after}},
@@ -1965,7 +1969,7 @@ func TestARegistrationOfAnotherDocumentMovesTheWaitToIt(t *testing.T) {
 		t.Fatalf("root after a registration of another document = %#v, want it waiting on artifact-second version 1", moved)
 	}
 	applyFact(t, pool, admission, "approved-second", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-second",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 12, At: handedBackAt.Add(time.Minute)}})
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 12, At: handedBackAt.Add(time.Minute)}, Actor: alice})
 	assertResumed(t, pool, "was approved")
 }
 
@@ -2125,7 +2129,7 @@ func TestAnApprovalOpeningTheGateARootWaitsOnIsToldOnceByItsResume(t *testing.T)
 	admission := newAdmission(t, 1, nil)
 	handBackOnAClosedGate(t, pool, admission)
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
-		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: 11, At: handedBackAt.Add(time.Minute)}})
+		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: 11, At: handedBackAt.Add(time.Minute)}, Actor: alice})
 	// The approval opens the gate, so the root resumes in that same fact and its wait, with
 	// what answered it, goes with the resume: the task is where the answer is said.
 	assertResumed(t, pool, "was approved")

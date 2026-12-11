@@ -25,14 +25,11 @@ func podRegistries(t *testing.T) (a, b *Registry) {
 		t.Helper()
 		conn, cleanup := connectNATS(t)
 		t.Cleanup(cleanup)
-		reg, err := Open(t.Context(), conn, WithReplicas(1))
+		reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
 		if err != nil {
 			t.Fatalf("open pod %s's registry: %v", name, err)
 		}
-		t.Cleanup(reg.StopWatch)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := reg.WaitForCacheReady(ctx); err != nil {
+		if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 			t.Fatalf("warm pod %s's cache: %v", name, err)
 		}
 		return reg
@@ -73,9 +70,11 @@ func storedTopics(t *testing.T, reg *Registry, sessionID string) []string {
 // (removeInterestTopics), so the delete it plans is fenced on the revision that copy holds, is
 // refused, and is built again onto what pod A stored.
 func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
+	t.Parallel()
 	const sessionID = "ses_two_pods"
 	agent := "notifications.agent." + sessionID
 	t.Run("heartbeat", func(t *testing.T) {
+		t.Parallel()
 		a, b := podRegistries(t)
 		if _, err := b.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{agent}); err != nil {
 			t.Fatalf("subscribe through pod B: %v", err)
@@ -93,6 +92,7 @@ func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
 		}
 	})
 	t.Run("unsubscribe", func(t *testing.T) {
+		t.Parallel()
 		a, b := podRegistries(t)
 		if _, err := b.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{agent, "notifications.team.leaving"}); err != nil {
 			t.Fatalf("subscribe through pod B: %v", err)
@@ -139,6 +139,7 @@ func (kv *conflictingInterestKV) Update(key string, value []byte, last uint64) (
 // with Retry-After (writeNATSError, cmd/listener/api.go). The count is read from the constant
 // rather than written here, so a change to the writer's bound moves this row with it.
 func TestAnInterestWriteThatLosesEveryRaceIsAConflict(t *testing.T) {
+	t.Parallel()
 	a, _ := podRegistries(t)
 	const sessionID = "ses_raced"
 	if _, err := a.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{"notifications.agent.ses_raced"}); err != nil {
@@ -159,6 +160,7 @@ func TestAnInterestWriteThatLosesEveryRaceIsAConflict(t *testing.T) {
 // a pod of that build, is kept across a heartbeat, an unsubscribe, a role claim, the claim's renewal
 // and its hand-back through this one.
 func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
+	t.Parallel()
 	a, _ := podRegistries(t)
 	const sessionID = "ses_newer_build"
 	interests, roles := a.interests().Legacy(), a.roles().Legacy()
@@ -170,7 +172,7 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	if _, err := roles.Put("keeper", []byte(`{"holder_session_id":"ses_before","claimed_at":1,"future_claim_field":"kept"}`)); err != nil {
 		t.Fatalf("store a newer build's claim: %v", err)
 	}
-	pollMatch(t, a, "box-a", "notifications.team.gone", 1, 5*time.Second)
+	waitForMatches(t, a, "the watcher to deliver the newer build's interest", "box-a", "notifications.team.gone", 1)
 
 	if _, err := a.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{"notifications.team.new"}); err != nil {
 		t.Fatalf("heartbeat: %v", err)
@@ -230,7 +232,7 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 // keys that row carries which this build does not name (stopInterest).
 func TestTheReapersStopWriteKeepsFieldsThisBuildDoesNotKnow(t *testing.T) {
 	t.Parallel()
-	clock := &manualClock{at: time.Now()}
+	clock := &manualClock{at: registryClockStart}
 	reg, kv := clockedRegistry(t, clock)
 	const id = "ses_newer_build_stopped"
 	row := `{"session_id":"` + id + `","machine_id":"box-a","dir":"/work/newer","topics":["` + stoppedTestTopic + `"],"updated_at":` +
@@ -238,7 +240,7 @@ func TestTheReapersStopWriteKeepsFieldsThisBuildDoesNotKnow(t *testing.T) {
 	if _, err := kv.Put(id, []byte(row)); err != nil {
 		t.Fatalf("store a newer build's interest: %v", err)
 	}
-	testwait.Eventually(t, "the copy to hold the newer build's row", func() bool { _, ok := reg.Cached(id); return ok })
+	testwait.Until(t, "the copy to hold the newer build's row", func() (bool, bool) { _, ok := reg.Cached(id); return ok, ok })
 	clock.Set(clock.Now().Add(InterestReapAllowance(InterestReapGrace) + time.Millisecond))
 	reapGone(t, reg, InterestSweep{Stopped: 1})
 
@@ -272,8 +274,9 @@ func (kv *beforeDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) err
 // past the read bound) at the revision its scan saw, so a claim an earlier build writes there in the
 // meantime is kept rather than deleted with the one the reaper judged.
 func TestTheRoleReaperDeletesAClaimItCannotReadAtItsRevision(t *testing.T) {
+	t.Parallel()
 	_, unreadable := testnats.LegacyKeys(bus.RoleClaimBucket, "r")
-	stale := time.Now().Add(-time.Hour).UnixMilli()
+	stale := registryClockStart.Add(-time.Hour).UnixMilli()
 	claim := func(holder string, at int64) []byte {
 		value, err := json.Marshal(RoleClaim{HolderSessionID: holder, ClaimedAt: at})
 		if err != nil {
@@ -287,7 +290,7 @@ func TestTheRoleReaperDeletesAClaimItCannotReadAtItsRevision(t *testing.T) {
 		}
 	})
 	registry.roleKV = bus.NewKeyValue(&beforeDeleteKeyValue{KeyValue: rawRoles, before: func() {
-		if _, err := rawRoles.Put(unreadable, claim("ses_fresh", time.Now().UnixMilli())); err != nil {
+		if _, err := rawRoles.Put(unreadable, claim("ses_fresh", registry.now().UnixMilli())); err != nil {
 			t.Fatalf("rewrite the claim between the reaper's scan and its delete: %v", err)
 		}
 	}}, registry.roleKV.WatchHandle(), registry.roleKV.Streams())

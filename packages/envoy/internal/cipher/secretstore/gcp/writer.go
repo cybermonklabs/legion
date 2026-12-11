@@ -644,8 +644,19 @@ func (b *writer) RerunPrefix() string {
 	return prefix
 }
 
+// Create calls addVersion itself, because it says its own outcome.
 func (b *writer) Set(ctx context.Context, id, value string) error {
-	return b.addVersion(ctx, id, value)
+	return gcpOutcome(b.addVersion(ctx, id, value))
+}
+
+// gcpOutcome answers nil and a definite refusal as they are, and any other error as an open
+// outcome: a service fault, an outage or a lost connection may follow a call the store carried
+// out. The client's default call options retry no write, so the code is the one attempt's.
+func gcpOutcome(err error) error {
+	if err == nil || gcpDefiniteRefusal(err) {
+		return err
+	}
+	return secretstore.OutcomeUnknown{Err: err}
 }
 
 func (b *writer) addVersion(ctx context.Context, parent, value string) error {
@@ -698,10 +709,7 @@ func (b *writer) RemoveTags(ctx context.Context, id string, held secretstore.Hel
 }
 
 // updateAnnotations sends held's annotations, as change leaves a copy of them, with held's etag.
-// The client makes one attempt (UpdateSecret's default call options retry nothing), so
-// FAILED_PRECONDITION is the etag refusing it (secretstore.ErrTagsChanged), and any other code
-// that is no gcpDefiniteRefusal (UNAVAILABLE, DEADLINE_EXCEEDED, INTERNAL, a lost connection) may
-// follow an update the store applied: it is answered as secretstore.TagsUnknown.
+// FAILED_PRECONDITION is the etag refusing it (secretstore.ErrTagsChanged).
 func (b *writer) updateAnnotations(ctx context.Context, id string, held secretstore.HeldTags, change func(map[string]string)) error {
 	annotations := maps.Clone(held.Tags)
 	if annotations == nil {
@@ -716,13 +724,10 @@ func (b *writer) updateAnnotations(ctx context.Context, id string, held secretst
 		},
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"annotations"}},
 	})
-	switch {
-	case status.Code(err) == codes.FailedPrecondition:
+	if status.Code(err) == codes.FailedPrecondition {
 		return fmt.Errorf("%w, so the store refused this write: %w", secretstore.ErrTagsChanged, err)
-	case err != nil && !gcpDefiniteRefusal(err):
-		return secretstore.TagsUnknown{Err: err}
 	}
-	return err
+	return gcpOutcome(err)
 }
 
 // Delete sets the secret's expire_time secretstore.RecoveryWindowDays from now, the moment Secret
@@ -737,7 +742,7 @@ func (b *writer) Delete(ctx context.Context, id string) (time.Time, error) {
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"expire_time"}},
 	})
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, gcpOutcome(err)
 	}
 	return expire, nil
 }
@@ -749,7 +754,7 @@ func (b *writer) Restore(ctx context.Context, id string) error {
 		Secret:     &secretmanagerpb.Secret{Name: id},
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"expire_time"}},
 	})
-	return err
+	return gcpOutcome(err)
 }
 
 func (b *writer) AccessDenied(err error) bool {

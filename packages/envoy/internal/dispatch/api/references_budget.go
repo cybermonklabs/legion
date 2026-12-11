@@ -99,7 +99,7 @@ func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.
 	return read(tx)
 }
 
-// closureBudget is inClosureRead's transaction tx as its read reads it (refs.Queryer). Before
+// closureBudget is inClosureRead's transaction tx as its read reads it. Before
 // each statement it passes on, it gives that statement what is left of bound, the read's
 // allowance (referencesClosureAllowance), since started, the start of the read on clock
 // (setStatementBudget), so a statement that waits, on a lock or for the CPU, takes its wait out of

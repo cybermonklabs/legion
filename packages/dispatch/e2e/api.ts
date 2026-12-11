@@ -371,6 +371,11 @@ function del<P extends PathsOf<"delete">>(
   return send(pattern, "DELETE", args, options);
 }
 
+/** The entry chunks this process and all live processes currently serve. */
+export function getDashboardBuilds(options: ApiOptions = {}) {
+  return get("/api/v1/dashboard/builds", {}, options);
+}
+
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
   return post("/api/v1/projects", { body: input }, options);
 }
@@ -647,6 +652,12 @@ export function snoozeAsk(id: string, snoozedUntil: string, options: ApiOptions 
     { body: { snoozed_until: snoozedUntil }, params: { id } },
     options
   );
+}
+
+/** `DELETE /api/v1/me/asks/{id}/snooze`: ends the caller's own snooze on an Inbox row, as the
+ *  page's Un-snooze does. */
+export function unsnoozeAsk(id: string, options: ApiOptions = {}) {
+  return del("/api/v1/me/asks/{id}/snooze", { params: { id } }, options);
 }
 
 /** The Agents page's rows: every live Envoy session merged with its Dispatch activity. */

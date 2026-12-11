@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The issue references read runs with JIT off whatever its session starts with (inClosureRead):
@@ -108,7 +109,7 @@ func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, 
 	served.referencesBound = testReferencesClosureBound
 	// Registered after the one-connection store, so this server's wait runs before that store
 	// closes.
-	t.Cleanup(served.waitBackground)
+	testcleanup.Add(t, served.waitBackground)
 	return routes, jitOn, sent
 }
 

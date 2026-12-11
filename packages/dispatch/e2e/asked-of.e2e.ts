@@ -360,7 +360,7 @@ test("an agent sets and clears the issue assignee from the command", async ({
     await expect(bobPage.getByText("Nothing needs you")).toBeVisible();
 
     // 1. The command names a person who has signed in: the page shows the new assignee with no
-    // reload, and the question nobody handed on moves to that person's Inbox with it.
+    // reload, and the question without an explicit recipient moves to that person's Inbox with it.
     const assigned = await runDispatch(
       ["issue-update", "--issue", issue.key, "--assignee", "bob"],
       home

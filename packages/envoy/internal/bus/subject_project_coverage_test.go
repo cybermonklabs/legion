@@ -47,7 +47,12 @@ var subjectProjectCensus = map[string][]string{
 	// The listener's own lanes: kept role messages, their cursors and the expiry notices of the
 	// copies Dispatch's outbox kept there (KeptExpiredSubject), resume floors, and the roles a
 	// session took from another.
-	KeptTopicPrefix + ">":            {KeptRoleSubjectPrefix + ">", KeptTopicPrefix + "cursor.>", KeptExpiredSubjectPrefix + ">"},
+	KeptTopicPrefix + ">": {
+		KeptRoleSubjectPrefix + ">",
+		KeptTopicPrefix + "cursor.>",
+		KeptRoleForPrefix + ">",
+		KeptExpiredSubjectPrefix + ">",
+	},
 	SessionResumeSubjectPrefix + ">": {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":      {TakeoverSubjectPrefix + ">"},
 	// The role lanes and their exception twin, which travel over core NATS (roleLaneSubjects).

@@ -241,7 +241,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				t.Fatalf("run %d: the shutdown acknowledged M2 (%s, stream sequence %d), which B's session relay held at the signal, with neither a delivery nor a give-back: B's consumer's ack floor is %d:\n%s",
 					run, m2.EventID, m2Seq, info.AckFloor.Stream, afterSignal)
 			}
-			pull, err := consumers.Pull(testwait.Context(t), heldSession)
+			pull, err := consumers.Pull(testwait.Context(t), heldSession, fixedConsumerName(t, heldSession))
 			if err != nil {
 				t.Fatalf("run %d: pull B's consumer as its next owner: %v", run, err)
 			}
@@ -430,6 +430,41 @@ func TestListenerOnPortZeroLogsThePortTheKernelChose(t *testing.T) {
 		t.Fatalf("the listener logged that it listens on %q, want 127.0.0.1 and the port the kernel chose:\n%s", addr, process.Output.String())
 	}
 	(&listenerProcess{Process: process, port: port}).waitHealthy(t)
+}
+
+// The listener logs its consumer naming mode before its first NATS connect, so a reader of its log
+// learns the mode of a listener whose every connect is refused, as a writer hold refuses it: here
+// nothing listens at NATS_URLS. Each mode is logged as it was set, and the same line carries
+// ENVOY_STREAMS_OPERATOR_MADE as it was set, null when unset, which the cutover's mode check reads.
+func TestTheListenerLogsItsNamingModeBeforeItsFirstNATSConnect(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "envoy-listener")
+	for _, row := range []struct {
+		mode, streams string
+		set           bool
+		want          string
+	}{
+		{mode: "fixed", streams: "1", set: true, want: `"streams_operator_made":"1"`},
+		{mode: "fresh", want: `"streams_operator_made":null`},
+		{mode: "fixed", streams: "no", set: true, want: `"streams_operator_made":"no"`},
+	} {
+		t.Run(row.mode+" "+row.want, func(t *testing.T) {
+			cmd := exec.Command(binary)
+			cmd.Env = []string{
+				"PORT=0",
+				"ENVOY_LISTEN_HOST=127.0.0.1",
+				"ENVOY_MACHINE_ID=naming-mode-" + row.mode,
+				"NATS_URLS=nats://127.0.0.1:1",
+				"ENVOY_API_TOKEN=" + listenerTestToken,
+				"ENVOY_CONSUMER_NAMES=" + row.mode,
+			}
+			if row.set {
+				cmd.Env = append(cmd.Env, "ENVOY_STREAMS_OPERATOR_MADE="+row.streams)
+			}
+			process := cmdtest.Start(t, "the listener", cmd)
+			process.WaitForOutput(t, `"msg":"session consumer naming mode"`, `"consumer_names":"`+row.mode+`"`, row.want)
+		})
+	}
 }
 
 // An inherited socket on every interface is judged by the API auth fence as ENVOY_LISTEN_HOST=0.0.0.0
