@@ -1015,9 +1015,8 @@ check "exits 2" "$(is "$status" 2)"
 check "names the output and the context" "$(contains "$err" 'output x: context github.actor is outside the modelled contexts')"
 
 echo "case: interpolation keeps whole-expression types and joins embedded expressions as text"
-interpolated=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$repo/.github/actions/bazel-test/action.yml" <<'PY'
+interpolated=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
 import json
-from pathlib import Path
 import sys
 import yaml
 sys.path.insert(0, sys.argv[1])
@@ -1027,15 +1026,42 @@ evaluator = Evaluator({
     "runner": {"temp": "/runner/temp"},
     "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2"},
 })
-action = yaml.safe_load(Path(sys.argv[2]).read_text())
-step = next(step for step in action["runs"]["steps"]
-            if step.get("name") == "Keep each Go test target's test2json events")
+step = yaml.safe_load("""
+env:
+  OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+  UNIT: ${{ inputs.unit }}
+  LEG: ${{ inputs.leg }}
+""")
 values = {
     "env": evaluated_env(step, evaluator),
     "adjacent": interpolate("${{ false }}${{ 0 }}${{ null }}", evaluator),
     "mixed": interpolate("before-${{ 'a}}''b' }}-${{ true }}-after", evaluator),
     "literal": interpolate("literal }} text", evaluator),
 }
+expected = {"LEG": "2", "OUT": "/runner/temp/bazel-test/daemon-go-legs-2", "UNIT": "legs"}
+for key, replacement, dependent in [
+    ("job", "other-go", {"OUT"}),
+    ("unit", "other-unit", {"OUT", "UNIT"}),
+    ("leg", "3", {"OUT", "LEG"}),
+]:
+    changed = evaluated_env(step, Evaluator({
+        "runner": {"temp": "/runner/temp"},
+        "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2", key: replacement},
+    }))
+    values[key + "_dependencies"] = (
+        changed != expected and
+        {name for name in expected if changed[name] != expected[name]} == dependent
+    )
+# The last expression's closing braces are inside a string it never closes, so GitHub reads it as
+# an expression that is not closed and refuses the value.
+try:
+    evaluated_env(yaml.safe_load("""
+env:
+  OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit == 'legs }}
+"""), evaluator)
+    values["malformed_env_refused"] = False
+except Refused:
+    values["malformed_env_refused"] = True
 for name, expression in {
     "boolean": "${{ false }}",
     "number": "${{ 2.5 }}",
@@ -1055,8 +1081,12 @@ for name, result in values.items():
     print(name + "=" + json.dumps(result, separators=(",", ":"), sort_keys=True))
 PY
 )
-check "the real Go-event step receives its complete OUT, UNIT and LEG" \
+check "an env fixture interpolates its complete OUT, UNIT and LEG" \
   "$(is "$(value "$interpolated" env)" '{"LEG":"2","OUT":"/runner/temp/bazel-test/daemon-go-legs-2","UNIT":"legs"}')"
+check "changing job changes only OUT" "$(is "$(value "$interpolated" job_dependencies)" true)"
+check "changing unit changes only OUT and UNIT" "$(is "$(value "$interpolated" unit_dependencies)" true)"
+check "changing leg changes only OUT and LEG" "$(is "$(value "$interpolated" leg_dependencies)" true)"
+check "an unterminated env expression is refused, not left as text" "$(is "$(value "$interpolated" malformed_env_refused)" true)"
 check "adjacent expressions use GitHub's boolean, number and null text" "$(is "$(value "$interpolated" adjacent)" '"false0"')"
 check "mixed text preserves quoted closing delimiters and doubled quotes" "$(is "$(value "$interpolated" mixed)" "\"before-a}}'b-true-after\"")"
 check "literal closing braces stay literal" "$(is "$(value "$interpolated" literal)" '"literal }} text"')"

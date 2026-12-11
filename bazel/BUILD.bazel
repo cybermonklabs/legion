@@ -36,6 +36,7 @@ harness_test(
         "bazel-select.sh",
         "bazel_patterns.py",
         "//.github/actions/bazel-test:all_files",
+        "//.github/scripts:bazel-test.sh",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:ci_router_outputs.py",
