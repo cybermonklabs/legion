@@ -1,4 +1,12 @@
-import { type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
@@ -156,7 +164,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const opensPanel = opensCollaborators || opensHistory;
   // Properties stay in the approved sidebar; the margin drawer holds document threads only.
   const drawsSidebar = useMarginDrawer() !== undefined;
-  const holdLandedPlace = useLandedPlaceHold(drawsSidebar);
+  const preparePlaceHold = useLandedPlaceHold(drawsSidebar);
   const addressActs = useFollowingReaderActs();
   const watchAddress = useDelayedFocus();
   const watchChord = useDelayedFocus();
@@ -165,14 +173,14 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const commandedAddress = useRef<
     { readonly source: typeof location; readonly address: string } | undefined
   >(undefined);
-  useEffect(
+  useLayoutEffect(
     () => () => {
       addressWait.current?.abort();
       if (reachedFor.current === following) reachedFor.current = undefined;
     },
     [following]
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (reachedFor.current === following) return;
     reachedFor.current = opensPanel ? following : undefined;
     const command = commandedAddress.current;
@@ -189,21 +197,15 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     );
     const waiting = new AbortController();
     addressWait.current = waiting;
-    if (!landing.signal.aborted) openSidebarFold();
     if (opensCollaborators) {
-      requestAnimationFrame(() =>
-        reachControlInSidebar(COLLABORATORS_ROW, landing, () =>
-          holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES)
-        )
-      );
+      const landed = preparePlaceHold(COLLABORATORS_ROW, FOCUS_FRAMES, landing);
+      requestAnimationFrame(() => reachControlInSidebar(COLLABORATORS_ROW, landing, landed));
     }
     if (opensHistory && route?.kind === "activity") {
-      requestAnimationFrame(() =>
-        reachInDetails(HISTORY_IN_DETAILS, landing, () =>
-          holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES)
-        )
-      );
+      const landed = preparePlaceHold(HISTORY_IN_DETAILS, DRAWING_FRAMES, landing);
+      requestAnimationFrame(() => reachInDetails(HISTORY_IN_DETAILS, landing, landed));
     }
+    if (!landing.signal.aborted) openSidebarFold();
     if (turnId !== undefined) {
       const entry = `${ISSUE_SIDEBAR_SELECTOR} [data-history-item="${CSS.escape(turnId)}"]`;
       requestAnimationFrame(() =>
@@ -216,8 +218,19 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       );
     }
   }, [
-    addressActs, following, hash, holdLandedPlace, location, opensCollaborators, opensHistory,
-    opensPanel, pathname, route?.kind, search, turnId, watchAddress,
+    addressActs,
+    following,
+    hash,
+    preparePlaceHold,
+    location,
+    opensCollaborators,
+    opensHistory,
+    opensPanel,
+    pathname,
+    route?.kind,
+    search,
+    turnId,
+    watchAddress,
   ]);
   // An opened history stays open; only the focus permission expires at a reader act.
   const [showAll, setShowAll] = useState(false);
@@ -251,15 +264,12 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       label: CONTROL_LABELS.open_history,
       run: () => {
         const landing = watchChord((into) => detailsDestination(into, HISTORY_IN_DETAILS));
+        const landed = preparePlaceHold(HISTORY_IN_DETAILS, DRAWING_FRAMES, landing);
         const address = buildIssuePath({ key: issue.key, kind: "activity" });
         commandedAddress.current = { source: location, address: navigator.createHref(address) };
         navigate(address);
         openSidebarFold();
-        requestAnimationFrame(() =>
-          reachInDetails(HISTORY_IN_DETAILS, landing, () =>
-            holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES)
-          )
-        );
+        requestAnimationFrame(() => reachInDetails(HISTORY_IN_DETAILS, landing, landed));
       },
     },
     {
@@ -269,15 +279,12 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       label: CONTROL_LABELS.open_collaborators,
       run: () => {
         const landing = watchChord((into) => detailsDestination(into, COLLABORATORS_ROW));
+        const landed = preparePlaceHold(COLLABORATORS_ROW, FOCUS_FRAMES, landing);
         const address = buildIssuePath({ key: issue.key, kind: "collaborators" });
         commandedAddress.current = { source: location, address: navigator.createHref(address) };
         navigate(address);
         openSidebarFold();
-        requestAnimationFrame(() =>
-          reachControlInSidebar(COLLABORATORS_ROW, landing, () =>
-            holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES)
-          )
-        );
+        requestAnimationFrame(() => reachControlInSidebar(COLLABORATORS_ROW, landing, landed));
       },
     },
   ]);
@@ -405,36 +412,63 @@ function detailsDestination(into: Node, target: string): boolean {
   return into instanceof Element && into.closest(target) !== null;
 }
 
-/** Puts the focus on the first control of the sidebar's row `selector` names, once the sidebar
- *  has drawn it, and brings the row into view: a sidebar row holds its value in a control, so
- *  the row itself takes no focus. */
+/** Puts the focus on the first control of the sidebar's row `selector` names, and brings the row
+ *  into view. The caller waits one frame after opening the fold; the next frame below lets its
+ *  portalled controls mount. The same landing watch covers both frames, so a reader act between
+ *  them cancels the focus and scroll together. */
 function reachControlInSidebar(
   selector: string,
   landing: AbortController,
   landed: () => void
 ): void {
-  onceInDetails(selector, (found) => {
-    landing.abort();
-    placeInView(found, { block: "nearest" });
-    firstUsableIn(found)?.focus({ preventScroll: true });
-    landed();
-  }, DRAWING_FRAMES, landing);
+  if (landing.signal.aborted) return;
+  requestAnimationFrame(() =>
+    onceInDetails(
+      selector,
+      (found) => {
+        landing.abort();
+        placeInView(found, { block: "nearest" });
+        firstUsableIn(found)?.focus({ preventScroll: true });
+        landed();
+      },
+      DRAWING_FRAMES,
+      landing
+    )
+  );
 }
 
 /**
- * What starts the hold of the place a key or an address lands the focus at in the sidebar
- * (`holdLandedPlace`), called right after the sidebar is reached there. A hold already running
- * ends first, and the page going ends it too. `drawsSidebar` is whether this page draws the
- * sidebar the hold keeps a place in - the new issue page alone - and where it does not, nothing
- * is held.
+ * Prepares the hold of the place a key or an address reaches in the sidebar. Observation starts
+ * before navigation or the history's effects can land its cached heading. The request's abort
+ * ends that observation, and the returned callback passes the captured heading to the hold once
+ * focus lands. A new request or unmount releases the observation or hold already running.
+ * Pages without a sidebar keep no place.
  */
-function useLandedPlaceHold(drawsSidebar: boolean): (target: string, frames: number) => void {
+function useLandedPlaceHold(
+  drawsSidebar: boolean
+): (target: string, frames: number, landing: AbortController) => () => void {
   const release = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => release.current?.(), []);
   return useCallback(
-    (target: string, frames: number) => {
+    (target: string, frames: number, landing: AbortController) => {
       release.current?.();
-      release.current = drawsSidebar ? holdLandedPlace(target, frames) : undefined;
+      let heading: Element | undefined;
+      const noteLanding = (event: Event) => {
+        if (event.target instanceof Element) heading = event.target;
+      };
+      const stopObserving = () => {
+        document.removeEventListener(HISTORY_HEADING_LANDED_EVENT, noteLanding);
+        landing.signal.removeEventListener("abort", stopObserving);
+      };
+      if (drawsSidebar && !landing.signal.aborted) {
+        document.addEventListener(HISTORY_HEADING_LANDED_EVENT, noteLanding);
+        landing.signal.addEventListener("abort", stopObserving, { once: true });
+      }
+      release.current = stopObserving;
+      return () => {
+        stopObserving();
+        release.current = drawsSidebar ? holdLandedPlace(target, frames, heading) : undefined;
+      };
     },
     [drawsSidebar]
   );
@@ -502,15 +536,12 @@ function useLandedPlaceHold(drawsSidebar: boolean): (target: string, frames: num
  * place in the history and (`useLandedPlaceHold`) Details closing, the page going and the next
  * landing. Returns what ends the hold.
  */
-function holdLandedPlace(target: string, frames: number): () => void {
+function holdLandedPlace(target: string, frames: number, landed: Element | undefined): () => void {
   let frame = 0;
   let stop: (() => void) | undefined;
-  // The element whose landing (`HISTORY_HEADING_LANDED_EVENT`, which the history's heading
-  // raises itself) fired last while the hold was waiting for the focus to reach `target`: when
-  // the log is cached, the heading can land on the first frame and a row above the history can
-  // change height before `findFocus` runs two frames later, pulling the heading out of the top
-  // of Details' view.
-  let landed: Element | undefined;
+  // Keep observing while the hold waits for focus, starting with the heading captured before
+  // navigation. A cached heading can land before this hold starts, and a row above the history
+  // can change height before `findFocus` runs two frames later.
   const noteLanding = (event: Event) => {
     if (event.target instanceof Element) landed = event.target;
   };

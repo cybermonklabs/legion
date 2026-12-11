@@ -10,20 +10,28 @@ test.each(["reader act", "unrelated focus loss"] as const)(
   async (after) => {
     const frames = framesByHand();
     const pressed: string[] = [];
-    const view = render(
+    const tree = (elsewhere = true) => (
       <>
-        <button onClick={() => openSidebarRow("Parent")} type="button">Open at parent</button>
-        <button type="button">Elsewhere</button>
+        <button onClick={() => openSidebarRow("Parent")} type="button">
+          Open at parent
+        </button>
+        {elsewhere ? <button type="button">Elsewhere</button> : null}
         <aside {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}>
           <SidebarRow label="Parent">
-            <button onClick={() => pressed.push("parent")} type="button">Edit parent</button>
+            <button onClick={() => pressed.push("parent")} type="button">
+              Edit parent
+            </button>
           </SidebarRow>
         </aside>
       </>
     );
+    const view = render(tree());
     try {
       const source = view.getByRole("button", { name: "Open at parent" });
-      act(() => { source.focus(); source.click(); });
+      act(() => {
+        source.focus();
+        source.click();
+      });
       expect(frames.asked()).toHaveLength(1);
       await frames.run();
       expect(frames.asked()).toHaveLength(1);
@@ -33,7 +41,7 @@ test.each(["reader act", "unrelated focus loss"] as const)(
         const elsewhere = view.getByRole("button", { name: "Elsewhere" });
         act(() => elsewhere.focus());
         expect(elsewhere).toHaveFocus();
-        elsewhere.remove();
+        view.rerender(tree(false));
         expect(document.body).toHaveFocus();
       }
       await frames.run();
@@ -53,19 +61,34 @@ test("the two-frame sidebar opener keeps its own-act landing and passes over lin
   const pressed: string[] = [];
   const view = render(
     <>
-      <button onClick={() => openSidebarRow("Parent")} type="button">Open at parent</button>
+      <button onClick={() => openSidebarRow("Parent")} type="button">
+        Open at parent
+      </button>
       <aside {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}>
         <SidebarRow label="Parent">
           <a href="/issues/CORE-2">Parent</a>
-          <button aria-disabled="true" onClick={() => pressed.push("refused")} type="button">Saving parent</button>
-          <button onClick={(event) => { pressed.push("parent"); event.currentTarget.focus(); }} type="button">Edit parent</button>
+          <button aria-disabled="true" onClick={() => pressed.push("refused")} type="button">
+            Saving parent
+          </button>
+          <button
+            onClick={(event) => {
+              pressed.push("parent");
+              event.currentTarget.focus();
+            }}
+            type="button"
+          >
+            Edit parent
+          </button>
         </SidebarRow>
       </aside>
     </>
   );
   try {
     const source = view.getByRole("button", { name: "Open at parent" });
-    act(() => { source.focus(); source.click(); });
+    act(() => {
+      source.focus();
+      source.click();
+    });
     await frames.run();
     await frames.run();
     expect(pressed).toEqual(["parent"]);

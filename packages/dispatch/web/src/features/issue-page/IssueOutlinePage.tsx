@@ -25,7 +25,7 @@ import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
 import { COLUMNS_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
-import { FollowingReaderActsProvider } from "./reader-acts";
+import { FollowingReaderActsProvider, useMarkSidebarFoldClosed } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { FootSlot, OutlineEndSlot } from "./slots/foot";
 import { HeaderSlot } from "./slots/header";
@@ -81,6 +81,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // and below they are always drawn, and the key does nothing.
   const [sidebarBox, setSidebarBox] = useState<HTMLElement | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const markSidebarFoldClosed = useMarkSidebarFoldClosed();
+  const changeSidebarOpen = (open: boolean) => {
+    if (sidebarOpen && !open) markSidebarFoldClosed();
+    setSidebarOpen(open);
+  };
   const besideTheBody = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY);
   const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
   const folded = !besideTheBody && !afterTheBody;
@@ -98,7 +103,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       id: "sidebar",
       keys: "Shift+M",
       label: CONTROL_LABELS.issue_properties,
-      run: () => setSidebarOpen((open) => !open),
+      run: () => changeSidebarOpen(!sidebarOpen),
       when: () => folded,
     },
   ]);
@@ -179,7 +184,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         <div className={PAGE_INSET}>
           <SidebarFold
             groups={SIDEBAR_FOLD_GROUPS}
-            onOpenChange={setSidebarOpen}
+            onOpenChange={changeSidebarOpen}
             open={sidebarOpen}
             slot={setSidebarBox}
           />

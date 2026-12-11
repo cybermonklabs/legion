@@ -67,6 +67,9 @@ Both issue pages show the primary pull request in the header: the attributed pul
 The Code group keeps the complete pull-request list, reached by the header's "+N more" when there are other pull requests.
 The legacy page's Collaborators tab owns the list opened by `/collaborators`; its sidebar retains the on-demand count and list.
 On the new page, that address opens the sidebar's list.
+If the reader acts before the sidebar arrives, the address expands its list without opening the fold, taking focus or scrolling.
+Closing the fold cancels that request's pending opening and expansion.
+Following the address again, including with Back, starts a fresh request.
 At phone widths the Review group waits for the body above it, including the lazy Dashboard, the shared Markdown engine and its pending paints.
 The wait keeps the existing first-screen and after-body limits.
 

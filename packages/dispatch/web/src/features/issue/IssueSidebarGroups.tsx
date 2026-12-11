@@ -29,6 +29,8 @@ import {
 } from "../issue-page/details-error";
 import { IssueCollaboratorList } from "../issue-page/IssueCollaboratorList";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
+import { useSidebarFoldClosed } from "../issue-page/reader-acts";
+import { useFollowing } from "../issue-page/slots/following";
 import { firstUsableControlIn, firstUsableIn } from "../issue-page/usable-control";
 import type { IssueHeaderWrites } from "../issue-page/useIssueHeaderWrites";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
@@ -82,8 +84,10 @@ export const PARENT_ERROR_ID = "issue-parent-error";
  * focus to the page's body.
  *
  * Where this row owns the issue's `/collaborators` address (`openAtAddress`), that address
- * reads the count and opens the list itself. The legacy page owns its list in a tab instead,
- * so its sidebar opens a list only when the reader presses the control.
+ * reads the count and opens the list itself, unless the reader or host closed this following's
+ * sidebar fold before the row mounted. A fresh following can expand it again. An expired focus
+ * grant alone still allows expansion inside a closed fold. The legacy page owns its list in a
+ * tab instead, so its sidebar opens a list only when the reader presses the control.
  *
  * It lives here, and not in `IssueSidebar.tsx` beside the group and the row, because it draws
  * `IssueCollaboratorList` of the new page's own modules: a browser row that reads the sidebar's
@@ -102,13 +106,17 @@ export function CollaboratorsValue({
   const listId = useId();
   const countControl = useRef<HTMLButtonElement>(null);
   const { pathname } = useLocation();
-  const atTheAddress =
-    openAtAddress && pathname === buildIssuePath({ key: issueKey, kind: "collaborators" });
+  const following = useFollowing();
+  const sidebarFoldClosed = useSidebarFoldClosed();
+  const addressedFollowing =
+    openAtAddress && pathname === buildIssuePath({ key: issueKey, kind: "collaborators" })
+      ? following
+      : undefined;
   useEffect(() => {
-    if (!atTheAddress) return;
+    if (addressedFollowing === undefined || sidebarFoldClosed()) return;
     setAsked(true);
     setOpen(true);
-  }, [atTheAddress]);
+  }, [addressedFollowing, sidebarFoldClosed]);
   const query = useQuery({ ...issueCollaboratorsQuery(issueKey), enabled: asked });
   const counted = asked && query.isSuccess;
   const people = counted ? (query.data.people ?? []) : [];
@@ -404,7 +412,10 @@ function boundLeft(afterTheBody: boolean): number {
  *   `[data-dashboard]`) to mount its lazy content, for the shared Markdown engine to finish
  *   loading, and for the host's Markdown bodies to finish painting (`MarkdownBody`'s
  *   `data-markdown-pending`). A stored tree can still be waiting for that engine without a
- *   pending mark (`renderWithEngine`).
+ *   pending mark (`renderWithEngine`). Visible live and historical documents above Review
+ *   also keep `data-document-pending` until their editors finish their first draw. An empty
+ *   mounting article still holds the wait; a hidden, failed or admission-blocked editor does
+ *   not.
  */
 function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | null>): boolean {
   const reads = useQueryClient();
@@ -433,9 +444,9 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
       window.clearTimeout(bound);
       watching.disconnect();
     };
-    // A quiet box with no fetch can still be waiting for either page's Dashboard chunk, or for
-    // the Markdown engine to paint its cards after their reads have answered. Those bodies carry
-    // their own pending mark until the paint lands; a quiet interval is no completion signal.
+    // A quiet box with no fetch can still be waiting for the Dashboard chunk, Markdown paint
+    // or a document's first editor draw. Their pending marks, not a quiet interval, say when
+    // those drawings have finished.
     const landed = () => {
       const dashboard = afterTheBody
         ? document.querySelector("#issue-dashboard-panel:not([hidden]), [data-dashboard]")
@@ -445,7 +456,21 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
         (!markdownReady ||
           reads.isFetching() > 0 ||
           dashboard?.childElementCount === 0 ||
-          dashboard?.querySelector("[data-markdown-pending]") != null)
+          dashboard?.querySelector("[data-markdown-pending]") != null ||
+          [...document.querySelectorAll("[data-document-pending]")].some((editor) => {
+            if (editor.closest("[hidden]") !== null) return false;
+            // Read visibility, not dimensions: an empty mounting article has no height yet.
+            if (typeof editor.checkVisibility === "function") {
+              return editor.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true });
+            }
+            // Older browsers have no checkVisibility; read the same CSS hiding rules there.
+            const { visibility } = getComputedStyle(editor);
+            if (visibility === "hidden" || visibility === "collapse") return false;
+            for (let node: Element | null = editor; node !== null; node = node.parentElement) {
+              if (getComputedStyle(node).display === "none") return false;
+            }
+            return true;
+          }))
       ) {
         quiet = window.setTimeout(landed, SETTLED_QUIET_MS);
         return;

@@ -982,10 +982,14 @@ test("on a closed issue, leaving the blocked-by editor focuses its first issue, 
 test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, parent: "CORE-2" });
+  getIssue.mockImplementation(async (key) => ({
+    ...issue,
+    key,
+    parent: key === issue.key ? "CORE-2" : null,
+  }));
   const saving = Promise.withResolvers<Issue>();
   patchIssue.mockImplementationOnce(() => saving.promise);
-  const { queryClient, unmount } = renderDetails();
+  const { queryClient, unmount } = renderBlockedByEditor();
 
   try {
     await user.click(
@@ -1001,8 +1005,9 @@ test("a blocked-by save that lands after a live update took away the control the
     ).toHaveFocus();
 
     const parentLink = await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", {
-      name: "CORE-2",
+      name: /\bCORE-2\b/u,
     });
+    expect(parentLink).toHaveAttribute("href", "/issues/CORE-2");
     act(() => parentLink.focus());
     drawIssue(getIssue, queryClient, { ...issue, parent: null });
     await waitFor(() => expect(parentLink).not.toBeInTheDocument());
@@ -2771,17 +2776,19 @@ test("l is off while the sidebar is folded, and on again once it opens", async (
   });
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          <IssueKeys />
-          <MarginProvider>
-            <MarginSlotProvider drawsSlot>
-              <FoldedSidebar details={issue} />
-              <MarginBody />
-            </MarginSlotProvider>
-          </MarginProvider>
-        </KeymapProvider>
-      </QueryClientProvider>
+      <FollowingReaderActsProvider>
+        <QueryClientProvider client={queryClient}>
+          <KeymapProvider>
+            <IssueKeys />
+            <MarginProvider>
+              <MarginSlotProvider drawsSlot>
+                <FoldedSidebar details={issue} />
+                <MarginBody />
+              </MarginSlotProvider>
+            </MarginProvider>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </FollowingReaderActsProvider>
     </MemoryRouter>
   );
 
@@ -2833,19 +2840,21 @@ test("moving the sidebar into its fold keeps the opened history and its unread l
   const fold = sidebarPlace().box;
   const draw = (box: HTMLElement) => (
     <MemoryRouter initialEntries={[`/issues/${issue.key}`]}>
-      <QueryClientProvider client={client}>
-        <KeymapProvider>
-          <MarginProvider>
-            <MarginSlotProvider drawsSlot>
-              <SidebarSlot
-                issue={issue}
-                place={{ box, report: null }}
-                route={{ key: issue.key, kind: "issue" }}
-              />
-            </MarginSlotProvider>
-          </MarginProvider>
-        </KeymapProvider>
-      </QueryClientProvider>
+      <FollowingReaderActsProvider>
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <MarginProvider>
+              <MarginSlotProvider drawsSlot>
+                <SidebarSlot
+                  issue={issue}
+                  place={{ box, report: null }}
+                  route={{ key: issue.key, kind: "issue" }}
+                />
+              </MarginSlotProvider>
+            </MarginProvider>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </FollowingReaderActsProvider>
     </MemoryRouter>
   );
   const view = render(draw(column));
@@ -2884,17 +2893,19 @@ test("folding the sidebar keeps the blocked-by editor, its typed list and a refu
   const queryClient = detailsQueryClient();
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          <IssueKeys />
-          <MarginProvider>
-            <MarginSlotProvider drawsSlot>
-              <FoldedSidebar details={issue} />
-              <MarginBody />
-            </MarginSlotProvider>
-          </MarginProvider>
-        </KeymapProvider>
-      </QueryClientProvider>
+      <FollowingReaderActsProvider>
+        <QueryClientProvider client={queryClient}>
+          <KeymapProvider>
+            <IssueKeys />
+            <MarginProvider>
+              <MarginSlotProvider drawsSlot>
+                <FoldedSidebar details={issue} />
+                <MarginBody />
+              </MarginSlotProvider>
+            </MarginProvider>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </FollowingReaderActsProvider>
     </MemoryRouter>
   );
 

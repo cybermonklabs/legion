@@ -18,6 +18,7 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   COMPOSING,
   KEY_CODE_229,
@@ -33,6 +34,7 @@ import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -71,6 +73,7 @@ import { decisionsRead } from "./decisions-filter/decisions-fixtures";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { SidebarBeside, type SidebarReads, sidebarSlotReads } from "./sidebar-host-fixture";
@@ -291,14 +294,16 @@ function IssueScope(): null {
 function headerTree(path: string, queryClient: QueryClient): ReactNode {
   return (
     <MemoryRouter initialEntries={[path]}>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          <IssueScope />
-          <Routes>
-            <Route path="/issues/:key/*" element={<HeaderAlone />} />
-          </Routes>
-        </KeymapProvider>
-      </QueryClientProvider>
+      <FollowingReaderActsProvider>
+        <QueryClientProvider client={queryClient}>
+          <KeymapProvider>
+            <IssueScope />
+            <Routes>
+              <Route path="/issues/:key/*" element={<HeaderAlone />} />
+            </Routes>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </FollowingReaderActsProvider>
     </MemoryRouter>
   );
 }
@@ -527,16 +532,18 @@ async function drawCountOfTwo(path: string) {
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
     <MemoryRouter initialEntries={[path]}>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          <IssueScope />
-          <Routes>
-            <Route path="/issues/:key/*" element={<HeaderAlone />} />
-          </Routes>
-          <Address />
-          <Back />
-        </KeymapProvider>
-      </QueryClientProvider>
+      <FollowingReaderActsProvider>
+        <QueryClientProvider client={queryClient}>
+          <KeymapProvider>
+            <IssueScope />
+            <Routes>
+              <Route path="/issues/:key/*" element={<HeaderAlone />} />
+            </Routes>
+            <Address />
+            <Back />
+          </KeymapProvider>
+        </QueryClientProvider>
+      </FollowingReaderActsProvider>
     </MemoryRouter>
   );
   try {
@@ -1650,17 +1657,19 @@ test.each(["Cancel", "Escape"])(
 
 // The keeper finds the document's chip from where the lost control stood (`chipOfLostAction`):
 // the box `ApprovalChip` draws the chip in holds only the chip, its two actions and the dialogs it
-// opens. The Status select stands in the header, outside that box and outside the sidebar group
-// the chip stands in, so when the issue's read turns closed and takes the select away - a closed
-// issue's status is a read-only value (step 9's review, fix 15; the design's 11.1 row 3) - the
-// focus goes on to "Issue actions", not to the chip, whether the document's request still waits
-// on the reader or not.
+// opens. The Status control stands in the header, outside that box and the sidebar group. An
+// issue's status becomes a read-only value once it closes. The reader's Close issue press owns its
+// removal and hands the focus on to "Issue actions", not to the chip, whether the document's
+// request still waits on the reader or not.
 test.each(["waits on the reader", "is answered"])(
   "the Status select taken away as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
   async (request) => {
     const open =
       request === "is answered" ? answeredApprovalIssue("approved") : awaitingApprovalIssue();
     const restore = stubHeader(open);
+    const closed: IssueDetails = { ...open, closed_at: "2026-09-12T10:00:00Z", status: "done" };
+    const closeSave = Promise.withResolvers<IssueDetails>();
+    const patchIssue = answerIssuePatches().mockReturnValue(closeSave.promise);
     const queryClient = headerClient();
     const view = renderHeader("/issues/CORE-1", queryClient);
 
@@ -1677,12 +1686,14 @@ test.each(["waits on the reader", "is answered"])(
       // request that waits keeps both (R13, R31).
       expect(headerReviewActions(review).length).toBe(request === "is answered" ? 1 : 2);
       act(() => status.focus());
-      act(() => {
-        queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
-          ...open,
-          closed_at: "2026-09-12T10:00:00Z",
-          status: "done",
-        });
+      await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.close_issue }));
+      await waitFor(() =>
+        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
+      );
+      await act(async () => {
+        closeSave.resolve(closed);
+        await closeSave.promise;
+        queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], closed);
       });
       await waitFor(() => expect(status).not.toBeInTheDocument());
 
@@ -1691,7 +1702,9 @@ test.each(["waits on the reader", "is answered"])(
       expect(chip).toBeInTheDocument();
       expect(chip).not.toHaveFocus();
     } finally {
+      await act(async () => closeSave.resolve(closed));
       view.unmount();
+      patchIssue.mockRestore();
       restore();
     }
   }
@@ -3974,11 +3987,9 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
   }
 });
 
-// An agent's Unsubscribe goes with its row once the agents are read again. Where the reader
-// pressed it and confirmed, the list hands the focus on to the next agent's Unsubscribe; where
-// another session unsubscribed the agent, no press of the reader's took the Unsubscribe away, so
-// the list hands nothing on and the header's keeper takes the loss, which gives the focus to
-// "Issue actions" (decision 216).
+// An agent's Unsubscribe goes with its row once the agents are read again. The reader's own
+// confirmed Unsubscribe hands the focus to the next agent's Unsubscribe. An agent removed by
+// another session owns no such handoff: the focus stays on the body and nothing scrolls.
 test("an Unsubscribe that goes with its agent hands the focus on to the next agent's only where the reader pressed it", async () => {
   const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
   const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
@@ -3991,20 +4002,25 @@ test("an Unsubscribe that goes with its agent hands the focus on to the next age
     }
   );
   const view = await openFollowing();
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     await waitFor(() => expect(agentsFollowing().textContent).toBe(followingWords(3)));
     const [plannerOff] = await screen.findAllByRole("button", { name: "Unsubscribe" });
     act(() => plannerOff?.focus());
+    scrolls.length = 0;
 
     // Another session unsubscribes the planner.
     subscribed = [tester, reviewer];
     await act(() => view.client.invalidateQueries({ queryKey: ["subscribers", "CORE-1"] }));
     await waitFor(() => expect(agentsFollowing().textContent).toBe(followingWords(2)));
     expect(plannerOff?.isConnected, "the planner's Unsubscribe stayed").toBe(false);
+    await afterFrameAndTasks();
     expect(
       document.activeElement,
-      "another session unsubscribed the agent whose Unsubscribe held the focus, and the list handed it on rather than leaving it to the header's keeper"
-    ).toBe(issueActionsControl());
+      "another session's Unsubscribe moved the focus off the body"
+    ).toBe(document.body);
+    expect(scrolls).toEqual([]);
 
     const [testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
     if (testerOff === undefined) throw new Error("the tester's Unsubscribe is not drawn");
@@ -4019,6 +4035,7 @@ test("an Unsubscribe that goes with its agent hands the focus on to the next age
       "the reader's own Unsubscribe went with its agent, and the focus did not go to the next agent's"
     ).toBe(reviewerOff);
   } finally {
+    stopScrolls();
     view.unmount();
     view.restore();
     unsubscribeIssueSession.mockRestore();
@@ -4118,13 +4135,9 @@ test("Unsubscribe of the last agent drawn gives the focus to the Unsubscribe of 
   }
 });
 
-// The subscribers' Retry goes with its line once a read of them answers. Where the reader pressed
-// it, the list hands the focus to the "⋯" that opened it. Where a read that answers on its own -
-// a window focus, an invalidation after a write - takes the line away, the list hands nothing on;
-// the list stands in the header, whose keeper gives the focus of any control it loses to "Issue
-// actions" (decision 216, `HEADER_FOCUS_FALLBACKS`), where Details left such a loss on the page's
-// body.
-test("the subscribers' Retry taken away by a read the reader did not press for is the header keeper's loss", async () => {
+// Retry's own read owns the loss of its line. The header's persistent actions control remains
+// the destination once the reader's Retry answers.
+test("the subscribers' Retry taken away by its own read returns the focus to Issue actions", async () => {
   const getIssueSubscribers = subscribersRead();
   getIssueSubscribers.mockRejectedValueOnce(envoyUnreachable()).mockResolvedValue([SUBSCRIBER]);
   const view = await openFollowing();
@@ -4133,14 +4146,41 @@ test("the subscribers' Retry taken away by a read the reader did not press for i
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
     act(() => retry.focus());
 
-    await act(() => view.client.invalidateQueries({ queryKey: ["subscribers", "CORE-1"] }));
+    await userEvent.click(retry);
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(retry.isConnected, "the subscribers' Retry stayed once the read answered").toBe(false);
     expect(
       document.activeElement,
-      "a read the reader did not press for took the subscribers' Retry away, and the header's keeper did not take the focus"
+      "the reader's Retry answered without returning the focus to Issue actions"
     ).toBe(issueActionsControl());
   } finally {
+    view.unmount();
+    view.restore();
+  }
+});
+
+test("the subscribers' Retry taken away by an unsolicited read leaves body focus and scroll unchanged", async () => {
+  const getIssueSubscribers = subscribersRead();
+  getIssueSubscribers.mockRejectedValueOnce(envoyUnreachable()).mockResolvedValue([SUBSCRIBER]);
+  const view = await openFollowing();
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+  try {
+    expect((await screen.findByRole("alert")).textContent).toBe(STATE_LINES.subscribers_unreadable);
+    const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
+    act(() => retry.focus());
+    expect(retry).toHaveFocus();
+    scrolls.length = 0;
+    await act(() => view.client.invalidateQueries({ queryKey: ["subscribers", "CORE-1"] }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(retry.isConnected, "the subscribers' Retry stayed once the read answered").toBe(false);
+    await afterFrameAndTasks();
+    expect(document.activeElement, "an unsolicited read moved the focus off the body").toBe(
+      document.body
+    );
+    expect(scrolls).toEqual([]);
+  } finally {
+    stopScrolls();
     view.unmount();
     view.restore();
   }
@@ -4229,14 +4269,16 @@ test("the new page says a refused sidebar write under its state line while the s
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          <IssueScope />
-          <Routes>
-            <Route path="/issues/:key/*" element={<FoldedPage />} />
-          </Routes>
-        </KeymapProvider>
-      </QueryClientProvider>
+      <FollowingReaderActsProvider>
+        <QueryClientProvider client={queryClient}>
+          <KeymapProvider>
+            <IssueScope />
+            <Routes>
+              <Route path="/issues/:key/*" element={<FoldedPage />} />
+            </Routes>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </FollowingReaderActsProvider>
     </MemoryRouter>
   );
   try {
