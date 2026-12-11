@@ -38,15 +38,17 @@ func TestAFirstKeptMessageStartsTheAbsentFutureRoleWithoutWork(t *testing.T) {
 	}
 }
 
-func TestAnUnkeptMessageOrUnassignedRoleStartsNoAbsentClaim(t *testing.T) {
+func TestAFirstMessageWakeStartsOnlyAKeptAssignedLiveRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		steps  []string
-		agents []claim.Agent
-		kept   bool
-		state  record.TaskState
+		name       string
+		steps      []string
+		agents     []claim.Agent
+		kept       bool
+		state      record.TaskState
+		wantStarts int
 	}{
+		{name: "kept and assigned", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, kept: true, state: record.TaskRunning, wantStarts: 1},
 		{name: "unkept", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning},
 		{name: "role not in task", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, kept: true, state: record.TaskRunning},
 		{name: "task stopped", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, kept: true, state: record.TaskStopped},
@@ -64,8 +66,8 @@ func TestAnUnkeptMessageOrUnassignedRoleStartsNoAbsentClaim(t *testing.T) {
 			}
 			fact.At = wakeAt
 			rig.apply("first-message", fact)
-			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
-				t.Fatalf("start rows = %+v, want none", starts)
+			if starts := wakeStarts(t, rig.pool); len(starts) != tc.wantStarts {
+				t.Fatalf("start rows = %+v, want %d", starts, tc.wantStarts)
 			}
 		})
 	}
