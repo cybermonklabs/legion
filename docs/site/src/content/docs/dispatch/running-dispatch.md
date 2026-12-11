@@ -1044,11 +1044,12 @@ release works against either while the release rolls.
 
 ## The HTTP API
 
-Dispatch serves two versions of its API side by side. `/api/v2`, from the first `legion-envoy`
-release that carries pull request #4274, is the one to call: every list answers
-`{items, total, limit, offset}`, a query key a route does not
-declare is refused `400 QUERY_KEY_UNKNOWN` when named once and `400 INVALID_QUERY` when named
-more than once, and every write takes an `Idempotency-Key`.
+Dispatch serves two versions of its API side by side.
+`/api/v2`, from the first `legion-envoy` release that carries pull request #4274, is the one to call: every list answers `{items, total, limit, offset}`.
+A query key a route does not declare, named once, is refused `400 QUERY_KEY_UNKNOWN`.
+A query key named more than once is refused `400 INVALID_QUERY` unless the route declares it a list.
+Where a route answers `as_of` from the query, a repeated `as_of` is refused `400 INVALID_AS_OF` instead.
+Every write takes an `Idempotency-Key`.
 `GET /api/v2/delivery/measures`,
 `GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
 `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and

@@ -2010,6 +2010,17 @@ go_test_part(
     data = ["//:tree"],
 )
 
+# Only the API tests basebuild adds, selected by dispatch-api-base against its run's base.
+# They render this build's table and read the named base through git in the checkout. Declare
+# the committed OpenAPI entries too, so a contract-document change reaches the comparison.
+# keep
+go_test_part(
+    name = "api_basebuild_test",
+    of = "api_test",
+    args = [],
+    data = ["//packages/contracts:files_schemas_dispatch_openapiany_all"],
+)
+
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
 # bound and every xid window row, by its prefix, so a row added later lands here.
 # keep

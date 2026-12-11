@@ -1256,6 +1256,22 @@ job_steps_test(
     ],
 )
 
+# dispatch-api-base: the API comparison reads the named commit through git, after the base script
+# fetches it. The script's fetch helper is a step input too; no database or Bun install is needed.
+job_steps_test(
+    name = "dispatch-api-base_steps",
+    data = [
+        ":action_bazel_test",
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        "//:.github/workflows/ci-job-text-checks.yaml",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//.github/scripts:go-tagged-tests.sh",
+        "//packages/envoy:go.mod",
+    ],
+)
+
 # text-checks: .github/workflows/ci-job-text-checks.yaml. Its step "Download the Go workspace's
 # modules for legion-carry's offline build" runs `go mod download` in tools, a module of the root
 # go.work, so it reads the workspace and module files (//:go_work).

@@ -51,7 +51,9 @@ import (
 //
 // It runs under the build tag `basebuild` because it reads the repository's history: a checkout
 // that does not hold the named commit (a shallow clone, an archive) has nothing to read, which is
-// the reason cmd/dispatch's older-build test reads its base the same way.
+// the reason cmd/dispatch's older-build test reads its base the same way. CI's dispatch-api-base
+// job runs every API test basebuild adds in api_basebuild_test, with BASELINE_SHA set to its
+// run's base. cmd/dispatch's other basebuild tests remain named host runs.
 func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)

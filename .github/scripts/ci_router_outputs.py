@@ -841,8 +841,9 @@ def steps_of(workflow, document, job_id, outputs, context, result):
     out = []
     for called_id, job in (called.get("jobs") or {}).items():
         job = job or {}
-        # A file two jobs of ci.yaml call holds one job per caller, each `if: inputs.job == '<id>'`
-        # (.github/ci-notes/ci.md#two-jobs-that-call-one-file): a job this caller does not run
+        # A file two jobs of ci.yaml call holds one job per caller, gated by inputs.job
+        # (.github/ci-notes/ci.md#two-jobs-that-call-one-file). text-checks also requires
+        # its unit's presence unless changes did not succeed. A job this caller does not run
         # runs none of its steps.
         if not runs(job, evaluator, f"job {called_id} of {called_path.name}"):
             continue
