@@ -648,14 +648,12 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 
 // The duty runs under a lease of its own. An earlier build's forms duty holds its own lease for the
 // length of its pass, which takes nothing from this duty. Each row holds one earlier lease, and
-// leaves a comment owed where a settle of that build leaves it. An older build drains
-// refs_forms_owed alone under `refs-forms` and deletes the comment's row there. The relays owe
-// that row to the decisions queue and the store forms queue. The release before drains
-// refs_forms_owed and the Decisions page's queues under `refs-forms-decisions`. It clears the
-// decisions queue's row as well. Only the store forms queue then owes the comment, and that
-// release never drains it. The comment is re-indexed while the earlier lease is held. A duty under
-// the same name would find the lease held and skip until the earlier pass ended, in a period of
-// its own.
+// leaves a comment owed where a settle of that build leaves it. A build under refs-forms drains
+// refs_forms_owed alone; one under refs-forms-decisions clears the relayed decisions row too.
+// The release before runs under refs-forms-store and clears the relayed store row as well.
+// None clears refs_result_forms_owed. The comment is re-indexed while each earlier lease is held.
+// A duty under the same name would find the lease held and skip until the earlier pass ended,
+// in a period of its own.
 func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -667,7 +665,7 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 			"refs-forms",
 			[]string{`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`},
 			// kept for one release: decisions-ref-repair
-			[]string{"refs_decisions_forms_owed", "refs_store_forms_owed"},
+			[]string{"refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed"},
 		},
 		{
 			"refs-forms-decisions",
@@ -676,7 +674,16 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 				// kept for one release: decisions-ref-repair
 				`delete from refs_decisions_forms_owed where kind = 'comment' and id = $1::uuid`,
 			},
-			[]string{"refs_store_forms_owed"},
+			[]string{"refs_store_forms_owed", "refs_result_forms_owed"},
+		},
+		{
+			"refs-forms-store",
+			[]string{
+				`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`,
+				`delete from refs_decisions_forms_owed where kind = 'comment' and id = $1::uuid`,
+				`delete from refs_store_forms_owed where kind = 'comment' and id = $1::uuid`,
+			},
+			[]string{"refs_result_forms_owed"},
 		},
 	} {
 		t.Run(row.lease, func(t *testing.T) {
@@ -690,7 +697,7 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 				}
 			}
 			// kept for one release: decisions-ref-repair
-			for _, queue := range []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed"} {
+			for _, queue := range []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed"} {
 				want := slices.Contains(row.owedIn, queue)
 				if _, owed := owedRowsOf(t, database, queue)["comment "+comment]; owed != want {
 					t.Fatalf("%s owes the comment = %t after the settle of the build under %s, want %t", queue, owed, row.lease, want)
