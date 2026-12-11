@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -83,7 +84,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 
 	t.Run("the bound after the connection lets it wait and land", func(t *testing.T) {
 		ended, heldAt := holdTheConnection(t)
-		bounded, cancel := BoundAfterAcquire(ForConcurrentWorker(ctx), 10*time.Second, write)
+		bounded, cancel := pg.BoundAfterAcquire(ForConcurrentWorker(ctx), 10*time.Second, write)
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateQueued
@@ -102,7 +103,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	})
 
 	t.Run("the bound after the connection still cuts a slow write", func(t *testing.T) {
-		bounded, cancel := BoundAfterAcquire(ForConcurrentWorker(ctx), 10*time.Second, write)
+		bounded, cancel := pg.BoundAfterAcquire(ForConcurrentWorker(ctx), 10*time.Second, write)
 		defer cancel()
 		started := time.Now()
 		err := Transact(bounded, one.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -122,12 +123,12 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 
 	t.Run("the acquire bound ends a wait nobody frees", func(t *testing.T) {
 		ended, _ := holdTheConnection(t)
-		bounded, cancel := BoundAfterAcquire(ForConcurrentWorker(ctx), 300*time.Millisecond, write)
+		bounded, cancel := pg.BoundAfterAcquire(ForConcurrentWorker(ctx), 300*time.Millisecond, write)
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateIdle
 		err := one.PutClaim(bounded, queued)
-		if !errors.Is(err, errAcquireBound) || !errors.Is(err, context.DeadlineExceeded) {
+		if !errors.Is(err, pg.ErrAcquireBound) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a write that waited its whole 300ms for the pool's one connection = %v, want the acquire bound's error naming the deadline", err)
 		}
 		if began(err) {

@@ -14,7 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -289,7 +289,7 @@ func timingOutcome(outcome messageOutcome) string {
 	case outcomeDuplicate:
 		return "duplicate"
 	case outcomeNak:
-		if errors.Is(outcome.err, store.ErrCommitOutcomeUnknown) {
+		if errors.Is(outcome.err, pg.ErrCommitOutcomeUnknown) {
 			return "commit_unknown"
 		}
 		var later *RetryLater

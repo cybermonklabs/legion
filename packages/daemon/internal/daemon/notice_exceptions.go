@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -512,7 +513,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		if err != nil || !fresh {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			r.log.Info("outbox notice re-held: the listener could not forward it to its architect's session",
 				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
 		})
@@ -726,7 +727,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 				return err
 			}
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			ids := make([]int64, len(released))
 			for i, row := range released {
 				ids[i] = row.ID

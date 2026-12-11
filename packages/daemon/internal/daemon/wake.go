@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -488,7 +489,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 		if took, err = r.trees.TakeDeliveryWake(ctx, r.project, issue.Key, token, held.Role, issue.GenerationOf("start", held.Role), r.now().UTC(), mark); err != nil || !took.Taken {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			r.log.Info("wake: a released pod is coming back for a delivery the daemon holds for one of its roles",
 				"issue", issue.Key, "role", held.Role, "detail", detail)
 		})

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -789,7 +790,7 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	// window a concurrent event can land in. The hook registered first runs first, so the newer
 	// labeled todo event lands in that window: LEGION-RACE is still in pending.
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "label-added-in-race-window", intake.DispatchIssue{
 				Key: "LEGION-RACE", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "race", Rank: "A", HandedOver: true,
 			}, engine, admission); err != nil {
@@ -872,7 +873,7 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	// pending clears: the hook registered first, which applies the racing event, runs before the
 	// release's own.
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "label-added-in-race-window", intake.DispatchIssue{
 				Key: "LEGION-RACE", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "race", Rank: "A", HandedOver: true,
 			}, engine, admission); err != nil {

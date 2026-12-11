@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -1035,7 +1036,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		settle = func() error {
 			settling := poolguard.WithTransactionTracking(ctx)
-			restoring, cancelRestoring := store.BoundAfterAcquire(settling, replayAcquire, bootTimeout)
+			restoring, cancelRestoring := pg.BoundAfterAcquire(settling, replayAcquire, bootTimeout)
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			cancelRestoring()
 			if err != nil {
@@ -2866,7 +2867,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		// A claim write's bound counts from its connection: a boot relaunches every unfinished
 		// claim at once through the one pool, and a bound that counted the queue for it cut the
 		// last writes for the writes ahead of them (supervise.Deps.BoundWrite).
-		BoundWrite: store.BoundAfterAcquire,
+		BoundWrite: pg.BoundAfterAcquire,
 		Limits: supervise.Limits{
 			LaunchFailures: cfg.LaunchFailureLimit,
 			PromptFailures: cfg.PromptFailureLimit,
@@ -4386,8 +4387,8 @@ func (s projectRecords) liveOnCommit(ctx context.Context) {
 	if s.live == nil {
 		return
 	}
-	if store.CommitScoped(ctx) {
-		store.OnCommit(ctx, s.live)
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, s.live)
 		return
 	}
 	s.live()
@@ -4590,7 +4591,7 @@ func (s projectRecords) DropCatchUps(ctx context.Context, tx pgx.Tx, issue strin
 	}
 	ids, err := s.Store.DropCatchUps(ctx, tx, issue)
 	if err == nil && len(ids) != 0 && s.catchUps != nil {
-		store.OnCommit(ctx, func() { s.catchUps.drop(ids) })
+		pg.OnCommit(ctx, func() { s.catchUps.drop(ids) })
 	}
 	return ids, err
 }
@@ -4668,8 +4669,8 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 	if s.wake == nil {
 		return
 	}
-	if store.CommitScoped(ctx) {
-		store.OnCommit(ctx, func() { s.wake(row.Issue, row.Kind) })
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, func() { s.wake(row.Issue, row.Kind) })
 		return
 	}
 	// Caller 2 is the caller of the method that wrote the row (Enqueue, ExpediteOutbox and the

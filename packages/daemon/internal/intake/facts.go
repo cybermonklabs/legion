@@ -3641,7 +3641,7 @@ func LookIDLine(id string) string {
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
-	joins := store.CommitScoped(ctx)
+	joins := pg.CommitScoped(ctx)
 	timing := applyTiming(ctx, joins)
 	if !joins {
 		ctx = readFact(ctx, pool, fact, handlers)
@@ -3661,7 +3661,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
 		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it.
-		store.OnCommit(ctx, timing.release(turn))
+		pg.OnCommit(ctx, timing.release(turn))
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
 		}
@@ -3840,7 +3840,7 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 	}
 	defer turn()
 	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		store.OnCommit(ctx, turn)
+		pg.OnCommit(ctx, turn)
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
 		}

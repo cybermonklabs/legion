@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/controller"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 const controllerSelect = `select generation, capability_hash, session, secret_hash, registered_at, plugin_contract
@@ -64,7 +65,7 @@ func (s *Store) mintController(ctx context.Context, project string, capabilityHa
 		}
 		if onCommit != nil {
 			minted := generation
-			OnCommit(ctx, func() { onCommit(minted) })
+			pg.OnCommit(ctx, func() { onCommit(minted) })
 		}
 		return s.queueProjectController(ctx, tx, project)
 	})

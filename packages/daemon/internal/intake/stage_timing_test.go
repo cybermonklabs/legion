@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -62,7 +63,7 @@ func TestIntakeStageTimingAttributesRealBoundaries(t *testing.T) {
 	defer letHookReturn()
 	handler := stageTimingReader{clock: fake, Handler: handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 		fake.Advance(4 * time.Second)
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			close(hookEntered)
 			<-hookRelease
 		})
@@ -275,7 +276,7 @@ func TestIntakeStageTimingLateCommit(t *testing.T) {
 	timing.mark(returnedStage)
 	before := timing.appendAttributes(nil)
 	sample.consumers[2].finish(timing, decodedMessage{EventID: "private-event-id", Fact: ListenerWake{}}, nil,
-		nakOutcome("", "", store.ErrCommitOutcomeUnknown))
+		nakOutcome("", "", pg.ErrCommitOutcomeUnknown))
 	fake.Advance(3 * time.Second)
 	done := make(chan struct{})
 	go func() { late(); close(done) }()

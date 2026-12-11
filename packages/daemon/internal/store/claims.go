@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -371,7 +372,7 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 			return fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
 		if queued {
-			OnCommit(ctx, func() { s.wakeRoleHolders(c.Issue) })
+			pg.OnCommit(ctx, func() { s.wakeRoleHolders(c.Issue) })
 		}
 	}
 	if state != nil {
@@ -380,14 +381,14 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 			return fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
 		if queued {
-			OnCommit(ctx, state.woken)
+			pg.OnCommit(ctx, state.woken)
 		}
 	}
 	if left && stored.session != "" && c.Session != stored.session {
 		if err := enqueueLeftSessionRelease(ctx, tx, c.Issue, stored.session, time.Now().UTC()); err != nil {
 			return fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
-		OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
+		pg.OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
 	}
 	return nil
 }

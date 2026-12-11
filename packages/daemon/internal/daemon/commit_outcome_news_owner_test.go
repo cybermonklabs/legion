@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -76,8 +76,8 @@ func newsSettleOwner(t *testing.T) *ownerRig {
 func newsSettleUnknown(t *testing.T) {
 	r := newNewsSettleRig(t)
 	fired := r.fault.Cut(newsSettleMatch, testdb.CutAfterCommitRefusing)
-	if err := r.news.reconcile(0); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
-		t.Errorf("the reconcile whose settlement's outcome the store cannot say = %v, want %v", err, store.ErrCommitOutcomeUnknown)
+	if err := r.news.reconcile(0); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Errorf("the reconcile whose settlement's outcome the store cannot say = %v, want %v", err, pg.ErrCommitOutcomeUnknown)
 	}
 	testdb.Met(t, fired)
 	if work := r.work(); work["start lines"] != 0 || work["settlement lines"] != 0 {

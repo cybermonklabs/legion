@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -433,7 +434,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	if project == "" || issue == "" {
 		return false, errors.New("an idle release needs its project and its issue")
 	}
-	if CommitScoped(ctx) {
+	if pg.CommitScoped(ctx) {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, errReleaseInOpenTransaction)
 	}
 	records := s.idleRecordsOf()

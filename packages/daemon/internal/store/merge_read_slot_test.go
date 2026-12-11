@@ -173,14 +173,14 @@ func TestMergeReadSlotMarksItsCallerAndReturnsItsConnection(t *testing.T) {
 	}
 
 	// The plain Release gives the connection back to the pool and does not close it.
-	before := pool.pool.Stat()
+	before := pool.pg.Stat()
 	kept := poolguard.WithTransactionTracking(ctx)
 	slot, ok, err = pool.TakeMergeReadSlot(kept)
 	if err != nil || !ok {
 		t.Fatalf("the take of the free slot = %t, %v; want it taken", ok, err)
 	}
 	slot.Release(kept)
-	after := pool.pool.Stat()
+	after := pool.pg.Stat()
 	if after.TotalConns() != before.TotalConns() {
 		t.Fatalf("the pool holds %d connections after Release, want the %d before the take: Release closed the connection",
 			after.TotalConns(), before.TotalConns())

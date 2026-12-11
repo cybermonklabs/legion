@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -119,7 +120,7 @@ func (s *supervision) holdRecordedSessions(ctx context.Context) error {
 			return err
 		}
 		if held > 0 {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				s.log.Warn("supervise: held session names claims recorded while a daemon before the hold ran on this database",
 					"names", held)
 			})

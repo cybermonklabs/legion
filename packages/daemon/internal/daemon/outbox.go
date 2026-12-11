@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -868,7 +869,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			return err
 		}
 		if told != nil {
-			store.OnCommit(ctx, told)
+			pg.OnCommit(ctx, told)
 		}
 		return nil
 	}); err != nil {
@@ -4968,7 +4969,7 @@ func (r *outbox) wakeTreeCloses(ctx context.Context, tree string) error {
 			}
 		}
 		if len(woken) > 0 {
-			store.OnCommit(ctx, func() { r.log.Info("outbox close rows woken", "tree", tree, "rows", woken) })
+			pg.OnCommit(ctx, func() { r.log.Info("outbox close rows woken", "tree", tree, "rows", woken) })
 		}
 		return nil
 	}); err != nil {
@@ -5550,7 +5551,7 @@ func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold wor
 			Reason: hold.String(), At: r.now().UTC()}); err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			// A release that suspended no role resumes nothing, so the empty set of resumed roles
 			// is the whole story rather than a release whose claims another path took over, and
 			// the line must not say that the issue's roles go on in the pod, since no role of this

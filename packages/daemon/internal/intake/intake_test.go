@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -222,7 +223,7 @@ func TestOnCommitRunsOnlyAfterTheFactCommits(t *testing.T) {
 			if _, err := writeHandler(name, nil).Apply(ctx, tx, fact); err != nil {
 				return Result{}, err
 			}
-			store.OnCommit(ctx, func() { ran = append(ran, fmt.Sprintf("%s saw %d", name, writeCount(t, pool))) })
+			pg.OnCommit(ctx, func() { ran = append(ran, fmt.Sprintf("%s saw %d", name, writeCount(t, pool))) })
 			return Result{}, nil
 		})
 	}
@@ -263,7 +264,7 @@ func TestACancelAtCommitStillCommitsTheFactAndRunsItsHooks(t *testing.T) {
 		if _, err := writeHandler("first", nil).Apply(ctx, tx, fact); err != nil {
 			return Result{}, err
 		}
-		store.OnCommit(ctx, func() { ran = append(ran, fmt.Sprintf("saw %d", writeCount(t, pool))) })
+		pg.OnCommit(ctx, func() { ran = append(ran, fmt.Sprintf("saw %d", writeCount(t, pool))) })
 		return Result{}, nil
 	})
 
@@ -292,7 +293,7 @@ func TestAFactWhoseContextEndedBeforeItsCommitDoesNotCommit(t *testing.T) {
 		if _, err := writeHandler("first", nil).Apply(ctx, tx, fact); err != nil {
 			return Result{}, err
 		}
-		store.OnCommit(ctx, func() { ran = append(ran, "hook") })
+		pg.OnCommit(ctx, func() { ran = append(ran, "hook") })
 		cancel()
 		return Result{}, nil
 	})
@@ -2151,7 +2152,7 @@ func TestAFactsCommitHookHoldsUpNoOtherFact(t *testing.T) {
 	ctx := context.Background()
 	second := make(chan error, 1)
 	hooked := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			bounded, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_, err := ApplyFact(bounded, pool, "test", "after-the-commit", DispatchConsumerPosition{AckFloorStream: 2})

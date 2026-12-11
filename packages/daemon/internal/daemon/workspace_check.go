@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -363,7 +364,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 				return err
 			}
 			if turned {
-				store.OnCommit(ctx, func() {
+				pg.OnCommit(ctx, func() {
 					r.log.Info("outbox: the close of the pod of an issue that left the workflow read work while a turn of its claims ran beside the read; the read is discarded, and the next pass reads again",
 						"issue", row.Issue, "reason", why, "role", payload.Role, "launcher", payload.Launcher)
 				})
@@ -377,7 +378,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 				Reason: hold.String(), Detail: why, At: r.now().UTC()}); err != nil {
 				return err
 			}
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				line := "outbox: the close of the pod of an issue that left the workflow is declined, and the pod stays with its workspace"
 				if decline.NoReader != nil {
 					line = "outbox: the close of the pod of an issue that left the workflow is declined: no path of the pod can read its workspace, so the pod stays with its workspace and no timer reads it again"
@@ -398,7 +399,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 					return err
 				}
 			}
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				if byConfirmation {
 					r.log.Info("outbox: no path of the pod can read the workspace of an issue that left the workflow, and a person confirmed that the workspace can go; the close goes on, authorized by that confirmation",
 						append([]any{"issue", row.Issue, "pod", noReader.PodUID, "role", payload.Role, "launcher", payload.Launcher, "closing", closed},
@@ -948,7 +949,7 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 				if err := r.useReleaseConfirmation(ctx, issue, decline.PodUID, confirmed, store.PodReleaseIdleRelease); err != nil {
 					return err
 				}
-				store.OnCommit(ctx, func() {
+				pg.OnCommit(ctx, func() {
 					r.log.Info("outbox: no path of the pod can read the issue's workspace, and a person confirmed that the workspace can go; the release goes on, authorized by that confirmation",
 						append([]any{"issue", issue, "pod", decline.PodUID, "role", payload.Role, "launcher", payload.Launcher},
 							confirmationAttrs(heldConfirmationOf(confirmed))...)...)
@@ -962,7 +963,7 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 			return err
 		}
 		if !declined.Declined {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				r.log.Info("outbox release workspace check finished without acting: the pod's release was over when it declined",
 					"issue", issue, "hold", hold.String(), "reason", why)
 			})
@@ -972,7 +973,7 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 			Reason: hold.String(), Detail: why, At: r.now().UTC()}); err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			// A launcher's decline (payload.Launcher) is of the release of a pod no claim owns,
 			// told to the issue's architect once for the pod; a role's tells that role, and no
 			// release is asked again until a role of the issue starts a turn. A decline of a pod

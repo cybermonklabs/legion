@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -78,13 +79,13 @@ func TestATransactionOpenedInsideAnOpenOneJoinsIt(t *testing.T) {
 		if outer, err = insertProbe(ctx, tx, 1); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("A"))
+		pg.OnCommit(ctx, hooks.hook("A"))
 		return Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			if inner, err = insertProbe(ctx, tx, 2); err != nil {
 				return err
 			}
-			OnCommit(ctx, hooks.hook("B"))
+			pg.OnCommit(ctx, hooks.hook("B"))
 			return nil
 		})
 	})
@@ -112,12 +113,12 @@ func TestAJoinedTransactionRollsBackWithItsOuter(t *testing.T) {
 		if _, err := insertProbe(ctx, tx, 1); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("A"))
+		pg.OnCommit(ctx, hooks.hook("A"))
 		if err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := insertProbe(ctx, tx, 2); err != nil {
 				return err
 			}
-			OnCommit(ctx, hooks.hook("B"))
+			pg.OnCommit(ctx, hooks.hook("B"))
 			return nil
 		}); err != nil {
 			t.Errorf("the inner Transact = %v, want nil: it joins the outer transaction", err)
@@ -150,10 +151,10 @@ func TestATransactionOnAnotherPoolInsideAnOpenOneIsRefused(t *testing.T) {
 		})
 		return inner
 	})
-	if !errors.Is(inner, errTransactionOnAnotherPool) {
-		t.Fatalf("the inner Transact on another pool = %v, want %v", inner, errTransactionOnAnotherPool)
+	if !errors.Is(inner, pg.ErrTransactionOnAnotherPool) {
+		t.Fatalf("the inner Transact on another pool = %v, want %v", inner, pg.ErrTransactionOnAnotherPool)
 	}
-	if !errors.Is(err, errTransactionOnAnotherPool) {
+	if !errors.Is(err, pg.ErrTransactionOnAnotherPool) {
 		t.Fatalf("Transact = %v, want the inner refusal", err)
 	}
 	if ran {
@@ -203,12 +204,12 @@ func TestAJoinedWriteThatFailsKeepsNeitherItsWritesNorItsHooks(t *testing.T) {
 		if _, err := insertProbe(ctx, tx, 1); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("A"))
+		pg.OnCommit(ctx, hooks.hook("A"))
 		if err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := insertProbe(ctx, tx, 2); err != nil {
 				return err
 			}
-			OnCommit(ctx, hooks.hook("B"))
+			pg.OnCommit(ctx, hooks.hook("B"))
 			return innerFails
 		}); !errors.Is(err, innerFails) {
 			t.Errorf("the joined Transact = %v, want its body's error", err)
@@ -216,7 +217,7 @@ func TestAJoinedWriteThatFailsKeepsNeitherItsWritesNorItsHooks(t *testing.T) {
 		if _, err := insertProbe(ctx, tx, 3); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("C"))
+		pg.OnCommit(ctx, hooks.hook("C"))
 		return nil
 	})
 	if err != nil {
@@ -245,14 +246,14 @@ func TestAJoinedWriteWhoseContextEndedBeforeItsRollbackKeepsNeitherItsRowsNorIts
 		if _, err := insertProbe(ctx, tx, 1); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("A"))
+		pg.OnCommit(ctx, hooks.hook("A"))
 		joined, cancel := context.WithCancel(ctx)
 		defer cancel()
 		if err := Transact(joined, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := insertProbe(ctx, tx, 2); err != nil {
 				return err
 			}
-			OnCommit(ctx, hooks.hook("B"))
+			pg.OnCommit(ctx, hooks.hook("B"))
 			cancel()
 			return innerFails
 		}); !errors.Is(err, innerFails) {
@@ -261,7 +262,7 @@ func TestAJoinedWriteWhoseContextEndedBeforeItsRollbackKeepsNeitherItsRowsNorIts
 		if _, err := insertProbe(ctx, tx, 3); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("C"))
+		pg.OnCommit(ctx, hooks.hook("C"))
 		return nil
 	})
 	if err != nil {
@@ -289,14 +290,14 @@ func TestAJoinedWriteWhoseContextEndedBeforeItsReleaseCommitsWithItsHooks(t *tes
 		if _, err := insertProbe(ctx, tx, 1); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("A"))
+		pg.OnCommit(ctx, hooks.hook("A"))
 		joined, cancel := context.WithCancel(ctx)
 		defer cancel()
 		if err := Transact(joined, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := insertProbe(ctx, tx, 2); err != nil {
 				return err
 			}
-			OnCommit(ctx, hooks.hook("B"))
+			pg.OnCommit(ctx, hooks.hook("B"))
 			cancel()
 			return nil
 		}); err != nil {
@@ -305,7 +306,7 @@ func TestAJoinedWriteWhoseContextEndedBeforeItsReleaseCommitsWithItsHooks(t *tes
 		if _, err := insertProbe(ctx, tx, 3); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("C"))
+		pg.OnCommit(ctx, hooks.hook("C"))
 		return nil
 	})
 	if err != nil {
@@ -397,14 +398,14 @@ func TestAJoinedWriteWhoseSavepointWasNeverEndedFailsItsWholeTransaction(t *test
 				if _, err := insertProbe(ctx, tx, 1); err != nil {
 					return err
 				}
-				OnCommit(ctx, hooks.hook("A"))
+				pg.OnCommit(ctx, hooks.hook("A"))
 				joined, cancel := context.WithCancel(ctx)
 				defer cancel()
 				err := Transact(joined, pool, func(ctx context.Context, tx pgx.Tx) error {
 					if _, err := insertProbe(ctx, tx, 2); err != nil {
 						return err
 					}
-					OnCommit(ctx, hooks.hook("B"))
+					pg.OnCommit(ctx, hooks.hook("B"))
 					cancel()
 					return row.inner
 				})
@@ -414,11 +415,11 @@ func TestAJoinedWriteWhoseSavepointWasNeverEndedFailsItsWholeTransaction(t *test
 				if _, err := insertProbe(ctx, tx, 3); err != nil {
 					return err
 				}
-				OnCommit(ctx, hooks.hook("C"))
+				pg.OnCommit(ctx, hooks.hook("C"))
 				return nil
 			})
-			if !errors.Is(err, errSavepointNotEnded) {
-				t.Errorf("Transact = %v, want %v although the outer body returned nil", err, errSavepointNotEnded)
+			if !errors.Is(err, pg.ErrSavepointNotEnded) {
+				t.Errorf("Transact = %v, want %v although the outer body returned nil", err, pg.ErrSavepointNotEnded)
 			}
 			if ids := rig.probeIDs(t); len(ids) != 0 {
 				t.Errorf("committed rows = %v, want none: the joined write's savepoint never ended, so its transaction must not commit", ids)
@@ -452,8 +453,8 @@ func TestAJoinThatAsksForOtherOptionsIsRefused(t *testing.T) {
 					return nil
 				})
 			})
-			if !errors.Is(err, errJoinOfOtherOptions) {
-				t.Fatalf("Transact = %v, want %v", err, errJoinOfOtherOptions)
+			if !errors.Is(err, pg.ErrJoinOfOtherOptions) {
+				t.Fatalf("Transact = %v, want %v", err, pg.ErrJoinOfOtherOptions)
 			}
 			if ran {
 				t.Fatal("the inner body ran, want it refused before it runs")
@@ -477,7 +478,7 @@ func TestAWorkerStartedInsideABodyJoinsNothing(t *testing.T) {
 	var worker context.Context
 	if err := Transact(poolguard.WithTransactionTracking(context.Background()), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		worker = ForConcurrentWorker(ctx)
-		scoped = CommitScoped(worker)
+		scoped = pg.CommitScoped(worker)
 		return nil
 	}); err != nil {
 		t.Fatalf("Transact: %v", err)
@@ -500,7 +501,7 @@ func TestAJoinedHookWaitsForItsOuterOutcome(t *testing.T) {
 			return err
 		}
 		return Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			OnCommit(ctx, func() { rig.hooks.Add(1) })
+			pg.OnCommit(ctx, func() { rig.hooks.Add(1) })
 			return nil
 		})
 	})
@@ -513,7 +514,7 @@ func TestAJoinedHookWaitsForItsOuterOutcome(t *testing.T) {
 	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the joined hook to run once the store says the outer committed", func() bool {
 		return rig.hooks.Load() == 1
 	})
-	time.Sleep(2 * outcomeRetryFirst)
+	time.Sleep(2 * time.Second)
 	rig.wantHooks(t, 1)
 }
 
@@ -592,7 +593,7 @@ func TestAReadOnlyTransactionRefusesEveryWrite(t *testing.T) {
 		t.Run(statement, func(t *testing.T) {
 			ran := false
 			err := TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-				OnCommit(ctx, func() { ran = true })
+				pg.OnCommit(ctx, func() { ran = true })
 				_, err := tx.Exec(ctx, statement)
 				return err
 			})
@@ -676,66 +677,3 @@ func TestARollbackAfterTheCallersCancelKeepsItsConnection(t *testing.T) {
 	}
 }
 
-func TestAnOutcomeReadWhoseCommitReplyIsWithheldEndsAtItsBound(t *testing.T) {
-	t.Parallel()
-	t.Run("the read", func(t *testing.T) {
-		rig := newCommitRig(t)
-		ctx := context.Background()
-		tx, err := rig.observer.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin: %v", err)
-		}
-		xid, err := insertProbe(ctx, tx, 1)
-		if err != nil {
-			t.Fatalf("insert: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit: %v", err)
-		}
-		fired := rig.fault.HoldReply("pg_xact_status", time.Hour)
-		reading, cancel := context.WithTimeout(ForConcurrentWorker(poolguard.WithTransactionTracking(context.Background())), outcomeReadBound)
-		defer cancel()
-		start := time.Now()
-		got, err := readOutcome(reading, rig.pool, xid)
-		elapsed := time.Since(start)
-		testdb.Met(t, fired)
-		if got != outcomeCommitted || err != nil {
-			t.Fatalf("readOutcome = %v, %v; want committed: the status was read before the COMMIT", got, err)
-		}
-		t.Logf("the read returned after %s", elapsed)
-		// A COMMIT given the grace a caller's commit has ends at outcomeReadBound plus
-		// commitReplyBound; half that grace over the read's own bound leaves a loaded runner room
-		// and still tells the two apart.
-		if bound := outcomeReadBound + commitReplyBound/2; elapsed > bound {
-			t.Fatalf("readOutcome returned after %s, want at most %s: its COMMIT has no grace", elapsed, bound)
-		}
-	})
-	t.Run("the settlement", func(t *testing.T) {
-		rig := newCommitRig(t)
-		log := captureLog(t, rig.pool)
-		parent := poolguard.WithTransactionTracking(context.Background())
-		child, cancel := context.WithCancel(parent)
-		defer cancel()
-		fired := rig.fault.HoldReply(commitMatch, time.Hour)
-		done := rig.transact(child, rig.write)
-		testdb.Met(t, fired)
-		rig.waitVisible(t)
-		held := rig.fault.HoldReply("pg_xact_status", time.Hour)
-		cancelled := time.Now()
-		cancel()
-		got := returned(t, done)
-		testdb.Met(t, held)
-		if got.err != nil {
-			t.Fatalf("Transact = %v, want nil: the store said the transaction committed", got.err)
-		}
-		rig.wantHooks(t, 1)
-		if n := logged(log, lostReplyCommitted); n != 1 {
-			t.Fatalf("the log holds %d lines %q, want 1", n, lostReplyCommitted)
-		}
-		elapsed := got.at.Sub(cancelled)
-		t.Logf("Transact returned %s after the cancel", elapsed)
-		if elapsed > CommitSettleBound+500*time.Millisecond {
-			t.Fatalf("Transact returned %s after the cancel, want at most %s", elapsed, CommitSettleBound+500*time.Millisecond)
-		}
-	})
-}

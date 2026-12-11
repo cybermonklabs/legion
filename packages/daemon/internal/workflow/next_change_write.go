@@ -6,8 +6,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // ownNextChangeWrite takes the event of a next change's own todo write (record.NextChangeStatusRow)
@@ -77,7 +77,7 @@ func (e *Engine) ownNextChangeWrite(ctx context.Context, tx pgx.Tx, issue record
 	applied := issue.Outdates(record.EventSeq, fact.Seq)
 	if id == nil || id.Issue != issue.Key {
 		if applied {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				e.log.Debug("workflow: an applied event of a next change's own todo write whose identity the daemon no longer keeps moves nothing",
 					"issue", issue.Key, "write", fact.WriteID, "seq", fact.Seq, "recorded", issue.LastDispatchSeq)
 			})

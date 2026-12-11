@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -166,7 +167,7 @@ func fillRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 			if err := records.FillIssueRepository(ctx, tx, fill.key, fill.repo, fill.branch, fill.github.String()); err != nil {
 				return err
 			}
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				log.Info("legion workflow backfill filled "+fill.key+" with "+fill.repo+"@"+fill.branch, "issue", fill.key, "repo", fill.repo,
 					"defaultBranch", fill.branch, "githubRepo", fill.github.String())
 			})
@@ -294,7 +295,7 @@ func (w *workflowRuntime) hearBackfilled(ctx context.Context, spelled string) er
 	if err != nil {
 		return err
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		w.hearOrPend(ctx, repo)
 		if partner, paired := w.repositories.renames.Partner(repo.String()); paired {
 			w.hearOrPend(ctx, partner)
@@ -418,7 +419,7 @@ func nameRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 			if err := records.NameIssueRepository(ctx, tx, issue.Key, issue.Repo, name.String()); err != nil {
 				return err
 			}
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				log.Info("legion workflow backfill named "+issue.Key+"'s repository "+issue.Repo+" as GitHub spells it, "+name.String(),
 					"issue", issue.Key, "repo", issue.Repo, "githubRepo", name.String())
 			})

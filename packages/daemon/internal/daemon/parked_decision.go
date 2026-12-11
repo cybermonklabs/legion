@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -73,7 +74,7 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	outcome, fresh, recorded, replaced := record.RelayNone, false, false, false
 	var superseded *workflow.Supersession
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			switch {
 			case !fresh:
 				r.log.Info("outbox parked decision handled before under this key", args...)
@@ -192,7 +193,7 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 		if err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			if !fresh {
 				r.log.Info("outbox disk notice handed to the controller before under this key", args...)
 				return

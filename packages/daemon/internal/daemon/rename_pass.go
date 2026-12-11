@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -322,7 +323,7 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 			return nil
 		}
 		deleted := written.Deleted
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			for _, deleted := range deleted {
 				p.log.Warn(renameDeletedLine, "issue", deleted.Issue, "kept", deleted.Holder, "repo", deleted.Repo, "to", deleted.To,
 					"branch", deleted.Branch, "number", deleted.Number)

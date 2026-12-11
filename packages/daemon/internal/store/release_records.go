@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // PodRelease is one release of an issue pod: which roles were in it and when their claims were
@@ -515,11 +515,8 @@ func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind
 // store's other lines about a transaction do, and to the process's default logger for a context
 // no transaction scopes.
 func logStartWithoutDetail(ctx context.Context, issue string, id int64, role, kind, task, what string) {
-	log := slog.Default()
-	if scope := scopeOf(ctx); scope != nil {
-		log = logOf(scope.pool)
-	}
-	OnCommit(ctx, func() {
+	log := pg.LoggerOf(ctx)
+	pg.OnCommit(ctx, func() {
 		log.Warn("store: the start of a wake that an earlier daemon queued carries no detail, so its task cannot be told again; "+what,
 			"issue", issue, "row", id, "role", role, "kind", kind, "task", task)
 	})

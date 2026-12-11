@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -144,7 +144,7 @@ func (e *Engine) awaitsBoot(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return false, err
 	}
 	if applied {
-		store.OnCommit(ctx, func() { e.bootTaken.Store(true) })
+		pg.OnCommit(ctx, func() { e.bootTaken.Store(true) })
 	}
 	return !applied, nil
 }

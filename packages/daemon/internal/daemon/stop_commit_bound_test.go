@@ -3,7 +3,7 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // A commit whose caller's context the stop or the drain's end cancels waits at most
@@ -11,8 +11,8 @@ import (
 // last fifth, after the drain's end, is what leaves room for it before the budget runs out.
 func TestTheCommitSettleFitsTheStopsLastFifth(t *testing.T) {
 	t.Parallel()
-	if last := stopBudget - drainOf(stopBudget); store.CommitSettleBound > last {
+	if last := stopBudget - drainOf(stopBudget); pg.CommitSettleBound > last {
 		t.Fatalf("store.CommitSettleBound = %s, longer than the stop budget's last fifth, %s: a commit the drain's end cancels would settle after the budget ran out",
-			store.CommitSettleBound, last)
+			pg.CommitSettleBound, last)
 	}
 }

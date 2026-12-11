@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -3879,7 +3880,7 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 		return err
 	}
 	issue, generation := s.issue.Key, s.issue.Generation
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		e.log.Warn(UnprovedStartLine, "issue", issue, "generation", generation, "claim", string(merger), "reason", reason,
 			"sinceBoot", e.unprovedStarts.Add(1))
 	})

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -211,7 +212,7 @@ func (p *projectPause) stopped(ctx context.Context, c supervise.Claim, stop supe
 		if err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() { p.stopCommitted(c, stop, made) })
+		pg.OnCommit(ctx, func() { p.stopCommitted(c, stop, made) })
 		return nil
 	}); err != nil {
 		return fmt.Errorf("write %s stopped for pause %d: %w", c.Token, stop.Pause, err)
@@ -508,7 +509,7 @@ func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []sto
 			if err != nil || len(caught) == 0 {
 				return err
 			}
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				p.log.Info("pause: the catch-up asked the stop of live roles the pause's transaction did not name",
 					"pause", held.ID, "claims", stopTokens(caught))
 				for _, stop := range caught {
@@ -649,7 +650,7 @@ func (p *projectPause) askBootStops(ctx context.Context, open store.Pause) error
 		if err != nil || len(asked) == 0 {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			p.log.Info("pause: the boot asked the stop of the live roles the project's pause has not stopped",
 				"pause", open.ID, "claims", stopTokens(asked))
 		})
@@ -662,7 +663,7 @@ func (p *projectPause) askBootStops(ctx context.Context, open store.Pause) error
 		if err != nil || again == 0 {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			p.log.Info("pause: the boot asks again, at once, the stops the project's pause still waits on", "pause", open.ID, "stops", again)
 		})
 		return nil
@@ -798,7 +799,7 @@ func (r *outbox) endPauseStop(ctx context.Context, row record.OutboxRow, issue s
 		if err != nil || !ended {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			r.log.Info("outbox pause stop ended its stop row", "row", row.ID, "issue", issue, "claim", string(token),
 				"pause", held.ID, "end", string(end), "why", why)
 		})

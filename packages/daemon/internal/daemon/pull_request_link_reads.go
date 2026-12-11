@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -267,14 +268,14 @@ func (w *workflowRuntime) loadLinksAtBoot(ctx context.Context) error {
 // outside any commit scope changes nothing here; the boot's own set covers it (loadLinksAtBoot,
 // heardRepositories).
 func (w *workflowRuntime) linksTaken(ctx context.Context, issue string, links []record.PullRequestLink) {
-	if !store.CommitScoped(ctx) {
+	if !pg.CommitScoped(ctx) {
 		return
 	}
 	named := make([]intake.PullRequestLink, len(links))
 	for at, link := range links {
 		named[at] = intake.PullRequestLink{Repo: link.Repo, Number: link.Number}
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		if w.consumers != nil {
 			w.consumers.ReplaceLinks(issue, named)
 		}

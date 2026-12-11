@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -264,7 +265,7 @@ func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 			return w.closedLeftPod(ctx, issue, decision, holding)
 		}
 		roles := len(decision.Claims)
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			w.log.Info("idle release: releasing an issue's pod, which has had no turn in progress and no turn due for the idle period",
 				"issue", issue, "idle", w.idlePeriod.String(), "roles", roles)
 			w.wakeOutbox(issue, record.OutboxKindSupervise)
@@ -436,7 +437,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 		}
 		return unownedReleaseRows(view, decision, now)
 	}, func(ctx context.Context) error {
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			// The line that ends this release is the teardown's, and it is the release's one Info
 			// line, whoever waits on it; the mark is a Debug line here for that reason.
 			w.log.Debug("unowned release: releasing an issue's pod, which no claim of it can use",
@@ -638,7 +639,7 @@ func (w *workflowRuntime) closedLeftPod(ctx context.Context, issue string, decis
 		}
 	}
 	roles := len(decision.Claims)
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		if roles > 0 {
 			w.log.Info("left pod close: reading the workspace of the pod of an issue that left the workflow while its tree runs on, before its close stops a live role",
 				"issue", issue, "idle", w.idlePeriod.String(), "roles", roles)

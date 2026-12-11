@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -188,7 +189,7 @@ func (p *catchUpPacing) release(ctx context.Context, id int64, issue string, out
 	return store.Transact(ctx, p.pool, func(ctx context.Context, tx pgx.Tx) error {
 		moved, err := record.ReleaseHeldCatchUp(ctx, tx, id, out)
 		if moved && p.wake != nil {
-			store.OnCommit(ctx, func() { p.wake(issue, record.OutboxKindNotice) })
+			pg.OnCommit(ctx, func() { p.wake(issue, record.OutboxKindNotice) })
 		}
 		return err
 	})

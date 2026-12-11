@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -218,7 +219,7 @@ func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, hol
 // Its residue, for whoever does cancel: once a write has run past the claim-write deadline, a
 // cancellation of the parent no longer reaches it, because the AfterFunc has already run.
 func withoutTheClaimWriteDeadline(ctx context.Context, call func(context.Context) error) error {
-	writing, cancel := context.WithCancel(store.WithoutWriteBound(context.WithoutCancel(ctx)))
+	writing, cancel := context.WithCancel(pg.WithoutWriteBound(context.WithoutCancel(ctx)))
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() {
 		if ctx.Err() != context.DeadlineExceeded {
@@ -282,7 +283,7 @@ func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWrit
 	t.Helper()
 	outage := testdb.Outage(t, "postgres://legion@127.0.0.1:1/legion?sslmode=disable")
 	outage.Silence()
-	config, err := store.PoolConfig(outage.DSN)
+	config, err := pg.PoolConfig(outage.DSN)
 	if err != nil {
 		t.Fatalf("configure a pool on the database that never answers: %v", err)
 	}
@@ -447,7 +448,7 @@ func (r *owedWriteRig) boot() {
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond, ClaimWrite: r.write},
 		// The daemon's own write bound (daemon.go's Deps), so INFRA-1132's rows read the
 		// production path: the write bound counted from the connection, the queue's apart.
-		BoundWrite:     store.BoundAfterAcquire,
+		BoundWrite:     pg.BoundAfterAcquire,
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}

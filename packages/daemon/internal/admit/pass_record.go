@@ -5,8 +5,8 @@ import (
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // passMoves is what one admission pass did with the cap's slots, gathered across the whole of
@@ -69,7 +69,7 @@ func (a *Admission) logPassMoves(ctx context.Context, moves *passMoves) {
 		return
 	}
 	slots, given, taken, passed := moves.slots, moves.given, moves.taken, moves.passed
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		a.log.Info(PassMovedSlotsLine, "slots", slots, "cap", a.cap, "given", given, "taken", taken, "passed", passed)
 	})
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
@@ -100,7 +101,7 @@ func seedDatabase(t *testing.T, dsn string, seeds ...string) {
 // meteredStore is a store on dsn whose pool holds one connection with tracer on it.
 func meteredStore(t *testing.T, dsn string, tracer pgx.QueryTracer) *Store {
 	t.Helper()
-	config, err := PoolConfig(dsn)
+	config, err := pg.PoolConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +150,7 @@ func newWriteFixture(t *testing.T, seeds ...string) *planFixture {
 // through a pool of the store's own configuration that the measuring test closes.
 func writesOnCopiesOf(template string) pgplan.Option {
 	return pgplan.WritesOn(func(tb testing.TB) *pgxpool.Pool {
-		config, err := PoolConfig(pgplan.Copy(tb, template))
+		config, err := pg.PoolConfig(pgplan.Copy(tb, template))
 		if err != nil {
 			tb.Fatal(err)
 		}

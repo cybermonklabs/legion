@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
@@ -18,7 +19,7 @@ import (
 func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) (intake.Result, error) {
 	t.Helper()
 	result, err := intake.ApplyFact(ctx, pool, source, id, fact, handlers...)
-	if err == nil && !store.CommitScoped(ctx) {
+	if err == nil && !pg.CommitScoped(ctx) {
 		for _, h := range handlers {
 			if a, ok := h.(*Admission); ok {
 				drainRank(t, pool, a)

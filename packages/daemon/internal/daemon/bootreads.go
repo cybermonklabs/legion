@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -366,7 +367,7 @@ func CheckStart(cfg config.Config, lookup func(string) (string, bool)) (CheckedN
 	if err != nil {
 		return CheckedNATS{}, nil, err
 	}
-	if _, err := store.PoolConfig(cfg.PostgresDSN); err != nil {
+	if _, err := pg.PoolConfig(cfg.PostgresDSN); err != nil {
 		return CheckedNATS{}, nil, pgdsn.ConnectError(store.DSNSetting, cfg.PostgresDSN, err)
 	}
 	checked := CheckedNATS{PaneUser: r.paneNatsUser}

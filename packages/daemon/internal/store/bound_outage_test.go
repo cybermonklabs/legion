@@ -11,8 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
+
+const pingAfterIdle = time.Second
 
 // A bounded transaction (BoundAfterAcquire) holds its caller for its write bound when the database
 // stops answering, not for its wait in the pool's queue, and it still begins when the server has
@@ -40,11 +43,11 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 
 	t.Run("PoolConfig bounds a bounded transaction's dial by its write bound and pings none of its connections", func(t *testing.T) {
 		t.Parallel()
-		config, err := PoolConfig(testDSN(t))
+		config, err := pg.PoolConfig(testDSN(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		bounded, cancel := BoundAfterAcquire(ctx, time.Minute, 500*time.Millisecond)
+		bounded, cancel := pg.BoundAfterAcquire(ctx, time.Minute, 500*time.Millisecond)
 		defer cancel()
 		for _, dial := range []struct {
 			name string
@@ -77,7 +80,7 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 		pool := poolOn(t, outage.DSN)
 		const acquire = 20 * time.Second
 		_, took, err := bounded(ctx, pool, acquire, 500*time.Millisecond)
-		if err == nil || errors.Is(err, errAcquireBound) {
+		if err == nil || errors.Is(err, pg.ErrAcquireBound) {
 			t.Fatalf("a transaction on a server that answers no connection = %v, want the dial's failure at the write bound, not the acquire bound's", err)
 		}
 		t.Logf("the transaction on a server that answers no connection ended after %s", took)
@@ -95,7 +98,7 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 		}
 		outage.Silence()
 		_, took, err := bounded(ctx, pool, 3*time.Second, 500*time.Millisecond)
-		if err == nil || errors.Is(err, errAcquireBound) {
+		if err == nil || errors.Is(err, pg.ErrAcquireBound) {
 			t.Fatalf("a transaction whose BEGIN the server never answers = %v, want the write bound's failure, not the acquire bound's", err)
 		}
 		t.Logf("the transaction whose BEGIN the server never answers ended after %s", took)
@@ -114,7 +117,7 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 		time.Sleep(pingAfterIdle + 200*time.Millisecond)
 		outage.Silence()
 		_, took, err := bounded(ctx, pool, 3*time.Second, 500*time.Millisecond)
-		if err == nil || errors.Is(err, errAcquireBound) {
+		if err == nil || errors.Is(err, pg.ErrAcquireBound) {
 			t.Fatalf("a transaction on an idle connection of a silent server = %v, want the write bound's failure, not the acquire bound's", err)
 		}
 		t.Logf("the transaction on an idle connection of a silent server ended after %s", took)
@@ -170,7 +173,7 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 // bounded runs one transaction on pool under BoundAfterAcquire(acquire, write), and answers the
 // backend it ran on and how long it took.
 func bounded(ctx context.Context, pool *Pool, acquire, write time.Duration) (backend int, took time.Duration, err error) {
-	boundedCtx, cancel := BoundAfterAcquire(ForConcurrentWorker(ctx), acquire, write)
+	boundedCtx, cancel := pg.BoundAfterAcquire(ForConcurrentWorker(ctx), acquire, write)
 	defer cancel()
 	started := time.Now()
 	err = Transact(boundedCtx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -186,11 +189,11 @@ func idleBackends(t *testing.T, pool *Pool, n int) []int {
 	ctx := context.Background()
 	backends := make([]int, 0, n)
 	for range n {
-		conn, err := pool.pool.Acquire(ctx)
+		conn, unmark, err := pool.pg.Acquire(ctx)
 		if err != nil {
 			t.Fatalf("open a connection of the pool: %v", err)
 		}
-		defer conn.Release()
+		defer func() { conn.Release(); unmark() }()
 		var backend int
 		if err := conn.QueryRow(ctx, "select pg_backend_pid()").Scan(&backend); err != nil {
 			t.Fatalf("read a connection's backend: %v", err)
@@ -203,7 +206,7 @@ func idleBackends(t *testing.T, pool *Pool, n int) []int {
 // poolOn is a pool on dsn as the daemon builds its own (PoolConfig), closed at the test's end.
 func poolOn(t *testing.T, dsn string) *Pool {
 	t.Helper()
-	config, err := PoolConfig(dsn)
+	config, err := pg.PoolConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

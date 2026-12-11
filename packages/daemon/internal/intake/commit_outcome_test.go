@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -59,7 +59,7 @@ func hooked(ran *atomic.Int32) Handler {
 		if _, err := writeHandler("first", nil).Apply(ctx, tx, fact); err != nil {
 			return Result{}, err
 		}
-		store.OnCommit(ctx, func() { ran.Add(1) })
+		pg.OnCommit(ctx, func() { ran.Add(1) })
 		return Result{}, nil
 	})
 }
@@ -196,7 +196,7 @@ func TestAFactWhoseOutcomeTheStoreCannotSayRunsItsHooksOnceItCan(t *testing.T) {
 	done := rig.apply(context.Background(), "event-outcome-unknown", &ran)
 	testdb.Met(t, fired)
 	got := waitApplied(t, done)
-	if !errors.Is(got.err, store.ErrCommitOutcomeUnknown) {
+	if !errors.Is(got.err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the fact whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", got.err)
 	}
 	if n := ran.Load(); n != 0 {
