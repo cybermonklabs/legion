@@ -3,6 +3,7 @@ import {
   type ComponentProps,
   memo,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -356,6 +357,7 @@ export function PlanFilterBody({
         </>
       ) : (
         <PlanChart
+          {...(tree.addressActs === undefined ? {} : { addressActs: tree.addressActs })}
           entries={entries}
           holdsEscape={tree.holdsEscape}
           inView={inView}
@@ -556,6 +558,7 @@ interface DrawnPlace {
  * stays at the top of the page.
  */
 function PlanChart({
+  addressActs,
   entries,
   holdsEscape,
   inView,
@@ -564,6 +567,7 @@ function PlanChart({
   readings,
   reveal,
 }: {
+  addressActs?: RefObject<AbortController | undefined>;
   entries: readonly PlanEntry[];
   /** Whether the page takes Escape from a row before the chart is left: the words filter's,
    *  which comes first in the key table's order (`slots/view-plan.tsx`). */
@@ -636,9 +640,8 @@ function PlanChart({
   // row (Enter goes to the conversation), so no edit holds the focus.
   const leave = useCallback(() => setFocused(undefined), []);
   const releaseFocus = useReleaseFocus({ editing: false, onLeave: leave });
-  // An address that names a task puts the focus on its row, a cycle's included, and holds the
-  // row on screen until the reader acts, by the outline's own landing (`IssueTree.tsx`'s
-  // `landOnRow`): the rows around it are still arriving and push it down the page.
+  // The chart passes the following's acts to its landing, including the frame before focus;
+  // see the module doc of `components/focus-place.ts`.
   const landingHold = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => landingHold.current?.abort(), []);
   useEffect(() => {
@@ -648,8 +651,8 @@ function PlanChart({
     );
     if (row == null) return;
     onLanded(land);
-    landOnRow(row, landingHold);
-  }, [land, onLanded, rows]);
+    landOnRow(row, landingHold, undefined, addressActs?.current?.signal);
+  }, [addressActs, land, onLanded, rows]);
 
   // The lines between a bar and the bars it needs, from where the browser laid the bars out:
   // from the end of the needed bar to the start of the one that needs it (the prototype's
