@@ -44,10 +44,14 @@
  * a mark whose only text is `*`, `_`, `~`, `**`, a backslash or a backtick, touching another mark,
  * alone between letters, or in a list item; and marks that differ only in their stored marker,
  * with a space or a tab in a mark that also holds words, each in a paragraph, a quote and a list
- * item. Where two runs of `*` touch, the readers join them, and the writer must write the
- * characters beside the joined run so that it closes the first mark and opens the second for both
- * readers. Milkdown's writer moves a U+0020 at a mark's edge out of the mark, so a row whose mark
- * holds one there reads back with the space outside it.
+ * item; and chains of three and four touching strong and emphasis marks held with `*` or `_`; a
+ * literal backslash before a letter at a junction or right before a run; a symbol outside the
+ * Basic Multilingual Plane, a flag or a ZWJ sequence alone between two runs; a strong or emphasis
+ * nested at the edge of another, whose only character stands beside a joined run; and a byte-order
+ * mark at a junction. Where two runs of `*` touch, the readers join them, and the writer must write
+ * the characters beside the joined run so that it closes the first mark and opens the second for
+ * both readers. Milkdown's writer moves a U+0020 at a mark's edge out of the mark, so a row whose
+ * mark holds one there reads back with the space outside it.
  */
 
 import { beforeAll, expect, test } from "bun:test";
@@ -394,14 +398,16 @@ function holdsReplacedReference(markdown: string): boolean {
 }
 
 test("characters that decode as U+FFFD are written raw", () => {
-  // The paragraphs of the shared trees' `replaced` set, each built as the document: no Markdown
-  // spelling of such a run reads as its tree in both readers. Twelve hold plain `Alpha`, the mark
-  // over U+000B or U+0085 and `text` (leading) or over the mark's word and the character
-  // (trailing), and plain `Omega`. Six hold the character right outside a strong run whose words
-  // start or end with punctuation, where a letter would be written as a reference: U+000B, U+0085,
-  // and U+1FFFE, which the writer meets one half of its surrogate pair at a time. And one holds
-  // U+10FFFF right before a run whose words start with a no-break space, where both would be
-  // written as references.
+  // The paragraphs of the shared trees' `replaced` set, each built as the document. Twelve hold
+  // plain `Alpha`, the mark over U+000B or U+0085 and `text` (leading) or over the mark's word and
+  // the character (trailing), and plain `Omega`. Six hold the character right outside a strong run
+  // whose words start or end with punctuation, where a letter would be written as a reference:
+  // U+000B, U+0085, and U+1FFFE, which the writer meets one half of its surrogate pair at a time.
+  // And one holds U+10FFFF right before a run whose words start with a no-break space, where both
+  // would be written as references. No Markdown spelling of these nineteen reads as its tree in
+  // both readers. Two more hold U+1D11E or U+1F600 alone between two strong runs whose words end
+  // and start with `!`, each of which asks for the character beside it as a reference, so the
+  // writer meets both halves of its surrogate pair as references.
   const rows = trees.replaced.map(({ name, character, runs, reading }) => ({
     name,
     character,
@@ -467,7 +473,9 @@ test("touching and nested marks keep their marks at any junction", () => {
   // different kinds from strong and emphasis held with `*` or `_` and strikethrough, touching in
   // either order or one nested in the other, with an edge character at the start or the end of
   // the second mark's words; and a mark whose only text is a delimiter character, touching another
-  // mark, alone between letters, or a list item's only text. Where two runs of `*` touch, the
-  // readers join them into one, which must close the first mark and open the second.
+  // mark, alone between letters, or a list item's only text; and chains of three and four touching
+  // marks, backslashes, symbols alone between two runs and nested marks at a junction. Where two
+  // runs of `*` touch, the readers join them into one, which must close the first mark and open
+  // the second.
   expectRowsReadBack(touchingEdges, "the touching and nested marks");
 });

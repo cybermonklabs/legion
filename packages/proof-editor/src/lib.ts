@@ -212,6 +212,7 @@ import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
 import { wholeCharacterReferencesPlugin } from "./whole-character-references";
+import { withoutEmptyTextsPlugin } from "./without-empty-texts";
 
 export { TextSelection } from "@milkdown/kit/prose/state";
 export type {
@@ -843,6 +844,9 @@ async function theConstruction(
           : { mode: "none" },
       })
     )
+    // A link that opens a marked run is written back as the same words, and a mark over no words
+    // is written as nothing, in what the serializer writes (./without-empty-texts.ts).
+    .use(withoutEmptyTextsPlugin)
     // A letter outside the Basic Multilingual Plane beside a run is one character reference in
     // what the serializer writes (./whole-character-references.ts).
     .use(wholeCharacterReferencesPlugin)
