@@ -1,4 +1,3 @@
--- replaces: 20261210035042_text_tree_rebuild_keyset.up.sql sha256:af48d5dd8aa230f6cb680e0e0fd6126b3c240ac40525139f76ea0039ca464ef3
 -- 20261210035042_text_tree_rebuild_keyset.up.sql — the key the display tree fill's pass has
 -- reached, beside the time bound it already keeps (text_tree_rebuild, 20261105121325).
 --

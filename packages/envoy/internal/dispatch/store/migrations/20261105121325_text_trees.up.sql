@@ -1,5 +1,4 @@
 -- replaces: 20261105121325_text_trees.up.sql sha256:1757669b83781fc03f289ca79a217115b88cf415994f56831b68686fb8ad8190
--- replaces: 20261105121325_text_trees.up.sql sha256:f357a45e0fe6b38bfda5dfb6b7bc4c05764d1575d5aa0aaaa903b177acd78345
 -- 20261105121325_text_trees.up.sql — the display tree of every stored text, so a read serves
 -- stored bytes instead of reading the markdown again.
 --

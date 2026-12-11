@@ -797,7 +797,7 @@ type retained struct {
 	longest, rested time.Duration
 }
 
-// retain deletes every tree below the build-version bound (retainBoundQuery), in batches
+// retain deletes every tree below the retention bound (retainBoundQuery), in batches
 // of at most retainBatch rows, one statement each, each but the last followed by a rest as long as
 // it ran (pacer), and then the cursors of those versions. It logs at most once each progressEvery
 // while it works (retainProgressMessage). Its first batch's time counts the read of the bound. A
