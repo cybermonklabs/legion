@@ -5,6 +5,16 @@
   "type": "module",
   "private": true,
   "exports": {
+    "./components/recipes": {
+      "types": "./src/components/recipes.ts",
+      "bun": "./src/components/recipes.ts",
+      "default": "./src/components/recipes.ts"
+    },
+    "./dom": {
+      "types": "./src/dom/index.ts",
+      "bun": "./src/dom/index.ts",
+      "default": "./src/dom/index.ts"
+    },
     "./components/SplitButton": {
       "types": "./src/components/SplitButton.tsx",
       "bun": "./src/components/SplitButton.tsx",
@@ -580,6 +590,9 @@
   "scripts": {
     "test": "bun test --parallel=8 --timeout 60000 --preload ./tests/preload/register-dom.ts --preload ./tests/preload/setup.ts --preload @legion/test-fixtures/row-deadline",
     "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0"
   },
   "peerDependencies": {
     "@tanstack/react-table": "8.21.3",
