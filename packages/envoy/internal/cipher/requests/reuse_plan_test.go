@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -601,6 +603,346 @@ func TestReuseWholeCallActualBackendHistory(t *testing.T) {
 			}
 		})
 	}
+}
+
+type reuseColdEndingFixture struct {
+	reusePlanFixture
+	endedGrant, reason string
+}
+
+// Each candidate is product-created on the fixture pool before a measured
+// connection exists. Only candidate ordering, as in the reuse regression, is
+// adjusted directly; policy changes use the same fixtures as release tests.
+func newReuseColdEndingFixture(t *testing.T, st *store.Store, name string) reuseColdEndingFixture {
+	t.Helper()
+	var f reusePlanFixture
+	var reason string
+	switch name {
+	case "grant_ending", "default_plan_mode_cold":
+		f = newReusePlanFixture(t, st, "grant_ending")
+		reason = "no longer lists this requester"
+	case "judged_admin_secret", "end_judged_grant", "end_then_examine_next":
+		f = newReusePlanFixture(t, st, "judged_approval")
+		f.wantReuse, f.ending = false, true
+		if name == "judged_admin_secret" {
+			retag(t, f.machine, deelAsAdmin())
+			reason = "administrator's secret"
+			break
+		}
+		reason = "judge tag no longer admits"
+		if name == "end_then_examine_next" {
+			m := f.machine
+			older, olderKey := newEnrollment(t, st, "session", "cold-older-"+t.Name(), new(fixtureOperator), nil)
+			request := pendingJudgeable(t, m, older, olderKey, "ACME-1353 needs an older approval", *f.lifetime, f.names...)
+			handOver(t, m, *request.RecordID)
+			decision, err := m.ApplyDecision(t.Context(), *request.RecordID, true, fixtureOperator)
+			if err != nil || decision.GrantID == "" {
+				t.Fatalf("create older human candidate: %+v %v", decision, err)
+			}
+			moveSession(t, m, older, f.enrollment.ID)
+			if _, err := st.Pool.Exec(t.Context(), `update grants set created_at=(select created_at from grants where id=$2)-interval '1 minute' where id=$1`, decision.GrantID, f.grantID); err != nil {
+				t.Fatal(err)
+			}
+			f.rejectedGrant = f.grantID
+			f.requestID, f.grantID = request.ID, decision.GrantID
+			f.wantReuse, f.ending = true, false
+		}
+		retag(t, f.machine, policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1"))
+	default:
+		m, holder, key, _ := newAppFixtureOn(t, st)
+		f = reusePlanFixture{machine: m, names: []string{"AUTO_TOKEN"}, ending: true}
+		switch name {
+		case "restricted_member", "guarded_update_zero_rows":
+			reason = "restricted member"
+		case "project_not_named":
+			fixtureStore(m).Put(taggedSecret("AUTO_TOKEN", fixtureOperator, policy.TierAgent, privProject, "auto-v1"))
+			loader := policytest.Loader(fixtureStore(m), fixtureService)
+			loader.ProjectChecks = true
+			var err error
+			m.Policy, err = policy.NewCurrent(t.Context(), loader, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
+			answerFrom(t, m, dispatchRows(publicTeam))
+			nameProjects(t, m, holder, privProject)
+			reason = "private project this session does not name"
+		case "kind_lost", "profile_lost":
+			rollProfiles(t, m, kindFile(baseKind, "AUTO_TOKEN"))
+			m.AirlockProxyURL, m.ProxyRoots = testProxyURL, func() string { return testCACertificate }
+			reason = "no longer holds the host uploads.example.com"
+		default:
+			t.Fatalf("unknown cold ending case %q", name)
+		}
+		request, err := m.Create(t.Context(), holder, signRequest(t, m, key, "cold ending candidate", f.names...), "")
+		if err != nil || request.GrantID == nil {
+			t.Fatalf("create cold ending candidate: %+v %v", request, err)
+		}
+		f.requestID, f.grantID, f.lifetime = request.ID, *request.GrantID, request.LifetimeSeconds
+		switch name {
+		case "project_not_named":
+			nameProjects(t, m, holder)
+		case "kind_lost":
+			digest := m.Policy.Get().Secrets["AUTO_TOKEN"].ProfileDigest
+			rollProfiles(t, m, kindFile(lostHostKind, "AUTO_TOKEN"))
+			if m.Policy.Get().Secrets["AUTO_TOKEN"].ProfileDigest != digest {
+				t.Fatal("kind-loss fixture changed the profile digest")
+			}
+		case "profile_lost":
+			digest := m.Policy.Get().Secrets["AUTO_TOKEN"].ProfileDigest
+			rollProfiles(t, m, proxied("slack", "AUTO_TOKEN"))
+			if m.Policy.Get().Secrets["AUTO_TOKEN"].ProfileDigest == digest {
+				t.Fatal("profile-loss fixture did not change the profile digest")
+			}
+			reason = "profile changed"
+		}
+		f.enrollment, err = m.enrollment(t.Context(), holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.enrollment.Restricted = name == "restricted_member" || name == "guarded_update_zero_rows"
+	}
+	ended := f.grantID
+	if f.rejectedGrant != "" {
+		ended = f.rejectedGrant
+	}
+	return reuseColdEndingFixture{reusePlanFixture: f, endedGrant: ended, reason: reason}
+}
+
+// The lookup has already materialized a live candidate when this hook lets
+// another real endGrant win the race. No trigger, altered SQL or timing is
+// needed to reach the guarded UPDATE's zero-row branch.
+type reuseColdEndingTrace struct {
+	*reuseCallTrace
+	beforeUpdate func()
+}
+
+func (c *reuseColdEndingTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if c.armed && ctx.Value(reuseCallKey{}) == c.reuseCallTrace && ctx.Value(reuseInternalKey{}) != c.reuseCallTrace &&
+		c.beforeUpdate != nil && strings.HasPrefix(data.SQL, "update grants ") {
+		before := c.beforeUpdate
+		c.beforeUpdate = nil
+		before()
+	}
+	return c.reuseCallTrace.TraceQueryStart(ctx, conn, data)
+}
+
+func logReuseColdEndingCatalog(t *testing.T, st *store.Store) uint32 {
+	t.Helper()
+	var metadata json.RawMessage
+	var fixtureBackend uint32
+	if err := st.Pool.QueryRow(t.Context(), `select pg_backend_pid(), jsonb_build_object(
+		'version',version(),'database',current_database(),'captured_at',clock_timestamp(),
+		'schema',current_schema(),'search_path',current_setting('search_path'),
+		'columns',(select jsonb_agg(to_jsonb(c) order by table_name,ordinal_position) from information_schema.columns c
+			where table_schema=current_schema() and table_name=any($1::text[])),
+		'constraints',(select jsonb_agg(jsonb_build_object('table',conrelid::regclass::text,'name',conname,'definition',pg_get_constraintdef(oid)) order by conrelid,conname)
+			from pg_constraint where conrelid=any($1::regclass[])),
+		'indexes',(select jsonb_agg(to_jsonb(i) order by tablename,indexname) from pg_indexes i
+			where schemaname=current_schema() and tablename=any($1::text[])),
+		'sequences',(select jsonb_agg(to_jsonb(s) order by sequencename) from pg_sequences s
+			where schemaname=current_schema() and sequencename='audit_id_seq'))`,
+		[]string{"grants", "requests", "request_secrets", "credential_requests", "audit"}).Scan(&fixtureBackend, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("cold reuse fixture_backend=other_pool fixture_pid=%d metadata=%s", fixtureBackend, metadata)
+	var catalog struct {
+		Columns, Indexes, Sequences []json.RawMessage
+	}
+	if err := json.Unmarshal(metadata, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Columns) == 0 || len(catalog.Indexes) == 0 || len(catalog.Sequences) != 1 {
+		t.Fatal("cold reuse metadata must retain columns, indexes and audit_id_seq in the active schema")
+	}
+	return fixtureBackend
+}
+
+func measureReuseColdEnding(t *testing.T, st *store.Store, name string, mode reusePlanMode, history int) {
+	t.Helper()
+	f := newReuseColdEndingFixture(t, st, name)
+	if history > 0 {
+		seedReuseGroup(t, t.Context(), st.Pool, f.enrollment.ID, time.Now(), reuseSeedGroup{
+			copies: history, states: []string{"granted"}, lifetimes: []string{"900"},
+			nameSets: []string{"HISTORY_KEY"}, grantKinds: []string{"expired"},
+		})
+	}
+	set := f.machine.Policy.Get()
+	facts, err := f.machine.projectFacts(t.Context(), f.enrollment, f.names, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureBackend := logReuseColdEndingCatalog(t, st)
+	trace := &reuseCallTrace{t: t, mode: mode.mode}
+	coldTrace := &reuseColdEndingTrace{reuseCallTrace: trace}
+	zeroRows := name == "guarded_update_zero_rows"
+	if zeroRows {
+		coldTrace.beforeUpdate = func() {
+			competing := &Machine{Store: st}
+			if err := competing.endGrant(t.Context(), f.endedGrant, restrictedMember()); !errors.Is(err, ErrGrantNotLive) {
+				t.Fatalf("competing endGrant: %v", err)
+			}
+			t.Log("cold reuse competing endGrant fixture_backend=other_pool committed_audit_rows=1 before_guarded_update=true")
+		}
+	}
+	config := st.Pool.Config()
+	config.ConnConfig.Tracer = coldTrace
+	config.ConnConfig.RuntimeParams["plan_cache_mode"] = mode.mode
+	config.MaxConns, config.MinConns = 1, 0
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	m := f.machine
+	m.Store = &store.Store{Pool: pool}
+	m.Chain = NewChainVerifier(m.Store, testAudience, time.Minute, m.Policy)
+	capture := captureRecords(m)
+	ctx := context.WithValue(t.Context(), reuseCallKey{}, trace)
+	trace.armed = true
+	request, reused, callErr := func() (Request, bool, error) {
+		defer func() { trace.armed = false }()
+		return m.reuseLiveGrant(ctx, f.enrollment, sortedCopy(f.names), f.lifetime, set, record.Target{}, facts, nil)
+	}()
+	total := trace.total(t)
+	var root, outsideRoot, planning float64
+	var updates, auditInserts int
+	var updateRows, auditRows int64
+	backend := trace.sent[0].backend
+	for _, e := range trace.sent {
+		if e.backend != backend || e.backend == fixtureBackend {
+			t.Fatalf("cold call changed backend or used fixture backend: actual=%d first=%d fixture=%d", e.backend, backend, fixtureBackend)
+		}
+		root += e.envelope.Root.SharedBlocks()
+		outsideRoot += e.envelope.OutsideRoot.SharedBlocks()
+		planning += e.envelope.Planning.SharedBlocks()
+		switch {
+		case strings.HasPrefix(e.statement.SQL, "update grants "):
+			updates++
+			updateRows += e.rows
+		case strings.HasPrefix(e.statement.SQL, "insert into audit "):
+			auditInserts++
+			auditRows += e.rows
+		}
+	}
+	t.Logf("cold reuse case=%s actual_backend=%d prior_calls=0 fixture_backend=other_pool mode=%s prepared_warmups=0 root=%.0f outside_root=%.0f planning=%.0f total=%.0f updates=%d update_rows=%d audit_inserts=%d audit_rows=%d",
+		name, backend, mode.mode, root, outsideRoot, planning, total, updates, updateRows, auditInserts, auditRows)
+	t.Log("cold reuse qualification=same_backend_before_execution_replay; diagnostic_preparations_are_separate_from_actual_statement_history; planning_is_separate; rollback_does_not_rewind_audit_sequence; not_a_wire_observation_of_actual_execution_buffers")
+	requireReuseCallBelowFifty(t, total)
+	if callErr != nil || reused != f.wantReuse {
+		t.Fatalf("cold reuse=%+v reused=%t err=%v; want reused=%t", request, reused, callErr, f.wantReuse)
+	}
+	if reused && (request.ID != f.requestID || request.GrantID == nil || *request.GrantID != f.grantID) {
+		t.Fatalf("continued candidate=%+v, want request=%s grant=%s", request, f.requestID, f.grantID)
+	}
+	wantRows := int64(1)
+	wantAudits := 1
+	if zeroRows {
+		wantRows, wantAudits = 0, 0
+		if coldTrace.beforeUpdate != nil {
+			t.Fatal("guarded UPDATE race hook never ran")
+		}
+	}
+	if updates != 1 || updateRows != wantRows || auditInserts != wantAudits || auditRows != int64(wantAudits) {
+		t.Errorf("ending writes updates=%d rows=%d audit_inserts=%d rows=%d; want 1/%d/%d/%d", updates, updateRows, auditInserts, auditRows, wantRows, wantAudits, wantAudits)
+	}
+	verification := &Machine{Store: st}
+	by, audits := endedForGood(t, verification, f.endedGrant)
+	var reason string
+	if err := st.Pool.QueryRow(t.Context(), `select detail->>'reason' from audit where kind='grant.revoked' and grant_id=$1`, f.endedGrant).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("cold reuse committed_ending grant=%s revoked_by=%q audit_count=%d reason=%q measured_audit_rows=%d", f.endedGrant, by, audits, reason, auditRows)
+	if by != GrantEndedActor || audits != 1 || !strings.Contains(reason, f.reason) {
+		t.Errorf("committed ending actor=%q audits=%d reason=%q; want %s, 1, and %q", by, audits, reason, GrantEndedActor, f.reason)
+	}
+	if f.rejectedGrant != "" {
+		if lines := chainLines(t, capture); len(lines) != 1 || lines[0]["grant"] != f.rejectedGrant {
+			t.Errorf("ending then continuing chain lines=%v; want only %s", lines, f.rejectedGrant)
+		}
+		if by, audits := endedForGood(t, verification, f.grantID); by != "" || audits != 0 {
+			t.Errorf("older reused grant actor=%q audits=%d; want live and unaudited", by, audits)
+		}
+	}
+}
+
+func runReuseColdEndings(t *testing.T, st *store.Store, names []string, history int) {
+	t.Helper()
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			for _, mode := range []reusePlanMode{
+				{"custom", "force_custom_plan", 0},
+				{"generic", "force_generic_plan", 0},
+				{"auto", "auto", 0},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					measureReuseColdEnding(t, st, name, mode, history)
+				})
+			}
+		})
+	}
+}
+
+// These are execution-buffer bounds, not elapsed-time measurements. Keep the
+// complete cold failures, including the zero-row UPDATE and its rollback.
+func TestReuseColdEndingCoverage(t *testing.T) {
+	t.Parallel()
+	t.Log("reuseLiveGrant source facts: target/narrowing mismatch and ordinary chain refusals continue without ending; stillAllowed ErrGrantNotLive pause paths return without endGrant; only permanent refusals below assert ending writes")
+	runReuseColdEndings(t, storetest.Open(t), []string{
+		"restricted_member", "judged_admin_secret", "project_not_named", "kind_lost",
+		"profile_lost", "end_judged_grant", "end_then_examine_next", "default_plan_mode_cold",
+		"guarded_update_zero_rows",
+	}, 0)
+}
+
+func TestReuseColdEndingLargeCorpus(t *testing.T) {
+	t.Parallel()
+	scale := os.Getenv("HOT_READS_COLD_REUSE_SCALE")
+	if scale == "" {
+		t.Skip("set HOT_READS_COLD_REUSE_SCALE=1x or 10x on an external large-corpus runner")
+	}
+	if scale != "1x" && scale != "10x" {
+		t.Fatalf("HOT_READS_COLD_REUSE_SCALE=%q, want 1x or 10x", scale)
+	}
+	st := storetest.Open(t)
+	_, _, login := hotReadFixtureOn(t, st)
+	history := 10000
+	if scale == "10x" {
+		// Match accountingObstructions' tenfold recipe: nine more copies
+		// of hot_history, with the same enrollment and history distributions.
+		storetest.BulkFixture(t, st, func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), `create temporary table cold_reuse_history on commit drop as
+				select gen_random_uuid() request_id,gen_random_uuid() grant_id,h.enrollment_id,h.i
+				from hot_history h cross join generate_series(1,9) copies;
+				insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
+				select replace(request_id::text,'-','')||replace(grant_id::text,'-',''),'historical','agent_secret',
+					case when i%10=0 then $1::text else 'history@example.com' end,
+					enrollment_id,now()-interval '2 days',now()-interval '1 day' from cold_reuse_history;
+				insert into requests(id,enrollment_id,record_id,reason,state,rules_version,lifetime_seconds,created_at)
+				select request_id,enrollment_id,replace(request_id::text,'-','')||replace(grant_id::text,'-',''),'hot-history','granted','v1',
+					case when i%4=0 then 43200 else 900 end,
+					case when i%4=0 then (select applied_at from broker_schema_migrations where version=13)-interval '1 hour' else now()-interval '1 day' end from cold_reuse_history;
+				insert into request_secrets(request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from cold_reuse_history;
+				insert into grants(id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)
+				select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',
+					case when i%2=0 then now() end,case when i%2=0 then 'broker' end from cold_reuse_history`,
+				pgx.QueryExecModeSimpleProtocol, login)
+			return err
+		})
+		history *= 10
+	}
+	if _, err := st.Pool.Exec(t.Context(), `analyze grants,requests,request_secrets,enrollments,credential_requests,credential_request_events,audit`); err != nil {
+		t.Fatal(err)
+	}
+	var grants, enrollments int
+	if err := st.Pool.QueryRow(t.Context(), `select (select count(*) from grants),(select count(*) from enrollments)`).Scan(&grants, &enrollments); err != nil {
+		t.Fatal(err)
+	}
+	if grants < history*100 || enrollments != 10000 {
+		t.Fatalf("cold reuse scale=%s grants=%d enrollments=%d", scale, grants, enrollments)
+	}
+	t.Logf("cold reuse corpus scale=%s grants=%d enrollments=%d candidate_expired_history=%d fixture_backend=other_pool", scale, grants, enrollments, history)
+	runReuseColdEndings(t, st, []string{"grant_ending", "end_then_examine_next"}, history)
 }
 
 func TestReuseMeasurementPreservesEndingTransaction(t *testing.T) {

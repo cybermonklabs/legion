@@ -59,6 +59,14 @@ harness_test(
     data = [":files"],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the hot-read wrapper's
+# synthetic export validators and retained-driver interface (no broker, database or build).
+harness_test(
+    name = "hot_reads_check_test",
+    src = "hot-reads-check.test.sh",
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the count test for
 # airlock-mutants.sh (a fixture tree and a stand-in go; no database or model).
 harness_test(
