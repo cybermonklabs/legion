@@ -29,13 +29,13 @@ if [ ! -x "$listener_bin" ]; then
   exit 2
 fi
 nats_urls="$DISPATCH_E2E_NATS_URLS"
-case "$nats_urls" in
-  nats://127.0.0.1:*) ;;
-  *)
-    echo "run-github-listener.sh: DISPATCH_E2E_NATS_URLS must be the stack's loopback bus, nats://127.0.0.1:<port>" >&2
-    exit 2
-    ;;
-esac
+# The stack's bus claims a loopback address of its own on Linux (e2e/harness-bus.ts), so the host
+# is any 127.0.0.0/8 address, never a name or another network's: the rule
+# acceptance/node-visibility-census-lib.sh holds the same bus to.
+if ! [[ "$nats_urls" =~ ^nats://127(\.[0-9]+){3}:[0-9]+$ ]]; then
+  echo "run-github-listener.sh: DISPATCH_E2E_NATS_URLS must be the stack's loopback bus, nats://127.<n>.<n>.<n>:<port>" >&2
+  exit 2
+fi
 webhook_secret="$DISPATCH_E2E_GITHUB_WEBHOOK_SECRET"
 api_token="$(openssl rand -hex 32)"
 machine_id="dispatch-e2e-github-$$"
