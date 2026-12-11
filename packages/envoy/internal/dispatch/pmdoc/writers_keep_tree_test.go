@@ -838,6 +838,8 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		{"a bold space (`*`) between italic Zed (`*`) and italic More (`_`)", []*Node{italic("Zed", "*"), bold(" ", "*"), italic("More", "_")}},
 		{"a bold space (`*`) between italic Zed (`_`) and italic More (`*`)", []*Node{italic("Zed", "_"), bold(" ", "*"), italic("More", "*")}},
 		{"an italic space (`*`) between bold Zed (`*`) and bold More (`_`)", []*Node{bold("Zed", "*"), italic(" ", "*"), bold("More", "_")}},
+		{"Ze, italic d (`_`), a bold space (`*`) and More", []*Node{textNode("Ze", nil), italic("d", "_"), bold(" ", "*"), textNode("More", nil)}},
+		{"snake, bold case (`_`), an italic space (`*`) and x", []*Node{textNode("snake", nil), bold("case", "_"), italic(" ", "*"), textNode("x", nil)}},
 	} {
 		add(writerTreeRow{name: input.name}, "X\n", func(t *testing.T, doc *Node) {
 			t.Helper()

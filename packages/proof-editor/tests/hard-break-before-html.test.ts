@@ -1092,6 +1092,138 @@ for (const [name, content, written, read = content, live = written] of [
   });
 }
 
+// An underscore cannot open or close inside a word. Regions with a space-only mark must choose
+// usable word delimiters too, including at either end, across touching chains and at punctuation.
+// Compare the read-back trees, not the writers' choice of character references.
+for (const [name, content] of [
+  [
+    "italic d inside Zed before a bold space and More",
+    [
+      textNode("Ze"),
+      textNode("d", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+      textNode("More"),
+    ],
+  ],
+  [
+    "bold case inside snakecase before an italic space and x",
+    [
+      textNode("snake"),
+      textNode("case", { type: "strong", attrs: { marker: "_" } }),
+      textNode(" ", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode("x"),
+    ],
+  ],
+  [
+    "italic d inside dore after a bold space",
+    [
+      textNode("A"),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+      textNode("d", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode("ore"),
+    ],
+  ],
+  [
+    "bold d inside db after an italic space",
+    [
+      textNode("a"),
+      textNode(" ", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode("d", { type: "strong", attrs: { marker: "_" } }),
+      textNode("b"),
+    ],
+  ],
+  [
+    "italic word fragments on both sides of a bold space",
+    [
+      textNode("x"),
+      textNode("d", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+      textNode("e", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode("y"),
+    ],
+  ],
+  [
+    "italic punctuation inside a word before a bold space",
+    [
+      textNode("a"),
+      textNode(".b", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+      textNode("x"),
+    ],
+  ],
+  [
+    "italic punctuation inside a word after a bold space",
+    [
+      textNode("a"),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+      textNode("b.", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode("x"),
+    ],
+  ],
+  [
+    "an emoji before italic punctuation and a bold space",
+    [
+      textNode("😀"),
+      textNode(".b", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+      textNode("x"),
+    ],
+  ],
+  [
+    "touching italic and bold letters after an italic space",
+    [
+      textNode(" ", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode("a", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode("b", { type: "strong", attrs: { marker: "_" } }),
+      textNode("c"),
+    ],
+  ],
+  [
+    "touching italic Zed. and bold Mid before an italic space",
+    [
+      textNode("Zed.", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode("Mid", { type: "strong", attrs: { marker: "_" } }),
+      textNode(" ", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode("x"),
+    ],
+  ],
+  [
+    "touching italic Zed. and bold Mid inside a word after an italic space",
+    [
+      textNode(" ", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode("Zed.", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode("Mid", { type: "strong", attrs: { marker: "_" } }),
+      textNode("x"),
+    ],
+  ],
+  [
+    "touching bold Zed and italic .Mid inside a word before a bold space",
+    [
+      textNode("x"),
+      textNode("Zed", { type: "strong", attrs: { marker: "_" } }),
+      textNode(".Mid", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+    ],
+  ],
+] as const) {
+  test(`both writers preserve ${name} with underscore word markers`, async () => {
+    const engine = await createHeadlessProof();
+    const tree = rowTree(engine, "at the top level", content);
+    const read = content.map((node) => ({
+      ...node,
+      marks: node.marks?.map(({ type }) => ({ type })),
+    }));
+    const wanted = withoutBlockIds(
+      documentFromJSON(engine.schema, rowTree(engine, "at the top level", read)).toJSON()
+    );
+    for (const markdown of await bothWritings(engine, tree)) {
+      expect(
+        withoutBlockIds(engine.parseMarkdown(markdown ?? "").toJSON() as DocumentJSON)
+      ).toEqual(wanted);
+    }
+  });
+}
+
 // The default handlers read their delimiter from options rather than a stored marker attribute.
 for (const [wordMark, spaceMark, wordDelimiter, spaceDelimiter] of [
   ["emphasis", "strong", "_", "**"],

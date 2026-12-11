@@ -26,8 +26,12 @@ body: |-
   words keeps its mark: the words use one delimiter and the space uses the other. Where two words
   of different mark types touch in such a run, they use different delimiters so punctuation cannot
   make a closing delimiter run merge with an opening one. Two touching bold or two touching italic
-  marks there are written as one mark when their delimiters would run together. An emoji beside a
-  marked space is written whole.
+  marks there are written as one mark when their delimiters would run together. Bold or italic
+  inside a word beside such a space, as `_d_` or `__case__` typed in the editor gives it, is
+  written with `*`, since `_` can neither open nor close between letters; where a delimiter still
+  cannot open or close, as before an italic that starts with punctuation right after a letter,
+  that letter is written as a character reference. An emoji beside a marked space, or beside such
+  a letter, is written whole.
 
   Typing over all of a task paragraph's words replaces only those words. The task keeps its box
   and the code block or sublist under it, rather than merging their content into the paragraph.

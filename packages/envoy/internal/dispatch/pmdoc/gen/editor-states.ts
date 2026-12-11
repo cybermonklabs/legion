@@ -474,6 +474,14 @@ for (const [name, runs] of [
     "a bold space (`*`) after italic Zed (`*`) and italic Mid (`_`), before italic More (`*`)",
     [italic("Zed", "*"), italic("Mid", "_"), bold(" ", "*"), italic("More", "*")],
   ],
+  [
+    "Ze, italic d (`_`), a bold space (`*`) and More",
+    [{ text: "Ze" }, italic("d", "_"), bold(" ", "*"), { text: "More" }],
+  ],
+  [
+    "snake, bold case (`_`), an italic space (`*`) and x",
+    [{ text: "snake" }, bold("case", "_"), italic(" ", "*"), { text: "x" }],
+  ],
 ] as const)
   add(name, "X\n", { kind: "set-inline", runs });
 

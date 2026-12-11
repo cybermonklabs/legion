@@ -6,7 +6,8 @@
  * with neighbouring characters encoded where needed. Around such a strong or emphasis mark, the
  * strong and emphasis siblings are regrouped and their delimiters chosen so that no two delimiter
  * runs merge (`attentionDelimiters`): touching marks of one type may become one mark, and a word
- * mark there may take a different delimiter, keeping its handler. Other content keeps its
+ * mark there may take a different delimiter. A word mark whose delimiter cannot open or close
+ * where it stands takes the standard handler's flanking encoding; other word marks keep their
  * previous handlers (Milkdown's in the live editor). The transformer keeps spaces inside every
  * space-only mark, including links and record marks, rather than moving them outside it. Sharing
  * these options keeps both writers from drifting.
@@ -43,13 +44,16 @@ const delimiterMarkTypes: Record<string, true> = { strong: true, emphasis: true,
 
 /** Encode a whole astral neighbour before containerPhrasing can encode one UTF-16 unit of it.
  *  Its peek sees the reference too, so attention handlers see punctuation on both sides. */
-function spaceTextHandler(previous: Handle): Handle {
+function spaceTextHandler(
+  previous: Handle,
+  encodesNeighbours: (node: InlineContent | undefined, state: State) => boolean
+): Handle {
   return (node, parent, state, info) => {
     const first = node.value.codePointAt(0) ?? 0;
     const last = node.value.codePointAt(node.value.length - 2) ?? 0;
     const index = first > 0xffff || last > 0xffff ? (parent?.children.indexOf(node) ?? -1) : -1;
-    const before = index > 0 && isSpaceOnlyMark(parent?.children[index - 1]);
-    const after = index >= 0 && isSpaceOnlyMark(parent?.children[index + 1]);
+    const before = index > 0 && encodesNeighbours(parent?.children[index - 1], state);
+    const after = index >= 0 && encodesNeighbours(parent?.children[index + 1], state);
     const encodeFirst = before && first > 0xffff;
     const encodeLast = after && last > 0xffff;
     if (encodeFirst || encodeLast) {
@@ -118,9 +122,47 @@ function isEmptyText(node: PhrasingNode): boolean {
   return node.type === "text" && node.value === "";
 }
 
+/** The written edge facing a delimiter: non-text nodes supply markup; a break supplies whitespace.
+ *  Empty texts supply no character, so look past them as the region pass does. */
+function attentionEdge(nodes: readonly PhrasingNode[], index: number, direction: -1 | 1): string {
+  while (nodes[index] !== undefined && isEmptyText(nodes[index])) index += direction;
+  const node = nodes[index];
+  if (node?.type === "text" || node?.type === "html")
+    return direction === 1 ? (node.value?.charAt(0) ?? "") : (node.value?.slice(-1) ?? "");
+  return node?.type === "break" ? "\n" : "*";
+}
+
+/** CommonMark's opening and closing conditions are mirrors: the inner character cannot be
+ *  whitespace; beside an outer letter it must be a letter too, and the delimiter must be `*`.
+ *  `_` cannot open or close between letters. All non-whitespace, non-punctuation characters
+ *  count as letters here, as they do in the standard handlers' flanking encoding. */
+function attentionEdgeFits(delimiter: Delimiter, outer: string, inner: string): boolean {
+  return (
+    inner !== "" &&
+    !unicodeWhitespace(inner.charCodeAt(0)) &&
+    (!needsAttentionEncoding(outer) || (delimiter === "*" && needsAttentionEncoding(inner)))
+  );
+}
+
+/** Both delimiter runs of a mark must flank its content at their actual positions. */
+function attentionFits(
+  mark: PhrasingNode,
+  delimiter: Delimiter,
+  before: string,
+  after: string
+): boolean {
+  const children = mark.children ?? [];
+  return (
+    attentionEdgeFits(delimiter, before, attentionEdge(children, 0, 1)) &&
+    attentionEdgeFits(delimiter, after, attentionEdge(children, children.length - 1, -1))
+  );
+}
+
 /** What the delimiter pass keeps for one writing: `toMarkdown` makes a state for each call. */
 interface AttentionWriting {
   readonly delimiters: WeakMap<PhrasingNode, Delimiter>;
+  /** Word marks that need the standard handler's flanking encoding. */
+  readonly encoded: WeakSet<PhrasingNode>;
   /** Parents whose children the pass has regrouped. */
   readonly selected: WeakSet<PhrasingNode>;
   /** Of those, the parents that the first handler call regrouped rather than the root handler. */
@@ -136,14 +178,20 @@ interface AttentionWriting {
  * delimiters. In a region, touching space marks of one type become one mark, since their merged
  * delimiter run could neither close one nor open the other. Word marks joined by space marks form
  * a chain, and a lone word mark is a chain too. When any word mark's own handler writes `*` first
- * (the standard handlers read the writer's option, Milkdown's the node's marker), every word mark
- * of the chain writes `*` and each space mark takes `_`; when they all write `_`, the space marks
- * take `*`. Space marks beside no word mark take the writer's option. Two chains meet where two
- * word marks touch. Where those are of two types, the later chain takes the other delimiter than
- * the earlier one, its space marks with it, since one delimiter run between two words cannot
- * both close the first and open the second wherever punctuation stands on one side of it. Where
- * they are of one type and write one delimiter, they become one mark, which keeps every word
- * under the same marks. Only siblings count: nested bold and italic may share one delimiter run.
+ * (the standard handlers read the writer's option, Milkdown's the node's marker), or `_` cannot
+ * open or close one of its word marks at the region's outer text, every word mark of the chain
+ * writes `*` and each space mark takes `_`; otherwise the space marks take `*`. Space marks beside
+ * no word mark take the writer's option. Two chains meet where two word marks touch. Where those
+ * are of two types, the later chain takes the other delimiter than the earlier one, its space
+ * marks with it, since one delimiter run between two words cannot both close the first and open
+ * the second wherever punctuation stands on one side of it. Where they are of one type and write
+ * one delimiter, they become one mark, which keeps every word under the same marks. Only siblings
+ * count: nested bold and italic may share one delimiter run.
+ *
+ * A word mark whose selected delimiter still cannot flank its content takes the standard
+ * handler's encoding of the flanking characters, including when punctuation faces an outer
+ * letter or alternation requires an underscore beside a letter. Other word marks keep their
+ * previous handlers and bytes.
  *
  * The root handler runs the pass over the whole tree before anything is written. A tree written
  * from another node runs it for each parent at the first strong or emphasis call or peek under
@@ -160,7 +208,12 @@ function attentionDelimiters(handlers: Options["handlers"]) {
   const writingOf = (state: State): AttentionWriting => {
     let writing = writings.get(state);
     if (writing === undefined) {
-      writing = { delimiters: new WeakMap(), selected: new WeakSet(), late: new WeakSet() };
+      writing = {
+        delimiters: new WeakMap(),
+        encoded: new WeakSet(),
+        selected: new WeakSet(),
+        late: new WeakSet(),
+      };
       writings.set(state, writing);
     }
     return writing;
@@ -186,10 +239,12 @@ function attentionDelimiters(handlers: Options["handlers"]) {
   const regroup = (
     marks: readonly PhrasingNode[],
     parent: PhrasingNode,
+    before: string,
+    after: string,
     state: State,
     info: Info
   ): PhrasingNode[] => {
-    const { delimiters, selected } = writingOf(state);
+    const { delimiters, encoded, selected } = writingOf(state);
     const grouped: PhrasingNode[] = [];
     const space: boolean[] = [];
     for (const mark of marks) {
@@ -211,14 +266,24 @@ function attentionDelimiters(handlers: Options["handlers"]) {
     );
     state.attentionEncodeSurroundingInfo = saved;
 
+    const fits = (mark: PhrasingNode, at: number, length: number, delimiter: Delimiter) =>
+      attentionFits(mark, delimiter, at === 0 ? before : "*", at === length - 1 ? after : "*");
+
     const chosen: Delimiter[] = [];
     let first = 0;
     while (first < grouped.length) {
       let last = first;
       while (last + 1 < grouped.length && (space[last] || space[last + 1])) last++;
       let wordDelimiter: Delimiter | undefined;
-      for (let at = first; at <= last; at++)
-        if (!space[at]) wordDelimiter = wordDelimiter === "*" || written[at] === "*" ? "*" : "_";
+      for (let at = first; at <= last; at++) {
+        if (!space[at])
+          wordDelimiter =
+            wordDelimiter === "*" ||
+            written[at] === "*" ||
+            !fits(grouped[at], at, grouped.length, "_")
+              ? "*"
+              : "_";
+      }
       // Touching word marks of two types cannot rely on one run both closing and opening.
       // Choose for the whole later chain, keeping its space marks opposite to its word marks.
       if (first > 0 && grouped[first - 1].type !== grouped[first].type)
@@ -235,18 +300,26 @@ function attentionDelimiters(handlers: Options["handlers"]) {
     }
 
     const regrouped: PhrasingNode[] = [];
-    let kept = -1;
+    const keptAt: number[] = [];
     for (const [at, mark] of grouped.entries()) {
       const last = regrouped.at(-1);
+      const kept = keptAt[keptAt.length - 1];
       if (last?.type === mark.type && !space[kept] && !space[at] && chosen[kept] === chosen[at]) {
         last.children ??= [];
         if (mark.children !== undefined) last.children.push(...mark.children);
         selected.delete(last);
         continue;
       }
-      kept = at;
+      keptAt.push(at);
       regrouped.push(mark);
-      if (space[at] || chosen[at] !== written[at]) delimiters.set(mark, chosen[at]);
+    }
+    for (const [index, mark] of regrouped.entries()) {
+      const at = keptAt[index];
+      const needsEncoding = !space[at] && !fits(mark, index, regrouped.length, chosen[at]);
+      if (needsEncoding) encoded.add(mark);
+      else encoded.delete(mark);
+      if (space[at] || needsEncoding || chosen[at] !== written[at])
+        delimiters.set(mark, chosen[at]);
       else delimiters.delete(mark);
     }
     return regrouped;
@@ -254,7 +327,7 @@ function attentionDelimiters(handlers: Options["handlers"]) {
 
   /** Regroups each region of `parent`'s children in place. */
   const selectChildren = (parent: PhrasingNode, state: State, info: Info): void => {
-    const { delimiters, selected } = writingOf(state);
+    const { delimiters, encoded, selected } = writingOf(state);
     selected.add(parent);
     const children = parent.children ?? [];
     let start = 0;
@@ -272,12 +345,17 @@ function attentionDelimiters(handlers: Options["handlers"]) {
         } else if (!isEmptyText(children[at])) break;
       }
       if (!spaced) {
-        for (let at = start; at < end; at++) delimiters.delete(children[at]);
+        for (let at = start; at < end; at++) {
+          delimiters.delete(children[at]);
+          encoded.delete(children[at]);
+        }
         start = end;
         continue;
       }
       const marks = children.slice(start, end).filter((child) => !isEmptyText(child));
-      const region = regroup(marks, parent, state, info);
+      const before = attentionEdge(children, start - 1, -1);
+      const after = attentionEdge(children, end, 1);
+      const region = regroup(marks, parent, before, after, state, info);
       children.splice(start, end - start, ...region);
       start += region.length;
     }
@@ -313,16 +391,16 @@ function attentionDelimiters(handlers: Options["handlers"]) {
     return peek(handle, next, parent, state, info);
   };
 
-  /** A mark of spaces or tabs alone takes the standard handler, which encodes neighbouring
-   *  letters; a word mark keeps its previous handler. Where the pass selected a delimiter, both
-   *  the writer's option and the node's marker hold it for that one call. */
+  /** A space-only mark, or a word mark whose delimiter needs flanking encoding, takes the
+   *  standard handler. Other word marks keep their previous handler. Where the pass selected a
+   *  delimiter, both the writer's option and the node's marker hold it for that one call. */
   const handler = (type: "strong" | "emphasis"): PeekingHandle => {
     const standard = defaultHandlers[type] as PeekingHandle;
     const handle: PeekingHandle = (node, parent, state, info) => {
       const phrasingParent = parent as PhrasingNode | undefined;
       selectLate(phrasingParent, state, info);
-      const { delimiters, late } = writingOf(state);
-      const write = hasOnlySpaceText(node) ? standard : previous[type];
+      const { delimiters, encoded, late } = writingOf(state);
+      const write = hasOnlySpaceText(node) || encoded.has(node) ? standard : previous[type];
       const around =
         phrasingParent !== undefined && late.has(phrasingParent)
           ? { ...info, after: nextCharacter(node, phrasingParent, state, info) }
@@ -342,14 +420,17 @@ function attentionDelimiters(handlers: Options["handlers"]) {
     };
     handle.peek = (node, parent, state, info) => {
       selectLate(parent as PhrasingNode | undefined, state, info);
-      const { delimiters } = writingOf(state);
-      const write = hasOnlySpaceText(node) ? standard : previous[type];
+      const { delimiters, encoded } = writingOf(state);
+      const write = hasOnlySpaceText(node) || encoded.has(node) ? standard : previous[type];
       return delimiters.get(node) ?? (write.peek ?? write)(node, parent, state, info);
     };
     return handle;
   };
 
-  return { select, strong: handler("strong"), emphasis: handler("emphasis") };
+  const encodesNeighbours = (node: InlineContent | undefined, state: State): boolean =>
+    isSpaceOnlyMark(node) ||
+    (node !== undefined && writingOf(state).encoded.has(node as PhrasingNode));
+  return { select, strong: handler("strong"), emphasis: handler("emphasis"), encodesNeighbours };
 }
 
 // The extension always supplies this handler; its return type makes every handler optional.
@@ -407,7 +488,10 @@ export function markdownWriterOptions(previous: Options = {}) {
       strong: attention.strong,
       emphasis: attention.emphasis,
       delete: spaceDeleteHandler,
-      text: spaceTextHandler(previous.handlers?.text ?? defaultHandlers.text),
+      text: spaceTextHandler(
+        previous.handlers?.text ?? defaultHandlers.text,
+        attention.encodesNeighbours
+      ),
     },
     join: [...(previous.join ?? []), nonInterruptingSublistJoin],
   };
