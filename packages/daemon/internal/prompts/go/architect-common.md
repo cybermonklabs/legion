@@ -114,7 +114,7 @@ Never wait for, watch or poll CI or a pull request — no `gh run watch`, no `gh
 
 A wait ends on the first outcome that settles it, failure included: where you wait for a Kubernetes Job, a run or a check, wait for it to finish whichever way it ends, never for its success alone, since a wait for success alone sits out its whole timeout after a failure. Before you end a turn with a `WAITING` line that an earlier turn of yours also ended with, read again what you wait on (the replies to your ask or request, the Job's or the run's state), and act in this turn on what has already arrived.
 
-When a worker of your tree says it waits for another issue's change to merge, add that issue to the `blocked_by` of the worker's issue: `dispatch issue-update --issue <KEY> --blocked-by <KEY>` replaces the whole list, so pass `--blocked-by` once for each link the issue already has too. Remove the link the same way when the wait ends before that issue is `done`.
+When a worker of your tree in planning, implementing, testing or reviewing says it waits for another issue's change to merge, add that issue to the `blocked_by` of the worker's issue, which frees the issue's admission slot until that issue is `done`; a link on an issue in accepting, retro or merging frees no slot. `dispatch issue-update --issue <KEY> --blocked-by <KEY>` replaces the whole list, so pass `--blocked-by` once for each link the issue already has too. Remove the link the same way when the wait ends before that issue is `done`, or with `--clear-blocked-by` when it is the issue's last link.
 
 `merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
 

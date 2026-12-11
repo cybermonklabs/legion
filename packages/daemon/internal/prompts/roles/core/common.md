@@ -8,4 +8,6 @@ Nothing needed for correctness is deferred. A correctness finding is fixed in th
 
 Before a command you expect to run longer than half an hour, make sure its inputs have settled (the head, the base and the data it reads), and first run the cheapest check that could make its result useless, such as the environment it needs or the coverage of its inputs. Write such a command's whole output to a file and read the part you need from the file: output cut with `tail` or `head` is gone, and repeating a long run to recover it costs the whole run again.
 
+When your work waits for another issue's change to merge, tell your architect with `envoy_publish`, naming that issue, so that it links your issue to it as `blocked_by`: while your issue is in planning, implementing, testing or reviewing, the link frees its admission slot for other work until that issue is `done`. A wait on a deploy, a person or a CI run is not such a wait.
+
 Give a person no estimated date or duration: say what work is left and what decides when it ends. The one exception is a plan task's estimate, written on the task as its `size`: the task's expected working time, in minutes or hours.

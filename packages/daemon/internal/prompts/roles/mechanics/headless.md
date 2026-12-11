@@ -115,10 +115,6 @@ a wait for success alone sits out its whole timeout after a failure.
 Before you end a turn with a `WAITING` line that an earlier turn of yours also ended with, read again what you wait on.
 Read the replies to your request, or the Job's or the run's state, and act in this turn on what has already arrived.
 
-When your work waits for another issue's change to merge, tell your architect with `envoy_publish`, naming that issue, so that it links your issue to it as `blocked_by`:
-the link frees your admission slot for other work until that issue is `done`.
-A wait on a deploy, a person or a CI run is not such a wait.
-
 Under `runtime: kubernetes` a quiet wait lets the daemon release your issue's pod, and your wake brings it back (below).
 Background work of yours keeps the pod, because your session reports that work to the daemon.
 A named Oh My Pi `bash` service does not keep the pod:

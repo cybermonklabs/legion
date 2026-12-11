@@ -6,17 +6,20 @@ body: |-
   check waits for it to finish whichever way it ends, never for its success alone, which sits out
   its whole timeout after a failure. Before a turn ends with a `WAITING` line that an earlier turn
   also ended with, the agent reads again what it waits on and acts in that turn on what has
-  already arrived. A worker whose work waits for another issue's change to merge tells its
-  architect, which adds that issue to the `blocked_by` of the worker's issue
-  (`dispatch issue-update --blocked-by`, which replaces the whole list), so the issue gives its
-  admission slot back until that issue is done; a wait on a deploy, a person or a CI run is not
-  such a wait. The phase workers' common core (`core/common.md`) says that before a command
+  already arrived. The phase workers' common core (`core/common.md`) says that before a command
   expected to run longer than half an hour, the agent makes sure the head, the base and the data
   it reads have settled and first runs the cheapest check that could make the result useless, and
   writes the command's whole output to a file rather than cutting it with `tail` or `head`. The
-  planner's part (`planner.md`) says that a check that needs another change to land first gets a
-  wait on that check alone, never on the whole branch: the other checks, the tests and the review
-  of the issue's own diff go ahead.
+  same core tells a planner, implementer, tester or reviewer whose work waits for another issue's
+  change to merge to tell its architect, and the owners' part tells the architect to add that
+  issue to the `blocked_by` of the worker's issue (`dispatch issue-update --blocked-by`, which
+  replaces the whole list, or `--clear-blocked-by` for the last link): in planning, implementing,
+  testing or reviewing the issue then gives its admission slot back until that issue is done, and
+  its idle backstop wakes its worker at most once in 24 hours. A link frees no slot and changes no
+  backstop in accepting, retro or merging, so the merger is not told to ask for one. A wait on a
+  deploy, a person or a CI run is not such a wait. The planner's part (`planner.md`) says that a
+  check that needs another change to land first gets a wait on that check alone, never on the
+  whole branch: the other checks, the tests and the review of the issue's own diff go ahead.
 time: 2026-12-11T21:19:58Z
 custom:
     Issue: pr9029
