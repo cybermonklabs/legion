@@ -10,6 +10,10 @@
 # before producing a complete BEP file.
 # The stable-proof consumer, ci_unit_results.py, reads the artifacts this harness produces and
 # must accept their provenance only for that exact head, run and attempt.
+# The OIDC run and start/wait/collect cases give each step fake request credentials: neither
+# variable reaches Bazel's environment, the pool's recorder, or the evidence and logs they keep.
+# The file-log case keeps the BEP's file:// test.log bytes under each leg of the same unit, first
+# with executed provenance and then with reused-local provenance when Bazel reuses its result.
 #
 # Every case drives the real bazel-test.sh, harness-pool.sh and bazel-select.sh's leg verb, and
 # real Bazel (the bazelisk on PATH, at this checkout's .bazelversion) on a workspace the harness
@@ -314,6 +318,30 @@ invocations() {
   jq -s --arg name "$JOB-$UNIT-$LEG" '[.[] | select(.name == $name)] | length' "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
 }
 
+# The shim records what the Bazel client receives, then runs the real client it shadows.
+record_bazel() {
+  REAL_BAZEL=$(command -v bazel)
+  export REAL_BAZEL
+  mkdir -p "$RUNNER_TEMP/record-bazel"
+  cat > "$RUNNER_TEMP/record-bazel/bazel" << 'SH'
+#!/usr/bin/env bash
+env -0 > "$RUNNER_TEMP/bazel.environment"
+exec "$REAL_BAZEL" "$@"
+SH
+  chmod +x "$RUNNER_TEMP/record-bazel/bazel"
+  base "$RUNNER_TEMP/bazel-base"
+}
+# no_oidc <path>...: neither request variable name nor either fake value occurs in these files
+# or directories. A missing or unreadable file fails too; grep's only passing status here is 1.
+oidc_token=fixture-oidc-token-sentinel
+oidc_url=https://oidc.invalid/fixture-request-sentinel
+no_oidc() {
+  local status=0
+  grep -raF -e ACTIONS_ID_TOKEN_REQUEST_TOKEN -e ACTIONS_ID_TOKEN_REQUEST_URL \
+    -e "$oidc_token" -e "$oidc_url" -- "$@" > /dev/null 2>&1 || status=$?
+  is "$status" 1
+}
+
 echo "case: default-run"
 # No MODE at all, as bazel/bazel-select.test.sh runs the action's step: the mode is run.
 fresh default-run pass
@@ -345,6 +373,100 @@ check "the test was given the runtime identity of the workflow and the two pin f
   "$(is "$(cat "$control/pass.runtime")" "$runtime_id")"
 check "the leg's invocation is listed once, with its targets beside the events" \
   "$(is "$(invocations)/$(cat "$RUNNER_TEMP/go-test-events/bazel/fixture-default-run-1/targets.txt")" "1///:pass")"
+
+echo "case: OIDC run"
+fresh oidc-run pass
+record_bazel
+ACTIONS_ID_TOKEN_REQUEST_TOKEN=$oidc_token ACTIONS_ID_TOKEN_REQUEST_URL=$oidc_url \
+  PATH="$RUNNER_TEMP/record-bazel:$PATH" invoke execute
+printf '%s\n' "$output" > "$RUNNER_TEMP/execute.log"
+expect 0 "OIDC run: execute with no MODE passes with fake request credentials"
+ACTIONS_ID_TOKEN_REQUEST_TOKEN=$oidc_token ACTIONS_ID_TOKEN_REQUEST_URL=$oidc_url \
+  PATH="$RUNNER_TEMP/record-bazel:$PATH" invoke evidence
+printf '%s\n' "$output" > "$RUNNER_TEMP/evidence.log"
+expect 0 "OIDC run: evidence passes with fake request credentials"
+check "OIDC run: real Bazel executed the target and kept its passed result and test.log" "$(results PASSED)"
+check "OIDC run: the Bazel shim recorded a nonempty environment" "$(yes_if test -s "$RUNNER_TEMP/bazel.environment")"
+check "OIDC run: neither request variable name nor sentinel reaches the Bazel child" \
+  "$(no_oidc "$RUNNER_TEMP/bazel.environment")"
+check "OIDC run: neither request variable name nor sentinel reaches the raw BEP" "$(no_oidc "$out/bep.json")"
+check "OIDC run: neither request variable name nor sentinel reaches the leg's evidence or testlogs" "$(no_oidc "$out")"
+check "OIDC run: neither request variable name nor sentinel reaches execute or evidence output" \
+  "$(no_oidc "$RUNNER_TEMP/execute.log" "$RUNNER_TEMP/evidence.log")"
+check "OIDC run: Bazel kept its own command.log" "$(yes_if test -s "$RUNNER_TEMP/bazel-base/command.log")"
+check "OIDC run: neither request variable name nor sentinel reaches Bazel's output-base files and logs" \
+  "$(no_oidc "$RUNNER_TEMP/bazel-base")"
+
+echo "case: OIDC start/wait/collect"
+fresh oidc-start block
+record_bazel
+ACTIONS_ID_TOKEN_REQUEST_TOKEN=$oidc_token ACTIONS_ID_TOKEN_REQUEST_URL=$oidc_url \
+  PATH="$RUNNER_TEMP/record-bazel:$PATH" MODE=start invoke execute
+printf '%s\n' "$output" > "$RUNNER_TEMP/start.log"
+expect 0 "OIDC start: execute queues the unit with fake request credentials"
+check "OIDC start: the pooled test runs while its recorder's environment is inspected" "$(appears "$control/block.started")"
+# The pool inherits its environment when start launches its recorder, before Bazel begins.
+# Read that process too: removal only inside the pooled command must not pass this case.
+pool_environment=false
+if read -r pool_pid _ < "$HARNESS_POOL_DIR/000.pid" &&
+  cp "/proc/$pool_pid/environ" "$HARNESS_POOL_DIR/000.environment"; then
+  pool_environment=$(yes_if test -s "$HARNESS_POOL_DIR/000.environment")
+fi
+check "OIDC start: the pool recorder's captured environment is nonempty" "$pool_environment"
+check "OIDC start: neither request variable name nor sentinel reaches the pool recorder" \
+  "$(no_oidc "$HARNESS_POOL_DIR/000.environment")"
+touch "$control/release"
+ACTIONS_ID_TOKEN_REQUEST_TOKEN=$oidc_token ACTIONS_ID_TOKEN_REQUEST_URL=$oidc_url wait_pool
+printf '%s\n' "$output" > "$RUNNER_TEMP/wait.log"
+expect 0 "OIDC start: wait passes with fake request credentials"
+ACTIONS_ID_TOKEN_REQUEST_TOKEN=$oidc_token ACTIONS_ID_TOKEN_REQUEST_URL=$oidc_url collect
+printf '%s\n' "$output" > "$RUNNER_TEMP/collect.log"
+expect 0 "OIDC start: collect passes with fake request credentials"
+check "OIDC start: collect keeps the real executed result and test.log" "$(results PASSED)"
+check "OIDC start: the pooled Bazel shim recorded a nonempty environment" "$(yes_if test -s "$RUNNER_TEMP/bazel.environment")"
+check "OIDC start: neither request variable name nor sentinel reaches the pooled Bazel child" \
+  "$(no_oidc "$RUNNER_TEMP/bazel.environment")"
+check "OIDC start: neither request variable name nor sentinel reaches the raw BEP" "$(no_oidc "$out/bep.json")"
+check "OIDC start: neither request variable name nor sentinel reaches the leg's evidence or testlogs" "$(no_oidc "$out")"
+check "OIDC start: neither request variable name nor sentinel reaches the pool's files and logs" "$(no_oidc "$HARNESS_POOL_DIR")"
+check "OIDC start: neither request variable name nor sentinel reaches start, wait or collect output" \
+  "$(no_oidc "$RUNNER_TEMP/start.log" "$RUNNER_TEMP/wait.log" "$RUNNER_TEMP/collect.log")"
+check "OIDC start: Bazel kept its own command.log" "$(yes_if test -s "$RUNNER_TEMP/bazel-base/command.log")"
+check "OIDC start: neither request variable name nor sentinel reaches Bazel's output-base files and logs" \
+  "$(no_oidc "$RUNNER_TEMP/bazel-base")"
+
+echo "case: file-log collection and provenance"
+fresh file-log pass
+base "$RUNNER_TEMP/bazel-base"
+FLAGS=${FLAGS/--nocache_test_results/--cache_test_results=yes}
+cp "$RUNNER_TEMP/bazel-reached/$JOB/$UNIT.1.txt" "$RUNNER_TEMP/bazel-reached/$JOB/$UNIT.2.txt"
+first_out=$out
+for leg in 1 2; do
+  export LEG=$leg
+  out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
+  execution=executed
+  if [[ $LEG == 2 ]]; then execution=reused-local; fi
+  invoke execute
+  expect 0 "file-log leg $LEG: execute passes"
+  invoke evidence
+  expect 0 "file-log leg $LEG: evidence passes"
+  log_uri=$(jq -rs '
+    [.[] | select(.id.testResult.label == "//:pass") |
+     .testResult.testActionOutput[]? | select(.name == "test.log") | .uri] |
+    if length == 1 then .[0] else "" end' "$out/bep.json") || log_uri=
+  check "file-log leg $LEG: the BEP names one file:// test.log for //:pass" "$(contains "$log_uri" '^file:///')"
+  check "file-log leg $LEG: the BEP-named test.log exists" "$(yes_if test -f "${log_uri#file://}")"
+  check "file-log leg $LEG: its own testlogs/pass/test.log has the BEP-named file's bytes" \
+    "$(yes_if cmp -s "${log_uri#file://}" "$out/testlogs/pass/test.log")"
+  check "file-log leg $LEG: test-results.jsonl records //:pass as PASSED and $execution" \
+    "$(yes_if jq -se --arg execution "$execution" \
+      'length == 1 and .[0].id.label == "//:pass" and .[0].status == "PASSED" and .[0].execution == $execution' \
+      "$out/test-results.jsonl")"
+done
+check "file-log: both legs keep their own copy of the target's test.log" \
+  "$(yes_if cmp -s "$first_out/testlogs/pass/test.log" "$out/testlogs/pass/test.log")"
+check "file-log: the second leg reused the result without running the test again" "$(is "$(wc -l < "$control/pass.executions")" 1)"
+export LEG=1
 
 echo "case: overlap"
 fresh overlap block
