@@ -220,8 +220,13 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
 - **The links of each running issue.** As the workflow runtime starts, the daemon also reads from
   Dispatch the links of each issue in the workflow, and reads each linked pull request from GitHub
   in its own repository: a link that went while the daemon was down is removed, a link that came
-  is recorded, and a linked pull request that merged meanwhile is applied as its merge. An issue
-  already done is not read, so its links reopen nothing.
+  is recorded, and a linked pull request that merged meanwhile is applied as its merge.
+  A failed webhook App lookup is an incomplete linked-pull-request read, not an unserved refusal.
+  The boot queues that read in the durable outbox, including for a link saved as unserved or unreadable, and the outbox retries failures on its existing backoff.
+  Once the lookup answers that the App is installed, the next retry records eligible pull requests and clears their saved refusals without link edits or another restart.
+  A confirmed missing App or a Dispatch older than the webhook-check route remains a deterministic unserved refusal, checked again at a later boot or a change of the issue's links.
+  A merge made before the current run remains excluded.
+  An issue already done is not read, so its links reopen nothing.
 
 - **A close or a merge.** These reads apply neither for the task's own pull request; the read of
   the links above applies a linked pull request's merge. If the merge webhook never arrives, only
