@@ -9,7 +9,8 @@
   It prints the tested commit and its tree.
   It builds Dispatch's contracts, its web client and the `dispatch-e2e` server from that tree.
   Where `--control-commit` is given, it also builds that commit's web client, for the rows served as a negative control.
-  It starts a PostgreSQL of its own, installs Playwright's Chromium, and runs each row of the row list, one spec file at a time with `--workers=1` and `--retries=0`, each on a database of its own.
+  It starts a PostgreSQL of its own, which preloads the library of `pg_textsearch` where the image ships it, since Dispatch's migrations create that extension; an image without it prints a `POSTGRES` line, and every row of a commit whose migrations create it fails.
+  It installs Playwright's Chromium, and runs each row of the row list, one spec file at a time with `--workers=1` and `--retries=0`, each on a database of its own.
   A row of `expect: pass` holds when Playwright exits 0 with a test passed and none failed.
   A row of `expect: fail`, a negative control served the control client, names a grep and holds only when Playwright exits 1 with a test failed, each failed test's report naming an assertion (`expect(`), and none interrupted or unrun, never on `No tests found` or a fixture or hook that throws.
   The default row list is the reviewed rows of `c-tab-each-box` and `c-list-continue`, and `--print-rows` prints it; `--rows <file>` gives another, as a JSON array of `{label, spec, project, grep, client, expect}`.

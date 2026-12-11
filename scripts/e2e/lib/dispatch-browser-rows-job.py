@@ -374,8 +374,17 @@ if __name__ == '__main__':
         persist()
         pgbin = postgres_bin()
         run('initdb', [str(pgbin / 'initdb'), '-D', str(work / 'pg'), '--auth=trust', '-U', 'legion_test'], work)
-        run('pg-start', [str(pgbin / 'pg_ctl'), '-D', str(work / 'pg'), '-l', str(logs / 'postgres.log'), '-w', '-o',
-                         '-p 5433 -k ' + str(work / 'tmp') + ' -c listen_addresses=127.0.0.1', 'start'], work)
+        options = '-p 5433 -k ' + str(work / 'tmp') + ' -c listen_addresses=127.0.0.1'
+        # Dispatch's migrations create pg_textsearch, which works only where the server preloads its
+        # library (explainMigrateError in packages/envoy/cmd/dispatch/startup_database.go). An image
+        # can ship the library without naming it in its postgresql.conf.sample, as worker-lean does.
+        if (pgbin.parent / 'lib' / 'pg_textsearch.so').is_file():
+            options += ' -c shared_preload_libraries=pg_textsearch'
+        else:
+            print('POSTGRES ' + str(pgbin.parent) + ' holds no pg_textsearch: a commit whose migrations create it fails every row',
+                  flush=True)
+        run('pg-start', [str(pgbin / 'pg_ctl'), '-D', str(work / 'pg'), '-l', str(logs / 'postgres.log'), '-w', '-o', options,
+                         'start'], work)
         os.environ['PLAYWRIGHT_BROWSERS_PATH'] = str(work / 'ms-playwright')
         run('playwright-install', ['bunx', 'playwright', 'install', 'chromium'], dispatch)
         pg = dict(os.environ, PGHOST='127.0.0.1', PGPORT='5433', PGUSER='legion_test', PGDATABASE='postgres')
