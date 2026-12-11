@@ -1077,6 +1077,12 @@ on `POSTGRES_17` and `POSTGRES_18` and which restarts the instance when it is se
 declares the flag on its own instance; on an instance that `existingDatabaseInstance` names, the
 program that owns the instance sets it.
 
+The component declares its instance's whole list of database flags. The next apply that updates
+the instance removes any flag set outside the program, such as a `max_connections` raised by
+hand. A stack that needs another flag adds it to the instance's `settings.databaseFlags` with a
+resource transform before it moves the pin ([Providers and
+transformations](#providers-and-transformations)).
+
 The proxy sidecar runs with `--private-ip`, so the instance must have a private IP that the
 cluster's pods reach. The instance must take its private IP through the private services
 Connection of the component's own network. A promoted replica of the component's own instance
@@ -1588,9 +1594,10 @@ in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-in
 needs `POSTGRES_17` or later: Cloud SQL offers no `cloudsql.enable_pg_textsearch` on
 `POSTGRES_16`, so an instance on it cannot take the flag the component declares, and without that
 flag Dispatch's migrations cannot create `pg_textsearch` ([A cluster and a database instance the
-component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)). A stack
-that sets `databaseVersion: POSTGRES_16` moves it to `POSTGRES_17` or `POSTGRES_18`, a
-major-version upgrade as above, before it moves the pin.
+component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)). The
+component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
+registers a resource. A stack that sets `databaseVersion: POSTGRES_16` moves it to `POSTGRES_17`
+or later, a major-version upgrade as above, before it moves the pin.
 
 The component declares the Tailscale Service itself, so no input names it and a consumer has one
 thing to apply: `svc:<hostname>`, the name the certificate and the URL carry, with its one port
@@ -2136,9 +2143,10 @@ other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS su
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a
-negative `signingKeyGenerations` entry, which names no resource, or a repeated one, which would
-render the same key twice and which the server refuses at its boot, missing inputs, and nkey
-seeds in its own name and in plain inputs before it registers a resource; it refuses the two NATS
+`databaseVersion` that is not `POSTGRES_17` or later, a negative `signingKeyGenerations` entry,
+which names no resource, or a repeated one, which would render the same key twice and which the
+server refuses at its boot, missing inputs, and nkey seeds in its own name and in plain inputs
+before it registers a resource; it refuses the two NATS
 credentials together and neither of them: `natsAudience` beside `natsSeedSecret`, naming
 `natsAudience`, and neither, naming `natsSeedSecret` (`natsSeedSecret is required unless
 natsAudience is set`); it refuses a `natsAudience` holding whitespace or a control character
