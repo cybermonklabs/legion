@@ -16,8 +16,9 @@ body: |-
   break ends it. Inside a list
   item, a sublist whose first item is empty, written right after a table, now takes a blank line
   where its marker alone would read as one more row of the table or as an underline of the words
-  before it. A bold or italic mark that holds only spaces or tabs keeps its text and its mark right
-  beside another bold or italic mark, even when the two marks store different delimiters.
+  before it. A bold or italic mark whose whole span holds only spaces or tabs keeps its text and its
+  mark beside marks whose stored delimiters differ. A space inside a mark that also holds words
+  is not such a span.
   An emoji or another character past U+FFFF beside a bold, italic or struck-through run of spaces
   or tabs is written as one character reference, and so is an emoji right after a delimiter run
   that closes an italic space and opens a bold-italic one, as `A`, an italic space and a
@@ -39,10 +40,10 @@ body: |-
   mark's edge stands beside a letter, both browser writers encode the characters needed to keep
   that mark in both readers. Each encoded character past U+FFFF is written as one reference.
   Both browser writers keep bold and italic marks whose stored delimiters differ too, also where
-  one stands inside another bold or italic run. A list item whose first paragraph holds only a
-  soft line break, or hard breaks that end in one, is written as an item whose first paragraph is
-  empty: right after a table, its sublist starts on the item's marker line, where a marker alone
-  would read as one more row of the table.
+  one stands inside another bold or italic run. A list item whose first paragraph holds only line
+  breaks, soft or hard in any order, is written as an item whose first paragraph is empty: right
+  after a table, its sublist starts on the item's marker line, where a marker alone would read as
+  one more row of the table.
 
   Typing over all of a task paragraph's words replaces only those words. The task keeps its box
   and the code block or sublist under it, rather than merging their content into the paragraph.

@@ -1320,12 +1320,14 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // breaks alone as an empty one. Every hard break before the run is written as it is, a heading's by
 // heading, and a soft break is a space by then. Every final run that holds a soft line break goes
 // first, before that soft break is written as a space that would end the block in whitespace. The
-// browser editor's writers write such a run as nothing only where the run's one soft break ends
-// it: Milkdown drops a paragraph's or a heading's last break and writes an earlier soft break as a
-// line ending. Nothing here writes a U+0000, which nulsWrittenTree writes after every one of these
-// decisions is taken, so each is taken on the values as they are: two runs whose links differ only
-// in a U+0000 and a U+FFFD stay two runs. Where ends is not nil it records the end of each text
-// merged from runs whose markers differ (runEnds).
+// browser editor's writers write such a run as nothing where the run's one soft break ends it, as
+// Milkdown drops a paragraph's or a heading's last break and writes an earlier soft break as a
+// line ending; they also write a list item's first paragraph of breaks alone as nothing, whatever
+// the breaks' order (withFirstParagraphEmptied, packages/proof-editor/src/empty-list-paragraph.ts).
+// Nothing here writes a U+0000, which nulsWrittenTree writes after every one of these decisions is
+// taken, so each is taken on the values as they are: two runs whose links differ only in a U+0000
+// and a U+FFFD stay two runs. Where ends is not nil it records the end of each text merged from
+// runs whose markers differ (runEnds).
 func childrenAsWritten(node *Node, lineBreaks, alike bool, ends *runEnds) ([]*Node, bool) {
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
 	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"

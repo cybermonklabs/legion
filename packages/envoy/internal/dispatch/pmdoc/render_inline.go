@@ -526,6 +526,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	escapePipes := context.tableCell
 	r.htmlLine = 0
 	var active inlineMarks
+	// touching is the run of touching marked texts this writing last asked about
+	// (closesBeforeAstralPunctuation), whose answer stands for every emoji inside it.
+	var touching touchingRun
 	closeActive := func(from int) {
 		for depth := len(active.marks) - 1; depth >= from; depth-- {
 			if active.delimiter(depth) == '_' {
@@ -600,7 +603,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				flankFirst = !flankingNeutral(firstRune(n.Text)) &&
 					(len(next.marks) == common && closedUnderscore || afterRun && r.closesAfterPunctuation()) ||
 					index > 0 && firstRune(n.Text) > 0xffff && r.hasSpaceOnlyDelimiter(nodes, index-1) ||
-					r.closesBeforeAstralPunctuation(nodes, index, active, next, common)
+					r.closesBeforeAstralPunctuation(nodes, index, active, next, common, &touching)
 				for depth := common; depth < len(next.marks); depth++ {
 					mark := next.marks[depth]
 					if next.delimiter(depth) == '_' {
@@ -779,27 +782,45 @@ func (r *renderer) hasSpaceOnlyDelimiter(nodes []*Node, index int) bool {
 	return false
 }
 
+// touchingRun keeps the last interval and spaceOnlyText answer that writeInlineNodes asked for.
+// first is inclusive and end exclusive; the zero value holds no node. Nodes and runEnds do not
+// change during a writing, so every index in the interval has the same answer.
+type touchingRun struct {
+	first, end int
+	holds      bool
+}
+
 // touchingMarksHoldSpaceOnlyText reports whether the run of touching marked texts around
 // nodes[index] holds a text of spaces or tabs alone (spaceOnlyText): the adjacent texts each under
 // a strong, emphasis or strikethrough mark, nodes[index] among them, with no unmarked text and no
-// other node between them.
-func (r *renderer) touchingMarksHoldSpaceOnlyText(nodes []*Node, index int) bool {
+// other node between them. touching is this writeInlineNodes call's last interval: an index inside
+// its bounds reuses its answer, and an index outside them classifies the interval around it.
+// Lookups advance through the node slice, and a lookup again at the same index, where the bareHere
+// loop writes a www link's marks again, reads the same interval, so each interval is classified once
+// a writing. writeInlineRun's retry with escaped openers is a new writing, with a fresh touchingRun.
+func (r *renderer) touchingMarksHoldSpaceOnlyText(nodes []*Node, index int, touching *touchingRun) bool {
+	if touching.first <= index && index < touching.end {
+		return touching.holds
+	}
 	marked := func(at int) bool {
 		return nodes[at].Type == "text" && hasDelimiterMark(nodes[at].Marks)
 	}
 	if !marked(index) {
 		return false
 	}
-	first := index
+	first, end := index, index+1
 	for first > 0 && marked(first-1) {
 		first--
 	}
-	for at := first; at < len(nodes) && marked(at); at++ {
-		if r.spaceOnlyText(nodes, at) {
-			return true
-		}
+	for end < len(nodes) && marked(end) {
+		end++
 	}
-	return false
+	holds := false
+	for at := first; at < end && !holds; at++ {
+		holds = r.spaceOnlyText(nodes, at)
+	}
+	*touching = touchingRun{first: first, end: end, holds: holds}
+	return holds
 }
 
 // spaceOnlyText reports whether nodes[index] is a text of spaces or tabs alone that one of its
@@ -858,8 +879,9 @@ func carriesOtherMark(marks, held []Mark) bool {
 // bold text, which carries a mark it lacks (spaceOnlyText). The rule reaches only a run that holds
 // such a text, as gen/compare-writers.ts's space-only-text shape counts one: in a run of marks
 // that all hold words, such as bold `!` and an italic emoji, or one whose only space stands
-// between words inside all its marks' runs, the character is written as itself.
-func (r *renderer) closesBeforeAstralPunctuation(nodes []*Node, index int, active, next inlineMarks, common int) bool {
+// between words inside all its marks' runs, the character is written as itself. touching keeps the
+// answer for this writing's last interval (touchingRun).
+func (r *renderer) closesBeforeAstralPunctuation(nodes []*Node, index int, active, next inlineMarks, common int, touching *touchingRun) bool {
 	first := firstRune(nodes[index].Text)
 	if first <= 0xffff || !flankingNeutral(first) || common == len(active.marks) || !r.closesAfterPunctuation() {
 		return false
@@ -873,7 +895,7 @@ func (r *renderer) closesBeforeAstralPunctuation(nodes []*Node, index int, activ
 	if start > 0 && (written[start-1] == '*' || written[start-1] == '_' || written[start-1] == '~') {
 		return false
 	}
-	return writtenWith(next, common, run) && r.touchingMarksHoldSpaceOnlyText(nodes, index)
+	return writtenWith(next, common, run) && r.touchingMarksHoldSpaceOnlyText(nodes, index, touching)
 }
 
 // endLine judges the line just written when its text began with a lineCandidate: the character is
