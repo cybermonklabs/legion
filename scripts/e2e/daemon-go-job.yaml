@@ -1,4 +1,5 @@
-# default-image: ghcr.io/cybermonklabs/legion-worker@sha256:c040f32384bcac221423e42e6848ab6bacd50a9657313fc0bcb401fa6ca0cf21
+# default-image: ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7
+# Worker image release: 27.2.0
 apiVersion: batch/v1
 kind: Job
 metadata:

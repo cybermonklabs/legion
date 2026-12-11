@@ -3,6 +3,9 @@
 Run named Go tests in a build Job on a checkout of a commit.
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 The PostgreSQL server has the extensions installed by `legion-testpg`.
+The test role is a superuser.
+The server allows at most 1,030 connections and 10 prepared transactions.
+The Job checks these values and records them in `run.json`.
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The optional `namespace` defaults to `builds`.
@@ -26,7 +29,10 @@ When NATS is enabled, the runner passes `-p 1` to each Go test step because pack
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 The runner owns `LEGION_TESTPG_DIR`, `LEGION_TEST_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
-`--image` selects a worker image by digest; `--timeout` sets the per-step timeout (default `60m`), and `--deadline` sets the Job deadline in seconds (default `7200`).
+`--image` selects a worker image by digest.
+`--timeout` sets the Go test timeout for each package's test binary (default `60m`).
+`--deadline` sets the Job deadline in seconds (default `7200`).
+The client waits at most the Job deadline plus 3600 seconds, including queue time.
 `--cpu` and `--memory` set requests and limits (defaults `8` and `32Gi`).
 `--session` and `--session-title` identify the session on the Job.
 The session defaults to `OMP_SESSION_ID`, and the title defaults to the session title reported by Envoy.

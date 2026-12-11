@@ -46,6 +46,24 @@ function checkout(dir: string): string {
   return repo;
 }
 
+function fakePostgres(bin: string): void {
+  writeFileSync(join(bin, "pg_config"), `#!/bin/sh\nprintf '%s\\n' ${JSON.stringify(bin)}\n`, {
+    mode: 0o755,
+  });
+  writeFileSync(join(bin, "pg_ctl"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "psql"),
+    `#!/bin/bash
+case "$*" in
+  *rolsuper*) echo "\${PG_SUPER:-t}";;
+  *max_connections*) echo "\${PG_CONNECTIONS:-1030}";;
+  *max_prepared_transactions*) echo "\${PG_PREPARED:-10}";;
+esac
+`,
+    { mode: 0o755 }
+  );
+}
+
 function run(...args: string[]) {
   const repo = checkout(scratch());
   return Bun.spawnSync(["bash", join(repo, "scripts/e2e/daemon-go-job.sh"), ...args], {
@@ -179,6 +197,10 @@ test("verdicts require a top-level result for each named test", () => {
       "--- PASS: TestPass (0.00s)",
       "--- FAIL: TestFail (0.00s)",
       "--- SKIP: TestSkip (0.00s)",
+      "--- SKIP: TestSharedSkip (0.00s)",
+      "--- PASS: TestSharedSkip (0.00s)",
+      "--- PASS: TestSharedFail (0.00s)",
+      "--- FAIL: TestSharedFail (0.00s)",
       "    --- PASS: TestParent (0.00s)",
       "",
     ].join("\n")
@@ -188,6 +210,8 @@ test("verdicts require a top-level result for each named test", () => {
     ["TestFail", "FAIL"],
     ["TestSkip", "SKIP"],
     ["TestMissing", "MISSING"],
+    ["TestSharedSkip", "SKIP"],
+    ["TestSharedFail", "FAIL"],
     ["TestParent", "MISSING"],
   ]) {
     const result = Bun.spawnSync(
@@ -206,6 +230,128 @@ test("verdicts require a top-level result for each named test", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout.toString()).toBe(expected);
   }
+});
+
+test("a patch that does not apply is refused before uploading", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const patch = join(dir, "bad.patch");
+  writeFileSync(
+    patch,
+    "diff --git a/missing b/missing\n--- a/missing\n+++ b/missing\n@@ -1 +1 @@\n-old\n+new\n"
+  );
+  const settings = join(dir, "settings.json");
+  writeFileSync(
+    settings,
+    JSON.stringify({
+      bucket: "example",
+      labelDomain: "example.org",
+      managerKubeconfig: "/example",
+      nodeSelector: { "cloud.google.com/compute-class": "spot" },
+      owner: "owner",
+      project: "infra",
+    })
+  );
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      join(repo, "scripts/e2e/daemon-go-job.sh"),
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestExample",
+      "--patch",
+      patch,
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      join(dir, "out"),
+    ],
+    {
+      cwd: repo,
+      env: { ...process.env, LEGION_BUILD_JOB_SETTINGS: settings },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain("patch does not apply");
+});
+
+test("an unpushed ref is bundled and sent as an input", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const commit = Bun.spawnSync(
+    [
+      "git",
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.com",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "ahead",
+    ],
+    { cwd: repo, stdout: "pipe", stderr: "pipe" }
+  );
+  expect(commit.exitCode).toBe(0);
+  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], {
+    cwd: repo,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(head.exitCode).toBe(0);
+  writeFileSync(
+    join(bin, "gcloud"),
+    '#!/bin/bash\ncase "$*" in *legion.bundle*) git bundle list-heads "$4" > "$BUNDLE_MARKER"; exit 1;; esac\n',
+    { mode: 0o755 }
+  );
+  const settings = join(dir, "settings.json");
+  writeFileSync(
+    settings,
+    JSON.stringify({
+      bucket: "example",
+      labelDomain: "example.org",
+      managerKubeconfig: "/example",
+      nodeSelector: { "cloud.google.com/compute-class": "spot" },
+      owner: "owner",
+      project: "infra",
+    })
+  );
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      join(repo, "scripts/e2e/daemon-go-job.sh"),
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestExample",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      join(dir, "out"),
+    ],
+    {
+      cwd: repo,
+      env: {
+        ...process.env,
+        LEGION_BUILD_JOB_SETTINGS: settings,
+        BUNDLE_MARKER: join(dir, "marker"),
+        PATH: `${bin}:${process.env.PATH}`,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect(result.exitCode).toBe(3);
+  expect(readFileSync(join(dir, "marker"), "utf8")).toContain(head.stdout.toString().trim());
 });
 
 test("an upload failure has no verdict and exits 3", () => {
@@ -339,7 +485,7 @@ test("the client retries a Job read and reports missing evidence", () => {
   );
   writeFileSync(
     join(bin, "gcloud"),
-    '#!/bin/bash\nfor arg; do last=$arg; done\ncase "$*" in *"objects describe"*) echo 1;; *verdict.tsv*) echo attempted >> "$JOB_COPIES"; exit 1;; *bootstrap.log*) printf "no cc for --race\\n" > "$last";; esac\n',
+    '#!/bin/bash\nfor arg; do last=$arg; done\ncase "$*" in *"objects describe"*) echo 1;; *verdict.tsv*) echo attempted >> "$JOB_COPIES"; exit 1;; *bootstrap.log*) printf "no cc for --race\\n" > "$last";; *step-1.log*) printf "partial log\\n" > "$last";; esac\n',
     { mode: 0o755 }
   );
   const settings = join(dir, "settings.json");
@@ -386,8 +532,10 @@ test("the client retries a Job read and reports missing evidence", () => {
   expect(result.exitCode).toBe(3);
   expect(result.stderr.toString()).toContain("before verdict");
   expect(result.stderr.toString()).toContain("no cc for --race");
+  expect(readFileSync(join(out, "step-1.log"), "utf8")).toBe("partial log\n");
   expect(readFileSync(join(dir, "job-events"), "utf8")).toBe("first\ndeleted\n");
   expect(readFileSync(join(dir, "job-copies"), "utf8")).toBe("attempted\nattempted\nattempted\n");
+  expect(result.stdout.toString()).toContain("Job admission: suspended=false start=not-started");
   expect(result.stdout.toString()).not.toContain("VERDICT");
 });
 
@@ -469,6 +617,39 @@ esac
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toContain("VERDICT pass");
   expect(readFileSync(join(out, "artifacts/evidence.txt"), "utf8")).toBe("step evidence\n");
+  for (const verdict of ["FAIL", "SKIP", "MISSING"]) {
+    writeFileSync(join(fixture, "verdict.tsv"), `1\tTestArtifact\t${verdict}`);
+    const failed = Bun.spawnSync(
+      [
+        "bash",
+        join(repo, "scripts/e2e/daemon-go-job.sh"),
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestArtifact",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--out",
+        join(dir, verdict),
+      ],
+      {
+        cwd: repo,
+        env: {
+          ...process.env,
+          LEGION_BUILD_JOB_SETTINGS: settings,
+          FIXTURE: fixture,
+          PATH: `${bin}:${process.env.PATH}`,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stdout.toString()).toContain(`RESULT TestArtifact ${verdict.toLowerCase()}`);
+    expect(failed.stdout.toString()).toContain("VERDICT fail");
+  }
 });
 
 test("the client refuses a nonempty output directory without changing it", () => {
@@ -531,6 +712,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
   writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
     mode: 0o755,
   });
+  writeFileSync(join(bin, "date"), "#!/bin/sh\necho fixture\n", { mode: 0o755 });
   const sessionTitle = `${String.fromCodePoint(0x1f4ec)} Example session`;
   writeFileSync(
     join(bin, "envoy"),
@@ -595,6 +777,40 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(config.steps).toEqual([
     { dir: "packages/daemon", packages: ["./internal/admit"], tests: ["TestFirst", "TestSecond"] },
   ]);
+  const secondOut = join(dir, "out2");
+  const second = Bun.spawnSync(
+    [
+      "bash",
+      join(repo, "scripts/e2e/daemon-go-job.sh"),
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/admit:TestFirst",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--dry-run",
+      "--out",
+      secondOut,
+    ],
+    {
+      cwd: repo,
+      env: {
+        ...process.env,
+        LEGION_BUILD_JOB_SETTINGS: settings,
+        PATH: `${bin}:${process.env.PATH}`,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect(second.exitCode).toBe(0);
+  const secondManifest = readFileSync(join(secondOut, "job.yaml"), "utf8");
+  const secondEncoded = secondManifest.match(/name: CONFIG, value: "([^"]+)"/)?.[1];
+  if (secondEncoded === undefined) throw new Error("the second Job has no configuration");
+  const secondConfig = JSON.parse(Buffer.from(secondEncoded, "base64").toString());
+  expect(secondConfig.run).not.toBe(config.run);
 });
 
 test("the runner passes the environment to each step and uploads artifacts", () => {
@@ -603,6 +819,7 @@ test("the runner passes the environment to each step and uploads artifacts", () 
   const out = join(dir, "out");
   const remote = join(dir, "remote");
   mkdirSync(bin);
+  fakePostgres(bin);
   mkdirSync(remote);
   const program = (name: string, body: string) =>
     writeFileSync(join(bin, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
@@ -623,7 +840,7 @@ exec sleep 30`
 printf '%s\\n' "$LEGION_EXAMPLE" >> "$LEGION_GO_JOB_ARTIFACTS/env.txt"
 printf '%s\\n' "$CGO_ENABLED" >> "$LEGION_GO_JOB_ARTIFACTS/cgo.txt"
 printf '%s\\n' "$*" >> "$LEGION_GO_JOB_ARTIFACTS/args.txt"
-case "$*" in *TestFirst*) echo '--- PASS: TestFirst (0.00s)';; *TestSecond*) echo '--- PASS: TestSecond (0.00s)';; esac`
+case "$*" in *TestFirst*) echo '--- PASS: TestFirst (0.00s)';; *TestSecond*) echo '--- PASS: TestSecond (0.00s)'; exit 1;; esac`
   );
   program(
     "gcloud",
@@ -668,11 +885,55 @@ case "$*" in *TestFirst*) echo '--- PASS: TestFirst (0.00s)';; *TestSecond*) ech
   ).toBe(true);
   expect(readFileSync(join(remote, "artifacts/cgo.txt"), "utf8")).toBe("1\n1\n");
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
-    "1\tTestFirst\tPASS\n2\tTestSecond\tPASS\n"
+    "1\tTestFirst\tPASS\n2\tTestSecond\tFAIL\n"
   );
+  expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).postgresql).toEqual({
+    rolsuper: true,
+    max_connections: 1030,
+    max_prepared_transactions: 10,
+  });
   expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).env).toEqual({
     LEGION_EXAMPLE: "value with spaces",
   });
+});
+
+test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(bin, "go"), "#!/bin/sh\necho '--- PASS: TestFake (0.00s)'\n", { mode: 0o755 });
+  writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', { mode: 0o755 });
+  const config = join(dir, "run.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      env: {},
+      nats: false,
+      race: false,
+      timeout: "60m",
+      steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
+    })
+  );
+  for (const [name, settings] of [
+    ["role", { PG_SUPER: "f" }],
+    ["connections", { PG_CONNECTIONS: "1015" }],
+    ["prepared", { PG_PREPARED: "3" }],
+  ] as const) {
+    const out = join(dir, `out-${name}`);
+    const remote = join(dir, `remote-${name}`);
+    mkdirSync(remote);
+    const result = Bun.spawnSync(["bash", runner, config, out, remote, join(dir, `work-${name}`)], {
+      cwd: root,
+      env: { ...process.env, ...settings, PATH: `${bin}:${process.env.PATH}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(result.exitCode).toBe(3);
+    expect(result.stderr.toString()).toContain("invalid PostgreSQL settings");
+    expect(() => readFileSync(join(remote, "verdict.tsv"))).toThrow();
+  }
 });
 
 test("a failed log writer produces no verdict", () => {
@@ -681,6 +942,7 @@ test("a failed log writer produces no verdict", () => {
   const out = join(dir, "out");
   const remote = join(dir, "remote");
   mkdirSync(bin);
+  fakePostgres(bin);
   mkdirSync(remote);
   writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(bin, "go"), "#!/bin/sh\necho '--- PASS: TestLog (0.00s)'\n", { mode: 0o755 });
@@ -714,6 +976,7 @@ test("the race option reaches go test with cgo enabled", () => {
   const out = join(dir, "out");
   const remote = join(dir, "remote");
   mkdirSync(bin);
+  fakePostgres(bin);
   mkdirSync(remote);
   writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(

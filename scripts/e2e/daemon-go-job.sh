@@ -75,6 +75,9 @@ cleanup() {
   local status=$?
   trap - EXIT
   if [ -n "$job" ] && [ "$downloaded" != true ]; then
+    for ((n=1; n<=${#steps[@]}; n++)); do
+      gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
+    done
     kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=false >&2 || true
   fi
   rm -rf "$work"
@@ -97,7 +100,8 @@ owner=$(jq -r .owner "$settings")
 namespace=$(jq -r '.namespace // "builds"' "$settings")
 kube=$(jq -r .managerKubeconfig "$settings")
 node_selector=$(jq -c .nodeSelector "$settings")
-run="daemon-go-$(date -u +%Y%m%dT%H%M%SZ)-${ref:0:12}"
+suffix=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+run="daemon-go-$(date -u +%Y%m%dT%H%M%SZ)-${ref:0:12}-$suffix"
 input="gs://$bucket/in/builds/$project/$run"
 output="gs://$bucket/out/builds/$project/$run"
 env_json='{}'
@@ -146,7 +150,9 @@ job=$(kubectl --kubeconfig "$kube" -n "$namespace" create -f "$work/job.yaml" -o
 [ -n "$job" ] || exit 3
 echo "Job $job: $output"
 read_failures=0
-while :; do
+wait_end=$((SECONDS + deadline + 3600))
+admission=''
+while [ "$SECONDS" -lt "$wait_end" ]; do
   if gcloud storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; break; fi
   if ! state=$(kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json); then
     read_failures=$((read_failures + 1))
@@ -155,6 +161,11 @@ while :; do
     continue
   fi
   read_failures=0
+  current_admission=$(jq -r '"suspended=\(.spec.suspend // false) start=\(.status.startTime // "not-started")"' <<<"$state")
+  if [ "$current_admission" != "$admission" ]; then
+    echo "Job admission: $current_admission"
+    admission=$current_admission
+  fi
   if jq -e '[.status.conditions[]? | select((.type == "Failed" or .type == "Complete") and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
     if gcloud storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; break; fi
     if gcloud storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
@@ -175,7 +186,7 @@ tar -xf "$work/artifacts.tar" -C "$out" || exit 3
 jq --arg job "$job" '.job=$job' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
 result=0
-while IFS=$'\t' read -r number name verdict; do
+while IFS=$'\t' read -r number name verdict || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] || exit 3
   case "$verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
   printf 'RESULT %s %s\n' "$name" "${verdict,,}"

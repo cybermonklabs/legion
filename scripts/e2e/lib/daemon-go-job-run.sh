@@ -5,9 +5,9 @@ set -euo pipefail
 # A top-level result only; an indented subtest cannot satisfy its parent.
 daemon_go_result() {
   local log=$1 name=$2
-  if go_tests_passed "$log" "$name" >/dev/null; then printf 'PASS'; return; fi
   if grep -Fq -- "--- FAIL: $name (" < <(grep '^--- FAIL: ' "$log"); then printf 'FAIL'; return; fi
   if grep -Fq -- "--- SKIP: $name (" < <(grep '^--- SKIP: ' "$log"); then printf 'SKIP'; return; fi
+  if go_tests_passed "$log" "$name" >/dev/null; then printf 'PASS'; return; fi
   printf 'MISSING'
 }
 
@@ -24,6 +24,23 @@ daemon_go_main() {
   export LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
   legion-testpg ensure
+  local pg_bin pg_user rolsuper max_connections max_prepared_transactions
+  pg_bin=$(pg_config --bindir)
+  pg_user=$(id -un)
+  psql -Xq -v ON_ERROR_STOP=1 -h "$LEGION_TESTPG_DIR/sockets" -p 5433 -U "$pg_user" -d postgres \
+    -c 'ALTER ROLE legion_test SUPERUSER'
+  legion-testpg stop
+  "$pg_bin/pg_ctl" --pgdata "$LEGION_TESTPG_DIR/data" --log "$LEGION_TESTPG_DIR/server.log" --wait --timeout 120 \
+    --options "-p 5433 -k $LEGION_TESTPG_DIR/sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0" start
+  rolsuper=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'select rolsuper from pg_roles where rolname = current_user')
+  max_connections=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'show max_connections')
+  max_prepared_transactions=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'show max_prepared_transactions')
+  [[ $rolsuper = t && $max_connections =~ ^[0-9]+$ && $max_prepared_transactions =~ ^[0-9]+$ ]] &&
+    [ "$max_connections" -ge 1030 ] && [ "$max_prepared_transactions" -ge 10 ] || {
+      echo "invalid PostgreSQL settings: rolsuper=$rolsuper max_connections=$max_connections max_prepared_transactions=$max_prepared_transactions" >&2
+      return 3
+    }
+  printf 'PostgreSQL: rolsuper=%s max_connections=%s max_prepared_transactions=%s\n' "$rolsuper" "$max_connections" "$max_prepared_transactions"
   if ! command -v cc >/dev/null; then
     if [ "$(jq -r '.race' "$config")" = true ]; then echo 'no cc for --race' >&2; else echo 'no cc for cgo' >&2; fi
     return 3
@@ -71,7 +88,8 @@ daemon_go_main() {
     done
   done < <(jq -c '.steps[]' "$config")
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
-  jq --arg job "${JOB_NAME:-}" '.job = $job' "$config" > "$out/run.json"
+  jq --arg job "${JOB_NAME:-}" --argjson connections "$max_connections" --argjson prepared "$max_prepared_transactions" \
+    '.job = $job | .postgresql = {rolsuper: true, max_connections: $connections, max_prepared_transactions: $prepared}' "$config" > "$out/run.json"
   gcloud storage cp "$out/run.json" "$destination/run.json"
   if [ -n "$(find "$out/artifacts" -type f -print -quit)" ]; then
     gcloud storage cp --recursive "$out/artifacts" "$destination/"
