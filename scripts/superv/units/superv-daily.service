@@ -1,0 +1,7 @@
+[Unit]
+Description=Compute and publish the daily ledger reading
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/superv/runtime.env
+ExecStart=/usr/bin/env bun ${SUPERV_RUN_SCRIPT} --today

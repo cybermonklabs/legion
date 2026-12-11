@@ -1,0 +1,41 @@
+import { expect, test } from 'bun:test';
+import { openStore } from './store';
+import { renderReading } from './reading';
+
+test('renders project outcomes and bucket rows, with unknown distinct from zero and links to source rows', () => {
+  const db = openStore(':memory:');
+  db.run("INSERT INTO issues(key,project,repo,status) VALUES('ACME-1','ACME','example/app','done')");
+  db.run("INSERT INTO accounts(day,issue,bucket,hours,rework_hours,rework_cause) VALUES('2026-12-10','ACME-1','agent_work',2,0,NULL),('2026-12-10','ACME-1','slot_wait',NULL,0,'no slot source')");
+  db.run("INSERT INTO outcome(day,project,cohort,n,median_h,p90_h,adm_prod_median_h,adm_prod_p90_h) VALUES('2026-12-10','ACME','started_in_window',1,2,2,NULL,NULL)");
+  const reading = renderReading(db,'2026-12-10',['ACME']);
+  expect(reading).toContain('## ACME');
+  expect(reading).toContain('Outcome');
+  expect(reading).toContain('Buckets');
+  expect(reading).toContain('unknown');
+  expect(reading).toContain('no slot source');
+  expect(reading).toContain('](#row-ACME-1)');
+  expect(reading).toContain('id="row-ACME-1"');
+  db.close();
+});
+
+test('shows the count and reason omitted from the outcome', () => {
+  const db = openStore(':memory:');
+  db.run("INSERT INTO issues(key,project) VALUES('ACME-1','ACME')");
+  db.run("INSERT INTO outcome(day,project,cohort,n) VALUES('2026-12-10','ACME','started_in_window',0)");
+  db.run("INSERT INTO outcome_members(day,project,cohort,issue,included,reason) VALUES('2026-12-10','ACME','started_in_window','ACME-1',0,'pull requests not read (GitHub budget)')");
+  const reading = renderReading(db,'2026-12-10',['ACME']);
+  expect(reading).toContain('1 left out');
+  expect(reading).toContain('pull requests not read (GitHub budget)');
+  db.close();
+});
+
+test('reports sources that could not be read instead of omitting their issues', () => {
+  const db = openStore(':memory:');
+  db.run("INSERT INTO issues(key,project) VALUES('ACME-1','ACME')");
+  db.run("INSERT INTO source_failures(day,issue,stage,reason) VALUES('2026-12-10','ACME-1','steps','request failed')");
+  const reading=renderReading(db,'2026-12-10',['ACME']);
+  expect(reading).toContain('ACME-1');
+  expect(reading).toContain('steps');
+  expect(reading).toContain('request failed');
+  db.close();
+});
