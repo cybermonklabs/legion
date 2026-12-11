@@ -350,12 +350,14 @@ func addOpenChildren(children []string, open []record.OpenChild) []string {
 // record does not show, and its write lands only while Dispatch still shows the record's status
 // (record.StatusWrite.ObservedStatus), here retro (record.AcceptedStatus). The authority is what the
 // store shows now under the fact lock (record.BasisAcceptance), never that status alone, and the
-// end names it as the pending-basis seed's read would (ancestorLeft): a seed the same event queued
-// (readBasisOnCue) can run after this write lands and read issue in_progress, the same status
-// it read before the acceptance, so without this the wait would outlive the
-// acceptance (dispatch://INFRA-3320 R1). The move still enters awaiting_children and writes
-// in_progress (R11); a write from any other status ends nothing here, and its waits are left to
-// the seed's read.
+// end names it as the pending-basis seed's read would (ancestorLeft). An event no session made, of
+// issue, while the copy of Dispatch shows it in retro ends these waits in its own transaction,
+// before any move that event makes reaches here (readBasisOnCue's endPendingOnLeave); this ends
+// every wait still standing at this write, whichever door the move came by (the boot's release of
+// a held parent among them), since a seed left to end it can run after this write lands and read
+// issue in_progress, the same status it read before the acceptance, and the wait would then
+// outlive the acceptance. The move still enters awaiting_children and writes in_progress (R11); a
+// write from any other status ends nothing here, and its waits are left to the seed's read.
 func (e *Engine) endsAcceptedBases(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
 	if status == issue.Status || !record.AcceptedStatus(issue.Status) {
 		return nil
