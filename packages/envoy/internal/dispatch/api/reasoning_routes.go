@@ -125,7 +125,7 @@ func (s *server) resolveCaller(w http.ResponseWriter, r *http.Request) (model.Ac
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, nil, false
 	}
-	return actor, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})), true
+	return actor, cacheResolvedCaller(r, resolvedCaller{actor: actor, human: human}), true
 }
 
 // storedEnd is a node as one end of a tuple names it: a kind and an id.

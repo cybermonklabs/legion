@@ -144,7 +144,7 @@ The tailnet leg does these steps, in this order:
 5. It runs the read sweep's full-member half: `restricted-sweep.sh` (beside this file, added by
    #4608; until #4608 merges the file is absent, the sweep row reads UNKNOWN, and so the gate cannot
    pass) in its fills mode with the box's full member (`OUTSIDE_SWEEP_PROJECT`,
-   `OUTSIDE_SWEEP_FULL_TOKEN_FILE`, a personal token of the person scope given to the sweep as
+   `OUTSIDE_SWEEP_FULL_TOKEN_FILE`, a personal token holding `messages` given to the sweep as
    `SWEEP_FULL_TOKEN`, with which it makes its reads, its writer's comment and direct message and
    the agent view, `OUTSIDE_SWEEP_CONVERSATION_FILE`, the test person as `SWEEP_MEMBER`, and the
    full member's cookie as `SWEEP_FULL_COOKIE`, with which it reads the GitHub proxy where it is
@@ -423,10 +423,10 @@ its own owner credential, which the leg never sees:
 | `OUTSIDE_OWNER_REMOVE_COMMAND` | the address, the project | take the address off the project's access list, and exit 0. |
 
 A command left unset is made by the leg itself with the owner's own browser session,
-`OUTSIDE_FULL_COOKIE_FILE` (the project's owner holds the person and approve scopes no agent token
-holds today), at `OUTSIDE_TAILNET_DISPATCH_URL`: `PUT` and `DELETE
+`OUTSIDE_FULL_COOKIE_FILE`, at `OUTSIDE_TAILNET_DISPATCH_URL`: `PUT` and `DELETE
 /api/v1/projects/<key>/access/people/<address>`, `GET /api/v1/projects/<key>/access` and `POST
-.../people/<address>/invitations`, each read as the command's contract says. Dispatch refuses a
+.../people/<address>/invitations`, each read as the command's contract says.
+This gate requires an owner command or that browser session for each act. Dispatch refuses a
 cookie's write whose `Origin` is not the origin called, 403 `ORIGIN_REFUSED`, which a row
 then names; a refusal with no code is quoted by its words. With neither the command nor the
 session, the rows that need the act read UNKNOWN, naming both.

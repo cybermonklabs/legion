@@ -1470,16 +1470,18 @@ person, as the Go client does:
   the broker's sign-in domain, so the broker asks Dispatch no member kind for this trade. A value
   that is no list fails the call naming the variable. The machine's own trade names no project.
 
-Dispatch gives the token that names a person the `person` scope, so the session writes as that
-person. Dispatch gives `approve` to two broker-issued tokens: a confirmed box sign-in's
+Dispatch gives a token with project scope `person` that names a person the ten resource scopes
+`inbox`, `asks`, `messages`, `people`, `subscribers`, `documents`, `comments`, `credentials`,
+`claims` and `results`.
+The credential's type decides whom the session acts as, independently of those scopes.
+Dispatch gives `approve` to two broker-issued tokens: a confirmed box sign-in's
 `person approve` token, which this client sends reviews and approval-ask answers with straight to
 Dispatch, and the approve-only token that the secrets broker spends through Cipher's proxy and
 never releases to the box, which this client sends only a review with (`dispatch review`, below).
 Dispatch gives `p0` to one broker-issued token only: a Dispatch sign-in's whose person ticked `p0`
-(`dispatch login --device --scope`, below), never this trade's. So an answer to an approval
-request needs a token that holds `approve`: a confirmed box sign-in's, the person's browser, or a
-personal token (`DISPATCH_TOKEN`) the person gave `approve`. A machine login's decision and a
-personal token's mint need the person's browser, or a personal token the person gave `approve`:
+(`dispatch login --device --scope`, below), never this trade's.
+An answer to an approval request needs both `asks` and `approve`: a confirmed box sign-in, the person's browser, or a personal token (`DISPATCH_TOKEN`) that holds both.
+A machine login's decision and a personal token's mint need only `approve`, from the person's browser or a personal token that holds it.
 Dispatch refuses a confirmed box sign-in's token there.
 
 A browser sign-in, a personal token with `p0`, or a Dispatch sign-in with `p0` can make work P0.
@@ -1488,7 +1490,10 @@ or file a child with no priority under a P0 parent.
 The project's registered Legion controller can make all four writes in its own project without `p0`.
 Its broker credential must prove the registered session.
 The parent's own architect can also file a child with no priority under a P0 parent without `p0`.
-A read trade's token (`DISPATCH_TOKEN_BROKER_READ`, below) holds `person` too, and writes nothing.
+A read trade's token (`DISPATCH_TOKEN_BROKER_READ`, below) retains the broker's wire scopes
+`read person`; Dispatch also accepts the wire scope `read` alone.
+For a token narrowed from project scope `person` that still names its person, Dispatch resolves
+either wire shape to the ten resource scopes above and keeps it read-only, so it writes nothing.
 
 The client reads the sign-ins as the Go client reads them (`signins.ts`). The directory is
 `AGENT_SECRETS_SIGNIN_DIR`, else `$XDG_STATE_HOME/agent-secrets/signins`, else
@@ -1907,16 +1912,19 @@ typed into. The earlier login is the one the file holds just before the save, re
 the save holds, so of two logins made at once the one kept second names the other. On a machine
 whose `AGENT_SECRETS_MACHINE_IDENTITY` is not `device-login`, it says to set that variable.
 
-With `--scope`, a comma-separated list of the scopes a Dispatch sign-in may hold (contracts'
-`DISPATCH_SIGN_IN_SCOPES`: `person` and `p0`) or `none`, the login is a Dispatch sign-in: the
+With `--scope`, a comma-separated list of the broker's consent words for a Dispatch sign-in
+(contracts' `DISPATCH_SIGN_IN_SCOPES`: `person` and `p0`) or `none`, the login is a Dispatch sign-in: the
 device request asks for the scope `dispatch` and names those scopes, sorted and distinct, as the
 actions of its `launcher_credential` detail, beside `--reason` as the request's reason. A scope no
 sign-in may ask for, or a reason over `BROKER_REQUEST_REASON_MAX` (400) characters, is a usage
 error before any request (`startDeviceLogin`'s `RangeError`). The person ticks some or all of the
-scopes on Dispatch's machine-login page, which starts `person` ticked and `p0` unticked; whatever
-is ticked, the session writes in Dispatch and works on Envoy as its own session within its
-person's projects, `person` adds acting as the person, and `p0` adds making work P0: setting P0,
-or moving, clearing or filing work under a P0 issue. A broker whose `BROKER_DISPATCH_SIGNIN` is
+consent choices on Dispatch's machine-login page, which starts `person` ticked and `p0` unticked.
+Whatever is ticked, the session writes in Dispatch and works on Envoy as its own session within
+its person's projects; the credential's type decides whom it acts as.
+Dispatch resolves consented `person` to the ten resource scopes above.
+Independently, consented `p0` adds making work P0: setting P0, or moving, clearing or filing work
+under a P0 issue.
+A broker whose `BROKER_DISPATCH_SIGNIN` is
 off answers the request `400 invalid_scope` in its own words, which the command prints as it got
 them:
 "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off". A
@@ -1926,8 +1934,9 @@ serves no Dispatch sign-in: it predates them, or BROKER_DISPATCH_SIGNIN is off".
 command prints the scopes the broker answered, and keeps no login whose answer lacks scope
 `dispatch`, or whose `dispatch_scopes` names a scope it did not ask for, saying where to revoke
 the sign-in; each refresh must answer the same scopes, or the refresh is refused, naming where to
-revoke it, and the file kept. Its tokens hold those scopes alone, never `approve`, and its
-credential enrolls no session and reads no secret. A new login replaces the one the file held, so
+revoke it, and the file kept. In Dispatch its tokens hold only the resource scopes and `p0`
+that those consent words grant, never `approve`, and its credential enrolls no session and reads
+no secret. A new login replaces the one the file held, so
 a machine that keeps a machine login and a Dispatch sign-in names another file for one of them.
 
 `dispatch delivery-rank --project <KEY> --body-json <json>` reads the project's delivery rank
@@ -2742,7 +2751,7 @@ wording the caller did not read. Dispatch takes the person and the scopes from t
 and records the session beside the person. An ask whose `edited_at` is no longer the one named is
 refused `409 ASK_EDITED`, and nothing is recorded: the command prints the code, says the ask
 changed after you read it, and names the `dispatch read --ref` that reads it again (exit 1). The
-route needs the `person` scope, so Dispatch refuses a credential without it
+route needs the `asks` scope, so Dispatch refuses a credential without it
 `403 OAUTH_SCOPE_REQUIRED`. Every other refusal, `400 INVALID_ANSWER`, `409 ASK_CLOSED`,
 `409 ASK_RESOLVED` and `409 ISSUE_CLOSED` among them, is printed after its code (exit 1). The
 output names the ask, its issue, the person and the session Dispatch recorded, and the options and

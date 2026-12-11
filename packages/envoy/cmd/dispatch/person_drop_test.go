@@ -117,9 +117,9 @@ func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 		t.Fatalf("decode the authors of version %d: %v", dropVersion, err)
 	}
 	if len(authors) != 1 || authors[0].Kind != "session" || authors[0].ID != personDropSession || authors[0].Owner == nil ||
-		*authors[0].Owner != dispatchTestLogin || authors[0].Act == nil || !slices.Contains(authors[0].Act.Scopes, model.ScopePerson) {
+		*authors[0].Owner != dispatchTestLogin || authors[0].Act == nil || !slices.Contains(authors[0].Act.Scopes, model.PersonWord) {
 		t.Fatalf("the base release recorded version %d of spec A as written by %s, want the session %s owned by %s with an act holding %s",
-			dropVersion, recorded, personDropSession, dispatchTestLogin, model.ScopePerson)
+			dropVersion, recorded, personDropSession, dispatchTestLogin, model.PersonWord)
 	}
 	var dropEvent int64
 	if err := database.QueryRow(ctx, `

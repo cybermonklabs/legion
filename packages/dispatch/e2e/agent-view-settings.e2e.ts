@@ -631,7 +631,7 @@ test("a switch from the header is stored under the person who made it and names 
 });
 
 // A3, rewritten for INFRA-1017, which opened this route to a person's own credential. Three
-// things hold now. A credential that holds no `person` scope - the deployment's shared agent
+// things hold now. A credential that holds no `messages` scope - the deployment's shared agent
 // token - is refused the route, 403 OAUTH_SCOPE_REQUIRED under the challenge RFC 6750 gives that
 // refusal, and nothing is sent. A person's own token sends for them, and what it sends is
 // recorded as the person with the agent beside them, which is how every reader names it. And the
@@ -639,7 +639,7 @@ test("a switch from the header is stored under the person who made it and names 
 // carrying an act is never taken as the session's own user turn (409 ACCEPT_WRITTEN_BY_AGENT),
 // so the text an agent wrote reaches the session as a card it reads rather than as typed input
 // it runs. No test exercised that refusal in a browser before this one.
-test("a person's own token sends a switch recorded as them with the agent beside it, the shared token holds no person scope, and the accept refuses to take an agent's message as the session's turn", async ({
+test("a person's own token sends a switch recorded as them with the agent beside it, the shared token holds no messages scope, and the accept refuses to take an agent's message as the session's turn", async ({
   browser,
 }) => {
   const session = liveSession(8);
@@ -663,7 +663,7 @@ test("a person's own token sends a switch recorded as them with the agent beside
   expect(shared.status).toBe(403);
   expect(await shared.json()).toEqual(expect.objectContaining({ code: "OAUTH_SCOPE_REQUIRED" }));
   expect(shared.headers.get("WWW-Authenticate")).toBe(
-    'Bearer error="insufficient_scope", scope="person"'
+    'Bearer error="insufficient_scope", scope="messages"'
   );
   expect(await getSentMessages()).toEqual([]);
   expect(await listAgentMessages(id)).toEqual([]);

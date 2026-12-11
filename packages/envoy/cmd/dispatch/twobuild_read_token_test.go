@@ -19,8 +19,8 @@ import (
 )
 
 // A read-only personal token writes through neither build. This tree mints one holding read and
-// person, the widest set a read-only token may hold, and the previous build is asked GET
-// /api/v1/whoami, GET /api/v1/issues/{key} and POST /api/v1/issues/{key}/comments with it, on the
+// the ten resource scopes, the widest set a read-only token may hold, and the previous build is
+// asked GET /api/v1/whoami, GET /api/v1/issues/{key} and POST /api/v1/issues/{key}/comments with it, on the
 // database both builds share. A build before read-only tokens looks a bearer up in agent_tokens
 // alone, finds no row and answers whoami 401, and then every request must answer 401. A build
 // that knows read-only tokens, which is what CI's same-build job pairs, answers whoami 200 naming
@@ -49,7 +49,10 @@ func TestAReadOnlyPersonalTokenWritesThroughNeitherBuild(t *testing.T) {
 		Token string `json:"token"`
 	}
 	answer := current.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
-		jsonBody(t, map[string]any{"name": "twobuild-reader", "scopes": []string{model.ScopeRead, model.ScopePerson}}), http.StatusCreated)
+		jsonBody(t, map[string]any{"name": "twobuild-reader", "scopes": []string{
+			"read", "inbox", "asks", "messages", "people", "subscribers",
+			"documents", "comments", "credentials", "claims", "results",
+		}}), http.StatusCreated)
 	if err := json.Unmarshal(answer, &minted); err != nil || minted.Token == "" {
 		t.Fatalf("decode the minted token: %v: %s", err, answer)
 	}
@@ -92,6 +95,9 @@ func TestAReadOnlyPersonalTokenWritesThroughNeitherBuild(t *testing.T) {
 		}
 		t.Logf("the %s answers the read-only token's whoami 200 naming read: it knows read-only tokens, so the write must answer 403 %s",
 			builds.previousName(), contracts.DispatchReadOnlyToken)
+		if read.status != http.StatusOK {
+			t.Errorf("the %s answered the issue read %s, want 200", builds.previousName(), read)
+		}
 		if write.status != http.StatusForbidden || write.code() != contracts.DispatchReadOnlyToken {
 			t.Errorf("the %s answered the comment %s, want 403 %s", builds.previousName(), write, contracts.DispatchReadOnlyToken)
 		}

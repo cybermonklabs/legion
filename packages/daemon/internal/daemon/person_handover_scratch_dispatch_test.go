@@ -1783,7 +1783,7 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 //
 //  1. a labelled root the person set todo takes the cap's one slot and keeps it, so a queued root
 //     stands visibly in admission.waiting;
-//  2. the person mints a personal token holding person and approve, as they do at the dashboard;
+//  2. the person mints a personal token holding approve alone, as they do at the dashboard;
 //  3. a session's labelled root is parked in backlog, and its spec is approved with that token:
 //     Dispatch answers an approved review in the person's name, and within 60 s it shows the root
 //     todo under the daemon's own actor, admission.waiting names it, the daemon logged the one
@@ -1798,8 +1798,8 @@ func TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratc
 	occupant := r.create(asSession, "Flagship tree occupies everything", labelled)
 	r.admit(occupant.Key)
 
-	// 2. The person's own token, holding both scopes.
-	token := r.mintPersonalToken("handover-approver", "person", "approve")
+	// 2. The person's own token, holding approve alone for the document review.
+	token := r.mintPersonalToken("handover-approver", "approve")
 
 	// 3. The parked labelled root, approved with that token.
 	parked := r.create(asSession, "Parked proposal awaiting approval", labelled)

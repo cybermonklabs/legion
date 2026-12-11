@@ -309,7 +309,7 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 	pool := rig.database.Pool
 	alice, bob := "run-reader-alice@example.com", "run-reader-bob@example.com"
 	token := func(owner string) model.Actor {
-		return model.Actor{Kind: "session", Owner: &owner, Credential: &model.Credential{TokenID: "token-of-" + owner}}
+		return model.Actor{Kind: "session", Owner: &owner, Credential: &model.Credential{ActsAsPerson: true, TokenID: "token-of-" + owner}}
 	}
 	aliceToken, aliceCookie, bobToken := token(alice), model.Actor{Kind: "user", ID: alice}, token(bob)
 

@@ -68,7 +68,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
+		ctx := cacheResolvedCaller(r, resolvedCaller{actor: actor, human: human}).Context()
 		refuse := func() {
 			if !keyed {
 				writeGoingRequestNotFound(w, r)

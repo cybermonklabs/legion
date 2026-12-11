@@ -39,7 +39,7 @@ import { asUser } from "./users";
  * expired; its counts are the page's own numbers, neither of which counts that expired request as
  * needing the person; and every act the token makes - an answer, a review, a message - is
  * recorded as the person with the agent beside them, which every reader renders. Last, the
- * Settings checkbox that narrows a token to the person scope alone stops it approving, and
+ * Settings checkbox that removes approve alone keeps every resource scope and stops it approving;
  * ticking it back lets it approve again.
  *
  * The second row reads the `Unread threads` band on the command's own surface (INFRA-450): the
@@ -74,6 +74,20 @@ const worker: FakeSession = {
   session_id: "e2e-inbox-cli-worker",
   title: "Worker",
 };
+
+/** Resource ids and labels expected independently of the web app's scope choices. */
+const RESOURCE_SCOPES = [
+  ["inbox", "Inbox"],
+  ["asks", "Asks"],
+  ["messages", "Messages"],
+  ["people", "People"],
+  ["subscribers", "Subscriptions"],
+  ["documents", "Documents"],
+  ["comments", "Comments"],
+  ["credentials", "Credential lists"],
+  ["claims", "Claims"],
+  ["results", "Check results"],
+] as const;
 
 /** How the person's own agent is named everywhere its acts are read. */
 const actingThrough = `alice, acting through session ${cliSession}`;
@@ -337,6 +351,7 @@ async function seedInbox(): Promise<SeededInbox> {
 }
 
 // @pr: Sign-in and tokens: `dispatch inbox` under a person's own token lists what the page lists, and every act it makes is theirs.
+// SLOW(>=2s): a cold command start, three attributed writes, and Settings scope changes with a reload.
 test("dispatch inbox under the person's own token lists the Inbox page's own rows, and every act the token makes is the person's with their agent beside it @pr", async ({
   browser,
 }) => {
@@ -352,10 +367,20 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     // spec's own rather than whatever the project's device leaves.
     await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
 
-    // The person mints the token on the Settings page. The form holds both scopes unless the
-    // reader clears one, and step 6 below reads those boxes; what proves this token holds both
-    // is what it goes on to do with them.
+    // The person mints the token on the Settings page with every resource and Approve selected.
+    // Step 6 reads those boxes again before narrowing the same token.
     await page.goto("/settings");
+    for (const [, label] of RESOURCE_SCOPES) {
+      await expect(
+        page.getByRole("checkbox", { exact: true, name: `${label} (new token)` })
+      ).toBeChecked();
+    }
+    await expect(
+      page.getByRole("checkbox", {
+        exact: true,
+        name: "Approve documents and decisions (new token)",
+      })
+    ).toBeChecked();
     await page.getByLabel("Token label").fill("Inbox reader");
     await page.getByRole("button", { name: "New token" }).click();
     // textContent waits for the code element to attach, and an element's text is never null,
@@ -514,17 +539,42 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     // 6. The Approve box on the token's own row is what lets it settle an approval. Cleared, the
     // approval request is refused for want of the scope; ticked again, the same answer lands.
     await page.goto("/settings");
-    // What the page offers a new token: both boxes, which is what the token above was minted
-    // with and what every act it made rested on.
-    await expect(page.getByLabel("Act as you (new token)")).toBeChecked();
-    await expect(page.getByLabel("Approve and control credentials (new token)")).toBeChecked();
+    // Every resource and Approve remain the defaults of the new-token form.
+    for (const [, label] of RESOURCE_SCOPES) {
+      await expect(
+        page.getByRole("checkbox", { exact: true, name: `${label} (new token)` })
+      ).toBeChecked();
+      await expect(
+        page.getByRole("checkbox", { exact: true, name: `${label} (Inbox reader)` })
+      ).toBeChecked();
+    }
+    await expect(
+      page.getByRole("checkbox", {
+        exact: true,
+        name: "Approve documents and decisions (new token)",
+      })
+    ).toBeChecked();
     // The box follows the write rather than the press (`AgentTokensSection.tsx`), so the press is
     // a click and the state is read once the server has answered it.
-    const tokenApprove = page.getByLabel("Approve and control credentials (Inbox reader)");
+    const tokenApprove = page.getByRole("checkbox", {
+      exact: true,
+      name: "Approve documents and decisions (Inbox reader)",
+    });
     await expect(tokenApprove).toBeChecked();
     await tokenApprove.click();
     await expect(tokenApprove).not.toBeChecked();
-    await expect(page.getByLabel("Act as you (Inbox reader)")).toBeChecked();
+    for (const [, label] of RESOURCE_SCOPES) {
+      await expect(
+        page.getByRole("checkbox", { exact: true, name: `${label} (Inbox reader)` })
+      ).toBeChecked();
+    }
+    const narrowed = await fetch(new URL("/api/v1/whoami", baseUrl), {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(narrowed.status).toBe(200);
+    expect(await narrowed.json()).toMatchObject({
+      scopes: RESOURCE_SCOPES.map(([scope]) => scope),
+    });
 
     const approvalBody = { expected_edited_at: null, selected: ["Approve"] };
     const refused = await withToken(
@@ -542,8 +592,16 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     expect((await getAsk(seeded.approvalAsk, { login: "alice" })).ask.state).toBe("open");
 
     await page.reload();
-    const tokenApproveAgain = page.getByLabel("Approve and control credentials (Inbox reader)");
+    const tokenApproveAgain = page.getByRole("checkbox", {
+      exact: true,
+      name: "Approve documents and decisions (Inbox reader)",
+    });
     await expect(tokenApproveAgain).not.toBeChecked();
+    for (const [, label] of RESOURCE_SCOPES) {
+      await expect(
+        page.getByRole("checkbox", { exact: true, name: `${label} (Inbox reader)` })
+      ).toBeChecked();
+    }
     await tokenApproveAgain.click();
     await expect(tokenApproveAgain).toBeChecked();
     const approvedNow = await withToken(

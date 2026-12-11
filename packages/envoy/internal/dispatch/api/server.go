@@ -1181,7 +1181,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// name, or an approve-only token on a row the approve list does not name, is refused before
 	// anything the row does: before the row's own scopes, which would name a scope to ask for
 	// where no scope makes the row its to call, or which an approve-only token would pass with its
-	// person's scopes person and approve; before the sign-in check, which would tell it to sign a
+	// resource and approve grants; before the sign-in check, which would tell it to sign a
 	// person in; and before a Dispatch-Login check, an id prefix's lookup, the project and session
 	// checks and the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
 	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
@@ -1510,7 +1510,7 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		// The caller is resolved once a request: the key layer and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		r = cacheResolvedCaller(r, resolvedCaller{actor: actor, human: human})
 		login := strings.TrimSpace(pressed[0])
 		if len(pressed) == 1 && login != "" && human && model.CanonicalLogin(actor.ID) == model.CanonicalLogin(login) {
 			handler(w, r)
@@ -1570,8 +1570,8 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, err
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	// A person at a browser is the person, so their cookie holds every scope and names no agent
-	// that acted for them. The cookie proved the login, so the actor is Proven.
+	// A person at a browser is the person, so the cookie holds the fixed browser grants and
+	// names no agent that acted for them. The cookie proved the login, so the actor is Proven.
 	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, nil
 }
 
@@ -1622,15 +1622,14 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 	return credentialPersonalToken, token
 }
 
-// The two credentials every request of their kind shares. Each is a fact of the deployment
-// rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
-// approve and p0), and the shared token and a service-account token hold none — and the cookie's
-// is on the dashboard's hottest path, so allocating either per request would be waste. Nothing
-// writes a Credential or appends to its Scopes: Holds reads, actScopes copies the slice header
-// onto the act it records, and tokenScopes builds a set of its own.
+// The two credentials every request of their kind shares. A browser's cookie acts as its
+// person and holds the fixed model.BrowserScopes; the shared token and a service-account token
+// act as no person and hold none. The cookie is on the dashboard's hottest path, so allocating
+// either per request would be waste. Nothing writes a Credential or appends to its Scopes:
+// Holds reads, actScopes copies the slice header onto its act, and tokenScopes builds its own set.
 var (
 	scopelessCredential = &model.Credential{}
-	personCredential    = &model.Credential{Scopes: model.Scopes}
+	personCredential    = &model.Credential{ActsAsPerson: true, Scopes: model.BrowserScopes}
 )
 
 // serviceTokenActor authenticates a JWT-shaped bearer as a Kubernetes pod's
@@ -1867,8 +1866,8 @@ func missingScopeError(scope, message string) *apiError {
 // that does not resolve at all answers through writeAuthenticationError, as every gate on this
 // server does.
 //
-// The caller it resolved rides along (resolvedCallerKey), so no layer behind it verifies the
-// same bearer twice or presents the same DPoP proof twice.
+// The caller and the first successfully required scope ride along (resolvedCallerKey), so no
+// layer behind it verifies the same bearer twice or presents the same DPoP proof twice.
 func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor, human, err := s.optionalActor(r)
@@ -1876,15 +1875,18 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
+		var admittedScope string
 		for _, scope := range scopes {
 			if !actor.Credential.Holds(scope) {
 				refuseMissingScope(w, r, scope, fmt.Sprintf(
 					"this request's credential does not hold the %s scope, which this route requires", scope))
 				return
 			}
+			if admittedScope == "" {
+				admittedScope = scope
+			}
 		}
-		handler(w, r.WithContext(context.WithValue(
-			r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})))
+		handler(w, cacheResolvedCaller(r, resolvedCaller{actor: actor, human: human, admittedScope: admittedScope}))
 	}
 }
 
@@ -2086,7 +2088,7 @@ func (s *server) resolvePersonalToken(r *http.Request) *http.Request {
 // behind and the handler read that result.
 func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 	actor, human, err := s.optionalActor(r)
-	return r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human, err: err}))
+	return cacheResolvedCaller(r, resolvedCaller{actor: actor, human: human, err: err})
 }
 
 // asOfGate is the one place a request's as_of query parameter is read: register wraps every row
@@ -2232,13 +2234,11 @@ func queryNamesAsOf(raw string) bool {
 	return false
 }
 
-// actingPerson answers the person a request acts for, on a route gateRouteScopes has already
-// held to the `person` scope. It names no scope of the route's own: the table decides those, and
-// a handler that repeated them could drift from the row it serves. On a row the table gives the
-// `person` scope, the refusal below is a backstop the gate makes unreachable. On the calls whose
-// row declares no scope — `GET /api/v1/issues?pinned=true` (issue_queries.go), a reword of
-// another session's ask (asks.go) and a follow for another session (ask_followers.go) — it is
-// the only check of the scope, and those calls must not lose it.
+// actingPerson answers the person the credential's kind proves it acts as. A route or value
+// gate has already required its scopes, or a handler has passed its own resource check before
+// calling this. This function names no authority of its own: those gates and checks decide it.
+// Its defensive refusal of a credential with no person mark keeps OAUTH_SCOPE_REQUIRED and
+// names the scope the gate required, carried on resolvedCaller.
 //
 // The actor it hands back is the person and not the agent beside them. Every route this opens
 // reads the person from actor.ID (inbox.go, agent_tokens.go, ask_transitions.go), and three
@@ -2246,9 +2246,9 @@ func queryNamesAsOf(raw string) bool {
 // (answerEventsQuery in asks.go), the event broker's notice (events.Broker.Notify) and the
 // approval review read (docs/approval_review.go). A personal token's own actor carries no ID at
 // all and a broker-issued token's is its session, so either would be recorded as somebody else.
-// The person is the cookie caller's own login, and otherwise the owner the credential names,
-// which is the one field every credential that holds a scope carries; the login is canonical
-// (model.CanonicalLogin), the form everything that compares logins compares.
+// The person is the cookie caller's own login, and otherwise the owner the credential names.
+// That identity comes from the credential's kind, never scope membership. The login is
+// canonical (model.CanonicalLogin), the form everything that compares logins compares.
 //
 // The agent is not lost: Act names the credential that acted — its scopes, the personal token it
 // is, the session a broker-issued token proved — so a write records which credential made it and
@@ -2265,14 +2265,13 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	if !actor.Credential.Holds(model.ScopePerson) {
-		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
-			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
+	credential := actor.Credential
+	if credential == nil || !credential.ActsAsPerson {
+		caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+		refuseMissingScope(w, r, caller.admittedScope, fmt.Sprintf(
+			"this request's credential does not act as a person, which this request's %s scope requires", caller.admittedScope))
 		return model.Actor{}, false
 	}
-	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
-	// all.
-	credential := actor.Credential
 	person := actor.ID
 	if actor.Owner != nil {
 		person = *actor.Owner
@@ -2299,13 +2298,13 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 			Scopes:        actScopes(credential),
 		}
 	}
-	// Proven: every credential that holds the person scope proves its person - the cookie its
+	// Proven: every credential marked as acting as a person proves that person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
 	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}, true
 }
 
 // actSessionFromBody records on actor's act the session the request body names, for the
-// person-scope handlers that decode a body actor: an ask's answer and decline (recordAnswer,
+// handlers acting as a person that decode a body actor: an ask's answer and decline (recordAnswer,
 // recordDecline), its reword (rewordAsk), document reviews (recordArtifactReview,
 // createArtifactReviewV2), the issue state (putUserState), an issue mark's write (planMarkWrite)
 // and the follower routes (askFollowerActor). A credential that proved no session of its own -
@@ -2320,7 +2319,7 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 // Only those routes read it: decodeJSON ignores a member the route's input struct does not
 // declare (it logs the member at debug and decodes the rest), so a body actor on any other route
 // is dropped unread and the caller's credential alone decides the act, and four of the mutating
-// rows a person's scope opened are DELETEs with no body at all. A browser's actor names no agent
+// rows a person's credential opens are DELETEs with no body at all. A browser's actor names no agent
 // (act is nil), so there is nothing for a body to name, and its body actor is ignored here as it
 // always was.
 func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -688,7 +690,7 @@ func TestTheConversionWritesAKeepAsTheActorItsEventRecorded(t *testing.T) {
 		t.Fatalf("the decisions document's sections are %v, want the two headings", headings)
 	}
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true,
-		Act: &model.ActorAct{Session: "session-alice", SessionProven: true, Scopes: []string{model.ScopePerson}}}
+		Act: &model.ActorAct{Session: "session-alice", SessionProven: true, Scopes: []string{model.PersonWord}}}
 	recorded, err := json.Marshal(alice)
 	if err != nil {
 		t.Fatal(err)
@@ -1570,6 +1572,258 @@ func TestTheRestoreMovesAnAskWhoseBlockLeftTheDecisionsDocumentSinceItWasRead(t 
 	if spec := issue.latest(issue.spec); !strings.Contains(spec, "#q-doc urgency=") {
 		t.Errorf("the restored spec holds no block of the ask:\n%s", spec)
 	}
+}
+
+// A recorded session's legacy person act and its granular document act identify the same owner.
+// The restore leaves that owner's removals out, and a room version holds the same removals for
+// either act. A messages-only act identifies no remover in either path.
+func TestARestoreCountsAVersionAsItsPersonsWhicheverBuildRecordedItsAct(t *testing.T) {
+	t.Parallel()
+	owner := "dave"
+	session := func(id string, scopes []string) model.Actor {
+		return model.Actor{Kind: "session", ID: id, Owner: &owner, Proven: true,
+			Act: &model.ActorAct{Session: id, SessionProven: true, Scopes: scopes}}
+	}
+	recordings := []struct {
+		name, block string
+		author      model.Actor
+		person      string
+	}{
+		{"legacy", "q-legacy", session("session-legacy", []string{"person"}), "dave"},
+		{"granular", "q-granular", session("session-granular", []string{
+			"inbox", "asks", "messages", "people", "subscribers", "documents", "comments", "credentials", "claims", "results",
+		}), "dave"},
+		{"messages only", "q-messages", session("session-messages", []string{"messages"}), ""},
+	}
+	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
+	order := []string{"q-legacy", "q-granular", "q-messages"}
+	blocks := map[string]string{
+		"q-legacy":   removedRestoreAsk("q-legacy", "Which build recorded the first removal?"),
+		"q-granular": removedRestoreAsk("q-granular", "Which build recorded the second removal?"),
+		"q-messages": removedRestoreAsk("q-messages", "Which drop must the restore undo?"),
+	}
+	spec := func(kept ...string) string {
+		markdown := head
+		for _, id := range order {
+			if slices.Contains(kept, id) {
+				markdown += blocks[id]
+			}
+		}
+		return markdown
+	}
+
+	t.Run("versionPerson", func(t *testing.T) {
+		for _, test := range recordings {
+			t.Run(test.name, func(t *testing.T) {
+				person, author := versionPerson([]model.Actor{test.author}, "")
+				wantAuthor := model.Actor{}
+				if test.person != "" {
+					wantAuthor = test.author
+				}
+				if person != test.person || !reflect.DeepEqual(author, wantAuthor) {
+					t.Errorf("versionPerson(%+v) = %q, %+v, want %q, %+v",
+						test.author, person, author, test.person, wantAuthor)
+				}
+				if person, author := versionPerson([]model.Actor{test.author}, "dave"); person != "" || !reflect.DeepEqual(author, model.Actor{}) {
+					t.Errorf("versionPerson with dave excluded = %q, %+v, want no person or author", person, author)
+				}
+			})
+		}
+		t.Run("browser and excluded answerer", func(t *testing.T) {
+			browser := model.Actor{Kind: "user", ID: "carol"}
+			if person, author := versionPerson([]model.Actor{browser}, ""); person != "carol" || !reflect.DeepEqual(author, browser) {
+				t.Errorf("versionPerson of a browser author = %q, %+v, want carol, %+v", person, author, browser)
+			}
+			if person, author := versionPerson([]model.Actor{browser}, "carol"); person != "" || !reflect.DeepEqual(author, model.Actor{}) {
+				t.Errorf("versionPerson with the browser's answerer excluded = %q, %+v, want no person or author", person, author)
+			}
+			for _, test := range recordings {
+				if person, author := versionPerson([]model.Actor{test.author, browser}, "dave"); person != "carol" || !reflect.DeepEqual(author, browser) {
+					t.Errorf("versionPerson of %s then a browser, with dave excluded = %q, %+v, want carol, %+v",
+						test.name, person, author, browser)
+				}
+			}
+		})
+	})
+
+	t.Run("stored versions and restore", func(t *testing.T) {
+		ctx := context.Background()
+		issue := newRestoreIssue(t, spec(order...))
+		asked := map[string]string{}
+		for _, id := range order {
+			asked[id] = issue.answer(issue.spec, id, "The answer to "+id+".")
+		}
+		versions := map[string]int{}
+		versionEvents := map[string]int64{}
+		for index, test := range recordings {
+			// An upload can be followed by a settlement version that keeps the answered state of
+			// its remaining asks. The upload itself is the version that drops this block.
+			number := latestVersionNumber(t, issue.service, issue.spec) + 1
+			issue.replace(issue.spec, spec(order[index+1:]...))
+			versions[test.block] = number
+			versionEvents[test.block] = asThePreviousBuild(t, issue.database, issue.key, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+				if _, err := tx.Exec(ctx, `
+					update artifact_versions set authors = jsonb_build_array($3::jsonb)
+					where artifact_id = $1 and number = $2
+				`, issue.spec, number, actorJSON(t, test.author)); err != nil {
+					return model.Event{}, fmt.Errorf("record the %s author of version %d: %w", test.name, number, err)
+				}
+				return model.Event{Type: "artifact.version", Actor: test.author, Payload: map[string]any{
+					"artifact_id": issue.spec, "name": "spec.md", "version": map[string]any{"number": number},
+				}}, nil
+			})
+		}
+		for _, id := range order {
+			if held := heldRemovalsOf(t, issue, asked[id]); len(held) != 0 {
+				t.Fatalf("the recorded drop of %s holds removals %+v before the restore, want none", id, held)
+			}
+		}
+
+		work, err := graphcensus.ReadRestoreWork(ctx, issue.database.Pool)
+		if err != nil {
+			t.Fatalf("read the restore's work: %v", err)
+		}
+		byAsk := map[string]graphcensus.RestoreWork{}
+		for _, item := range work {
+			byAsk[item.Ask] = item
+		}
+		if len(work) != 3 || len(byAsk) != 3 {
+			t.Fatalf("the finder reads %+v, want the three dropped asks", work)
+		}
+		specKey := issue.refKey(issue.spec)
+		wantDeclined := map[string]bool{"q-legacy": true, "q-granular": true, "q-messages": false}
+		for _, id := range order {
+			item, found := byAsk[asked[id]]
+			if !found || item.Shape != graphcensus.RestoreReturns || item.Issue != issue.key ||
+				item.BlockID != id || item.Spec != specKey || item.Address != specKey+"#"+id {
+				t.Fatalf("the finder reads %+v for %s, want ask %s returning to %s#%s", item, id, asked[id], specKey, id)
+			}
+			declined, err := ReturnDeclined(ctx, issue.database.Pool, item)
+			if err != nil {
+				t.Fatalf("judge the return of %s: %v", id, err)
+			}
+			if declined != wantDeclined[id] {
+				t.Errorf("ReturnDeclined(%s) = %t, want %t", id, declined, wantDeclined[id])
+			}
+		}
+
+		result := issue.run(false)
+		wantRestored := []RestoredAsk{{
+			Ask: asked["q-messages"], Shape: graphcensus.RestoreReturns,
+			To: specKey + "#q-messages", Read: restoreReadNoPerson,
+		}}
+		if !reflect.DeepEqual(result.Restored, wantRestored) {
+			t.Errorf("the restore wrote back %+v, want %+v", result.Restored, wantRestored)
+		}
+		declined := map[string]DeclinedAsk{}
+		for _, ask := range result.Declined {
+			declined[ask.Ask] = ask
+		}
+		want := map[string]DeclinedAsk{
+			asked["q-legacy"]:   {Ask: asked["q-legacy"], Person: "dave", Version: versions["q-legacy"]},
+			asked["q-granular"]: {Ask: asked["q-granular"], Person: "dave", Version: versions["q-granular"]},
+		}
+		if len(result.Declined) != 2 || !reflect.DeepEqual(declined, want) {
+			t.Errorf("the restore declined %+v, want %+v", result.Declined, want)
+		}
+		tree, err := pmdoc.ParseRendering(issue.latest(issue.spec))
+		if err != nil {
+			t.Fatalf("read the restored spec: %v", err)
+		}
+		for _, id := range order {
+			if present := askBlockIn(tree, id) != nil; present != (id == "q-messages") {
+				t.Errorf("the restored spec holds block %s: %t, want %t", id, present, id == "q-messages")
+			}
+			if block, document := issue.askRow(asked[id]); block != id || document != issue.spec {
+				t.Errorf("ask %s names block %s of %s, want %s of the spec %s", asked[id], block, document, id, issue.spec)
+			}
+			held := heldRemovalsOf(t, issue, asked[id])
+			if id == "q-messages" {
+				if len(held) != 0 {
+					t.Errorf("the messages-only drop left removals %+v, want none", held)
+				}
+				continue
+			}
+			if len(held) != 1 || held[0].FromKind != graphstore.KindAsk || held[0].FromID != asked[id] ||
+				held[0].Kind != graphstore.TupleRemovedBy || !held[0].Asserted ||
+				held[0].ToKind != graphstore.KindPerson || held[0].ToID != "dave" ||
+				held[0].SourceEvent != versionEvents[id] {
+				t.Errorf("ask %s (%s) holds removals %+v, want one asserted to dave under event %d of version %d",
+					asked[id], id, held, versionEvents[id], versions[id])
+			}
+		}
+	})
+
+	t.Run("room removals", func(t *testing.T) {
+		for _, test := range recordings {
+			t.Run(test.name, func(t *testing.T) {
+				issue := newRestoreIssue(t, spec(order...))
+				asked := map[string]string{}
+				for _, id := range order {
+					asked[id] = issue.answer(issue.spec, id, "The answer to "+id+".")
+				}
+				before := latestVersionNumber(t, issue.service, issue.spec)
+				browserReplaceText(t, issue.service, issue.spec, spec("q-messages"), test.author)
+				live := liveTree(t, issue.service, issue.spec)
+				if version := latestVersionNumber(t, issue.service, issue.spec); version != before {
+					t.Fatalf("the room deletion wrote version %d, want %d: its settlement has not run", version, before)
+				}
+				for _, id := range order {
+					if present := askBlockIn(live, id) != nil; present != (id == "q-messages") {
+						t.Fatalf("the live room holds block %s: %t, want %t", id, present, id == "q-messages")
+					}
+				}
+
+				var held graphstore.Uncaused
+				if err := joinedWrite(issue.service, func(ctx context.Context) error {
+					tx, _ := txFromContext(ctx)
+					if err := holdRoomRemovals(ctx, tx, issue.spec, live, []model.Actor{test.author}); err != nil {
+						return err
+					}
+					held = removalsOf(ctx, issue.spec)
+					return nil
+				}); err != nil {
+					t.Fatalf("hold the room's removals for the %s act: %v", test.name, err)
+				}
+				want := map[string]string{}
+				var wantPeople []string
+				if test.person != "" {
+					want[asked["q-legacy"]] = "dave"
+					want[asked["q-granular"]] = "dave"
+					wantPeople = []string{"dave"}
+				}
+				got := map[string]string{}
+				for _, removal := range held.Tuples {
+					got[removal.FromID] = removal.ToID
+					if removal.FromKind != graphstore.KindAsk || removal.Kind != graphstore.TupleRemovedBy ||
+						removal.ToKind != graphstore.KindPerson || !removal.Asserted || removal.At.IsZero() ||
+						removal.SourceEvent != graphstore.NoEvent || !reflect.DeepEqual(removal.Who, test.author) {
+						t.Errorf("the room holds removal %+v, want an asserted ask removal by %+v held for its version's event", removal, test.author)
+					}
+				}
+				if len(held.Tuples) != len(want) || !reflect.DeepEqual(got, want) {
+					t.Errorf("the %s act holds removals %v, want %v for q-legacy and q-granular only", test.name, got, want)
+				}
+				var people []string
+				for _, person := range held.Nodes {
+					people = append(people, person.ID)
+					if person.Kind != graphstore.KindPerson || person.MadeAt.IsZero() ||
+						person.SourceEvent != graphstore.NoEvent || !reflect.DeepEqual(person.MadeBy, test.author) {
+						t.Errorf("the room holds person node %+v, want the owner recorded by %+v", person, test.author)
+					}
+				}
+				if !slices.Equal(people, wantPeople) {
+					t.Errorf("the %s act holds person nodes %v, want %v", test.name, people, wantPeople)
+				}
+				for _, id := range order {
+					if block, document := issue.askRow(asked[id]); block != id || document != issue.spec {
+						t.Errorf("the held removal's ask %s names block %s of %s, want %s of the spec %s",
+							asked[id], block, document, id, issue.spec)
+					}
+				}
+			})
+		}
+	})
 }
 
 // A person who deletes an answered ask's block from the decisions document while the step runs

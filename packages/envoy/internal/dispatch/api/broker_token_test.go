@@ -1436,7 +1436,7 @@ func TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite(t *testing.T) {
 		call func() *httptest.ResponseRecorder
 	}{
 		{"a personal token", func() *httptest.ResponseRecorder {
-			return agentRequest(t, rig.handler, http.MethodGet, "/api/v1/whoami", nil, personalTokenHolding(t, rig.database, model.ScopePerson))
+			return agentRequest(t, rig.handler, http.MethodGet, "/api/v1/whoami", nil, personalTokenHolding(t, rig.database, credentialResourceScopes()...))
 		}},
 		{"the deployment's shared token", func() *httptest.ResponseRecorder {
 			return agentRequest(t, rig.handler, http.MethodGet, "/api/v1/whoami", nil, "agent-token")
@@ -1865,7 +1865,7 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 		readOnly                bool
 		cut                     time.Time
 	}
-	personOnly := []string{model.ScopePerson}
+	personOnly := credentialResourceScopes()
 	want := map[string]identity{
 		"pod-entry":                     {owner: &ada, project: &acme, readOnly: true},
 		"pod-entry-no-person":           {service: &account, readOnly: true},
@@ -1883,8 +1883,8 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 	writer := answers["machine-login"]
 	writer.ProjectScope, writer.Scope = ciphertoken.ProjectScopePerson, ""
 	rows := map[string]ciphertoken.Introspection{"the machine login's token with no read": writer}
-	// The same token without read writes: it holds the person scope alone, as every broker token
-	// that acts for its person does (brokerPersonScopes), and it is not read-only.
+	// The same token without read writes: it holds all ten resource scopes, as an ordinary
+	// person-scoped broker token does (brokerPersonScopes), and it is not read-only.
 	want["the machine login's token with no read"] = identity{owner: &ada, scopes: personOnly}
 	maps.Copy(rows, answers)
 

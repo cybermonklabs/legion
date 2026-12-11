@@ -2580,7 +2580,7 @@ export class DispatchClient {
    *  own order (the owning issue's priority, then whose turn it is, then the latest activity),
    *  which no reader re-sorts. `me` is the caller, and keeps the rows waiting on them: asks
    *  explicitly addressed to them and asks without an explicit recipient whose issue or project
-   *  assigns them. This is what the Inbox page shows by default. The route reads the caller's `person`
+   *  assigns them. This is what the Inbox page shows by default. The route reads the caller's `inbox`
    *  scope and refuses a credential without it with 403 OAUTH_SCOPE_REQUIRED. */
   async inbox(assignee: string, read: AsOfRead = {}): Promise<InboxRow[]> {
     return this.#read(["api", "v1", "inbox"], { assignee }, read);
@@ -2590,7 +2590,7 @@ export class DispatchClient {
    *  a thread they wrote in that somebody else has written in since, and a one-off message they
    *  sent an agent session that it answered — newest reply first, in the server's own order,
    *  which no reader re-sorts. No `limit` is asked for, so the answer holds every row. The route
-   *  reads the caller's own `person` scope and refuses a credential without it with 403
+   *  reads the caller's own `inbox` scope and refuses a credential without it with 403
    *  OAUTH_SCOPE_REQUIRED, as the Inbox does. */
   async myReplies(): Promise<MyRepliesResponse> {
     return this.#json("GET", ["api", "v1", "me", "replies"], undefined, { kind: "reply,agent" });
@@ -2600,7 +2600,7 @@ export class DispatchClient {
    *  decide, then the expired ones nobody has dismissed (each row's `state`, `pending` or
    *  `expired`; none from an older broker, which is pending), relayed from the secrets broker, or
    *  null from a Dispatch that has no broker configured, which is an ordinary deployment rather
-   *  than a failure. `me` is the only approver the route takes. It needs the same `person` scope
+   *  than a failure. `me` is the only approver the route takes. It needs the same `inbox` scope
    *  the Inbox does. */
   async credentialPending(): Promise<CredentialPendingResponse | null> {
     return this.#json("GET", ["api", "v1", "credential-requests"], undefined, { approver: "me" });
@@ -2631,7 +2631,7 @@ export class DispatchClient {
   }
 
   /** `DELETE /api/v1/projects/{key}/proven-sessions`: turn the project's proven-sessions setting
-   *  off. The route needs the person scope, so a credential without it is 403
+   *  off. The route needs the people scope, so a credential without it is 403
    *  OAUTH_SCOPE_REQUIRED, a token scoped to another project included, and its writer is the
    *  person the credential acts for. It answers the project as `listProjects` lists it. A token
    *  scoped to one project is 403 PROJECT_SCOPE for a project that does not exist and for a
@@ -2761,7 +2761,7 @@ export class DispatchClient {
   /** `PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: name `repo` (`owner/name`) a spec
    *  source of the project, read from `branch`, or move it to that branch. A source stays on until
    *  it is removed. 409 SOURCE_ACCESS when the GitHub App cannot read `repo` or `branch` is not
-   *  one of its branches; a move to another branch needs the person scope (403
+   *  one of its branches; a move to another branch needs the people scope (403
    *  OAUTH_SCOPE_REQUIRED otherwise). */
   async putSpecSource(
     project: string,
@@ -2777,7 +2777,7 @@ export class DispatchClient {
   }
 
   /** `DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: remove `repo` from the
-   *  project's spec sources; 404 SOURCE_NOT_FOUND when it is none. The route needs the person
+   *  project's spec sources; 404 SOURCE_NOT_FOUND when it is none. The route needs the people
    *  scope, so a credential without it is 403 OAUTH_SCOPE_REQUIRED, and its writer is the person
    *  the credential acts for. */
   async deleteSpecSource(project: string, repo: string): Promise<void> {
@@ -2792,7 +2792,7 @@ export class DispatchClient {
   /**
    * `POST /api/v1/asks/{id}/answer`: records the answer of the person the credential names to an
    * open ask (`answerAsk` in packages/envoy/internal/dispatch/api/ask_transitions.go). The route
-   * needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and takes the person from the
+   * needs the asks scope (403 OAUTH_SCOPE_REQUIRED otherwise), and takes the person from the
    * credential; the body's session actor names the agent that made the answer. A body must carry
    * `expected_edited_at`, the question's `edited_at` the caller read, null for a question nobody
    * edited: a question edited since is refused 409 ASK_EDITED, and nothing is recorded.
@@ -2984,8 +2984,8 @@ export class DispatchClient {
    * Records that one stored result is wrong, with the reason, and answers the retraction. The
    * result itself is neither changed nor deleted: a reader of the results sees the result and
    * its retraction together. The session that recorded the result, a session holding the
-   * Dispatch claim of the issue it was recorded on, and a caller whose credential carries a
-   * person may each retract it.
+   * Dispatch claim of the issue it was recorded on, and a caller whose credential holds the
+   * results scope may each retract it.
    */
   async retractResult(
     resultID: string,
@@ -3111,8 +3111,8 @@ export class DispatchClient {
 
   /**
    * `POST /api/v1/agents/{session_id}/messages`: one message into a session's own conversation,
-   * which belongs to no issue. The route is the person's, so the credential must hold the
-   * `person` scope. It answers once the message's first delivery attempt has settled, with that
+   * which belongs to no issue. The credential must hold the `messages` scope.
+   * It answers once the message's first delivery attempt has settled, with that
    * attempt on the message.
    */
   async agentMessage(sessionId: string, input: CreateAgentMessageInput): Promise<Message> {

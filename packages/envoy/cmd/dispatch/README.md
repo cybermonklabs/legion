@@ -65,8 +65,10 @@ The live socket (`GET /ws/live`) re-resolves its caller every heartbeat from the
 the upgrade's proof authenticated it and cannot be presented a second time.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
-A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
-A Dispatch sign-in holds the scopes its person approved: `person` and `p0`, each where its person ticked it, possibly neither.
+A broker-issued token with project scope `person` that acts for its person holds the ten resource scopes `inbox`, `asks`, `messages`, `people`, `subscribers`, `documents`, `comments`, `credentials`, `claims` and `results` in Dispatch (`brokerTokenActor`).
+A confirmed box sign-in also holds `approve`.
+A Dispatch sign-in holds those ten resource scopes where its person approved the broker's consent word `person`, and independently holds `p0` where its person ticked it, possibly neither.
+The credential's type decides whom it acts as; these scopes decide what it may do.
 Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`.
 A Legion daemon's own token holds `legion-status` alone (below).
 Every other broker token holds no OAuth scope except the limited tokens described below.
@@ -89,14 +91,14 @@ There, such a process can approve a machine login or a `dispatch login` sign-in.
 The broker spends the approve-only token through its proxy and never releases it to the box.
 
 The scope gate (`gateRouteScopes`) runs before the handler and before Dispatch relays anything to the broker.
-For a route that needs both `person` and `approve`, it refuses a token holding only `person` with `403 OAUTH_SCOPE_REQUIRED` naming `approve`.
-It names `person` instead when the token lacks that scope, for example a Dispatch sign-in's token holding `p0` alone.
+A route that needs `approve` needs that scope alone and refuses a token without it with `403 OAUTH_SCOPE_REQUIRED` naming `approve`.
+A resource route names its required scope instead, such as `inbox` for the Inbox; a Dispatch sign-in's token holding `p0` alone holds none of the resource scopes.
 A read-only token is refused first with `403 READ_ONLY_TOKEN` (below).
-The initial gate on `POST /api/v1/asks/{id}/answer` and `PUT /api/v2/asks/{id}/state` with `answered` needs only `person`.
+The initial gate on `POST /api/v1/asks/{id}/answer` and `PUT /api/v2/asks/{id}/state` with `answered` needs only `asks`.
 The transaction (`recordAnswer`) reads the ask's kind before it checks `approve`.
 On an approval ask, it refuses a token that lacks `approve` with `403 OAUTH_SCOPE_REQUIRED` and leaves the request open.
-A person can make these calls from a browser session or with a personal token they gave `approve`.
-A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
+Answering an approval ask therefore needs both `asks` and `approve`, whether through a browser session or a personal token.
+A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` alone because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token without `approve` is refused it too.
 
 Dispatch answers a confirmed box sign-in's token `403 BROWSER_SIGN_IN_REQUIRED` on the following credential routes.
 
@@ -130,9 +132,9 @@ Keeping P0, lowering it, priorities `1` to `3` and a move that leaves each resol
 If no exception applies, Dispatch refuses a credential without `p0` with `403 OAUTH_SCOPE_REQUIRED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"`.
 This refusal precedes the refusals that read the stored issue, such as `409 ISSUE_CLOSED`, and changes no issue field or event.
 A close whose priorities move between the `PATCH`'s first read and its owner's lock can settle the issue's documents and is then refused (`PATCH /api/v1/issues/{key}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-A person's browser sign-in holds `person`, `approve` and `p0`.
+A person's browser sign-in holds the ten resource scopes above, `approve` and `p0`.
 A personal token holds `p0` only where its maker gave it, at the mint or at a later change of its scopes, and may hold it alone.
-A mint that names no scopes gives every scope its maker holds except `p0`, for a browser and for a token alike.
+A mint that names no scopes uses the fixed default list `inbox`, `asks`, `messages`, `people`, `subscribers`, `documents`, `comments`, `credentials`, `claims`, `results` and `approve`, intersected with the scopes its maker holds, for a browser and for a token alike.
 While the release that brings `p0` rolls, a server of the release before gives a mint that names no scopes its caller's whole set, so such a mint by a token that holds `p0` gives the new token `p0` too: no credential gets a scope its maker does not hold, and this ends when the last server of the release before stops.
 A Dispatch sign-in's broker-issued token holds `p0` only where its person ticked it on the machine-login page, which starts it unticked.
 No other broker-issued token, and no shared token or service-account token, holds `p0`.
@@ -141,7 +143,7 @@ A read-only token is any token that holds `read`, and it may only read.
 The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`): that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.
 The broker also narrows any trade that asks for `read`, but a result entry's, which it refuses `invalid_scope` (a results token below is never narrowed): that token keeps the session, the person or the service, and the projects the same trade would have named, under the narrowed project scope `read-named`, `read-person` or `read-none`, and it may carry a cut (`as_of`), the past time it reads at.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesReadOnly` set, so Dispatch accepts such a token and marks its credential read-only (`model.Credential.ReadOnly`), with its cut (`model.Credential.Cut`).
-A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
+A `read-person` token that names its person holds the ten resource scopes above in Dispatch, never `approve` or `p0`, and remains read-only; every other read-only broker token holds no Dispatch OAuth scope.
 A personal token minted with `read` is read-only too (`POST /api/v1/me/agent-tokens` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 Dispatch serves a read-only token on the reads of its read class and on the caller-introspection routes (below), and on no other route.
 Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes nothing but the record of the token's use, the caches Dispatch rebuilds from what it holds, and a search's own record (Search, below), or a GET that writes.
@@ -211,7 +213,7 @@ Where the broker serves the approve capability, a box session trades its sign-in
 The broker's proxy replaces the placeholder with the token, which is bound to the broker pod's own key.
 The proxy never releases the token to the box.
 It holds the OAuth scope `approve` alone and the project scope `person`, and names a person and a session and no service and no project.
-`brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesApproveOnly` set, so Dispatch accepts such a token as its person with the scopes `person` and `approve`, never `p0`, and marks its credential approve-only (`model.Credential.ApproveOnly`).
+`brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesApproveOnly` set, so Dispatch accepts such a token as its person with the ten resource scopes above and `approve`, never `p0`, and marks its credential approve-only (`model.Credential.ApproveOnly`).
 Dispatch serves it on the routes its approve list names, the routes whose declaration states `ApproveOnly` (`routeDecl.ApproveOnly`, in each route's file under `internal/dispatch/api`, which `approveList` in `approve_policy.go` reads): every route that needs `approve` less the mint and the change of a personal token (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`), whose token would be an approve credential on the box, and with the answer of an approval request.
 Each route on the list is an `/api/v1` route.
 On `/api/v2`, the token may call the caller-introspection routes (below) and the successor of each listed route, so the list is written once and the two versions cannot drift.
@@ -251,7 +253,7 @@ Its project scope is one of two:
 A `named` job's token sets `Actor.Project`, so the project check below judges its writes as it judges a person's named token for the same project: both write another project's objects as a credential that names no project does, except an object of a private project that the token does not name, which gets the answer of a target that does not exist, and both are refused a write that belongs to the deployment with `403 PROJECT_SCOPE_DEPLOYMENT`.
 A `public` job's token names no one project, so the project check holds it to none: it writes wherever Dispatch's own rules let a token that names no project write, a write that belongs to the deployment included.
 The private projects of its list limit no write at this release.
-It holds no OAuth scope, so every route whose `scopes` name `person` or `approve` refuses it `403 OAUTH_SCOPE_REQUIRED` at its scope gate.
+It holds no OAuth scope, so every route with a nonempty `scopes` list refuses it `403 OAUTH_SCOPE_REQUIRED` at its scope gate.
 With `DISPATCH_LEGION_STATUS_SCOPE` on, a job's token, `named` or `public`, holds neither `person` nor `legion-status`, so Dispatch refuses it a Legion issue's status write, the removal of its `legion` label and the move after which it is no longer a Legion issue, with `403 LEGION_STATUS_SCOPE_REQUIRED`, as it refuses every credential that holds neither (below).
 The sign-in check below lets it write, and Dispatch records each write under the token's session, for its service, and under no person.
 `GET /api/v1/whoami` answers it with `owner` null, `service` its identity, `session` its session, `scopes` `[]`, `project` its one project for a `named` token and null for a `public` one, and `project_scope` `named` or `public`, which tells it from a machine's token, whose `project_scope` is `person` and whose every write the sign-in check refuses.
@@ -335,7 +337,7 @@ Its reads are untouched: the machine reads everything its session may read, and 
 A broker token that names a person, a job's token and every other credential pass this check.
 A broker token that names a service, no person and no project under the project scope `named` passes it too, where before this release it was refused `401 BROKER_TOKEN_NOT_A_SESSION`: the broker mints it from a `BROKER_EXCHANGE_ACCOUNTS` entry that names no person and no project (`<service account>==`), its service is that account, and each of its writes is recorded as the token's session acting for the account and for no person.
 Every verifier admits that shape only when its service is a Kubernetes account (`system:serviceaccount:<namespace>:<name>`) and it holds no OAuth scope, as the broker mints it.
-Such a token holds no OAuth scope, so a route that needs `person` or `approve` refuses it `403 OAUTH_SCOPE_REQUIRED`, and so does a write that needs `p0` (above).
+Such a token holds no OAuth scope, so a route that needs a resource scope or `approve` refuses it `403 OAUTH_SCOPE_REQUIRED`, and so does a write that needs `p0` (above).
 `GET /api/v1/whoami` answers `sign_in_required` from the same decision this check makes: true for a machine nobody has signed in on whose token may write, and false for every other credential, a job's token and this account token and every read-only token among them.
 A read-only token may name a service and no person, as an account entry's token narrowed to reading does.
 The limited-token gate refuses it with `403 READ_ONLY_TOKEN` before the write layers except on a caller-introspection `POST`, where the token can reach those layers and `signInRequired` returns false.
@@ -5759,8 +5761,8 @@ The report prints a `kind=asks` and a `kind=ask_followers` line, and `remaining=
 These two passes, after the object nodes, are also the first phase of the decisions step, which every process runs at boot before it serves and stops its boot on a failure, and again on its own tick while a row stands unmarked (`docs.DecisionStep`).
 The step's second phase catches up the `ask.*` events a process of another build appends during a roll, on each tick while `processes.Live` lists one, once more after, and again after a pass on which an ask failed; it reads, under the ask's owner row and its row, the events the ask gained after the pass read the window, so it never writes an older answer over a newer one.
 The step's third phase, once `processes.Live` lists no process of another commit, rewrites each list of gated steps holding `decisions` without it (a list of `decisions` alone becomes `[spec]`), and then, for each issue that holds a decisions document (`decisions_documents()`, migration `20261117093337`) or an answered ask whose block left its spec (`graphcensus.ReadRestoreWork`), oldest first and in one transaction each, restores those asks and moves every ask block of the decisions document, open, answered or settled, into the spec's `## Decisions` part, converts every section of the decisions document into a decision, a reading or a rule's deletion, writes one `moved_to` tuple for each move, and retires the document once it holds no section and no ask block (`docs.RetireDocument`); a failure on one issue rolls that issue back, is logged, and is tried again at the next tick.
-A person's removal of an answered ask stays: a person's own write that drops or retypes the block of an answered ask (a browser's person, or a credential holding the person scope) records one `removed_by` tuple from the ask's node to that person under the version's event, and the restore leaves out every ask whose newest `removed_by` asserts.
-Before it writes back any other ask whose block left the spec, the restore reads the spec's version that left the block out — the lowest above the newest whose stored text holds the ask's block — and declines the ask where that version's authors name a person or an agent whose recorded act holds the person scope, recording a `removed_by` to that person under that version's event; a version a session with no such act wrote, one with no author, or a block no version held is restored.
+A person's removal of an answered ask stays: a person's own write that drops or retypes the block of an answered ask (a browser's person, or a credential holding `documents`) records one `removed_by` tuple from the ask's node to that person under the version's event, and the restore leaves out every ask whose newest `removed_by` asserts.
+Before it writes back any other ask whose block left the spec, the restore reads the spec's version that left the block out — the lowest above the newest whose stored text holds the ask's block — and declines the ask where that version's authors name a person or an agent whose recorded act holds `person` or `documents` (`versionPerson`), recording a `removed_by` to that person under that version's event; a version a session with no such act wrote, one with no author, or a block no version held is restored.
 The ask's answerer is no remover in the one version that first holds her answer — the version written after the answer's time whose previous version was written before it, which the release before credited to her for writing the answer into the block — and in every later version she counts as any person does.
 A block in the decisions document moves into the spec whoever put it there.
 A section that cites an answered ask a person removed is deleted by its own rule: no reading is written, its words stay in the document's versions, and its heading takes one `moved_to` tuple to the ask's own node, so a citation of the heading answers the ask.
@@ -6600,7 +6602,7 @@ A read of the run's own address answers the same as the node's `frames`: the one
 A person's Rewrite of an open question and Define of words they selected (`internal/dispatch/api/ask_rewrite.go` and `definitions.go`) call the component's Rewrite and Define (`internal/dispatch/reviewer`) with the model group `DISPATCH_REWRITE_DEFINE_MODEL_*` and the rule sets of `DISPATCH_REVIEWER_RULES`.
 `writing_settings.go` reads their settings at boot and refuses a value it cannot use, naming the setting; it calls nothing and reads no file.
 Both are on whenever the model group is set, because a person chooses to use them; with it unset their routes answer `503` (`REWRITE_NO_MODEL`, `DEFINE_NO_MODEL`).
-The Rewrite and Define routes need the `person` scope; the reader's words route does not, since an agent's token reads it.
+The Rewrite and Define routes need the `asks` scope; the reader's words route does not, since an agent's token reads it.
 
 The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) lists the Rewrite, Define and reader's words routes.
 `internal/dispatch/api/ask_rewrite.go` and `definitions.go` describe their writes and side questions.
@@ -7099,7 +7101,7 @@ It runs inside the read-only gate, and outside the row's scopes, the prefix laye
 On a route of kind answers it reads the database's `now()` once, and refuses a cut later than that time.
 It resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
 The route then runs its present statements under the cut (`asof.WithCut`), and the store binds each statement to the cut (`store.Pool` and `asof.Bind`, `internal/dispatch/store/README.md`).
-So a read at a cut applies the filters, the joins, the order and the pages of the read at the present, and the `person` scope holds it in the same way.
+So a read at a cut applies the filters, the joins, the order and the pages of the read at the present, with the same scope requirements.
 Each statement that the shared pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
 The database holds each of them to reading too: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
@@ -7668,9 +7670,9 @@ Each item below names a status and code, then its meaning.
 
 - `409 ANSWERED_ASK_KEPT`
 
-  A document write that is not a person's own would take the block of an answered ask out of its document, or retype that block (`docs.ErrAnsweredAskKept`).
-  A person's own write is one at a browser, or one through a credential of theirs that holds the `person` scope;
-  any other - an agent's session, a pod's service account, the deployment's shared token - is refused, and nothing of it is written.
+  A document write would take the block of an answered ask out of its document, or retype that block, and the credential lacks `documents` (`docs.ErrAnsweredAskKept`).
+  A browser's credential holds `documents`; any other credential needs that scope too.
+  Without it the write is refused, and nothing of it is written.
   The message names each such ask's node (`dispatch://KEY/ask/<id>`), quotes its question, and names its block's address and, for a retype, the type the write gave it.
   An edit (`POST /edits` and its slug variants) is held to it for the blocks its batch drops or retypes itself, and an upload of a new version for every answered ask whose block the version leaves out or retypes.
   A write that also drops the block of an open ask is `400 INVALID_ASK_BLOCK` first.

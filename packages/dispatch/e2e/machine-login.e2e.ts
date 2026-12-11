@@ -209,6 +209,85 @@ test("the machine-login page finds a pending login by its typed code and Approve
   });
 });
 
+test("a Dispatch sign-in explains the ten resource scopes and submits the broker words person and p0", async ({
+  browser,
+}) => {
+  await withAlice(browser, async (page) => {
+    const signIn: RecordResponse = {
+      ...pendingLogin,
+      dispatch_scopes: ["person", "p0"],
+      expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+      identifiers: ["scope-client.example.com"],
+      record_id: "record-dispatch-signin",
+    };
+    await setMachineLogins([{ code: "WXYZ-4321", record: signIn }]);
+    expect(await fakeBrokerDecisions()).toEqual([]);
+
+    await page.goto("/credentials/machine");
+    await page.getByLabel("Code shown on the machine").fill(typedCode);
+    await page.getByRole("button", { name: "Look up" }).click();
+    await expect(page.getByText("Dispatch sign-in", { exact: true })).toBeVisible();
+    await expect(page.getByText("scope-client.example.com", { exact: true })).toBeVisible();
+    const consent = page.getByRole("group", { name: "What this session or tool may do" });
+    await expect(consent.getByRole("checkbox")).toHaveCount(2);
+    await expect(consent.locator("label")).toHaveText(["Dispatch actions", "Set P0"]);
+    const person = consent.getByRole("checkbox", { exact: true, name: "Dispatch actions" });
+    const p0 = consent.getByRole("checkbox", { exact: true, name: "Set P0" });
+    await expect(person).toBeChecked();
+    await expect(p0).not.toBeChecked();
+
+    // These meanings are the page's own contract; the fake broker supplies only scope words.
+    const resourceMeanings = [
+      "Read your Inbox, your answers, your replies, your reviews and the credential requests that wait on you, and keep your read marks, pins, snoozes and dismissals.",
+      "Answer and decline asks as you, give an ask to another person, reword or follow another session's ask, ask what an ask's words mean, and have an ask reworded.",
+      "Send direct messages and broadcasts to sessions as you, read any session's direct conversations, watch a session's live view, stop a session's turn, and correct and delete your own messages.",
+      "Read a person's page, read and set each project's default assignee, turn off a project's proven sessions, and remove a project's spec source or move it to another branch.",
+      "Remove another session's subscription to an issue or a document.",
+      "Rebuild a document's history, settle or move any proposal, remove a lens, finding, risk or constraint, and remove or retype an answered ask's block.",
+      "Correct and delete your own comments.",
+      "List your credential grants, machine logins, sign-ins, credential capabilities and personal tokens.",
+      "Take an issue's claim from a live holder, and release another holder's claim.",
+      "Retract a check result that another session recorded.",
+    ];
+    await expect(
+      person.locator("..").locator("..").getByText(resourceMeanings.join(" "), { exact: true })
+    ).toBeVisible();
+    await expect(
+      p0
+        .locator("..")
+        .locator("..")
+        .getByText("Makes work P0: sets P0, or moves, clears or files work under a P0 issue.", {
+          exact: true,
+        })
+    ).toBeVisible();
+
+    await p0.check();
+    await expect(person).toBeChecked();
+    const deciding = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/api/v1/credential-requests/${signIn.record_id}/approve` &&
+        response.request().method() === "POST"
+    );
+    await page.getByRole("button", { name: "Approve", exact: true }).click();
+    expect((await deciding).status()).toBe(200);
+    await expect(
+      page.getByText(
+        "Approved. scope-client.example.com is signed in to Dispatch with Dispatch actions, Set P0.",
+        { exact: true }
+      )
+    ).toBeVisible();
+    expect(await fakeBrokerDecisions()).toEqual([
+      {
+        action: "approve",
+        browserHeader: "true",
+        recordId: signIn.record_id,
+        scopes: ["person", "p0"],
+      },
+    ]);
+  });
+});
+
 // R7 of dispatch://INFRA-958: a broker started with no BROKER_MACHINE_LOGIN_URL serves no device
 // grant, so no machine ever prints a code and Dispatch serves no page to type one into. Dispatch
 // cannot reach the broker from a browser, so it relays that one fact out of the broker's RFC

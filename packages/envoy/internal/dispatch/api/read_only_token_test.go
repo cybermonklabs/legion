@@ -175,22 +175,21 @@ func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller)
 	return append(tokens, readOnlyPersonalTokens(t, rig)...)
 }
 
-// readOnlyPersonalTokenSets is every set of scopes a read-only personal token may hold, read alone
-// and read beside person (agent_read_tokens' own check), each with what a failure calls its token
-// and the scopes whoami names for it.
+// readOnlyPersonalTokenSets names read alone and read beside all ten resource scopes, each with
+// what a failure calls its token and the scopes whoami names for it.
 var readOnlyPersonalTokenSets = []struct {
 	name           string
 	scopes, whoami []string
 }{
 	{"the read-only personal token holding read", []string{model.ScopeRead}, []string{model.ScopeRead}},
-	{"the read-only personal token holding read and person", []string{model.ScopeRead, model.ScopePerson}, []string{model.ScopePerson, model.ScopeRead}},
+	{"the read-only personal token holding read and all resource scopes", append([]string{model.ScopeRead}, credentialResourceScopes()...), credentialResourceScopes(model.ScopeRead)},
 }
 
 // readOnlyPersonalTokens mints one read-only personal token of brokerTestPerson's for each set of
 // readOnlyPersonalTokenSets, in that order, through the route a person mints one on, and holds
-// each to be a credential Dispatch reads as read-only (personalTokenActor): no cut, the person
-// scope exactly where the set holds it, and never read among its scopes, since read marks the
-// credential and is no scope a route can require.
+// each to be a credential Dispatch reads as read-only (personalTokenActor): no cut, every resource
+// scope exactly where the set holds it, and never read among its live scopes, since read marks
+// the credential and is no scope a route can require.
 func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkToken {
 	t.Helper()
 	tokens := make([]readOnlyWalkToken, 0, len(readOnlyPersonalTokenSets))
@@ -201,11 +200,16 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 		}
 		token := decodeBody[agentTokenResponse](t, minted).Token
 		actor, _, err := rig.served.optionalActor(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+token, ""))
-		if credential := actor.Credential; err != nil || credential == nil || !credential.ReadOnly || !credential.Cut.IsZero() ||
-			slices.Contains(credential.Scopes, model.ScopeRead) ||
-			credential.Holds(model.ScopePerson) != slices.Contains(set.scopes, model.ScopePerson) {
-			t.Fatalf("%s: Dispatch's credential is %+v (%v), want a read-only one with no cut, holding person exactly where the token does and never read",
+		credential := actor.Credential
+		if err != nil || credential == nil || !credential.ReadOnly || !credential.Cut.IsZero() ||
+			slices.Contains(credential.Scopes, model.ScopeRead) {
+			t.Fatalf("%s: Dispatch's credential is %+v (%v), want a read-only one with no cut and no live read scope",
 				set.name, credential, err)
+		}
+		for _, scope := range credentialResourceScopes() {
+			if credential.Holds(scope) != slices.Contains(set.scopes, scope) {
+				t.Fatalf("%s: Dispatch's credential is %+v, want %s held exactly where the token holds it", set.name, credential, scope)
+			}
 		}
 		tokens = append(tokens, readOnlyWalkToken{name: set.name, token: token, credential: actor.Credential, personal: true})
 	}

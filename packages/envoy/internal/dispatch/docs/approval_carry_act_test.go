@@ -75,20 +75,20 @@ func answerWithAct(login string, selected []string, act *model.ActorAct) model.A
 // as any answer does, whatever its act holds: the answers write one version, which changes only
 // the server-owned attributes of the ask blocks a version keeps (keptAskState), never the answers'
 // words, and R10's case carries the approval the person gave to it, naming that change alone. That
-// holds for an act holding the person scope alone, for one holding approve, and for a narrow
+// holds for an act holding the asks scope alone, for one holding approve, and for a narrow
 // agent's answer beside the person's own, so no act's scopes decide anything here
 // (TestCarryVerdictOverTheApprovedAndTheNewVersion, api's
 // TestWhileTwoBuildsServeAnAnswerKeepsTheApprovalCurrent); they decide the carry of an answer to a
 // block added since the approval (TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt).
 func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 	t.Parallel()
-	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
-	approving := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopePerson, model.ScopeApprove}}
+	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopeAsks}}
+	approving := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopeAsks, model.ScopeApprove}}
 	for _, test := range []struct {
 		name         string
 		region, wave *model.ActorAct
 	}{
-		{name: "an act holding person alone", region: narrow, wave: narrow},
+		{name: "an act holding asks alone", region: narrow, wave: narrow},
 		{name: "an act holding approve", region: approving, wave: approving},
 		// The person answers the other block themselves, at a browser, which carries no act.
 		{name: "a narrow agent's answer beside the person's own", region: narrow, wave: nil},
@@ -169,12 +169,12 @@ const waveBlock = ":::ask{#wave urgency=\"low\" multiple=\"false\"}\nHow many re
 // are not asked to approve again what they just decided. The version the agent's addition wrote
 // carries nothing, since nobody had answered the block. The answer carries the approval only where
 // the person could have approved with it: at a browser, or by an agent under an act holding the
-// approve scope. An agent's answer under the person scope alone, and another person's answer,
+// approve scope. An agent's answer under the asks scope alone, and another person's answer,
 // carry nothing.
 func TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt(t *testing.T) {
 	t.Parallel()
-	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
-	approving := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopePerson, model.ScopeApprove}}
+	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopeAsks}}
+	approving := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopeAsks, model.ScopeApprove}}
 	for _, test := range []struct {
 		name    string
 		by      string
@@ -183,7 +183,7 @@ func TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt(t *testing.T) {
 	}{
 		{name: "the person's own answer at a browser", by: "alice", carries: true},
 		{name: "an agent's answer under an act holding approve", by: "alice", act: approving, carries: true},
-		{name: "an agent's answer under an act holding the person scope alone", by: "alice", act: narrow},
+		{name: "an agent's answer under an act holding the asks scope alone", by: "alice", act: narrow},
 		{name: "another person's answer", by: "bob"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

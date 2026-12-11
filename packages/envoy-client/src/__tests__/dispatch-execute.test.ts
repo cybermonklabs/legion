@@ -5538,11 +5538,23 @@ describe("executeDispatchTool", () => {
       service: null,
       session: "session-1",
       project: null,
-      scopes: ["person", "read"],
+      scopes: [
+        "inbox",
+        "asks",
+        "messages",
+        "people",
+        "subscribers",
+        "documents",
+        "comments",
+        "credentials",
+        "claims",
+        "results",
+        "read",
+      ],
       cut,
     });
     expect(person).toBe(
-      `Session session-1 acts for alice with a read-only credential: it may read, and Dispatch refuses every write it makes. Its cut is ${cut}, the past time it reads Dispatch at. Its credential holds the scopes person, read.`
+      `Session session-1 acts for alice with a read-only credential: it may read, and Dispatch refuses every write it makes. Its cut is ${cut}, the past time it reads Dispatch at. Its credential holds the scopes inbox, asks, messages, people, subscribers, documents, comments, credentials, claims, results, read.`
     );
 
     // A service's read-only token with no cut: no sign-in to name, and no cut either.
@@ -5582,7 +5594,18 @@ describe("executeDispatchTool", () => {
       service: null,
       session: "session-1",
       project: null,
-      scopes: ["person"],
+      scopes: [
+        "inbox",
+        "asks",
+        "messages",
+        "people",
+        "subscribers",
+        "documents",
+        "comments",
+        "credentials",
+        "claims",
+        "results",
+      ],
       cut: null,
     });
     expect(writer).toContain("issues you create without an assignee are assigned to alice");
@@ -5592,11 +5615,22 @@ describe("executeDispatchTool", () => {
   // A Dispatch sign-in's token holds the scopes its person approved, which may be none: whoami
   // names them in its text, with a word for none, and carries them in its details.
   test.each([
-    ["a person sign-in", ["person"], "Its credential holds the scope person."],
+    ["a P0 sign-in", ["p0"], "Its credential holds the scope p0."],
     [
-      "a token of two scopes",
-      ["person", "approve"],
-      "Its credential holds the scopes person, approve.",
+      "a resource-scoped sign-in",
+      [
+        "inbox",
+        "asks",
+        "messages",
+        "people",
+        "subscribers",
+        "documents",
+        "comments",
+        "credentials",
+        "claims",
+        "results",
+      ],
+      "Its credential holds the scopes inbox, asks, messages, people, subscribers, documents, comments, credentials, claims, results.",
     ],
     ["an empty sign-in", [], "Its credential holds no scope."],
   ] as const)("dispatch_whoami names the scopes of %s", async (_, scopes, says) => {
@@ -22561,9 +22595,9 @@ test("dispatch edit-comment against a Dispatch without the route says that serve
   ).rejects.toThrow(OLDER_DISPATCH);
 });
 
-// That build's comment edit is the one route of the five that was already there, and it required
-// the person scope: an agent's token is refused 403 OAUTH_SCOPE_REQUIRED by it alone. The route
-// at this head names no scope, so that code there is the server's age and nothing else.
+// Dispatch build 3aef4ebb, recorded on 2026-11-15, required the person scope for comment edits:
+// an agent's token is refused 403 OAUTH_SCOPE_REQUIRED by that route alone. The route at this
+// head names no scope, so that code there is the server's age and nothing else.
 test("dispatch edit-comment told its credential lacks the person scope reads the server's age instead", async () => {
   const scopeRefused = async (): Promise<Response> =>
     response(
@@ -22590,8 +22624,8 @@ test("dispatch edit-comment told its credential lacks the person scope reads the
   ).rejects.toThrow(OLDER_DISPATCH);
 });
 
-/** A comment edit that build refuses `400 INVALID_JSON` with `message`, the way its decoder
- *  refuses a body carrying a field its input does not hold. */
+/** A comment edit refused `400 INVALID_JSON` with `message` by a strict decoder that rejects
+ *  a field its input does not hold. */
 function commentEditRefusedInvalidJson(message: string): Promise<DispatchToolResult> {
   const invalidJson = async (): Promise<Response> =>
     response({ code: "INVALID_JSON", error: message }, 400);
@@ -22608,6 +22642,8 @@ function commentEditRefusedInvalidJson(message: string): Promise<DispatchToolRes
   });
 }
 
+// Dispatch build edb69e0d7588ec037847182e74a04a343a0664c9, committed
+// 2026-11-15T04:13:11Z, rejects unknown fields in decodeJSON.
 // A credential that holds the person scope, a person's own token included, passes that build's
 // scope check and reaches its decoder, whose input holds only body, base_revision and blocks and
 // refuses an unknown field; this client always sends actor, which this release's input takes.

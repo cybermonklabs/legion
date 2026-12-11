@@ -1,9 +1,9 @@
 // approve_only_token_test.go holds Dispatch's side of a person's approvals through the secrets
 // broker's proxy: the broker mints a token of the one scope approve for a person's approve grant,
 // binds it to its own pod's key and spends it for the session, never releasing it. Dispatch serves
-// that token, an approve-only one, as its person with the scopes person and approve on the routes
-// its approve list names and on caller-introspection routes, and refuses it on every other route
-// before the route runs. Every test here runs Dispatch's real registered server
+// that token, an approve-only one, as its person with all ten resource scopes and approve on the
+// routes its approve list names and on caller-introspection routes, and refuses it on every other
+// route before the route runs. Every test here runs Dispatch's real registered server
 // (newBrokerTokenRigOn), its real verifier and its real route table.
 package api
 
@@ -51,7 +51,7 @@ var approveOnlyVersions = []approveOnlyVersion{approveV1, approveV2}
 // approveOnlyRig is the registered server of a broker-token test, the key the tokens it
 // presents are bound to, and the tokens the approve-only tests send: the approve-only token the
 // secrets broker's proxy spends, and the person-scoped token of the box's own session, which holds
-// the person scope and not approve. Both act as the same person.
+// all ten resource scopes and no approve. Both act as the same person.
 type approveOnlyRig struct {
 	*brokerTokenRig
 	caller      *brokerCaller
@@ -125,10 +125,10 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 			if review.Actor.Kind != "user" || review.Actor.ID != brokerTestPerson || review.State != "approved" {
 				t.Fatalf("the review = %+v; want an approval by %s", review, brokerTestPerson)
 			}
-			// The act records the credential's scopes (actScopes): person and approve, never p0, which no
-			// broker-issued token holds.
-			if review.Actor.Act == nil || !slices.Equal(review.Actor.Act.Scopes, []string{model.ScopePerson, model.ScopeApprove}) {
-				t.Fatalf("the review's act = %+v; want the scopes person and approve and no other", review.Actor.Act)
+			// The act records the credential's whole set: all ten resource scopes and approve,
+			// never p0, which the approve-only token does not hold.
+			if review.Actor.Act == nil || !slices.Equal(review.Actor.Act.Scopes, credentialResourceScopes(model.ScopeApprove)) {
+				t.Fatalf("the review's act = %+v; want all ten resource scopes and approve, with no p0", review.Actor.Act)
 			}
 
 			comment, tokenName := "an approve-only token's comment on "+version.prefix, "minted through the proxy on "+version.prefix
@@ -137,8 +137,8 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 				body         any
 			}{
 				{http.MethodPost, version.prefix + "/issues/" + issue.Key + "/comments", map[string]any{"body": comment}},
-				{http.MethodPost, version.prefix + "/me/agent-tokens", map[string]any{"name": tokenName, "scopes": []string{model.ScopePerson, model.ScopeApprove}}},
-				{http.MethodPatch, version.prefix + "/me/agent-tokens/00000000-0000-4000-8000-000000000001", map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}},
+				{http.MethodPost, version.prefix + "/me/agent-tokens", map[string]any{"name": tokenName, "scopes": credentialResourceScopes(model.ScopeApprove)}},
+				{http.MethodPatch, version.prefix + "/me/agent-tokens/00000000-0000-4000-8000-000000000001", map[string]any{"scopes": credentialResourceScopes(model.ScopeApprove)}},
 			} {
 				response := rig.send(t, rig.approveOnly, write.method, write.path, write.body)
 				if !refusedAsApproveOnly(response) {

@@ -33,7 +33,7 @@
 # comment sections edit are a person's, so those sections sign that person in with a cookie jar
 # and edit as them; with DEV_SIGNIN_LOGIN unset each prints one `SKIP: … PATCH
 # /api/v1/comments/{id} is sent only by the comment author …` line and every other section runs;
-# the answer part of A6's section skips the same way, since its answer needs the `person` scope,
+# the answer part of A6's section skips the same way, since its answer needs the `asks` scope,
 # which this script's bearer does not hold. It writes two issues in PROJECT, the second a child
 # of the first, and four asks, three on the child and one on the first; it resolves every ask it
 # can and closes both issues, also when a check fails, and it removes the source `fixture` added
@@ -1183,7 +1183,7 @@ fi
 # part, and the target counts each written link once (R7); a part no revision of the ask holds is
 # refused by name (R10); and a reply that answers the ask names the part it answers (R11). No part id
 # is guessed: every one of them comes from the ask's own read or from its part_of edges. Answering
-# needs the person scope (POST /api/v1/asks/{id}/answer), which this script's bearer does not
+# needs the asks scope (POST /api/v1/asks/{id}/answer), which this script's bearer does not
 # hold, so the answer part and R7's third link run under DEV_SIGNIN_LOGIN; every other check runs
 # on any server.
 
@@ -1390,7 +1390,7 @@ expect "R7 ask" "the named ask counts the question's link and the option's once 
   '.ask.referenced_by_count'
 
 if [[ -z "$dev_login" ]]; then
-  printf 'SKIP: R7 ask POST /api/v1/asks/{id}/answer needs the person scope, which this bearer does not hold, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to read the answer part and the third link\n'
+  printf 'SKIP: R7 ask POST /api/v1/asks/{id}/answer needs the asks scope, which this bearer does not hold, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to read the answer part and the third link\n'
   run "R7 ask" "resolve the unanswered ask naming the target" resolve-ask --ask "$r7_ask" \
     --kind resolved --reason "block-graph.sh read this ask's parts; nothing waits on a person."
 else

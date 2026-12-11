@@ -15,6 +15,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -82,21 +83,63 @@ func errNoBrokerConfigured() *apiError {
 	return errorf(apicode.Unauthorized, "invalid bearer token")
 }
 
-// brokerPersonScopes is the person scope alone (brokerTokenActor). It is the default for
-// broker tokens acting for their person, including read-only ones. A confirmed box sign-in,
-// an approve-only token and a Dispatch sign-in each use a different scope set. Every credential
-// using this slice shares it, as personCredential shares model.Scopes, so a request allocates
-// none. Nothing writes it.
-var brokerPersonScopes = []string{model.ScopePerson}
+// brokerPersonScopes is the fixed resource grant set of a broker token acting as its person,
+// including a token narrowed to reading. Credentials share model.PersonScopes without copying;
+// nothing writes the slice or appends to it.
+var brokerPersonScopes = model.PersonScopes
 
-// brokerApproveOnlyScopes is what an approve-only token holds (brokerTokenActor): the person and
-// approve scopes, never p0, which of the broker-issued tokens only a Dispatch sign-in's holds,
-// where its person ticked it. It is a slice of its own, as brokerPersonScopes is, so no request
-// allocates one; nothing writes it.
-var brokerApproveOnlyScopes = []string{model.ScopePerson, model.ScopeApprove}
+// brokerApproveOnlyScopes grants the ten resources and approve, never p0. The ApproveOnly mark
+// still restricts the token to the approve list. Every such credential shares this immutable set.
+var brokerApproveOnlyScopes = []string{
+	model.ScopeInbox,
+	model.ScopeAsks,
+	model.ScopeMessages,
+	model.ScopePeople,
+	model.ScopeSubscribers,
+	model.ScopeDocuments,
+	model.ScopeComments,
+	model.ScopeCredentials,
+	model.ScopeClaims,
+	model.ScopeResults,
+	model.ScopeApprove,
+}
 
-// brokerSignInApproveScopes is the shared scope set of a confirmed box sign-in. Nothing writes it.
-var brokerSignInApproveScopes = []string{model.ScopePerson, model.ScopeApprove}
+// brokerSignInApproveScopes is a confirmed box sign-in's own fixed, shared grant set, with no p0.
+// Nothing writes it or appends to it.
+var brokerSignInApproveScopes = []string{
+	model.ScopeInbox,
+	model.ScopeAsks,
+	model.ScopeMessages,
+	model.ScopePeople,
+	model.ScopeSubscribers,
+	model.ScopeDocuments,
+	model.ScopeComments,
+	model.ScopeCredentials,
+	model.ScopeClaims,
+	model.ScopeResults,
+	model.ScopeApprove,
+}
+
+// brokerConsentedPersonP0Scopes is a Dispatch sign-in's live grant set where its person approved
+// both broker consent words: person read as the ten resource scopes, and p0. Every such
+// credential shares it, so no request allocates one; nothing writes it.
+var brokerConsentedPersonP0Scopes = []string{
+	model.ScopeInbox,
+	model.ScopeAsks,
+	model.ScopeMessages,
+	model.ScopePeople,
+	model.ScopeSubscribers,
+	model.ScopeDocuments,
+	model.ScopeComments,
+	model.ScopeCredentials,
+	model.ScopeClaims,
+	model.ScopeResults,
+	model.ScopeP0,
+}
+
+// brokerConsentedP0Scopes is a Dispatch sign-in's live grant set where its person approved the
+// broker word p0 alone. Every such credential shares it; nothing writes it.
+var brokerConsentedP0Scopes = []string{model.ScopeP0}
 
 // legionStatusScopes is the scopes of a Legion daemon's own broker token: model.ScopeLegionStatus
 // alone. It is a slice of its own, as brokerPersonScopes is, so no request allocates one and
@@ -122,17 +165,17 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // scopes alone (project_scope.go). A `named` one sets Actor.Project (below), so the project check
 // judges it as it judges a person's named token for that project; a `public` one names no one
 // project, so the project check holds it to none and its writes that belong to the deployment
-// follow the rule of a token naming no project. It holds no OAuth scope, so the rows that need
-// `person` or `approve` turn it away (gateRouteScopes).
+// follow the rule of a token naming no project. It acts as no person and holds no OAuth scope,
+// so every row requiring a scope turns it away (gateRouteScopes).
 //
 // A caller that names a service and no person under the project scope named and names no project
 // is an account entry's that names no person and no project (cipher/identity/kubernetes's AccountEntry): its
 // service is the account, system:serviceaccount:<namespace>:<name>, and its writes are recorded
 // under that account, as the session the token names acting for that service and for no person
 // (model.Actor.Service). writeNeedsASignedInPerson lets it write, since there is somebody to
-// record the write under: the account the operator listed. It holds no OAuth scope, so a route
-// that needs `person` or `approve` refuses it (gateRouteScopes), and it names no project, so it
-// writes wherever Dispatch's own rules let a credential naming none write.
+// record the write under: the account the operator listed. It holds no OAuth scope, so every
+// route requiring one refuses it (gateRouteScopes), and it names no project, so it writes
+// wherever Dispatch's own rules let a credential naming none write.
 //
 // A caller that names a service and no person under the project scope person is a machine nobody
 // has signed in on (`agent-secrets login`). It reads as any session does, and
@@ -234,8 +277,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		}
 		return model.Actor{}, false, refusal
 	}
-	// A token the broker scoped to its person holds the person scope: that token is the person's
-	// own agent acting for them, so it reads, writes and answers their questions as they do.
+	// A token the broker scoped to its person acts as that person and holds the ten resource
+	// scopes: that token is the person's own agent, so it reads, writes and answers for them.
 	// On a broker that serves no approve capability, a box sign-in approves only after its
 	// person confirms it as Dispatch's human caller. Only that caller decides.
 	//
@@ -259,52 +302,60 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// does today.
 	// There, such a process can approve a machine login or a dispatch login sign-in.
 	// The broker binds the token to its own pod's key and spends it through the proxy without
-	// releasing it. Dispatch gives it person and approve (brokerApproveOnlyScopes), never p0.
-	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
-	// their /api/v2 successors and caller-introspection routes before any route runs.
-	// A confirmed box sign-in's token also holds person and approve, never p0.
+	// releasing it. Dispatch gives it the ten resources and approve (brokerApproveOnlyScopes),
+	// never p0. refuseLimitedToken holds it to the routes that state ApproveOnly
+	// (routeDecl.ApproveOnly), their /api/v2 successors and caller-introspection routes before
+	// any route runs. A confirmed box sign-in holds those grants too, never p0.
 	//
-	// A token scoped to a project gets no person scope, because the
-	// deployment mapped that token to a project and not to the person: it proves a session, not
-	// that any person stands behind the request. A token that names a service and no person gets
-	// none either, whatever scope the broker answered: there is no person for it to act as, and a
-	// scope that said otherwise would let it act as the session's own id on the routes that read
-	// what belongs to a person. A job's token, named or public, is one of those.
-	// A Dispatch sign-in carries its consentable, possibly empty, scope set instead of
-	// brokerPersonScopes: person and p0 each where its person ticked it, so it is the one
-	// broker-issued token that may hold p0, and never approve.
+	// A token scoped to a project acts as no person and gets no resource scope, because the
+	// deployment mapped it to a project, not to its person. A token naming a service and no
+	// person acts as no person either, whatever scope the broker answered: no scope may let it
+	// act as the session's own id on a route reading what belongs to a person. A job's token,
+	// named or public, is one of those.
+	// A Dispatch sign-in acts as its person even with empty consent. Its broker consent words
+	// are not live authority: person expands to the ten resources, and p0 stays only where
+	// approved. It is the one broker-issued token that may hold p0, and never gains approve.
 	//
 	// A read-only token is read by its base word (ciphertoken.Caller.ProjectScope) as the same
 	// token without read would be: one narrowed from a token that acts as its person still acts
-	// for that person, so it holds the person scope, and every other holds none. The scope read
-	// itself is carried as the credential's ReadOnly mark and never as a scope a route could
-	// require, so no recorded act names it. A results token's one scope, results, is carried the
-	// same way, as its ResultsOnly mark.
+	// as that person and holds the ten resource scopes; every other holds none. The broker's
+	// read word is carried as the credential's ReadOnly mark, never live authority or a new act
+	// scope. The broker's results word likewise marks ResultsOnly; it is no grant of Dispatch's
+	// resource scope results.
 	//
 	// A token scoped to one project whose answer holds legion-status gets that scope alone
 	// (legionStatusScopes). The broker grants it to a Legion daemon's own token only. A named
 	// token that names no project, including the shared public-session account's token, which
 	// names a person, gets no scope: legion-status on it would allow status writes to Legion
 	// issues of every project. Dispatch does not check the token's session: the broker decides
-	// who holds the scope. No credential holds it beside person, and no act records it: the act
-	// of a proven session (bearerSessionActor) and of a person (actingPerson) record the
+	// who holds the scope. No credential holds it beside resource scopes, and no act records it:
+	// the act of a proven session (bearerSessionActor) and of a person (actingPerson) records the
 	// credential's scopes through actScopes, which leaves legion-status out. oneProject is also
 	// the test for the one project the token may write (actor.Project, below), for a named token
 	// or a results token, so the scope and project checks cannot drift apart. A results token
 	// never holds legion-status.
 	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+	actsForPerson := caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson
 	var scopes []string
 	switch {
 	case caller.ApproveOnly:
 		scopes = brokerApproveOnlyScopes
 	case caller.Approve:
 		scopes = brokerSignInApproveScopes
-	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson && caller.Consented != nil:
-		// The consented token's scope set as callerOf copied it for this request: each word
-		// consentable (ciphertoken's shapeOf), and non-nil and empty for an approval of none,
-		// which holds no scope. It is the caller's own copy, so the actor holds it as it is.
-		scopes = caller.Consented
-	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson:
+	case actsForPerson && caller.Consented != nil:
+		// The verifier admits only the broker's consentable words, each once. Each maps to a
+		// fixed set: person to the ten resource scopes, p0 to itself, and no other word to any
+		// grant. A non-nil empty approval holds no scope, unlike a person-scoped token's nil one.
+		person, p0 := slices.Contains(caller.Consented, model.PersonWord), slices.Contains(caller.Consented, model.ScopeP0)
+		switch {
+		case person && p0:
+			scopes = brokerConsentedPersonP0Scopes
+		case person:
+			scopes = brokerPersonScopes
+		case p0:
+			scopes = brokerConsentedP0Scopes
+		}
+	case actsForPerson:
 		scopes = brokerPersonScopes
 	case caller.LegionStatus && oneProject:
 		scopes = legionStatusScopes
@@ -325,6 +376,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		// signed in on does not. The principal is the one the listener records a registration on
 		// this token as, which a successor's reply is held to.
 		Credential: &model.Credential{
+			ActsAsPerson:  actsForPerson,
 			Scopes:        scopes,
 			Session:       caller.Session,
 			ReadOnly:      caller.ReadOnly,

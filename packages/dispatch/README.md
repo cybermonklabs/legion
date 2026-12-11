@@ -271,7 +271,7 @@ A person runs these tools by hand:
 ## Local instance
 
 `bun run dispatch:local`, from the repository root or from this package, brings up a seeded
-Dispatch signed in as a person, to prove a change to a surface only a human acts on (the Inbox and
+Dispatch signed in as a person, to prove a change to a signed-in browser interaction (the Inbox and
 its snooze, the Agents page and its direct messages, a broadcast) with no production step. It is
 the end-to-end harness, left running: it builds the SPA, starts the harness through
 `e2e/harness-start.ts` as a Playwright run's stack pool does (the fake Envoy, the fake GitHub, the fake secrets

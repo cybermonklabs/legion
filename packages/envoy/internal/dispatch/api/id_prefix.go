@@ -135,7 +135,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			return
 		}
 		// The caller is resolved once a request: every layer below and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		r = cacheResolvedCaller(r, resolvedCaller{actor: actor, human: human})
 		// Who asks: the acting person decides which items a prefix may name at all, since an
 		// item reserved for another author is no candidate (refs.ResolvePrefix), and whether
 		// a direct message's first line is listed among the candidates: a person reads any,

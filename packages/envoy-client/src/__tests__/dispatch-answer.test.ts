@@ -269,7 +269,7 @@ describe("dispatch answer", () => {
     [
       403,
       "OAUTH_SCOPE_REQUIRED",
-      "this request's credential does not hold the person scope, which this route requires",
+      "this request's credential does not hold the asks scope, which this route requires",
     ],
     [400, "INVALID_ANSWER", "selected answers must be ask option labels"],
     [409, "ASK_CLOSED", "ask is already answered"],

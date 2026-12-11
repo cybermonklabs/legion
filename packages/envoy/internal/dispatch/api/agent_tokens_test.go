@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -297,13 +298,490 @@ func listedScopes(t *testing.T, handler http.Handler, login string) [][]string {
 	return listed
 }
 
+// assertNonScopeWordRefused checks both the refusal and the list that tells the caller what to
+// send instead. The expected words are independent of the production scope lists.
+func assertNonScopeWordRefused(t *testing.T, response *httptest.ResponseRecorder, word string) {
+	t.Helper()
+	refusal := gateRefusalOf(response)
+	if response.Code != http.StatusBadRequest || refusal.Code != apicode.TokenScopesInput.V1Name() || !strings.Contains(refusal.Error, word) {
+		t.Errorf("request naming %q: status=%d body=%s, want 400 %s naming the refused word", word, response.Code, response.Body.String(), apicode.TokenScopesInput.V1Name())
+	}
+	for _, allowed := range []string{
+		"inbox", "asks", "messages", "people", "subscribers",
+		"documents", "comments", "credentials", "claims", "results", "approve", "p0", "read",
+	} {
+		if !strings.Contains(refusal.Error, allowed) {
+			t.Errorf("request naming %q: refusal %q does not name the allowed scope %q", word, refusal.Error, allowed)
+		}
+	}
+}
+
+func TestAMintTakesOnlyTheScopesOfTheListAndOfItsMaker(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	for _, row := range []struct {
+		name      string
+		requested []string
+		word      string
+		want      []string
+		stored    []string
+		table     string
+	}{
+		{name: "person is not a scope", requested: []string{"person"}, word: "person"},
+		{name: "an unknown word is not a scope", requested: []string{"not-a-scope"}, word: "not-a-scope"},
+		{name: "approve alone", requested: []string{"approve"}, want: []string{"approve"}, table: "agent_tokens"},
+		{name: "p0 alone", requested: []string{"p0"}, want: []string{"p0"}, table: "agent_tokens"},
+		{
+			name: "an omitted set gives the browser mint default without p0 or force-start",
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve",
+			},
+			stored: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "person",
+			},
+			table: "agent_tokens",
+		},
+		{name: "read beside messages", requested: []string{"read", "messages"}, want: []string{"read", "messages"}, table: "agent_read_tokens"},
+		{name: "read cannot share a token with approve", requested: []string{"read", "approve"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := map[string]any{"name": row.name}
+			if row.requested != nil {
+				body["scopes"] = row.requested
+			}
+			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", body, "alice")
+			if row.table == "" {
+				if row.word != "" {
+					assertNonScopeWordRefused(t, response, row.word)
+				} else if refusal := gateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != apicode.TokenScopesInput.V1Name() {
+					t.Errorf("mint %v: status=%d body=%s, want 400 %s", row.requested, response.Code, response.Body.String(), apicode.TokenScopesInput.V1Name())
+				}
+				var minted int
+				if err := database.Pool.QueryRow(context.Background(), `
+					select (select count(*) from agent_tokens where name = $1)
+					     + (select count(*) from agent_read_tokens where name = $1)
+				`, row.name).Scan(&minted); err != nil {
+					t.Fatalf("count tokens from the refused mint: %v", err)
+				}
+				if minted != 0 {
+					t.Errorf("the refused mint stored %d tokens, want none", minted)
+				}
+				return
+			}
+			if response.Code != http.StatusCreated {
+				t.Fatalf("mint %v: status=%d body=%s, want 201", row.requested, response.Code, response.Body.String())
+			}
+			minted := decodeBody[agentTokenResponse](t, response)
+			if !slices.Equal(minted.Scopes, row.want) {
+				t.Errorf("the mint answered scopes %v, want %v", minted.Scopes, row.want)
+			}
+			if table := tokenKeptIn(t, database, minted.Token); table != row.table {
+				t.Errorf("the token is kept in %q, want %q", table, row.table)
+			}
+			var stored []string
+			if err := database.Pool.QueryRow(context.Background(), `
+				select scopes from agent_tokens where id = $1
+				union all
+				select scopes from agent_read_tokens where id = $1
+			`, minted.ID).Scan(&stored); err != nil {
+				t.Fatalf("read the minted token's stored scopes: %v", err)
+			}
+			wantStored := row.stored
+			if wantStored == nil {
+				wantStored = row.want
+			}
+			if !slices.Equal(stored, wantStored) {
+				t.Errorf("the mint stored scopes %v, want %v", stored, wantStored)
+			}
+		})
+	}
+
+	t.Run("a token delegates only the scopes it holds", func(t *testing.T) {
+		maker := personalTokenHolding(t, database, "credentials", "approve")
+		for _, row := range []struct {
+			name      string
+			requested []string
+			missing   string
+			want      []string
+		}{
+			{name: "a missing granular scope", requested: []string{"credentials", "messages"}, missing: "messages"},
+			{name: "a missing p0 grant", requested: []string{"p0"}, missing: "p0"},
+			{name: "a held subset", requested: []string{"credentials"}, want: []string{"credentials"}},
+			{name: "every explicitly delegated scope is held", requested: []string{"credentials", "approve"}, want: []string{"credentials", "approve"}},
+			{name: "an omitted set stays within the maker's set", want: []string{"credentials", "approve"}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				body := map[string]any{"name": row.name}
+				if row.requested != nil {
+					body["scopes"] = row.requested
+				}
+				response := agentRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", body, maker)
+				if row.missing != "" {
+					assertScopeRefused(t, row.name, response, row.missing)
+					return
+				}
+				if response.Code != http.StatusCreated {
+					t.Fatalf("delegate %v: status=%d body=%s, want 201", row.requested, response.Code, response.Body.String())
+				}
+				minted := decodeBody[agentTokenResponse](t, response)
+				if !slices.Equal(minted.Scopes, row.want) {
+					t.Errorf("the delegated token holds %v, want %v", minted.Scopes, row.want)
+				}
+				if table := tokenKeptIn(t, database, minted.Token); table != "agent_tokens" {
+					t.Errorf("the delegated token is kept in %q, want agent_tokens", table)
+				}
+			})
+		}
+	})
+
+	t.Run("no answer holds person", func(t *testing.T) {
+		token := agentTokenResponse{Token: personalTokenHolding(t, database,
+			"person", "inbox", "asks", "messages", "people", "subscribers",
+			"documents", "comments", "credentials", "claims", "results", "approve")}
+		hash := sha256.Sum256([]byte(token.Token))
+		var stored []string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select id::text, name, scopes from agent_tokens where token_hash = $1
+		`, hash[:]).Scan(&token.ID, &token.Name, &stored); err != nil {
+			t.Fatalf("read the live legacy-compatible token: %v", err)
+		}
+		wantStored := []string{
+			"person", "inbox", "asks", "messages", "people", "subscribers",
+			"documents", "comments", "credentials", "claims", "results", "approve",
+		}
+		if !slices.Equal(stored, wantStored) {
+			t.Fatalf("the fixture stores %v, want %v including the legacy marker", stored, wantStored)
+		}
+		want := []string{
+			"inbox", "asks", "messages", "people", "subscribers",
+			"documents", "comments", "credentials", "claims", "results", "approve",
+		}
+		t.Run("whoami", func(t *testing.T) {
+			response := agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token.Token)
+			if response.Code != http.StatusOK {
+				t.Fatalf("whoami: status=%d body=%s", response.Code, response.Body.String())
+			}
+			got := decodeBody[tokenWhoami](t, response)
+			if got.Kind != "agent" || got.Owner == nil || *got.Owner != "alice" || !slices.Equal(got.Scopes, want) {
+				t.Errorf("whoami = %s, want alice's agent holding %v", response.Body.String(), want)
+			}
+		})
+		t.Run("the token list", func(t *testing.T) {
+			response := agentRequest(t, handler, http.MethodGet, "/api/v1/me/agent-tokens", nil, token.Token)
+			if response.Code != http.StatusOK {
+				t.Fatalf("list tokens: status=%d body=%s", response.Code, response.Body.String())
+			}
+			rows := decodeBody[[]agentTokenRow](t, response)
+			index := slices.IndexFunc(rows, func(row agentTokenRow) bool { return row.ID == token.ID })
+			if index < 0 {
+				t.Fatalf("the token list does not contain the seeded token %s", token.ID)
+			}
+			if !slices.Equal(rows[index].Scopes, want) {
+				t.Errorf("the token list answers scopes %v, want %v", rows[index].Scopes, want)
+			}
+		})
+		t.Run("the mint answer", func(t *testing.T) {
+			response := agentRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
+				map[string]string{"name": "the legacy token's delegated default"}, token.Token)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("mint under the legacy-compatible token: status=%d body=%s", response.Code, response.Body.String())
+			}
+			if got := decodeBody[agentTokenResponse](t, response); !slices.Equal(got.Scopes, want) {
+				t.Errorf("the mint answered scopes %v, want %v", got.Scopes, want)
+			}
+		})
+		t.Run("the PATCH answer", func(t *testing.T) {
+			response := agentRequest(t, handler, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.ID,
+				map[string]any{"scopes": []string{
+					"inbox", "asks", "messages", "people", "subscribers",
+					"documents", "comments", "credentials", "claims", "results", "approve",
+				}}, token.Token)
+			if response.Code != http.StatusOK {
+				t.Fatalf("change the legacy-compatible token: status=%d body=%s", response.Code, response.Body.String())
+			}
+			if got := decodeBody[agentTokenRow](t, response); got.ID != token.ID || !slices.Equal(got.Scopes, want) {
+				t.Errorf("the PATCH answered token %s holding %v, want %s holding %v", got.ID, got.Scopes, token.ID, want)
+			}
+		})
+		t.Run("a recorded act", func(t *testing.T) {
+			var legacyMarker bool
+			if err := database.Pool.QueryRow(context.Background(),
+				`select 'person' = any(scopes) from agent_tokens where id = $1`, token.ID).Scan(&legacyMarker); err != nil {
+				t.Fatalf("read the token's legacy marker before its act: %v", err)
+			}
+			if !legacyMarker {
+				t.Fatal("the token's row has no legacy marker for its actor to filter")
+			}
+			issue := createInteractionIssue(t, handler, "SCOPE", "The scopes of a recorded act", "A spec")
+			askID := openAskAs(t, handler, issue.Key, "session-asking-about-scopes", "May the token answer?")
+			response := answerAsToken(t, handler, askID, token.Token, actingSession, map[string]any{"selected": []string{"Yes"}})
+			if response.Code != http.StatusOK {
+				t.Fatalf("record an answer under the legacy-compatible token: status=%d body=%s", response.Code, response.Body.String())
+			}
+			answer := storedAskAnswer(t, database, askID)
+			if answer.User != "alice" {
+				t.Errorf("the recorded answer belongs to %q, want alice", answer.User)
+			}
+			requireActingToken(t, "the stored answer's", answer.Act, actingSession, token, want...)
+		})
+	})
+}
+
+func TestAChangeRefusesNonScopeWordsAndKeepsTheTokensScopes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		scopes []string
+		word   string
+	}{
+		{name: "person", scopes: []string{"person"}, word: "person"},
+		{name: "an unknown word", scopes: []string{"not-a-scope"}, word: "not-a-scope"},
+		{name: "a valid granular-scope change", scopes: []string{"messages", "approve"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			handler, database := newTestHandlerWithStore(t)
+			token := personalTokenHolding(t, database,
+				"person", "inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve")
+			hash := sha256.Sum256([]byte(token))
+			var id string
+			var beforeStored []string
+			if err := database.Pool.QueryRow(context.Background(), `
+				select id::text, scopes from agent_tokens where token_hash = $1
+			`, hash[:]).Scan(&id, &beforeStored); err != nil {
+				t.Fatalf("read the live writing token: %v", err)
+			}
+			wantStored := []string{
+				"person", "inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve",
+			}
+			if !slices.Equal(beforeStored, wantStored) {
+				t.Fatalf("the fixture stores %v, want %v", beforeStored, wantStored)
+			}
+			beforeWhoami := agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			if beforeWhoami.Code != http.StatusOK {
+				t.Fatalf("the writing token is not live: status=%d body=%s", beforeWhoami.Code, beforeWhoami.Body.String())
+			}
+			beforeScopes := decodeBody[tokenWhoami](t, beforeWhoami).Scopes
+			beforeList := listedScopes(t, handler, "alice")
+			changed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/me/agent-tokens/"+id,
+				map[string]any{"scopes": row.scopes}, "alice")
+			wantList := beforeList
+			wantScopes := beforeScopes
+			if row.word != "" {
+				assertNonScopeWordRefused(t, changed, row.word)
+			} else {
+				wantScopes = []string{"messages", "approve"}
+				wantStored = []string{"messages", "approve"}
+				wantList = [][]string{{"probe", "messages", "approve"}}
+				if changed.Code != http.StatusOK {
+					t.Errorf("a valid change: status=%d body=%s, want 200", changed.Code, changed.Body.String())
+				} else if got := decodeBody[agentTokenRow](t, changed); got.ID != id || !slices.Equal(got.Scopes, wantScopes) {
+					t.Errorf("the PATCH answers token %s holding %v, want %s holding %v", got.ID, got.Scopes, id, wantScopes)
+				}
+			}
+			if listed := listedScopes(t, handler, "alice"); !slices.EqualFunc(listed, wantList, slices.Equal) {
+				t.Errorf("after the change the fresh token list is %v, want %v", listed, wantList)
+			}
+			afterWhoami := agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			if afterWhoami.Code != http.StatusOK {
+				t.Errorf("the token after the change: status=%d body=%s, want a live token", afterWhoami.Code, afterWhoami.Body.String())
+			} else if got := decodeBody[tokenWhoami](t, afterWhoami); !slices.Equal(got.Scopes, wantScopes) {
+				t.Errorf("the live token after the change holds %v, want %v", got.Scopes, wantScopes)
+			}
+			var afterStored []string
+			if err := database.Pool.QueryRow(context.Background(),
+				`select scopes from agent_tokens where id = $1`, id).Scan(&afterStored); err != nil {
+				t.Fatalf("read the token's row after the change: %v", err)
+			}
+			if !slices.Equal(afterStored, wantStored) {
+				t.Errorf("the change left stored scopes %v, want %v", afterStored, wantStored)
+			}
+			if table := tokenKeptIn(t, database, token); table != "agent_tokens" {
+				t.Errorf("the writing token is kept in %q after the change, want agent_tokens", table)
+			}
+		})
+	}
+}
+
+// Limited credentials keep their route restrictions even when their grants are broader.
+// Read the credential built by the real broker verifier, not an introspection route that
+// refuses these token classes before its handler runs.
+func TestLimitedBrokerCredentialsHoldOnlyTheirDeclaredScopes(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	caller := newBrokerCaller(t)
+	for _, row := range []struct {
+		name        string
+		answer      ciphertoken.Introspection
+		scopes      []string
+		approveOnly bool
+		resultsOnly bool
+	}{
+		{
+			name: "approve-only", answer: approveOnlyAnswer(caller.jkt), approveOnly: true,
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve",
+			},
+		},
+		{
+			name: "results-only", answer: resultsOnlyToken(caller.jkt, brokerTestProject), resultsOnly: true,
+			scopes: []string{},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			token := "a-limited-token-" + row.name
+			rig.broker.Says(token, row.answer)
+			actor, human, err := rig.served.brokerTokenActor(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+			if err != nil || human {
+				t.Fatalf("brokerTokenActor = %+v, human %v, %v; want the session's actor", actor, human, err)
+			}
+			if actor.Kind != "session" || actor.ID != row.answer.Session || !actor.Proven {
+				t.Fatalf("actor = %s:%s (proven %v), want the proven session %s", actor.Kind, actor.ID, actor.Proven, row.answer.Session)
+			}
+			if actor.Owner == nil || *actor.Owner != row.answer.Person || actor.Service != nil {
+				t.Fatalf("actor = %+v, want the session acting for %s and no service", actor, row.answer.Person)
+			}
+			credential := actor.Credential
+			if credential == nil || credential.Session != row.answer.Session {
+				t.Fatalf("credential = %+v, want one naming the session %s", credential, row.answer.Session)
+			}
+			if credential.ApproveOnly != row.approveOnly || credential.ResultsOnly != row.resultsOnly ||
+				credential.ReadOnly || credential.SignInApprove {
+				t.Fatalf("credential = %+v, want approve-only %v, results-only %v, and neither read-only nor a confirmed sign-in",
+					credential, row.approveOnly, row.resultsOnly)
+			}
+			if credential.ProjectScope != row.answer.ProjectScope || !slices.Equal(credential.Projects, row.answer.Projects) {
+				t.Fatalf("credential project scope = %q %v, want %q %v",
+					credential.ProjectScope, credential.Projects, row.answer.ProjectScope, row.answer.Projects)
+			}
+			if row.resultsOnly {
+				if credential.CI == nil || actor.Project == nil || *actor.Project != brokerTestProject {
+					t.Fatalf("actor = %+v, credential = %+v; want the results run and its project %s", actor, credential, brokerTestProject)
+				}
+			} else if credential.CI != nil || actor.Project != nil {
+				t.Fatalf("actor = %+v, credential = %+v; want no CI run or project on the approve-only token", actor, credential)
+			}
+			if !slices.Equal(credential.Scopes, row.scopes) {
+				t.Errorf("credential scopes = %v, want %v", credential.Scopes, row.scopes)
+			}
+			for _, scope := range []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0",
+			} {
+				if got, want := credential.Holds(scope), slices.Contains(row.scopes, scope); got != want {
+					t.Errorf("credential.Holds(%q) = %v, want %v", scope, got, want)
+				}
+			}
+		})
+	}
+}
+
+// The approve-only token reaches its real review route and records the grants it held,
+// not the broker's one-word approve scope or the legacy person marker.
+func TestAnApproveOnlyReviewRecordsEveryScopeOfB1(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	caller := newBrokerCaller(t)
+	const token = "an-approve-only-token-recording-its-scopes"
+	rig.broker.Says(token, approveOnlyAnswer(caller.jkt))
+	issue := createInteractionIssue(t, rig.handler, "ASB", "Record the approval's scopes", "A document to approve.\n")
+
+	response := rig.serve(caller.presenting(t, http.MethodPost,
+		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews", token, map[string]any{"state": "approved"}))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("the approve-only token's review = %d %s; want 201", response.Code, response.Body.String())
+	}
+	review := decodeBody[model.ArtifactReview](t, response)
+	if review.State != "approved" || review.ArtifactID != issue.PrimaryArtifactID {
+		t.Fatalf("review = %+v, want an approval of %s", review, issue.PrimaryArtifactID)
+	}
+	requirePersonActor(t, "the approve-only review's", review.Actor, brokerTestPerson)
+	if !review.Actor.Proven {
+		t.Fatalf("the review's actor = %+v, want its person proven", review.Actor)
+	}
+	act := review.Actor.Act
+	if act == nil || act.Session != brokerTestSession || !act.SessionProven || act.TokenID != "" || act.TokenName != "" {
+		t.Fatalf("the review's act = %+v, want the broker's proven session %s and no personal token row", act, brokerTestSession)
+	}
+	want := []string{
+		"inbox", "asks", "messages", "people", "subscribers",
+		"documents", "comments", "credentials", "claims", "results", "approve",
+	}
+	if !slices.Equal(act.Scopes, want) {
+		t.Fatalf("the review's act scopes = %v, want %v and no other scope", act.Scopes, want)
+	}
+}
+
+func TestEveryFixedScopeSetIsItsOwnList(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		got  []string
+		want []string
+	}{
+		{
+			name: "the API browser credential", got: personCredential.Scopes,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0",
+			},
+		},
+		{
+			name: "the model browser credential", got: model.BrowserActor("alice").Credential.Scopes,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0",
+			},
+		},
+		{
+			name: "brokerPersonScopes", got: brokerPersonScopes,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results",
+			},
+		},
+		{
+			name: "brokerApproveOnlyScopes", got: brokerApproveOnlyScopes,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve",
+			},
+		},
+		{
+			name: "brokerSignInApproveScopes", got: brokerSignInApproveScopes,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve",
+			},
+		},
+		{name: "legionStatusScopes", got: legionStatusScopes, want: []string{"legion-status"}},
+		{
+			name: "mintDefaultScopes", got: mintDefaultScopes,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve",
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if !slices.Equal(row.got, row.want) {
+				t.Errorf("%s = %v, want %v", row.name, row.got, row.want)
+			}
+		})
+	}
+}
+
 // TestAPersonalTokenMayHoldReadBesidePersonOrAlone: a person mints a read-only personal token
-// holding read alone, or read beside person. It keeps the dsp_ form and length of every personal
+// holding read alone, or read beside inbox. It keeps the dsp_ form and length of every personal
 // token, and it is kept in agent_read_tokens, which a build before read-only tokens never reads.
-// whoami names read among its scopes, and person where it holds it, with no cut. The list holds
+// whoami names read among its scopes, and inbox where it holds it, with no cut. The list holds
 // it with its scopes, newest first beside the token that writes. A write refuses it 403
-// READ_ONLY_TOKEN and writes nothing, and a read answers it by the read's own scopes: the inbox,
-// which needs person, refuses read alone 403 OAUTH_SCOPE_REQUIRED and serves read beside person.
+// READ_ONLY_TOKEN and writes nothing, and a read answers it by the read's own scopes: the inbox
+// refuses read alone 403 OAUTH_SCOPE_REQUIRED and serves read beside inbox.
 // read beside approve is 400 TOKEN_SCOPES_INPUT and mints nothing, since settling what a person
 // settles is a write.
 func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
@@ -323,14 +801,14 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 	issue := decodeBody[struct {
 		Key string `json:"key"`
 	}](t, created).Key
-	writer := mintPersonalToken(t, handler, "alice", "writer", []string{model.ScopePerson})
+	writer := mintPersonalToken(t, handler, "alice", "writer", []string{model.ScopeInbox})
 	if table := tokenKeptIn(t, database, writer.Token); table != "agent_tokens" {
 		t.Fatalf("the token that writes is kept in %q, want agent_tokens", table)
 	}
 
 	for _, scopes := range [][]string{
 		{model.ScopeRead, model.ScopeApprove},
-		{model.ScopeRead, model.ScopePerson, model.ScopeApprove},
+		{model.ScopeRead, model.ScopeInbox, model.ScopeApprove},
 	} {
 		refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
 			map[string]any{"name": "refused", "scopes": scopes}, "alice")
@@ -348,7 +826,7 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 		inbox  int
 	}{
 		{"reader", []string{model.ScopeRead}, []string{model.ScopeRead}, http.StatusForbidden},
-		{"person-reader", []string{model.ScopeRead, model.ScopePerson}, []string{model.ScopePerson, model.ScopeRead}, http.StatusOK},
+		{"inbox-reader", []string{model.ScopeRead, model.ScopeInbox}, []string{model.ScopeInbox, model.ScopeRead}, http.StatusOK},
 	} {
 		minted := mintPersonalToken(t, handler, "alice", reader.name, reader.scopes)
 		if !strings.HasPrefix(minted.Token, "dsp_") || len(minted.Token) != len("dsp_")+43 ||
@@ -383,7 +861,7 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 			t.Fatalf("%s: the inbox: status=%d body=%s, want %d", reader.name, inbox.Code, inbox.Body.String(), reader.inbox)
 		}
 		if reader.inbox == http.StatusForbidden && gateRefusalOf(inbox).Code != apicode.OAuthScopeRequired.V1Name() {
-			t.Fatalf("%s: the inbox refused %s, want %s: the token holds no person", reader.name, inbox.Body.String(), apicode.OAuthScopeRequired.V1Name())
+			t.Fatalf("%s: the inbox refused %s, want %s: the token holds no inbox scope", reader.name, inbox.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
 	}
 
@@ -397,22 +875,32 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 	if comments != 0 || refused != 0 {
 		t.Fatalf("the store holds %d comments a read-only token sent and %d tokens a refused mint made, want none", comments, refused)
 	}
-	want := [][]string{{"person-reader", model.ScopeRead, model.ScopePerson}, {"reader", model.ScopeRead}, {"writer", model.ScopePerson}}
+	want := [][]string{{"inbox-reader", model.ScopeRead, model.ScopeInbox}, {"reader", model.ScopeRead}, {"writer", model.ScopeInbox}}
 	if listed := listedScopes(t, handler, "alice"); !slices.EqualFunc(listed, want, slices.Equal) {
 		t.Fatalf("alice's tokens are listed %v, want %v: both tables, newest first, each with its scopes", listed, want)
 	}
 }
 
 // TestAnExistingTokenCannotBeChangedToRead: no token changes to or from read only. A PATCH giving
-// a token that writes read, alone or beside person, and any PATCH of a read-only token, whatever
+// a token that writes read, alone or beside messages, and any PATCH of a read-only token, whatever
 // set it names, is 400 TOKEN_SCOPES_INPUT naming that a person makes a new token, and each token
 // keeps the scopes it held. Another person's read-only token is 404 NOT_FOUND, as any token not
-// the caller's is. The control: the token that writes still changes between person and approve.
+// the caller's is. The control: the writing token still gains approve beside messages.
 func TestAnExistingTokenCannotBeChangedToRead(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	writer := mintPersonalToken(t, handler, "alice", "writer", []string{model.ScopePerson})
-	reader := mintPersonalToken(t, handler, "alice", "reader", []string{model.ScopeRead, model.ScopePerson})
+	writer := mintPersonalToken(t, handler, "alice", "writer", nil)
+	reader := mintPersonalToken(t, handler, "alice", "reader", []string{"read"})
+	// Seed the granular sets through the compatible store, so unchanged API validation does
+	// not prevent these live fixtures from reaching the PATCH behavior under test.
+	if _, err := database.Pool.Exec(context.Background(),
+		`update agent_tokens set scopes = $2 where id = $1`, writer.ID, []string{"messages"}); err != nil {
+		t.Fatalf("seed the writing token's scopes: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(),
+		`update agent_read_tokens set scopes = $2 where id = $1`, reader.ID, []string{"read", "messages"}); err != nil {
+		t.Fatalf("seed the read-only token's scopes: %v", err)
+	}
 	patch := func(login, id string, scopes []string) *httptest.ResponseRecorder {
 		t.Helper()
 		return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/me/agent-tokens/"+id, map[string]any{"scopes": scopes}, login)
@@ -424,18 +912,18 @@ func TestAnExistingTokenCannotBeChangedToRead(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s, want 400 %s naming that a person makes a new token", what, response.Code, response.Body.String(), apicode.TokenScopesInput.V1Name())
 		}
 	}
-	for _, scopes := range [][]string{{model.ScopeRead}, {model.ScopeRead, model.ScopePerson}} {
+	for _, scopes := range [][]string{{"read"}, {"read", "messages"}} {
 		requireRefused(fmt.Sprintf("the token that writes changed to %v", scopes), patch("alice", writer.ID, scopes))
 	}
 	for _, scopes := range [][]string{
-		{model.ScopeRead}, {model.ScopeRead, model.ScopePerson}, {model.ScopePerson}, {model.ScopePerson, model.ScopeApprove}, {},
+		{"read"}, {"read", "messages"}, {"messages"}, {"messages", "approve"}, {},
 	} {
 		requireRefused(fmt.Sprintf("the read-only token changed to %v", scopes), patch("alice", reader.ID, scopes))
 	}
-	if response := patch("bob", reader.ID, []string{model.ScopePerson}); response.Code != http.StatusNotFound || decodeBody[refusalAnswer](t, response).Code != "NOT_FOUND" {
+	if response := patch("bob", reader.ID, []string{"messages"}); response.Code != http.StatusNotFound || decodeBody[refusalAnswer](t, response).Code != "NOT_FOUND" {
 		t.Fatalf("bob changes alice's read-only token: status=%d body=%s, want 404 NOT_FOUND", response.Code, response.Body.String())
 	}
-	want := [][]string{{"reader", model.ScopeRead, model.ScopePerson}, {"writer", model.ScopePerson}}
+	want := [][]string{{"reader", "read", "messages"}, {"writer", "messages"}}
 	if listed := listedScopes(t, handler, "alice"); !slices.EqualFunc(listed, want, slices.Equal) {
 		t.Fatalf("after the refused changes alice's tokens are %v, want %v as they were minted", listed, want)
 	}
@@ -443,18 +931,18 @@ func TestAnExistingTokenCannotBeChangedToRead(t *testing.T) {
 		t.Fatalf("the token that writes is kept in %q after the refused changes, want agent_tokens", table)
 	}
 
-	changed := patch("alice", writer.ID, []string{model.ScopePerson, model.ScopeApprove})
+	changed := patch("alice", writer.ID, []string{"messages", "approve"})
 	if changed.Code != http.StatusOK {
-		t.Fatalf("the token that writes changed to person and approve: status=%d body=%s, want 200", changed.Code, changed.Body.String())
+		t.Fatalf("the token that writes changed to messages and approve: status=%d body=%s, want 200", changed.Code, changed.Body.String())
 	}
-	want = [][]string{{"reader", model.ScopeRead, model.ScopePerson}, {"writer", model.ScopePerson, model.ScopeApprove}}
+	want = [][]string{{"reader", "read", "messages"}, {"writer", "messages", "approve"}}
 	if listed := listedScopes(t, handler, "alice"); !slices.EqualFunc(listed, want, slices.Equal) {
 		t.Fatalf("after the change alice's tokens are %v, want %v", listed, want)
 	}
 }
 
-// TestRevokingAReadOnlyPersonalTokenEndsIt: a read-only token, holding read alone or beside
-// person, is revoked by the DELETE that revokes any personal token, and a second DELETE answers
+// TestRevokingAReadOnlyPersonalTokenEndsIt: a read-only token, holding read alone or beside all
+// resource scopes, is revoked by the DELETE that revokes any personal token, and a second DELETE answers
 // 204 as the first did. From then on whoami and a read answer it 401 TOKEN_REVOKED, and the list
 // shows it revoked. Another person's DELETE of it is 404 and leaves it working.
 func TestRevokingAReadOnlyPersonalTokenEndsIt(t *testing.T) {
@@ -475,7 +963,7 @@ func TestRevokingAReadOnlyPersonalTokenEndsIt(t *testing.T) {
 		Key string `json:"key"`
 	}](t, created).Key
 
-	for _, scopes := range [][]string{{model.ScopeRead}, {model.ScopeRead, model.ScopePerson}} {
+	for _, scopes := range [][]string{{model.ScopeRead}, append([]string{model.ScopeRead}, credentialResourceScopes()...)} {
 		name := strings.Join(scopes, "-")
 		minted := mintPersonalToken(t, handler, "alice", name, scopes)
 		reads := func(what string, want int) {
@@ -516,8 +1004,8 @@ func TestRevokingAReadOnlyPersonalTokenEndsIt(t *testing.T) {
 func TestAReadOnlyPersonalTokenRecordsItsLastUse(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	writer := mintPersonalToken(t, handler, "alice", "writer", []string{model.ScopePerson})
-	reader := mintPersonalToken(t, handler, "alice", "reader", []string{model.ScopeRead, model.ScopePerson})
+	writer := mintPersonalToken(t, handler, "alice", "writer", credentialResourceScopes())
+	reader := mintPersonalToken(t, handler, "alice", "reader", append([]string{model.ScopeRead}, credentialResourceScopes()...))
 	lastUsed := func() (reading, writing *time.Time) {
 		t.Helper()
 		if err := database.Pool.QueryRow(context.Background(), `

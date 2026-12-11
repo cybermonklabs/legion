@@ -475,22 +475,13 @@ func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 	}
 }
 
-// GET /whoami answers every caller the OAuth scopes its own credential holds, which is what
-// decides the routes it may call (gateRouteScopes): every scope of a person's own credential for a
-// person at a browser, p0 among them, the set its own row names for a personal token, p0 where its
-// maker gave it, none at all for the two credentials a deployment configures rather than a person,
-// and legion-status alone for a Legion daemon's own broker token, whose broker granted it. Of the
-// broker tokens only a Dispatch sign-in's holds p0, where its person ticked it, which
-// consented_token_test.go answers; no shared token or service-account token holds it. A named
-// broker token that names a person and no project holds none, even when its answer holds
-// legion-status: Dispatch reads that scope only on a token scoped to one project. A credential
-// holding none is answered an empty array and never null, so a reader need not tell "this
-// credential holds no scope" from "this build does not say". A personal token holding the person
-// scope is still kind `agent`, since the kind names the credential and the owner names the person
-// it acts for. Only an access token the secrets broker issued is answered a project_scope, its
-// own: the two broker rows answer named, and every other row answers none, which the dispatch
-// command reads as the credential carrying none. The server reads broker tokens through a stub
-// broker (newBrokerTokenRigOn), so one server answers every row.
+// GET /whoami answers the scopes each credential holds, not the broker's consent words or the
+// legacy person marker kept in a personal token's row. Each row exercises one credential type
+// through the mounted server and, for broker credentials, the real verifier and stub broker.
+// Approve-only and results-only credentials keep their mounted refusals; their grants are
+// checked at construction and, for an approval, in the recorded review.
+// A credential holding none is answered an empty array, never null. The credential's kind and
+// project scope stay independent of the scopes it holds.
 func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -503,32 +494,55 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 		scopes []string
 		// projectScope is the project_scope the answer carries, empty for none.
 		projectScope string
+		refusal      string
 	}{
 		{
 			name: "a person signed in at a browser",
 			call: func() *httptest.ResponseRecorder {
 				return dispatchRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "alice")
 			},
-			kind:   "user",
-			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0},
+			kind: "user",
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0",
+			},
 		},
 		{
-			name: "a personal token holding both scopes",
+			name: "a personal token holding the new scopes and approve",
 			call: func() *httptest.ResponseRecorder {
-				token := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
+				token := personalTokenHolding(t, database,
+					"inbox", "asks", "messages", "people", "subscribers",
+					"documents", "comments", "credentials", "claims", "results", "approve")
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind: "agent",
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve",
+			},
+		},
+		{
+			name: "a personal token whose row holds person and the new scopes without approve",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database,
+					"person", "inbox", "asks", "messages", "people", "subscribers",
+					"documents", "comments", "credentials", "claims", "results")
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind: "agent",
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results",
+			},
+		},
+		{
+			name: "a personal token holding approve alone",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, "approve")
 				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
 			},
 			kind:   "agent",
-			scopes: []string{model.ScopePerson, model.ScopeApprove},
-		},
-		{
-			name: "a personal token holding the person scope alone",
-			call: func() *httptest.ResponseRecorder {
-				token := personalTokenHolding(t, database, model.ScopePerson)
-				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
-			},
-			kind:   "agent",
-			scopes: []string{model.ScopePerson},
+			scopes: []string{"approve"},
 		},
 		{
 			name: "a personal token holding p0 alone",
@@ -540,13 +554,184 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			scopes: []string{model.ScopeP0},
 		},
 		{
-			name: "a personal token holding person, approve and p0",
+			name: "a personal token holding the full explicit browser-authorized set",
 			call: func() *httptest.ResponseRecorder {
-				token := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
+				token := personalTokenHolding(t, database,
+					"inbox", "asks", "messages", "people", "subscribers",
+					"documents", "comments", "credentials", "claims", "results", "approve", "p0")
 				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
 			},
-			kind:   "agent",
-			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0},
+			kind: "agent",
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0",
+			},
+		},
+		{
+			name: "an ordinary person-scoped broker token",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-person-token", personScopedTokenAnswer(caller.jkt))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-person-token", nil))
+			},
+			kind: "agent",
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results",
+			},
+			projectScope: ciphertoken.ProjectScopePerson,
+		},
+		{
+			name: "a person-scoped broker token narrowed to reading",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				answers := ciphertokentest.NarrowedAnswers(t, caller.jkt, brokerTestSession, time.Now().Add(time.Hour).Unix())
+				rig.broker.Says("the-narrowed-person-token", answers["person-sign-in"])
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-narrowed-person-token", nil))
+			},
+			kind: "agent",
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "read",
+			},
+			projectScope: ciphertoken.ProjectScopePerson,
+		},
+		{
+			name: "an approve-only broker token",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-approve-only-token", approveOnlyAnswer(caller.jkt))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-approve-only-token", nil))
+			},
+			refusal: "APPROVE_ONLY_TOKEN",
+		},
+		{
+			name: "a confirmed box sign-in",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-confirmed-sign-in-token", signInApproveAnswer(caller.jkt))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-confirmed-sign-in-token", nil))
+			},
+			kind: "agent",
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve",
+			},
+			projectScope: ciphertoken.ProjectScopePerson,
+		},
+		{
+			name: "a Dispatch sign-in consenting person and p0",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-consented-person-and-p0-token", consentedToken(caller.jkt, "person p0"))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-consented-person-and-p0-token", nil))
+			},
+			kind: "agent",
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "p0",
+			},
+			projectScope: ciphertoken.ProjectScopePerson,
+		},
+		{
+			name: "a Dispatch sign-in consenting person alone",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-consented-person-token", consentedToken(caller.jkt, "person"))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-consented-person-token", nil))
+			},
+			kind: "agent",
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results",
+			},
+			projectScope: ciphertoken.ProjectScopePerson,
+		},
+		{
+			name: "a Dispatch sign-in consenting no scopes",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-empty-consent-token", consentedToken(caller.jkt, ""))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-empty-consent-token", nil))
+			},
+			kind:         "agent",
+			scopes:       []string{},
+			projectScope: ciphertoken.ProjectScopePerson,
+		},
+		{
+			name: "a named broker token",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-named-token", liveNamedToken(caller.jkt))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-named-token", nil))
+			},
+			kind:         "agent",
+			scopes:       []string{},
+			projectScope: ciphertoken.ProjectScopeNamed,
+		},
+		{
+			name: "a service-only broker token",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-service-only-token", serviceOnlyToken(caller.jkt))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-service-only-token", nil))
+			},
+			kind:         "agent",
+			scopes:       []string{},
+			projectScope: ciphertoken.ProjectScopePerson,
+		},
+		{
+			name: "a job's named broker token",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-job-named-token", liveJobNamedToken(caller.jkt))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-job-named-token", nil))
+			},
+			kind:         "agent",
+			scopes:       []string{},
+			projectScope: ciphertoken.ProjectScopeNamed,
+		},
+		{
+			name: "a job's public broker token",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-job-public-token", liveJobPublicToken(caller.jkt))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-job-public-token", nil))
+			},
+			kind:         "agent",
+			scopes:       []string{},
+			projectScope: ciphertoken.ProjectScopePublic,
+		},
+		{
+			name: "an account entry's broker token naming no person",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-personless-account-token", personlessAccountToken(caller.jkt))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-personless-account-token", nil))
+			},
+			kind:         "agent",
+			scopes:       []string{},
+			projectScope: ciphertoken.ProjectScopeNamed,
+		},
+		{
+			name: "the read entry's broker token",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-read-entry-token", readOnlyToken(caller.jkt))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-read-entry-token", nil))
+			},
+			kind:         "agent",
+			scopes:       []string{"read"},
+			projectScope: ciphertoken.ProjectScopeNone,
+		},
+		{
+			name: "a results-only broker token",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-results-only-token", resultsOnlyToken(caller.jkt, brokerTestProject))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-results-only-token", nil))
+			},
+			refusal: "RESULTS_ONLY_TOKEN",
 		},
 		{
 			name: "the deployment's shared token",
@@ -591,6 +776,15 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := test.call()
+			if test.refusal != "" {
+				if response.Code != http.StatusForbidden {
+					t.Fatalf("whoami as %s: status=%d body=%s, want 403 %s", test.name, response.Code, response.Body.String(), test.refusal)
+				}
+				if got := decodeBody[refusalAnswer](t, response); got.Code != test.refusal {
+					t.Fatalf("whoami as %s: code=%q, want %q: %s", test.name, got.Code, test.refusal, response.Body.String())
+				}
+				return
+			}
 			if response.Code != http.StatusOK {
 				t.Fatalf("whoami as %s: status=%d body=%s", test.name, response.Code, response.Body.String())
 			}
@@ -625,9 +819,9 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 // reads at, null for none: the read entry's token, a token narrowed from each kind of trade the
 // broker narrows (the golden file the broker's own test holds its narrowed answers to), and among
 // them the machine login's narrowed token with a cut, and a read-only personal token of each set
-// such a token may hold (readOnlyPersonalTokens). A read-person token that names its person, and a
-// personal token holding person beside read, are told person beside read, and no read-only token
-// is told approve. No read-only token is told that a person must sign in (sign_in_required
+// such a token may hold (readOnlyPersonalTokens). A narrowed broker token that names its person
+// holds the ten granular scopes beside read; the personal rows keep their own expected-set helper.
+// No read-only token is told approve or that a person must sign in (sign_in_required
 // false), though several name a service and no person as a machine nobody signed in on does: no
 // sign-in lets a read-only token write. The control is a token that writes, told neither read nor
 // a cut.
@@ -644,7 +838,10 @@ func TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken(t *testing.T) {
 	const session = "ses_narrowed"
 	answers := ciphertokentest.NarrowedAnswers(t, caller.jkt, session, time.Now().Add(time.Hour).Unix())
 	read := []string{model.ScopeRead}
-	personAndRead := []string{model.ScopePerson, model.ScopeRead}
+	personAndRead := []string{
+		"inbox", "asks", "messages", "people", "subscribers",
+		"documents", "comments", "credentials", "claims", "results", "read",
+	}
 	wantScopes := map[string][]string{
 		"pod-entry":                     read,
 		"pod-entry-no-person":           read,

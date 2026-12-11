@@ -23,7 +23,7 @@ func TestARunOfRowsByOneWriterSharesOneEncodingOfIt(t *testing.T) {
 	at := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	aliceWithCredential := alice
-	aliceWithCredential.Credential = &model.Credential{Scopes: []string{model.ScopePerson}}
+	aliceWithCredential.Credential = &model.Credential{ActsAsPerson: true, Scopes: []string{model.ScopeDocuments}}
 	bob := model.Actor{Kind: "session", ID: "bob"}
 	writers := []model.Actor{alice, alice, aliceWithCredential, alice, bob, bob, alice}
 

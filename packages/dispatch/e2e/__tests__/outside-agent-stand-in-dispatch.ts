@@ -66,7 +66,22 @@ const server = Bun.serve({
     if (request.headers.get("authorization") === `Bearer ${settings.fullToken}`) {
       const route = `${request.method} ${path}`;
       if (route === "GET /api/v1/whoami") {
-        return Response.json({ kind: "user", login: settings.fullLogin, scopes: ["person"] });
+        return Response.json({
+          kind: "user",
+          login: settings.fullLogin,
+          scopes: [
+            "inbox",
+            "asks",
+            "messages",
+            "people",
+            "subscribers",
+            "documents",
+            "comments",
+            "credentials",
+            "claims",
+            "results",
+          ],
+        });
       }
       if (route === "GET /api/v1/credential-grants" && url.searchParams.get("approver") === "me") {
         return new Response(readFileSync(join(settings.state, "full-grants.json")), {
@@ -94,7 +109,20 @@ const server = Bun.serve({
       return Response.json({
         kind: "user",
         login: settings.fullLogin,
-        scopes: ["person", "approve"],
+        scopes: [
+          "inbox",
+          "asks",
+          "messages",
+          "people",
+          "subscribers",
+          "documents",
+          "comments",
+          "credentials",
+          "claims",
+          "results",
+          "approve",
+          "p0",
+        ],
       });
     }
     if (route === "GET /api/v1/projects/EXAMPLE/access") {

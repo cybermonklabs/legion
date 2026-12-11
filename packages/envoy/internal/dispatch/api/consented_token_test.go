@@ -74,10 +74,10 @@ func storedAuthor(t *testing.T, database *store.Store, id string) model.Actor {
 
 // TestAConsentedTokenActsWithTheScopesItsPersonApproved: a Dispatch sign-in's token reaches
 // Dispatch through the real verifier as the session it proves, acting for its person with the
-// consented scopes alone. With [person], whoami names the person, the session and the scope
-// person; a comment it writes is stored as that session, owned by the person and proven; and the
-// inbox, which needs person, answers. With [p0 person], whoami names both, as the broker sorts
-// them, and the comment and the inbox are answered as for [person]. With [], whoami names the
+// consented scopes alone. With broker consent [person], whoami names the person, the session and
+// all ten resource scopes; a comment it writes is stored as that session, owned by the person and
+// proven; and the inbox, which needs inbox, answers. With broker consent [p0 person], whoami names
+// the resource scopes followed by p0, and the comment and inbox answer as for [person]. With [], whoami names the
 // empty set, the comment is written all the same, since the comment route needs no scope, and the
 // inbox refuses it 403 OAUTH_SCOPE_REQUIRED. Each is refused 403 OAUTH_SCOPE_REQUIRED by the
 // version review route, which needs approve. A consented answer whose scope is
@@ -117,8 +117,8 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 		scopes []string
 		inbox  int
 	}{
-		{name: "person", scope: model.ScopePerson, scopes: []string{model.ScopePerson}, inbox: http.StatusOK},
-		{name: "person and p0", scope: model.ScopeP0 + " " + model.ScopePerson, scopes: []string{model.ScopeP0, model.ScopePerson}, inbox: http.StatusOK},
+		{name: "person", scope: model.PersonWord, scopes: credentialResourceScopes(), inbox: http.StatusOK},
+		{name: "person and p0", scope: model.ScopeP0 + " " + model.PersonWord, scopes: credentialResourceScopes(model.ScopeP0), inbox: http.StatusOK},
 		{name: "none", scope: "", scopes: []string{}, inbox: http.StatusForbidden},
 	} {
 		token := "a-consented-token-of-" + row.name
@@ -165,7 +165,7 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 	}
 
 	const notConsentable = "a-consented-token-claiming-legion-status"
-	rig.broker.Says(notConsentable, consentedToken(caller.jkt, model.ScopePerson+" "+ciphertoken.ScopeLegionStatus))
+	rig.broker.Says(notConsentable, consentedToken(caller.jkt, model.PersonWord+" "+ciphertoken.ScopeLegionStatus))
 	for _, call := range []struct {
 		name, method, path string
 		body               any
@@ -201,16 +201,16 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 // TestAConsentedTokenSetsP0OnlyWhereItsPersonTickedIt: p0 is a scope a person may tick for a
 // Dispatch sign-in (dispatch://INFRA-5943/ask/3dfbf22b-74af-4e6d-af17-3bf368aac9fa), and the
 // token traded from it carries the scopes ticked (brokerTokenActor reads caller.Consented), which
-// the p0 rule reads (refuseP0WithoutScope). So a consented token holding p0 and person makes an
-// issue's own priority 0, on a create and on a PATCH of an issue whose own priority is none or 2,
-// and one holding person alone, its person having left p0 unticked, is refused each write 403
+// the p0 rule reads (refuseP0WithoutScope). Broker consent for p0 and person lets the token make an
+// issue's own priority 0, on a create and on a PATCH of an issue whose own priority is none or 2.
+// A token consented for person alone, its person having left p0 unticked, is refused each write 403
 // OAUTH_SCOPE_REQUIRED naming p0, under the challenge for p0, and writes nothing: no issue for a
 // create, and no priority, field or event for a PATCH (p0IssueWrites, the writes
 // TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero sends).
 //
 // The named reverts: give a consented caller brokerPersonScopes in brokerTokenActor, and the
-// token holding p0 is refused; read the asked scopes in place of the approved ones, and the token
-// holding person alone writes.
+// token consented for p0 is refused; read the asked scopes in place of the approved ones, and the
+// token consented for person alone writes.
 func TestAConsentedTokenSetsP0OnlyWhereItsPersonTickedIt(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t, false)
@@ -218,8 +218,8 @@ func TestAConsentedTokenSetsP0OnlyWhereItsPersonTickedIt(t *testing.T) {
 		name, scope string
 		p0          p0Verdict
 	}{
-		{"a consented token holding person and p0", model.ScopeP0 + " " + model.ScopePerson, p0Written},
-		{"a consented token holding person alone", model.ScopePerson, p0Refused},
+		{"a token consented for person and p0", model.ScopeP0 + " " + model.PersonWord, p0Written},
+		{"a token consented for person alone", model.PersonWord, p0Refused},
 	} {
 		caller := newBrokerCaller(t)
 		bearer := "consented." + caller.jkt

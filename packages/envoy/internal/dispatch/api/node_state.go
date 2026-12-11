@@ -271,7 +271,7 @@ type nodeStateRule struct {
 // writeNodeStateAs is the one body of POST /api/v1/issues/{key}/nodes/{id}/state and of its
 // settle: one write of asked on the node {id} names, by the caller, under rule. The caller is
 // resolved once, and its writer by the one rule of both routes: a person - a browser's cookie, or a
-// token holding the person scope - as the person it acts for (actingPerson), whichever of her
+// token whose kind acts as a person - as the person it acts for (actingPerson), whichever of her
 // credentials made the write, and any other caller as the actor it records (actorFrom), so one
 // person's move of a node into proposed and her settle of it name one writer. The value is held to
 // the five the node state takes (graphstore.CheckAttributeValue), so a word that is none of them is
@@ -289,7 +289,7 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	var writer model.Actor
-	if proving.Credential.Holds(model.ScopePerson) {
+	if proving.Credential != nil && proving.Credential.ActsAsPerson {
 		writer, ok = s.actingPerson(w, resolved)
 	} else {
 		writer, ok = s.requireActor(w, resolved, supplied)

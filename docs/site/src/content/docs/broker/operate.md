@@ -1143,7 +1143,7 @@ BROKER_EXCHANGE_JOB_WORKFLOWS=example-org/example-repo=.github/workflows/sweep.y
 `<projects>` is one project key, or `public` followed by `,<key>` for each of at most 16 private
 projects. The token the exchange mints for a job entry names the entry's identity as its service
 (the account, or `<repository>/<workflow path>@<ref>` for a workflow) and no person, holds no OAuth
-scope, so a route that needs `person` or `approve` refuses it `403 OAUTH_SCOPE_REQUIRED` before
+scope, so a route that needs a resource scope or `approve` refuses it `403 OAUTH_SCOPE_REQUIRED` before
 Dispatch's project check runs, and carries the entry's projects whatever the request names: under
 the project scope `named` its one project, or under the project scope `public` its private
 projects, beside which it reaches every public project. A request may name no project or only

@@ -1246,12 +1246,12 @@ func placeList(places []string) string {
 	return strings.Join(places[:len(places)-1], ", ") + " and " + places[len(places)-1]
 }
 
-// personScopeKey marks the context of a write whose request credential holds the person scope
+// personScopeKey marks the context of a write whose request credential holds the documents scope
 // (WithPersonScope).
 type personScopeKey struct{}
 
 // WithPersonScope marks ctx, a document write's context, as a write whose request credential
-// holds the person scope, so the write is the person's own (writtenByPerson). A write route records
+// holds the documents scope, so the write is the person's own (writtenByPerson). A write route records
 // a bearer's write as the session the bearer names (api's bearerSessionActor) and drops the
 // credential from that actor, so a person's own token and an agent's token give one actor shape:
 // only the route, which still holds the credential, can say which it was.
@@ -1261,9 +1261,9 @@ func WithPersonScope(ctx context.Context) context.Context {
 
 // writtenByPerson reports whether a write is a person's own: its actor is a person (kind user: a
 // signed-in person at a browser, since a write route records every bearer as a session), or its
-// route marked it as the write of a credential holding the person scope (WithPersonScope). Every
+// route marked it as the write of a credential holding the documents scope (WithPersonScope). Every
 // other writer - an agent's session, a pod's service account, the deployment's shared token -
-// holds no person scope, and may not take an answered ask's block out of a document
+// holds no documents scope, and may not take an answered ask's block out of a document
 // (refuseDroppedAnsweredAsks).
 func writtenByPerson(ctx context.Context, actor model.Actor) bool {
 	if actor.Kind == "user" {

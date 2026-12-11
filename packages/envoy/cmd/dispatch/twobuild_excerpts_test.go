@@ -109,7 +109,7 @@ func newExcerptSide(t *testing.T, name, templateKey, binary, webDist string) *ex
 func soloDatabase(t *testing.T, key, binary string) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(rawURL string) error {
-		migrateInOrder(t, rawURL, binary)
+		migrateInOrder(t, rawURL, nil, binary)
 		ctx := context.Background()
 		config, err := store.ConnConfig(rawURL)
 		if err != nil {

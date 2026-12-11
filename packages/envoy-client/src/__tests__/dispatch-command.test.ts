@@ -1370,7 +1370,7 @@ describe("dispatch project-update and the proven-sessions line of dispatch proje
 
   test("a refusal prints the server's code before its message", async () => {
     for (const [setting, code, message] of [
-      ["off", "OAUTH_SCOPE_REQUIRED", "this route needs the person scope"],
+      ["off", "OAUTH_SCOPE_REQUIRED", "this route needs the people scope"],
       ["on", "PROJECT_SCOPE", "this token is scoped to project OPS"],
     ] as const) {
       const { result } = run(

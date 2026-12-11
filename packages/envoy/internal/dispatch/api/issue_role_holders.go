@@ -260,14 +260,13 @@ func legionRoleTokenOf(key, role string) string {
 // the body: the one the deployment configured, such as the shared token, which a daemon with no
 // broker token writes with, and also a pod's service-account token, which names a service and no
 // person. A credential that acts for a person writes no issue's records as its daemon, whatever
-// session it names: a person's sign-in or IAP, whose actor is the person; a broker token that holds
-// model.ScopePerson, even one that proves the daemon's session; and a personal token, whose actor
-// names its owner (bearerSessionActor) whatever scopes its row holds. A broker token's owner is no
-// such mark: the entry of a token scoped to one project names a person, the daemon's own entry
-// among them, and the token holds no person scope (brokerTokenActor), so the scope tells a broker
-// token that acts for its person. A broker token that proves a daemon's session and holds no
-// legion-status, such as a Dispatch sign-in's token whose person did not approve person, is no
-// daemon's either. A daemon that runs a claim on another project's issue writes that issue's
+// session it names: a person's sign-in or IAP, whose actor is the person; a person-scoped broker
+// token, even one proving the daemon's session or carrying empty consent; and a personal token,
+// whose actor names its owner (bearerSessionActor) whatever scopes its row holds. The credential's
+// identity mark decides this, not its scopes or owner: an entry scoped to one project names a
+// person, the daemon's own entry among them, but acts as no person (brokerTokenActor). A broker
+// token that proves a daemon's session but holds no legion-status is no daemon's either. A daemon
+// that runs a claim on another project's issue writes that issue's
 // records as itself, legion-daemon:<P>. Only a broker token proves that session, so the request's
 // broker token must prove the actor's session, name the project P and hold legion-status. A
 // credential that proves no session, such as the shared token, cannot write as another project's
@@ -279,7 +278,7 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	if actor.ID == legionDaemonSessionOf(key) {
 		caller, _, err := s.optionalActor(r)
 		switch {
-		case err != nil || caller.Credential.Holds(model.ScopePerson):
+		case err != nil || (caller.Credential != nil && caller.Credential.ActsAsPerson):
 			return false
 		case credentialProvesSession(caller):
 			return caller.ID == actor.ID && caller.Credential.Holds(model.ScopeLegionStatus)

@@ -11,9 +11,9 @@ package api
 // body member `state`, a field a body member's presence, a query value a value of a query key:
 //
 //	Authorities: []authorityRule{
-//		{Where: authorityWhere{In: partBody, Name: "state"}, Value: "answered", Scopes: routeScopeSet{model.ScopePerson}},
-//		{Where: authorityWhere{In: partBody, Name: "asked_of"}, Scopes: routeScopeSet{model.ScopePerson}},
-//		{Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: routeScopeSet{model.ScopePerson}},
+//		{Where: authorityWhere{In: partBody, Name: "state"}, Value: "answered", Scopes: routeScopeSet{model.ScopeAsks}},
+//		{Where: authorityWhere{In: partBody, Name: "asked_of"}, Scopes: routeScopeSet{model.ScopeAsks}},
+//		{Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: routeScopeSet{model.ScopeInbox}},
 //	},
 //
 // A check that depends on the data stays in the handler, and the row's description names it
@@ -28,7 +28,7 @@ package api
 // gate holds each to the session the caller's credential proved whatever OAuth scopes the row
 // declares (refusesSessionOtherThanProved). Rows declare such a body: PATCH
 // /api/v2/me/marks/{kind}/{id}, whose {id} is a session when {kind} is `agent`, and PATCH
-// /api/v2/me/marks, whose `agent` items each name one. Both need the person scope, and a broker
+// /api/v2/me/marks, whose `agent` items each name one. Both need inbox, and a broker
 // token of one session that holds it marks, through that path or those items, that session's
 // agent conversation alone: another session's is 403 SESSION_SCOPE (marksPatchV2Input). The
 // filter form of PATCH /api/v2/me/marks (`{"filter": {"kind": ["agent"]}, "set": {...}}`,
@@ -37,7 +37,6 @@ package api
 // /me/inbox/dismiss do.
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -119,16 +118,20 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			if !resolved {
-				r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
-				resolved = true
-			}
+			var admittedScope string
 			for _, scope := range rule.Scopes {
 				if !actor.Credential.Holds(scope) {
 					refuseMissingScope(w, r, scope, fmt.Sprintf(
 						"this request's credential does not hold the %s scope, which %s requires", scope, rule))
 					return
 				}
+				if admittedScope == "" {
+					admittedScope = scope
+				}
+			}
+			if !resolved {
+				r = cacheResolvedCaller(r, resolvedCaller{actor: actor, human: human, admittedScope: admittedScope})
+				resolved = true
 			}
 		}
 		if addressing, ok := decoded.body.(sessionAddressing); ok {

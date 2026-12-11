@@ -14,7 +14,7 @@
 # `write <began> <ended> <comment id> <message id> delivered` for each the full member's own feed
 # was sent (`began` read before the comment's POST, `ended` after the message's POST answered),
 # and so is the live socket's control. Both make their reads and writes with the full member's
-# token (OUTSIDE_SWEEP_FULL_TOKEN_FILE, a personal token of the person scope), which reaches the
+# token (OUTSIDE_SWEEP_FULL_TOKEN_FILE, a personal token holding messages), which reaches the
 # sweep as SWEEP_FULL_TOKEN. Fills mode writes the full member's half of the GitHub proxy rows (a
 # `can_fail` line for each read that can fail) with the full member's browser session where it is
 # given (OUTSIDE_FULL_COOKIE_FILE, as SWEEP_FULL_COOKIE), and with that token where it is not. A

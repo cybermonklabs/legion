@@ -6,8 +6,8 @@
 // The answer to an approval request checks approve inside its handler, and its tests are the broker
 // rows of TestAnsweringAnApprovalAskNeedsTheApproveScope, on /api/v1 and on /api/v2, and of
 // TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope, for the same approval sent again. A
-// job's token does not hold person either, since it names no person, so every route that needs
-// person refuses it at the same gate.
+// job's token holds none of the resource scopes or approve, since its kind acts as no person,
+// so every scoped route refuses it at the same gate.
 package api
 
 import (
@@ -37,18 +37,17 @@ type approveTestToken struct {
 }
 
 // approveTestTokens is every kind of token the broker mints for a session: one acting as its
-// person, refused for approve itself; one an operator's entry mapped to one project, one of a
-// machine nobody signed in on and a job's two, named and public, which hold no scope and are
-// refused for person, the row's first; and a read-only one, which the read-only gate answers
-// before any scope is read.
+// person, one an operator's entry mapped to one project, one of a machine nobody signed in on,
+// and a job's two, named and public. Each lacks approve, the only scope an approve row needs.
+// A read-only token is refused by its class before any scope is read.
 func approveTestTokens(jkt string) []approveTestToken {
 	return []approveTestToken{
 		{"a person-scoped broker token", "a-person-scoped-token", personScopedTokenAnswer(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopeApprove},
-		{"a consented broker token", "a-consented-token", consentedToken(jkt, model.ScopePerson), apicode.OAuthScopeRequired.V1Name(), model.ScopeApprove},
-		{"a named broker token", "a-named-token", liveNamedToken(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopePerson},
-		{"a service-only broker token", "a-service-only-token", serviceOnlyToken(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopePerson},
-		{"a job's named broker token", "a-job-named-token", liveJobNamedToken(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopePerson},
-		{"a job's public broker token", "a-job-public-token", liveJobPublicToken(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopePerson},
+		{"a consented broker token", "a-consented-token", consentedToken(jkt, model.PersonWord), apicode.OAuthScopeRequired.V1Name(), model.ScopeApprove},
+		{"a named broker token", "a-named-token", liveNamedToken(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopeApprove},
+		{"a service-only broker token", "a-service-only-token", serviceOnlyToken(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopeApprove},
+		{"a job's named broker token", "a-job-named-token", liveJobNamedToken(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopeApprove},
+		{"a job's public broker token", "a-job-public-token", liveJobPublicToken(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopeApprove},
 		{"a read-only broker token", "a-read-only-token", readOnlyToken(jkt), contracts.DispatchReadOnlyToken, ""},
 	}
 }
@@ -196,7 +195,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 // signInApproveAnswer is the introspection answer of a box sign-in its person confirmed.
 func signInApproveAnswer(jkt string) ciphertoken.Introspection {
 	answer := personScopedTokenAnswer(jkt)
-	answer.Scope = model.ScopePerson + " " + ciphertoken.ScopeApprove
+	answer.Scope = model.PersonWord + " " + ciphertoken.ScopeApprove
 	return answer
 }
 
@@ -210,9 +209,8 @@ func TestABoxSignInsApproveTokenActsWithPersonAndApproveAndNeverP0(t *testing.T)
 		t.Run(path, func(t *testing.T) {
 			response := rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
 			got := decodeBody[whoamiAnswer](t, response).Scopes
-			slices.Sort(got)
-			if response.Code != http.StatusOK || !slices.Equal(got, []string{model.ScopeApprove, model.ScopePerson}) {
-				t.Fatalf("%s under a confirmed box sign-in = %d %s, want 200 with person and approve alone", path, response.Code, response.Body.String())
+			if response.Code != http.StatusOK || !slices.Equal(got, credentialResourceScopes(model.ScopeApprove)) {
+				t.Fatalf("%s under a confirmed box sign-in = %d %s, want 200 with all ten resource scopes and approve, never p0", path, response.Code, response.Body.String())
 			}
 		})
 	}
@@ -261,7 +259,7 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 	caller := newBrokerCaller(t)
 	const token = "confirmed-box-with-approve"
 	rig.broker.Says(token, signInApproveAnswer(caller.jkt))
-	existing := mintPersonalToken(t, rig.handler, brokerTestPerson, "existing", []string{model.ScopePerson})
+	existing := mintPersonalToken(t, rig.handler, brokerTestPerson, "existing", credentialResourceScopes())
 	routes := rig.served.routes()
 	t.Run("declarations", func(t *testing.T) {
 		seen := 0
@@ -321,7 +319,7 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 					}
 					if strings.Contains(target, "agent-tokens") {
 						target = strings.ReplaceAll(route.Pattern, "{id}", existing.ID)
-						body = map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}
+						body = map[string]any{"scopes": credentialResourceScopes(model.ScopeApprove)}
 						if route.Method == http.MethodPost {
 							body["name"] = "a token"
 						}

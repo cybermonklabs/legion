@@ -37,7 +37,7 @@ func dropperOf(ctx context.Context, actor model.Actor) dropper {
 
 // personOf is the person a person's own write is made for, as an answer's decided_by names the
 // person who answered: the browser's person (a user actor's login), or the person a credential
-// holding the person scope belongs to (the owner a personal token's or a broker-issued token's
+// holding the documents scope belongs to (the owner a personal token's or a broker-issued token's
 // actor names). It is "" where actor names neither.
 func personOf(actor model.Actor) string {
 	if actor.Kind == "user" {

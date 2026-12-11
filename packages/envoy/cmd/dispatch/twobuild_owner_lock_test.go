@@ -522,7 +522,7 @@ var currentLabelWrite = regexp.MustCompile(`update issues set labels`)
 func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing.T) {
 	build := openPreviousBuild(t)
 	skipGateRowBeside(t, build)
-	builds := newTwoBuildsOf(t, build)
+	builds := newTwoBuildsOf(t, build, nil)
 	current := builds.startNamed(t, false, currentApplication)
 	project := uniqueProjectKey(t, "GATE")
 	current.createProject(t, project, "Owner lock gate")
@@ -704,7 +704,7 @@ func watchHeartbeat(t *testing.T, database *store.Store, instance string) (stop 
 func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *testing.T) {
 	build := openPreviousBuild(t)
 	skipGateRowBeside(t, build)
-	builds := newTwoBuildsOf(t, build)
+	builds := newTwoBuildsOf(t, build, nil)
 	current := builds.startNamed(t, false, currentApplication)
 	project := uniqueProjectKey(t, "BND")
 	current.createProject(t, project, "Registration bound")

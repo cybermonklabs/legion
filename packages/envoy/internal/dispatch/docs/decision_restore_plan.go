@@ -271,7 +271,8 @@ type specRemoval struct {
 // reads (approvedVersion), a version it cannot read holding none. Where that version is a
 // person's (versionPerson) it names that person, the version and its time. Otherwise it names what
 // it read, and the ask is restored: that version's authors name no person and no agent acting
-// with the person scope, no version of the spec held the block, or that version names no author;
+// with the documents scope or the historical person word, no version of the spec held the block,
+// or that version names no author;
 // with the block as the newest version holding it held it, nil where none did, whose bytes the
 // restore writes back (restoredAskBlock). A version a person's own write wrote is the person's
 // whatever other authors it lists, and one a session wrote with no act of a person - every
@@ -377,13 +378,14 @@ func answerersVersion(ask model.Ask, at, previousAt time.Time) string {
 
 // versionPerson is the person a version's authors name, "" where they name none, and the author
 // that names them: the first author that is a person (kind user, a browser's person, or an agent
-// acting for one through a route that takes the person scope) or an agent whose recorded act
-// holds the person scope (a broker-issued token its person scoped), named as that author's person
-// (personOf), other than excluded, the answerer in the version that first holds her answer
-// (answerersVersion).
+// acting for one through a route that takes the documents scope) or an agent whose recorded act
+// holds the documents scope or the historical person word (a broker-issued token its person
+// scoped), named as that author's person (personOf), other than excluded, the answerer in the
+// version that first holds her answer (answerersVersion).
 func versionPerson(authors []model.Actor, excluded string) (string, model.Actor) {
 	for _, author := range authors {
-		if author.Kind != "user" && (author.Act == nil || !slices.Contains(author.Act.Scopes, model.ScopePerson)) {
+		if author.Kind != "user" && (author.Act == nil ||
+			!slices.Contains(author.Act.Scopes, model.PersonWord) && !slices.Contains(author.Act.Scopes, model.ScopeDocuments)) {
 			continue
 		}
 		if login := personOf(author); login != "" && login != excluded && graphstore.AddressFits(login) {

@@ -379,11 +379,27 @@ type resolvedCallerKey struct{}
 
 // resolvedCaller is that decision. err is the refusal where the credential did not resolve,
 // which only a decision made before the request's own layers carries: a caller refused once is
-// told why rather than told its spent proof did not verify.
+// told why rather than told its spent proof did not verify. admittedScope is the first scope a
+// successful route or value gate required, for actingPerson's defensive identity refusal.
 type resolvedCaller struct {
-	actor model.Actor
-	human bool
-	err   error
+	actor         model.Actor
+	human         bool
+	err           error
+	admittedScope string
+}
+
+// cacheResolvedCaller carries an optionalActor result without replacing an existing decision or
+// its admitting scope. A successful scope gate may add that scope once; later layers reuse the
+// request, with no reauthentication or context allocation for a decision already carried.
+func cacheResolvedCaller(r *http.Request, caller resolvedCaller) *http.Request {
+	if carried, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
+		if carried.admittedScope != "" || caller.admittedScope == "" {
+			return r
+		}
+		carried.admittedScope = caller.admittedScope
+		caller = carried
+	}
+	return r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, caller))
 }
 
 // resolvedCredential is the credential of the caller ctx carries (resolvedCallerKey) where that
@@ -462,7 +478,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		r = cacheResolvedCaller(r, resolvedCaller{actor: actor, human: human})
 		if r.ContentLength > bodyLimit {
 			s.refuseKeyed(w, r, route, tooLarge, nil)
 			return

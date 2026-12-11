@@ -617,7 +617,7 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 	owner := person
 	brokered := model.Actor{
 		Kind: "session", ID: proved, Owner: &owner,
-		Credential: &model.Credential{Scopes: model.Scopes, Session: proved},
+		Credential: &model.Credential{ActsAsPerson: true, Scopes: model.Scopes, Session: proved},
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/X/comments", nil)
 	actor, err := bearerSessionActor(request, brokered, nil)
@@ -629,7 +629,7 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 	}
 	// A personal token proves its person and no session: the session is the one its body named,
 	// and that is a session it merely claims.
-	personal := model.Actor{Owner: &owner, Credential: &model.Credential{Scopes: model.Scopes, TokenID: "t-1"}}
+	personal := model.Actor{Owner: &owner, Credential: &model.Credential{ActsAsPerson: true, Scopes: model.Scopes, TokenID: "t-1"}}
 	claimedActor, err := bearerSessionActor(request,
 		model.Actor{Kind: "session", Owner: personal.Owner, Credential: personal.Credential},
 		&model.Actor{Kind: "session", ID: claimed})

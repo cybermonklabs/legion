@@ -1,10 +1,9 @@
 //go:build twobuild
 
-// The p0 half of the two-build suite: a personal token this tree mints holding person, approve
-// and p0 (dispatch://INFRA-5637), whose set agent_tokens' check admits from migration
-// 20261126005333_agent_token_scopes_p0 on, and a token the previous build mints, each presented to
-// both builds on the database both builds share (twobuild_harness_test.go holds the harness both
-// builds start with).
+// The p0 half of the two-build suite: a personal token this tree mints holding the resource
+// scopes, approve and p0, and a token the previous build mints with its own supported words,
+// each presented to both builds on the database both builds share (twobuild_harness_test.go
+// holds the harness both builds start with).
 
 package main
 
@@ -15,8 +14,6 @@ import (
 	"net/http"
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // twobuildToken is a personal token one build minted: what a row calls it, its id and its
@@ -31,8 +28,8 @@ type twobuildListedToken struct {
 }
 
 // A personal token keeps its routes on both builds while a release rolls, whichever build wrote
-// it (G4 of dispatch://INFRA-5637). This tree mints a token of alice's holding person, approve and
-// p0, and the previous build mints one holding person and approve, the shape that build writes.
+// it. This tree mints a token of alice's holding the ten resource scopes, approve and p0; the
+// previous process's Inbox declaration selects its supported legacy or granular mint shape.
 // The row makes a project and four issues, one for each process and token, each with its spec. On
 // each process, with each token: GET /api/v1/inbox answers 200; a review of the spec of the issue
 // of that process and token (POST /api/v1/artifacts/{id}/reviews) answers 201; GET /api/v1/whoami
@@ -61,16 +58,22 @@ func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
 		{builds.currentName(), current},
 		{builds.previousName(), previous},
 	}
+	currentScopes := []string{
+		"inbox", "asks", "messages", "people", "subscribers",
+		"documents", "comments", "credentials", "claims", "results", "approve", "p0",
+	}
+	previousScopes, previousAnswer := previousMintScopes(t, previous)
 	var tokens []twobuildToken
 	for _, minter := range []struct {
 		process *dispatchProcess
 		name    string
 		scopes  []string
+		want    []string
 	}{
-		{current, "a token the " + builds.currentName() + " mints holding person, approve and p0",
-			[]string{model.ScopePerson, model.ScopeApprove, model.ScopeP0}},
-		{previous, "a token the " + builds.previousName() + " mints holding person and approve",
-			[]string{model.ScopePerson, model.ScopeApprove}},
+		{current, "a token the " + builds.currentName() + " mints holding the resources, approve and p0",
+			currentScopes, currentScopes},
+		{previous, "a token the " + builds.previousName() + " mints with its supported resource and approve words",
+			previousScopes, previousAnswer},
 	} {
 		var minted struct {
 			ID     string   `json:"id"`
@@ -82,8 +85,8 @@ func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
 		if err := json.Unmarshal(answer, &minted); err != nil || minted.ID == "" || minted.Token == "" {
 			t.Fatalf("decode %s: %v: %s", minter.name, err, answer)
 		}
-		if !slices.Equal(minted.Scopes, minter.scopes) {
-			t.Fatalf("%s holds %q, want %q", minter.name, minted.Scopes, minter.scopes)
+		if !slices.Equal(minted.Scopes, minter.want) {
+			t.Fatalf("%s holds %q, want %q", minter.name, minted.Scopes, minter.want)
 		}
 		tokens = append(tokens, twobuildToken{name: minter.name, id: minted.ID, token: minted.Token})
 	}

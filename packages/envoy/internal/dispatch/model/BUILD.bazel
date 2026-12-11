@@ -22,6 +22,7 @@ go_test(
         "command_line_test.go",
         "event_body_test.go",
         "reference_changes_test.go",
+        "scopes_test.go",
     ],
     embed = [":model"],
     deps = ["//packages/envoy/internal/contracts"],

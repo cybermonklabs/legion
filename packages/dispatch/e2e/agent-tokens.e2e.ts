@@ -3,10 +3,105 @@ import { mkdirSync } from "node:fs";
 
 import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";
 
+import { getSentMessages, listedSession, setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue } from "./api";
 import { runDispatch } from "./dispatch-cli";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
+
+/** Expected authority words, independent of the choices the web app renders. */
+const RESOURCE_SCOPE_CHOICES = [
+  {
+    id: "inbox",
+    label: "Inbox",
+    allows:
+      "Read your Inbox, your answers, your replies, your reviews and the credential requests that wait on you, and keep your read marks, pins, snoozes and dismissals.",
+  },
+  {
+    id: "asks",
+    label: "Asks",
+    allows:
+      "Answer and decline asks as you, give an ask to another person, reword or follow another session's ask, ask what an ask's words mean, and have an ask reworded.",
+  },
+  {
+    id: "messages",
+    label: "Messages",
+    allows:
+      "Send direct messages and broadcasts to sessions as you, read any session's direct conversations, watch a session's live view, stop a session's turn, and correct and delete your own messages.",
+  },
+  {
+    id: "people",
+    label: "People",
+    allows:
+      "Read a person's page, read and set each project's default assignee, turn off a project's proven sessions, and remove a project's spec source or move it to another branch.",
+  },
+  {
+    id: "subscribers",
+    label: "Subscriptions",
+    allows: "Remove another session's subscription to an issue or a document.",
+  },
+  {
+    id: "documents",
+    label: "Documents",
+    allows:
+      "Rebuild a document's history, settle or move any proposal, remove a lens, finding, risk or constraint, and remove or retype an answered ask's block.",
+  },
+  {
+    id: "comments",
+    label: "Comments",
+    allows: "Correct and delete your own comments.",
+  },
+  {
+    id: "credentials",
+    label: "Credential lists",
+    allows:
+      "List your credential grants, machine logins, sign-ins, credential capabilities and personal tokens.",
+  },
+  {
+    id: "claims",
+    label: "Claims",
+    allows: "Take an issue's claim from a live holder, and release another holder's claim.",
+  },
+  {
+    id: "results",
+    label: "Check results",
+    allows: "Retract a check result that another session recorded.",
+  },
+] as const;
+
+const TOKEN_SCOPE_CHOICES = [
+  ...RESOURCE_SCOPE_CHOICES,
+  {
+    id: "approve",
+    label: "Approve documents and decisions",
+    allows:
+      "Approve documents and decisions, and decide credentials, sign-ins and personal tokens.",
+  },
+  {
+    id: "p0",
+    label: "Set P0",
+    allows: "Makes work P0: sets P0, or moves, clears or files work under a P0 issue.",
+  },
+  {
+    id: "read",
+    label: "Read only",
+    allows: "Only reads: Dispatch refuses it every write, whatever else it holds.",
+  },
+] as const;
+
+const DEFAULT_TOKEN_SCOPES = [
+  "inbox",
+  "asks",
+  "messages",
+  "people",
+  "subscribers",
+  "documents",
+  "comments",
+  "credentials",
+  "claims",
+  "results",
+  "approve",
+] as const;
 
 async function createAskWithToken(issue: string, token: string): Promise<Response> {
   return fetch(new URL(`/api/v1/issues/${issue}/asks`, baseUrl), {
@@ -38,7 +133,11 @@ async function createCommentWithToken(issue: string, token: string): Promise<Res
 
 /** Presses New token with the label `label` and the boxes as they stand. Answers the token the
  *  page shows once, after checking it is the one the mint answered. */
-async function makeToken(page: Page, label: string): Promise<string> {
+async function makeToken(
+  page: Page,
+  label: string,
+  expectedScopes?: readonly string[]
+): Promise<string> {
   await page.getByLabel("Token label").fill(label);
   const minted = page.waitForResponse(
     (response) =>
@@ -48,7 +147,10 @@ async function makeToken(page: Page, label: string): Promise<string> {
   await page.getByRole("button", { name: "New token" }).click();
   const answer = await minted;
   expect(answer.status(), `the mint of ${label}`).toBe(201);
-  const { token } = (await answer.json()) as { token: string };
+  const { scopes, token } = (await answer.json()) as { scopes: string[]; token: string };
+  if (expectedScopes !== undefined) {
+    expect(scopes, `the mint scopes of ${label}`).toEqual([...expectedScopes]);
+  }
   await expect(
     page.getByRole("status").filter({ hasText: "Copy this token now." }).locator("code").first()
   ).toHaveText(token);
@@ -118,7 +220,86 @@ test("a personal agent token attributes its ask, remains private, and is revoked
   }
 });
 
+// SLOW(>=2s): two Settings mints and a real direct-message delivery through Dispatch and fake Envoy.
+test("Settings lists every scope and mints messages-only and approve-only tokens without automatic grants", async ({
+  page,
+}) => {
+  const recipient = listedSession("d77a9540-24d7-4a76-b05e-2449bca3c4b3", "Receiver");
+  await setLiveSessions([recipient]);
+  expect(await getSentMessages()).toEqual([]);
+  await page.goto("/settings");
+  await expect(page.getByText("No agent tokens yet.")).toBeVisible();
+  const form = page.locator("form").filter({ has: page.getByLabel("Token label") });
+  const box = (label: string) =>
+    form.getByRole("checkbox", { exact: true, name: `${label} (new token)` });
+  // whoami decides whether Set P0 is offered, so wait for it before reading the whole list.
+  await expect(box("Set P0")).toBeVisible();
+  await expect(form.locator("label").filter({ has: page.getByRole("checkbox") })).toHaveText(
+    TOKEN_SCOPE_CHOICES.map(({ label }) => label)
+  );
+  await expect(form.getByRole("checkbox")).toHaveCount(TOKEN_SCOPE_CHOICES.length);
+  for (const { id, label, allows } of TOKEN_SCOPE_CHOICES) {
+    const choice = box(label);
+    await expect(choice).toHaveCount(1);
+    await expect(choice).toBeChecked({ checked: DEFAULT_TOKEN_SCOPES.some((held) => held === id) });
+    await expect(choice).toBeEnabled();
+    await expect(
+      choice.locator("..").locator("..").getByText(allows, { exact: true })
+    ).toBeVisible();
+  }
+
+  // Choose messages through the actual form, not a mint whose body bypasses these boxes.
+  for (const { id, label } of RESOURCE_SCOPE_CHOICES) {
+    if (id !== "messages") await box(label).uncheck();
+  }
+  await box("Approve documents and decisions").uncheck();
+  const messenger = await makeToken(page, "Messenger", ["messages"]);
+  const messengerWhoami = await whoamiWithToken(messenger);
+  expect(messengerWhoami.status).toBe(200);
+  expect(await messengerWhoami.json()).toMatchObject({ scopes: ["messages"] });
+
+  const body = "Send this with the Messages scope alone.";
+  const sent = await fetch(
+    new URL(`/api/v1/agents/${recipient.session_id}/messages?session=scope-sender`, baseUrl),
+    {
+      body: JSON.stringify({ body, delivery: "aside" }),
+      headers: { Authorization: `Bearer ${messenger}`, "Content-Type": "application/json" },
+      method: "POST",
+    }
+  );
+  expect(sent.status, await sent.text()).toBe(201);
+  await expect
+    .poll(getSentMessages)
+    .toMatchObject([{ message: body, target_session: recipient.session_id }]);
+  const [delivered] = await getSentMessages();
+  const payload = JSON.parse(String(delivered?.payload)) as { delivery: { mode: string } };
+  expect(payload.delivery.mode).toBe("aside");
+
+  const inbox = await fetch(new URL("/api/v1/inbox", baseUrl), {
+    headers: { Authorization: `Bearer ${messenger}` },
+  });
+  expect(inbox.status).toBe(403);
+  expect(await inbox.json()).toMatchObject({ code: "OAUTH_SCOPE_REQUIRED" });
+  expect(inbox.headers.get("WWW-Authenticate")).toBe(
+    'Bearer error="insufficient_scope", scope="inbox"'
+  );
+
+  // The mint reset the form. Clear every resource and Approve, then tick Approve on its own.
+  for (const { label } of RESOURCE_SCOPE_CHOICES) await box(label).uncheck();
+  const approve = box("Approve documents and decisions");
+  await approve.uncheck();
+  await approve.check();
+  for (const { id, label } of TOKEN_SCOPE_CHOICES) {
+    await expect(box(label)).toBeChecked({ checked: id === "approve" });
+  }
+  const approver = await makeToken(page, "Approver", ["approve"]);
+  const approverWhoami = await whoamiWithToken(approver);
+  expect(approverWhoami.status).toBe(200);
+  expect(await approverWhoami.json()).toMatchObject({ scopes: ["approve"] });
+});
+
 // @pr: Settings and read-only tokens: the form makes tokens that only read, their rows list what they may do, and Dispatch answers each as a token that only reads.
+// SLOW(>=2s): two Settings mints, ten resource boxes cleared, and a reload of both token rows.
 test("read-only tokens made in Settings list their scopes, read whoami, and are refused a comment @pr", async ({
   page,
 }) => {
@@ -126,16 +307,12 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
   const issue = await createIssue({ project: "CORE", title: "Read-only tokens" });
   const box = (label: string) =>
     page.getByRole("checkbox", { exact: true, name: `${label} (new token)` });
-  const actAsYou = box("Act as you");
-  const approve = box("Approve and control credentials");
+  const approve = box("Approve documents and decisions");
   const readOnly = box("Read only");
   /** The mint form holds exactly `held`, and none of its boxes is disabled. */
   const expectFormHolds = async (held: readonly string[]) => {
-    for (const [scope, each] of [
-      ["person", actAsYou],
-      ["approve", approve],
-      ["read", readOnly],
-    ] as const) {
+    for (const { id: scope, label } of TOKEN_SCOPE_CHOICES) {
+      const each = box(label);
       await expect(each).toBeChecked({ checked: held.includes(scope) });
       await expect(each).toBeEnabled();
     }
@@ -145,32 +322,33 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
   await expect(page.getByText("No agent tokens yet.")).toBeVisible();
   // A build before read-only tokens has no such box, so it fails here.
   await expect(readOnly, 'the form that makes a token has a "Read only" box').toBeVisible();
-  await expectFormHolds(["person", "approve"]);
+  await expect(box("Set P0")).toBeVisible();
+  await expectFormHolds(DEFAULT_TOKEN_SCOPES);
 
   // Ticking Read only clears Approve, and ticking Approve clears Read only. Neither box is
   // disabled for it: each press is taken, and the other box follows it.
   await readOnly.check();
-  await expectFormHolds(["person", "read"]);
+  await expectFormHolds([...RESOURCE_SCOPE_CHOICES.map(({ id }) => id), "read"]);
   await approve.check();
-  await expectFormHolds(["person", "approve"]);
+  await expectFormHolds(DEFAULT_TOKEN_SCOPES);
 
-  // A token that only reads, for nobody: Read only ticked and Act as you cleared.
+  // A token that only reads, with every resource box cleared.
   await readOnly.check();
-  await actAsYou.uncheck();
+  for (const { label } of RESOURCE_SCOPE_CHOICES) await box(label).uncheck();
   await expectFormHolds(["read"]);
   const reader = await makeToken(page, "Reader");
 
   // A token that reads as its person. The form is back at its start after the mint.
-  await expectFormHolds(["person", "approve"]);
+  await expectFormHolds(DEFAULT_TOKEN_SCOPES);
   await readOnly.check();
-  await expectFormHolds(["person", "read"]);
+  await expectFormHolds([...RESOURCE_SCOPE_CHOICES.map(({ id }) => id), "read"]);
   const personalReader = await makeToken(page, "Personal reader");
 
   // Each row as Dispatch lists it after a reload, not as the mint's answer: its scopes as words.
   await page.reload();
   for (const [label, words] of [
     ["Reader", ["Read only"]],
-    ["Personal reader", ["Act as you", "Read only"]],
+    ["Personal reader", [...RESOURCE_SCOPE_CHOICES.map(({ label }) => label), "Read only"]],
   ] as const) {
     await expect(
       page.getByRole("list", { exact: true, name: `What ${label} may do` }).getByRole("listitem")
@@ -180,7 +358,7 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
   // Dispatch names each token read only, and refuses it a write.
   for (const [label, token, scopes] of [
     ["Reader", reader, ["read"]],
-    ["Personal reader", personalReader, ["person", "read"]],
+    ["Personal reader", personalReader, [...RESOURCE_SCOPE_CHOICES.map(({ id }) => id), "read"]],
   ] as const) {
     const whoami = await whoamiWithToken(token);
     expect(whoami.status, `GET /api/v1/whoami with ${label}`).toBe(200);

@@ -82,7 +82,7 @@
 #   OUTSIDE_SWEEP_WRITE_ISSUE    the read sweep's full-member half (restricted-sweep.sh, row
 #                                sweep): the project the test person must not see, which the leg
 #                                also passes to the workflow as `sweep_project`, a file holding a
-#                                full member's personal token of the person scope for Dispatch's
+#                                full member's personal token holding messages for Dispatch's
 #                                private origin (the sweep's reads, its writer's comment and direct
 #                                message, and the agent view), the
 #                                conversation file of a session that worked in that project alone,
@@ -141,9 +141,9 @@
 # exits 2 when it could not tell; OUTSIDE_OWNER_LIST_COMMAND, run with the project as its last word,
 # prints the addresses on the project's access list, one a line (exit 0). An owner command left
 # unset is made by the leg itself where OUTSIDE_FULL_COOKIE_FILE holds the owner's own browser
-# session (the project's owner, who holds the person and approve scopes no agent token holds
-# today): at OUTSIDE_TAILNET_DISPATCH_URL, PUT and DELETE /api/v1/projects/<key>/access/people/
-# <address>, GET /api/v1/projects/<key>/access and POST .../people/<address>/invitations, read as
+# session: at OUTSIDE_TAILNET_DISPATCH_URL, PUT and DELETE
+# /api/v1/projects/<key>/access/people/<address>, GET /api/v1/projects/<key>/access and POST
+# .../people/<address>/invitations, read as
 # the command's contract above (owner_by_browser). The browser gate needs each act, by its command
 # or by that session, and asks no terminal; with neither, the rows that need it read UNKNOWN naming
 # both. Its `invite_url` is the owner invite's link, and an `invite_url` line in
@@ -637,7 +637,7 @@ if [ -z "$browser_problem" ]; then
   esac
 fi
 
-# --- The full member's personal token (OUTSIDE_SWEEP_FULL_TOKEN_FILE, the person scope) at
+# --- The full member's personal token (OUTSIDE_SWEEP_FULL_TOKEN_FILE, holding messages) at
 # Dispatch's private origin: the sweep's proxy control where no browser session is given.
 # It reaches curl in a header file of mode 0600 alone, never on a command line. ---
 token_header="$work/full-token.h"
@@ -1184,9 +1184,9 @@ fi
 # the project's access list, on this terminal or with OUTSIDE_OWNER_REMOVE_COMMAND (a harness that
 # acts as the owner's browser), and keeps the clock before it asks (removal_from) and after the
 # owner answers (removal_to): the removal was made between the two. T5 is judged after the run,
-# below. The list is read with the full member's browser session at OUTSIDE_TAILNET_DISPATCH_URL
-# (the route takes the person scope, which a box's broker token need not hold), before (the
-# control: the person is on it) and after (the removal was made). The browser gate's window is the
+# below. The list is read with the full member's browser session at OUTSIDE_TAILNET_DISPATCH_URL,
+# before (the control: the person is on it) and after (the removal was made), as this leg's inputs
+# require. The browser gate's window is the
 # workflow's step `The delisting window`, read in_progress from `gh run view --json jobs`, and it
 # reads the list and removes the person with the owner's commands alone, never on a terminal. ---
 window_step='The delisting window'

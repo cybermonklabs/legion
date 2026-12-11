@@ -1,7 +1,7 @@
 // agent_tokens_p0_test.go holds the personal tokens to G2 of dispatch://INFRA-5637: a personal
 // token holds p0 (model.ScopeP0) only where its maker gave it, at the mint or at a later change of
-// its scopes, and only a credential that holds p0 gives it. A mint that names no scopes gives every
-// scope its maker holds but p0. read and p0 never share a token. The tests need
+// its scopes, and only a credential that holds p0 gives it. A mint that names no scopes gives the
+// resource scopes and approve its maker holds, never p0. read and p0 never share a token. The tests need
 // DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
@@ -81,15 +81,14 @@ func bearerSender(handler http.Handler, token string) tokenSender {
 	}
 }
 
-// TestAMintGivesP0OnlyWhereItsMakerNamesIt: a browser's mint that names no scopes holds person and
-// approve, and no p0; one naming person, approve and p0 holds the three; one naming p0 alone holds
-// p0 alone. A token holding person, approve and p0 that mints naming no scopes gives person and
-// approve, and naming person and p0 gives those two. GET /api/v1/me/agent-tokens lists each token
-// with the scopes it holds, p0 among them where it is held.
+// TestAMintGivesP0OnlyWhereItsMakerNamesIt: a browser's mint that names no scopes holds all ten
+// resource scopes and approve, never p0. Explicit requests may add p0 or name p0 alone. A token
+// holding the resources, approve and p0 mints without p0 unless its request names p0.
+// GET /api/v1/me/agent-tokens lists each token with its whole set, p0 among them where it is held.
 func TestAMintGivesP0OnlyWhereItsMakerNamesIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	holder := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
+	holder := personalTokenHolding(t, database, credentialResourceScopes(model.ScopeApprove, model.ScopeP0)...)
 	browser, holding := browserSender(handler), bearerSender(handler, holder)
 	for _, mint := range []struct {
 		name   string
@@ -97,13 +96,13 @@ func TestAMintGivesP0OnlyWhereItsMakerNamesIt(t *testing.T) {
 		scopes []string
 		want   []string
 	}{
-		{"a browser's mint naming no scopes", browser, nil, []string{model.ScopePerson, model.ScopeApprove}},
-		{"a browser's mint naming person, approve and p0", browser,
-			[]string{model.ScopePerson, model.ScopeApprove, model.ScopeP0}, []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0}},
+		{"a browser's mint naming no scopes", browser, nil, credentialResourceScopes(model.ScopeApprove)},
+		{"a browser's mint naming all resources, approve and p0", browser,
+			credentialResourceScopes(model.ScopeApprove, model.ScopeP0), credentialResourceScopes(model.ScopeApprove, model.ScopeP0)},
 		{"a browser's mint naming p0 alone", browser, []string{model.ScopeP0}, []string{model.ScopeP0}},
-		{"a mint naming no scopes by a token holding person, approve and p0", holding, nil, []string{model.ScopePerson, model.ScopeApprove}},
-		{"a mint naming person and p0 by a token holding person, approve and p0", holding,
-			[]string{model.ScopePerson, model.ScopeP0}, []string{model.ScopePerson, model.ScopeP0}},
+		{"a mint naming no scopes by a token holding all resources, approve and p0", holding, nil, credentialResourceScopes(model.ScopeApprove)},
+		{"a mint naming all resources and p0 by a token holding all resources, approve and p0", holding,
+			credentialResourceScopes(model.ScopeP0), credentialResourceScopes(model.ScopeP0)},
 	} {
 		t.Run(mint.name, func(t *testing.T) {
 			body := map[string]any{"name": mint.name}
@@ -123,24 +122,24 @@ func TestAMintGivesP0OnlyWhereItsMakerNamesIt(t *testing.T) {
 			}
 		})
 	}
-	want := []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0}
+	want := credentialResourceScopes(model.ScopeApprove, model.ScopeP0)
 	if listed := listedTokenScopes(t, handler)[personalTokenID(t, database, holder)]; !slices.Equal(listed, want) {
 		t.Errorf("the token list shows the token that minted holding %q, want %q", listed, want)
 	}
 }
 
-// TestACredentialWithoutP0CannotGiveIt: a token holding person and approve, which may mint and
-// change its person's tokens, is refused 403 OAUTH_SCOPE_REQUIRED, with the challenge naming p0,
+// TestACredentialWithoutP0CannotGiveIt: a token holding all resource scopes and approve, which may
+// mint and change its person's tokens, is refused 403 OAUTH_SCOPE_REQUIRED, with the challenge naming p0,
 // each time it names p0: a mint, a change of its own scopes, a change of another token, and a
 // change of a token that holds p0 already to a set that names p0. After them alice's tokens are
 // listed as before, and no token holds p0 that did not.
 func TestACredentialWithoutP0CannotGiveIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	without := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
-	other := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
-	holding := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
-	withP0 := []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0}
+	without := personalTokenHolding(t, database, credentialResourceScopes(model.ScopeApprove)...)
+	other := personalTokenHolding(t, database, credentialResourceScopes(model.ScopeApprove)...)
+	holding := personalTokenHolding(t, database, credentialResourceScopes(model.ScopeApprove, model.ScopeP0)...)
+	withP0 := credentialResourceScopes(model.ScopeApprove, model.ScopeP0)
 	before := listedTokenScopes(t, handler)
 	send := bearerSender(handler, without)
 	for _, attempt := range []struct {
@@ -160,23 +159,23 @@ func TestACredentialWithoutP0CannotGiveIt(t *testing.T) {
 }
 
 // TestAChangeOfScopesGivesP0FromACredentialThatHoldsIt: a browser's change of a token holding
-// person and approve to a set that adds p0 is taken, and so is the same change of another such
-// token by a token holding person, approve and p0. Each answers 200 with the token holding p0, and
-// the token list shows p0 on the changed token.
+// all resources and approve to a set that adds p0 is taken, and so is the same change of another
+// such token by a token holding all resources, approve and p0. Each answers 200 with the token
+// holding p0, and the token list shows p0 on the changed token.
 func TestAChangeOfScopesGivesP0FromACredentialThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	holder := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
-	want := []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0}
+	holder := personalTokenHolding(t, database, credentialResourceScopes(model.ScopeApprove, model.ScopeP0)...)
+	want := credentialResourceScopes(model.ScopeApprove, model.ScopeP0)
 	for _, change := range []struct {
 		name string
 		by   tokenSender
 	}{
 		{"a browser's change", browserSender(handler)},
-		{"a change by a token holding person, approve and p0", bearerSender(handler, holder)},
+		{"a change by a token holding all resources, approve and p0", bearerSender(handler, holder)},
 	} {
 		t.Run(change.name, func(t *testing.T) {
-			id := personalTokenID(t, database, personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove))
+			id := personalTokenID(t, database, personalTokenHolding(t, database, credentialResourceScopes(model.ScopeApprove)...))
 			response := change.by(t, http.MethodPatch, agentTokensPath+"/"+id, map[string]any{"scopes": want})
 			if response.Code != http.StatusOK {
 				t.Fatalf("status=%d body=%s, want 200", response.Code, response.Body.String())
@@ -191,16 +190,16 @@ func TestAChangeOfScopesGivesP0FromACredentialThatHoldsIt(t *testing.T) {
 	}
 }
 
-// TestReadAndP0NeverShareAToken: a browser's mint naming read and p0, and one naming read, person
-// and p0, are 400 TOKEN_SCOPES_INPUT, and so are a change of a read-only token to person and p0 and
-// a change of a token that writes to read and p0. No answer is a 500, and alice's tokens are listed
-// as before.
+// TestReadAndP0NeverShareAToken: a browser's mint naming read and p0, with or without resource
+// scopes, is 400 TOKEN_SCOPES_INPUT. So are a change of a read-only token to the resource scopes
+// and p0 and a change of a token that writes to read and p0. No answer is a 500, and alice's
+// tokens are listed as before.
 func TestReadAndP0NeverShareAToken(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	browser := browserSender(handler)
-	writer := personalTokenID(t, database, personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove))
-	minted := browser(t, http.MethodPost, agentTokensPath, map[string]any{"name": "a reader", "scopes": []string{model.ScopeRead, model.ScopePerson}})
+	writer := personalTokenID(t, database, personalTokenHolding(t, database, credentialResourceScopes(model.ScopeApprove)...))
+	minted := browser(t, http.MethodPost, agentTokensPath, map[string]any{"name": "a reader", "scopes": append([]string{model.ScopeRead}, credentialResourceScopes()...)})
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint a read-only token as a person: status=%d body=%s", minted.Code, minted.Body.String())
 	}
@@ -212,10 +211,10 @@ func TestReadAndP0NeverShareAToken(t *testing.T) {
 	}{
 		{"a mint naming read and p0", http.MethodPost, agentTokensPath,
 			map[string]any{"name": "read and p0", "scopes": []string{model.ScopeRead, model.ScopeP0}}},
-		{"a mint naming read, person and p0", http.MethodPost, agentTokensPath,
-			map[string]any{"name": "read, person and p0", "scopes": []string{model.ScopeRead, model.ScopePerson, model.ScopeP0}}},
-		{"a change of a read-only token to person and p0", http.MethodPatch, agentTokensPath + "/" + reader,
-			map[string]any{"scopes": []string{model.ScopePerson, model.ScopeP0}}},
+		{"a mint naming read, all resources and p0", http.MethodPost, agentTokensPath,
+			map[string]any{"name": "read, all resources and p0", "scopes": append([]string{model.ScopeRead}, credentialResourceScopes(model.ScopeP0)...)}},
+		{"a change of a read-only token to all resources and p0", http.MethodPatch, agentTokensPath + "/" + reader,
+			map[string]any{"scopes": credentialResourceScopes(model.ScopeP0)}},
 		{"a change of a token that writes to read and p0", http.MethodPatch, agentTokensPath + "/" + writer,
 			map[string]any{"scopes": []string{model.ScopeRead, model.ScopeP0}}},
 	} {

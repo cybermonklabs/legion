@@ -190,7 +190,7 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 		t.Skipf("the previous build (%s) reads block schema version %d, which does not declare decision, reading and ask's shaped readable: it refuses every write of this test",
 			shortCommit(build.commit), manifest.Version)
 	}
-	builds := newTwoBuildsOf(t, build)
+	builds := newTwoBuildsOf(t, build, nil)
 	// This build starts alone and writes first, as a roll that brings the previous build back
 	// starts from a fleet of this build.
 	builds.startCurrent(t, nil)

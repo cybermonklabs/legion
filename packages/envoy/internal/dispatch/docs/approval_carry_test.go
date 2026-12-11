@@ -448,15 +448,15 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 // The answers the answer carry takes out are the approver's own, read off each ask's node with the
 // row's act (approverAnswers): given after the approval - not before it, nor at its own instant -
 // at a browser or by an agent whose act holds the approve scope, on a row of the version's own
-// document. Another person's answer, an agent's under the person scope alone, an answer the
+// document. Another person's answer, an agent's under the asks scope alone, an answer the
 // node does not hold yet, a copy of another document's ask and an approval no person gave carry
 // nothing by it.
 func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
 	alice := model.ArtifactReview{State: "approved", Actor: model.Actor{Kind: "user", ID: "alice"}, CreatedAt: approvedAt}
-	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
-	approving := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopePerson, model.ScopeApprove}}
+	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopeAsks}}
+	approving := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopeAsks, model.ScopeApprove}}
 	wave := askNodeOf(t, `:::ask{#wave urgency="med" multiple="false"}`+"\nHow many regions take the first wave?\n:::\n")
 	// answered is the block wave whose ask, a row of the document, by answers at with act, on its
 	// row and on its node, as asks.Settle writes them.
@@ -485,7 +485,7 @@ func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 	}{
 		{"the approver's answer since, at a browser", answered("alice", since, nil), alice, true},
 		{"the approver's answer since, by an agent whose act holds approve", answered("alice", since, approving), alice, true},
-		{"the approver's answer since, by an agent whose act holds the person scope alone", answered("alice", since, narrow), alice, false},
+		{"the approver's answer since, by an agent whose act holds the asks scope alone", answered("alice", since, narrow), alice, false},
 		{"another person's answer since", answered("bob", since, nil), alice, false},
 		{"the approver's answer before the approval", answered("alice", before, nil), alice, false},
 		{"the approver's answer at the approval's own instant", answered("alice", approvedAt, nil), alice, false},
