@@ -3942,8 +3942,8 @@ type Store interface {
 	// records.
 	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
 	// PullRequestSetsAndMergesOf is PullRequestSetsOf and PullRequestsOf of issues, by issue key,
-	// from one read of their rows, for a caller that serves both of every issue of a project. It
-	// loads no settled heads, and PutPullRequest refuses its records.
+	// from one read of their rows. The state reads every issue's set and merge; a record reads one.
+	// It loads no settled heads, and PutPullRequest refuses its records.
 	PullRequestSetsAndMergesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, map[string]PullRequest, error)
 	// PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
 	// its repository and number, in place of the row the record holds for them in any spelling of

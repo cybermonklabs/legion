@@ -2340,8 +2340,8 @@ func (s *Postgres) PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []st
 	return setsOf(byIssue), nil
 }
 
-// PullRequestSetsAndMergesOf is PullRequestSetsOf and PullRequestsOf of issues from one read of
-// their rows, for the state's projection, which serves both of every issue of the project.
+// PullRequestSetsAndMergesOf is PullRequestSetsOf and PullRequestsOf from one read. The state
+// projects all issues; a record projects one.
 func (s *Postgres) PullRequestSetsAndMergesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, map[string]PullRequest, error) {
 	if len(issues) == 0 {
 		return nil, nil, nil

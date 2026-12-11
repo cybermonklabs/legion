@@ -4924,7 +4924,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		return api.State{}, nil, err
 	}
 	state, err := projection.Project(ctx, projection.Inputs{
-		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
+		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
@@ -4943,11 +4943,11 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 			return api.State{}, nil, err
 		}
 	}
-	holds, err := s.store.StandingPodHoldsTx(ctx, tx, s.projectToken)
+	hold, standing, err := s.store.StandingPodHoldTx(ctx, tx, s.projectToken, key)
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	if hold, standing := holds[key]; standing {
+	if standing {
 		view.PodHold = api.PodHoldViewOf(hold)
 	}
 	// The records of key's pods that no path could read, from their two tables in the same

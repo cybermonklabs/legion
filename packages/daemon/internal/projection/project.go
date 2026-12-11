@@ -38,6 +38,8 @@ type Inputs struct {
 	// Project is the Dispatch project whose pending status writes, held lifecycle rows and open
 	// intake give-ups the state lists.
 	Project string
+	// Issue is the one issue whose record is requested; empty projects the whole state.
+	Issue string
 	// Cap is the deployment's admission cap (config.Config.AdmissionCap), which the admission
 	// block carries beside the lists judged under it (blockers.JudgeAdmission), and which the slots
 	// reading names beside the slots in use (record.SlotsReadingOf, api.Admission.Slots).
@@ -115,11 +117,13 @@ type ObservedInputs struct {
 // and the two handshake times beside them are that role's claim's,
 // but for a tree's own root, whose times are its architect's claim's in every phase
 // (supervise.Claim.Handshake).
+// When Issue is set it builds only that issue's view; admission still reads the whole project.
 func Project(ctx context.Context, in Inputs) (api.State, error) {
 	issues, err := in.Store.Issues(ctx, in.Tx)
 	if err != nil {
 		return api.State{}, err
 	}
+	showIssue := func(key string) bool { return in.Issue == "" || key == in.Issue }
 	knownIssues := make(map[string]struct{}, len(issues))
 	keys := make([]string, 0, len(issues))
 	// lingering is every tree whose root lingers, or closed after it lingered: only a root carries a
@@ -194,10 +198,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	for _, check := range openChecks {
 		checks[check.Issue] = append(checks[check.Issue], checkView(check))
 	}
-	// The three facts each issue's view reads of its own rows — its phase rows, its pull requests and
-	// its design gates — are each read once for every issue the state lists, before the loop below,
-	// which looks each issue up in the answers and makes no statement of its own. Each bulk read
-	// answers an issue what its read by key answers it of what this state reads
+	// Read the phase rows and design gates for every issue in the state, and the pull requests
+	// for every projected issue, before the loop below. The loop makes no statement of its own.
+	// Each bulk read answers an issue what its read by key answers of what this state reads
 	// (record.Store.AllPhases beside Phases, PullRequestSetsAndMergesOf beside PullRequestSetsOf and
 	// MergePullRequest, Gates beside GatesOf), and leaves the rest out: the phase rows are read for
 	// the issues of project alone, as the assignments above are, with only the columns this state
@@ -210,15 +213,21 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	// Every issue's set of pull requests and its merge, by issue key, from one read of their rows
-	// for the whole state (record.Store.PullRequestSetsAndMergesOf). The set is each pull request on
+	// Read each projected issue's pull requests once. The set includes each pull request on
 	// the branch of its plan's task and each pull request it links, in any repository
 	// (dispatch://INFRA-5910 D2), which the issue serves under `pullRequests`. The merge is the own
 	// pull request of the task that merges, or of the issue where it has no plan rows: what the
 	// issue serves as its own pull request, open or merged, the pull request whose round's wait it
 	// serves where none of its set is open (issuePullRequest), and the one pull request of the set
 	// whose decision is the reviewer's row's (reviewerOn).
-	sets, merges, err := in.Store.PullRequestSetsAndMergesOf(ctx, in.Tx, keys)
+	pullKeys := keys
+	if in.Issue != "" {
+		pullKeys = nil
+		if _, recorded := knownIssues[in.Issue]; recorded {
+			pullKeys = []string{in.Issue}
+		}
+	}
+	sets, merges, err := in.Store.PullRequestSetsAndMergesOf(ctx, in.Tx, pullKeys)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -309,10 +318,17 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// disagree about what Dispatch observes.
 	listed, unrecorded := listIssues(issues, phases, slots, claims, projectToken)
 
+	issueCount := len(issues) + len(unrecorded)
+	if in.Issue != "" {
+		issueCount = 1
+	}
 	// The wakes the pacing holds, as the state names them beside the claim views that name
 	// their own: one list, set here, so the two readings come from one place.
-	projected := api.State{Issues: make(map[string]api.Issue, len(issues)+len(unrecorded)), WakesWaiting: api.PacedWakes(in.Wakes)}
+	projected := api.State{Issues: make(map[string]api.Issue, issueCount), WakesWaiting: api.PacedWakes(in.Wakes)}
 	for _, issue := range issues {
+		if !showIssue(issue.Key) {
+			continue
+		}
 		entry := listed[issue.Key]
 		// The issue's own Dispatch priority, null on the wire for none (api.Issue.Priority).
 		priority := api.PriorityView(issue.Priority)
@@ -510,6 +526,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// (listIssues): an empty phase is no value of the phase enum and an empty status is refused
 	// too, so the whole document would be refused over a row that is a legitimate state.
 	for _, key := range unrecorded {
+		if !showIssue(key) {
+			continue
+		}
 		entry := listed[key]
 		view := api.Issue{
 			Key:     key,
@@ -538,9 +557,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// Each issue the line names carries its own place in it (contract 58), counted from 1 at the
 	// front, beside the length of the list it stands in. Nothing is filtered out: a member a
 	// Dispatch link blocks stands in the line and takes its place like every other member, and
-	// what holds it is `admission.blocked` beside this. Every issue of the line has a view here
-	// already, so the place is set where the key is listed: the line is built from the project's
-	// live records, each of them an issue of `own` the loop above gave a view to.
+	// what holds it is `admission.blocked` beside this. The line is built from the project's live
+	// records. A record request sets a place only for its projected issue.
 	//
 	// The parts are counted within the decision's bands. An unordered line still lists its
 	// members, but gives no place within a ranked part.
@@ -557,6 +575,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	for i, entry := range line {
 		key := entry.Issue.Key
+		if !showIssue(key) {
+			continue
+		}
 		holds := entry.Holds
 		standsIn := bandPart{entry.Band, entry.Part}
 		view := projected.Issues[key]
@@ -622,6 +643,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		ownByKey[issue.Key] = issue
 	}
 	for _, issue := range own {
+		if !showIssue(issue.Key) {
+			continue
+		}
 		view := projected.Issues[issue.Key]
 		view.Rank = issue.Rank
 		if root, recorded := ownByKey[issue.Tree]; recorded {
@@ -656,6 +680,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// resume (dispatch://INFRA-3320, R4). Another project's root carries none, since this pass
 	// reads the lifecycles of this daemon's project alone.
 	for _, issue := range own {
+		if !showIssue(issue.Key) {
+			continue
+		}
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			continue
 		}
@@ -680,6 +707,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// status says (record.QuietTrees), so the lookup below cannot miss.
 	quiet := quietTrees(own, claims, in.Now)
 	for _, issue := range own {
+		if !showIssue(issue.Key) {
+			continue
+		}
 		if _, live := trees[issue.Tree]; !live {
 			continue
 		}

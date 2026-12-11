@@ -3832,9 +3832,10 @@ const DaemonAPIFirstFloor = 293
 // is the rule's own word for the hold (workflow.IdleHold's String, as the daemon's hold records
 // spell it), `firstAt` the first pass of the hold's streak, `at` its newest pass, and `detail`
 // what that word leaves out, cut to its first 200 characters and absent where the record holds
-// none. The daemon reads it from `pod_holds` in the state's own snapshot, one statement for the
-// whole project (store.StandingPodHoldsTx), and writes the key only for an issue whose pod a hold
-// stands on: a pod the rule has not held, one it released and one whose streak a later pass ended
+// none. The daemon reads it from `pod_holds` in the response's own snapshot: one statement for
+// the whole project for state (store.StandingPodHoldsTx), or one issue for a record
+// (store.StandingPodHoldTx). It writes the key only for an issue whose pod a hold stands on:
+// a pod the rule has not held, one it released and one whose streak a later pass ended
 // carry none. A plugin below 246 reads each issue with a strict schema that names no `podHold`,
 // so a caller below 246 is served every issue without it (shaping.go's podHoldContract and
 // withoutPodHold, its row of stateNarrowings). The caller is placed as 193 places every caller of
