@@ -182,7 +182,7 @@ const (
 )
 
 // priorityPageQuery writes the statement of a listing of one priority's issues, with each row's
-// values read as source reads them (listingReadsOf, stored or resolved). $1 is the priority and
+// values read as source reads them (stored or resolved). $1 is the priority and
 // $2 whether it lists open issues alone. priorityPageAll reads the complete listing and binds no
 // other parameter. A page binds its limit at $3; $4 is the offset at priorityPageAtOffset, and
 // the cursor's status place, rank, creation time and key are $4 to $7 after a cursor's row.
@@ -217,7 +217,7 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom) string 
 		cursor, offset, position = `
 		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`, "", "p.place"
 	}
-	reads := listingReadsOf(source, listingPageSeed, "")
+	reads := listingReadsOf(source, listingPageSeed)
 	return `with recursive priority_page as materialized (
 		select m.issue_key as key, row_number() over (order by ` + priorityPageOrder + `) as place
 		from priority_members m
@@ -372,7 +372,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 	` + refs.IssueRepoDefaultJoin + `
 `
 	}
-	reads := listingReadsOf(source, listingPageSeed, ` collate "C"`)
+	reads := listingReadsOf(source, listingPageSeed)
 	return `with recursive priority_page as materialized (
 		select p.key, p.own, p.inherited, p.place, spec.id as spec_id
 		from (` + membersBase + `) p

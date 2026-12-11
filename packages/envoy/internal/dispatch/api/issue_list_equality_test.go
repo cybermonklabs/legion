@@ -310,7 +310,7 @@ func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStateme
 		where r.issue_key in (select key from subjects)
 	)` + issueComponentsMembersByOwner
 	replacements := []string{
-		issueResolvedTerms + `, ` + issueComponentsTermsResolvedWith(""), components,
+		issueResolvedTerms + `, ` + issueComponentsTermsResolved, components,
 		issueResolvedJoin, strings.Replace(issueResolvedJoin, "listed_resolved", "issue_resolved", 1),
 		issueSummaryPrimaryArtifactJoin, strings.Replace(issueSummaryPrimaryArtifactJoin, "a.is_primary",
 			"a.is_primary and a.issue_key in (select key from subjects)", 1),

@@ -679,7 +679,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	// The project route carries its project in the path, and ref= supplies keys outside the
 	// query's membership filter. Neither can use the single-priority statement.
 	if inSQL && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
-		priority, onePriority := priorityPageRequest(r.URL.Query(), advances, noAdvances, anyAdvances)
+		// The decoder records only the keys the request gave, including false and empty values.
+		// A request the decoder did not read takes the general statement.
+		decoded, read := decodedV2(r)
+		priority, onePriority := "", false
+		if read {
+			priority, onePriority = priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances)
+		}
 		if onePriority {
 			if source, served := s.priorityPageSource(r.Context()); served {
 				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})

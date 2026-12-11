@@ -276,7 +276,7 @@ const (
 	// term (issueListFilteredAtCut).
 	listingAtCut
 	// listingResolved reads as listingStored does, and takes each row's component owner,
-	// repository and priority from issue_resolved (issueComponentsTermsResolvedWith(""),
+	// repository and priority from issue_resolved (issueComponentsTermsResolved,
 	// listingValuesResolved), which the walks' own rules wrote, in place of the walk up its chain:
 	// the text climbs no listed row's chain, and only the priority filter keeps its own walk from
 	// its candidates (issuePriorityFilterTerms), as in every text. issue_resolved holds what each
@@ -289,7 +289,6 @@ const (
 // attach its component attachment, the term comp, which the statement's terms define before them.
 type listingValues struct {
 	priorityColumns, repoColumns, joins string
-	keyCollation                        string
 }
 
 // listingValuesWalked read the three from the terms over the walk up each row's chain
@@ -302,9 +301,10 @@ var listingValuesWalked = listingValues{
 	` + refs.IssuePriorityJoin,
 }
 
-// listingValuesResolved read them from each row's stored resolution in listed_resolved, joined
-// once (issueResolvedJoin), with the project's default repository as refs.IssueRepoJoin reads it,
-// and comp from issueComponentsTermsResolvedWith(""). The stored row holds the walks' answers,
+// listingValuesResolved read them from each row's stored resolution in listed_resolved for the
+// general listing and indexed pages, joined once (issueResolvedJoin), with the project's default
+// repository as refs.IssueRepoJoin reads it, and comp from issueComponentsTermsResolved.
+// The stored row holds the walks' answers,
 // refs.IssueRepoTerms' `owned` and `too_deep` and refs.IssuePriorityTerms' `priority` and
 // `source`, so the repository columns are refs' own rule over it (refs.IssueRepoColumnsOver) and
 // the priority columns read it as refs.IssuePriorityColumns reads the walk: a row the walk
@@ -350,7 +350,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	if paged {
 		seed = listingPageSeed
 	}
-	reads := listingReadsOf(source, seed, "")
+	reads := listingReadsOf(source, seed)
 	values := reads.values
 	advancesColumns := issueAdvancesColumns
 	if !readAdvances {
@@ -404,9 +404,8 @@ type listingReads struct {
 
 // listingReadsOf are source's reads, whose walk up the rows' chains starts from seed. The walk is
 // `subjects_chain`, which the `advances` terms read too, and the components terms (componentsOn)
-// and the repository and priority terms read over it (walked). keyCollation is empty for the
-// database's default key equality, or collate "C" for the complete indexed listing's set joins.
-func listingReadsOf(source issueListingSource, seed, keyCollation string) listingReads {
+// and the repository and priority terms read over it (walked).
+func listingReadsOf(source issueListingSource, seed string) listingReads {
 	const chain = "subjects_chain"
 	walked := func(componentsOn func(string) string) (walk, valueTerms string) {
 		return refs.IssueChainTerm(chain, seed) + `, `,
@@ -419,7 +418,7 @@ func listingReadsOf(source issueListingSource, seed, keyCollation string) listin
 		reads.walk, reads.valueTerms = walked(issueComponentsTermsOn)
 	case listingResolved:
 		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
-		reads.values, reads.valueTerms = listingValuesResolved, issueResolvedTerms+`, `+issueComponentsTermsResolvedWith(keyCollation)
+		reads.values, reads.valueTerms = listingValuesResolved, issueResolvedTerms+`, `+issueComponentsTermsResolved
 	case listingAtCut:
 		reads.filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
 		reads.advancesTerms = issueAdvancesTermsOn(chain, issueAdvancesLiveAtCut)
@@ -429,7 +428,6 @@ func listingReadsOf(source issueListingSource, seed, keyCollation string) listin
 		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTerms, issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveJoin)
 		reads.walk, reads.valueTerms = walked(issueComponentsTermsOn)
 	}
-	reads.values.keyCollation = keyCollation
 	return reads
 }
 
@@ -992,8 +990,7 @@ const issueSummaryPrimaryArtifactJoin = `left join (
 // rule stays in the select list: a closed issue reports 0 open asks however many it has. The
 // `advances` join is the one a text may leave out (issueSummaryQuery's readAdvances), since
 // nothing else reads its terms. values names the joins of the components, repository and
-// priority (listingValues). values.keyCollation keeps the primary-artifact join's key equality with the
-// issue read's: default for pages and general listings, byte equality for the complete indexed list.
+// priority (listingValues).
 //
 // The open-ask count reads the ask's row's state, not its node's: the one writer of an answer
 // state writes the two in one transaction (asks.Settle), so they differ only inside a roll's
@@ -1007,7 +1004,7 @@ func issueSummaryJoins(readAdvances bool, values listingValues, moved string) st
 		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
 		group by l.issue_key
 	) blockers on blockers.issue_key = i.key
-	` + issueSummaryPrimaryArtifactJoin + values.keyCollation + `
+	` + issueSummaryPrimaryArtifactJoin + `
 	left join (
 		select a.issue_key, count(*) as total
 		from asks a
@@ -1930,12 +1927,8 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
 }
 
-// resolve turns the scanned row into the summary the response carries, refusing an issue whose
+// resolveWith turns the scanned row into the summary the response carries, refusing an issue whose
 // parent chain the repository walk could not finish (repoScan.resolve).
-func (r *issueSummaryRow) resolve() (model.IssueSummary, error) {
-	return r.resolveWith(nil)
-}
-
 func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (model.IssueSummary, error) {
 	issue := r.issue
 	var err error
