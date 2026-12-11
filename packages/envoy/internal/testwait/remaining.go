@@ -13,7 +13,8 @@ import (
 
 // unbounded is Remaining's answer under -timeout 0, which sets no deadline: 1<<60 ns, about 36
 // years, a span no wait reaches that time.Now().Add and a timer still take.
-// Callers not yet moved still use this, through Remaining and Left; it goes with its last caller.
+// Callers not yet on testwait.go's waits still use this, through Remaining and Left. Remove it
+// with its last caller.
 const unbounded = time.Duration(1 << 60)
 
 // Remaining is how long a wait that begins now in t may last when it must leave its test spare
@@ -25,7 +26,7 @@ const unbounded = time.Duration(1 << 60)
 // the one a wait begun past its end prints (shared.Fail): that its give-up is collateral,
 // and the longest completed testwait wait recorded so far, or that none is recorded yet, then the
 // goroutine stacks where no give-up of the binary has printed them yet.
-// Callers not yet moved still use this; it goes with its last caller.
+// Callers not yet on testwait.go's waits still use this. Remove it with its last caller.
 func Remaining(t *testing.T, spare time.Duration) time.Duration {
 	t.Helper()
 	left, err := leftOf(t, spare, "Remaining")
@@ -45,7 +46,7 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 // fails with, "testwait: <test>: " and the cause (spent). Otherwise the span it gives ends at the
 // deadline less spare, which is watched (shared.Watch): where a test fails after its wait gave up
 // there, the watch's cleanup reads and prints the goroutine stacks.
-// Callers not yet moved still use this; it goes with its last caller.
+// Callers not yet on testwait.go's waits still use this. Remove it with its last caller.
 func Left(t *testing.T, spare time.Duration) (time.Duration, error) {
 	return leftOf(t, spare, "Left")
 }
@@ -69,7 +70,8 @@ func leftOf(t *testing.T, spare time.Duration, fn string) (time.Duration, error)
 // by this test's own earlier waits: the run is not set up wrong, and the text says how long the
 // binary had been running its tests, the -timeout it began with less left (testing.M sets the
 // deadline that long after the tests begin, M.startAlarm).
-// Callers not yet moved still use this, through Remaining and Left; it goes with its last caller.
+// Callers not yet on testwait.go's waits still use this, through Remaining and Left. Remove it
+// with its last caller.
 func spent(left, spare, timeout time.Duration) string {
 	if timeout <= spare {
 		return fmt.Sprintf("the test binary's -timeout is %s, not more than the %s this wait must leave its test before the deadline, so no test has room to wait: raise -timeout",
@@ -82,7 +84,8 @@ func spent(left, spare, timeout time.Duration) string {
 // binaryTimeout is the -timeout the test binary began its tests under, testing's -test.timeout
 // flag, read as testing registers it (a time.Duration flag). Its caller reads it only once
 // t.Deadline has reported a deadline, which only that flag sets.
-// Callers not yet moved still use this, through Remaining and Left; it goes with its last caller.
+// Callers not yet on testwait.go's waits still use this, through Remaining and Left. Remove it
+// with its last caller.
 func binaryTimeout() time.Duration {
 	return flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
 }
