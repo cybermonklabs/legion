@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
+import { dispatchCommands } from "../dispatch-commands/table";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DISPATCH_WRITE_RETRY, type DispatchWriteRetry } from "../dispatch-http";
@@ -473,6 +474,31 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
   return recorded;
 }
 
+/** Classify the prose a call sends, without consulting command names or AskGate's classifier. */
+function writesInventoriedProse(request: RecordedRequest): boolean {
+  const { method, body } = request;
+  if (method !== "POST" && method !== "PATCH" && method !== "PUT") return false;
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return false;
+  const fields = body as Record<string, unknown>;
+  const pathname = request.path.replace(/\?.*$/, "");
+  if (method === "POST" && /^\/api\/v\d+\/issues$/.test(pathname)) {
+    return typeof fields.title === "string";
+  }
+  // Approval requests compose an ask from the document version and the writer's summary.
+  if (method === "POST" && /\/approval-requests$/.test(pathname)) {
+    return typeof fields.summary === "string";
+  }
+  // A suggestion is a comment even when it supplies only replacement text, with no body.
+  return (
+    /\/(?:asks|comments|messages|suggestions)(?:\/[^/]+(?:\/(?:reply|replies))?)?$/.test(
+      pathname
+    ) &&
+    ["question", "options", "body", "suggestion", "replace_with"].some((field) =>
+      Object.hasOwn(fields, field)
+    )
+  );
+}
+
 interface RefusalCase {
   readonly tool: string;
   readonly call: string;
@@ -736,6 +762,54 @@ describe("the Dispatch command surface", () => {
       .sort();
     expect(driven).toEqual([...dispatchToolSpecs.map((spec) => spec.name)].sort());
     expect(golden.commands).toBe(dispatchToolSpecs.length);
+  });
+
+  test("the commands the written rules refuse are every command that writes an ask, a new issue, a comment or a message", async () => {
+    expect(dispatchToolSpecs.map((spec) => spec.name).sort()).toEqual(
+      Object.keys(dispatchCommands).sort()
+    );
+    const proseCommands = new Map<string, readonly RecordedRequest[]>();
+    for (const spec of dispatchToolSpecs) {
+      const run = await runCommand(spec.name, "valid", { ...spec.example });
+      expect(run.outcome, `${spec.name}: ${run.text.join("\n")}`).toBe("result");
+      const writes = run.requests.filter(writesInventoriedProse);
+      if (writes.length > 0) proseCommands.set(spec.name, writes);
+    }
+
+    // These calls write prose, but not through the new-post commands the refusal covers.
+    const exemptions: Readonly<Partial<Record<string, string>>> = {
+      dispatch_edit_ask: "Rewords an existing ask rather than opening a new ask.",
+      dispatch_edit_comment: "Replaces an existing comment body rather than posting a new comment.",
+      dispatch_edit_message: "Replaces an existing issue message rather than posting a new message.",
+      dispatch_request_approval:
+        "Uses the document-version approval workflow, which composes its own ask from a summary.",
+      dispatch_send_to_agent: "Delivers to an agent session rather than posting a note for a person.",
+      dispatch_suggest:
+        "Stores a quoted document replacement as a suggestion rather than a free-form comment.",
+    };
+    for (const [tool, reason] of Object.entries(exemptions)) {
+      expect(reason?.trim(), tool).toBeTruthy();
+      expect(proseCommands.has(tool), `stale prose-writing exemption: ${tool}`).toBe(true);
+    }
+
+    // A static import of the absent module would prevent this inventory from running. Keep
+    // absence as undefined, not a stand-in allowlist; an existing module's import errors fail.
+    const writingRulesPath = path.resolve(import.meta.dir, "../writing-rules.ts");
+    const writingRules:
+      | { readonly WRITING_RULES_COMMANDS?: Readonly<Record<string, true>> }
+      | undefined = existsSync(writingRulesPath) ? await import(writingRulesPath) : undefined;
+    const guarded = writingRules?.WRITING_RULES_COMMANDS;
+    const unguarded = [...proseCommands]
+      .filter(([tool]) => guarded?.[tool] !== true && exemptions[tool] === undefined)
+      .map(
+        ([tool, requests]) =>
+          `${tool}: ${requests.map((request) => `${request.method} ${request.path}`).join(", ")}`
+      )
+      .sort();
+    expect({
+      WRITING_RULES_COMMANDS: guarded === undefined ? "absent" : "present",
+      unguarded,
+    }).toEqual({ WRITING_RULES_COMMANDS: "present", unguarded: [] });
   });
 
   test("holds one refusal run for each refusal a command can give", () => {
