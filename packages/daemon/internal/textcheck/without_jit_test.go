@@ -30,6 +30,7 @@ var createdWithoutJITExempt = map[string]string{
 // testdb.Template's integration test also reads JIT's database-local setting on its initial
 // schema and clones.
 func TestEveryCreatedDatabaseRunsWithoutJIT(t *testing.T) {
+	t.Parallel()
 	if offences := creationsWithJIT(t, "../..", createdWithoutJITExempt); len(offences) > 0 {
 		t.Fatalf("%d functions create a database and leave JIT on:\n\t%s\n"+
 			"run testdb.WithoutJIT on each database the function creates (docs/testing.md, \"A database a Go test creates\")",
@@ -40,6 +41,7 @@ func TestEveryCreatedDatabaseRunsWithoutJIT(t *testing.T) {
 // A function whose one statement returns a database's creation is checked as any other is: the
 // database its caller makes from that statement needs JIT turned off all the same.
 func TestAFunctionThatOnlyReturnsADatabaseCreationIsChecked(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	source := "package builder\n\nfunc statement(name string) string { return \"" + "create" + " database \" + name }\n"
 	if err := os.WriteFile(filepath.Join(root, "builder.go"), []byte(source), 0o600); err != nil {

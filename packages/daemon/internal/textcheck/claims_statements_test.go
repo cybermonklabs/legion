@@ -150,6 +150,7 @@ const everyClaimStandalone = "internal/store Store.EveryClaimOfProject EveryClai
 // to these rules in each. Neither Store.Claims, Store.ClaimsTx nor supervisor.Claims is declared,
 // and only the paths everyClaimReaders names read every claim of the project.
 func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
+	// Not parallel: under -dump-statements it writes the file that flag names (claimsStatementTexts), which TestTheClaimsStatementTextsFileIsTheWalks reads.
 	result, err := claimsWalk()
 	if *dumpStatements != "" {
 		var unread *claimwalk.UnreadUses
@@ -297,6 +298,7 @@ func TestTheClaimsStatementTextsFileIsTheWalks(t *testing.T) {
 // everyClaimReaders names; they pass the store's EveryClaimOfProject that calls
 // EveryClaimOfProjectTx, and fail that call made by another method of the store.
 func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
+	t.Parallel()
 	planted := "package store\n\n" +
 		"const fragment = `select c.token " + "from claims c where c.issue = $1`\n\n" +
 		"func fragmentFunction(where string) string { return \"select token \" + \"from claims where \" + where }\n\n" +
@@ -370,6 +372,7 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 // Thus called and ranged expose their whole-table alternatives, while known pageLimit and
 // pageOrder returns are real SQL text. Independently supplied unread Results still fail closed.
 func TestTheClaimsRulesReadNoClauseInAnUnreadPart(t *testing.T) {
+	t.Parallel()
 	planted := `package store
 
 type querier interface{ Query(any, string, ...any) (any, error) }

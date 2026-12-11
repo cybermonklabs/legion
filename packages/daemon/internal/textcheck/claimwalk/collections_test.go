@@ -61,6 +61,7 @@ func walkCollection(t *testing.T, body, marker string) ([]string, string, error)
 }
 
 func TestSSACollectionAliasProof(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, body string
 		// want lists each statement as its key and text; a nil want is a
@@ -225,6 +226,7 @@ func main() {}
 // make with a constant length gives an array allocation and its slice, and
 // each element is written through the slice after construction.
 func TestSSAConstantLengthBuilderKeepsStoredText(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, body string
 		// want is the text the send carries; "" is a refusal at the send.

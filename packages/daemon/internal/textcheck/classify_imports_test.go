@@ -15,6 +15,7 @@ import (
 // decision whose question is which phase an issue stands in (RoundWaitsOnMergeState) must name
 // the phase in that vocabulary rather than restate its spelling here.
 func TestClassifyImportsArePure(t *testing.T) {
+	t.Parallel()
 	packageDirectory := filepath.Join("..", "classify")
 	files, err := filepath.Glob(filepath.Join(packageDirectory, "*.go"))
 	if err != nil {

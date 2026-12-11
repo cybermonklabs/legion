@@ -874,6 +874,7 @@ func TestOperatorClaimsGolden(t *testing.T) {
 // claim, after which more claims follow. packages/contracts/src/legion-api.test.ts parses it and
 // holds its reader to `next`.
 func TestOperatorClaimsPageGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "operator-claims-page.json", OperatorClaims{Claims: []OperatorClaim{
 		{
 			Token:      "legion-legion-legion-208-architect",

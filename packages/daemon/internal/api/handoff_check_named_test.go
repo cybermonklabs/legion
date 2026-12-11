@@ -113,6 +113,7 @@ func TestAMergerCanCompleteItsMergeWhileTheIssueIsVerifying(t *testing.T) {
 // it clears what the issue owes, and still backs a retry after the mark is cleared: the retry
 // reaches the recorded completion's key instead of being refused as a completion of no run.
 func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *testing.T) {
+	t.Parallel()
 	h, handlers, _ := statusHarness(t)
 	merger := untaskedClaim(t, h, statusRoot, claim.RoleMerger)
 	mergedWithItsMergerAtWork(t, h, handlers, merger.token)
@@ -136,6 +137,7 @@ func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *
 // refused HANDOFF_NO_RUN with their case's reason. None records a completion or clears what the
 // issue still owes its merger.
 func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		role        claim.Role
