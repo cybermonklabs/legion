@@ -129,6 +129,23 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 	return s.putClaim(ctx, tx, c)
 }
 
+// PutPauseClaimTx records a pause stop's claim and optional delivery in its caller's transaction.
+// If a retirement's outcome is unknown, the pause leaves completion evidence as the row holds it
+// at the upsert, so it cannot overwrite evidence committed meanwhile.
+func (s *Store) PutPauseClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, keepCompletion bool) error {
+	pending := c.Pending
+	if pending != nil {
+		c = supervise.StoredClaim(c)
+	}
+	if err := s.putClaimMode(ctx, tx, c, keepCompletion); err != nil {
+		return err
+	}
+	if pending != nil {
+		return putDelivery(ctx, tx, c.Token, *pending)
+	}
+	return nil
+}
+
 // PutClaimActivity writes the four activity columns of token's claim row and nothing else: what
 // that claim's session last reported of what it is doing (INFRA-945). The report is no part of
 // the claim's machine state — it arrives between a machine's writes, and the machine's in-memory
@@ -355,15 +372,19 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // whichever decision makes a write, the store holds the change and what it queued together, or
 // neither, and each row it queued is woken once for the commit that queued it.
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
+	return s.putClaimMode(ctx, tx, c, false)
+}
+
+func (s *Store) putClaimMode(ctx context.Context, tx pgx.Tx, c supervise.Claim, keepCompletion bool) error {
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
 	if !holders && state == nil && !left {
-		return upsertClaim(ctx, tx, c)
+		return upsertClaimMode(ctx, tx, c, keepCompletion)
 	}
 	stored, err := lockedClaim(ctx, tx, c, state)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
-	if err := upsertClaim(ctx, tx, c); err != nil {
+	if err := upsertClaimMode(ctx, tx, c, keepCompletion); err != nil {
 		return err
 	}
 	if holders && roleHolder(c.State, c.SuspendedBy, c.Session) != roleHolder(stored.state, stored.suspendedBy, stored.session) {
@@ -512,6 +533,10 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // generation before it starts a process. The rows are what a step's counts read of its agent's
 // launches (record.Store.AgentLaunches).
 func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
+	return upsertClaimMode(ctx, tx, c, false)
+}
+
+func upsertClaimMode(ctx context.Context, tx pgx.Tx, c supervise.Claim, keepCompletion bool) error {
 	for _, fit := range []struct {
 		what  string
 		value uint64
@@ -736,11 +761,11 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		step_suspended = excluded.step_suspended,
 		launch_failure_times = excluded.launch_failure_times,
 		readmissions = excluded.readmissions,
-		completed_phase_session = excluded.completed_phase_session,
-		completed_phase_generation = excluded.completed_phase_generation,
-		completed_phase_name = excluded.completed_phase_name,
-		completed_phase_task = excluded.completed_phase_task,
-		completed_phase_entry = excluded.completed_phase_entry,
+		completed_phase_session = case when $85::boolean then claims.completed_phase_session else excluded.completed_phase_session end,
+		completed_phase_generation = case when $85::boolean then claims.completed_phase_generation else excluded.completed_phase_generation end,
+		completed_phase_name = case when $85::boolean then claims.completed_phase_name else excluded.completed_phase_name end,
+		completed_phase_task = case when $85::boolean then claims.completed_phase_task else excluded.completed_phase_task end,
+		completed_phase_entry = case when $85::boolean then claims.completed_phase_entry else excluded.completed_phase_entry end,
 		-- The four activity columns (activity_at, activity_background, activity_kinds,
 		-- activity_next_reminder_at) and the eight step columns (step_at, turn_started_at,
 		-- step_tool, step_call_id, step_args_bytes, step_args_hash, step_started_at,
@@ -788,6 +813,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		string(c.Start.Phase), int64(c.Start.Generation), string(c.SessionAgent), c.StepSuspended,
 		launchFailureTimes, readmissions, unreadyStates(), endedSignOff,
 		c.CompletedPhase.Session, int64(c.CompletedPhase.Generation), string(c.CompletedPhase.Phase), c.CompletedPhase.PlanTask, c.CompletedPhase.Entry,
+		keepCompletion,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)

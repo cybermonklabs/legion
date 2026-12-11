@@ -269,11 +269,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			return made, err
 		}
 	}
-	if c.Pending != nil {
-		err = p.store.PutClaimAndDeliveryTx(ctx, tx, supervise.StoredClaim(c), *c.Pending)
-	} else {
-		err = p.store.PutClaimTx(ctx, tx, c)
-	}
+	err = p.store.PutPauseClaimTx(ctx, tx, c, stop.KeepStoredPhaseCompletion)
 	if err != nil {
 		return made, err
 	}

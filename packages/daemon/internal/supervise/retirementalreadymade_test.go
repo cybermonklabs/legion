@@ -120,6 +120,84 @@ func TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 	}
 }
 
+// A pause stop can be owed beside a retirement. It must not write an older completion over the
+// retirement that committed while its answer was lost.
+func TestAnOwedPauseDoesNotEraseACommittedRetirement(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
+		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
+	h.must(StreamTurnStart{Claim: h.token})
+	delivery := h.promptInTurn()
+	if delivery == "" {
+		t.Fatal("the assignment prompt is not outstanding")
+	}
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.store.fail("RetireDelivery", errBoom)
+	if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"}); !errors.Is(err, errBoom) {
+		t.Fatalf("the first retirement returned %v, want a lost answer", err)
+	}
+	h.store.fail("RetireDelivery", nil)
+	stops := &stopTransaction{store: h.store}
+	h.m.mu.Lock()
+	if h.m.owedWrite == nil || h.m.owedWrite.retire == "" {
+		h.m.mu.Unlock()
+		t.Fatal("the failed retirement left no retirement owed")
+	}
+	want := h.m.owedWrite.completion
+	if want.Session == "" {
+		h.m.mu.Unlock()
+		t.Fatal("the failed retirement has no completion to commit")
+	}
+	h.m.deps.PauseStopped = stops.PauseStopped
+	h.m.owedWrite.stops = []PauseStop{{Pause: 7}}
+	h.m.mu.Unlock()
+	h.store.mu.Lock()
+	row := h.store.claims[testToken]
+	row.State, row.CompletedPhase = StateIdle, want
+	h.store.claims[testToken] = row
+	delete(h.store.deliveries, testToken)
+	h.store.mu.Unlock()
+	h.observe(runtime.Alive)
+	if got := h.store.load(testToken).CompletedPhase; got != want {
+		t.Fatalf("the pause repair overwrote the committed completion %+v with %+v", want, got)
+	}
+	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, KeepStoredPhaseCompletion: true}, landed: true})
+}
+
+// A pause repair does not own completion fields even when the owed retirement had no new
+// completion evidence of its own. Another committed write's evidence stays in the row.
+func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateWorking)
+	h.store.fail("RetireDelivery", errBoom)
+	if err := h.handle(StreamTurnEnd{Claim: testToken}); !errors.Is(err, errBoom) {
+		t.Fatalf("the first retirement returned %v, want a lost answer", err)
+	}
+	h.store.fail("RetireDelivery", nil)
+	stops := &stopTransaction{store: h.store}
+	h.m.mu.Lock()
+	if h.m.owedWrite == nil || h.m.owedWrite.retire == "" {
+		h.m.mu.Unlock()
+		t.Fatal("the failed retirement left no retirement owed")
+	}
+	h.m.deps.PauseStopped = stops.PauseStopped
+	h.m.owedWrite.stops = []PauseStop{{Pause: 7}}
+	h.m.mu.Unlock()
+	want := PhaseCompletion{Session: "ses-worker", Generation: 1, Phase: "testing", Entry: 4}
+	h.store.mu.Lock()
+	row := h.store.claims[testToken]
+	row.State, row.CompletedPhase = StateIdle, want
+	h.store.claims[testToken] = row
+	delete(h.store.deliveries, testToken)
+	h.store.mu.Unlock()
+	h.observe(runtime.Alive)
+	if got := h.store.load(testToken).CompletedPhase; got != want {
+		t.Fatalf("the pause repair overwrote the stored completion %+v with %+v", want, got)
+	}
+	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, KeepStoredPhaseCompletion: true}, landed: true})
+}
+
 // A failed read after an already-committed retirement holds later decisions, so no later event
 // writes the stale in-memory claim over the committed one.
 func TestARetirementAlreadyMadeWaitsForTheStoredClaim(t *testing.T) {

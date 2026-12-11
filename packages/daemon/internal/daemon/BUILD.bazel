@@ -629,6 +629,7 @@ go_test(
         "phase_ended_test.go",
         "phase_ended_wait_test.go",
         "phase_entry_converge_live_test.go",
+        "phase_resume_news_test.go",
         "plain_cause_test.go",
         "plan_any_order_test.go",
         "plan_experiment_live_test.go",

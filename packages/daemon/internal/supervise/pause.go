@@ -52,6 +52,9 @@ type PauseStop struct {
 	// later pause open: the role was live when the resume ended the pause, so the resume's promise
 	// is that it runs again (projectPause.stopTx in internal/daemon).
 	LaunchOwed bool
+	// KeepStoredPhaseCompletion leaves the stored evidence alone while an earlier retirement's
+	// result is unknown; the pause repair does not own it.
+	KeepStoredPhaseCompletion bool
 }
 
 // pauseHolds is the open pause that holds this claim's launches and tasks, and whether one does:
@@ -379,6 +382,7 @@ func (m *Machine) owedStops() []PauseStop {
 // launch that delivers it (holdsTask), which a later write of an owed stop reads afresh.
 func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()
+	stop.KeepStoredPhaseCompletion = m.owedWrite != nil && m.owedWrite.retire != ""
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
 		return err
 	}

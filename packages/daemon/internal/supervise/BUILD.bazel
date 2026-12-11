@@ -55,6 +55,7 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",

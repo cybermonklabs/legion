@@ -172,7 +172,6 @@ func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 	}
 }
 
-
 // A completed assignment does not turn a worker waiting on another issue into a silent one,
 // and it does not stop the silence repair once that wait has ended.
 func TestCompletedAssignmentPreservesExternalWaitAndSilenceRepair(t *testing.T) {
