@@ -542,12 +542,12 @@ test("a kept text's formulas read as Go reads them and the text writes back exac
       current = engine.serializeMarkdown(doc);
       expect([markdown, save, current]).toEqual([markdown, save, want]);
       const back = engine.parseMarkdown(current);
-      expect([markdown, save, formulaSources(back, "math_inline"), withoutIds(back.toJSON())]).toEqual([
+      expect([
         markdown,
         save,
-        formulas,
-        tree,
-      ]);
+        formulaSources(back, "math_inline"),
+        withoutIds(back.toJSON()),
+      ]).toEqual([markdown, save, formulas, tree]);
     }
   }
 });

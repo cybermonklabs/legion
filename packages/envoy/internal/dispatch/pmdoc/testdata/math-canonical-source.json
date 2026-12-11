@@ -8940,7 +8940,8 @@
       "formulas": [
         "\\verb|\\text{a|"
       ],
-      "written": "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n"
+      "written": "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n",
+      "browser_written": "Before $\\verb|\\text{a|$\n`x}``\ny` after.\n"
     },
     {
       "markdown": "Before $\\verb|\\text{a|$[^a\\}].\n\n[^a\\}]: Note.\n",

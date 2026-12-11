@@ -158,7 +158,13 @@ test("contextual verb splits keep live typed source through an unrelated room ed
               engine.schema.node("paragraph", null, engine.schema.text("Next words.")),
             ]);
             prosemirrorToYXmlFragment(seeded, room);
-            Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+            // The editor's seed "" leaves one empty paragraph in its room, which the writer would
+            // write as a trailing blank line: replace it, as the room holds just the two blocks.
+            ydoc.transact(() => {
+              const fragment = ydoc.getXmlFragment("prosemirror");
+              fragment.delete(0, fragment.length);
+              Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+            });
             let position = -1;
             let width = 0;
             view.state.doc.descendants((node, at) => {

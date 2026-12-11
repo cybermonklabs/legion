@@ -508,7 +508,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	r.htmlLine = 0
 	writing := formulaBoundaries(nodes, context.boundaries)
 	r.escapedBraces, r.explicitWWW = writing.escaped, writing.explicitWWW
-	r.lineSlots, r.lineCode, r.slotHTML = writing.lines, writing.padded, nil
+	r.lineSlots, r.lineCode, r.slotLineAt = writing.lines, writing.padded, 0
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	segment := 0
@@ -628,14 +628,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				segment:        textSegment,
 			}
 			text.spell(first, hasLink, bareURL)
-			// Inline HTML right after a space written as a line ending stands at the start of the
-			// next line, as HTML right after a hard break does, and its line is judged as that
-			// one is (indentHTMLLine).
-			slotBeforeHTML := index+1 < len(nodes) && nodes[index+1].Type == "html" && r.endsInLineSlot(n)
 			r.writeInlineText(n, &position, prefix, text)
-			if slotBeforeHTML {
-				r.htmlLineAt, r.slotHTML = r.b.Len(), nodes[index+1]
-			}
 		case "hardbreak":
 			r.closeMarks(active, nodes[:index], escapePipes)
 			active = nil
@@ -679,8 +672,15 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 		case "html":
 			r.closeMarks(active, nodes[:index], escapePipes)
 			active = nil
+			// HTML right after a text space written as a line ending (writeInlineText) stands at the
+			// start of that line, as HTML right after a hard break does, and its line is judged as
+			// that one is. Only an HTML node pays for the check, so text and breaks cost no more.
+			afterSlot := r.slotLineAt > 0 && r.slotLineAt == r.b.Len()
+			if afterSlot {
+				r.htmlLineAt = r.slotLineAt
+			}
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
-			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n] || r.slotHTML == n)
+			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n] || afterSlot)
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, nodes[:index], escapePipes)
@@ -931,26 +931,11 @@ func (r *renderer) writeText(value string) {
 	r.b.WriteString(value)
 }
 
-// endsInLineSlot reports whether node ends in a space the run writes as a line ending.
-func (r *renderer) endsInLineSlot(node *Node) bool {
-	for _, slot := range r.lineSlots {
-		if slot.node != node {
-			break
-		}
-		if slot.offset == len(node.Text)-1 {
-			return true
-		}
-	}
-	return false
-}
-
-// withLineSlots is node's text with the run's next line slots in it written as line endings.
-// Their offsets do not move: a space and a line feed are each one byte. The text writer's usual
-// escapes protect neighbouring whitespace and a backslash that would make the break hard.
+// withLineSlots is node's text with the run's next line slots, the first of which stands in it,
+// written as line endings. Their offsets do not move: a space and a line feed are each one byte.
+// The text writer's usual escapes protect neighbouring whitespace and a backslash that would make
+// the break hard.
 func (r *renderer) withLineSlots(node *Node) string {
-	if len(r.lineSlots) == 0 || r.lineSlots[0].node != node {
-		return node.Text
-	}
 	var value strings.Builder
 	value.Grow(len(node.Text))
 	written := 0
@@ -966,12 +951,15 @@ func (r *renderer) withLineSlots(node *Node) string {
 }
 
 func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix string, context escapeContext) {
-	if HasMark(node, "inlineCode") {
+	// One switch decides a text's kind, so a text that holds no line slot pays nothing for them.
+	value := node.Text
+	switch {
+	case HasMark(node, "inlineCode"):
 		// A code span's text is written as it is; a line feed in it still ends a line. In a table
 		// cell each pipe is written `\|`, which both parsers read back as the code's pipe. Code
 		// holding an odd run of backslashes before a pipe has no spelling there, and tableRow takes
 		// each such pipe out of the code before it reaches here (codePipesOutOfCode).
-		value := escapeTablePipes(node.Text, context.tableCell)
+		value = escapeTablePipes(node.Text, context.tableCell)
 		// A span whose value stands after a line ending (lineCode) writes that line ending first,
 		// and the textblock's prefix after it, as a hard break's next line stands behind it: the
 		// value opens with no whitespace for a container to take in the prefix's place
@@ -1001,9 +989,9 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		position.atLineStart = endsLine
 		position.atTextStart = position.atLineStart
 		return
+	case len(r.lineSlots) > 0 && r.lineSlots[0].node == node:
+		value = r.withLineSlots(node)
 	}
-
-	value := r.withLineSlots(node)
 	context.scan = newForwardScan(value)
 	segmentStart := 0
 	lineStart, textLineStart := -1, -1
@@ -1069,7 +1057,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 				// A space written as a line ending (withLineSlots): the next line stands behind the
 				// textblock's prefix, as a hard break's next line does.
 				r.writeSyntax("\n" + prefix)
-				segmentStart = byteOffset + width
+				segmentStart, r.slotLineAt = byteOffset+width, r.b.Len()
 			}
 			lineStart, textLineStart = byteOffset+width, byteOffset+width
 			position.afterLine = true

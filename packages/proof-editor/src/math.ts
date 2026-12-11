@@ -1498,17 +1498,13 @@ function holdsWrittenMath(node: MathWriteNode): boolean {
  * (`hardBreakHandlers` in
  * ./hard-break-before-html.ts), which therefore composes this one around its own.
  */
-export function withMathBoundaries(
-  root: Handle,
-  keepsCodeLine: (line: string) => boolean
-): Handle {
+export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) => boolean): Handle {
   return (node, parent, state, info) => {
     const escapesDollars = state.unsafe.some(
       (pattern) => pattern.character === "$" && pattern.inConstruct === "phrasing"
     );
     const math = escapesDollars || holdsWrittenMath(node as MathWriteNode);
-    if (math && !escapesDollars)
-      state.unsafe.push({ character: "$", inConstruct: "phrasing" });
+    if (math && !escapesDollars) state.unsafe.push({ character: "$", inConstruct: "phrasing" });
     if (math) {
       // Labels are decoded in the tree but references and definitions match as written.
       // Escape braces in both, using the same document grammar that escapes text dollars.
@@ -1566,7 +1562,12 @@ export function withMathBoundaries(
         const [code, codeParent, codeState, codeInfo] = args;
         const value = paddedBoundaryCodes.get(code);
         if (value === undefined) return writeCode(code, codeParent, codeState, codeInfo);
-        const written = writeCode({ ...code, value } as typeof code, codeParent, codeState, codeInfo);
+        const written = writeCode(
+          { ...code, value } as typeof code,
+          codeParent,
+          codeState,
+          codeInfo
+        );
         const fence = /^`+/.exec(written)?.[0] ?? "`";
         const padded =
           value.startsWith("`") ||
@@ -1791,7 +1792,10 @@ function boundaryVerbArgument(source: string, start: number): boolean {
   const end = at;
   while (at > 0 && controlWordLetter.test(source.charAt(at - 1))) at--;
   return (
-    at < end && at > 0 && source.charAt(at - 1) === "\\" && backslashesBefore(source, at - 1) % 2 === 0
+    at < end &&
+    at > 0 &&
+    source.charAt(at - 1) === "\\" &&
+    backslashesBefore(source, at - 1) % 2 === 0
   );
 }
 

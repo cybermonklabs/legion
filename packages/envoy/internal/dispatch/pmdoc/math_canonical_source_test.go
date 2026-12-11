@@ -1704,11 +1704,14 @@ func mathKeptFormulaTexts() []mathKeptFormulaText {
 			Written:  "**Before $\\verb|\\text{a|$\n`}` after.**\n",
 		},
 		// Backticks in the would-be info string keep this three-backtick span from opening a
-		// code block on the next line, so its prose slot remains usable.
+		// code block on the next line, so its prose slot remains usable. The browser writes the
+		// span with one-backtick fences, as it did before this rule: the value's run of two
+		// backticks closes no one-backtick fence, so either reader reads the same code value.
 		{
-			Markdown: "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n",
-			Formulas: []string{`\verb|\text{a|`},
-			Written:  "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n",
+			Markdown:       "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n",
+			Formulas:       []string{`\verb|\text{a|`},
+			Written:        "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n",
+			BrowserWritten: "Before $\\verb|\\text{a|$\n`x}``\ny` after.\n",
 		},
 		// Both references and definitions use the math grammar's label spelling. The first
 		// source has no line slot; the second shows that a decoded brace needs no forced LF.
@@ -1759,6 +1762,12 @@ func TestMathKeptFormulaTextsReadTheirFormulasAndWriteBackExactly(t *testing.T) 
 				t.Errorf("save %d of %q reads %q back as another tree", save, row.Markdown, written)
 			}
 			previous = tree
+			// The browser's spelling, where the row names one, reads as the same tree here too.
+			if row.BrowserWritten != "" {
+				if browser, err := ParseRendered(row.BrowserWritten, true); err != nil || !browser.Equal(tree) {
+					t.Errorf("save %d of %q: the browser's %q reads as %#v, %v; want the same tree", save, row.Markdown, row.BrowserWritten, browser, err)
+				}
+			}
 			if written, err = Render(tree); err != nil || written != row.Written {
 				t.Errorf("save %d of %q writes %q, want %q: %v", save, row.Markdown, written, row.Written, err)
 				break

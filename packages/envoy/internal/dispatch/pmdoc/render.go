@@ -114,11 +114,12 @@ type renderer struct {
 	// ending, in writing order, and lineCode each code span of it whose value is written after a
 	// line ending and before a space: the slots at which the line scan keeps a `}` it cannot
 	// escape off the line of a formula whose `\text{` group that brace would close
-	// (formulaBoundaries). slotHTML is the html node the run writes right after such a line
-	// ending, whose line is judged as the line a hard break opens is (indentHTMLLine).
-	lineSlots []textBrace
-	lineCode  []*Node
-	slotHTML  *Node
+	// (formulaBoundaries). slotLineAt is where the line such a text line ending opens starts in
+	// the markdown, 0 where the run wrote none: HTML written right there stands at that line's
+	// start, and its line is judged as the line a hard break opens is (indentHTMLLine).
+	lineSlots  []textBrace
+	lineCode   []*Node
+	slotLineAt int
 	// segments records cuts and spellings while a run is searched or written by segments.
 	segments *runSegments
 	// markRuns records delimiter runs beside text for the first writing's flanking check.

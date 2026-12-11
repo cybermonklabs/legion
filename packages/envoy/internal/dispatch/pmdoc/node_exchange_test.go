@@ -1480,13 +1480,13 @@ func TestExchangeReadsBackTheTreeItsWriterWroteWhetherOrNotEitherBuildCreatesMat
 	}
 }
 
-// An exchange holding a formula the boundary scan spells apart, an open `\text{a` before a code span
-// whose `}` would close its group on the written line, and display formulas whose sources hold a
-// lone CR and a CR LF reads back as the tree its writer wrote (asWritten), whether or not either
-// build creates math. The inline body holds the source the canonical rendering writes, `\text {a`,
-// and each display body holds its source byte for byte, its CRs included: only the line feeds that
-// frame a body are the exchange's. The tree read back holds those sources and writes the same
-// exchange again.
+// An exchange holding a formula whose open `\text{a` stands before a code span whose `}` would
+// close its group on the written line, and display formulas whose sources hold a lone CR and a CR
+// LF, reads back as the tree its writer wrote (asWritten), whether or not either build creates
+// math. The inline body keeps the formula's bytes, `\text{a`, and writes the code span on the next
+// line, where the space before it reads back, and each display body holds its source byte for
+// byte, its CRs included: only the line feeds that frame a body are the exchange's. The tree read
+// back holds those sources and writes the same exchange again.
 func TestExchangeReadsBackAFormulaBoundaryAndDisplayCarriageReturnsAsItsWriterWroteThem(t *testing.T) {
 	// Not parallel: a build that creates math is CreateStagedForTest's, which is process-wide.
 	tree := &Node{Type: "doc", Children: []*Node{
@@ -1501,7 +1501,8 @@ func TestExchangeReadsBackAFormulaBoundaryAndDisplayCarriageReturnsAsItsWriterWr
 	want := joinExchangeLines([]string{
 		`dispatch-exchange-v1 {"base":"tx-41","document":"CORE-1/spec","math":true}`,
 		`::::dispatch-node {"attrs":{},"id":"held","kind":"node","revision":"r:held","type":"paragraph"}`,
-		"$\\text {a$ `}`",
+		"$\\text{a$",
+		"`}`",
 		`::::dispatch-children`,
 		`::::`,
 		`::::dispatch-node {"attrs":{},"id":"cr","kind":"node","revision":"r:cr","type":"math_block"}`,
@@ -1530,8 +1531,8 @@ func TestExchangeReadsBackAFormulaBoundaryAndDisplayCarriageReturnsAsItsWriterWr
 				if difference := exchangeDifference(asWritten(tree), read.Doc); difference != "" {
 					t.Errorf("the exchange reads back otherwise than the tree written: %s", difference)
 				}
-				if got := formulaSources(read.Doc, "math_inline"); !slices.Equal(got, []string{`\text {a`}) {
-					t.Errorf("the exchange reads back the inline sources %q, want the written %q", got, `\text {a`)
+				if got := formulaSources(read.Doc, "math_inline"); !slices.Equal(got, []string{`\text{a`}) {
+					t.Errorf("the exchange reads back the inline sources %q, want the written %q", got, `\text{a`)
 				}
 				if got := formulaSources(read.Doc, "math_block"); !slices.Equal(got, []string{"a\rb", "a\r\nb"}) {
 					t.Errorf("the exchange reads back the display sources %q, want %q", got, []string{"a\rb", "a\r\nb"})

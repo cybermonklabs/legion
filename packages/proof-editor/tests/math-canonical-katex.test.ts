@@ -466,9 +466,9 @@ test("contextual openers either remain KaTeX errors or use the drawing classifie
           const original = draw(source);
           const written = draw(after[index]);
           expect([row.name, original === null, written === null]).toEqual([row.name, false, false]);
-          expect(drawingException(source, after[index], { cell: false }, original, written, draw)).toEqual([
-            "splits",
-          ]);
+          expect(
+            drawingException(source, after[index], { cell: false }, original, written, draw)
+          ).toEqual(["splits"]);
           splits++;
         }
         changed++;
@@ -497,7 +497,9 @@ test("the drawing classifier refuses the old spaced-verb boundary fallback", asy
     const before = draw(source);
     const after = draw(split);
     expect([before === null, after === null]).toEqual([false, false]);
-    expect(drawingException(source, split, { cell: false }, before, after, draw)).toEqual(["splits"]);
+    expect(drawingException(source, split, { cell: false }, before, after, draw)).toEqual([
+      "splits",
+    ]);
     const spaced = "\\verb|\\text {a|";
     const wrong = draw(spaced);
     expect(wrong).not.toBeNull();

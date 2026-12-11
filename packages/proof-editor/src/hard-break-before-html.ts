@@ -179,8 +179,12 @@ function breakBeforeHtmlHandler(
 // the text before escape its own trailing backslash (`x\\`), which is the Go renderer's spelling.
 // A boundary slot is a soft line ending, whose neighbours' whitespace needs the default text
 // writer's line-ending escapes. Its HTML sibling still writes the actual LF.
-breakBeforeHtmlHandler.peek = (node: Break, parent: Parent | undefined, state: State, info: Info) =>
-  isMathBoundarySoftBreak(node) ? "\n" : defaultHandlers.break(node, parent, state, info);
+breakBeforeHtmlHandler.peek = (
+  node: Break,
+  parent: Parent | undefined,
+  state: State,
+  info: Info
+) => (isMathBoundarySoftBreak(node) ? "\n" : defaultHandlers.break(node, parent, state, info));
 
 /** An mdast node, as `htmlOnBreakLines` reads it: a heading's `depth` is its level. */
 interface TreeNode {
