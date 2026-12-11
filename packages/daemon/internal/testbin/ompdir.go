@@ -13,9 +13,8 @@ import (
 //
 // It works around two limits of Bun, which Oh My Pi runs on. Bun loads no module from a path that
 // holds a '?', in any form, so under such a path the pinned Oh My Pi loads neither its natives nor
-// an extension (cybermonklabs/oh-my-pi#46 fixes the natives; an extension still cannot load). And
-// Bun 1.4.4 reads a '\' in a module path as a separator, so a module under a path that holds one
-// is not found, run directly or as `bun <path>` alike. The directory is
+// an extension. Bun 1.4.4 reads a '\' in a module path as a separator, so a module under a path that
+// holds one is not found, run directly or as `bun <path>` alike. The directory is
 // testtmp.Without's for those two characters: under os.TempDir() when it holds neither, else under
 // its closest ancestor that holds neither, else the module's own .cache/testtmp, else /tmp. A base
 // on another filesystem than Oh My Pi's natives cache takes symlinks to it in place of
