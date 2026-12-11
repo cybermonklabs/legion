@@ -333,7 +333,6 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 		"create", "--hold", holdID, "--bucket", bus.CIStateBucket, "--replicas", "3",
 		"--reason", "unknown-row callback",
 	}, s.commonHoldFlags(s.natsURLs(), true)...)
-	cbArgs = append(cbArgs, s.brokerSelectFlags()...)
 	cbCode, cbOut, cbErr := s.runHeldCmd(ctx, "buckets", cbArgs)
 
 	triggered, hookErr := fwd.result()
