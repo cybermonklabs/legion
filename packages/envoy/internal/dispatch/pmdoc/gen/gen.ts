@@ -15,6 +15,7 @@ import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { Transform } from "prosemirror-transform";
 import * as Y from "yjs";
+import { withNullAlignmentsAsNone } from "../../../../../proof-editor/src/table-cell-alignment.ts";
 import {
   pasteDifferences,
   pasteStages,
@@ -31,7 +32,13 @@ import {
   readBlockSchema,
   yjsUpdateOf,
 } from "./engine.ts";
-import { liveFixtures, MAIN, mainReadings, taskFormInputs } from "./task-form-live.ts";
+import {
+  LIVE_ALIGNMENT_POLICY,
+  liveFixtures,
+  MAIN,
+  mainReadings,
+  taskFormInputs,
+} from "./task-form-live.ts";
 
 const usage = "usage: bun gen.ts [--check | --questions <file>]";
 const {
@@ -104,10 +111,13 @@ for (const file of readdirSync(taskFormNear)
 }
 const nextTaskFormNear = `${JSON.stringify(nearFixtures, null, 2)}\n`;
 
-// The task form's fixtures as the live editor's own parse reads them, each beside its pm_json
-// (task-form-live.ts), and what each step of a plain-text paste changes in each of those trees
-// (packages/proof-editor/tests/live-paste.ts). The head's editor reads only the fixtures whose
-// reading the head corrects; testdata/task-form-live-main.json holds MAIN's readings of the rest.
+// The task form's live-policy trees and the changes each plain-text paste makes to them
+// (packages/proof-editor/tests/live-paste.ts). Raw MAIN readings in task-form-live-main.json stay
+// unchanged and retain their soft-break-only tie to pm_json. For current live and paste trees,
+// withNullAlignmentsAsNone changes only a table cell/header's null alignment to "none", keeping
+// explicit left/center/right. This is the live editor's policy from
+// https://github.com/cybermonklabs/legion/pull/8501 (48cd1b3b8b52de45347581d332d277f31ba66537).
+// The head reads CORRECTED fixtures; they tie to pm_json with the same alignment rule applied.
 const testdata = join(here, "..", "testdata");
 const taskFormLiveOut = join(testdata, "task-form-live.json");
 const taskFormPasteOut = join(testdata, "task-form-paste.json");
@@ -117,10 +127,23 @@ for (const fixture of fixtures) pmJsonOf.set(fixture.name, fixture.pm_json);
 for (const fixture of nearFixtures) {
   if ("pm_json" in fixture) pmJsonOf.set(fixture.name, fixture.pm_json);
 }
+const { schema, readMarkdown } = await createMarkdownReader();
 const mainTrees = mainReadings(join(testdata, "task-form-live-main.json"), taskForm);
 const blockSchema = readBlockSchema();
+// Reuse the generator's schema to apply the editor's own rule. Its JSON round trip must preserve
+// the stored input exactly before that rule runs (toJSON can also carry unwritten undefineds).
+function withLiveAlignments(tree: DocumentJSON): DocumentJSON {
+  const node = documentFromJSON(schema, tree);
+  const rebuilt = JSON.parse(JSON.stringify(node.toJSON()));
+  if (!Bun.deepEquals(rebuilt, JSON.parse(JSON.stringify(tree)), true)) {
+    throw new Error(
+      `the generator's schema changes a live-policy tree before alignment conversion: ${JSON.stringify({ before: tree, after: rebuilt })}`
+    );
+  }
+  return withNullAlignmentsAsNone(node).toJSON() as DocumentJSON;
+}
 const liveTrees = await withLiveReader(blockSchema, (read) =>
-  liveFixtures(taskForm, mainTrees, pmJsonOf, read)
+  liveFixtures(taskForm, mainTrees, pmJsonOf, read, withLiveAlignments)
 );
 const pastes = [];
 for (const [index, { name, live_pm_json: tree }] of liveTrees.entries()) {
@@ -143,6 +166,7 @@ const taskFormLive = {
   schema: "pmdoc/task-form-live/v1",
   main: MAIN,
   soft_breaks: "inline",
+  table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: liveTrees,
 };
 const nextTaskFormLive = `${JSON.stringify(taskFormLive, null, 2)}\n`;
@@ -637,7 +661,6 @@ try {
   });
 }
 
-const { schema, readMarkdown } = await createMarkdownReader();
 const names = await entityNames();
 // The live editor (`createProofEditor`) writes the markdown a `serialize` question asks for: its
 // serializer is the one a person's browser runs. It is built as

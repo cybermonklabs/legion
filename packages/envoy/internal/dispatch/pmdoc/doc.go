@@ -121,18 +121,27 @@
 //
 // For each fixture of the task form - each corpus file whose name opens with
 // task- and each file of testdata/task-form-near/ - gen.ts also records
-// testdata/task-form-live.json: the fixture read by the live editor's own
-// parse, which reads a soft break as a hard break drawn as a space
-// (hardbreak{isInline: true}) where pm_json holds a space. gen.ts refuses a
-// tree that, with each such hard break one space joined with the texts beside
-// it, is not its pm_json exactly. A fixture whose reading this repository has
-// not changed takes the tree the live editor of a pinned main reads; one whose
-// reading the head corrects on purpose takes the head's; a fixture the live
-// editor refuses keeps main's refusal (gen/task-form-live.ts).
-// testdata/task-form-live-main.json holds main's readings, each beside the
-// SHA-256 of the text it read, and gen.ts refuses it once a fixture's text no
-// longer matches. After a fixture of the task form is added or changed, read
-// it again from a checkout of that commit with its own dependencies
+// testdata/task-form-live.json: the fixture read under the live editor's
+// soft-break and table-alignment policies. A soft break is a hard break drawn
+// as a space (hardbreak{isInline: true}) where pm_json holds a space. Each raw
+// pinned-main tree must equal pm_json after only replacing those hard breaks
+// by spaces and joining adjacent texts with the same marks. A fixture whose
+// reading the head corrects takes the head's live tree; it must equal pm_json
+// under that soft-break conversion and the alignment rule below. A fixture
+// the live editor refuses keeps main's refusal (gen/task-form-live.ts).
+//
+// The live editor's rule from https://github.com/cybermonklabs/legion/pull/8501
+// (48cd1b3b8b52de45347581d332d277f31ba66537) stores "none" for a table cell or
+// header whose alignment is null; explicit left/center/right and every other
+// field stay exact. gen.ts applies the editor's own withNullAlignmentsAsNone
+// to derive both current live and paste expectations from the raw trees.
+// CORRECTED trees already hold that live policy, so their tie applies the
+// same rule to pm_json. The headless engine's pm_json keeps null.
+//
+// testdata/task-form-live-main.json keeps the raw pinned-main captures
+// unchanged, each beside the SHA-256 of the text it read. gen.ts refuses a
+// capture once its text no longer matches. After adding or changing a task
+// fixture, read it from a checkout of that commit with its own dependencies
 // installed, then regenerate:
 //
 //	bun run gen/capture-main-live.ts --main <checkout>   # from pmdoc

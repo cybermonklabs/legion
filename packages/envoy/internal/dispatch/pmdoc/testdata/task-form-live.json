@@ -2,6 +2,13 @@
   "schema": "pmdoc/task-form-live/v1",
   "main": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
   "soft_breaks": "inline",
+  "table_alignments": {
+    "rule": "table_cell/table_header alignment null -> \"none\"; preserve explicit left/center/right and every other field",
+    "implementation": "packages/proof-editor/src/table-cell-alignment.ts#withNullAlignmentsAsNone",
+    "pull_request": "https://github.com/cybermonklabs/legion/pull/8501",
+    "commit": "48cd1b3b8b52de45347581d332d277f31ba66537",
+    "raw_capture": "task-form-live-main.json: existing pinned-main captures remain unchanged"
+  },
   "fixtures": [
     {
       "name": "task-after-empty-blank-line",
@@ -1988,6 +1995,220 @@
       }
     },
     {
+      "name": "task-form-checked-aligned-table",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": true,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!-- -->",
+                          "blockId": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "table",
+                    "attrs": {
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "table_header_row",
+                        "attrs": {
+                          "blockId": "b-000005"
+                        },
+                        "content": [
+                          {
+                            "type": "table_header",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "left",
+                              "blockId": "b-000006"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000007"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "a"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "table_header",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "center",
+                              "blockId": "b-000008"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000009"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "b"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "table_header",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "right",
+                              "blockId": "b-000010"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000011"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "c"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "table_row",
+                        "attrs": {
+                          "blockId": "b-000012"
+                        },
+                        "content": [
+                          {
+                            "type": "table_cell",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "left",
+                              "blockId": "b-000013"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000014"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "LEFT"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "table_cell",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "center",
+                              "blockId": "b-000015"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000016"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "CENTER"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "table_cell",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "right",
+                              "blockId": "b-000017"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000018"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "RIGHT"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "task-form-checked-bullet-list",
       "set": "corpus",
       "parser": "main",
@@ -2575,7 +2796,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000006"
                             },
                             "content": [
@@ -2599,7 +2820,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000008"
                             },
                             "content": [
@@ -2631,7 +2852,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000011"
                             },
                             "content": [
@@ -2655,7 +2876,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000013"
                             },
                             "content": [
@@ -5205,7 +5426,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000006"
                             },
                             "content": [
@@ -5229,7 +5450,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000008"
                             },
                             "content": [
@@ -5261,7 +5482,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000011"
                             },
                             "content": [
@@ -5285,7 +5506,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000013"
                             },
                             "content": [
@@ -5902,7 +6123,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000006"
                             },
                             "content": [
@@ -5926,7 +6147,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000008"
                             },
                             "content": [
@@ -5958,7 +6179,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000011"
                             },
                             "content": [
@@ -5982,7 +6203,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000013"
                             },
                             "content": [
@@ -9600,7 +9821,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000007"
                             },
                             "content": [
@@ -9624,7 +9845,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000009"
                             },
                             "content": [
@@ -9656,7 +9877,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000012"
                             },
                             "content": [
@@ -9680,7 +9901,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000014"
                             },
                             "content": [
@@ -10405,7 +10626,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000007"
                             },
                             "content": [
@@ -10429,7 +10650,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000009"
                             },
                             "content": [
@@ -10461,7 +10682,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000012"
                             },
                             "content": [
@@ -10485,7 +10706,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000014"
                             },
                             "content": [
@@ -11210,7 +11431,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000007"
                             },
                             "content": [
@@ -11234,7 +11455,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000009"
                             },
                             "content": [
@@ -11266,7 +11487,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000012"
                             },
                             "content": [
@@ -11290,7 +11511,7 @@
                               "colspan": 1,
                               "rowspan": 1,
                               "colwidth": null,
-                              "alignment": null,
+                              "alignment": "none",
                               "blockId": "b-000014"
                             },
                             "content": [

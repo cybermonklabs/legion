@@ -207,6 +207,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"task-form-blank-empty-first-item-then-words-unchecked", "task-form-blank-empty-first-item-unchecked",
 		"task-form-blank-empty-ordered-first-item-checked",
 		"task-form-blank-ordered-start-2-checked", "task-form-blank-ordered-start-2-unchecked",
+		"task-form-checked-aligned-table",
 		"task-form-checked-bullet-list", "task-form-checked-callout", "task-form-checked-code",
 		"task-form-checked-footnote-definition", "task-form-checked-heading", "task-form-checked-ordered-list",
 		"task-form-checked-quote", "task-form-checked-rule", "task-form-checked-table",

@@ -1,17 +1,20 @@
-// The task form's fixtures under the live editor's soft-break policy: the tree gen.ts records for
-// each in testdata/task-form-live.json, beside its pm_json, and where each tree comes from.
+// The task form's fixtures under the live editor's soft-break and table-alignment policies:
+// the trees gen.ts records in testdata/task-form-live.json, beside pm_json, and their sources.
 //
-// The live editor's own parse (packages/proof-editor/tests/live-paste.ts, withLiveReader) reads a
-// soft break as a hard break drawn as a space, hardbreak{isInline: true}, where the headless
-// engine, whose tree pm_json is, reads it as a space. Each live tree is tied to its pm_json
-// (tiesToPmJson): with each such hard break one space, joined with the texts beside it that carry
-// the same marks, it is pm_json exactly, every attribute, block id, mark and white space included.
+// The live editor reads a soft break as hardbreak{isInline: true}, drawn as a space, where the
+// headless engine reads a space. MAIN's raw tree ties to pm_json (tiesToPmJson) after only replacing
+// each such hard break by one space and joining texts with the same marks. Every other field is
+// exact. testdata/task-form-live-main.json keeps that raw capture unchanged.
 //
-// A fixture whose reading this repository has not changed takes the tree the live editor of MAIN
-// reads, which testdata/task-form-live-main.json holds (capture-main-live.ts writes it from a
-// checkout of MAIN). A fixture whose reading the head corrects on purpose (CORRECTED) takes the
-// head's tree, which must tie to the head's pm_json where MAIN's must not. A fixture the live
-// editor refuses (REFUSED) keeps MAIN's refusal.
+// The current live-policy tree is derived through withNullAlignmentsAsNone: a table cell or
+// header whose alignment is null holds "none"; explicit left/center/right and every other field
+// stay exact. The live editor adopted this policy in https://github.com/cybermonklabs/legion/pull/8501
+// (48cd1b3b8b52de45347581d332d277f31ba66537); the headless engine still reads null.
+//
+// A fixture whose reading this repository has not changed takes MAIN's raw tree before that
+// derivation. A fixture whose reading the head corrects (CORRECTED) takes the head's live tree,
+// which must tie to the head's pm_json with the same alignment rule applied to pm_json. MAIN's
+// raw tree must not tie to that corrected pm_json. A refused fixture (REFUSED) keeps MAIN's refusal.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,6 +27,15 @@ export const MAIN = "f6e969538d9747d457ad3cf40e39593b7e7e07c6";
 
 /** The schema of testdata/task-form-live-main.json. */
 export const MAIN_FILE_SCHEMA = "pmdoc/task-form-live-main/v1";
+
+/** The one alignment rule applied to the live and paste expectations, not to the raw capture. */
+export const LIVE_ALIGNMENT_POLICY = {
+  rule: 'table_cell/table_header alignment null -> "none"; preserve explicit left/center/right and every other field',
+  implementation: "packages/proof-editor/src/table-cell-alignment.ts#withNullAlignmentsAsNone",
+  pull_request: "https://github.com/cybermonklabs/legion/pull/8501",
+  commit: "48cd1b3b8b52de45347581d332d277f31ba66537",
+  raw_capture: "task-form-live-main.json: existing pinned-main captures remain unchanged",
+} as const;
 
 /**
  * The fixtures whose reading the head corrects on purpose: a box that opens the paragraph right
@@ -184,15 +196,18 @@ interface LiveFixture {
 
 /**
  * The live-policy tree of each of `inputs` (the file's head says which tree), from `main`, MAIN's
- * readings of them in their order (mainReadings), `pmJson`, each fixture's pm_json by name, and
- * `readAtHead`, the head's live editor. Throws for a tree that does not tie to its pm_json, for a
- * refusal REFUSED does not name, and for a name in CORRECTED or REFUSED that is not a fixture.
+ * readings of them in their order (mainReadings), `pmJson`, each fixture's pm_json by name,
+ * `readAtHead`, the head's live editor, and `withLiveAlignments`, gen.ts's application of
+ * withNullAlignmentsAsNone. Raw MAIN trees retain their soft-break-only tie. CORRECTED trees tie
+ * to pm_json with that alignment rule applied. Throws for a failed tie, a refusal REFUSED does
+ * not name, and a name in CORRECTED or REFUSED that is not a fixture.
  */
 export function liveFixtures(
   inputs: readonly TaskFormInput[],
   main: readonly MainReading[],
   pmJson: ReadonlyMap<string, DocumentJSON>,
-  readAtHead: (markdown: string) => LiveReading
+  readAtHead: (markdown: string) => LiveReading,
+  withLiveAlignments: (tree: DocumentJSON) => DocumentJSON
 ): LiveFixture[] {
   for (const name of [...CORRECTED, ...REFUSED.keys()]) {
     if (!inputs.some((input) => input.name === name)) {
@@ -224,13 +239,13 @@ export function liveFixtures(
           `${name}: ${MAIN}'s live tree does not tie to pm_json; a reading the head changes on purpose is named in CORRECTED`
         );
       }
-      return { name, set, parser: "main", live_pm_json: tree };
+      return { name, set, parser: "main", live_pm_json: withLiveAlignments(tree) };
     }
     if (tiesToPmJson(tree, pm)) {
       throw new Error(`${name} is named in CORRECTED, but ${MAIN}'s live tree ties to pm_json`);
     }
     const head = readAtHead(markdown);
-    if (!("tree" in head) || !tiesToPmJson(head.tree, pm)) {
+    if (!("tree" in head) || !tiesToPmJson(head.tree, withLiveAlignments(pm))) {
       throw new Error(
         `${name}: the head's live tree does not tie to pm_json: ${JSON.stringify(head)}`
       );

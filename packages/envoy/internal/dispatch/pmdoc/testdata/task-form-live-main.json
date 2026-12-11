@@ -1988,6 +1988,220 @@
       }
     },
     {
+      "name": "task-form-checked-aligned-table",
+      "set": "corpus",
+      "markdown_sha256": "108feef6d55630a6f15692fcee55ed33de2de5b0bcb5d99799dcc202681e985d",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": true,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!-- -->",
+                          "blockId": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "table",
+                    "attrs": {
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "table_header_row",
+                        "attrs": {
+                          "blockId": "b-000005"
+                        },
+                        "content": [
+                          {
+                            "type": "table_header",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "left",
+                              "blockId": "b-000006"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000007"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "a"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "table_header",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "center",
+                              "blockId": "b-000008"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000009"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "b"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "table_header",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "right",
+                              "blockId": "b-000010"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000011"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "c"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "table_row",
+                        "attrs": {
+                          "blockId": "b-000012"
+                        },
+                        "content": [
+                          {
+                            "type": "table_cell",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "left",
+                              "blockId": "b-000013"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000014"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "LEFT"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "table_cell",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "center",
+                              "blockId": "b-000015"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000016"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "CENTER"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "table_cell",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "right",
+                              "blockId": "b-000017"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000018"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "RIGHT"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "task-form-checked-bullet-list",
       "set": "corpus",
       "markdown_sha256": "0fd23b4e65780c4c98d767dde1769645e45f155e1e5717319ab4f8e11020a0fd",
