@@ -3904,6 +3904,7 @@ bind: <the daemon host's own address, or 0.0.0.0 once advertise_host names one>
 advertise_host: <optional: a stable Service name, e.g. legion-daemon-<project>.<namespace>.svc, every pod dials instead of bind, at worker_stream_port>
 worker_stream_port: <the port advertise_host or bind serves it on>
 daemon_url: http://<the address pods reach the daemon at>:<the daemon's own port>
+controller_only_exchange: true  # optional, default false, controller: daemon only: the exchange identity of agent_secrets.exchange_audience in the controller's pod alone, which trades it for a Dispatch token of its own session; needs pod.controller_service_account and agent_secrets.exchange_audience (The controller's own Dispatch credential, below)
 capabilities:                   # optional: the deployment capabilities decided by name, with the reason (The deployment's capability report, below); a gap is reported, never refused
   decided: { secrets: "<reason>", model-fallback: "<reason>", resource-limits: "<reason>", pool-capacity: "<reason>", repository-cache-room: "<reason>" }
 ```
@@ -4158,6 +4159,8 @@ an operator who knows the root volume raises `ephemeral_storage_request` so the 
 
 - `pod.controller_service_account` unless `controller: daemon`, as `resources.controller` (`runtime.kubernetes.pod.controller_service_account names the ServiceAccount of the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key`);
 
+- `pod.controller_service_account` or `agent_secrets.exchange_audience` left out beside `controller_only_exchange: true` (`resolveControllerOnlyExchange`, `packages/daemon/internal/config/stage3.go`), each refusal naming the setting and the key it lacks: `controller_only_exchange needs runtime.kubernetes.pod.controller_service_account: …` and `controller_only_exchange needs runtime.kubernetes.agent_secrets.exchange_audience: …` ([The controller's own Dispatch credential](#the-controllers-own-dispatch-credential-controller_only_exchange));
+
 - the earlier shape inside an entry: `runtime.kubernetes.resources.issue.requests is gone: a
   reservation is its cpu and memory limits, with cpu_request and memory_request below them
   where set` (`limits` likewise); any other member of an entry but `cpu`, `cpu_request`, `memory`, `memory_request`, `ephemeral_storage` and `ephemeral_storage_request` is an unknown key, and any of those six or `issue_volume` that is not a positive Kubernetes quantity is refused as such (`… must be a positive Kubernetes quantity (e.g. 20Gi or 500m)`);
@@ -4337,7 +4340,7 @@ runtime:
 - A failed step prints one line that names it, and the command exits 0 in every case.
   So the role starts with the plugins its home already has, and its next start tries again.
 
-Under `runtime: kubernetes` it also requires `daemon_url`, `envoy_url`, `nats_urls`, `envoy_token_file` (unless `runtime.kubernetes.agent_secrets.exchange_audience` is set: [The daemon's own Envoy credential](#the-daemons-own-envoy-credential-no-envoy_token_file)), `operator_token_file`, `dispatch_url`, `github_apps` and `projects`.
+Under `runtime: kubernetes` it also requires `daemon_url`, `envoy_url`, `nats_urls`, `envoy_token_file` (unless `runtime.kubernetes.agent_secrets.exchange_audience` is set and `controller_only_exchange` does not give its identity to the controller's pod alone: [The daemon's own Envoy credential](#the-daemons-own-envoy-credential-no-envoy_token_file)), `operator_token_file`, `dispatch_url`, `github_apps` and `projects`.
 It refuses `omp_invocation` and `omp_launch_prefix`: every pod runs the worker image's Oh My Pi.
 A `worker_backends` entry that puts a phase worker on `claude` is accepted here as it is under tmux:
 the worker image carries the claude-envoy plugin and Claude Code's pin, and such a role's pod installs the pinned Claude Code at launch, verifies it, and runs `legion claude-bridge -- <that
@@ -5948,7 +5951,7 @@ the role's gh bundle, each directory's two keys as `<dir>/hosts.yml` and `<dir>/
 One disk `emptyDir`, `role-homes`, is at `/var/run/legion/roles/.homes`.
 A microVM issue pod whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata` also mounts the projected token volume `workload-identity-token`, read-only, at `/var/run/legion/roles/workload-identity`, where no role's namespace shows it ([The pod-local metadata endpoint](#the-pod-local-metadata-endpoint)).
 An issue pod whose `session_database` names a `writer_audience` also mounts the projected token volume `session-writer-token`, read-only, at `/var/run/legion/roles/session-writer`, where no role's namespace shows it ([What `cloudsql-iam` puts in a pod](#what-cloudsql-iam-puts-in-a-pod)).
-The pod's shared mounts appear once: the issue volume at `/legion`, the config home, the providers Secret's configured keys when there are any (with its `NATS_NKEY_SEED` key when the daemon has a NATS nkey seed), the broker's token when the pod enrolls, its exchange token at `/var/run/legion/agent-secrets-exchange` where `agent_secrets.exchange_audience` is set, and the operator's volumes and mounts.
+The pod's shared mounts appear once: the issue volume at `/legion`, the config home, the providers Secret's configured keys when there are any (with its `NATS_NKEY_SEED` key when the daemon has a NATS nkey seed), the broker's token when the pod enrolls, its exchange token at `/var/run/legion/agent-secrets-exchange` where `agent_secrets.exchange_audience` is set and `controller_only_exchange` does not give it to the controller's pod alone, and the operator's volumes and mounts.
 Every one of them that belongs at or under `/home/legion` (the config home at `.config`, an operator's mount there) is mounted under `/var/run/legion/home` at the same relative path instead, so `/home/legion` itself carries no mount in the `roles` container;
 each role's namespace binds it back at its own path, except the config home.
 That one is `workspace-init`'s, and no role sees or writes it:
@@ -6084,8 +6087,9 @@ the `roles` container's own spec carries a single variable, `POD_UID` from the d
 So a `printenv` run by `kubectl exec` into the container finds none of them but `PATH`, which the worker image's own `ENV` sets (`packages/daemon/docker/worker.Dockerfile`) to the value the row below documents, so every process of the container carries it however it was started;
 one the role's own agent runs prints each of them the runtime sets, and exits 1 for the four it never sets and for `LEGION_PRIVATE_NAME_RULES_FILE` in a deployment that names no private-name rule file.
 They are an issue pod's role's; `<generation>` is the role's own generation counter, which differs between the roles of one pod and rises on each relaunch of that role in it, and every path under `/var/run/legion` is the role's own directory, bound there in its namespaces.
-`ENVOY_TOKEN_FILE` is stated where the daemon has an Envoy bearer, which configuration load requires of a `runtime: kubernetes` daemon unless `runtime.kubernetes.agent_secrets.exchange_audience` is set (`checkKubernetesKeys`, `packages/daemon/internal/config/kubernetes.go`; [The daemon's own Envoy credential](#the-daemons-own-envoy-credential-no-envoy_token_file)), and `DISPATCH_TOKEN_FILE` is stated because load refuses a daemon that sets no `dispatch_url` and a configured `dispatch_url` with no `dispatch_token_file` (`missingDispatchTokenFile`, `packages/daemon/internal/config/stage3.go`) unless `dispatch_token_broker` is true.
+`ENVOY_TOKEN_FILE` is stated where the daemon has an Envoy bearer, which configuration load requires of a `runtime: kubernetes` daemon unless `runtime.kubernetes.agent_secrets.exchange_audience` is set and `controller_only_exchange` does not give its identity to the controller's pod alone (`checkKubernetesKeys`, `packages/daemon/internal/config/kubernetes.go`; [The daemon's own Envoy credential](#the-daemons-own-envoy-credential-no-envoy_token_file)), and `DISPATCH_TOKEN_FILE` is stated because load refuses a daemon that sets no `dispatch_url` and a configured `dispatch_url` with no `dispatch_token_file` (`missingDispatchTokenFile`, `packages/daemon/internal/config/stage3.go`) unless `dispatch_token_broker` is true.
 Under that setting a role in a pod that carries the exchange identity is told `DISPATCH_TOKEN_BROKER=1` and no `DISPATCH_TOKEN_FILE` ([The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+Under `controller_only_exchange` the daemon-launched controller alone is told `DISPATCH_TOKEN_BROKER=1` and no `DISPATCH_TOKEN_FILE`, and every issue pod's role is told `DISPATCH_TOKEN_FILE` ([The controller's own Dispatch credential](#the-controllers-own-dispatch-credential-controller_only_exchange)).
 
 | variable | value | renderer |
 | :--- | :--- | :--- |
@@ -6117,6 +6121,7 @@ The daemon-launched controller takes the same path, because `prepare` adds that 
 So every role of every issue of the project, and that controller, present the same bytes.
 Under `dispatch_token_broker: true` this holds only for a launch into a live pod built before the setting, whose `DISPATCH_TOKEN_FILE` holds the shared token `dispatch_token_transition_file` names.
 Every other launch carries no Dispatch token, and its role trades its pod's exchange identity for a token of its own session ([The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+Under `controller_only_exchange` the daemon-launched controller's launch carries no Dispatch token either, and the controller trades its pod's exchange identity for a token of its own session, while every issue pod's launch carries the shared bearer ([The controller's own Dispatch credential](#the-controllers-own-dispatch-credential-controller_only_exchange)).
 
 When `dispatch_token_file` holds one of the deployment's shared agent tokens (`DISPATCH_AGENT_TOKEN`), Dispatch matches the bytes against them (`MatchesSharedAgentToken`, `packages/envoy/internal/dispatch/auth/agent_token.go`) and reads no person, no service and no project from them.
 Whatever the bearer, the acting session is the one the request body names (`bearerSessionActor`, `packages/envoy/internal/dispatch/api/server.go`), which for the daemon's own writes is `legion-daemon:<PROJECT>`, PROJECT being the project of the issue that the write is on (`DaemonSession`, `packages/daemon/internal/dispatch/client.go`), so a shared agent token names nobody.
@@ -6127,7 +6132,7 @@ for a shared agent token it answers `Session <id> runs under the shared token: n
 Under `dispatch_token_broker: true` the daemon's token proves the session of the daemon's own project, `legion-daemon:<PROJECT>`, and Dispatch refuses a write whose actor names another session (`403 ACTOR_SESSION_MISMATCH`).
 So every write of the daemon's names that session, on an issue of another project too (`daemonDispatchClient`, `packages/daemon/internal/daemon/daemon.go`).
 
-The Kubernetes service-account tokens this runtime projects for a role are the broker's, under `runtime.kubernetes.agent_secrets` (`agentSecretsVolumes`, `manifest.go`): `agent-secrets-token` for its `audience`, and `agent-secrets-exchange` for its `exchange_audience` where that key is set (`exchangeTokenProjection`).
+The Kubernetes service-account tokens this runtime projects for a role are the broker's, under `runtime.kubernetes.agent_secrets` (`agentSecretsVolumes`, `manifest.go`): `agent-secrets-token` for its `audience`, and `agent-secrets-exchange` for its `exchange_audience` where that key is set (`exchangeTokenProjection`), in the daemon-launched controller's pod alone under `controller_only_exchange` (`exchangeIn`).
 Each reaches the secrets broker and nothing else.
 A microVM pod whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata`, an issue pod or the controller's, carries another projected token, `workload-identity-token`, for the Workload Identity pool's audience.
 The pod's launcher exchanges it at Google's Security Token Service for the token its metadata endpoint hands out ([The pod-local metadata endpoint](#the-pod-local-metadata-endpoint)).
@@ -6223,6 +6228,7 @@ Every role can write the whole issue volume, and the roles share the pod's netwo
 The issue's roles trust one another's writes to the volume as they did when each ran in a container of its own.
 The namespaces keep a role's tokens and private files out of a sibling's own reads, and no further.
 One credential is the pod's and not a role's: the exchange token of `runtime.kubernetes.agent_secrets.exchange_audience` ([Operator configuration](#operator-configuration)), which every role of the pod reads at the same path, and every role's session is registered for that one pod.
+Under `controller_only_exchange` only the daemon-launched controller's pod carries it, and the daemon registers no issue pod's session ([The controller's own Dispatch credential](#the-controllers-own-dispatch-credential-controller_only_exchange)).
 Each role's session is registered bound to that role's own key: the thumbprint of the key the role's shim names at its hello, which the daemon sends with every write of the registration.
 The broker refuses a trade for a session proved with any other key, so a sibling role that holds the pod's exchange token and its own key is refused another role's session.
 Set `exchange_audience` only as [Operator configuration](#operator-configuration) says under that key: once your daemon, its worker image and its broker run a release that holds plan E's t-e-53, t-e-39 and t-e-41, as this release does, and once the broker's `BROKER_POD_REGISTRARS` lists the daemon as a registrar of its pods.
@@ -10552,7 +10558,7 @@ This table is the retired TypeScript daemon's; for the pods Legion runs today se
 Startup refuses, naming the field, when:
 `runtime: kubernetes` is given without the block (`runtime.kubernetes is required when runtime is kubernetes: …`);
 `namespace` or `image` is missing; `image` is not pinned by digest;
-`daemon_url` is missing; `envoy_token_file` is missing while `runtime.kubernetes.agent_secrets.exchange_audience` is unset (`envoy_token_file is required when runtime is kubernetes: every pod receives the Envoy bearer unless runtime.kubernetes.agent_secrets.exchange_audience is set, …`; see [The daemon's own Envoy credential](#the-daemons-own-envoy-credential-no-envoy_token_file));
+`daemon_url` is missing; `envoy_token_file` is missing while `runtime.kubernetes.agent_secrets.exchange_audience` is unset (`envoy_token_file is required when runtime is kubernetes: every pod receives the Envoy bearer unless runtime.kubernetes.agent_secrets.exchange_audience is set, …`; see [The daemon's own Envoy credential](#the-daemons-own-envoy-credential-no-envoy_token_file)), or while `controller_only_exchange` gives that audience's identity to the controller's pod alone beside no `dispatch_token_broker` (`envoy_token_file is required when runtime is kubernetes: controller_only_exchange gives runtime.kubernetes.agent_secrets.exchange_audience's identity to the controller's pod alone, so every issue pod receives the Envoy bearer`);
 `omp_launch_prefix` (or `LEGION_OMP_LAUNCH_PREFIX`) is set
 — provider keys come from the mounted Secret, so the prefix has no process to wrap;
 `session_store` is anything but `pvc`, `postgres` or `cloudsql-iam`;
@@ -10680,6 +10686,7 @@ each issue's pod (every role of it alike) and the image probe's.
   It must be a ServiceAccount's name, a DNS-1123 subdomain, and any other value is refused with the rule that name follows (`runtime.kubernetes.pod.controller_service_account is no ServiceAccount's name: a ServiceAccount is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters`), which names the value too only where it has a key's shape (`runtime.kubernetes.pod.controller_service_account "<value>" is no ServiceAccount's name: …`).
   The controller's pod is held to it as the other pods are to `service_account`: a controller pod running as any other account, `service_account` included, is warned of at boot and replaced at the next launch of the controller (`accountDrift`), so setting, changing or dropping it moves the controller's pod, and only that pod, at its next launch, and under the secrets broker that move costs the controller's role its session name as a change of `service_account` costs each role its own (the item below).
   `legion config check` names both accounts on a line of its own when it is set (`controller service account: the controller's pod runs as <account> (runtime.kubernetes.pod.controller_service_account); every other pod runs as <account> (runtime.kubernetes.pod.service_account)`), and while `runtime.kubernetes.repository_cache.bucket` is set it names the cache's account too (`…; every other pod but a repository cache's runs as <account> (runtime.kubernetes.pod.service_account); a repository cache's pod runs as <account> (runtime.kubernetes.repository_cache.service_account)`).
+  `controller_only_exchange` needs it, since the broker tells the controller's trade from an issue pod's by the account each pod runs as ([The controller's own Dispatch credential](#the-controllers-own-dispatch-credential-controller_only_exchange)).
 
 - **A change of `runtime.kubernetes.pod.service_account`** reaches a running pod only by replacing it ([Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)):
   an update round replaces each issue pod a claim names, the next launch of the controller's role replaces the controller's pod where `controller_service_account` is unset, and a repository cache's pod is replaced at the first boot, sweep or new issue pod of its repository that finds it serving no stream, unless `runtime.kubernetes.repository_cache.bucket` is set, under which a cache's pod runs as `runtime.kubernetes.repository_cache.service_account` and a change of this key leaves it alone ([The repository cache](#the-repository-cache), "The bucket");
@@ -11384,6 +11391,7 @@ each issue's pod (every role of it alike) and the image probe's.
   Unset, no pod carries the token, no role is told either variable, and the name, the path and both variables stay the operator's (the variables a launch spec's too), so a deployment that never sets it runs exactly as before the key existed.
   The token is a volume of the pod, fixed when the pod is created, so turning the key on, or moving its audience, reads as drift of every enrolled issue pod (`agent-secrets-exchange`), which its update round replaces; until then a role started in such a pod is told no identity, so its sessions keep the credential they had rather than fail every trade on a file that is not there.
   Turning the key off replaces no pod: the next generation of each role is told no identity, though its pod still mounts the token until it is replaced.
+  Under `controller_only_exchange` the daemon-launched controller's pod alone carries the token and its role alone is told it, no issue pod drifts for lacking it, and the daemon registers the controller's sessions alone (below, and [The controller's own Dispatch credential](#the-controllers-own-dispatch-credential-controller_only_exchange)).
 
   - With the key set, the daemon also registers each role's session for the pod it runs in, which the broker's exchange requires of a pod whose account's exchange entry fixes no session: it posts the pod's own token for the broker's audience (the one the shim's hello carries, or the one the shim reads again), the session name and the thumbprint of the role's own key (the one its shim's hello names) to the broker's `POST /v1/oauth/exchange/pod-sessions`, under its own ServiceAccount token as the bearer, the credential that route's class checks.
 
@@ -11837,12 +11845,63 @@ A daemon on `dispatch_token_file` publishes nothing, so there the key changes no
 Turning it off takes effect at the next boot, whose publication clears the session.
 A release before the key refuses it (`unknown key controller_p0`), so a rollback to such a release takes the key out of `legion.yaml` first.
 
+#### The controller's own Dispatch credential: `controller_only_exchange`
+
+`controller_only_exchange: true` in `legion.yaml` gives the daemon-launched controller a Dispatch credential of its own session, traded at the secrets broker, while every issue pod and the daemon keep the credential they have without it.
+The setting names no audience of its own: it narrows the exchange identity of `runtime.kubernetes.agent_secrets.exchange_audience` to the controller's pod, and the deployment's broker configuration stays as it is.
+Off, which is the default, nothing changes.
+
+**What it changes.**
+The controller's pod alone projects the exchange token, `agent-secrets-exchange`, for `exchange_audience`, and the controller alone is told `AGENT_SECRETS_MACHINE_IDENTITY` and `AGENT_SECRETS_MACHINE_TOKEN_FILE` (`exchangeIn`, `packages/daemon/internal/runtime/sandbox/manifest.go`).
+The controller's launch carries no Dispatch token, and the controller is told `DISPATCH_TOKEN_BROKER=1` and no `DISPATCH_TOKEN_FILE`, so its `dispatch` command and plugins trade its pod's exchange identity for a token of its own session, as every role does under `dispatch_token_broker` (`dispatchBrokered`).
+Each launch of the controller trades for the session it runs under: a fresh launch under the id the daemon chose (`--session-id`), a resume under the id its claim recorded (`--resume`), and a fresh session that replaces it under that session's new id.
+The daemon registers each of those sessions for the controller's pod at the broker, as it registers every role's session under `exchange_audience`, and registers no issue pod's session (`newRegistrar`, `packages/daemon/internal/daemon/registrations.go`).
+
+**What it keeps.**
+Every pod, the controller's included, keeps the broker's enrollment projection, `agent-secrets-token`, and its key directory.
+No issue pod projects an exchange token, no issue pod's role is told an exchange identity, and every issue pod's launch carries the bearer `dispatch_token_file` names, as without `exchange_audience`.
+The daemon's own Dispatch calls present that same bearer, and the daemon trades nothing at the broker for them (`dispatchCredential` and `brokerReason`, `packages/daemon/internal/daemon/daemon.go`).
+The controller's pod runs as `runtime.kubernetes.pod.controller_service_account`, and every issue pod as `runtime.kubernetes.pod.service_account`, as without the setting.
+
+**Turning it on.**
+Turning the setting on replaces no issue pod.
+A pod built before it keeps its exchange token mounted until it is replaced, but its roles are told no identity and the daemon registers none of their sessions, so the broker trades none of them.
+A controller generation already running keeps the bearer it was started with until its next launch, since `DISPATCH_TOKEN_BROKER` is no address the daemon relaunches a role for.
+A controller's pod that lacks the exchange token is replaced at the controller's next launch, since no update round covers that pod.
+A release before the key refuses it (`unknown key controller_only_exchange`), so a rollback to such a release takes the key out of `legion.yaml` first.
+The settings `GET /legion/v1/state` serves do not carry the key.
+
+**Beside `dispatch_token_broker`.**
+Under `dispatch_token_broker: true` every pod carries the exchange identity and every role, the controller among them, trades it already, so there the setting changes nothing (`Config.ExchangeControllerOnly`, `packages/daemon/internal/config/stage3.go`).
+A deployment that moves every role onto the broker can leave the setting on, and needs no change to it then.
+
+**The keys it needs.**
+The loader takes the setting only under `runtime: kubernetes`, beside `runtime.kubernetes.pod.controller_service_account` and `runtime.kubernetes.agent_secrets.exchange_audience` (`resolveControllerOnlyExchange`, `packages/daemon/internal/config/stage3.go`).
+Each refusal names the setting and the key it lacks:
+
+- under `runtime: tmux`, as `dispatch_token_broker` is refused there: `controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange`;
+
+- without `controller_service_account`: `controller_only_exchange needs runtime.kubernetes.pod.controller_service_account: the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, and without that key the controller's pod runs as the issue pods' own`;
+  the loader takes `controller_service_account` only under `controller: daemon`, so the setting is taken only there;
+
+- without `exchange_audience`, with no `agent_secrets` block or with one that names none: `controller_only_exchange needs runtime.kubernetes.agent_secrets.exchange_audience: the setting gives that audience's projected token to the controller's pod alone and names no audience of its own`;
+
+- without `envoy_token_file` beside no `dispatch_token_broker`, since no issue pod could then trade for a listener credential: `envoy_token_file is required when runtime is kubernetes: controller_only_exchange gives runtime.kubernetes.agent_secrets.exchange_audience's identity to the controller's pod alone, so every issue pod receives the Envoy bearer`.
+
+A value that is no boolean is refused as `controller_only_exchange must be true or false`.
+The operator's pod is the controller's pod too, so under the setting `runtime.kubernetes.pod.env` may set none of `AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_TOKEN_FILE` and `DISPATCH_TOKEN_BROKER`, which the controller is told (`runtime.kubernetes.pod.env sets DISPATCH_TOKEN_BROKER, which Legion's runtime sets in the daemon-launched controller's pod under controller_only_exchange`).
+
+**What the broker needs.**
+The controller's account needs what `exchange_audience` asks of every account whose pods trade ([Operator configuration](#operator-configuration), under that key): an entry of its own in `BROKER_EXCHANGE_ACCOUNTS`, and a `BROKER_POD_REGISTRARS` entry that pairs the daemon's login account with it ([Daemon-launched controller](#daemon-launched-controller), "The pod").
+The issue pods' account trades nothing under the setting.
+
 #### The daemon's own Envoy credential: no `envoy_token_file`
 
 A daemon under `runtime: kubernetes` may leave `envoy_token_file` out where `runtime.kubernetes.agent_secrets.exchange_audience` is set (`checkKubernetesKeys`, `packages/daemon/internal/config/kubernetes.go`).
 Then no pod is handed the Envoy bearer: a launch carries no `ENVOY_TOKEN`, and no role is told `ENVOY_TOKEN_FILE`.
 Each role's Envoy client trades the pod's exchange identity for a broker token of the role's own session, as it does for Dispatch under `dispatch_token_broker`.
 Without `exchange_audience` the file is required, because no pod would have any credential for the listener.
+Nor where `controller_only_exchange` gives that identity to the controller's pod alone beside no `dispatch_token_broker`: no issue pod could then trade for a listener credential, so the loader keeps the file required ([The controller's own Dispatch credential](#the-controllers-own-dispatch-credential-controller_only_exchange)).
 A daemon that names the file presents the bearer on its own calls and hands each pod a copy.
 
 A pod's volumes are fixed when the pod is created, so a pod built before `exchange_audience` was set carries no exchange identity.
@@ -12227,6 +12286,7 @@ It is the `legion-daemon` service's own pod because `BROKER_SERVICES` maps the a
 A service may name several accounts, so a controller given an account of its own keeps that service's secrets only when `BROKER_SERVICES` also names that account for `legion-daemon`.
 With `agent_secrets.exchange_audience` set, the controller's pod also projects an exchange token of its own account and trades it as an issue pod does (`exchangeTokenProjection`, `manifest.go`), and the broker refuses a pod-sessions registration of an account that neither `BROKER_EXCHANGE_ACCOUNTS` nor `BROKER_EXCHANGE_READ_ACCOUNTS` lists (`403 POD_ACCOUNT_NOT_LISTED`, `packages/envoy/internal/cipher/api/handlers_pod_sessions.go`).
 So a controller given an account of its own loses that trade unless one of those two lists names its account too.
+Under `controller_only_exchange` the controller's pod is the only pod that projects that token, and the controller's Dispatch credential is that trade, a token of its own session ([The controller's own Dispatch credential](#the-controllers-own-dispatch-credential-controller_only_exchange)).
 Its `slack_post` replies with `LEGION_SLACK_BOT_TOKEN`, the Slack app's bot token, which the operator stores as a shared agent secret (owner `shared`, tier `agent`), so the broker grants it with no person asked to every session enrolled with it, the controller's and every issue pod's among them, whatever service or person the session belongs to.
 Once that token carries the tag `project-channels=slack`, a session whose credential names a private Dispatch project gets it only behind the broker's airlock, which spends it on `POST /api/chat.postMessage` to a channel that project's owner named and on nothing else, so a private project's controller posts only to its project's channels and cannot read a Slack thread with it.
 Legion sets no affinity on it, so under Karpenter it lands wherever a node has room for it (on GKE Autopilot it usually gets a node of its own, [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), and it is annotated `karpenter.sh/do-not-disrupt:
