@@ -2097,15 +2097,18 @@ const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 //
 // A session's move re-points its requests row and not the append-only record, so enr is the
 // enrollment that asked and cur the one the request hangs off now. enr is read for its session id,
-// and both for the projects their credentials name (credentialColumns, currentCredentialColumns,
-// credentialsProjects): an adoption moves a session's rows only to another enrollment of the same
-// session id (the carry pair enroll.Create matches on), so that id is the one the enrollment
-// holding the request names too, but the projects the two credentials name can differ. Which
-// records are pending comes from the requests rows, which move, so a moved card is listed once and
-// the box it moved off lists it no more. A request the model judge holds (judge_until ahead) is
-// no person's yet: recordStateSQL reads it as neither pending nor expired while its deadline has
-// not passed, so neither statement lists it until its hold has ended (handed over, or run out),
-// and past its deadline it reads expired, as every request does.
+// and both for the projects their credentials name (credentialColumns,
+// pendingCurrentCredentialColumns, credentialsProjects): an adoption moves a session's rows only to
+// another enrollment of the same session id (the carry pair enroll.Create matches on), so that id
+// is the one the enrollment holding the request names too, but the projects the two credentials
+// name can differ. cur is joined only for a request that moved: on one still on the enrollment
+// that asked, nullif gives the primary-key scan a null key, which reads no index page, and enr,
+// the same row, is read in cur's stead. Which records are pending comes from the requests rows,
+// which move, so a moved card is listed once and the box it moved off lists it no more. A request
+// the model judge holds (judge_until ahead) is no person's yet: recordStateSQL reads it as neither
+// pending nor expired while its deadline has not passed, so neither statement lists it until its
+// hold has ended (handed over, or run out), and past its deadline it reads expired, as every
+// request does.
 //
 // An agent_secret record waiting on $2, record.AnyoneApprover, is read with the person its notify
 // column names (responsiblePerson), and PendingForApprover chooses whose list holds it
@@ -2117,11 +2120,11 @@ const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 // approvers (approverRow), and its own dispatch_scopes column, which says whether a machine login
 // is a Dispatch sign-in and the scopes it asks for (machine.Service.LoginDevice).
 const pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created_at, coalesce(req.session_id, ''), coalesce(enr.session_id, ''),
-		s.state, ` + recordDeadlineSQL + `, coalesce(cr.notify, ''), cr.dispatch_scopes, ` + credentialColumns + `, ` + currentCredentialColumns + `
+		s.state, ` + recordDeadlineSQL + `, coalesce(cr.notify, ''), cr.dispatch_scopes, ` + credentialColumns + `, ` + pendingCurrentCredentialColumns + `
 	from credential_requests cr
 	left join requests req on req.record_id = cr.id
 	left join enrollments enr on enr.id = cr.enrollment_id
-	left join enrollments cur on cur.id = req.enrollment_id
+	left join enrollments cur on cur.id = nullif(req.enrollment_id, cr.enrollment_id)
 	cross join lateral (select ` + recordStateSQL + ` as state offset 0) s
 	where (cr.approver = $1 or cr.approver = $2 or cr.approver = any($3::text[])) and `
 
@@ -2136,8 +2139,20 @@ const credentialColumns = `coalesce(enr.kind, ''), enr.operator, enr.subject, en
 // login) answers an empty kind, which names no project.
 const currentCredentialColumns = `coalesce(cur.kind, ''), cur.operator, cur.subject, cur.issuer, coalesce(cur.projects, '{}')`
 
-// credentialDest is where a scan of credentialColumns or currentCredentialColumns puts each of
-// its columns: e's Kind, Operator, Subject, Issuer and Projects, in that order.
+// pendingCurrentCredentialColumns are currentCredentialColumns over pendingListFrom's joins, where
+// cur is joined only for a request that moved off the enrollment that asked. A request still on it
+// (req.enrollment_id = cr.enrollment_id) reads enr, the same enrollments row. Every other row reads
+// cur as currentCredentialColumns does, nulls included: a moved request, one whose enrollment row
+// is missing, and a machine login, which has no request, never answer enr's columns.
+const pendingCurrentCredentialColumns = `coalesce(case when req.enrollment_id = cr.enrollment_id then enr.kind else cur.kind end, ''),
+		case when req.enrollment_id = cr.enrollment_id then enr.operator else cur.operator end,
+		case when req.enrollment_id = cr.enrollment_id then enr.subject else cur.subject end,
+		case when req.enrollment_id = cr.enrollment_id then enr.issuer else cur.issuer end,
+		coalesce(case when req.enrollment_id = cr.enrollment_id then enr.projects else cur.projects end, '{}')`
+
+// credentialDest is where a scan of credentialColumns, currentCredentialColumns or
+// pendingCurrentCredentialColumns puts each of its columns: e's Kind, Operator, Subject, Issuer and
+// Projects, in that order.
 func (e *enrollmentRow) credentialDest() []any {
 	return []any{&e.Kind, &e.Operator, &e.Subject, &e.Issuer, &e.Projects}
 }
@@ -2178,10 +2193,11 @@ const pendingStoredFilter = pendingListFrom + `(
 			select 1 from credential_request_events ev where ev.record_id=cr.id and ev.event in ('approved','denied','expired','cancelled'))
 	)`
 
-// pendingForApproverQuery and pendingOrExpiredForApproverQuery compose, byte for byte, the
-// statements from before explicit pages, so the complete list does no more work than it did:
-// records that tie on state and created_at come in no set order. Explicit pages
-// use the membership index and a unique id tie-breaker (pending_page.go).
+// pendingForApproverQuery and pendingOrExpiredForApproverQuery compose the statements from before
+// explicit pages with only cur's join narrowed to moved requests, which answers the same rows, so
+// the complete list does no more work than it did: records that tie on state and created_at come
+// in no set order. Explicit pages use the membership index and a unique id tie-breaker
+// (pending_page.go).
 const pendingForApproverQuery = pendingStoredFilter + ` order by cr.created_at desc`
 
 // pendingOrExpiredForApproverQuery is PendingForApprover's statement for a caller that asks for

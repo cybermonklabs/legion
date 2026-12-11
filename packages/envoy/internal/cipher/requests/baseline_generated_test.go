@@ -522,8 +522,8 @@ func TestGeneratedBaselineSelectionsRefuseIncompleteSources(t *testing.T) {
 	page := string(sources["pending_page.go"])
 	for _, row := range []struct{ name, old, replacement string }{
 		{"missing dependency", "func pendingAnchorArm(", "func unknownAnchorArm("},
-		{"unknown dependency", "family := column", "family := unknownDependency(column)"},
-		{"compiler failure", "family := column", "family := false"},
+		{"unknown dependency", "family, active := column,", "family, active := unknownDependency(column),"},
+		{"compiler failure", "family, active := column,", "family, active := false,"},
 		{"missing shape", "out[pendingSelectionShape{states: states, after: after, expired: expired}] =", "if states.Pending && states.Expired && after && expired { continue }; out[pendingSelectionShape{states: states, after: after, expired: expired}] ="},
 		{"empty output", "return out\n}()", "clear(out); return out\n}()"},
 		{"empty SQL", "return `with pending_generation as materialized (", "return ``; return `with pending_generation as materialized ("},

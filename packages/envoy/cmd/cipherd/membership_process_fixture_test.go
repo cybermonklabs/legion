@@ -751,7 +751,7 @@ create temporary table membership_smoke_anchors as table pending_memberships`)
 			t.Cleanup(func() {
 				ctx, cancel := testdb.DropContext(t)
 				defer cancel()
-				if _, err := db.Exec(ctx, `truncate pending_memberships;insert into pending_memberships select * from membership_smoke_anchors`); err != nil {
+				if _, err := db.Exec(ctx, `truncate pending_memberships;insert into pending_memberships(record_id,approver,created_at,stored_pending,pending,expired,dismissed,computed,revision)select record_id,approver,created_at,stored_pending,pending,expired,dismissed,computed,revision from membership_smoke_anchors`); err != nil {
 					t.Fatalf("restore smoke anchors (SQLSTATE=%s)", membershipSQLState(err))
 				}
 			})

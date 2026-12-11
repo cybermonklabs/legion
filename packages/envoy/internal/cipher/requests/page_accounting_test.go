@@ -1485,3 +1485,129 @@ func TestPendingPageAccountingPhysicalProvenancePostgres18(t *testing.T) {
 		accountingCatalog(t, f, "collection-end")
 	}
 }
+
+// frozenCurrentCredentialQuery is the loading statement's current-credential
+// read from before cur was joined only for moved requests: cur on every
+// request's enrollment, whether or not it moved.
+const frozenCurrentCredentialQuery = `select cr.id, coalesce(cur.kind, ''), cur.operator, cur.subject, cur.issuer, coalesce(cur.projects, '{}')
+	from credential_requests cr
+	left join requests req on req.record_id = cr.id
+	left join enrollments cur on cur.id = req.enrollment_id
+	where cr.id = any($1::text[])`
+
+// The loading statement reads enr in cur's stead for a request still on the
+// enrollment that asked. Every row must answer the current credential the
+// unconditional join answered: an unmoved request; a moved one whose current
+// enrollment has a null operator, subject and issuer where the asking one has
+// none null; a moved one whose current enrollment row is missing, which the
+// schema forbids and this test's own database allows by dropping the foreign
+// key; a request whose record names no enrollment; and machine logins, which
+// have no request, with and without an enrollment on the record.
+func TestPendingLoadingReadsTheCurrentCredentialTheUnconditionalJoinRead(t *testing.T) {
+	t.Parallel()
+	m, _, _, login := newFixture(t)
+	ctx := t.Context()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := m.Store.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask := func(name string) (string, string) {
+		t.Helper()
+		enrollment, key := newEnrollment(t, m.Store, "session", "parity-"+name, new(fixtureOperator), new("subject-"+name))
+		req, err := m.Create(ctx, enrollment, signRequest(t, m, key, "parity "+name, "DEEL_API_KEY"), "")
+		if err != nil || req.RecordID == nil || req.State != "pending" {
+			t.Fatalf("%s request: %+v: %v", name, req, err)
+		}
+		exec(`update enrollments set issuer=$2, projects=$3 where id=$1`, enrollment, "https://"+name+".example", []string{strings.ToUpper(name)})
+		return enrollment, *req.RecordID
+	}
+	_, unmoved := ask("unmoved")
+	_, moved := ask("moved")
+	bare, _ := newEnrollment(t, m.Store, "session", "parity-bare", nil, nil)
+	exec(`update requests set enrollment_id=$2 where record_id=$1`, moved, bare)
+	asker, missing := ask("missing")
+	exec(`alter table requests drop constraint requests_enrollment_id_fkey`)
+	exec(`update requests set enrollment_id=gen_random_uuid() where record_id=$1`, missing)
+	const unasked, loginNone, loginEnrolled = "parity-unasked", "parity-login-none", "parity-login-enrolled"
+	exec(`insert into credential_requests(id,body,kind,approver,enrollment_id,expires_at) values
+		($1,'{}','agent_secret',$4,null,now()+interval '1 hour'),
+		($2,'{}','launcher_credential',$4,null,now()+interval '1 hour'),
+		($3,'{}','launcher_credential',$4,$5::uuid,now()+interval '1 hour')`, unasked, loginNone, loginEnrolled, login, asker)
+	exec(`insert into requests(id,enrollment_id,record_id,reason,state,pending_expires_at,rules_version)
+		values (gen_random_uuid(),$2,$1,'parity unasked','pending',now()+interval '1 hour','v1')`, unasked, bare)
+	ids := []string{unmoved, moved, missing, unasked, loginNone, loginEnrolled}
+
+	type credentials struct{ asked, current enrollmentRow }
+	loaded := map[string]credentials{}
+	rows, err := m.Store.Pool.Query(ctx, pendingStatesLoadQuery, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		var c credentials
+		dest := []any{&id}
+		for range len(rows.FieldDescriptions()) - 11 {
+			dest = append(dest, new(any))
+		}
+		dest = append(append(dest, c.asked.credentialDest()...), c.current.credentialDest()...)
+		if err := rows.Scan(dest...); err != nil {
+			t.Fatal(err)
+		}
+		loaded[id] = c
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	frozen := map[string]enrollmentRow{}
+	rows, err = m.Store.Pool.Query(ctx, frozenCurrentCredentialQuery, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		var e enrollmentRow
+		if err := rows.Scan(append([]any{&id}, e.credentialDest()...)...); err != nil {
+			t.Fatal(err)
+		}
+		frozen[id] = e
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded) != len(ids) || len(frozen) != len(ids) {
+		t.Fatalf("loaded %d and frozen %d of %d records", len(loaded), len(frozen), len(ids))
+	}
+	for _, id := range ids {
+		if got, want := loaded[id].current, frozen[id]; !reflect.DeepEqual(got, want) {
+			t.Errorf("record %s: current credential %+v; the unconditional join read %+v", id, got, want)
+		}
+	}
+	// Each row is the case it is named for, so the comparison above covers it:
+	// a credential's operator, subject and issuer are all set or all null.
+	nulls := func(e enrollmentRow) [3]bool { return [3]bool{e.Operator == nil, e.Subject == nil, e.Issuer == nil} }
+	for _, row := range []struct {
+		id                 string
+		askedKind, curKind string
+		askedSet, curSet   bool
+	}{
+		{unmoved, "session", "session", true, true},
+		{moved, "session", "session", true, false},
+		{missing, "session", "", true, false},
+		{unasked, "", "session", false, false},
+		{loginNone, "", "", false, false},
+		{loginEnrolled, "session", "", true, false},
+	} {
+		c := loaded[row.id]
+		if c.asked.Kind != row.askedKind || c.current.Kind != row.curKind ||
+			nulls(c.asked) != [3]bool{!row.askedSet, !row.askedSet, !row.askedSet} ||
+			nulls(c.current) != [3]bool{!row.curSet, !row.curSet, !row.curSet} {
+			t.Errorf("record %s is not its case: asked=%+v current=%+v", row.id, c.asked, c.current)
+		}
+	}
+	if unmovedRow := loaded[unmoved]; !reflect.DeepEqual(unmovedRow.asked, unmovedRow.current) {
+		t.Errorf("unmoved record's current credential %+v; want the asking one %+v", unmovedRow.current, unmovedRow.asked)
+	}
+}

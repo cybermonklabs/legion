@@ -799,9 +799,9 @@ func membershipRecordInsert(t *testing.T, r *membershipRig) {
 		where attrelid='pending_memberships'::regclass and attnum>0 and not attisdropped`).Scan(&columns); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"record_id", "approver", "created_at", "stored_pending", "pending", "expired", "dismissed", "computed", "revision"}
+	want := []string{"record_id", "approver", "created_at", "stored_pending", "pending", "expired", "dismissed", "computed", "revision", "stored_pending_from", "pending_from", "pending_until"}
 	if !slices.Equal(columns, want) {
-		t.Fatalf("membership anchor columns=%v; want payload-free identity, intervals and maintenance metadata %v", columns, want)
+		t.Fatalf("membership anchor columns=%v; want payload-free identity, intervals, maintenance metadata and the intervals' generated bounds %v", columns, want)
 	}
 	// pg_trigger.tgtype bits: ROW=1, BEFORE=2, INSERT=4, DELETE=8, UPDATE=16.
 	// Records are immutable: their maintenance trigger has no UPDATE event,
