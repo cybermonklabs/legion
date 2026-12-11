@@ -486,6 +486,23 @@ test("a captured artifact removal does not revive an earlier creation", async ()
   expect([answer.status, answer.body.code]).toEqual([404, "REBUILD_NOT_CAPTURED"]);
 });
 
+test("a captured artifact restore after its removal brings the document back", async () => {
+  const capture = reads({ artifacts: [] }, [
+    capturedAnswer(`${issuePath}/events?before=10`, [
+      { id: 3, type: "artifact.restored", payload: { artifact } },
+      { id: 2, type: "artifact.removed", payload: { artifact } },
+      { id: 1, type: "artifact.created", payload: { artifact } },
+    ]),
+  ]);
+  const answer = await send(
+    replay(capture),
+    "POST",
+    `/api/v1/artifacts/${artifact.id}/approval-requests`,
+    { actor }
+  );
+  expect([answer.status, answer.body.artifact_id]).toEqual([201, artifact.id]);
+});
+
 test("events do not invent ownership, issue-level asks or a partial document", async () => {
   for (const payload of [
     { id: "ask-event", issue_key: "DEMO-99", artifact_id: null },

@@ -339,8 +339,8 @@ func projectTarget(version, suffix string) func(*deletedFixture, deletedSubject)
 	}
 }
 
-// constant is a target that is the same for every subject.
-func constant(target string) func(*deletedFixture, deletedSubject) string {
+// fixedTarget is a target that is the same for every subject.
+func fixedTarget(target string) func(*deletedFixture, deletedSubject) string {
 	return func(*deletedFixture, deletedSubject) string { return target }
 }
 
@@ -454,8 +454,8 @@ var deletedRoutes = map[string]deletedRoute{
 	"PATCH /api/v2/me/marks/{kind}/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/me/marks/document/" + s.artifact.ID
 	}, fixed(map[string]any{"read_version": 1})),
-	"GET /api/v2/me/marks": sentAt(bothDocuments, constant("/api/v2/me/marks?kind=document"), nil),
-	"PATCH /api/v2/me/marks": sentAt(bothDocuments, constant("/api/v2/me/marks"), func(_ *deletedFixture, s deletedSubject) any {
+	"GET /api/v2/me/marks": sentAt(bothDocuments, fixedTarget("/api/v2/me/marks?kind=document"), nil),
+	"PATCH /api/v2/me/marks": sentAt(bothDocuments, fixedTarget("/api/v2/me/marks"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"items": []map[string]any{{"kind": "document", "id": s.artifact.ID, "read_version": 1}}}
 	}),
 	"GET /api/v1/references/questions": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
@@ -481,8 +481,8 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/reference-targets": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/reference-targets?ref=" + url.QueryEscape(s.ref)
 	}, nil),
-	"GET /api/v2/nodes":                 sentAt(issueDocument, constant("/api/v2/nodes?person=alice"), nil),
-	"GET /api/v1/people/{login}/nodes":  sentAt(issueDocument, constant("/api/v1/people/alice/nodes"), nil),
+	"GET /api/v2/nodes":                 sentAt(issueDocument, fixedTarget("/api/v2/nodes?person=alice"), nil),
+	"GET /api/v1/people/{login}/nodes":  sentAt(issueDocument, fixedTarget("/api/v1/people/alice/nodes"), nil),
 	"GET /api/v1/issues/{key}/comments": sentAt(issueDocument, issueTarget("v1", "/comments"), nil),
 	"GET /api/v2/issues/{key}/comments": sentAt(issueDocument, issueTarget("v2", "/comments"), nil),
 	"GET /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), nil),
@@ -506,10 +506,10 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v2/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrites" }, nil),
 	// A Define is refused for the deleted document before its model call (defineSubject): of the
 	// document named by its id at /api/v1, and of its block ask at /api/v2.
-	"POST /api/v1/definitions": sentAt(bothDocuments, constant("/api/v1/definitions"), func(_ *deletedFixture, s deletedSubject) any {
+	"POST /api/v1/definitions": sentAt(bothDocuments, fixedTarget("/api/v1/definitions"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"document": s.artifact.ID, "words": []string{"design"}}
 	}),
-	"POST /api/v2/definitions": sentAt(bothDocuments, constant("/api/v2/definitions"), func(_ *deletedFixture, s deletedSubject) any {
+	"POST /api/v2/definitions": sentAt(bothDocuments, fixedTarget("/api/v2/definitions"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"ask_id": s.ask, "words": []string{"store"}}
 	}),
 	// The ask transitions are sent to the document's block ask, which the delete withdrew: each is

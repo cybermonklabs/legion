@@ -336,11 +336,12 @@
     },
     {
       "id": "G19",
-      "reads": "the document removal's untouched check, which reads whether a review names the document and nothing of the review",
-      "anchors": [["envoy/internal/dispatch/api/artifact_removal.go", "func artifactIsUntouched("]],
+      "reads": "the document removal's untouched check, which read whether a review names the document and nothing of the review",
+      "anchors": [],
       "mode": "go typed",
       "held": [],
-      "later": []
+      "later": [],
+      "removed": "https://github.com/cybermonklabs/legion/pull/6573 deleted the untouched check with the removal it guarded: the delete keeps every row of a document and reads no review"
     },
     {
       "id": "G20",
@@ -490,7 +491,7 @@
     },
     {
       "id": "C2",
-      "reads": "ArtifactSchema, nested in the created, renamed and removed payloads",
+      "reads": "ArtifactSchema, nested in the created, renamed, removed and restored payloads",
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",
@@ -507,6 +508,10 @@
         [
           "contracts/src/dispatch-api-documents.ts",
           "export const ArtifactRemovedEventPayloadSchema = z"
+        ],
+        [
+          "contracts/src/dispatch-api-documents.ts",
+          "export const ArtifactRestoredEventPayloadSchema = z"
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
@@ -843,6 +848,7 @@
     "ArtifactApprovalSchema",
     "ArtifactRemovedEventPayloadSchema",
     "ArtifactRenamedEventPayloadSchema",
+    "ArtifactRestoredEventPayloadSchema",
     "ArtifactReviewEventPayloadSchema",
     "ArtifactSchema",
     "ArtifactVersionEventPayloadSchema",

@@ -6,8 +6,9 @@ export type CapturedLookup = (path: string) => unknown;
 
 /** The row-shaped objects in captured issue events pages, under any paging query. Ask and
  *  comment events embed their rows (model.AskEventPayload, AskEditEventPayload,
- *  CommentEventPayload); artifact.created and artifact.renamed embed artifacts. The newest
- *  captured identity event wins, and artifact.removed holds no standing document.
+ *  CommentEventPayload); artifact.created, artifact.renamed and artifact.restored embed
+ *  artifacts. The newest captured identity event wins, and artifact.removed holds no standing
+ *  document until a later artifact.restored brings it back.
  *  Receipt/follower payloads and artifact.version do not hold those complete rows. */
 export function capturedEventObjects(
   paths: Iterable<string>,
@@ -29,7 +30,9 @@ export function capturedEventObjects(
         continue;
       const matches =
         kind === "artifact"
-          ? ["artifact.created", "artifact.renamed", "artifact.removed"].includes(event.type)
+          ? ["artifact.created", "artifact.renamed", "artifact.removed", "artifact.restored"].includes(
+              event.type
+            )
           : event.type.startsWith(`${kind}.`) ||
             (kind === "comment" && event.type.startsWith("suggestion."));
       if (!matches) continue;
