@@ -86,9 +86,10 @@ const heartbeatTimeout = 2 * time.Second
 // meanwhile are serialised the same way (Registration.renew).
 // It is a single 64-bit key ("DPROCREG"): every other single-key advisory lock of the server is
 // either a hashtext, which Postgres widens from 32 bits and so never reaches this value, or one of
-// three fixed keys of their own (the migration runner's 8150001 in store/store.go, the events'
-// commit order "DISPATCH" in events/broker.go and the file backfill's "LEGION52" in
-// files/backfill.go), and the two-key form other locks take is a key space of its own.
+// four fixed keys of their own (the migration runner's 8150001 in store/store.go, the search index
+// build's "SRCHIDXB" in store/search_indexes.go, the events' commit order "DISPATCH" in
+// events/broker.go and the file backfill's "LEGION52" in files/backfill.go), and the two-key form
+// other locks take is a key space of its own.
 const registryLock int64 = 0x4450524F43524547
 
 // PruneLease is the duty.Exclusive lease each prune pass (PrunePass) runs under, so one process
