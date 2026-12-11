@@ -28,6 +28,7 @@ type clientSpec struct {
 	Requests []clientRequest
 	Exit     int
 	Started  string
+	Prefix   string
 	Suffix   string
 	Env      map[string]string
 	Echo     bool
@@ -71,11 +72,11 @@ func runClient(spec clientSpec) int {
 		}
 	}
 	base := os.Getenv(clientEnv)
-	if !strings.HasSuffix(base, spec.Suffix) {
-		fmt.Fprintln(os.Stderr, "environment suffix missing")
+	if !strings.HasPrefix(base, spec.Prefix+"http://127.0.0.1:") || !strings.HasSuffix(base, spec.Suffix) {
+		fmt.Fprintln(os.Stderr, "environment prefix, loopback URL or suffix missing")
 		return 90
 	}
-	base = strings.TrimSuffix(base, spec.Suffix)
+	base = strings.TrimSuffix(strings.TrimPrefix(base, spec.Prefix), spec.Suffix)
 	transport := baseTransport.Clone()
 	transport.Proxy = nil
 	transport.DisableCompression = true
@@ -200,7 +201,7 @@ func replayTree(t *testing.T, record Record, bodies map[string][]byte) (string, 
 
 func runReplay(t *testing.T, recordPath, bodyDir string, spec clientSpec) (int, string, string) {
 	t.Helper()
-	args := []string{"--record", recordPath, "--bodies", bodyDir, "--env", clientEnv, "--env-suffix", spec.Suffix, "--"}
+	args := []string{"--record", recordPath, "--bodies", bodyDir, "--env", clientEnv, "--env-prefix", spec.Prefix, "--env-suffix", spec.Suffix, "--"}
 	args = append(args, clientCommand(t, spec)...)
 	var stdout, stderr bytes.Buffer
 	status := ExecuteReplay(testContext(t), args, strings.NewReader("stdin bytes"), &stdout, &stderr)

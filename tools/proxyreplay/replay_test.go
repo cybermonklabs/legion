@@ -149,11 +149,11 @@ func TestReplayPreservesCommandFailureWithoutViolation(t *testing.T) {
 	}
 }
 
-func TestReplayPreservesEnvironmentSuffixAndStandardStreams(t *testing.T) {
+func TestReplayPreservesEnvironmentAffixesAndStandardStreams(t *testing.T) {
 	t.Parallel()
 	response := responseFor("/known", 200, "", nil)
 	recordPath, bodyDir := replayTree(t, Record{Upstream: "https://proxy.example", Responses: []Response{response}}, map[string][]byte{response.SHA256: nil})
-	status, stdout, stderr := runReplay(t, recordPath, bodyDir, clientSpec{Echo: true, Suffix: ",off", Env: map[string]string{"PATH": os.Getenv("PATH")}})
+	status, stdout, stderr := runReplay(t, recordPath, bodyDir, clientSpec{Echo: true, Prefix: "sum.golang.org ", Suffix: ",off", Env: map[string]string{"PATH": os.Getenv("PATH")}})
 	if status != 0 || stdout != "stdin bytes" || stderr != "child stderr" {
 		t.Fatalf("status %d, stdout %q, stderr %q", status, stdout, stderr)
 	}

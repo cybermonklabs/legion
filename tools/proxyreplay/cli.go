@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-const recordUsage = "usage: proxy-record --upstream <https URL> --env <NAME> --out <directory> [--env-suffix <text>] -- <command> [args...]"
-const replayUsage = "usage: proxy-replay --record <record.json> --bodies <directory> --env <NAME> [--env-suffix <text>] -- <command> [args...]"
+const recordUsage = "usage: proxy-record --upstream <https URL> --env <NAME> --out <directory> [--env-prefix <text>] [--env-suffix <text>] -- <command> [args...]"
+const replayUsage = "usage: proxy-replay --record <record.json> --bodies <directory> --env <NAME> [--env-prefix <text>] [--env-suffix <text>] -- <command> [args...]"
 
 type options struct {
 	upstream, out, record, bodies string
@@ -28,6 +28,7 @@ func parseOptions(recording bool, args []string, stdin io.Reader, stdout, stderr
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&options.call.env, "env", "", "environment variable set to the loopback URL")
+	flags.StringVar(&options.call.prefix, "env-prefix", "", "text put before the loopback URL, such as a checksum database's name and a space")
 	flags.StringVar(&options.call.suffix, "env-suffix", "", "text appended to the loopback URL")
 	if recording {
 		flags.StringVar(&options.upstream, "upstream", "", "HTTPS base URL to record")

@@ -15,10 +15,12 @@ import (
 )
 
 type invocation struct {
-	env, suffix    string
-	command        []string
-	stdin          io.Reader
-	stdout, stderr io.Writer
+	// The command's env variable holds prefix, the loopback URL, then suffix: GOSUMDB names its
+	// database before the URL ("sum.golang.org http://…"), and GOPROXY can end ",off".
+	env, prefix, suffix string
+	command             []string
+	stdin               io.Reader
+	stdout, stderr      io.Writer
 }
 
 // serveCommand owns one loopback listener for exactly one command. Cancellation
@@ -56,7 +58,7 @@ func serveCommand(ctx context.Context, handler http.Handler, call invocation) er
 		served <- err
 	}()
 	cmd := exec.CommandContext(commandCtx, call.command[0], call.command[1:]...)
-	cmd.Env = append(os.Environ(), call.env+"=http://"+listener.Addr().String()+call.suffix)
+	cmd.Env = append(os.Environ(), call.env+"="+call.prefix+"http://"+listener.Addr().String()+call.suffix)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = call.stdin, call.stdout, call.stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
