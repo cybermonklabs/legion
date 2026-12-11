@@ -218,10 +218,15 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/embedqueue:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+# Every source file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+# REPO.bazel ignores an ordinary clone's .git directory; a linked worktree has a root .git pointer file.
+# Exclude only that Git administration file, leaving .gitignore and .gitattributes eligible.
 filegroup(
     name = "all_files",
-    srcs = glob(["**"]),
+    srcs = glob(
+        ["**"],
+        exclude = [".git"],
+    ),
     visibility = ["//visibility:public"],
 )
 
