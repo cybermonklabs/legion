@@ -31,10 +31,6 @@ case "${1:-}:${2:-}" in
     printf '0\n'
     ;;
   api:repos/owner/repo/git/ref/heads/main)
-    if [ "$STUB_MAIN_HEAD" = fail ]; then
-      echo "stub gh: main's head could not be read" >&2
-      exit 1
-    fi
     printf '%s\n' "$STUB_MAIN_HEAD"
     ;;
   api:repos/owner/repo/compare/*)
