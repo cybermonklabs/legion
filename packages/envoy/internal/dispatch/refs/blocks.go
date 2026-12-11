@@ -1247,26 +1247,29 @@ func DocumentWindows(title, markdown string, blocks []model.ArtifactBlock) []ite
 		itemblocks.WindowOwner{Kind: itemblocks.DocumentOwner, DocumentName: title}, documentBlockTexts(markdown, nodes))
 }
 
-// SettleUnindexedDocumentWindows settles the window marker (windows_owed_at) of document
-// artifactID where it holds no indexed version and no block - its document_block_versions row's
-// version null and no row of document_blocks - and answers whether it holds neither. It writes
-// nothing else: no window row, no stamp of embedding_window_states, and nothing of the row but
-// the marker, which it clears only where the marker stands. The window arm calls it under the
-// document owner's lock, which every pass that indexes the document, and so writes its version
-// and its block rows, takes, and for a retired document alone (docs.windowDocument): a retired
-// document takes no new text, so one with neither owes no windows, and no pass indexes it (docs'
-// owedDocuments and indexOwedDocument).
+// SettleUnindexedDocumentWindows settles the window marker (windows_owed_at) and every set's marks
+// of document artifactID where it holds no indexed version and no block - its
+// document_block_versions row's version null and no row of document_blocks - and answers whether
+// it holds neither. It writes nothing else: no window row, no stamp of embedding_window_states,
+// and nothing of the version row but the marker, which it clears only where the marker stands.
+// The window arm calls it under the document owner's lock, which every pass that indexes the
+// document, and so writes its version and its block rows, takes, and for a retired document alone
+// (docs.windowDocument): a retired document takes no new text, so one with neither owes no windows,
+// and no pass indexes it (docs' owedDocuments and indexOwedDocument).
 func SettleUnindexedDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
 	var unindexed bool
 	if err := tx.QueryRow(ctx, settleUnindexedDocumentWindowsStatement, artifactID).Scan(&unindexed); err != nil {
-		return false, fmt.Errorf("settle the window marker of %s, which holds no block index: %w", artifactID, err)
+		return false, fmt.Errorf("settle the window marker and every set's marks of %s, which holds no block index: %w", artifactID, err)
 	}
 	return unindexed, nil
 }
 
 // settleUnindexedDocumentWindowsStatement is SettleUnindexedDocumentWindows' one statement: $1
-// is the document. It reads the row and the document's first block row through their keys, and
-// clears the marker in the same statement.
+// is the document. It reads the row and the document's first block row through their keys, clears
+// the marker and deletes every set's marks of the unindexed document in the same statement. The
+// marks are obsolete even where windows_owed_at was cleared already, and no window may be written
+// to settle them. As windowsStatement does, it locks them in (set_id, kind, owner_key) order before
+// deleting them (migration 20261130135509's header, embedding_windows_owed).
 const settleUnindexedDocumentWindowsStatement = `
 	with unindexed as (
 		select v.artifact_id, v.windows_owed_at from document_block_versions v
@@ -1277,6 +1280,17 @@ const settleUnindexedDocumentWindowsStatement = `
 		update document_block_versions v set windows_owed_at = null
 		from unindexed u
 		where v.artifact_id = u.artifact_id and u.windows_owed_at is not null
+	),
+	owed_locked as (
+		select o.set_id, o.kind, o.owner_key from embedding_windows_owed o
+		join unindexed u on o.owner_key = u.artifact_id::text
+		where o.kind = '` + DocumentWindowKind + `'
+		order by o.set_id, o.kind, o.owner_key
+		for update of o
+	),
+	unowed as (
+		delete from embedding_windows_owed o using owed_locked l
+		where o.set_id = l.set_id and o.kind = l.kind and o.owner_key = l.owner_key
 	)
 	select exists (select 1 from unindexed)`
 
@@ -1507,9 +1521,9 @@ const documentBlockState = `coalesce(v.version::text, '')`
 // beside the stamp of the version those windows were written from (WriteDocumentWindows,
 // windowsStatement), so the clear and the windows cannot come apart; that statement's own
 // `dropped` and `set_dropped` are the only deletes of a window row in the server, and a route
-// that removes one otherwise marks its owner here, or this read will not see it. The marker of a
-// retired document that holds no block index is cleared alone, with no window written
-// (SettleUnindexedDocumentWindows).
+// that removes one otherwise marks its owner here, or this read will not see it. The marker and
+// each set's marks of a retired document that holds no block index are cleared with no window
+// written (SettleUnindexedDocumentWindows).
 //
 // The reading this replaced decided owedness from state - whether a stamp stood at the
 // version the blocks are indexed at, and whether a window row existed at all - which is two
@@ -1556,7 +1570,7 @@ func DocumentsOwedWindows(ctx context.Context, q store.Queryer, after string, li
 //     version needs (docs.windowDocument).
 //   - a retired document (artifact_retirements) that holds neither an indexed version nor a
 //     block. A retired document takes no new text, so it owes no windows: the arm settles its
-//     marker under the owner's lock and writes nothing else for it
+//     marker and each set's marks under the owner's lock and writes nothing else for it
 //     (SettleUnindexedDocumentWindows, docs.windowDocument). The owed-document arm lists no
 //     retired document and writes nothing for it (docs' owedDocuments and indexOwedDocument),
 //     so no other pass settles that marker, and a listing that rejected such a row before its

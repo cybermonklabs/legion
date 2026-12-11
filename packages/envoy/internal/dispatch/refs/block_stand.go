@@ -288,8 +288,9 @@ func owedColumn(row, column string) string {
 // true.
 //
 // The window pass windows a retired document that holds block rows or an indexed version, from
-// its latest version, and settles the window marker of one with neither, writing nothing else for
-// it (documentsOwedWindowsQuery, SettleUnindexedDocumentWindows, docs' windowDocument).
+// its latest version, and settles the window marker and every set's marks of one with neither,
+// writing nothing else for it (documentsOwedWindowsQuery, SettleUnindexedDocumentWindows, docs'
+// windowDocument).
 //
 // Nothing dates a null version - document_block_versions records no time it was set back to null
 // (migration 0121) - so the date is derived, and this build's mark is dated the same way, which

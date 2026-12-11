@@ -118,9 +118,9 @@ var documentWindowStates = []documentWindowState{{
 	markerOnly: true,
 }, {
 	// A retired document that holds no block and no indexed version owes no windows, and no pass
-	// indexes it, so the window arm settles its marker (SettleUnindexedDocumentWindows). A listing
-	// that rejected it before its limit would read it again on every pass; the shape before the
-	// marker reads no retirement and drops it.
+	// indexes it, so the window arm settles its marker and every set's marks
+	// (SettleUnindexedDocumentWindows). A listing that rejected it before its limit would read it
+	// again on every pass; the shape before the marker reads no retirement and drops it.
 	name:       "retired, holding no block and no indexed version, and marked",
 	block:      false,
 	version:    nil,

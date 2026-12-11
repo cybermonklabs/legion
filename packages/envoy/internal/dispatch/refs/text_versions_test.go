@@ -1103,8 +1103,9 @@ func itemTakenByTheArm(state windowState) bool {
 	return state.sum != nil || state.block == currentBlock
 }
 
-// documentTakenByTheArm is itemTakenByTheArm for a document: indexed at a version or holding a
-// block (DocumentsOwedWindows' predicate).
+// documentTakenByTheArm is itemTakenByTheArm for a document that needs windows in a new set:
+// indexed at a version or holding a block. A retired document with neither is listed only to
+// settle its obsolete marker and owes no window to backfill.
 func documentTakenByTheArm(state documentWindowState) bool {
 	return state.version != nil || state.block
 }
@@ -1114,7 +1115,8 @@ func documentTakenByTheArm(state documentWindowState) bool {
 // holds of its windows and whatever windows_owed_at says, since the new set holds none of them. It
 // does so for a set at text version 2 and for a set at text version 1 of another size alike, each
 // in its own marks, paging past every page boundary. The arm, asked over the same rows, lists
-// exactly those owners, by windows_owed_at or by the mark.
+// exactly those owners, by windows_owed_at or by the mark, and the retired unindexed document
+// whose obsolete marker it must settle without writing windows.
 //
 // The control is a backfill that requires a current block, as the first window marker backfill
 // did (INFRA-988): it marks no item indexed to no block, and the counts below fall short by those.
@@ -1171,12 +1173,16 @@ func TestTheBackfillMarksEveryOwnerTheArmWouldTakeForTheNewSet(t *testing.T) {
 		}
 		marks = setMarks(t, documents.database.Pool, documentSet)
 		taken := documentWindowFillers
+		wantListed := slices.Clone(marks)
 		for _, document := range documents.documents {
 			if documentTakenByTheArm(document.state) {
 				taken++
 			}
 			if got := slices.Contains(marks, DocumentWindowKind+" "+document.id); got != documentTakenByTheArm(document.state) {
 				t.Errorf("%s: the document %s is marked = %v, want %v", name, document.state.name, got, !got)
+			}
+			if document.state.owed && !documentTakenByTheArm(document.state) {
+				wantListed = append(wantListed, DocumentWindowKind+" "+document.id)
 			}
 		}
 		if len(marks) != taken {
@@ -1185,8 +1191,9 @@ func TestTheBackfillMarksEveryOwnerTheArmWouldTakeForTheNewSet(t *testing.T) {
 		owed, marked = owedOrMarked(t, documents.database.Pool)
 		listed = slices.Concat(owed, marked)
 		slices.Sort(listed)
-		if !slices.Equal(listed, marks) {
-			t.Errorf("%s: the window arm lists the documents %v owed or marked, want the set's marks %v", name, listed, marks)
+		slices.Sort(wantListed)
+		if !slices.Equal(listed, wantListed) {
+			t.Errorf("%s: the window arm lists the documents %v owed or marked, want the set's marks and retired documents listed only to settle their markers %v", name, listed, wantListed)
 		}
 	}
 }

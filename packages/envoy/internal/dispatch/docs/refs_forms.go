@@ -398,15 +398,15 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // (owedDocuments, indexOwedDocument), so it is neither owed a block index here (oweDocumentIndex)
 // nor indexed, and its row is settled with no index (refs.SettleOwed). The window pass windows a
 // retired document that holds block rows or an indexed version, from its latest version, and
-// settles the window marker of one with neither, writing nothing else for it (windowDocument).
-// The settle of a refs_forms_owed row relays it into refs_decisions_forms_owed and
-// refs_store_forms_owed (migrations 20261126040100 and 20261206140100), and the passes over those
-// queues, which the duty runs after this one in the same tick (refsFormsTick), settle the relayed
-// rows here again, and relay nothing. A retirement that commits after latestDocumentVersion's read
-// goes on to indexOwedDocument, whose check under the owner's lock writes nothing, so the row stays
-// owed for a later pass, which reads the retirement and settles it here; the debt
-// oweDocumentIndex marked on the document's row then stays, and no reader of the block index's
-// backlog counts it.
+// settles the window marker and every set's marks of one with neither, writing nothing else for it
+// (windowDocument). The settle of a refs_forms_owed row relays it into refs_decisions_forms_owed
+// and refs_store_forms_owed (migrations 20261126040100 and 20261206140100), and the passes over
+// those queues, which the duty runs after this one in the same tick (refsFormsTick), settle the
+// relayed rows here again, and relay nothing. A retirement that commits after
+// latestDocumentVersion's read goes on to indexOwedDocument, whose check under the owner's lock
+// writes nothing, so the row stays owed for a later pass, which reads the retirement and settles it
+// here; the debt oweDocumentIndex marked on the document's row then stays, and no reader of the
+// block index's backlog counts it.
 func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, document owedDocument, retired bool, liveAhead formsLiveAhead) (formsDocumentDrain, error) {
 	liveAhead.forget(document.id)
 	if document.version == 0 || retired {

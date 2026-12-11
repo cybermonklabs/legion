@@ -66,10 +66,13 @@
 --
 --     The mark order. Every statement that takes rows of embedding_windows_owed takes them in one
 --     order, (set_id, kind, owner_key), the table's key: the window write's lock of the marks it
---     read before it deletes them (refs' windowsStatement), the inserts of a retitle
+--     read before it deletes them (refs' windowsStatement), the settle's lock of the marks of a
+--     retired document that holds no block index before it deletes them
+--     (refs' settleUnindexedDocumentWindowsStatement), the inserts of a retitle
 --     (embedding_windows_owe_issue), of a rename (api's renameArtifactTo), of the backfill
 --     (refs.MarkSetWindowOwners) and of the trigger on the state tables (embedding_windows_owe),
---     and the lock before embedding_windows_forget's delete. Each of them waits for a mark
+--     and the locks before embedding_windows_forget's delete and a dropped set's mark delete
+--     (vectorsets' deleteSetMarks). Each of them waits for a mark
 --     another transaction holds - a lock of the row, or the transaction that inserted the key -
 --     only while it holds no mark later in that order, so no two of them wait on each other: a
 --     window write deleting an owner's marks of two sets and a retitle renewing the same two would

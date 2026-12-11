@@ -563,7 +563,7 @@ func (s *Service) windowOwners() []windowOwner {
 // document's in document_block_versions (refs.WriteItemWindows, refs.WriteDocumentWindows) -
 // so an owner this arm has served is no longer listed.
 // A retired document that holds no block row and no indexed version owes no windows: the arm
-// settles its marker alone, writes nothing else for it and counts it in no window
+// settles its marker and every set's marks, writes nothing else for it and counts it in no window
 // (windowDocument, refs.SettleUnindexedDocumentWindows).
 //
 // An owner the index holds at no block is served here too, and its windows are none: a
@@ -632,8 +632,8 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 
 // windowDocument writes the windows of one document whose windows do not stand for its blocks. It
 // first reads, with no lock, whether the document is retired (documentRetired), and for a retired
-// one settles under the owner's lock the window marker of one that owes no windows
-// (settleRetiredUnindexedWindows). Otherwise it reads the document the server serves
+// one settles under the owner's lock the window marker and every set's marks of one that owes no
+// windows (settleRetiredUnindexedWindows). Otherwise it reads the document the server serves
 // (textWithBlocksAndState) with no transaction held, then, in a transaction of its own and under
 // the document owner's advisory lock, which every version write takes first, writes the windows
 // of the stored latest version's blocks (lockArtifactOwner, refs.WriteDocumentWindows). It writes
@@ -672,13 +672,13 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // indexes it: only the decisions step's restore indexes a retired decisions document, in the
 // transaction that takes it out of its retirement (restoreIssueDecisions). The pass settles it
 // before any read of its text, so no outcome of that read can keep its marker: under the owner's
-// lock its marker is settled and nothing else is written for it, no window row and no stamp
-// (refs.SettleUnindexedDocumentWindows), and the pass answers that it windowed nothing. The
-// unlocked read of the retirement only chooses whether that settle is tried: the settle and the
-// write's transaction each read the retirement and both conditions again under the lock, and the
-// write's transaction settles the marker alone where the document is retired and holds neither
-// by then. A retirement the unlocked read missed is settled so, or, where the text read fails
-// first, by a later pass before its read.
+// lock its marker and every set's marks are settled and nothing else is written for it, no window
+// row and no stamp (refs.SettleUnindexedDocumentWindows), and the pass answers that it windowed
+// nothing. The unlocked read of the retirement only chooses whether that settle is tried: the
+// settle and the write's transaction each read the retirement and both conditions again under
+// the lock, and the write's transaction settles the marker and every set's marks where the
+// document is retired and holds neither by then. A retirement the unlocked read missed is settled
+// so, or, where the text read fails first, by a later pass before its read.
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
 	switch retired, err := documentRetired(ctx, s.store.Pool, artifactID); {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -753,11 +753,11 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 
 // settleRetiredUnindexedWindows is the window pass's transaction over a document its unlocked read
 // found retired (windowDocument), which reads none of its text: under the document owner's lock
-// (lockArtifactOwner), where it reads the document retired still, it settles the window marker of
-// one that holds no block row and no indexed version, writing nothing else for it
-// (refs.SettleUnindexedDocumentWindows), and commits. It answers whether the pass is done with the
-// document: settled so, or gone. For any other document it writes nothing, and the lock ends with
-// the transaction as it returns, before the pass reads the text.
+// (lockArtifactOwner), where it reads the document retired still, it settles the window marker and
+// every set's marks of one that holds no block row and no indexed version, writing nothing else
+// for it (refs.SettleUnindexedDocumentWindows), and commits. It answers whether the pass is done
+// with the document: settled so, or gone. For any other document it writes nothing, and the lock
+// ends with the transaction as it returns, before the pass reads the text.
 func (s *Service) settleRetiredUnindexedWindows(ctx context.Context, artifactID string) (bool, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
@@ -985,10 +985,10 @@ func (liveAhead liveAheadDocuments) forgetUnlisted(after string, owed []owedDocu
 // of the backlog counts it (ReconcileBlockIndex, refs.OwedBlockIndexDebts), until the decisions
 // step's restore ends it in the transaction that takes the document out of its retirement
 // (restoreIssueDecisions). The window pass windows a retired document that holds block rows or an
-// indexed version, from its latest version, and settles the window marker of one with neither,
-// writing nothing else for it (windowDocument, refs.DocumentsOwedWindows). Each arm reads the
-// retirement as one keyed probe of artifact_retirements' primary key for each row it takes
-// (refs.DocumentRetired), so each still walks its partial index in key order.
+// indexed version, from its latest version, and settles the window marker and every set's marks of
+// one with neither, writing nothing else for it (windowDocument, refs.DocumentsOwedWindows). Each
+// arm reads the retirement as one keyed probe of artifact_retirements' primary key for each row it
+// takes (refs.DocumentRetired), so each still walks its partial index in key order.
 //
 // A document is owed in either of two ways, and each is read through its own partial index in key
 // order before the two are merged: its version is null (document_block_versions_owed), which every

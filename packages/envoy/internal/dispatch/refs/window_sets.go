@@ -190,7 +190,9 @@ func windowPayload(kind, ownerKey string, windows []itemblocks.Window) ([]byte, 
 //
 // The arm windows a listed document as it windows every other (docs.windowDocument), and the
 // write reads that it is owed its windows for its marks alone, so it writes the marked sets and no
-// window of the embeddings store (readWindowTargets).
+// window of the embeddings store (readWindowTargets). A retired document that holds no block index
+// is listed by its marks too, whether or not the embeddings store holds its windows: it owes no
+// windows, so the arm deletes those marks and writes no window (SettleUnindexedDocumentWindows).
 func DocumentsMarkedWindows(ctx context.Context, q store.Queryer, after string, limit int) ([]string, error) {
 	documents, err := loadSourceIDs(ctx, q, documentsMarkedWindowsQuery, after, limit)
 	if err != nil {

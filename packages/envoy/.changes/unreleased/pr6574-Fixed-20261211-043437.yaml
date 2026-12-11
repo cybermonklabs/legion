@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The document window pass clears every vector set's owed marks when it settles a retired
+  document with neither an indexed version nor a block. It also clears marks left after an
+  older build settled only `windows_owed_at`, so those obsolete marks no longer keep a next
+  vector set unfilled. The pass changes no window row, block index, block text, reference,
+  mention or `embedding_window_states` row of the retired document.
+time: 2026-12-11T04:34:37Z
+custom:
+  Issue: pr6574
