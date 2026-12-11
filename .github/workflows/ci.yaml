@@ -211,7 +211,7 @@ jobs:
         timeout-minutes: 3
         env:
           STEP_TIMEOUT_MINUTES: 3
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: step-7-control-not-a-token
         run: .github/scripts/ci-pull-request-runs.sh same-head
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
