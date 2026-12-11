@@ -33,6 +33,7 @@ go_library(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/shimwire",

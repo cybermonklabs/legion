@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // The hold a daemon takes on its project in its store: a PostgreSQL session advisory lock on the
@@ -316,8 +317,8 @@ func (h *ProjectLock) Release(ctx context.Context) error {
 		return nil
 	}
 	unlocked, err := ReadOnly(ctx, conn, "release project "+h.project+"'s hold", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var unlocked bool
-		if err := tx.QueryRow(ctx, `select pg_advisory_unlock($1::bigint)`, h.key).Scan(&unlocked); err != nil {
+		unlocked, err := pg.Unlock(ctx, tx, pg.KeyDaemon, h.project)
+		if err != nil {
 			return false, fmt.Errorf("unlock project %s's key: %w", h.project, err)
 		}
 		return unlocked, nil
@@ -474,11 +475,11 @@ type takeRead struct {
 // idle_session_timeout for the rest of the session, where idle is not empty; one that does not
 // reads the key's holder.
 func (h *ProjectLock) takeKey(ctx context.Context, tx pgx.Tx, idle string) (takeRead, error) {
-	var read takeRead
-	if err := tx.QueryRow(ctx, `select key, pg_try_advisory_lock(key), pg_backend_pid()
-		from hashtextextended('legion.daemon:' || $1::text, 0) as key`, h.project).Scan(&read.key, &read.took, &read.serverPID); err != nil {
+	key, took, serverPID, err := pg.TryLockDaemon(ctx, tx, h.project)
+	if err != nil {
 		return takeRead{}, fmt.Errorf("take project %s's key: %w", h.project, err)
 	}
+	read := takeRead{key: key, took: took, serverPID: serverPID}
 	if read.took {
 		if idle != "" {
 			if _, err := tx.Exec(ctx, `select set_config('idle_session_timeout', $1, false)`, idle); err != nil {

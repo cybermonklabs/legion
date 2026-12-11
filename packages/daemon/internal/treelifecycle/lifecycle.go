@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -55,7 +56,7 @@ var (
 // lifecycle operation takes this lock too; pg_advisory_xact_lock is re-entrant in the fact
 // transaction and is released with it.
 func Serialize(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))"); err != nil {
+	if err := pg.TakeLock(ctx, tx, pg.KeyApplyFact); err != nil {
 		return fmt.Errorf("serialize tree lifecycle: %w", err)
 	}
 	return nil
