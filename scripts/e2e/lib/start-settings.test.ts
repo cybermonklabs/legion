@@ -2189,9 +2189,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "lib/arg-max-force.sh evaluates the old leaking start it must see fail; plan-pointer-drive.sh evaluates its stand-in's recorded arguments. These are controls and recorded command words, not service credentials.",
+        why: "plan-pointer-drive.sh evaluates its stand-in's recorded arguments: recorded command words, not service credentials.",
         refused: [
-          'scripts/e2e/lib/arg-max-force.sh:63: eval "$old": eval runs text this reader does not read',
           'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this reader does not read',
         ],
       },
@@ -2359,7 +2358,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run or repository-cache-burst-run) and its value.",
+        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run, repository-cache-burst-run or review-clone-refs-run) and its value.",
         refused: [
           ...[407, 413].map(
             (line) =>
@@ -2375,6 +2374,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               ': setsid "$run_label_key=$run_label": a setting whose name is a variable, known only at run time'
           ),
           'scripts/e2e/repository-cache-burst-job.sh:620: map_yaml "$run_label_key=$1": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/review-clone-refs-job.sh:501: map_yaml "$run_label_key=$run": a setting whose name is a variable, known only at run time',
+          ...[628, 633].map(
+            (line) =>
+              "scripts/e2e/review-clone-refs-job.sh:" +
+              line +
+              ': setsid "$run_label_key=$run": a setting whose name is a variable, known only at run time'
+          ),
         ],
       },
       {
@@ -2394,8 +2400,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // stand-in's recorded arguments back with eval. The scan refuses that eval by name, and that
   // refusal, exactly as the scan writes it but for its line (withoutLines), is all it may refuse:
   // a new refusal anywhere, in that script too, fails this row, and so does this one once it no
-  // longer occurs. (lib/arg-max-force.sh also runs an eval, in a function no script of scripts/e2e
-  // calls, which the walk never reaches.)
+  // longer occurs.
   test("every library a script of scripts/e2e sources can be read, but for the one eval named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([

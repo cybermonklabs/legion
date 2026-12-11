@@ -33,6 +33,15 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    A CI-derived pass counts for both implementer and tester.
 
 3. **Record what the run observed.**
+   Run checks from one fixed-path clone for your role under `$TMPDIR`.
+   Check out each head there.
+   If the check needs the workspace itself, run it there instead.
+   The reviewer's own clone already isolates it.
+   Without `-trimpath`, Go's build-cache key includes the package's directory.
+   A new checkout path recompiles it even with a shared `GOCACHE`.
+   Before recording a result, run `git diff --quiet <head> -- <files the check reads>`.
+   Run it in the tree that the check used.
+   If no surface reaches the changed path, reuse an existing rig before asking the architect to have one built.
    Read observed values from the tested head's own output, never an external expected list or file.
    Expected values can come from outside the head.
    A negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse.

@@ -121,6 +121,15 @@ filegroup(
 )
 
 filegroup(
+    name = "action_install_codex",
+    srcs = [
+        ":ci_tools",
+        "//:.codex-pin",
+        "//.github/actions/install-codex:all_files",
+    ],
+)
+
+filegroup(
     name = "action_install_crane",
     srcs = [
         ":ci_tools",
@@ -492,6 +501,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_claude_code",
+        ":action_install_codex",
         ":action_install_zsh",
         ":action_private_names_packed_plugin",
         ":action_pull_test_images",
@@ -723,17 +733,24 @@ job_steps_test(
     ],
 )
 
-# envoy-e2e-local: .github/workflows/ci-job-envoy-e2e-local.yaml.
+# envoy-e2e-local: .github/workflows/ci-job-envoy-e2e-local.yaml. Its step "Local end-to-end
+# acceptance" runs packages/envoy/scripts/e2e-local.sh, which sends its GitHub fixtures, builds the
+# listener and natsd with the host go (their sources, the workspace and module files) and runs
+# bun -e over nats from the install (//:bun_install_inputs) and @legion/envoy-client's modules. No
+# test target of the job holds them: this one does, so a change to any of them runs the job.
 job_steps_test(
     name = "envoy-e2e-local_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-envoy-e2e-local.yaml",
+        "//:bun_install_inputs",
+        "//:go_work",
+        "//packages/envoy:envoy_stack_go_srcs",
         "//packages/envoy:go.mod",
+        "//packages/envoy-client:srcs",
         "//packages/envoy/scripts:e2e-local.sh",
+        "//packages/envoy/scripts:files_fixtures_github_any",
     ],
 )
 
@@ -1269,7 +1286,8 @@ job_steps_test(
 # temurin-jre and apalache rows). It also holds the filegroup of each action its steps use, and of
 # each other action that names a file outside its own directory (architecture-check, bazel-test,
 # ci-unit-result, go-cpu-report, go-cpu-start, spec-check), since job-steps.sh holds every action of
-# the target to the files it names.
+# the target to the files it names. The script also reads MODULE.bazel for the rows a Bazel
+# repository rule reads (its `row = "<row>",` lines), so this target holds that file too.
 job_steps_test(
     name = "tool-fallback_steps",
     data = [
@@ -1292,6 +1310,7 @@ job_steps_test(
         ":action_setup_bun",
         ":action_spec_check",
         ":ci_tools_proof",
+        "//:MODULE.bazel",
         "//.github/actions:tree",
         "//.github/scripts:check-ci-tools.sh",
         "//.github/scripts:disk_watch.py",

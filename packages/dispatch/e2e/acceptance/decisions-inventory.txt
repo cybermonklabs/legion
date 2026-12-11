@@ -2053,7 +2053,6 @@ packages/pi-envoy/scripts/README.md	no
 packages/pi-legion/README.md	no
 packages/pi-legion/scripts/forward-count/fixtures/README.md	no
 packages/pi-legion/scripts/skill-scenarios/controls/separate-pod-head/README.md	no
-packages/pi-legion/scripts/skill-scenarios/fixtures/separate-pod/README.md	no
 packages/pi-legion/scripts/skill-scenarios/worlds/separate-pod/repo/README.md	no
 docs/solutions/testing/a-fresh-nats-cluster-member-drops-the-answer-to-its-first-jetstream-request-until-its-reply-wildcard-is-routed.md	no
 docs/solutions/testing/a-three-copy-step-after-a-cluster-forms-waits-until-every-member-holds-every-members-jetstream-statistics.md	no

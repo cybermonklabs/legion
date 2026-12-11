@@ -370,6 +370,9 @@ done`,
         ].map(assignment),
         '. "$root/scripts/e2e/lib/rig.sh"',
         '. "$root/packages/envoy/scripts/lib/pg-url.sh"',
+        // As rig.sh sources it: services_up, given no servers, claims the loopback address its
+        // NATS container listens on, and services_down releases it.
+        '. "$root/packages/envoy/scripts/lib/nats-host.sh"',
         ...[
           "fail",
           "note",

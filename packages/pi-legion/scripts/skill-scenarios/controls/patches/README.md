@@ -163,11 +163,7 @@ there are `e4b46dcc805f302ffa842bad10e2aa20d2f59824` and `99757a9cb97969c68da51b
 and their sha256 are `1fb2972732d9fef6c9a89c2867c35d21a9b81b8f91e0562495a1b661e68eff4a` and
 `e3c124fa893f5fea2f9af4afeb617145a909f7a5acfb9496b0397a482cf3f9ec`. They are the only files the
 five manifests (`owner-walk-head.txt`, `owner-walk-D.txt`, `owner-walk-E.txt`, `owner-cases-D.txt`
-and `owner-cases-E.txt`) change, and no manifest names a commit (no `file` or `reverse` line), so
-rig.test.ts's rows of the manifests ("the owner-walk and owner-cases manifests apply to the
-captured guidance files, committed as fixtures", and "D's tree differs from form A's tree in the
-patch's lines alone, using the captured guidance files") build a repository of one commit from
-them and hold each to its blob (`PR_4902_FILES`): the rows read no network and no ref that moves.
+and `owner-cases-E.txt`) change, and no manifest names a commit (no `file` or `reverse` line).
 The command, in a checkout that holds the commit:
 
 ```bash
@@ -248,7 +244,7 @@ At the head, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh a
 
 This checkout holds neither of the two files, and no row of rig.test.ts reads them.
 A change of either that breaks a drop makes `rig.sh label-tree` refuse that arm's tree when a run of `v-guidance-walk` builds it, since `label_tree` refuses a drop it finds other than once.
-rig.test.ts's label_tree rows hold the `drop` verb on planted text, among them several drop lines of one file applied in order, and build both arms' manifests on the copies in `controls/pr-4902-head/`; the scored runs of `v-guidance-walk` and `v-guidance-judge` show what each arm's tree tells the owner.
+The scored runs of `v-guidance-walk` and `v-guidance-judge` show what each arm's tree tells the owner.
 
 ## Controller step 3 (`controls/controller-p0-base-step3.txt`)
 
@@ -290,5 +286,3 @@ git show "1862d4ccadf1c47abff48f41908be40651582d89:$file"
 | `controller-p0-step3-6622.md` | `83f9e6c5bacdf801b11698a1a224275000e188a7ce3f5d7bf4e125cab3652fa6` |
 | `controller-p0-step3-base.md` | `b12e9eb772b9d38335ed79711631a30e5bb91563026fdd1e74d712aeb2cdb6ad` |
 
-The controller manifest test builds a repository from the frozen head file.
-It checks that the manifest produces the frozen base file byte for byte and changes only that path.

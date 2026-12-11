@@ -29,11 +29,11 @@ Hosted runs use the executable installed by `.github/actions/install-omp` from `
 No Docker, cluster, kube context, Claude Code, tmux or model route is used.
 
 The driver, `TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive`, boots the whole daemon through `run`.
-Its project selects rebuilt roles.
 The root architect, planner, child architect, implementer, tester, reviewer, merger and daemon controller run under real `legion worker-shim` processes.
 The operator controller runs through `legion controller start` at the driver's pseudo-terminal.
 No production path starts a task sub-owner at this head: the driver starts those five Oh My Pi processes directly and prints a `departure:` line for each.
 Those starts prove composition size, not daemon launch support for sub-owners.
+The proof starts its own JetStream broker on a loopback address of the run's own.
 
 For each process, the driver reads its own `/proc/<pid>/cmdline`, not the shim's arguments, and opens the file named by `--append-system-prompt`.
 It compares that file with an independent composition snapshot plus the launch's repository, addressing and deployment parts.
