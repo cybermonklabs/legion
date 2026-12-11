@@ -485,7 +485,7 @@ func (r *ncwRig) phases(key string) []record.PhaseRow {
 //     kept, as a row dropped mid-send leaves it: the hand-over's todo is a request for new work on a
 //     closed issue whose work merged, so it starts the root's next change 3, its second, carrying
 //     the request, and no new run of its tree (requestedChange).
-func TestEveryOtherTodoOfAnIssueOnItsNextChangeActsAsOnMain(t *testing.T) {
+func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -775,7 +775,7 @@ func childParked(seq int64) changeMoveOutcome {
 // keeps that change with its phase rows, and one write sets its status back over the todo
 // (keptChange); the backlog takes it out of the workflow, as on main; the in_progress is recorded
 // as what Dispatch shows, and nothing else moves, as on main. The identity stays open.
-func TestABootListingOfALaterTodoActsAsOnMain(t *testing.T) {
+func TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
