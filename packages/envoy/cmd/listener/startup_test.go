@@ -16,10 +16,14 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -484,25 +488,51 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 // The route serves only where the CI evidence bucket was provisioned first (provisionCIEvidence).
 var githubWebhookEnv = []string{"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=ci-route-secret", "ENVOY_REVIEWER_APP_ID=1"}
 
-// seedDueCIRecord creates the CI bucket as the listener creates it and stores one commit of
-// owner/repo#number at sha whose checks finished a minute ago and have not settled, so any
-// summary loop reading the bucket settles it at its first pass after the record reaches its
-// cache, on the next tick of the loop's grid. It returns the bucket and the record's key.
+// seedDueCIRecord stores one commit of owner/repo#number at sha as this build writes it, through
+// the CI store a listener opens (cistore.Open, which creates the CI bucket as the listener creates
+// it) over the CI evidence bucket the caller provisioned first (provisionCIEvidence). Its one check
+// run, build (id 42), completed with conclusion success: a whole read of the head returns it
+// (Store.RecordAnswer), then a webhook's observation of it writes the head's evidence record and,
+// from that, the pull request's record (Store.Record). The read comes first because the store asks
+// a read of a head it holds no evidence of, and writes that request to the CI bucket before the
+// record; after the read the head owes none, so the record is the bucket's first entry, at
+// revision 1. The store's clock runs a minute behind, so the record's last event is a minute old
+// and it has not settled: any summary loop reading the bucket settles it at its first pass after
+// the record reaches its cache, on the next tick of the loop's grid. The store's watch of the
+// bucket ends before this returns, so it leaves no consumer of the bucket. It returns the bucket
+// and the record's key.
 func seedDueCIRecord(t *testing.T, client *bus.Client, owner, repo, number, sha string) (natsgo.KeyValue, string) {
 	t.Helper()
-	kv, err := client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour})
+	ctx := testwait.Context(t)
+	evidence, err := cistore.OpenEvidenceBucket(ctx, client.Conn, client.JS())
 	if err != nil {
-		t.Fatalf("create the CI bucket: %v", err)
+		t.Fatalf("open the CI evidence bucket: %v", err)
 	}
-	key := cistore.Key(owner, repo, number, sha)
-	record := `{"owner":"` + owner + `","repo":"` + repo + `","number":"` + number + `","sha":"` + sha + `",` +
-		`"checks":{"build":{"name":"build","check_run_id":42,"url":"https://github.com/` + owner + `/` + repo + `/runs/42","status":"completed","conclusion":"success","observed_at":"2026-09-28T13:00:00Z"}},` +
-		`"suites":{},"last_event_at":` + strconv.FormatInt(time.Now().Add(-time.Minute).UnixMilli(), 10) + `,` +
-		`"generation":1,"emitted_count":0,"settled_emitted":false,"schema":1}`
-	if _, err := kv.Put(key, []byte(record)); err != nil {
+	past := clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(-time.Minute) })
+	ciStore, err := cistore.Open(ctx, client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithEvidenceBucket(evidence), cistore.WithClock(past))
+	if err != nil {
+		t.Fatalf("open the CI store: %v", err)
+	}
+	defer ciStore.EndWatch(ctx)
+	run := contracts.CIObservation{
+		Owner: owner, Repo: repo, Number: number, SHA: sha,
+		AppID: contracts.GithubActionsAppID, AppSlug: "github-actions", CheckSuiteID: "420",
+		CheckName: "build", CheckRunID: 42, URL: "https://github.com/" + owner + "/" + repo + "/runs/42",
+		Status: "completed", Conclusion: "success", CompletedAt: "2026-09-28T13:00:00Z", ObservedAt: "2026-09-28T13:00:00Z",
+	}
+	head := cievidence.Head{Owner: owner, Repo: repo, SHA: sha}
+	read := cistore.ReadAnswerOf(head, cievidence.ReadPoint{ReadAt: past.Now()}, []contracts.CIObservation{run}, nil)
+	if _, _, err := ciStore.RecordAnswer(ctx, read); err != nil {
+		t.Fatalf("record the read of %s/%s at %s: %v", owner, repo, sha, err)
+	}
+	if err := ciStore.Record(ctx, run); err != nil {
 		t.Fatalf("store the CI record of %s/%s#%s: %v", owner, repo, number, err)
 	}
-	return kv, key
+	kv, err := client.JS().KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("bind the CI bucket: %v", err)
+	}
+	return kv, cistore.Key(owner, repo, number, sha)
 }
 
 // ciChecksSubject is the settlement topic of seedDueCIRecord's commit.
@@ -530,6 +560,7 @@ func ciSettlement(t *testing.T, client *bus.Client) (*natsgo.RawStreamMsg, bool)
 func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
+	provisionCIEvidence(t, client.Conn)
 	kv, key := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
 
 	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "no-github-route")
@@ -582,8 +613,8 @@ func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
-	kv, key := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
 	provisionCIEvidence(t, client.Conn)
+	kv, key := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
 
 	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "github-route", githubWebhookEnv...)
 	listener.waitHealthy(t)

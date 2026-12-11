@@ -132,7 +132,12 @@
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 20 },
-          "exhaustive": { "main": "ci_fold.qnt", "module": "ci_fold_finite", "workers": 2, "heap": "4G" }
+          "exhaustive": {
+            "main": "ci_fold.qnt",
+            "module": "ci_fold_finite",
+            "workers": 2,
+            "heap": "4G"
+          }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
@@ -141,7 +146,12 @@
             "module": "ci_fold_finite",
             "workers": 4,
             "heap": "8G",
-            "timeouts": { "hold": "1800s", "witness": "600s", "fault": "1200s", "transpile": "300s" }
+            "timeouts": {
+              "hold": "1800s",
+              "witness": "600s",
+              "fault": "1200s",
+              "transpile": "300s"
+            }
           }
         }
       },
