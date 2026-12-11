@@ -12,6 +12,7 @@
   - TestABatchLeavesThePendingAuthorRowsOneAtATimeAppendsLeave  # 6.4 s
   - TestABatchNamesOnlyTheOperationsWhoseTextWentMissing  # 0.6 s
   - TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument
+  - TestABlockIndexPassWhoseFirstReadIsAnOlderVersionIndexesOnlyTheListedVersionsText
   - TestABlockMovedFromADocumentWhoseAskSettlementRetractedOpensItsOwnAsk  # 1.0 s
   - TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed
   - TestABlockPastedThenCutOpensItsAskOnTheDocumentItWasPastedInto  # 1.2 s
@@ -107,7 +108,10 @@
   - TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock  # 1.1 s
   - TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor  # 0.6 s
   - TestARepeatedBlockIDWritesPointersOnlyFromItsNode  # 1.2 s
+  - TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored
   - TestARetiredDocumentThatOwesItsBlockIndexHoldsNoRestoreBack
+  - TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog
+  - TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheExcerptDriftInOnePass
   - TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock
   - TestARetirementLeavesTheMarkOfASettlementRoomStillLoading  # 0.5 s
   - TestARetractedAsksBlockThatReturnsWhileClosedIsRestoredAtTheReopen  # 1.1 s
@@ -182,8 +186,10 @@
   - TestAnAuthorANoVersionSettlementDidNotListSurvivesARestart  # 0.8 s
   - TestAnEarlierRoomsUnloadLeavesTheMarkOfASettlementRoomStillLoading  # 0.8 s
   - TestAnEditThatSurvivesAConcurrentChangeStillReportsSuccess  # 2.1 s
+  - TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne
   - TestAnEvictedRoomsLoadRecordGoesWithIt  # 0.2 s
   - TestAnEvictionHandsOverFailureOnlyAfterTheRoomCloses  # 0.0 s
+  - TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne
   - TestAnIssueCloseEndsItsRoomsSettlementFailures  # 0.6 s
   - TestAnIssuesCloseWritesNoPendingSettlementRowASettlementTookInsideItsSnapshot  # 0.7 s
   - TestAnOpenIssuesSettlementForgetsTheKeptEditor  # 1.2 s
@@ -423,10 +429,13 @@
   - TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt  # 0.7 s
   - TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHorizonRanIt  # 0.2 s
   - TestTheFormsDrainSettlesAGoneDocument
+  - TestTheFormsDrainSettlesTheRowOfADocumentRetiredAfterItWasRememberedLiveAhead
   - TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown  # 0.0 s
   - TestTheMarkingRuleNamesTheStatementsItMarksWith  # 0.0 s
+  - TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock
   - TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes  # 0.5 s
   - TestTheReadBudgetFollowsTheGoMemoryLimit  # 0.0 s
+  - TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRecord
   - TestTheRenderShadowReadsClassesForAParkedOnlyCommit  # 0.0 s
   - TestTheRestoresFinderListsNoWorkOfARetiredSpec
   - TestTheServerStreamReaderTellsARevokedPagesEndsApart  # 0.0 s

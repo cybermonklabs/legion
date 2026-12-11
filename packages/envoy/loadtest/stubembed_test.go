@@ -15,36 +15,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
-
-// syncBuffer collects the stub's log while its server goroutines write it and the test reads it.
-type syncBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (s *syncBuffer) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.Write(p)
-}
-
-func (s *syncBuffer) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.String()
-}
 
 // startStubEmbed starts a stub on a loopback port and gives back what an operator has: the https
 // endpoint Dispatch would be pointed at, and a client that trusts the certificate the stub wrote
 // as PEM, which is what SSL_CERT_FILE gives Dispatch. Nothing here trusts the stub any other way:
 // the client's root pool holds the written file and nothing else.
-func startStubEmbed(t *testing.T, key string, throttleEvery int) (endpoint string, client *http.Client, logged *syncBuffer) {
+func startStubEmbed(t *testing.T, key string, throttleEvery int) (endpoint string, client *http.Client, logged *logtest.Buffer) {
 	t.Helper()
 	return startStubEmbedWith(t, stubEmbedOptions{key: key, throttleEvery: throttleEvery})
 }
@@ -52,10 +34,10 @@ func startStubEmbed(t *testing.T, key string, throttleEvery int) (endpoint strin
 // startStubEmbedWith is startStubEmbed for a stub of any options a command line resolves to: it
 // listens on a loopback port, writes its certificate under the test's own directory and logs
 // into the buffer it answers, whatever opts says of those three.
-func startStubEmbedWith(t *testing.T, opts stubEmbedOptions) (endpoint string, client *http.Client, logged *syncBuffer) {
+func startStubEmbedWith(t *testing.T, opts stubEmbedOptions) (endpoint string, client *http.Client, logged *logtest.Buffer) {
 	t.Helper()
 	certOut := filepath.Join(t.TempDir(), "stub-embed.pem")
-	logged = &syncBuffer{}
+	logged = &logtest.Buffer{}
 	opts.listen, opts.certOut, opts.lg = "127.0.0.1:0", certOut, log.New(logged, "", 0)
 	stub, err := newStubEmbed(opts)
 	if err != nil {
@@ -379,7 +361,7 @@ func TestStubEmbedReadsItsKeyFromAFile(t *testing.T) {
 // use is found only once Dispatch is already pointed at the stub.
 func TestNewStubEmbedWritesItsCertificateAndTakesItsPort(t *testing.T) {
 	certOut := filepath.Join(t.TempDir(), "certs", "stub-embed.pem")
-	lg := log.New(&syncBuffer{}, "", 0)
+	lg := log.New(&logtest.Buffer{}, "", 0)
 	stub, err := newStubEmbed(stubEmbedOptions{listen: "127.0.0.1:0", certOut: certOut, key: "stub-key", lg: lg})
 	if err != nil {
 		t.Fatal(err)

@@ -61,7 +61,7 @@ type heldLoopAnswer struct {
 // (storetest.HoldPastTries), so it fails no test: it answers what ended it.
 func (l *countsLoop) driveUntil(at time.Time, done func() (bool, error)) heldLoopAnswer {
 	for steps := 1; ; steps++ {
-		l.release(at)
+		l.letOn(at)
 		select {
 		case event := <-l.events:
 			at = event.at
@@ -72,6 +72,21 @@ func (l *countsLoop) driveUntil(at time.Time, done func() (bool, error)) heldLoo
 		if err != nil || finished {
 			return heldLoopAnswer{steps, err}
 		}
+	}
+}
+
+// letOn lets the loop on from the wait it is parked at, for the moment until, off the test's
+// goroutine, where release, which reads the loop's timer armed through the test's t (armed),
+// cannot run. It moves the fake to until first, when until lies ahead, so the wait the loop arms
+// once let on (CountsDeps.wait's Sleep) is of zero and returns at once. A loop that has returned
+// takes no resume, and letOn then returns without one.
+func (l *countsLoop) letOn(until time.Time) {
+	if until.After(l.fake.Now()) {
+		l.fake.Set(until)
+	}
+	select {
+	case l.resume <- struct{}{}:
+	case <-l.done:
 	}
 }
 
@@ -126,7 +141,7 @@ func foldingLoop(t *testing.T, database *store.Store, project string, snapshot i
 	loop := newCountsLoop(clocktest.New(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)))
 	loop.start(t, CountsDeps{Store: loopStore, Logger: slog.New(records)})
 	first := loop.next(t)
-	loop.release(first.at)
+	loop.release(t, first.at)
 	parked := loop.next(t)
 	if failed := passRecords(records, slog.LevelError, recountFailedLine); len(failed) != 0 {
 		t.Fatalf("the loop's first run, a recount, failed: %v", records.Records())

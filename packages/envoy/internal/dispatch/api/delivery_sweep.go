@@ -204,8 +204,8 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 		return nil
 	}
 	ctx = store.WithTransactionTracking(ctx)
-	s.detached.start()
-	defer s.detached.done()
+	s.detached.Begin(1)
+	defer s.detached.Done()
 	if err := s.settleUndeliverable(ctx); err != nil {
 		return err
 	}

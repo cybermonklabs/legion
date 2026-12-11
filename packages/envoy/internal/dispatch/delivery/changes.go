@@ -164,7 +164,9 @@ const drainBatch = 250
 // the lock (lockChangesStatement), so a reader's cursor never skips a moved row. Its callers: the
 // live hub, before each read of the log, which a pending row's notification on ChangesChannel wakes
 // at its writer's commit; each Legion facts pass, right after its commit, which the same
-// notification wakes; and the server's boot, before it serves.
+// notification wakes; and the server's boot, before it serves. So a change row reaches the log at
+// the drain rather than at its writer's commit: on the test Postgres, 8 ms after that commit at the
+// median and 20 ms at most, and 2 to 3 ms after a 5.5 s hold of the change log's lock ends.
 //
 // A writer whose commit no drain follows loses no change: its pending rows committed with its
 // write, and the next drain of any process moves them, whichever runs first:

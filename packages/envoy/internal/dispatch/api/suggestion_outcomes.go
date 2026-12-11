@@ -327,7 +327,8 @@ func judgeSuggestionPageInTransaction(ctx context.Context, pool *store.Pool, saf
 // row for is no page for this one, which answers errSuggestionCursorHeld at once rather than wait
 // inside its transaction for that one to end. The holder judges the page, and this process's pass
 // asks for another after the loop's gap (sweepSuggestionOutcomePages), which reads the cursor the
-// holder advanced.
+// holder advanced. A build before this one takes the row with a plain `for update`, and waits for
+// the page that holds it.
 //
 // A cursor still null is the first pass on this database: the rules run over every suggestion,
 // as each pass of the previous release did, and the cursor moves to the highest event id at or

@@ -1225,6 +1225,39 @@ func documentWindowWriteState(artifactID string) blockState {
 	}
 }
 
+// SettleUnindexedDocumentWindows settles the window marker (windows_owed_at) of document
+// artifactID where it holds no indexed version and no block - its document_block_versions row's
+// version null and no row of document_blocks - and answers whether it holds neither. It writes
+// nothing else: no window row, no stamp of embedding_window_states, and nothing of the row but
+// the marker, which it clears only where the marker stands. The window arm calls it under the
+// document owner's lock, which every pass that indexes the document, and so writes its version
+// and its block rows, takes, and for a retired document alone (docs.windowDocument): a retired
+// document takes no new text, so one with neither owes no windows, and no pass indexes it (docs'
+// owedDocuments and indexOwedDocument).
+func SettleUnindexedDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
+	var unindexed bool
+	if err := tx.QueryRow(ctx, settleUnindexedDocumentWindowsStatement, artifactID).Scan(&unindexed); err != nil {
+		return false, fmt.Errorf("settle the window marker of %s, which holds no block index: %w", artifactID, err)
+	}
+	return unindexed, nil
+}
+
+// settleUnindexedDocumentWindowsStatement is SettleUnindexedDocumentWindows' one statement: $1
+// is the document. It reads the row and the document's first block row through their keys, and
+// clears the marker in the same statement.
+const settleUnindexedDocumentWindowsStatement = `
+	with unindexed as (
+		select v.artifact_id, v.windows_owed_at from document_block_versions v
+		where v.artifact_id = $1::uuid and v.version is null
+		  and not exists (select 1 from document_blocks b where b.artifact_id = v.artifact_id)
+	),
+	settled as (
+		update document_block_versions v set windows_owed_at = null
+		from unindexed u
+		where v.artifact_id = u.artifact_id and u.windows_owed_at is not null
+	)
+	select exists (select 1 from unindexed)`
+
 // documentTitle is the name document artifactID's artifacts row holds, which the windows of its
 // blocks embed, for WriteDocumentWindows; the window arm reads it with its source token instead
 // (docs.readDocumentWindowSource).
@@ -1500,11 +1533,12 @@ const documentBlockState = `coalesce(v.version::text, '')`
 
 // DocumentsOwedWindows lists at most limit documents whose blocks the index holds - a document
 // can hold none, and such a one is listed too - and whose windows do not stand for those
-// blocks, in artifact id order past after (empty: from the start), for the block-index tick's
-// window arm. A document written before meaning search moved to windows has blocks and no
-// window; one whose version write failed after its blocks were written has the same; and every
-// document written since this arm last windowed it is one too, because a version write records
-// the blocks and leaves the windows here (BlockIndexing.Queue, INFRA-988).
+// blocks, and each marked retired document that holds no block index, in artifact id order past
+// after (empty: from the start), for the block-index tick's window arm. A document written
+// before meaning search moved to windows has blocks and no window; one whose version write
+// failed after its blocks were written has the same; and every document written since this arm
+// last windowed it is one too, because a version write records the blocks and leaves the
+// windows here (BlockIndexing.Queue).
 //
 // The read is of the marker, windows_owed_at (migration 20261108070000), which is the
 // question written down rather than asked of state, as the items' is (ItemsOwedWindows): the
@@ -1514,7 +1548,9 @@ const documentBlockState = `coalesce(v.version::text, '')`
 // beside the stamp of the version those windows were written from (WriteDocumentWindows,
 // writeWindows), so the clear and the windows cannot come apart; that statement's own
 // `dropped` is the only delete of a window row in the server, and a route that removes one
-// otherwise marks its owner here, or this read will not see it.
+// otherwise marks its owner here, or this read will not see it. The marker of a retired
+// document that holds no block index is cleared alone, with no window written
+// (SettleUnindexedDocumentWindows).
 //
 // The reading this replaced decided owedness from state - whether a stamp stood at the
 // version the blocks are indexed at, and whether a window row existed at all - which is two
@@ -1543,7 +1579,7 @@ func DocumentsOwedWindows(ctx context.Context, q store.Queryer, after string, li
 // index's own and the read costs what the arm has to do rather than what the deployment has
 // stored.
 //
-// Two kinds of marked row are this arm's, and the lateral join is what tells them from the
+// Three kinds of marked row are this arm's, and the lateral joins are what tell them from the
 // rows that are not:
 //
 //   - a document the block index has reached, whose row carries the version its blocks are
@@ -1559,23 +1595,37 @@ func DocumentsOwedWindows(ctx context.Context, q store.Queryer, after string, li
 //     version. Its stored version's windows are this arm's to write while the owed arm
 //     cannot index it, which is what a document whose live text stays ahead of its latest
 //     version needs (docs.windowDocument).
+//   - a retired document (artifact_retirements) that holds neither an indexed version nor a
+//     block. A retired document takes no new text, so it owes no windows: the arm settles its
+//     marker under the owner's lock and writes nothing else for it
+//     (SettleUnindexedDocumentWindows, docs.windowDocument). The owed-document arm lists no
+//     retired document and writes nothing for it (docs' owedDocuments and indexOwedDocument),
+//     so no other pass settles that marker, and a listing that rejected such a row before its
+//     limit would read it again on every pass, since a listing that is not full starts the
+//     next one from the first row.
 //
-// A marked row with neither - a document an older build wrote, owed a block index and holding
-// no block yet - is not this arm's, as the items' is not: windows under no block are not its
-// to write, the owed-document arm indexes it, and that index marks it here again.
+// A marked row with neither, of a document that is not retired - a document an older build
+// wrote, owed a block index and holding no block yet - is not this arm's, as the items' is
+// not: windows under no block are not its to write, the owed-document arm indexes it, and that
+// index marks it here again.
 //
-// The blocks are read through a lateral join rather than as `v.version is not null or exists
-// (…)`: an EXISTS under an OR is a correlated subplan the planner runs per marked row, which
-// the plan test refuses, while the join is one probe for each marked row read, as the
-// semi-join before it was, and the inner limit stops it at the first block row.
+// The blocks and the retirement are each read through a lateral join rather than as
+// `v.version is not null or exists (…)`: an EXISTS under an OR is a correlated subplan the
+// planner runs per marked row, which the plan test refuses. Each lateral join makes one keyed
+// probe for each marked row read - of document_blocks by the document's id, and of
+// artifact_retirements_pkey by the document's id, as DocumentRetired probes it - and its inner
+// limit stops that probe at its first row.
 const documentsOwedWindowsQuery = `
 	select v.artifact_id::text from document_block_versions v
 	left join lateral (
 		select 1 from document_blocks b where b.artifact_id = v.artifact_id limit 1
 	) held (block) on true
+	left join lateral (
+		select 1 from artifact_retirements r where r.artifact_id = v.artifact_id limit 1
+	) retired (retirement) on true
 	where v.windows_owed_at is not null
 	  and v.artifact_id > $1::uuid
-	  and (v.version is not null or held.block is not null)
+	  and (v.version is not null or held.block is not null or retired.retirement is not null)
 	order by v.artifact_id limit $2`
 
 // uuidAfter is a keyset cursor over uuids: the id a batch starts after, or the nil uuid, which

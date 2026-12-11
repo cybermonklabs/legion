@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
@@ -757,7 +756,7 @@ func TestAFailedPassAsksForAnotherARetryOn(t *testing.T) {
 	}
 
 	asked := time.Now()
-	due := runPass(t.Context(), run.deps, run.sched, &duty.Backoff{First: horizonRetry, Max: PassRetry}, clock.Real())
+	due := runPass(t.Context(), run.deps, run.sched, heldBackoff(), clock.Real())
 	answered := time.Now()
 	if due.Before(asked.Add(PassRetry)) || due.After(answered.Add(PassRetry)) {
 		t.Errorf("the loop's pass over a table that refuses every write asks for its next %s after it was asked for, want PassRetry (%s) after it answered",
@@ -842,7 +841,7 @@ func TestAPassBelowAnOpenWriteWaitsForNothingAndAsksForAnotherSoon(t *testing.T)
 	if !heldBack {
 		t.Errorf("the pass that left event %d above its safe horizon says its horizon held none back", event)
 	}
-	retry := &duty.Backoff{First: horizonRetry, Max: PassRetry}
+	retry := heldBackoff()
 	waits := []time.Duration{}
 	for i, want := range []time.Duration{horizonRetry, 2 * horizonRetry} {
 		within, cancel := bounded()

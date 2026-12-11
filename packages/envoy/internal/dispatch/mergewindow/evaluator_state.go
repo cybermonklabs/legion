@@ -17,8 +17,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// passRetry is the schedule of a repository's wait after a pass that did not complete, or after a
+// failed check-token mint or installation lookup that GitHub named no wait for, read by the
+// failures before it (passRetryAfter): 5 s after the first, doubling to a minute.
+var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
+
+// passRetryAfter is passRetry's wait with failures failures before it.
+func passRetryAfter(failures int) time.Duration {
+	return passRetry.Ceiling(failures + 1)
+}
 
 // passState is a repository's row of merge_window_passes as a pass reads it. watched is its
 // watched_at, or the pass's now where the repository has no row yet: whichever pass write first
@@ -96,19 +107,13 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 		return time.Time{}
 	}
 	if due.IsZero() {
-		due = e.clock().Now().Add(passBackoff(failures))
+		due = e.clock().Now().Add(passRetryAfter(failures))
 	}
 	_, err := lease.Exec(ctx, `update merge_window_passes set retry_at=$2, failures=least(failures+1,8) where repo=$1`, repo, due)
 	if err != nil {
 		e.log().Error("dispatch: merge window: record the retry", "repository", repo, "error", err)
 	}
 	return due
-}
-
-// passBackoff is how long a repository waits after an incomplete pass, failures being the failed
-// passes before it: five seconds, doubled at each, up to a minute.
-func passBackoff(failures int) time.Duration {
-	return min(5*time.Second*time.Duration(1<<min(failures, 4)), time.Minute)
 }
 
 // postBudgetLockClass is the first key of an installation's check-write budget lock ("MWRT"), its

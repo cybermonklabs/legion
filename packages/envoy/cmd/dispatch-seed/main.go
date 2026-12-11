@@ -37,6 +37,12 @@
 // histories, and nothing else (repairDocumentHistories). --check-document-history writes nothing:
 // it loads every document of the database from its history and refuses the database where one
 // does not load as its latest version (checkHistoriesLoad).
+//
+// Run --repair-document-history on a fixture no server serves, with its template flag cleared and
+// connections allowed. A document that holds a history already, such as one of the 64 editable
+// documents the transaction recipe writes through the API, is left as it is. A repaired fixture is
+// a new fixture: seal it again with its counts and fingerprint, and have both arms of a comparison
+// restore that one.
 package main
 
 import (
