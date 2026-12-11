@@ -83,9 +83,12 @@ function outerBlocks(markdown: string): readonly string[] {
 // next blank line. Once the item's marker goes, a block at or past the content column of the item
 // before would go on with that item, so the newline key moves each such block to the list's own
 // column, as the editor writes it there, wherever the caret stands on the line, after an item with
-// a sublist and in a quote too. GFM reads the editor's items and the blocks outside the list after
-// the key (`items`, `blocks`), and `Zed` typed at the caret is a paragraph of its own before them
-// (`typed`). `|` marks the caret after the key.
+// a sublist and in a quote too. A list it moves there closes that item, so a block after that list
+// stays where it stood unless it starts at the content column of the list's last item, where it
+// now stands, or further right: `para` stays three columns in, after `+    l`. GFM reads the
+// editor's items and the blocks outside the list after the key (`items`, `blocks`), and `Zed`
+// typed at the caret is a paragraph of its own before them (`typed`). `|` marks the caret after
+// the key.
 for (const [before, carets, after, items, blocks, typed] of [
   [
     "- Zero\n- \n\n  more\n- Bravo",
@@ -120,6 +123,17 @@ for (const [before, carets, after, items, blocks, typed] of [
     ],
     ["list", "more", "list"],
     ["list", "Zed", "more", "list"],
+  ],
+  [
+    "- a\n-\n\n  +    l\n\n   para",
+    [4, 5],
+    "- a\n\n|\n\n+    l\n\n   para",
+    [
+      ["a", null, 1, null],
+      ["l", null, 1, null],
+    ],
+    ["list", "list", "para"],
+    ["list", "Zed", "list", "para"],
   ],
 ] as const) {
   for (const at of carets) {
@@ -861,11 +875,13 @@ function movedItems(moved: string) {
 // an empty item. That new item's first paragraph is empty, which Markdown cannot write before a
 // later block, so the newline key writes it as the server stores it: the new marker and the
 // sublist's first marker on a line of their own, as in `- - ` and `3. 1. `, in place of the blank
-// lines, and the blocks on the lines after it, each as far from the new item's content column as
-// it stood from the parent's, or at that column where the empty inner item would take it in. So
-// it does with a blank line before the blocks or none, before a paragraph or a list, in a quote,
-// under a task, where the new item gets no box, and in a sublist deeper down. Indented code there
-// is in the rows below. The caret ends in the moved item. GFM reads the
+// lines, and the blocks on the lines after it, each moved only by the leading spaces it needs to
+// keep the place CommonMark gave it: as far from the new item's content column as it stood from
+// the parent's, or at that column where the empty inner item would take it in. So it does with a
+// blank line before the blocks or none, before a paragraph, a fence or a list, in a quote, under a
+// task, where the new item gets no box, and in a sublist deeper down. Where indented code could
+// keep its place only by more than its leading spaces, the key changes nothing, in the rows below.
+// The caret ends in the moved item. GFM reads the
 // editor's items after the key (`items`) and once `Zed` is typed at the caret (`typed`), and the
 // moved item's list holds the new item with the empty item and the blocks (`blocks`). `|` marks
 // the caret after the key.
@@ -1034,6 +1050,147 @@ for (const [before, carets, after, items, typed, blocks] of [
       expect(listBlocks(zed, "Zed")).toEqual(blocks);
     });
   }
+}
+
+// The blocks the empty item the new item opens with would take in, from the first on, which start
+// at its content column or further right, go to the new item's content column instead, as a key
+// keeps the blocks after a list out of an item it puts right before them: fenced code, by its
+// leading spaces only, so GFM reads the same code in the new item, with backticks or tildes and
+// under a parent whose content starts four columns in; a list, and a later block that the list's
+// last item would then take in, which goes to that column too, so it stays a block of the new item
+// after the list, as it was the parent's after its sublist, with `*` or `+` and under a parent whose
+// content starts four columns in. GFM reads the editor's items after the key (`items`) and once
+// `Zed` is typed at the caret (`typed`), and the moved item's list holds the new item with the
+// empty item and the blocks (`blocks`). `|` marks the caret, before the key and after it.
+function liftedItems(moved: string, kid?: string): readonly GfmItem[] {
+  return [
+    ["a", null, 1, null],
+    ["b", "a", 2, null],
+    [moved, null, 1, null],
+    ["", null, 1, null],
+    ["", "", 2, null],
+    ...(kid === undefined ? [] : ([[kid, "", 2, null]] as const)),
+  ];
+}
+for (const [before, after, kid, blocks] of [
+  [
+    "- a\n  - b\n  - |\n\n    ```\n    x\n    ```",
+    "- a\n  - b\n- |\n- - \n  ```\n  x\n  ```",
+    undefined,
+    [["a", "list"], ["Zed"], ["list", "code"]],
+  ],
+  [
+    "- a\n  - b\n  - |\n\n    ~~~\n    x\n    ~~~",
+    "- a\n  - b\n- |\n- - \n  ~~~\n  x\n  ~~~",
+    undefined,
+    [["a", "list"], ["Zed"], ["list", "code"]],
+  ],
+  [
+    "-   a\n    - b\n    - |\n\n      ```\n      x\n      ```",
+    "-   a\n    - b\n- |\n- - \n  ```\n  x\n  ```",
+    undefined,
+    [["a", "list"], ["Zed"], ["list", "code"]],
+  ],
+  [
+    "- a\n  - b\n  - |\n\n    * c\n\n    d",
+    "- a\n  - b\n- |\n- - \n  * c\n\n  d",
+    "c",
+    [["a", "list"], ["Zed"], ["list", "list", "d"]],
+  ],
+  [
+    "- a\n  - b\n  - |\n\n    + y\n\n    d",
+    "- a\n  - b\n- |\n- - \n  + y\n\n  d",
+    "y",
+    [["a", "list"], ["Zed"], ["list", "list", "d"]],
+  ],
+  [
+    "-   a\n    - b\n    - |\n\n      * c\n\n      d",
+    "-   a\n    - b\n- |\n- - \n  * c\n\n  d",
+    "c",
+    [["a", "list"], ["Zed"], ["list", "list", "d"]],
+  ],
+] as const) {
+  test(`the newline key on an empty last item after others keeps the blocks the empty item would take in out of it: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(gfmItems(text)).toEqual(liftedItems("", kid));
+    const zed = typeZed(text, caret);
+    expect(gfmItems(zed)).toEqual(liftedItems("Zed", kid));
+    expect(listBlocks(zed, "Zed")).toEqual(blocks);
+  });
+}
+
+// On an empty item whose marker another item's marker comes before on its line, through a quote
+// that item opens there, as in `- > - `, the line is that item's marker line, so the newline key
+// removes only the empty item's marker, as on the line `- - `: the quote stays in the outer item,
+// with a later line of the quote and its items, as the editor leaves the emptied line a paragraph
+// of the quote, and adds no item to the outer list. So it does in a numbered list, in quotes
+// nested on the line and in a quote's list. The caret ends where the marker was, where `Zed` typed
+// is the words of the innermost quote (`quoted`), as in the editor. GFM reads the editor's items
+// after the key (`items`). `|` marks the caret, before the key and after it.
+function quotedWords(markdown: string): readonly string[] {
+  let quote = firstItem(gfmTree(markdown), (item) => item.children?.[0]?.type === "blockquote")
+    ?.children?.[0];
+  while (quote?.children?.[0]?.type === "blockquote") quote = quote.children[0];
+  return blockWords(quote);
+}
+for (const [before, after, items, quoted] of [
+  [
+    "- a\n- > -|",
+    "- a\n- > |",
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+    ],
+    ["Zed"],
+  ],
+  [
+    "- > -|\n  > - b",
+    "- > |\n  > - b",
+    [
+      ["", null, 1, null],
+      ["b", "", 2, null],
+    ],
+    ["Zed", "list"],
+  ],
+  [
+    "1. a\n2. > -|",
+    "1. a\n2. > |",
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+    ],
+    ["Zed"],
+  ],
+  [
+    "- a\n- > > -|",
+    "- a\n- > > |",
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+    ],
+    ["Zed"],
+  ],
+  [
+    "> - a\n> - > -|",
+    "> - a\n> - > |",
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+    ],
+    ["Zed"],
+  ],
+] as const) {
+  test(`the newline key on an empty item in a quote on another item's marker line removes only its marker: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(gfmItems(text)).toEqual(items);
+    const zed = typeZed(text, caret);
+    expect(gfmItems(zed)).toEqual(items);
+    expect(quotedWords(zed)).toEqual(quoted);
+  });
 }
 
 // Where the newline key's change on an empty item would take indented code after the list out of

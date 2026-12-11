@@ -806,10 +806,11 @@ function containerPrefix(line: string, quotes: number) {
  *  stands in the inner item, as `itemPlace` reads it, and so on inward, as the Proof editor's
  *  caret stands in the inner item there; the markers before an inner item go before a new
  *  marker of its list as spaces. Where `found` opens on that line with a quote that opens with a
- *  list, as in `- > - q`, the line is no list item line of `found`, which the editor holds with an
- *  empty first paragraph before the quote, but one of the quote's first item: every caret on it
- *  stands in that item, as in `> - q`, at the quote's first level, and a new marker of its list
- *  goes after the line's quotes, the markers before them as spaces. */
+ *  list, as in `- > - q`, or with quotes nested on the line down to one that does, as in
+ *  `- > > - q`, the line is no list item line of `found`, which the editor holds with an empty
+ *  first paragraph before the quote, but one of that list's first item: every caret on it stands
+ *  in that item, as in `> - q` or `> > - q`, at the innermost quote's first level, and a new marker
+ *  of its list goes after the line's quotes, the markers before them as spaces. */
 function caretItem(text: string, start: number, caret: number, found: Located, head: ListMarker) {
   let item = found;
   let itemHead = head;
@@ -819,23 +820,33 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
     const words = itemHead.at + itemHead.token.length + itemHead.padding.length;
     const first = item.item.children[0];
     if (first?.type === "blockquote" && first.position?.start.offset === words) {
-      const list = first.children[0];
+      // The innermost of the quotes that open on the line, each the first block of the one before.
+      let quote = first;
+      let quotes = item.quotes + 1;
+      for (;;) {
+        const inside = quote.children[0];
+        const at = inside?.position?.start.offset;
+        if (inside?.type !== "blockquote" || at === undefined || at > lineEndAt(text, start)) break;
+        quote = inside;
+        quotes++;
+      }
+      const list = quote.children[0];
       const inner = list?.type === "list" ? list.children[0] : undefined;
       const at = inner?.position?.start.offset;
       const innerHead =
         at === undefined || at > lineEndAt(text, start)
           ? undefined
-          : innerMarker(text, start, at, item.quotes + 1);
+          : innerMarker(text, start, at, quotes);
       if (list?.type !== "list" || inner === undefined || innerHead === undefined) break;
       item = {
-        after: first.children.slice(1),
+        after: quote.children.slice(1),
         before: undefined,
-        depth: item.depth + 3,
+        depth: item.depth + quotes - item.quotes + 2,
         item: inner,
         list,
         parent: undefined,
         previous: undefined,
-        quotes: item.quotes + 1,
+        quotes,
       };
       itemHead = innerHead;
       lineFirst = item;

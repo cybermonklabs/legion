@@ -2381,6 +2381,26 @@ for (const outdent of [false, true]) {
   }
 }
 
+// So it is for the innermost item at any depth of quotes and lists on the line, in quotes nested
+// on it and in a quote in an item of a quote: Tab and Shift+Tab change nothing on `q`, the first
+// of its list, and Shift+Tab lifts a later item of that list's sublist inside those quotes, as the
+// editor does, where it would otherwise act on the outer item.
+for (const outdent of [false, true]) {
+  for (const text of ["- a\n- > > - q", "- a\n- > - > - q"]) {
+    test(`${outdent ? "Shift+Tab" : "Tab"} on the innermost list item on an item's marker line acts on that item: ${JSON.stringify(text)}`, () => {
+      const edit = listSelectionTabEdit(text, text.length, text.length, outdent);
+      if (edit === undefined) throw new Error("The key was not taken");
+      expect(changesNothing(edit)).toBe(true);
+    });
+  }
+}
+test("Shift+Tab lifts an item of a sublist in quotes nested on an item's marker line", () => {
+  const text = "- a\n- > > - p\n  > >   - q";
+  const edit = listSelectionTabEdit(text, text.length, text.length, true);
+  if (edit === undefined) throw new Error("The key was not taken");
+  expect(applyEdit(text, edit)).toBe("- a\n- > > - p\n  > > - q");
+});
+
 // A list marker alone on the line right under an item's words is a setext underline to GFM, which
 // then reads those words as a heading, but the box reads them as the item's paragraph and the
 // marker as the empty item Tab writes there: Tab on those words moves the item with that item.

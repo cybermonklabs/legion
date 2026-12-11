@@ -289,9 +289,9 @@ interface SinkTarget {
  *  indent: only the items before it that the key put in `other`, or the blank lines it takes out,
  *  kept it out of `other`. The first item put in an empty `other` that holds nothing, after blank
  *  lines that end `other` in CommonMark, takes those blank lines out, as the editor stores the item
- *  there (`blanksAfterEmptyItem`). `shift` is the columns `shiftBlocksOut` has moved the list's
+ *  there (`blanksAfterEmptyItem`). `shift` is the columns `keepLinesOut` has moved the list's
  *  lines by, where it moved the list out of the item before it: the item moves from there, and
- *  writes each line it moves anew, so the edit `shiftBlocksOut` planned for that line gives way
+ *  writes each line it moves anew, so the edit `keepLinesOut` planned for that line gives way
  *  (`selectionTabEdit`). Adds the changes to `edits`, keeps `target`'s `joins` and `paragraphEnd`
  *  for the next item put in `other`, and returns whether `item` went in `other`. */
 function sinkItem(
@@ -380,11 +380,11 @@ export function listSelectionTabEdit(
  *  words and moves that item. Descendants of moved items are never revisited. Lifts adopt
  *  following siblings, and the blocks after their list in its parent item, under the last lifted
  *  item. Either key keeps the lines after the items it moves out of the item it puts right before
- *  them, where CommonMark read them before the key (`keepItemsOut`, `shiftBlocksOut`): Tab the
- *  later items of a list it put items of in another, and Shift+Tab the later items of the list of
- *  an item it lifted items out of, and where those all move, or none comes after it, the blocks
- *  after that list. The disjoint source edits share one replacement and position map, so the
- *  browser owns a single insertText and Undo. Where the key moves an item, `map` puts an end that
+ *  them, where CommonMark read them before the key (`keepLinesOut`): Tab the later items of a list
+ *  it put items of in another, and Shift+Tab the later items of the list of an item it lifted items
+ *  out of, and where those all move, or none comes after it, the blocks after that list. The
+ *  disjoint source edits share one replacement and position map, so the browser owns a single
+ *  insertText and Undo. Where the key moves an item, `map` puts an end that
  *  stood before its item's words on their line where the Proof editor's caret stands, which has no
  *  place there: at their start, past the opening delimiters of the marks they open with
  *  (`afterOpeners`), so typing over the selection keeps the marker; any other end it keeps. An end
@@ -445,10 +445,10 @@ function selectionTabEdit(
   /** Visits only unmoved original branches; their source spans remain disjoint. `parentParagraph`
    *  is where the paragraph ends that `parent`'s line opens right after, if any (`liftItems`).
    *  `shift` is the columns the lines of `nodes`, and `parent`'s, have already moved by, where
-   *  `shiftBlocksOut` moved them or `keepItemsOut` moved `parent`, which each move inside them adds
-   *  to its own: after their quotes, the lines in a quote among them stay where they stood. Returns
-   *  the column, its line's quotes counted, where the content of the last item the lifts of `nodes`
-   *  put right after `parent` starts, if any. */
+   *  `keepLinesOut` moved them, which each move inside them adds to its own: after their quotes,
+   *  the lines in a quote among them stay where they stood. Returns the column, its line's quotes
+   *  counted, where the content of the last item the lifts of `nodes` put right after `parent`
+   *  starts, if any. */
   const visit = (
     nodes: readonly Block[],
     parent: ListMarker | undefined,
@@ -457,7 +457,7 @@ function selectionTabEdit(
     depth: number,
     shift: number
   ): number | undefined => {
-    // The columns `shiftBlocksOut` moves the lines of each block of `nodes` it moves by.
+    // The columns `keepLinesOut` moves the lines of each block of `nodes` it moves by.
     const moved = new Map<Block, number>();
     // The last list of `nodes` with items to lift, at `nodes[pending.at]`. Its lift waits for the
     // blocks that follow it in `parent`'s item, which go into its last lifted item.

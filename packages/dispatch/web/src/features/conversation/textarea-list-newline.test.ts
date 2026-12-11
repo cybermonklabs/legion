@@ -2600,17 +2600,19 @@ for (const [before, after, items, typed] of [
 // Enter right after its `]` makes the item the task the box asks for, `[ ]` or `[x]`, with the
 // words after the box as its own. So the newline key there puts in the space after which GFM reads
 // a task's words, and the caret ends after it, before those words, where the editor's caret
-// stands, in a bullet, a numbered item, a quote, among other items and in a sublist whose item goes
-// on past a blank line. `[X]` asks for no task: the editor splits the words there, and so does the
-// key, as it does after a box alone that is an item's words, the new item's empty first line before
-// the later paragraph, which `Zed` typed joins: difference (3). GFM reads the editor's items after
-// the key (`items`) and after `Zed` typed at the caret (`typed`). `|` marks the caret, before the
-// key and after it.
+// stands, in a bullet, a numbered item, a quote, among other items, in a sublist whose item goes
+// on past a blank line, and before `[]`, which opens no link where no definition names `x`, so
+// GFM and the editor read `[x][]` as words. `[X]` asks for no task: the editor splits the words
+// there, and so does the key, as it does after a box alone that is an item's words, the new item's
+// empty first line before the later paragraph, which `Zed` typed joins: difference (3). GFM reads
+// the editor's items after the key (`items`) and after `Zed` typed at the caret (`typed`). `|`
+// marks the caret, before the key and after it.
 for (const [before, after, items, typed] of [
   ["- [x]|Zed", "- [x] |Zed", [["Zed", null, 1, true]], [["ZedZed", null, 1, true]]],
   ["- [ ]|Zed", "- [ ] |Zed", [["Zed", null, 1, false]], [["ZedZed", null, 1, false]]],
   ["1. [x]|Zed", "1. [x] |Zed", [["Zed", null, 1, true]], [["ZedZed", null, 1, true]]],
   ["> - [ ]|Zed", "> - [ ] |Zed", [["Zed", null, 1, false]], [["ZedZed", null, 1, false]]],
+  ["- [x]|[]", "- [x] |[]", [["[]", null, 1, true]], [["Zed[]", null, 1, true]]],
   [
     "- a\n- [x]|Zed\n- b",
     "- a\n- [x] |Zed\n- b",
@@ -2668,6 +2670,60 @@ for (const [before, after, items, typed] of [
     expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
     expect(gfmItems(text)).toEqual(items);
     expect(gfmItems(typeZed(text, caret))).toEqual(typed);
+  });
+}
+
+// A box that opens a link, as in `[x](address)`, `[ ](a)` or `[x][ref]` where a definition names
+// `ref`, is the link's words to GFM and the editor, whose Enter right after it splits the item
+// after the link, as at the end of any link's words: the editor makes a task only of a box that
+// is plain text. So the key puts the new item after the link, with the caret at its start, and the
+// link stays whole in the item before. GFM reads the editor's runs, the link's included, after the
+// key (`runs`) and after `Zed` typed at the caret (`typed`). `|` marks the caret, before the key
+// and after it.
+for (const [before, after, runs, typed] of [
+  [
+    "- [x]|(https://e.com)",
+    "- [x](https://e.com)\n- |",
+    [
+      [null, [["x", "link https://e.com"]]],
+      [null, []],
+    ],
+    [
+      [null, [["x", "link https://e.com"]]],
+      [null, [["Zed", ""]]],
+    ],
+  ],
+  [
+    "- [ ]|(a)",
+    "- [ ](a)\n- |",
+    [
+      [null, [[" ", "link a"]]],
+      [null, []],
+    ],
+    [
+      [null, [[" ", "link a"]]],
+      [null, [["Zed", ""]]],
+    ],
+  ],
+  [
+    "- [x]|[ref]\n\n[ref]: https://e.com",
+    "- [x][ref]\n- |\n\n[ref]: https://e.com",
+    [
+      [null, [["x", "linkReference"]]],
+      [null, []],
+    ],
+    [
+      [null, [["x", "linkReference"]]],
+      [null, [["Zed", ""]]],
+    ],
+  ],
+] as const) {
+  test(`the newline key right after a box that opens a link splits the item after the link: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(itemRuns(text)).toEqual(runs);
+    expect(itemRuns(typeZed(text, caret))).toEqual(typed);
   });
 }
 

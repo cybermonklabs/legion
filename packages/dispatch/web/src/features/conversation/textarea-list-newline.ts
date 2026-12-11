@@ -274,19 +274,22 @@ function sublistAt(item: Item, at: number, original: (offset: number) => number)
  *  the first level, outside the list. A blank line, inside the item's quotes, then goes between
  *  that line and each line with words right before and after it, so the words typed there are a
  *  paragraph of their own and the list items around it stay items. The caret ends on that line,
- *  after its indent. Where the item's marker follows its parent's on the line, that line is the
- *  parent's marker line, and the caret ends where the item's marker was: the words typed there are
- *  the parent's. Where an empty item comes after another item, the later items of its list and the
- *  blocks after the list stood where CommonMark read them: out of the item before, which the empty
- *  item's marker ended, and out of the empty item, which holds nothing, as a blank line after its
- *  marker line ends it. Once its marker goes, an item or a block at or past the content column of
- *  the item before would go on with that item, so each moves to the column of the blocks that hold
- *  the list, where the editor writes it: the list's own column at the first level, the parent's
- *  content column in a sublist, as Tab and Shift+Tab keep the lines after an item they move out of
- *  the item they put right before them (`keepLinesOut` in `textarea-list-move.ts`). Where any of
- *  these changes would take a later line out of the place CommonMark gave it, and no change of its
- *  leading spaces keeps it there, as indented code after the list, the key changes nothing: the
- *  text and the caret stay, as Tab and Shift+Tab leave them. */
+ *  after its indent. Where anything but quotes and blanks stands before the item's marker on its
+ *  line, the marker of another item, its parent's, as in `- - `, or that of an item a quote on the
+ *  line stands in, as in `- > - `, that line is the other item's marker line, and the key removes
+ *  only the empty item's marker: the caret ends where that marker was, and the words typed there
+ *  are the other item's, or its quote's. Where an empty item comes after another item, the later
+ *  items of its list and the blocks after the list stood where CommonMark read them: out of the
+ *  item before, which the empty item's marker ended, and out of the empty item, which holds
+ *  nothing, as a blank line after its marker line ends it. Once its marker goes, an item or a block
+ *  at or past the content column of the item before would go on with that item, so each moves to
+ *  the column of the blocks that hold the list, where the editor writes it: the list's own column
+ *  at the first level, the parent's content column in a sublist, as Tab and Shift+Tab keep the
+ *  lines after an item they move out of the item they put right before them (`keepLinesOut` in
+ *  `textarea-list-move.ts`). Where any of these changes would take a later line out of the place
+ *  CommonMark gave it, and no change of its leading spaces keeps it there, as indented code after
+ *  the list, the key changes nothing: the text and the caret stay, as Tab and Shift+Tab leave
+ *  them. */
 function emptyItemEdit(
   text: string,
   start: number,
@@ -314,7 +317,7 @@ function emptyItemEdit(
       };
     }
   }
-  if (/[^ \t]/.test(text.slice(start + head.prefixEnd, head.at))) {
+  if (/[^ \t>]/.test(text.slice(start, head.at))) {
     return { caret: head.at, end: head.end, start: head.at, text: "" };
   }
   const from = start + head.prefixEnd;
@@ -877,10 +880,18 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   if (head.empty && end <= head.end) return emptyItemEdit(text, start, caret, located, head);
   const words = head.at + head.token.length + head.padding.length;
   // A task's box that GFM reads as the item's words, at their start: alone on a marker line that
-  // reads as no empty item (`newlineItem`), or with words right after it, as in `[x]Zed`. Right
-  // after `[ ]` or `[x]`, the editor's Enter makes the item the task the box asks for
-  // (`boxTaskEdit`); `[X]` asks for none there, so the key splits the words, as anywhere else.
-  const wordBox = !head.empty && /^\[[ xX]\](?:[ \t]*$|[^ \t])/.test(text.slice(words, head.end));
+  // reads as no empty item (`newlineItem`), or with words right after it, as in `[x]Zed`, as plain
+  // text, where the paragraph opens with a text node that starts with it: a box that opens a link,
+  // as in `[x](a)`, is the link's words. Right after `[ ]` or `[x]`, the editor's Enter makes the
+  // item the task the box asks for (`boxTaskEdit`); `[X]` asks for none there, so the key splits
+  // the words, as anywhere else.
+  const firstNode = nodes[0];
+  const wordBox =
+    !head.empty &&
+    firstNode?.type === "text" &&
+    firstNode.position !== undefined &&
+    original(firstNode.position.start.offset) === words &&
+    /^\[[ xX]\](?:[ \t]*$|[^ \t])/.test(text.slice(words, head.end));
   const asksTask = wordBox && text[words + 1] !== "X";
   if (asksTask && offset >= words + 3 && /^[ \t]*$/.test(text.slice(words + 3, offset))) {
     return boxTaskEdit(text, words + 3, head.end, caret);

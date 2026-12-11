@@ -513,9 +513,11 @@ for (const [before, at, after, caret, items, typed] of [
 // before the quote. The newline key acts on `q`'s item, as in `> - q`, wherever the caret stands
 // on the line: the new item goes on `q`'s list in the quote, on a line of the quote at the outer
 // item's content column, as the editor stores `* a\n*\n  > * q\n  > *` for a caret after `q`, and
-// a caret before `q`'s words, before the quote too, stands at their start. GFM reads the editor's
-// items after the key (`items`) and once `Zed` is typed at the caret (`typed`). `|` marks the
-// caret, before the key and after it.
+// a caret before `q`'s words, before the quote too, stands at their start. So it does for the
+// innermost item at any depth of quotes and lists on the line: in quotes nested on it, in a quote
+// in an item of a quote, and in a quote in an item that follows another's marker. GFM reads the
+// editor's items after the key (`items`) and once `Zed` is typed at the caret (`typed`). `|` marks
+// the caret, before the key and after it.
 for (const [before, after, items, typed] of [
   [
     "- a\n- > - q|",
@@ -563,6 +565,74 @@ for (const [before, after, items, typed] of [
       ["", null, 1, null],
       ["", "", 2, null],
       ["Zedq", "", 2, null],
+    ],
+  ],
+  [
+    "- a\n- > > - q|",
+    "- a\n- > > - q\n  > > - |",
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["q", "", 2, null],
+      ["", "", 2, null],
+    ],
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["q", "", 2, null],
+      ["Zed", "", 2, null],
+    ],
+  ],
+  [
+    "- a\n- > > - |q",
+    "- a\n- > > - \n  > > - |q",
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["q", "", 2, null],
+    ],
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedq", "", 2, null],
+    ],
+  ],
+  [
+    "- a\n- > - > - q|",
+    "- a\n- > - > - q\n  >   > - |",
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["q", "", 3, null],
+      ["", "", 3, null],
+    ],
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["q", "", 3, null],
+      ["Zed", "", 3, null],
+    ],
+  ],
+  [
+    "- a\n- - > - q|",
+    "- a\n- - > - q\n    > - |",
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["q", "", 3, null],
+      ["", "", 3, null],
+    ],
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["q", "", 3, null],
+      ["Zed", "", 3, null],
     ],
   ],
 ] as const) {
