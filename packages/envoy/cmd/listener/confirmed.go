@@ -976,10 +976,6 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// for no answer. A refusal there would answer no sender: it would end the forward as a
 			// delivery exception and hand the holder nothing, where the stored copy reaches its
 			// holder whole or as the relay's notice.
-			if err := d.client.RelayFrameTooLarge(subject, attempt, msgID, past.keep); err != nil {
-				send.refused(err)
-				return
-			}
 			send.attempts++
 			// The forward carries the same Nats-Msg-Id on every attempt, so the stream, which
 			// captures agent subjects, keeps one copy of it per message and recipient however
