@@ -817,16 +817,23 @@ func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
 		// after is the markdown the section holds after that paragraph.
 		after              string
 		keepOnReadingBuild bool
+		// formulaAtConversion says the document holds a formula when the conversion runs.
+		formulaAtConversion bool
 	}{
-		{"formula y replaced with the same bytes as text", inlineFormula, textRun("Pay $y$ now."), true, false, "", false},
-		{"text kept on the reading build replaced with formula y", textRun("Pay $y$ now."), inlineFormula, false, false, "", true},
-		{"formula y kept as a formula", inlineFormula, nil, true, true, "", false},
-		{"literal dollars in either grammar's spelling", textRun("Pay $x$ now."), nil, false, true, "", false},
+		{"formula y replaced with the same bytes as text", inlineFormula, textRun("Pay $y$ now."), true, false, "", false, false},
+		{"text kept on the reading build replaced with formula y", textRun("Pay $y$ now."), inlineFormula, false, false, "", true, true},
+		{"formula y kept as a formula", inlineFormula, nil, true, true, "", false, true},
+		{"literal dollars in either grammar's spelling", textRun("Pay $x$ now."), nil, false, true, "", false, false},
 		{"a dollar-free section that calls a footnote", textRun("Pay now."), nil, false, true,
-			"\nSee the memo.[^1]\n\n[^1]: The memo prices the rollout.\n", false},
+			"\nSee the memo.[^1]\n\n[^1]: The memo prices the rollout.\n", false, false},
 	} {
 		for _, writer := range mathBuilds {
 			for _, reader := range mathBuilds {
+				// A build that creates no math cannot write a math_inline node and refuses to convert a
+				// document that holds one, so such a row converts on the creating build only.
+				if row.formulaAtConversion && !reader.creating {
+					continue
+				}
 				t.Run(row.name+"/written on the "+writer.name+", converted on the "+reader.name, func(t *testing.T) {
 					ctx := context.Background()
 					issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
