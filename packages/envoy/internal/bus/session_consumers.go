@@ -594,15 +594,11 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // the session never answered still awaits an ack once its ack wait has passed, since the consumer
 // carries MaxDeliver -1, no limit (applySettings), so such a consumer is restarted and never kept
 // (TestAMessageWhoseAckWaitPassedStillAwaitsAnAck). RestartAtFloor does not read the consumer's
-// waiting pull requests: nats-server keeps a waiting pull request while its account has interest
-// on the request's reply subject, and hands the next message to the first such request in the
-// consumer's queue; it drops one with no interest left, and one past its expiry (nats-server
-// v2.15.1 server/consumer.go, nextWaiting and processWaiting). A pull its caller stopped
-// (SessionPull.Stop) on the connection it was sent on leaves its requests no interest once the
-// server has the unsubscribe. A pull lost with its connection can leave the server a request that
-// the old connection's subscription still reaches, so the restart after such a pull is
-// RestartAtFloorDroppingRequests, which does not keep a consumer the server holds a waiting
-// request for.
+// waiting pull requests: the server drops one whose reply subject has no interest left
+// (RestartAtFloorDroppingRequests says when), and a pull its caller stopped (SessionPull.Stop) on
+// the connection it was sent on leaves its requests none once the server has the unsubscribe. A
+// pull lost with its connection can leave the server a request that the old connection's
+// subscription still reaches, so the restart after such a pull is RestartAtFloorDroppingRequests.
 //
 // A consumer with nothing awaiting an ack whose next sequence (ackFloor plus one) is past the
 // sequence after the stream's last is not kept but restarted: such a consumer skips every message

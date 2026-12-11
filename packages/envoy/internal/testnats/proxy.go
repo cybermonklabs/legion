@@ -391,16 +391,17 @@ func (p *Proxy) recordPull(c *proxyConn, pull PullRequest) {
 }
 
 // recordKept records line, a whole control line the server sent on c's server end, as a kept
-// delivery when it is a stream message's (streamDelivery) and c is kept: its client went while
-// KeepServerEnds was in force, so nothing reads what the server sends there.
+// delivery when c is kept and line is a stream message's (streamDelivery): c's client went while
+// KeepServerEnds was in force, so nothing reads what the server sends there. It parses line only
+// once it has found c kept, so a connection that is not kept costs it no parse.
 func (p *Proxy) recordKept(c *proxyConn, line []byte) {
-	sid, reply, ok := streamDelivery(line)
-	if !ok {
-		return
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !c.kept {
+		return
+	}
+	sid, reply, ok := streamDelivery(line)
+	if !ok {
 		return
 	}
 	p.keptDeliveries = append(p.keptDeliveries, KeptDelivery{Conn: c.number, Inbox: c.subscriptions[string(sid)], Reply: string(reply)})
@@ -591,12 +592,14 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	queue := &relayQueue{chunks: make(chan proxyChunk, 4096)}
 	// reader names the connection's client-to-server reader to gatedReaders, by the client's
 	// address, and operations reads what that reader reads; served reads what the
-	// server-to-client reader reads.
+	// server-to-client reader reads, and hands keptLine each control line of it once whole.
 	var reader string
 	var operations *clientOperations
 	var served *protocolStream
+	var keptLine func(line []byte)
 	if serverToClient {
 		served = &protocolStream{fromServer: true}
+		keptLine = func(line []byte) { p.recordKept(c, line) }
 	} else {
 		reader = src.RemoteAddr().String()
 		operations = &clientOperations{
@@ -619,7 +622,7 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 				var data []byte
 				if operations == nil {
 					data = bytes.Clone(buffer[:read])
-					served.lines(data, func(line []byte) { p.recordKept(c, line) })
+					served.lines(data, keptLine)
 				} else {
 					data = operations.split(buffer[:read], withholds, queue, due)
 				}
@@ -638,7 +641,7 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 			if err != nil {
 				// The client-to-server reader has met the end of the client's socket, or an error
 				// reading it: the client went.
-				if operations != nil {
+				if !serverToClient {
 					p.keepServerEnd(c)
 				}
 				return
@@ -785,7 +788,7 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []byte {
 	before := len(s.line)
 	if !s.skip {
-		if mayBeMessageLine(s.line, piece) {
+		if mayBeLineOf(s.line, piece, "PUB", "HPUB") {
 			s.line = append(s.line, piece...)
 			s.broken = len(s.line) > maxControlLine
 		} else {
@@ -793,7 +796,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		}
 	}
 	if !s.notSub {
-		if mayBeSubscription(s.sub, piece) && len(s.sub)+len(piece) <= maxControlLine {
+		if mayBeLineOf(s.sub, piece, "SUB") && len(s.sub)+len(piece) <= maxControlLine {
 			s.sub = append(s.sub, piece...)
 		} else {
 			s.sub, s.notSub = s.sub[:0], true
@@ -819,7 +822,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 	}
 	s.sub, s.notSub = s.sub[:0], false
 	if !s.skip {
-		subject, size, err := messageLine(s.line)
+		subject, reply, size, err := messageLine(s.line)
 		if err != nil {
 			s.broken = true
 			if kept {
@@ -829,7 +832,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		}
 		s.payload = size + len("\r\n")
 		if name := s.line[subject[0]:subject[1]]; bytes.HasPrefix(name, []byte(pullRequestSubjects)) {
-			s.pull = &PullRequest{Subject: string(name), Inbox: string(messageReply(s.line))}
+			s.pull = &PullRequest{Subject: string(name), Inbox: string(s.line[reply[0]:reply[1]])}
 		}
 		switch {
 		case !kept:
@@ -857,14 +860,21 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bo
 	return false
 }
 
-// mayBeMessageLine reports whether a client's control line, of which kept is what was kept so far
-// and next the bytes read after it, can be a PUB or an HPUB line, the operations a Withhold holds
-// back. Their first bytes tell, and only those are read.
-func mayBeMessageLine(kept, next []byte) bool {
+// mayBeLineOf reports whether a client's control line, of which kept is what was kept so far and
+// next the bytes read after it, can be a line of one of the operations names: readLine asks it of
+// PUB and HPUB, the operations a Withhold holds back, and of SUB. The line's first bytes tell, and
+// only those are read: mayBeOperation reads no more of a line than a name and the byte after it,
+// so head holds as much as the longest name, HPUB, needs.
+func mayBeLineOf(kept, next []byte, names ...string) bool {
 	var head [len("HPUB ")]byte
 	n := copy(head[:], kept)
 	n += copy(head[n:], next)
-	return mayBeOperation(head[:n], "PUB") || mayBeOperation(head[:n], "HPUB")
+	for _, name := range names {
+		if mayBeOperation(head[:n], name) {
+			return true
+		}
+	}
+	return false
 }
 
 // mayBeOperation reports whether line, or the start of it read so far, can name the operation
@@ -889,55 +899,22 @@ func mayBeOperation(line []byte, name string) bool {
 // alone, so a CR left in it is a byte of its field. A line with a CR among its arguments before
 // its ending is read as the server reads it in one read, since split across reads the server can
 // read it otherwise. The line's first field names its operation, in any case, as the server reads
-// an operation. It returns where the line's subject lies in it and how many bytes its message
-// holds before the message's CRLF, an HPUB's headers and payload together, or an error, which
-// quotes line, that says why the line is not of a form the server accepts: PUB <subject>
-// [reply-to] <#bytes> or HPUB <subject> [reply-to] <#header bytes> <#total bytes>, each size a
-// messageSize and an HPUB's header bytes no more than its total. A limit of the connection, such
-// as its largest payload, is the server's to judge.
-func messageLine(line []byte) (subject [2]int, size int, err error) {
-	fields, count := messageFields(line)
-	// A line of no field has an empty first field, which names neither operation.
-	operation := line[fields[0][0]:fields[0][1]]
-	hpub := isOperation(operation, "HPUB")
-	switch {
-	case hpub:
-		if count != 4 && count != 5 {
-			return subject, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
-		}
-	case isOperation(operation, "PUB"):
-		if count != 3 && count != 4 {
-			return subject, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
-		}
-	default:
-		return subject, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
-	}
-	last := fields[count-1]
-	size, ok := messageSize(line[last[0]:last[1]])
-	if !ok {
-		return subject, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
-	}
-	if hpub {
-		field := fields[count-2]
-		headers, valid := messageSize(line[field[0]:field[1]])
-		if !valid {
-			return subject, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
-		}
-		if headers > size {
-			return subject, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
-		}
-	}
-	return fields[1], size, nil
-}
-
-// messageFields is messageLine's split of line, a client's whole control line, LF included, into
-// its fields: where each of its first fields lies, as many as a message line has at most, and how
-// many fields it has, for the error that names a line with more.
-func messageFields(line []byte) (fields [5][2]int, count int) {
+// an operation. It returns where the line's subject lies in it, where its reply subject lies (the
+// field after the subject of a PUB line of four fields or of an HPUB line of five), zero for a
+// line that names none, and how many bytes its message holds before the message's CRLF, an HPUB's
+// headers and payload together, or an error, which quotes line, that says why the line is not of
+// a form the server accepts: PUB <subject> [reply-to] <#bytes> or HPUB <subject> [reply-to]
+// <#header bytes> <#total bytes>, each size a messageSize and an HPUB's header bytes no more than
+// its total. A limit of the connection, such as its largest payload, is the server's to judge.
+func messageLine(line []byte) (subject, reply [2]int, size int, err error) {
 	end := len(line)
 	if end > 0 && line[end-1] == '\n' {
 		end--
 	}
+	// fields holds where each of the line's first fields lies, as many as a message line has at
+	// most, and count is how many fields the line has, for the error that names a line with more.
+	var fields [5][2]int
+	count := 0
 	for i := 0; i < end; {
 		if blank(line[i]) {
 			i++
@@ -957,19 +934,40 @@ func messageFields(line []byte) (fields [5][2]int, count int) {
 		}
 		count++
 	}
-	return fields, count
-}
-
-// messageReply is the reply subject of line, a message line messageLine accepted, read as
-// messageLine reads it, or nil for a line that names none: the field after the subject of a PUB
-// line of four fields or of an HPUB line of five.
-func messageReply(line []byte) []byte {
-	fields, count := messageFields(line)
+	// A line of no field has an empty first field, which names neither operation.
 	operation := line[fields[0][0]:fields[0][1]]
-	if (count == 4 && isOperation(operation, "PUB")) || (count == 5 && isOperation(operation, "HPUB")) {
-		return line[fields[2][0]:fields[2][1]]
+	hpub := isOperation(operation, "HPUB")
+	switch {
+	case hpub:
+		if count != 4 && count != 5 {
+			return subject, reply, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
+		}
+	case isOperation(operation, "PUB"):
+		if count != 3 && count != 4 {
+			return subject, reply, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
+		}
+	default:
+		return subject, reply, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
 	}
-	return nil
+	last := fields[count-1]
+	size, ok := messageSize(line[last[0]:last[1]])
+	if !ok {
+		return subject, reply, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
+	}
+	if hpub {
+		field := fields[count-2]
+		headers, valid := messageSize(line[field[0]:field[1]])
+		if !valid {
+			return subject, reply, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
+		}
+		if headers > size {
+			return subject, reply, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
+		}
+	}
+	if hpub && count == 5 || !hpub && count == 4 {
+		reply = fields[2]
+	}
+	return fields[1], reply, size, nil
 }
 
 // isOperation reports whether field, a control line's first field, is the operation name, in
@@ -997,38 +995,6 @@ func messageSize(field []byte) (int, bool) {
 
 // blank reports whether b separates two fields of a message line: a space or a tab.
 func blank(b byte) bool { return b == ' ' || b == '\t' }
-
-// lines reads piece, the next bytes of the stream, as wrote does, and hands whole each control
-// line it reads whole, LF included, before the message that follows it, if any. A stream that
-// cannot be read is read no further (broken).
-func (p *protocolStream) lines(piece []byte, whole func(line []byte)) {
-	for len(piece) > 0 && p.broken == nil {
-		if p.payload > 0 {
-			taken := min(p.payload, len(piece))
-			p.payload -= taken
-			piece = piece[taken:]
-			continue
-		}
-		rest, done := p.read(piece)
-		piece = rest
-		if !done {
-			return
-		}
-		whole(p.line)
-		p.payload, p.broken = payloadAfter(p.line, p.fromServer)
-		p.line = p.line[:0]
-	}
-}
-
-// mayBeSubscription reports whether a client's control line, of which kept is what was kept so far
-// and next the bytes read after it, can be a SUB line. Its first bytes tell, and only those are
-// read.
-func mayBeSubscription(kept, next []byte) bool {
-	var head [len("SUB ")]byte
-	n := copy(head[:], kept)
-	n += copy(head[n:], next)
-	return mayBeOperation(head[:n], "SUB")
-}
 
 // subscription reads line, a client's whole SUB line, LF included, as nats-server v2.15.1 reads
 // one (parseSub and splitArg, server/client.go): SUB <subject> [queue group] <sid>, its fields split

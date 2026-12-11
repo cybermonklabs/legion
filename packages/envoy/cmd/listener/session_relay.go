@@ -1294,22 +1294,15 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	// server when the restart reads the consumer, so the restart sees it in NumAckPending and
 	// creates the consumer again at its floor, which delivers it again at once; and at the read
 	// this connection's subscription reaches no request of the pull. The detach takes away only
-	// that subscription: the old connection's stays at the server until it reads that
-	// connection's close, which a reconnect in place, or a proxy or load balancer that keeps the
-	// server's end of the old connection open, puts off until the request expires, and a request
-	// it reaches takes the next message stored into an inbox nobody reads, where the message
-	// waits out its ack wait. So this restart is
-	// bus.SessionConsumers.RestartAtFloorDroppingRequests, which keeps the consumer only when the
-	// server reports no waiting pull request for it at the read, and otherwise creates it again
-	// at its floor, the delete taking the waiting requests with it; after a reconnect whose old
-	// connection the server has closed, none is left once the detach has landed, and the consumer
-	// is kept. The wait for the connection is the one the restart's read makes anyway, within the
-	// same callCtx. One that ends first detaches nothing: the read then fails on the same ctx, and
-	// the run keeps the pull for a later restart or a hand-over. The detach waits for its drain
-	// within that callCtx too. A pull whose connection was closed is not detached either: no
-	// reconnect subscribes its inbox again. The detach's error is not read here: a hand-over's
-	// Release answers it. The keep of a listed consumer above needs none of this: it is the run's
-	// first restart, before any pull of it ended.
+	// that subscription, not the old connection's, so this restart is
+	// bus.SessionConsumers.RestartAtFloorDroppingRequests, as restart's doc says. The wait for the
+	// connection is the one the restart's read makes anyway, within the same callCtx. One that
+	// ends first detaches nothing: the read then fails on the same ctx, and the run keeps the pull
+	// for a later restart or a hand-over. The detach waits for its drain within that callCtx too.
+	// A pull whose connection was closed is not detached either: no reconnect subscribes its inbox
+	// again. The detach's error is not read here: a hand-over's Release answers it. The keep of a
+	// listed consumer above needs none of this: it is the run's first restart, before any pull of
+	// it ended.
 	var start bus.SessionConsumerStart
 	var err error
 	if run.lost != nil {

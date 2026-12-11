@@ -173,17 +173,19 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 //
 // The reconnect ends the relay's pull (bus.ErrSessionPullReconnected). The relay keeps the pull
 // (relayRun.lost), detaches it on the connection that came back and restarts at the ack floor
-// (sessionRelays.restart); with nothing awaiting an ack the restart keeps the consumer
-// (bus.SessionConsumers.RestartAtFloor), and with it the server's queue of waiting pull requests,
-// the old pull's first. nats-server keeps a waiting pull request while its account still has
+// (sessionRelays.restart). nats-server keeps a waiting pull request while its account still has
 // interest on the request's reply subject, and hands the next message to the first such request in
 // its queue (nats-server v2.15.1 server/consumer.go, nextWaiting). The old connection's
 // subscription on the old pull's inbox counts until the server reads that connection's close: the
 // detach on the connection that came back removes only the subscription nats.go sent again on
 // reconnect. A TCP proxy or load balancer that keeps the server's end of the old connection open
-// holds that close off, and the server then hands a message stored after the restart to the old
-// pull request, into a socket nobody reads: the session gets it only once the ack wait has passed,
-// as a second delivery.
+// holds that close off. A restart that kept the consumer with nothing awaiting an ack
+// (bus.SessionConsumers.RestartAtFloor) would keep with it the server's queue of waiting pull
+// requests, the old pull's first, and the server would then hand a message stored after the
+// restart to the old pull request, into a socket nobody reads: the session would get it only once
+// the ack wait had passed, as a second delivery. The restart after a lost pull is
+// bus.SessionConsumers.RestartAtFloorDroppingRequests, which creates the consumer again while the
+// server reports a waiting pull request for it.
 //
 // The test puts the session-consumer connection behind such a proxy
 // (testnats.Proxy.KeepServerEnds), reconnects that connection in place, and stores a message once
@@ -194,9 +196,10 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 // consumer-names mode, since the fresh mode restarts at the floor through a path of its own
 // (freshRestartAtFloor).
 func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing.T) {
-	// Not parallel: a run at a build without the fix waits out bus.SessionConsumerAckWait (60 s)
-	// for each consumer-names mode, and the old pull request must still stand at the server, inside
-	// the 30 s a pull request lasts (bus's sessionPullExpires), when the test stores its message.
+	// Not parallel: a run whose restart keeps the consumer with the old pull request waiting
+	// (bus.SessionConsumers.RestartAtFloor) waits out bus.SessionConsumerAckWait (60 s) for each
+	// consumer-names mode, and the old pull request must still stand at the server, inside the 30 s
+	// a pull request lasts (bus's sessionPullExpires), when the test stores its message.
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
 		t.Run(string(mode), func(t *testing.T) {
 			giveUp := testwait.Context(t)
@@ -268,22 +271,17 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 			// The store point: the relay's first pull request for the session on the new
 			// connection, the last act of its restart, whatever the restart did to the consumer.
 			pulls := "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "."
-			var restartPull testnats.PullRequest
-			for {
+			restartPull := testwait.UntilChanged(t, fmt.Sprintf("the relay of session %s to send a pull request on a new session-consumer connection after the in-place reconnect", sessionID), func() (testnats.PullRequest, bool, <-chan struct{}) {
 				traffic := link.Traffic()
 				later := traffic.PullRequests[read:]
-				if i := slices.IndexFunc(later, func(pull testnats.PullRequest) bool {
+				i := slices.IndexFunc(later, func(pull testnats.PullRequest) bool {
 					return pull.Conn != oldPull.Conn && strings.HasPrefix(pull.Subject, pulls)
-				}); i >= 0 {
-					restartPull = later[i]
-					break
+				})
+				if i < 0 {
+					return testnats.PullRequest{}, false, traffic.Changed
 				}
-				select {
-				case <-traffic.Changed:
-				case <-giveUp.Done():
-					t.Fatalf("the relay of session %s sent no pull request on a new session-consumer connection after the in-place reconnect, by the shared give-up", sessionID)
-				}
-			}
+				return later[i], true, traffic.Changed
+			})
 			if since := time.Since(oldPull.At); since >= 20*time.Second {
 				t.Fatalf("the relay of session %s sent its first pull request after the reconnect, and the test reached its store, %s after the old pull request: at 20 s or more the server may drop the old request at its expiry, 30 s after it was sent, before the message reaches it, so this run cannot show the case it is about", sessionID, since.Round(time.Millisecond))
 			}
