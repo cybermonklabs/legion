@@ -1992,17 +1992,15 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 		if port > 65535 {
 			return errors.New("profiler_port must be at most 65535")
 		}
+		if port == cfg.Port {
+			return fmt.Errorf("profiler_port must differ from port (both %d)", cfg.Port)
+		}
+		if port == cfg.WorkerStreamPort {
+			return fmt.Errorf("profiler_port must differ from worker_stream_port (both %d)", cfg.WorkerStreamPort)
+		}
 		cfg.ProfilerPort = port
-	case cfg.Port+2 > 65535:
-		return fmt.Errorf("profiler_port defaults to port + 2 (%d), which is not a valid TCP port; set profiler_port", cfg.Port+2)
 	default:
 		cfg.ProfilerPort = cfg.Port + 2
-	}
-	if cfg.ProfilerPort == cfg.Port {
-		return fmt.Errorf("profiler_port must differ from port (both %d)", cfg.Port)
-	}
-	if cfg.ProfilerPort == cfg.WorkerStreamPort {
-		return fmt.Errorf("profiler_port must differ from worker_stream_port (both %d)", cfg.WorkerStreamPort)
 	}
 
 	// Every positive-integer key, each onto the field its own row names (keytable.go's

@@ -40,3 +40,11 @@ func startProfiler(ctx context.Context, port int, log *slog.Logger) (addr string
 		closeServer()
 	}
 }
+
+func startConfiguredProfiler(ctx context.Context, port, worker int, log *slog.Logger) (string, func()) {
+	if port > 0 && port == worker {
+		log.Error("profiler: cannot listen", "address", fmt.Sprintf("127.0.0.1:%d", port), "error", "default profiler port matches worker stream port")
+		return "", func() {}
+	}
+	return startProfiler(ctx, port, log)
+}

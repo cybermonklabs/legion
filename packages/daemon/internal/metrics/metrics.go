@@ -30,17 +30,16 @@ type vector struct {
 }
 
 type Registry struct {
-	registry *prometheus.Registry
-	project  string
-	families map[string]*vector
-	sets     Sets
-	build    BuildInfo
-	refused  sync.Map
-	waitMu   sync.Mutex
-	waits    map[*pendingWait]struct{}
-	now      func() time.Time
-	pool     *poolCollector
-	pods     *podCollector
+	registry       *prometheus.Registry
+	project        string
+	families       map[string]*vector
+	sets           Sets
+	build          BuildInfo
+	refused        sync.Map
+	installationMu sync.Mutex
+	installations  map[Installation]struct{}
+	pool           *poolCollector
+	pods           *podCollector
 }
 
 type contextKey struct{}
@@ -124,10 +123,7 @@ func New(project string, build BuildInfo, sets Sets) *Registry {
 	if build.Commit == "" {
 		build.Commit = "unknown"
 	}
-	sets.FrameClasses = append(slices.Clone(sets.FrameClasses), "raw")
-	sets.GitHubCallers = append(slices.Clone(sets.GitHubCallers), "other")
-	sets.Apps = append(slices.Clone(sets.Apps), "other")
-	r := &Registry{registry: prometheus.NewRegistry(), project: project, families: make(map[string]*vector), sets: sets, build: build, waits: make(map[*pendingWait]struct{}), now: time.Now}
+	r := &Registry{registry: prometheus.NewRegistry(), project: project, families: make(map[string]*vector), sets: sets, build: build}
 	if !r.validLabel(Label{Name: "project"}, project) {
 		panic("unsafe metrics project label")
 	}
@@ -138,23 +134,31 @@ func New(project string, build BuildInfo, sets Sets) *Registry {
 		build.Commit = "unknown"
 	}
 	r.build = build
-	clean := func(name string, values []string) []string {
-		result := make([]string, 0, len(values))
+	clean := func(name string, values []string, bound int, fallback string) []string {
+		result := make([]string, 0, min(len(values)+1, bound))
+		if fallback != "" {
+			result = append(result, fallback)
+		}
 		for _, value := range values {
-			if r.validLabel(Label{Name: name}, value) && !slices.Contains(result, value) {
-				result = append(result, value)
+			if !r.validLabel(Label{Name: name}, value) || slices.Contains(result, value) {
+				continue
 			}
+			if len(result) == bound {
+				r.refuseLabel(name, value)
+				continue
+			}
+			result = append(result, value)
 		}
 		return result
 	}
-	sets.OutboxKinds = clean("kind", sets.OutboxKinds)
-	sets.Phases = clean("phase", sets.Phases)
-	sets.Roles = clean("role", sets.Roles)
-	sets.Routes = clean("route", sets.Routes)
-	sets.FrameClasses = clean("class", sets.FrameClasses)
-	sets.ClaimStates = clean("state", sets.ClaimStates)
-	sets.GitHubCallers = clean("caller", sets.GitHubCallers)
-	sets.Apps = clean("app", sets.Apps)
+	sets.OutboxKinds = clean("kind", sets.OutboxKinds, 44, "")
+	sets.Phases = clean("phase", sets.Phases, 14, "")
+	sets.Roles = clean("role", sets.Roles, 8, "")
+	sets.Routes = clean("route", sets.Routes, 65, "")
+	sets.FrameClasses = clean("class", sets.FrameClasses, 44, "raw")
+	sets.ClaimStates = clean("state", sets.ClaimStates, 11, "")
+	sets.GitHubCallers = clean("caller", sets.GitHubCallers, 11, "other")
+	sets.Apps = clean("app", sets.Apps, 3, "other")
 	r.sets = sets
 	reg := prometheus.WrapRegistererWith(prometheus.Labels{"project": project}, r.registry)
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
@@ -236,6 +240,7 @@ func (r *Registry) LockWaited(label string, wait time.Duration, took bool) {
 		return
 	}
 	if !slices.Contains(r.families["legion_lock_wait_seconds_total"].family.Labels[0].Values, label) {
+		r.refuseLabel("lock", label)
 		return
 	}
 	if took {
@@ -250,6 +255,7 @@ func (r *Registry) LockHeld(label string, held time.Duration) {
 		return
 	}
 	if !slices.Contains(r.families["legion_lock_hold_seconds_total"].family.Labels[0].Values, label) {
+		r.refuseLabel("lock", label)
 		return
 	}
 	r.families["legion_lock_hold_seconds_total"].counter.WithLabelValues(label).Add(held.Seconds())

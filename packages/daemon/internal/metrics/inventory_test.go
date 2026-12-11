@@ -73,39 +73,40 @@ func tenfoldSets() Sets {
 // count label combinations those paths cannot actually publish.
 func populateInventory(r *Registry, s Sets) {
 	for _, consumer := range []string{"dispatch", "github", "wake"} {
-		r.SetIntakeLag(consumer, 1, time.Second)
+		r.SetIntakeLag(Consumer(consumer), 1, time.Second)
 	}
 	for _, kind := range s.OutboxKinds {
-		r.OutboxOldest(kind, time.Second)
+		r.OutboxOldest(OutboxKind(kind), time.Second)
 		for _, state := range []string{"due", "leased", "backoff", "held", "awaiting_pod"} {
-			r.OutboxRows(kind, state, 1)
+			r.OutboxRows(OutboxKind(kind), OutboxState(state), 1)
 		}
 	}
 	r.RegisterClaims(func() []ClaimSnapshot {
 		return []ClaimSnapshot{{Role: s.Roles[0], State: s.ClaimStates[0], RecordsContract: true, PluginContract: 275}}
 	})
 	for _, stage := range []string{"prompts", "store", "config", "appauth", "intake", "launcher", "admission", "outbox", "api"} {
-		r.BootStage(stage, time.Second)
+		r.BootStage(BootStage(stage), time.Second)
 	}
 	r.StateLag(time.Second)
+	r.AdmissionCap(1)
 	for _, holder := range []string{"working", "stopped", "person", "issue", "idle"} {
-		r.AdmissionSlots(holder, 1)
+		r.AdmissionSlots(AdmissionHolder(holder), 1)
 	}
 	for _, reason := range []string{"cap", "waits", "held_key", "tree_cleanup", "not_resumable", "signal", "tick", "p0_bound", "rank"} {
-		r.AdmissionWaiting(reason, 1)
+		r.AdmissionWaiting(AdmissionReason(reason), 1)
 	}
 	for _, why := range []string{"phase_worker", "admission", "released_wake", "held"} {
 		for _, phase := range s.Phases {
-			r.IssueStranded(why, phase, 1)
+			r.IssueStranded(StrandedReason(why), Phase(phase), 1)
 		}
 	}
 	for _, route := range s.Routes {
-		for _, code := range []string{"2xx", "3xx", "4xx", "5xx"} {
-			r.HTTPRequest(route, code, time.Second, 100)
+		for _, code := range []HTTPStatus{HTTPSuccess, HTTPRedirect, HTTPClientError, HTTPServerError} {
+			r.HTTPRequest(RoutePattern(route), code, time.Second, 100)
 		}
 	}
-	// The tenfold envelope budgets two trigger values and six status values
-	// for each operation tuple, including retries and failed requests.
+	// The tenfold envelope budgets both trigger values and every status
+	// label for each operation tuple.
 	operations := [][3]string{
 		{"launch", "get", "sandboxes"}, {"launch", "create", "sandboxes"}, {"launch", "update", "sandboxes"}, {"launch", "patch", "sandboxes"}, {"launch", "get", "pods"},
 		{"release", "get", "sandboxes"}, {"release", "delete", "sandboxes"}, {"release", "patch", "sandboxes"}, {"release", "get", "pods"},
@@ -115,26 +116,27 @@ func populateInventory(r *Registry, s Sets) {
 	}
 	for _, op := range operations {
 		for _, trigger := range []KubeTrigger{KubeTriggerLaunch, KubeTriggerClock} {
-			for _, status := range []int{200, 201, 204, 409, 500, 0} {
-				r.KubeRequest(KubePurpose(op[0]), trigger, op[1], op[2], status, time.Second)
+			for _, status := range []int{200, 201, 204, 409, 500, 0, 418} {
+				r.KubeRequest(KubePurpose(op[0]), trigger, KubeVerb(op[1]), KubeResource(op[2]), status, time.Second)
 			}
 		}
 	}
+	installations := []Installation{"1", "2", "3", "4", "none", "999"}
 	for i := range 13 {
 		bucket := "core"
 		if i >= 10 {
 			bucket = "graphql"
 		}
-		for j := range 6 {
-			for _, status := range []int{200, 201, 304, 403, 429, 0} {
-				r.GitHubAnswered(GitHubAnswer{Installation: fmt.Sprint(j + 1), App: s.Apps[i%len(s.Apps)], Caller: s.GitHubCallers[i%len(s.GitHubCallers)], Bucket: bucket, Status: status})
+		for _, installation := range installations {
+			for _, status := range []int{200, 201, 304, 403, 429, 0, 418} {
+				r.GitHubAnswered(GitHubAnswer{Installation: installation, App: GitHubApp(s.Apps[i%len(s.Apps)]), Caller: GitHubCaller(s.GitHubCallers[i%len(s.GitHubCallers)]), Bucket: GitHubBucket(bucket), Status: status})
 			}
 		}
 	}
 	for _, app := range s.Apps {
-		for i := range 6 {
+		for _, installation := range installations {
 			for _, bucket := range []string{"core", "graphql", "other"} {
-				r.GitHubRate(app, fmt.Sprint(i+1), bucket, 1, 2)
+				r.GitHubRate(GitHubApp(app), installation, GitHubBucket(bucket), 1, 2)
 			}
 		}
 	}

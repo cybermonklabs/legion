@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -11,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func newDaemonMetrics(cfg config.Config, release string) *metrics.Registry {
+func newDaemonMetrics(cfg config.Config) *metrics.Registry {
 	sets := metrics.Sets{Routes: api.RoutePatterns(), FrameClasses: shimwire.FrameTypes(), GitHubCallers: githubCallers}
 	for _, kind := range record.OutboxKinds() {
 		sets.OutboxKinds = append(sets.OutboxKinds, string(kind))
@@ -28,8 +30,9 @@ func newDaemonMetrics(cfg config.Config, release string) *metrics.Registry {
 	for _, app := range appauth.Roles {
 		sets.Apps = append(sets.Apps, string(app))
 	}
-	if cfg.Release != "" {
-		release = cfg.Release
-	}
-	return metrics.New(cfg.Project, metrics.BuildInfo{Version: release, Commit: cfg.Revision}, sets)
+	return metrics.New(cfg.Project, metrics.BuildInfo{Version: cfg.Release, Commit: cfg.Revision}, sets)
+}
+
+func backgroundMetrics(registry *metrics.Registry) context.Context {
+	return metrics.With(context.Background(), registry)
 }

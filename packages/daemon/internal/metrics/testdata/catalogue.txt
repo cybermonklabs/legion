@@ -27,11 +27,11 @@ go_memstats_stack_sys_bytes eager
 go_memstats_sys_bytes eager
 go_sched_gomaxprocs_threads eager
 go_threads eager
-legion_admission_cap eager
+legion_admission_cap event
 legion_admission_pass_seconds eager
 legion_admission_slots event
 legion_admission_waiting event
-legion_boot_stage_seconds event
+legion_boot_stage_seconds eager
 legion_build_info eager
 legion_claims_retired_total eager
 legion_db_pool_acquire_seconds eager

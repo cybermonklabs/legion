@@ -139,9 +139,12 @@ func TestParameterizedRouteUsesItsPattern(t *testing.T) {
 	s := NewServer("127.0.0.1", 8437, Options{Metrics: r, State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}}})
 	response := httptest.NewRecorder()
 	s.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/legion/v1/issues/LEGION-1/record", nil))
+	if response.Code < 300 {
+		t.Fatalf("expected a non-success response, got %d", response.Code)
+	}
 	scrape := httptest.NewRecorder()
 	r.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	want := fmt.Sprintf(`legion_http_request_seconds_count{code="%dxx",project="TEST",route="GET /legion/v1/issues/{key}/record"} 1`, response.Code/100)
+	want := `legion_http_request_seconds_count{code="4xx",project="TEST",route="GET /legion/v1/issues/{key}/record"} 1`
 	if !strings.Contains(scrape.Body.String(), "\n"+want+"\n") {
 		t.Errorf("missing exact sample %q", want)
 	}

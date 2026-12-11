@@ -114,6 +114,10 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/shaping.go", "podContracts", "c.PluginContract < lowest"),
 		comparedIn("internal/api/shaping.go", "podContracts", "c.PluginContract > highest"),
 	}},
+	{row: "The live claims' plugin contract range", compares: []comparisonSite{
+		comparedIn("internal/metrics/claim_series.go", "claimCollector.Collect", "claim.PluginContract < min"),
+		comparedIn("internal/metrics/claim_series.go", "claimCollector.Collect", "claim.PluginContract > max"),
+	}},
 	{row: "A caller above the daemon's own contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "server.servedContracts", "highest > DaemonAPIVersion()"),
 	}},

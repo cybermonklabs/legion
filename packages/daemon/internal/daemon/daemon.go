@@ -491,15 +491,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if log == nil {
 		log = slog.Default()
 	}
-	reg := newDaemonMetrics(cfg, o.release)
+	reg := newDaemonMetrics(cfg)
 	ctx = metrics.With(ctx, reg)
 	samplerCtx, stopSampler := context.WithCancel(ctx)
 	defer stopSampler()
 	sampler := &seriesSampler{log: log}
-	sampler.add("lock waits", 15*time.Second, func(context.Context) error { reg.SampleLockWaits(); return nil })
 	go sampler.run(samplerCtx)
-	_, stopProfiler := startProfiler(ctx, cfg.ProfilerPort, log)
-	defer stopProfiler()
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
 	// project's state events tells one run's events from another's. Only a daemon with a workflow
@@ -605,6 +602,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	defer hold.release(ctx)
+	_, stopProfiler := startConfiguredProfiler(ctx, cfg.ProfilerPort, cfg.WorkerStreamPort, log)
+	defer stopProfiler()
 	plan.projectHold = hold
 	// The boot's budget for the steps after the open. The loops the boot starts take marks of their
 	// own, since they run beside each other (store.ForConcurrentWorker).
@@ -2444,6 +2443,7 @@ func sharedClones(stateDir string) ([]workspace.Workspace, error) {
 type supervision struct {
 	cfg        config.Config
 	log        *slog.Logger
+	registry   *metrics.Registry
 	plan       plan
 	stream     *stream.Listener
 	runtime    runtime.Runtime
@@ -2862,7 +2862,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		BranchStarted:             p.branchStarted,
 		MarkBranchStarted:         p.markBranchStarted,
 		ProviderErrorRunReached:   p.providerErrorRunReached,
-		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
+		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log, metrics.From(boot)),
 		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.listener),
 		Clock:                     p.clock,
 		Log:                       log,
@@ -2912,6 +2912,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// with too; the rest is what runs the claims.
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
+	supervisionOf.registry = metrics.From(boot)
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
@@ -3011,11 +3012,11 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 // session nothing beyond the wait it already had: the registration lapses on its own when its
 // record expires (the session bucket's maximum age, 5 minutes by default). With no listener
 // configured nothing is told.
-func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credential listenerCredential, log *slog.Logger) func(string) {
+func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credential listenerCredential, log *slog.Logger, registry *metrics.Registry) func(string) {
 	if envoyURL == "" {
 		return nil
 	}
-	stop := sessionStop{sessions: credential.publisher(envoyURL), log: log}
+	stop := sessionStop{sessions: credential.publisher(envoyURL), log: log, registry: registry}
 	return func(session string) {
 		goneAt := time.Now()
 		counted := inFlight.start()
@@ -3110,6 +3111,7 @@ func (s *sessionStopsInFlight) wait() {
 type sessionStop struct {
 	sessions *notify.HTTPPublisher
 	log      *slog.Logger
+	registry *metrics.Registry
 	budget   time.Duration
 }
 
@@ -3150,7 +3152,7 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 	if budget == 0 {
 		budget = cleanSessionStopBudget
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	ctx, cancel := context.WithTimeout(backgroundMetrics(s.registry), budget)
 	defer cancel()
 	registration, err := s.sessions.ReadSessionRegistration(ctx, session)
 	if err != nil {

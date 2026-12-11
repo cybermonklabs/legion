@@ -253,6 +253,7 @@ go_test(
         "look_id_hidden_test.go",
         "lowest_contract_test.go",
         "main_test.go",
+        "maxbytes_route_test.go",
         "memory_test.go",
         "metrics_pool_test.go",
         "metrics_route_test.go",

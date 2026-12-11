@@ -3,64 +3,79 @@ package metrics
 import (
 	"regexp"
 	"slices"
-	"strconv"
 )
 
 type GitHubAnswer struct {
-	Installation, App, Caller, Bucket string
-	Status                            int
-	ContentWrite                      bool
+	Installation Installation
+	App          GitHubApp
+	Caller       GitHubCaller
+	Bucket       GitHubBucket
+	Status       int
+	ContentWrite bool
 }
 
 var installationID = regexp.MustCompile(`^\d{1,12}$`)
+
+// installationLabel reserves four exact installation IDs and two fallback
+// values. The mapping is shared by request counts and rate gauges.
+func (r *Registry) installationLabel(value Installation) string {
+	if value == "" || value == "none" {
+		return "none"
+	}
+	if value == "other" {
+		return "other"
+	}
+	if !installationID.MatchString(string(value)) {
+		r.refuseLabel("installation", string(value))
+		return "other"
+	}
+	r.installationMu.Lock()
+	defer r.installationMu.Unlock()
+	if _, ok := r.installations[value]; ok {
+		return string(value)
+	}
+	if len(r.installations) >= 4 {
+		return "other"
+	}
+	if r.installations == nil {
+		r.installations = make(map[Installation]struct{}, 4)
+	}
+	r.installations[value] = struct{}{}
+	return string(value)
+}
 
 func (r *Registry) GitHubAnswered(a GitHubAnswer) {
 	if r == nil || r.registry == nil {
 		return
 	}
-	if a.Installation == "" {
-		a.Installation = "none"
-	}
-	if a.Installation != "none" && !installationID.MatchString(a.Installation) {
-		r.refuseLabel("installation", a.Installation)
-		return
-	}
-	if !slices.Contains(r.sets.Apps, a.App) {
+	installation := r.installationLabel(a.Installation)
+	if !slices.Contains(r.sets.Apps, string(a.App)) {
 		a.App = "other"
 	}
-	if !slices.Contains(r.sets.GitHubCallers, a.Caller) {
+	if !slices.Contains(r.sets.GitHubCallers, string(a.Caller)) {
 		a.Caller = "other"
 	}
-	if !slices.Contains([]string{"core", "graphql"}, a.Bucket) {
+	if !slices.Contains([]GitHubBucket{"core", "graphql"}, a.Bucket) {
 		a.Bucket = "other"
 	}
-	code := "error"
-	if a.Status >= 100 && a.Status <= 599 {
-		code = strconv.Itoa(a.Status)
-	}
-	r.families["legion_github_requests_total"].counter.WithLabelValues(a.Installation, a.App, a.Caller, a.Bucket, code).Inc()
+	code := githubStatus(a.Status)
+	r.families["legion_github_requests_total"].counter.WithLabelValues(installation, string(a.App), string(a.Caller), string(a.Bucket), code).Inc()
 	if a.ContentWrite {
-		r.families["legion_github_content_writes_total"].counter.WithLabelValues(a.App).Inc()
+		r.families["legion_github_content_writes_total"].counter.WithLabelValues(string(a.App)).Inc()
 	}
 }
 
-func (r *Registry) GitHubRate(app, installation, bucket string, used, limit float64) {
+func (r *Registry) GitHubRate(app GitHubApp, installation Installation, bucket GitHubBucket, used, limit float64) {
 	if r == nil || r.registry == nil {
 		return
 	}
-	if installation == "" {
-		installation = "none"
-	}
-	if installation != "none" && !installationID.MatchString(installation) {
-		r.refuseLabel("installation", installation)
-		return
-	}
-	if !slices.Contains(r.sets.Apps, app) {
+	installationLabel := r.installationLabel(installation)
+	if !slices.Contains(r.sets.Apps, string(app)) {
 		app = "other"
 	}
 	if bucket != "core" && bucket != "graphql" {
 		bucket = "other"
 	}
-	r.families["legion_github_rate_used"].gauge.WithLabelValues(app, installation, bucket).Set(used)
-	r.families["legion_github_rate_limit"].gauge.WithLabelValues(app, installation, bucket).Set(limit)
+	r.families["legion_github_rate_used"].gauge.WithLabelValues(string(app), installationLabel, string(bucket)).Set(used)
+	r.families["legion_github_rate_limit"].gauge.WithLabelValues(string(app), installationLabel, string(bucket)).Set(limit)
 }

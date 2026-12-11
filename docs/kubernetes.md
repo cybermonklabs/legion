@@ -2008,10 +2008,14 @@ The daemon never probes a host Oh My Pi for this: pods run the image's build, no
 
 The daemon serves Prometheus series without credentials at `GET /metrics` on its API port.
 Limit access to that port using the deployment's network controls.
+The API request duration's `code` is the HTTP status class.
+Kubernetes requests keep `200`, `201`, `204`, `409`, `500` and `error`; GitHub requests keep `200`, `201`, `304`, `403`, `429` and `error`.
+Other request codes use `other`.
+The first four GitHub installation IDs observed in one daemon run keep their own labels; later IDs use `other`, and requests without an installation use `none`.
 
 The profiler listens only on `127.0.0.1`, on `profiler_port` (the API `port` plus 2 by default).
-The profiler port must be in the TCP port range and differ from the API and worker-stream ports.
-If it cannot bind, the daemon logs the failure and continues without the profiler.
+An explicitly configured profiler port must be in the TCP port range and differ from the API and worker-stream ports.
+If the default port is invalid or matches the worker-stream port, or the profiler cannot bind, the daemon logs one error and continues without the profiler.
 To reach it on a daemon pod, forward the configured port, then open `http://127.0.0.1:13372/debug/pprof/`:
 
 ```sh

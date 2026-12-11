@@ -3,7 +3,6 @@ package metrics
 import (
 	"context"
 	"slices"
-	"strconv"
 	"time"
 )
 
@@ -37,7 +36,7 @@ func KubePurposeOf(ctx context.Context) (KubePurpose, KubeTrigger, bool) {
 	return v.purpose, v.trigger, ok
 }
 
-func (r *Registry) KubeRequest(p KubePurpose, t KubeTrigger, verb, resource string, code int, took time.Duration) {
+func (r *Registry) KubeRequest(p KubePurpose, t KubeTrigger, verb KubeVerb, resource KubeResource, code int, took time.Duration) {
 	if r == nil || r.registry == nil {
 		return
 	}
@@ -46,21 +45,18 @@ func (r *Registry) KubeRequest(p KubePurpose, t KubeTrigger, verb, resource stri
 		r.refuseLabel("purpose", string(p))
 		return
 	}
-	if !slices.Contains(v.family.Labels[1].Values, verb) {
-		r.refuseLabel("verb", verb)
+	if !slices.Contains(v.family.Labels[1].Values, string(verb)) {
+		r.refuseLabel("verb", string(verb))
 		return
 	}
 	if !slices.Contains(v.family.Labels[2].Values, string(t)) {
 		r.refuseLabel("trigger", string(t))
 		return
 	}
-	if !slices.Contains(v.family.Labels[3].Values, resource) {
+	if !slices.Contains(v.family.Labels[3].Values, string(resource)) {
 		resource = "other"
 	}
-	status := "error"
-	if code >= 100 && code <= 599 {
-		status = strconv.Itoa(code)
-	}
-	v.counter.WithLabelValues(string(p), verb, string(t), resource, status).Inc()
-	r.families["legion_kube_request_duration_seconds"].histogram.WithLabelValues(string(p), verb, resource).Observe(took.Seconds())
+	status := kubeStatus(code)
+	v.counter.WithLabelValues(string(p), string(verb), string(t), string(resource), status).Inc()
+	r.families["legion_kube_request_duration_seconds"].histogram.WithLabelValues(string(p), string(verb), string(resource)).Observe(took.Seconds())
 }

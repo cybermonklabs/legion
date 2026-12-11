@@ -172,7 +172,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "profiler_port", Default: "`port` + 2", RequiredBy: "no",
-			Description: "The TCP port of the daemon's profiler, bound only to 127.0.0.1; it must differ from `port` and `worker_stream_port`.",
+			Description: "The TCP port of the daemon's profiler, bound only to 127.0.0.1. An explicit value must differ from `port` and `worker_stream_port`; an unavailable default leaves the profiler off.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.ProfilerPort = v }),
 		},
 		{

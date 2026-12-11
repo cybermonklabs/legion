@@ -61,13 +61,13 @@ func TestProfilerListensOnLoopbackOnly(t *testing.T) {
 	var ip net.IP
 	for _, address := range addresses {
 		candidate, _, err := net.ParseCIDR(address.String())
-		if err == nil && candidate.IsGlobalUnicast() && !candidate.IsLoopback() {
+		if err == nil && candidate.To4() != nil && !candidate.IsLoopback() && !candidate.IsUnspecified() {
 			ip = candidate
 			break
 		}
 	}
 	if ip == nil {
-		t.Fatal("host has no non-loopback unicast address to test profiler isolation")
+		t.Fatal("host has no non-loopback IPv4 address to test profiler isolation")
 	}
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(ip.String(), port), 5*time.Second)
 	if err == nil {
@@ -172,5 +172,36 @@ func TestProfilerDoesNotUseDefaultMux(t *testing.T) {
 	}
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("profiler exposed the default mux sentinel: %d", resp.StatusCode)
+	}
+}
+
+func TestDefaultProfilerConflictLogsOnce(t *testing.T) {
+	t.Parallel()
+	available, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerPort := available.Addr().(*net.TCPAddr).Port
+	if err := available.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name         string
+		port, worker int
+	}{
+		{"worker", workerPort, workerPort},
+		{"overflow", 65536, 65533},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			addr, stop := startConfiguredProfiler(context.Background(), tc.port, tc.worker, slog.New(slog.NewTextHandler(&logs, nil)))
+			defer stop()
+			if addr != "" {
+				t.Fatalf("profiler bound %q for invalid default", addr)
+			}
+			if got := strings.Count(logs.String(), "level=ERROR"); got != 1 {
+				t.Fatalf("got %d error logs, want one: %s", got, logs.String())
+			}
+		})
 	}
 }

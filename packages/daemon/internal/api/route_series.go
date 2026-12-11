@@ -3,8 +3,9 @@ package api
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 )
 
 type statePageKey struct{}
@@ -54,8 +55,7 @@ func (s *server) measured(pattern string, next http.HandlerFunc) http.HandlerFun
 		if status == 0 {
 			status = http.StatusOK
 		}
-		code := strconv.Itoa(status/100) + "xx"
-		s.metrics.HTTPRequest(pattern, code, time.Since(started), cw.bytes)
+		s.metrics.HTTPRequest(metrics.RoutePattern(pattern), metrics.HTTPStatusOf(status), time.Since(started), cw.bytes)
 	}
 }
 

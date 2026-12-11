@@ -1,0 +1,27 @@
+package metrics
+
+import (
+	"bytes"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestUnknownLockLabelWarnsOnce(t *testing.T) {
+	// Not parallel: this test temporarily replaces the process-wide logger.
+	previous := slog.Default()
+	var logs bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	r := New("TEST", BuildInfo{}, testSets())
+	o := r.LockObserver()
+	o.LockWaited("not_a_lock", time.Second, true)
+	o.LockHeld("not_a_lock", time.Second)
+	o.LockWaited("not_a_lock", time.Second, true)
+	if got := strings.Count(logs.String(), "metric label value refused"); got != 1 {
+		t.Fatalf("unknown lock produced %d warnings, want one: %s", got, logs.String())
+	}
+	o.LockWaited("leader", time.Second, true)
+	requireSamples(t, r, `legion_lock_wait_seconds_total{lock="leader",project="TEST"} 1`)
+}

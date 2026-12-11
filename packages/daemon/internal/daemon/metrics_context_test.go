@@ -25,6 +25,9 @@ func TestRuntimeAndAPIAccessSameMetrics(t *testing.T) {
 	factory := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		if deadline, ok := ctx.Deadline(); ok {
+			t.Errorf("supervision inherited boot deadline %v", deadline)
+		}
 		metrics.From(ctx).IntakeMessage("dispatch", "delivered", "own")
 		return factory(ctx, listener, address, apps, repository, st, cached)
 	}

@@ -17,8 +17,10 @@ type ClaimSnapshot struct {
 
 // TurnRefused counts a distinct provider refusal report without recording a
 // second duration for the turn's stream end.
-func (r *Registry) TurnRefused(role string)                  { r.add("turns_total", 1, role, "refused") }
-func (r *Registry) TurnWithoutDuration(role, outcome string) { r.add("turns_total", 1, role, outcome) }
+func (r *Registry) TurnRefused(role Role) { r.add("turns_total", 1, string(role), "refused") }
+func (r *Registry) TurnWithoutDuration(role Role, outcome TurnOutcome) {
+	r.add("turns_total", 1, string(role), string(outcome))
+}
 
 // ClaimSource reads the supervisor's current machines without taking their locks.
 type ClaimSource func() []ClaimSnapshot

@@ -51,13 +51,13 @@ func owned(name, source string, bound int) Label {
 // collectors add their own families directly to the same registry.
 func Catalogue() []Family {
 	consumer := fixed("consumer", string(ConsumerDispatch), string(ConsumerGitHub), string(ConsumerWake))
-	lock := fixed("lock", "fact_turn", "apply_fact", "outbox_lifecycle", "catch_up", "hook_prompts", "give_up_notice", "pause_issue", "migrate", "merge_read", "project")
+	lock := fixed("lock", "fact_turn", "apply_fact", "outbox_lifecycle", "catch_up", "hook_prompts", "give_up_notice", "pause_issue", "migrate", "merge_read", "project", "leader")
 	kind := owned("kind", "outbox", 44)
 	phase := owned("phase", "phase", 14)
 	role := owned("role", "role", 8)
 	route := owned("route", "route", 65)
 	frame := owned("class", "frame", 44)
-	app := owned("app", "app", 2)
+	app := owned("app", "app", 3)
 	purpose := fixed("purpose", "launch", "release", "reconcile", "credential", "hello", "probe")
 	verb := fixed("verb", "get", "list", "watch", "create", "update", "patch", "delete")
 	resource := fixed("resource", "pods", "secrets", "sandboxes", "services", "persistentvolumeclaims", "events", "configmaps", "namespaces", "other")
@@ -99,11 +99,11 @@ func Catalogue() []Family {
 		family("role_start_seconds", Histogram, Eager, SlowBuckets, fixed("kind", string(StartCreate), string(StartStart))),
 		family("pod_starts_total", Counter, Eager, nil, fixed("outcome", "started", "failed", "timed_out")),
 		family("pods", Gauge, Eager, nil, fixed("phase", "pending", "running", "succeeded", "failed", "unknown")),
-		family("boot_stage_seconds", Histogram, Event, SlowBuckets, fixed("stage", "prompts", "store", "config", "appauth", "intake", "launcher", "admission", "outbox", "api")),
+		family("boot_stage_seconds", Histogram, Eager, SlowBuckets, fixed("stage", "prompts", "store", "config", "appauth", "intake", "launcher", "admission", "outbox", "api")),
 		family("merge_forwards_total", Counter, Eager, nil),
 		family("state_lag_seconds", Gauge, Event, nil),
 		family("admission_slots", Gauge, Event, nil, fixed("holder", "working", "stopped", "person", "issue", "idle")),
-		family("admission_cap", Gauge, Eager, nil),
+		family("admission_cap", Gauge, Event, nil),
 		family("admission_waiting", Gauge, Event, nil, fixed("reason", "cap", "waits", "held_key", "tree_cleanup", "not_resumable", "signal", "tick", "p0_bound", "rank")),
 		family("admission_pass_seconds", Histogram, Eager, LatencyBuckets),
 		family("issues_stranded", Gauge, Event, nil, fixed("why", "phase_worker", "admission", "released_wake", "held"), phase),
@@ -112,12 +112,12 @@ func Catalogue() []Family {
 		family("review_reasks_total", Counter, Eager, nil),
 		family("phase_changes_total", Counter, Eager, nil, owned("to", "phase", 14)),
 		family("state_page_seconds", Histogram, Eager, HTTPBuckets),
-		family("http_request_seconds", Histogram, Event, HTTPBuckets, route, fixed("code", "2xx", "3xx", "4xx", "5xx")),
+		family("http_request_seconds", Histogram, Event, HTTPBuckets, route, fixed("code", string(HTTPSuccess), string(HTTPRedirect), string(HTTPClientError), string(HTTPServerError))),
 		family("http_response_bytes", Histogram, Eager, ByteBuckets, route),
-		family("kube_requests_total", Counter, Event, nil, purpose, verb, fixed("trigger", "launch", "pod_change", "clock"), resource, owned("code", "status", 6)),
+		family("kube_requests_total", Counter, Event, nil, purpose, verb, fixed("trigger", "launch", "pod_change", "clock"), resource, fixed("code", "200", "201", "204", "409", "500", "error", "other")),
 		family("kube_request_duration_seconds", Histogram, Event, LatencyBuckets, purpose, verb, resource),
 		family("kube_rate_limiter_wait_seconds", Histogram, Eager, LatencyBuckets, fixed("limiter", "client"), purpose),
-		family("github_requests_total", Counter, Event, nil, owned("installation", "installation", 6), app, owned("caller", "caller", 11), fixed("bucket", "core", "graphql", "other"), owned("code", "status", 6)),
+		family("github_requests_total", Counter, Event, nil, owned("installation", "installation", 6), app, owned("caller", "caller", 11), fixed("bucket", "core", "graphql", "other"), fixed("code", "200", "201", "304", "403", "429", "error", "other")),
 		family("github_rate_used", Gauge, Event, nil, app, owned("installation", "installation", 6), fixed("bucket", "core", "graphql", "other")),
 		family("github_rate_limit", Gauge, Event, nil, app, owned("installation", "installation", 6), fixed("bucket", "core", "graphql", "other")),
 		family("github_content_writes_total", Counter, Eager, nil, app),

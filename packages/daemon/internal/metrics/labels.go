@@ -1,7 +1,6 @@
 package metrics
 
-// These values name closed label vocabularies. Recorder signatures still take
-// strings so existing callers can migrate independently.
+// Label types distinguish the vocabularies accepted by recorders.
 type Consumer string
 
 const (
@@ -47,4 +46,30 @@ type StreamKind string
 const (
 	StreamShim     StreamKind = "shim"
 	StreamLauncher StreamKind = "launcher"
+)
+
+type (
+	FrameClass      string
+	SessionSide     string
+	OutboxKind      string
+	OutboxOutcome   string
+	OutboxState     string
+	Role            string
+	TurnOutcome     string
+	WakeOutcome     string
+	Phase           string
+	PodStage        string
+	BootStage       string
+	PodOutcome      string
+	AdmissionHolder string
+	AdmissionReason string
+	StrandedReason  string
+	RoutePattern    string
+	HTTPStatus      string
+	KubeVerb        string
+	KubeResource    string
+	GitHubApp       string
+	Installation    string
+	GitHubCaller    string
+	GitHubBucket    string
 )

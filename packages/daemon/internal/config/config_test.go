@@ -1621,8 +1621,6 @@ func TestProfilerPortValidation(t *testing.T) {
 		{"too high", "profiler_port: 65536\n", "profiler_port must be at most 65535"},
 		{"same as API", "profiler_port: 13370\n", "profiler_port must differ from port"},
 		{"same as stream", "profiler_port: 13371\n", "profiler_port must differ from worker_stream_port"},
-		{"default conflicts with stream", "worker_stream_port: 13372\n", "profiler_port must differ from worker_stream_port"},
-		{"default too high", "port: 65534\nworker_stream_port: 65533\n", "profiler_port defaults to port + 2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Load(writeConfigFile(t, minimalFile+tc.config), noEnv)
@@ -1634,6 +1632,26 @@ func TestProfilerPortValidation(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile+"port: 65534\nworker_stream_port: 65533\nprofiler_port: 65535\n"), noEnv)
 	if err != nil || cfg.ProfilerPort != 65535 {
 		t.Fatalf("explicit maximum port: cfg = %+v, err = %v", cfg, err)
+	}
+}
+
+func TestDefaultProfilerConflictDoesNotRefuseConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		want         int
+	}{
+		{"stream", "worker_stream_port: 13372\n", 13372},
+		{"overflow", "port: 65534\nworker_stream_port: 65533\n", 65536},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(writeConfigFile(t, minimalFile+tc.config), noEnv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.ProfilerPort != tc.want {
+				t.Fatalf("ProfilerPort = %d, want %d", cfg.ProfilerPort, tc.want)
+			}
+		})
 	}
 }
 

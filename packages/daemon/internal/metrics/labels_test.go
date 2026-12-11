@@ -14,81 +14,80 @@ func exerciseInvalidRecorders(r *Registry, bad string) {
 	for i := range 3 {
 		a := []string{"dispatch", "delivered", "own"}
 		a[i] = bad
-		r.IntakeMessage(a[0], a[1], a[2])
+		r.IntakeMessage(Consumer(a[0]), IntakeOutcome(a[1]), IntakeScope(a[2]))
 	}
-	r.IntakeWait(bad, time.Second)
-	r.SetIntakeLag(bad, 1, time.Second)
+	r.IntakeWait(Consumer(bad), time.Second)
+	r.SetIntakeLag(Consumer(bad), 1, time.Second)
 	for i := range 2 {
 		a := []string{"hello", "in"}
 		a[i] = bad
-		r.StreamBytes(a[0], a[1], 1)
+		r.StreamBytes(FrameClass(a[0]), StreamDirection(a[1]), 1)
 	}
-	r.StreamDropped(bad)
-	r.StreamReconnect(bad)
-	r.StreamConnections(bad, 1)
-	r.SessionConnections(bad, 1)
+	r.StreamDropped(FrameClass(bad))
+	r.StreamReconnect(StreamKind(bad))
+	r.StreamConnections(StreamKind(bad), 1)
+	r.SessionConnections(SessionSide(bad), 1)
 	for i := range 2 {
 		a := []string{"supervise", "done"}
 		a[i] = bad
-		r.OutboxEffect(a[0], a[1])
+		r.OutboxEffect(OutboxKind(a[0]), OutboxOutcome(a[1]))
 	}
 	for i := range 2 {
 		a := []string{"supervise", "due"}
 		a[i] = bad
-		r.OutboxRows(a[0], a[1], 1)
+		r.OutboxRows(OutboxKind(a[0]), OutboxState(a[1]), 1)
 	}
-	r.OutboxOldest(bad, time.Second)
+	r.OutboxOldest(OutboxKind(bad), time.Second)
 	for i := range 2 {
 		a := []string{"implementer", "ended"}
 		a[i] = bad
-		r.Turn(a[0], a[1], time.Second)
-		r.TurnWithoutDuration(a[0], a[1])
+		r.Turn(Role(a[0]), TurnOutcome(a[1]), time.Second)
+		r.TurnWithoutDuration(Role(a[0]), TurnOutcome(a[1]))
 	}
-	r.TurnRefused(bad)
-	r.Wake(bad)
-	r.StepNextStart(bad, time.Second)
-	r.StepFirstTurn(bad, time.Second)
-	r.Launch(bad, time.Second)
-	r.RoleStart(bad, time.Second)
-	r.PodStartStage(bad, time.Second)
-	r.PodStarted(bad)
-	r.AdmissionSlots(bad, 1)
-	r.AdmissionWaiting(bad, 1)
-	r.BootStage(bad, time.Second)
+	r.TurnRefused(Role(bad))
+	r.Wake(WakeOutcome(bad))
+	r.StepNextStart(Phase(bad), time.Second)
+	r.StepFirstTurn(Phase(bad), time.Second)
+	r.Launch(StartKind(bad), time.Second)
+	r.RoleStart(StartKind(bad), time.Second)
+	r.PodStartStage(PodStage(bad), time.Second)
+	r.PodStarted(PodOutcome(bad))
+	r.AdmissionSlots(AdmissionHolder(bad), 1)
+	r.AdmissionWaiting(AdmissionReason(bad), 1)
+	r.BootStage(BootStage(bad), time.Second)
 	for i := range 2 {
 		a := []string{"admission", "planning"}
 		a[i] = bad
-		r.IssueStranded(a[0], a[1], 1)
+		r.IssueStranded(StrandedReason(a[0]), Phase(a[1]), 1)
 	}
-	r.HeadMove(bad)
-	r.PhaseChange(bad)
-	r.HTTPRequest(bad, "2xx", time.Second, 1)
-	r.HTTPRequest("GET /healthz", bad, time.Second, 1)
-	r.KubeLimiterWait(bad, time.Second)
+	r.HeadMove(Phase(bad))
+	r.PhaseChange(Phase(bad))
+	r.HTTPRequest(RoutePattern(bad), "2xx", time.Second, 1)
+	r.HTTPRequest("GET /healthz", HTTPStatus(bad), time.Second, 1)
+	r.KubeLimiterWait(KubePurpose(bad), time.Second)
 	r.LockWaited(bad, time.Second, true)
 	r.LockHeld(bad, time.Second)
-	r.LockWaitStarted(bad)(true)
 	r.KubeRequest(KubePurpose(bad), KubeTriggerClock, "get", "pods", 200, time.Second)
 	r.KubeRequest(KubeLaunch, KubeTrigger(bad), "get", "pods", 200, time.Second)
-	r.KubeRequest(KubeLaunch, KubeTriggerClock, bad, "pods", 200, time.Second)
-	r.KubeRequest(KubeLaunch, KubeTriggerClock, "get", bad, 200, time.Second)
+	r.KubeRequest(KubeLaunch, KubeTriggerClock, KubeVerb(bad), "pods", 200, time.Second)
+	r.KubeRequest(KubeLaunch, KubeTriggerClock, "get", KubeResource(bad), 200, time.Second)
 	for i := range 4 {
 		a := GitHubAnswer{Installation: "1", App: "implement", Caller: "outbox", Bucket: "core", Status: 200, ContentWrite: true}
 		switch i {
 		case 0:
-			a.Installation = bad
+			a.Installation = Installation(bad)
 		case 1:
-			a.App = bad
+			a.App = GitHubApp(bad)
 		case 2:
-			a.Caller = bad
+			a.Caller = GitHubCaller(bad)
 		case 3:
-			a.Bucket = bad
+			a.Bucket = GitHubBucket(bad)
 		}
 		r.GitHubAnswered(a)
 	}
-	r.GitHubRate(bad, "1", "core", 1, 2)
-	r.GitHubRate("implement", bad, "core", 1, 2)
-	r.GitHubRate("implement", "1", bad, 1, 2)
+	r.GitHubRate(GitHubApp(bad), "1", "core", 1, 2)
+	r.GitHubRate("implement", Installation(bad), "core", 1, 2)
+	r.GitHubRate("implement", "1", GitHubBucket(bad), 1, 2)
 }
 
 func TestLabelsAreClosedSets(t *testing.T) {
@@ -153,14 +152,8 @@ func TestLabelsAreClosedSets(t *testing.T) {
 					found = true
 					allowed := r.sets.values(label, r.build)
 					if label.FromSet == "installation" {
-						if value != "none" && !installationID.MatchString(value) {
+						if value != "none" && value != "other" && !installationID.MatchString(value) {
 							t.Errorf("%s has invalid installation %q", family.GetName(), value)
-						}
-						continue
-					}
-					if label.FromSet == "status" {
-						if value != "error" && !regexp.MustCompile(`^[1-5][0-9][0-9]$`).MatchString(value) {
-							t.Errorf("%s has invalid status %q", family.GetName(), value)
 						}
 						continue
 					}
