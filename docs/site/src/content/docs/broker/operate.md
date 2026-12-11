@@ -35,6 +35,7 @@ BROKER_LISTEN_ADDR=0.0.0.0:13380
 BROKER_PUBLIC_URL=https://secrets.internal.example
 BROKER_MACHINE_LOGIN_URL=https://dispatch.internal.example/credentials/machine
 BROKER_DATABASE_URL='postgres://broker:<password>@db.internal.example:5432/broker'
+BROKER_DATABASE_SERVING_ROLE=cipher_serving
 BROKER_K8S_OIDC_ISSUER=first=https://<first cluster's issuer>,second=https://<second cluster's issuer>
 BROKER_K8S_OIDC_AUDIENCE=legion-broker
 BROKER_API_ACCOUNTS=dispatch=system:serviceaccount:example-ns:example-dispatch=first
@@ -427,8 +428,11 @@ owner group moves that power from the secret's tags to the group.
 
 The broker refuses to start, naming the variable, when one is missing, malformed or out of range,
 and also while a variable it no longer reads is still set. `BROKER_DATABASE_URL` is the only
-database variable: a password goes in the URL itself, URL-escaped, and on Amazon RDS the broker
-needs none ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)).
+database connection variable: a password goes in the URL itself, URL-escaped, and on Amazon RDS the
+broker needs none ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)).
+Serving, `versions`, and `end-sessions` also require the literal declaration
+`BROKER_DATABASE_SERVING_ROLE=cipher_serving`; database-only commands (`migrate`,
+`revoke-dispatch-signins`, `audit-facts backfill`, `audit-generation rotate`) do not.
 A URL holding an `@` after its user name and password is refused by the variable's name alone,
 since Postgres would read the rest of a password as the host, the database or a query and print it:
 write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as
@@ -1751,6 +1755,15 @@ none ([What it depends on](#what-it-depends-on)).
 ### Database authority and rollout
 
 `BROKER_DATABASE_URL` selects an authenticated LOGIN, not an application object owner.
+Every command that loads full broker configuration (serving, `versions`, and `end-sessions`) also
+requires the literal environment variable `BROKER_DATABASE_SERVING_ROLE=cipher_serving` and refuses
+to start naming the variable when it is absent or set to any other value.
+The declaration grants no database privilege; it prevents automatic image-pin updates from rolling
+a guard-bearing serving build onto a deployment whose activation has not yet switched to the
+restricted serving LOGIN.
+Database-only commands (`migrate`, `revoke-dispatch-signins`, `audit-facts backfill`, and
+`audit-generation rotate`) read `BROKER_DATABASE_URL` alone and do not require
+`BROKER_DATABASE_SERVING_ROLE`.
 Deployment prepares the fixed NOLOGIN roles `cipher_migrate` and `cipher_serving`.
 An administrator keeps database and schema ownership and prepares their ACL boundary.
 `cipher_migrate` owns every Cipher object, migration history included, and alone has ordinary
@@ -1818,10 +1831,13 @@ Preparation and activation are separate deployment steps:
    future objects through `cipher_serving`.
    Record the prepared catalog and effective-rights readback.
 3. Keep every guard-bearing serving image held until the authorized activation.
+   Automatic image-pin checks refuse the guard-bearing build until activation renders the literal
+   `BROKER_DATABASE_SERVING_ROLE=cipher_serving` declaration.
    Activation uses the exact released candidate and its offline inventory, prepared readback,
    real-process proof and the applied versions-gate database move.
    It runs that candidate's rights migration under the prepared migration LOGIN before changing
-   the serving image and restricted serving URL together.
+   the serving image, restricted serving URL and `BROKER_DATABASE_SERVING_ROLE=cipher_serving`
+   declaration together.
    A failed migration stops the apply before the serving switch; the compatible old image and
    restricted old LOGIN remain usable.
    Activation does not wait for the guarded broker to be serving before this switch.

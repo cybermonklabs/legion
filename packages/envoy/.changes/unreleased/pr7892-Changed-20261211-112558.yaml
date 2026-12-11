@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+    Cipher now separates database migration authority from serving authority and
+    guards serving startup before listening. Fixed NOLOGIN roles `cipher_migrate`
+    and `cipher_serving` separate object ownership and schema CREATE rights from
+    serving DML, sequence, and function privileges, while keeping the audit table
+    append-only (`INSERT` and `SELECT` only for serving) and revoking PUBLIC
+    privileges and permissive defaults. `envoy-broker migrate` (along with
+    `audit-facts backfill` and `audit-generation rotate`) runs a read-only LOGIN
+    preflight against the prepared bootstrap boundary and catalog census, then
+    selects `cipher_migrate` on every execution connection; missing bootstrap
+    prerequisites fail closed with `cipher migration bootstrap required:` before
+    any DDL, ACL, or version write. Serving, `end-sessions`, and
+    `revoke-dispatch-signins` inspect reachable ownership, schema/database CREATE,
+    grant-option/ADMIN recovery, and bypass attributes before binding any listener
+    or writing data, failing closed with `cipher serving authority refused:`. The
+    offline `envoy-broker database-rights` command emits the canonical
+    `cipher-database-rights/1` inventory from the single embedded policy, and
+    serving, `versions`, and `end-sessions` require the literal
+    `BROKER_DATABASE_SERVING_ROLE=cipher_serving` declaration so automatic
+    image-pin moves cannot select a guard-bearing build before activation switches
+    the serving login. Existing rights and audit-expansion migration histories are
+    preserved through explicit replacement declarations and an idempotent forward
+    rights-repair migration.
+time: 2026-12-11T11:25:58Z
+custom:
+    Issue: pr7892
