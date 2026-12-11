@@ -1,5 +1,8 @@
-import { appendToDraft } from "../artifacts/ArtifactUpload";
-import { appendAsTypedInFocusedTextarea, markHostEdit } from "../conversation/textarea-edit";
+import {
+  appendAsTypedInFocusedTextarea,
+  appendToDraft,
+  markHostEdit,
+} from "../conversation/textarea-edit";
 import type { AttachmentTarget, LiveViews } from "./live-views";
 
 /** Finishes one upload pressed in `sessionId`'s live view: where Dispatch returned a reference

@@ -4,8 +4,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { writeTriggerPick } from "../agent-view/ReferenceTriggers";
-import { appendToDraft } from "../artifacts/ArtifactUpload";
-import { replaceInTextarea } from "./textarea-edit";
+import { appendToDraft, replaceInTextarea } from "./textarea-edit";
 import {
   announce,
   box,

@@ -5,7 +5,7 @@
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createAsk, createIssue, createProject, requestApproval } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
-import { selectWords, startAskBack } from "./ask-card";
+import { selectWords } from "./ask-card";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane } from "./inbox-pane";
 import { asSession, holdReadMarks, openThread, seedAskThread } from "./inbox-threads";
@@ -74,12 +74,11 @@ export async function refusedIssueComposer(page: Page): Promise<Locator> {
   return field;
 }
 
-/** Why the open ask's Answer refuses an empty box while no option is picked. */
+/** Why the open ask's Answer refuses an empty box. */
 const EMPTY_ANSWER_REFUSAL = "Pick an option or write an answer.";
 /** Why Ask back and Reply refuse an empty box. */
 const EMPTY_DRAFT_REFUSAL = "Write something first.";
-/** The options of the ask a row answers over options: none of them picked, Answer refuses any
- *  text that asks nothing. */
+/** The options of the ask a row answers or asks back over. */
 const ASK_OPTIONS = [{ label: "Ship" }, { label: "Hold" }];
 
 /** An ask's box in the Inbox, empty, and the send under it, which refuses the box so. */
@@ -94,8 +93,9 @@ interface AskSend {
 }
 
 /** Seeds one ask on an issue of its own and opens its box in the Inbox: the open ask's Answer
- *  over two options, which stays refused as the box fills, or over none, whose refusal the first
- *  key ends; its Ask back; or the Reply under an answered ask. */
+ *  over two options with Other picked, or over none, either of whose refusal the first key ends;
+ *  its Ask back, the action of an ask over two options while none is picked, which sends the box
+ *  in one press; or the Reply under an answered ask. */
 async function askSend(
   page: Page,
   send: "Answer over options" | "free-text Answer" | "Ask back" | "Reply"
@@ -111,15 +111,19 @@ async function askSend(
       reason: EMPTY_DRAFT_REFUSAL,
     };
   }
-  const options = send === "Answer over options" ? ASK_OPTIONS : undefined;
+  const options = send === "free-text Answer" ? undefined : ASK_OPTIONS;
   const ask = await createAsk(issue, { options, question: "Which way does it go?" }, asSession());
   await holdReadMarks(page);
   await page.goto("/");
   const card = await askCard(page, ask.id);
   await expect(card.locator("[data-ask-option]")).toHaveCount(options?.length ?? 0);
-  if (send === "Ask back") await startAskBack(card);
+  if (send === "Answer over options") {
+    await card.getByRole("radio", { exact: true, name: "Other" }).check();
+  }
+  const button = card.locator("[data-ask-action]");
+  await expect(button).toHaveText(send === "Ask back" ? "Ask back" : "Answer");
   return {
-    button: card.locator("[data-ask-action]"),
+    button,
     card,
     field: card.locator("[data-ask-answer]"),
     reason: send === "Ask back" ? EMPTY_DRAFT_REFUSAL : EMPTY_ANSWER_REFUSAL,

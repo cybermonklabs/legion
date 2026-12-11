@@ -22,13 +22,13 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
+import { useDraftUpload } from "../artifacts/ArtifactUpload";
 import {
   MentionField,
   type MentionFieldHandle,
   sharedDraftKey,
 } from "../conversation/MentionField";
-import { appendUploadText } from "../conversation/textarea-edit";
+import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
 import { resetTextareaHistory } from "../conversation/textarea-history";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";

@@ -1,6 +1,5 @@
 import { type Dispatch, type RefObject, type SetStateAction, useCallback, useState } from "react";
 
-import { appendToDraft } from "../artifacts/ArtifactUpload";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import {
   type AskOptionDraft,
@@ -14,7 +13,7 @@ import {
 import type { ComposerOwner } from "./composer-model";
 import type { MentionFieldChange, MentionFieldHandle } from "./MentionField";
 import type { SentRequest } from "./send-request";
-import { appendInFocusedTextarea, markHostEdit } from "./textarea-edit";
+import { appendInFocusedTextarea, appendToDraft, markHostEdit } from "./textarea-edit";
 
 interface DraftFieldsInput {
   readonly body: string;

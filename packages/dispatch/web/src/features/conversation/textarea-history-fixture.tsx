@@ -3,8 +3,7 @@ import { fireEvent, screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
-import { appendToDraft } from "../artifacts/ArtifactUpload";
-import { appendUploadText, markHostEdit } from "./textarea-edit";
+import { appendToDraft, appendUploadText, markHostEdit } from "./textarea-edit";
 import { resetTextareaHistory, useTextareaHistory } from "./textarea-history";
 import { textareaListKey } from "./textarea-list-tab";
 

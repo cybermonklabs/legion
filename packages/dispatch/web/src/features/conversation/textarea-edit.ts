@@ -1,7 +1,5 @@
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 
-import { appendToDraft } from "../artifacts/ArtifactUpload";
-
 /** How a `replaceInTextarea` went. */
 export type TextareaEdit =
   /** The browser made the edit as a native edit of its own, which fires `input`, so the box's own
@@ -311,6 +309,11 @@ export function appendInFocusedTextarea(
   if (!takesFocusedAppend(field, current, next)) return false;
   const end = field.value.length;
   return replaceInTextareaByOwner(field, end, end, next.slice(current.length), commit) === "made";
+}
+
+/** `text` added to the end of a draft, a space apart from what is already there. */
+export function appendToDraft(draft: string, text: string): string {
+  return `${draft}${draft.length === 0 || /\s$/.test(draft) ? "" : " "}${text}`;
 }
 
 /**

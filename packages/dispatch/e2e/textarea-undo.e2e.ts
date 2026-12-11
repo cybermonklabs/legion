@@ -465,9 +465,9 @@ test("issue page composer: a typed run after a refused Send is one undo step @we
 });
 
 for (const send of ["Answer over options", "Ask back", "Reply"] as const) {
-  // After a refused press, the line under the box leaves the page at the first key. Over options
-  // Answer stays refused as the box fills, so the line alone leaves; that key ends Ask back's and
-  // Reply's refusal as well. Native textarea editing and undo.
+  // After a refused press, the line under the box leaves the page at the first key, which ends
+  // the refusal: Answer's over options with Other picked, the one-press Ask back's over options
+  // with none picked, and Reply's. Native textarea editing and undo.
   // SLOW(>=2s): opens the ask's box in the Inbox, presses its refused send, then types and undoes.
   test(`${send === "Reply" ? "ask reply" : "ask answer"}: a typed run after a refused ${send} is one undo step @webkit @firefox`, async ({
     browser,
