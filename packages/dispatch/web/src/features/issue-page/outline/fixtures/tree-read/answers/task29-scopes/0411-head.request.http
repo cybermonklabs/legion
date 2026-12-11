@@ -1,0 +1,5 @@
+GET /api/v2/issues/NSCOPES-14/tree?comments_before=2026-12-11T02%3A22%3A06.712225Z%2C160cf1ae-f098-44d6-8422-96af08abdc79&view=conversation HTTP/1.1
+Content-Type: application/json
+Host: 127.0.0.1:47807
+X-Dispatch-User: alice
+

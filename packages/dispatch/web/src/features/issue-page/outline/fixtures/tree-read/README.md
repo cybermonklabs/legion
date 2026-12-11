@@ -6,8 +6,8 @@ Do not write, edit, format or merge an answer by hand: capture it again at its p
 
 - **Format:** complete recorded HTTP responses and their matching `.request.http` files, including the captured headers and unchanged body bytes.
 - **Compression:** only `answers/ru2-tree/0220-head.http.gz` and `answers/ru2-tree/0221-head.http.gz` are compressed; their requests and every other file are raw.
-- **Selection:** 81 representative tree responses: the 73-response base selection (72 from the RU2 capture and one earlier no-route response), plus eight independent legacy-supplement responses.
-  There are also 15 provider fixture manifests, two original client oracles, two supplement oracles and three whole results/coverage oracle responses with their requests.
+- **Selection:** 105 representative tree responses: the 73-response base selection (72 from the RU2 capture and one earlier no-route response), eight independent legacy-supplement responses, and 24 Task 29 tree-scopes responses (22 head responses and two RU1 baseline responses).
+  There are also 16 provider fixture manifests and source oracles (15 RU2 manifests and one Task 29 scopes oracle), two original client oracles, two supplement oracles and three whole results/coverage oracle responses with their requests.
 - **Ownership mode:** every captured owner is legacy (`converted:false`), with no storage-mode flag set.
   No answer is a native-mode capture or case X.
 - **Provenance:** `provenance.json` records the public source/build identities, uncompressed file hashes, body hashes, producer runs, sequence numbers, build roles and seeding methods.
@@ -28,6 +28,7 @@ The binary's health read recorded each response-producing commit.
 | S | The separate synthetic HTTP client's completed second attempt; each filename gives the step label and sequence, and each request file gives its exact method, path and headers | `fd237c4a806b49afba5ce24b111e9b3f50aaab24`, head | `answers/ru2-client/` and `oracles/ru2-client/`; page-chain steps ran with cap 5. |
 | R | `TestNodeReadRollout`; `go test -tags basebuild -timeout 45m ./cmd/dispatch -run '^TestNodeReadRollout$' -count=1 -v` | Producer `c9a2cc0337d5b0c33b3f7392c2433fed837e33ab`; the selected no-route response is from baseline `f6e969538d9747d457ad3cf40e39593b7e7e07c6`, not the producer head | `answers/ru1-rollout/0036-baseline.http`. |
 | L | `capture-supplement.py`; the required-input command is below, and each filename records the request's sequence and step label | `3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63`, head | `answers/legacy-supplement/` and `oracles/legacy-supplement/`. |
+| T | `TestNodeReadTreeScopes`; `go test -tags basebuild -timeout 45m ./cmd/dispatch -run '^(TestNodeReadTreeScopes\|TestNodeReadTreeDefaultMatchesRU1)$' -count=1 -v` | `742768f7cd3fee43d835681eeba6590ddd0722de`, head (runtime-identical parent of `4c38e89125dc014d4bf3778ab8bc188b1628439e`, whose sole diff is test-only `node_read_tree_scopes_test.go`); `47c4815299d1bc7a5828dbde03ce914e2ce0fe32`, RU1 baseline | `answers/task29-scopes/` and `oracles/task29-scopes/`; each filename records sequence and build role. |
 
 RU2's head tree is `80e6c6f4133502fa1902460c9fb26052db99a347` and its binary SHA-256 is `506eadba8eb679cddf957143f0767f4dd77510e432ed111355c10d9d2f14658b`.
 The baseline comparison uses tree `a6bbe464f62b38cca884aadc004764eb4a9605cf` and binary SHA-256 `0360ea20ad6ff7e7f7d4fe15e8de8dff6990a092678c3ddc85382f260ff26af5`.
@@ -65,6 +66,13 @@ The client records the unknown-key and no-identity statuses without asserting ei
 It asserts the state and settle routes' declared 200 statuses and records Keep's actual status.
 The restating observation uses returned relationships: `from_ask` reaches an answered ask, and every node the decision shaped is one the ask shaped.
 Words and their line breaks do not decide that relationship.
+
+Task 29's tree-scopes capture (T) uses head commit `742768f7cd3fee43d835681eeba6590ddd0722de`, tree `0e991526043857c672171f27d894d43dedbab837` and binary SHA-256 `62bfc55e423c816fb64b682cb2505ff359cbd46aec45e26e907e11dbdb95226f`.
+Its RU1 baseline build uses commit `47c4815299d1bc7a5828dbde03ce914e2ce0fe32`, tree `a6bbe464f62b38cca884aadc004764eb4a9605cf` and binary SHA-256 `e9330462091685f96dd83160459c0d22aca6fc7a97618e81512daed6932e4d15` (rebuilt in that run).
+Its provider log records `--- PASS: TestNodeReadTreeScopes (70.84s)` and `--- PASS: TestNodeReadTreeDefaultMatchesRU1 (69.34s)` with zero skipped tests.
+`NSCOPES-1` responses use `SeedTreeScopeFixture`, direct status updates in `child-issue-rows` and `TreeHideNode` visibility updates in `hidden-intermediate`, so they are marked `store-seeded`.
+`NSCOPES-5` (W-11), `NSCOPES-14` and `NSCOPES-16` (W-04 comment windows) seed through supported routes and are marked `routes`.
+Importing capture T leaves every earlier RU2, RU1 rollout and legacy-supplement file byte-for-byte unchanged.
 
 ## Captured forms
 
@@ -177,27 +185,28 @@ The corresponding request files retain each exact cursor.
 | `0064-paged-results-0.http` | `paged-results-0` | 5 | `1` |
 | `0065-paged-results-1.http` | `paged-results-1` | 1 | `null` |
 
-## Supplement forms and pending capabilities
+## Supplement, Task 29 scopes and pending capabilities
 
-Each W row names answer files or the capture it waits for, never both; its identifier stays fixed when a capture replaces a wait.
+Each W row keeps its fixed identifier when a capture replaces a wait.
+Staged rows (W-04, W-06 and W-21) list their captured Task 29 answer files and note the remaining RU3 Plan stage; uncaptured rows (W-07, W-08, W-09, W-16, W-19 and W-20) name only the capture they wait for.
 A recorded refusal does not supply the requested successful form.
 Supplier status alone cannot resolve a row; the carrying commit's capture must show it.
 A gap-evidence file resolves no row.
 
 | Row | Form | Clauses | Answer files or waits for |
 | --- | --- | --- | --- |
-| W-01 | Explicit Conversation and Graph scope answers and matching view echoes. | R16.1, R16.11, R16.19 | Task 29's green-run capture. |
-| W-02 | Explicit `memo:true` mark. | R16.12 | Task 29's capture. |
-| W-03 | Child status and empty child author list. | R16.14 | Task 29's capture. |
-| W-04 | Filter counts on both scopes' first comment page and every `frame=1` filter page. | R16.16 | Task 29's `filter-counts-across-pages` and `filter-counts-on-a-cold-filter`; the Plan stage then needs RU3's carrying head. |
-| W-05 | `/api/v2` tree responses, `400 QUERY_KEY_UNKNOWN`, RU1's Graph request answer and RU1's no-route `/api/v2` response. | R16.26 | Task 29's `v2-answers-as-v1` and `wrong-or-missing-scope-echo` captures. |
-| W-06 | Descendant plan tasks and two issues' tasks with one block id. | R15.10, R16.17 | Task 29 missing piece 6, then RU3's capture. |
+| W-01 | Explicit Conversation and Graph scope answers and matching view echoes. | R16.1, R16.11, R16.19 | T: `answers/task29-scopes/0082-head.http`, `0083-head.http` (`/api/v1` and `/api/v2` `view=conversation`); `0084-head.http`, `0085-head.http` (`/api/v1` and `/api/v2` `view=graph`) (`store-seeded`). |
+| W-02 | Explicit `memo:true` mark. | R16.12 | T: `answers/task29-scopes/0082-head.http`, `0083-head.http`, `0084-head.http`, `0085-head.http`, `0651-head.http`, `0655-head.http`, `0661-head.http`, `0666-head.http`, `0670-head.http`, `0676-head.http` (`NSCOPES-1/spec#memo` carries `memo:true`; `store-seeded`). |
+| W-03 | Child status and empty child author list. | R16.14 | T: `answers/task29-scopes/0082-head.http`, `0083-head.http`, `0084-head.http`, `0085-head.http` (`triage`), `0046-head.http` (`in_progress`), `0050-head.http` (`done`); child issue rows carry `status` and `author:[]` (`store-seeded`). |
+| W-04 | Filter counts on both scopes' first comment page and every `frame=1` filter page. | R16.16 | Non-Plan stage captured — T: `answers/task29-scopes/0082-head.http`, `0083-head.http`, `0084-head.http`, `0085-head.http`, `0101-head.http`, `0102-head.http` (`store-seeded`), `0410-head.http`, `0411-head.http`, `0619-head.http`, `0620-head.http` (`routes`; first comment window carries `counts`, older window omits `counts`), and `frame=1` filter pages `0651-head.http`, `0655-head.http`, `0661-head.http`, `0666-head.http`, `0667-head.http`, `0670-head.http`, `0676-head.http` (`store-seeded`). Plan stage (`counts.plan` and `view=plan&frame=1`) still waits for RU3's carrying head. |
+| W-05 | `/api/v2` tree responses, `400 QUERY_KEY_UNKNOWN`, RU1's Graph request answer and RU1's no-route `/api/v2` response. | R16.26 | T: `answers/task29-scopes/0083-head.http`, `0085-head.http` (`/api/v2` scopes), `0666-head.http`, `0667-head.http`, `0670-head.http`, `0676-head.http` (`/api/v2` framed filters), `0086-head.http` (`400 QUERY_KEY_UNKNOWN`), `0087-baseline.http` (RU1 `200` to `?view=graph` omitting `view` echo), `0088-baseline.http` (RU1 `404 NO_ROUTE` to `/api/v2/issues/NSCOPES-1/tree?view=graph`) (`store-seeded`). |
+| W-06 | Descendant plan tasks and two issues' tasks with one block id. | R15.10, R16.17 | Task 29 stage captured — T: `answers/task29-scopes/0084-head.http`, `0085-head.http` (own `NSCOPES-1/plan-md#same` and descendant `NSCOPES-2/plan-md#same` sharing block id `same`, with `serves` tuple to `NSCOPES-1/spec#r1`; `store-seeded`). Full `view=plan` stage still waits for RU3's carrying head. |
 | W-07 | Plan view with position, needs and each issue's half. | R16.17, R18.17 | RU3, capability-ledger row 1. |
 | W-08 | Historical `view` with `v=<n>` and `404 QUERY_VERSION_NOT_FOUND`. | R16.18 | Capability-ledger row 1 and its historical capture. |
 | W-09 | Criterion kind selector and criterion nodes. | R15.1–4 | Task 24, capability-ledger row 5, then its capture. |
-| W-10 | Complete Graph scope including a non-memo callout. | R16.11, R12.2, R12.4 | W-01's capture. |
-| W-11 | Retracted results, results against older words and a grandchild-recorded result. | R5.5, R15.8 | Task 29's `descendant-result-states` capture. |
-| W-12 | Visible issue below a hidden issue. | R18.25 | Task 29 missing piece 5 and its capture. |
+| W-10 | Complete Graph scope including a non-memo callout. | R16.11, R12.2, R12.4 | T: `answers/task29-scopes/0084-head.http`, `0085-head.http` (complete Graph scope including non-memo callout `NSCOPES-1/spec#not-memo` beside marked memo `NSCOPES-1/spec#memo` and `NSCOPES-1/spec#outer`; `store-seeded`). |
+| W-11 | Retracted results, results against older words and a grandchild-recorded result. | R5.5, R15.8 | T: `answers/task29-scopes/0077-head.http` (`routes`; `NSCOPES-6/verification-md#cx` carries a retracted pass, a failure against older check words with `check_words_moved:true` and `currency:"older"`, and a grandchild `NSCOPES-7` recorded pass). |
+| W-12 | Visible issue below a hidden issue. | R18.25 | T: `answers/task29-scopes/0696-head.http` (`store-seeded` visibility; hidden child `NSCOPES-2` is omitted and visible grandchild `NSCOPES-4` stands under `NSCOPES-1`). |
 | W-13 | Unknown issue key (`404 NOT_FOUND`) and no-identity refusal (`401 NO_IDENTITY`), as actually recorded. | R16.26 | L steps `unknown-key`, `no-identity`: `answers/legacy-supplement/0004-unknown-key.http`, `answers/legacy-supplement/0005-no-identity.http`. |
 | W-14 | Settled and overtaken states, read after the supported settle/state writes. | R18.7, R18.10–12, R18.14–16 | L steps `settled-0`, `overtaken-0`: `answers/legacy-supplement/0008-settled-0.http`, `answers/legacy-supplement/0010-overtaken-0.http`. |
 | W-15 | Keep with non-null `kept`, `kept_by:"alice"` and `waiting_review:false`, after Keep received the read's text digest. | R19.17–19 | L step `kept-0`: `answers/legacy-supplement/0014-kept-0.http`. |
@@ -206,11 +215,11 @@ A gap-evidence file resolves no row.
 | W-18 | Legacy author-only block, returned with `visibility:"author"` for `bob` and absent for `alice`. Store-seeded visibility; no native-writer proof. | R18.21–24 | L steps `author-visible-0`, `author-hidden-0`: `answers/legacy-supplement/0019-author-visible-0.http`, `answers/legacy-supplement/0020-author-hidden-0.http`. |
 | W-19 | Converted owner and node-mode `placement_seq`. | R7.5, R7.8, R12.10 | Capability-ledger row 3 (row 2 for `If-Match`) and its capture. |
 | W-20 | Author-only node made through the native writer, read by its author. | R18.21–24 | Capability-ledger rows 2 and 3 and their native capture. |
-| W-21 | First `frame=1` filter page with the marked memo (member in Spec, context in the other three filters) and four totals. | R16.12, R16.16, R17.16 | Task 29's `memo-on-a-cold-filter`; the Plan stage then needs RU3's carrying head. |
+| W-21 | First `frame=1` filter page with the marked memo (member in Spec, context in the other three filters) and four totals. | R16.12, R16.16, R17.16 | Non-Plan stage captured — T: `answers/task29-scopes/0651-head.http`, `0666-head.http` (`frame=1` Spec: memo `role:"query"`), `0655-head.http`, `0670-head.http` (`frame=1` Verification: memo `role:"context"`), `0661-head.http`, `0676-head.http` (`frame=1` Decisions: memo `role:"context"`), each carrying `memo:true` beside `counts` (`store-seeded`). Plan stage (`view=plan&frame=1`) still waits for RU3's carrying head. |
 
 ## The oracle files
 
-Provider manifests are under `oracles/ru2-tree/` and `oracles/ru2-default/`.
+Provider manifests and source oracles are under `oracles/ru2-tree/`, `oracles/ru2-default/` and `oracles/task29-scopes/`.
 They record the real seed identities rather than a second response built for the decoder.
 The client seed and store oracles are under `oracles/ru2-client/`, along with the three independent results/coverage reads and their requests.
 
@@ -238,6 +247,7 @@ The client seed and store oracles are under `oracles/ru2-client/`, along with th
 | `oracles/ru2-tree/legacy-wide-fixture.json` | `TestNodeReadTree` seed observation |
 | `oracles/legacy-supplement/seed-oracle.json` | L: source requests and their synthetic write-receipt identities, before the store-seeded visibility step. |
 | `oracles/legacy-supplement/visibility-write.json` | L: the final store-seeded visibility update's returned node, visibility and author. |
+| `oracles/task29-scopes/scopes-source-oracle.json` | T: `TestNodeReadTreeScopes` seed observation recording synthetic `NSCOPES` identities. |
 
 ## Import-time check
 
@@ -246,7 +256,8 @@ Run `../check-tree-read-import.py` manually for an import, with required paths t
 ```sh
 python3 ../check-tree-read-import.py --fixtures . \
   --ru2-evidence <ru2-evidence-archive> --ru2-index <ru2-compact-index> \
-  --ru1-evidence <ru1-evidence-archive> --supplement-evidence <legacy-supplement-archive>
+  --ru1-evidence <ru1-evidence-archive> --supplement-evidence <legacy-supplement-archive> \
+  --task29-evidence <task29-scopes-evidence-archive>
 ```
 
 The script compares whole uncompressed files with the captured originals, body hashes with the response index or run record, and each captured head with the run's recorded health answer.

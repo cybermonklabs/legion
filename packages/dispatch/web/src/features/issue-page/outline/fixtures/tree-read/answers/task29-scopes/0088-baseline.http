@@ -1,0 +1,7 @@
+HTTP/1.1 404 Not Found
+Content-Length: 116
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 02:21:56 GMT
+X-Content-Type-Options: nosniff
+
+{"code":"NO_ROUTE","error":"no route for GET /api/v2/issues/NSCOPES-1/tree","hint":"GET /api/v2 lists every route"}

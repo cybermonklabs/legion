@@ -114,7 +114,7 @@ const CHAIN = [
 ].map((path) => `answers/ru2-client/${path}`);
 
 /** These are controlled projection/state inputs, NOT server responses or API fixtures.
- * Uncaptured scope, memo/count and X wire forms remain the catalog's W-01/W-02/W-04/W-16 waits. */
+ * Uncaptured Plan and Case X wire forms remain the catalog's W-07/W-16 waits. */
 function domainPage(
   nodes: readonly OutlineNode[],
   fields: Partial<CanonicalTreeRead> = {}
@@ -148,11 +148,30 @@ describe("UT-02 complete real-server legacy response catalog", () => {
     const files = walk("answers").filter(
       (path) => /\.http(?:\.gz)?$/.test(path) && !path.endsWith(".request.http")
     );
-    expect(responses).toHaveLength(81);
+    expect(responses).toHaveLength(105);
     expect(responses.map((entry) => entry.path).sort()).toEqual(files.sort());
     const rows = new Set(responses.flatMap((entry) => entry.rows ?? []));
     for (let number = 1; number <= 28; number += 1) {
       expect(rows.has(`C-${String(number).padStart(2, "0")}`)).toBe(true);
+    }
+    for (const row of [
+      "W-01",
+      "W-02",
+      "W-03",
+      "W-04",
+      "W-05",
+      "W-06",
+      "W-10",
+      "W-11",
+      "W-12",
+      "W-13",
+      "W-14",
+      "W-15",
+      "W-17",
+      "W-18",
+      "W-21",
+    ]) {
+      expect(rows.has(row)).toBe(true);
     }
   });
 
@@ -173,7 +192,7 @@ describe("UT-02 complete real-server legacy response catalog", () => {
         },
         answer.status
       );
-      if (answer.ok) {
+      if (answer.ok && (view === null || answer.body.view === view)) {
         expect(result.kind).toBe("loaded");
         if (result.kind !== "loaded") throw new Error(result.message);
         expect(result.read).toBe(answer.body);
@@ -184,6 +203,16 @@ describe("UT-02 complete real-server legacy response catalog", () => {
         expect([...source.nodes.keys()]).toEqual(result.read.nodes.map((node) => node.id));
         for (const node of result.read.nodes) expect(source.nodes.get(node.id)).toBe(node);
         expect(source.pages[0]).toBe(result.read);
+      } else if (answer.ok) {
+        expect(result.kind).toBe("failed");
+        if (result.kind !== "failed") {
+          throw new Error("A response missing its view echo was accepted.");
+        }
+        expect(result.code).toBe("OUTLINE_VIEW_MISMATCH");
+        expect(result.status).toBe(200);
+        expect(result.retryable).toBe(true);
+        result.retry();
+        expect(retry.calls()).toBe(1);
       } else {
         expect(result.kind).toBe("failed");
         if (result.kind !== "failed") throw new Error("A refused read was accepted.");
@@ -671,5 +700,260 @@ describe("UT-02 page/count arithmetic and read state", () => {
     state = receive(state, olderWindow);
     expect(state.pages).toHaveLength(2);
     expect(state.request).toBeUndefined();
+  });
+});
+
+describe("UT-02 Task 29 real-server scopes, counts, memo and descendant captures", () => {
+  const readScoped = (path: string, view: OutlineView): CanonicalTreeRead => {
+    const answer = capture(path);
+    const result = decodeOutlineResponse(answer.body, { view, ...retryRecorder() }, answer.status);
+    if (result.kind !== "loaded") throw new Error(`${path}: ${result.message}`);
+    return result.read;
+  };
+
+  test("W-01, W-02, W-05, W-10: v1/v2 Conversation and Graph scopes echo view, mark memo and keep non-memo callout in Graph", () => {
+    const convV1 = readScoped("answers/task29-scopes/0082-head.http", "conversation");
+    const convV2 = readScoped("answers/task29-scopes/0083-head.http", "conversation");
+    const graphV1 = readScoped("answers/task29-scopes/0084-head.http", "graph");
+    const graphV2 = readScoped("answers/task29-scopes/0085-head.http", "graph");
+    expect(convV2).toEqual(convV1);
+    expect(graphV2).toEqual(graphV1);
+    expect(convV2.view).toBe("conversation");
+    expect(graphV2.view).toBe("graph");
+
+    const conv = projectOutline([convV2], "conversation");
+    const graph = projectOutline([graphV2], "graph");
+    expect(conv.memo?.id).toBe("NSCOPES-1/spec#memo");
+    expect(conv.memo?.memo).toBe(true);
+    expect(conv.noRowNodes.has("NSCOPES-1/spec#memo")).toBe(true);
+    expect(conv.placements.some((row) => row.nodeId === "NSCOPES-1/spec#memo")).toBe(false);
+    expect(conv.nodes.has("NSCOPES-1/spec#not-memo")).toBe(false);
+
+    expect(graph.memo?.id).toBe("NSCOPES-1/spec#memo");
+    expect(graph.memo?.memo).toBe(true);
+    expect(graph.noRowNodes.has("NSCOPES-1/spec#memo")).toBe(true);
+    expect(graph.placements.some((row) => row.nodeId === "NSCOPES-1/spec#memo")).toBe(false);
+    expect(
+      graph.placements
+        .filter((row) => row.nodeId === "NSCOPES-1/spec#not-memo")
+        .map((row) => row.parentId)
+    ).toEqual(["NSCOPES-1"]);
+    expect(graph.noRowNodes.has("NSCOPES-1/plan-md#role")).toBe(true);
+  });
+
+  test("W-03: child issue rows carry status and empty author across lifecycle states", () => {
+    const cases = [
+      ["answers/task29-scopes/0085-head.http", "triage"],
+      ["answers/task29-scopes/0046-head.http", "in_progress"],
+      ["answers/task29-scopes/0050-head.http", "done"],
+    ] as const;
+    for (const [path, status] of cases) {
+      const source = projectOutline([readScoped(path, "graph")], "graph");
+      const child = required(source.nodes.get("NSCOPES-2"));
+      const grandchild = required(source.nodes.get("NSCOPES-4"));
+      expect(child.status).toBe(status);
+      expect(child.author).toEqual([]);
+      expect(child.parent?.id).toBe("NSCOPES-1");
+      expect(grandchild.status).toBe("triage");
+      expect(grandchild.author).toEqual([]);
+      expect(grandchild.parent?.id).toBe("NSCOPES-2");
+    }
+  });
+
+  test("W-04, W-21: filter counts and frame=1 marked memo decode on scopes, comment windows and cold filters", () => {
+    const convFirst = readScoped("answers/task29-scopes/0410-head.http", "conversation");
+    const convOlder = readScoped("answers/task29-scopes/0411-head.http", "conversation");
+    expect(convFirst.counts).toEqual({ spec: 4, verification: 4, decisions: 4 });
+    expect(convFirst.comments_before).not.toBeNull();
+    expect(convOlder.counts).toBeUndefined();
+    const convMerged = projectOutline([convFirst, convOlder], "conversation");
+    expect(filterOutlineCount(convMerged, "spec")).toBe(4);
+    expect(filterOutlineCount(convMerged, "verification")).toBe(4);
+    expect(filterOutlineCount(convMerged, "decisions")).toBe(4);
+    expect(filterOutlineCount(convMerged, "plan")).toBeUndefined();
+
+    const graphFirst = readScoped("answers/task29-scopes/0619-head.http", "graph");
+    const graphOlder = readScoped("answers/task29-scopes/0620-head.http", "graph");
+    expect(graphFirst.counts).toEqual({ spec: 1, verification: 0, decisions: 0 });
+    expect(graphOlder.counts).toBeUndefined();
+
+    const convPage1 = readScoped("answers/task29-scopes/0101-head.http", "conversation");
+    const convPage2 = readScoped("answers/task29-scopes/0102-head.http", "conversation");
+    expect(convPage1.counts).toEqual({ spec: 3, verification: 3, decisions: 6 });
+    expect(convPage2.counts).toEqual({ spec: 3, verification: 3, decisions: 6 });
+
+    const framedCases = [
+      ["answers/task29-scopes/0651-head.http", "spec", "query"],
+      ["answers/task29-scopes/0666-head.http", "spec", "query"],
+      ["answers/task29-scopes/0655-head.http", "verification", "context"],
+      ["answers/task29-scopes/0670-head.http", "verification", "context"],
+      ["answers/task29-scopes/0661-head.http", "decisions", "context"],
+      ["answers/task29-scopes/0676-head.http", "decisions", "context"],
+    ] as const;
+    for (const [path, view, memoRole] of framedCases) {
+      const page = readScoped(path, view);
+      const source = projectOutline([page], view);
+      expect(filterOutlineCount(source, "spec")).toBe(3);
+      expect(filterOutlineCount(source, "verification")).toBe(3);
+      expect(filterOutlineCount(source, "decisions")).toBe(6);
+      expect(filterOutlineCount(source, "plan")).toBeUndefined();
+      expect(source.memo?.id).toBe("NSCOPES-1/spec#memo");
+      expect(source.memo?.memo).toBe(true);
+      expect(source.memo?.role).toBe(memoRole);
+      expect(source.placements.some((row) => row.nodeId === "NSCOPES-1/spec#memo")).toBe(false);
+    }
+
+    const specPage1 = readScoped("answers/task29-scopes/0666-head.http", "spec");
+    const specPage2 = readScoped("answers/task29-scopes/0667-head.http", "spec");
+    expect(specPage2.counts).toEqual({ spec: 3, verification: 3, decisions: 6 });
+    let state = receive(required(openOutline("NSCOPES-1", "spec")), specPage1);
+    expect(state.source?.memo?.id).toBe("NSCOPES-1/spec#memo");
+    expect(filterOutlineCount(required(state.source), "spec")).toBe(3);
+    state = receive(requestOutlinePage(state, "press"), specPage2);
+    expect(state.pages).toHaveLength(2);
+    expect(filterOutlineCount(required(state.source), "decisions")).toBe(6);
+  });
+
+  test("W-06: descendant plan tasks share a block id safely and place under canonical and served parents", () => {
+    const page = readScoped("answers/task29-scopes/0085-head.http", "graph");
+    const source = projectOutline([page], "graph");
+    const ownTask = required(source.nodes.get("NSCOPES-1/plan-md#same"));
+    const childTask = required(source.nodes.get("NSCOPES-2/plan-md#same"));
+    expect(ownTask.block_id).toBe("same");
+    expect(childTask.block_id).toBe("same");
+    expect(childTask.issue).toBe("NSCOPES-2");
+    expect(ownTask).not.toBe(childTask);
+    expect(
+      source.placements.filter((row) => row.nodeId === ownTask.id).map((row) => row.parentId)
+    ).toEqual(["NSCOPES-1"]);
+    expect(
+      source.placements.filter((row) => row.nodeId === childTask.id).map((row) => row.parentId)
+    ).toEqual(["NSCOPES-2", "NSCOPES-1/spec#r1"]);
+    expect(
+      source.placements
+        .filter((row) => row.nodeId === "NSCOPES-4/verification-md#deep")
+        .map((row) => row.parentId)
+    ).toEqual(["NSCOPES-1/spec#r1"]);
+  });
+
+  test("W-11: descendant result states keep retracted, older-word and grandchild-recorded payloads", () => {
+    const page = readScoped("answers/task29-scopes/0077-head.http", "graph");
+    const source = projectOutline([page], "graph");
+    const results = required(source.resultsByTarget.get("NSCOPES-6/verification-md#cx"));
+    expect(results).toHaveLength(3);
+    const resultPayload = z.looseObject({
+      issue_key: z.string(),
+      check_issue_key: z.string(),
+      verdict: z.string(),
+      currency: z.string().optional(),
+      check_words_moved: z.boolean().optional(),
+      retracted: z.looseObject({ reason: z.string() }).optional(),
+    });
+    const parsed = results.map((node) => resultPayload.parse(node.result));
+    expect(
+      parsed.some(
+        (item) =>
+          item.issue_key === "NSCOPES-7" &&
+          item.check_issue_key === "NSCOPES-6" &&
+          item.verdict === "pass" &&
+          item.check_words_moved === false
+      )
+    ).toBe(true);
+    expect(
+      parsed.some(
+        (item) =>
+          item.issue_key === "NSCOPES-6" &&
+          item.verdict === "fail" &&
+          item.currency === "older" &&
+          item.check_words_moved === true &&
+          item.retracted === undefined
+      )
+    ).toBe(true);
+    expect(
+      parsed.some(
+        (item) =>
+          item.issue_key === "NSCOPES-6" &&
+          item.verdict === "pass" &&
+          item.retracted?.reason === "Superseded pass."
+      )
+    ).toBe(true);
+  });
+
+  test("W-12: visible grandchild stands under root when intermediate issue is hidden", () => {
+    const page = readScoped("answers/task29-scopes/0696-head.http", "graph");
+    const source = projectOutline([page], "graph");
+    expect(source.nodes.has("NSCOPES-2")).toBe(false);
+    expect(
+      source.placements.filter((row) => row.nodeId === "NSCOPES-4").map((row) => row.parentId)
+    ).toEqual(["NSCOPES-1"]);
+    expect(filterOutlineCount(source, "verification")).toBe(2);
+  });
+
+  test("W-05: QUERY_KEY_UNKNOWN, RU1 missing view echo and RU1 /api/v2 404 fail cleanly, and scopes oracle binds ids", () => {
+    const unknownKey = capture("answers/task29-scopes/0086-head.http");
+    const unknownDecoded = decodeOutlineResponse(
+      unknownKey.body,
+      { view: "graph", ...retryRecorder() },
+      unknownKey.status
+    );
+    expect(unknownDecoded).toMatchObject({
+      kind: "failed",
+      status: 400,
+      code: "QUERY_KEY_UNKNOWN",
+      retryable: true,
+      restart: false,
+    });
+
+    const ru1Graph = capture("answers/task29-scopes/0087-baseline.http");
+    const ru1GraphDecoded = decodeOutlineResponse(
+      ru1Graph.body,
+      { view: "graph", ...retryRecorder() },
+      ru1Graph.status
+    );
+    expect(ru1GraphDecoded).toMatchObject({
+      kind: "failed",
+      status: 200,
+      code: "OUTLINE_VIEW_MISMATCH",
+      retryable: true,
+    });
+
+    const ru1V2 = capture("answers/task29-scopes/0088-baseline.http");
+    const ru1V2Decoded = decodeOutlineResponse(
+      ru1V2.body,
+      { view: "graph", ...retryRecorder() },
+      ru1V2.status
+    );
+    expect(ru1V2Decoded).toMatchObject({
+      kind: "failed",
+      status: 404,
+      code: "NO_ROUTE",
+      retryable: true,
+    });
+
+    const oracle = z
+      .object({
+        Issue: z.string(),
+        Child: z.string(),
+        Grandchild: z.string(),
+        Task: z.string(),
+        ChildTask: z.string(),
+        GrandchildCheck: z.string(),
+      })
+      .parse(
+        JSON.parse(
+          readFileSync(join(FIXTURES, "oracles/task29-scopes/scopes-source-oracle.json"), "utf8")
+        )
+      );
+    const graph = projectOutline([readScoped("answers/task29-scopes/0085-head.http", "graph")]);
+    for (const id of [
+      oracle.Issue,
+      oracle.Child,
+      oracle.Grandchild,
+      oracle.Task,
+      oracle.ChildTask,
+      oracle.GrandchildCheck,
+    ]) {
+      expect(graph.nodes.has(id)).toBe(true);
+    }
   });
 });

@@ -81,6 +81,15 @@ class Sources:
         self.client = self.ru2.json(self.client_dir + "/manifest.json")
         self.supplement = Archive(stack, args.supplement_evidence) if args.supplement_evidence else None
         self.supplement_manifest = self.supplement.json("evidence/supplement/manifest.json") if self.supplement else None
+        self.task29 = Archive(stack, args.task29_evidence) if args.task29_evidence else None
+        self.task29_manifests = {}
+        if self.task29 is not None:
+            for name in self.task29.members:
+                if name.endswith("/manifest.json"):
+                    manifest = self.task29.json(name)
+                    test_name = manifest.get("test")
+                    if test_name:
+                        self.task29_manifests[test_name] = (str(PurePosixPath(name).parent), manifest)
         self.health_seen = set()
 
     def original(self, entry):
@@ -117,6 +126,15 @@ class Sources:
             health_path = directory + "/" + health["http_file"]
             if entry["build_role"] != "head":
                 raise ValueError("supplement capture has no baseline build")
+        elif capture == "task29-scopes":
+            if self.task29 is None:
+                raise ValueError("--task29-evidence is required for the task29 files")
+            directory, manifest = self.task29_manifests[entry["run"]]
+            archive = self.task29
+            forms = manifest["answers"]
+            build = next(item for item in manifest["builds"] if item["role"] == entry["build_role"])
+            health = next(item for item in forms if item["path"] == "/healthz" and item["role"] == entry["build_role"])
+            health_path = directory + "/" + health["file"]
         else:
             raise ValueError("unknown capture")
 
@@ -177,7 +195,14 @@ def check(root, sources):
         errors.append("inventory: repeated file path")
     if set(paths) != actual:
         errors.append(f"inventory: unlisted={sorted(actual - set(paths))}; missing={sorted(set(paths) - actual)}")
-    heads = {head["commit"]: head for head in provenance["source_heads"]}
+    heads_by_capture = {
+        (head["commit"], head["capture"]): head
+        for head in provenance["source_heads"]
+        if head.get("capture")
+    }
+    heads_by_commit = {}
+    for head in provenance["source_heads"]:
+        heads_by_commit.setdefault(head["commit"], head)
     captured = responses = requests = compressed = 0
     for entry in entries:
         relative = entry["path"]
@@ -211,7 +236,7 @@ def check(root, sources):
             original, form, build = sources.original(entry)
             if raw != original:
                 errors.append(f"{relative}: uncompressed bytes differ from captured file")
-            source_head = heads[entry["head"]]
+            source_head = heads_by_capture.get((entry["head"], entry["capture"])) or heads_by_commit[entry["head"]]
             if build["binary_sha256"] != source_head["binary_sha256"]:
                 errors.append(f"{relative}: binary digest differs from recorded build")
             if entry["kind"] == "response":
@@ -226,7 +251,7 @@ def check(root, sources):
     print(f"PASS: all {len(entries)} fixture-directory files are inventoried (self metadata has no recursive digest)")
     print(f"PASS: {captured} captured files match their original uncompressed bytes")
     print(f"PASS: {responses} response body SHA-256 values match the source index/run records")
-    print(f"PASS: captured heads and binary digests match recorded health/build facts for {len(heads)} commits")
+    print(f"PASS: captured heads and binary digests match recorded health/build facts for {len(heads_by_commit)} commits ({len(provenance['source_heads'])} builds)")
     print(f"PASS: {requests} request files contain no credentials")
     print(f"PASS: all {len(entries)} files are free of the private patterns; {compressed} responses are gzip-compressed")
     representatives = sum(entry.get("kind") == "response" and entry["class"] == "fixture" for entry in entries)
@@ -271,6 +296,7 @@ def main():
     parser.add_argument("--ru2-index", type=Path, required=True)
     parser.add_argument("--ru1-evidence", type=Path, required=True)
     parser.add_argument("--supplement-evidence", type=Path)
+    parser.add_argument("--task29-evidence", type=Path)
     parser.add_argument("--control", action="store_true")
     args = parser.parse_args()
     try:

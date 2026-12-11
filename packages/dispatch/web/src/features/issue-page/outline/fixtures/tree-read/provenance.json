@@ -38,6 +38,26 @@
       "baseline": null,
       "tests": [],
       "capture": "capture-supplement.py"
+    },
+    {
+      "commit": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "tree": "0e991526043857c672171f27d894d43dedbab837",
+      "binary_sha256": "62bfc55e423c816fb64b682cb2505ff359cbd46aec45e26e907e11dbdb95226f",
+      "baseline": "47c4815299d1bc7a5828dbde03ce914e2ce0fe32",
+      "capture": "task29-scopes",
+      "tests": [
+        "TestNodeReadTreeScopes"
+      ]
+    },
+    {
+      "commit": "47c4815299d1bc7a5828dbde03ce914e2ce0fe32",
+      "tree": "a6bbe464f62b38cca884aadc004764eb4a9605cf",
+      "binary_sha256": "e9330462091685f96dd83160459c0d22aca6fc7a97618e81512daed6932e4d15",
+      "baseline": null,
+      "capture": "task29-scopes",
+      "tests": [
+        "TestNodeReadTreeScopes"
+      ]
     }
   ],
   "rollout_producer": {
@@ -51,7 +71,7 @@
     {
       "path": "README.md",
       "class": "metadata",
-      "sha256": "a61b4de46a4e6905a234bfb999d1916d761d14b809b30c1e5ff61a2bf55a1574",
+      "sha256": "0a3dd668b9833b02cba9ef09b6e5b808bd3c0ff777329d274c0875ff9d2e5e04",
       "kind": "catalog"
     },
     {
@@ -2668,6 +2688,818 @@
       "sha256": "67d6fc2bd09468f6ae181f84982cfa1a9fd261749703c6b180c977397622e205"
     },
     {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 46,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-03"
+      ],
+      "kind": "response",
+      "body_sha256": "6f2426fd2bcf1bcd3a143d1564a20492360e9d428d375a4d475b616e2298a421",
+      "path": "answers/task29-scopes/0046-head.http",
+      "sha256": "2c8d494165c2cb2cad74fe94338b2e06e1b38ccae929baebc7c167e83708b96c"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 46,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-03"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0046-head.request.http",
+      "sha256": "10658b9a8c8e5225eb53379936412f29871235b64b8048dd5794736f95f6ccf5"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 50,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-03"
+      ],
+      "kind": "response",
+      "body_sha256": "4621ba1ecaea6decbb8f191c2225dc8ed20faeed444a4fed220745e8a0582b2e",
+      "path": "answers/task29-scopes/0050-head.http",
+      "sha256": "488922bb4bc102e0265a44e21dd2399ce9453c95628016b82a08d26826e4cca9"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 50,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-03"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0050-head.request.http",
+      "sha256": "10658b9a8c8e5225eb53379936412f29871235b64b8048dd5794736f95f6ccf5"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 77,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-11"
+      ],
+      "kind": "response",
+      "body_sha256": "1908fbace4f342b808570e8853a30cd98da83ab5f9cc646c7131124270e11bc5",
+      "path": "answers/task29-scopes/0077-head.http",
+      "sha256": "aeedba02cf4133eda9bbc42857026a8fb44e439e4c029a080295ee1c0eec71f6"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 77,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-11"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0077-head.request.http",
+      "sha256": "40f4552248b927417e535e1c8b2c514c6d80b92c61d395de5435a8c0f21ba840"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 82,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-01",
+        "W-02",
+        "W-03",
+        "W-04"
+      ],
+      "kind": "response",
+      "body_sha256": "67b163be1d506147965e9ba8d76ab14afbec0fc69d00130fd06cafacff17eca9",
+      "path": "answers/task29-scopes/0082-head.http",
+      "sha256": "31994c4d9fa6fed99d7bba4cf4126df7c51187a016854602917d2344637be0b6"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 82,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-01",
+        "W-02",
+        "W-03",
+        "W-04"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0082-head.request.http",
+      "sha256": "b4cbb484397a2b25d150082f533fc869df78999a49ac72f14ca6a3da0407add3"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 83,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-01",
+        "W-02",
+        "W-03",
+        "W-04",
+        "W-05"
+      ],
+      "kind": "response",
+      "body_sha256": "67b163be1d506147965e9ba8d76ab14afbec0fc69d00130fd06cafacff17eca9",
+      "path": "answers/task29-scopes/0083-head.http",
+      "sha256": "bb089922867721cbf7cdf2ba6d4757571a6a9cc2cfdc1d5cf640eb3ed34d8441"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 83,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-01",
+        "W-02",
+        "W-03",
+        "W-04",
+        "W-05"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0083-head.request.http",
+      "sha256": "eb0da7c5d67c81361495a1ddf7bb4925ee379daf32cc70d8c759027b4186a777"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 84,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-01",
+        "W-02",
+        "W-03",
+        "W-04",
+        "W-06",
+        "W-10"
+      ],
+      "kind": "response",
+      "body_sha256": "5567539091127628fe5beb0ec4049a3956c6455f11c72a2ded2e1facc0aee6b6",
+      "path": "answers/task29-scopes/0084-head.http",
+      "sha256": "3035f9e47bf341138f9c04a8c8597c7c5a9288628104073ab761678475961c06"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 84,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-01",
+        "W-02",
+        "W-03",
+        "W-04",
+        "W-06",
+        "W-10"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0084-head.request.http",
+      "sha256": "f26b5e8dabce23de4c6ee9ede6e76aef0cd980dfb5f2e562c2a6550b100da697"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 85,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-01",
+        "W-02",
+        "W-03",
+        "W-04",
+        "W-05",
+        "W-06",
+        "W-10"
+      ],
+      "kind": "response",
+      "body_sha256": "5567539091127628fe5beb0ec4049a3956c6455f11c72a2ded2e1facc0aee6b6",
+      "path": "answers/task29-scopes/0085-head.http",
+      "sha256": "a016305df5c4a4ef3d717d7b10801124880625ef86b1ac4c62aef162f3dd38af"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 85,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-01",
+        "W-02",
+        "W-03",
+        "W-04",
+        "W-05",
+        "W-06",
+        "W-10"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0085-head.request.http",
+      "sha256": "10658b9a8c8e5225eb53379936412f29871235b64b8048dd5794736f95f6ccf5"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 86,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-05"
+      ],
+      "kind": "response",
+      "body_sha256": "e3c58409ba42a48e05190cd652c19a49651800c2df26f5e8ce99d72fb08e07cc",
+      "path": "answers/task29-scopes/0086-head.http",
+      "sha256": "8281e2652ab410e1fac01ffe89036bc22330aaff7d4d2d40ceb77debe9872b69"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 86,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-05"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0086-head.request.http",
+      "sha256": "0e75c87c838d5685bf93d9d5d332bafc88a1b42544614b25071bcbda620dad5d"
+    },
+    {
+      "head": "47c4815299d1bc7a5828dbde03ce914e2ce0fe32",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 87,
+      "build_role": "baseline",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-05"
+      ],
+      "kind": "response",
+      "body_sha256": "21c5d9e2b5202090da64d02dd7bf5345f0bccc2b4dbc33285eae72e6c37291b7",
+      "path": "answers/task29-scopes/0087-baseline.http",
+      "sha256": "16f74254dec9cdc9c1a21dc20c340d36c6f7e84548834aa04da1821be8791798"
+    },
+    {
+      "head": "47c4815299d1bc7a5828dbde03ce914e2ce0fe32",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 87,
+      "build_role": "baseline",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-05"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0087-baseline.request.http",
+      "sha256": "b2548fd69d2eaa23ce520e379406ff03d537294eac0580111ecd77708ec43c85"
+    },
+    {
+      "head": "47c4815299d1bc7a5828dbde03ce914e2ce0fe32",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 88,
+      "build_role": "baseline",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-05"
+      ],
+      "kind": "response",
+      "body_sha256": "a7fc62c9c6a690ecc0b9e0023f76d2746f8032353b3c3ffdfd64e09279446aa2",
+      "path": "answers/task29-scopes/0088-baseline.http",
+      "sha256": "ae5ddc04c1bf32109e7f26dfa51608d6c11c188d26f37c0df1f2029003318c1a"
+    },
+    {
+      "head": "47c4815299d1bc7a5828dbde03ce914e2ce0fe32",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 88,
+      "build_role": "baseline",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-05"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0088-baseline.request.http",
+      "sha256": "c369f94b287fc2a9ca93891500b2ff1f64312da5e4b4078aad3d852c4d1f3ab8"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 101,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-04"
+      ],
+      "kind": "response",
+      "body_sha256": "31c7375e7440eaaf4e3b14892df601cc451ea47d2a5b1328fb2b6c3cc950406f",
+      "path": "answers/task29-scopes/0101-head.http",
+      "sha256": "54468eb8ea8e96ec7141a8c9c4202b38e0e211592f5dadd84cd5c764d7c35597"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 101,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-04"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0101-head.request.http",
+      "sha256": "d0eecb982224fd73b2508ee2e3b7bee89cd5846cc48494818335a575e8052aa9"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 102,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-04"
+      ],
+      "kind": "response",
+      "body_sha256": "4bc4a38fc19eaec194d696fec5a75d572235b72130c8a83131d01b75c2784c05",
+      "path": "answers/task29-scopes/0102-head.http",
+      "sha256": "a935000bbbb2e32ee6f4c70fc0d2863c05d7ac5d304fd55300a3da8b55ded489"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 102,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-04"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0102-head.request.http",
+      "sha256": "797224274301663d892900526ba67a87d30fa8f3dce70c51e49595a4bbfa0d25"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 410,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-04"
+      ],
+      "kind": "response",
+      "body_sha256": "41473541cca160fa4ac34a8ac12ac5ab285df01e0da45be2a736c90b626d20a9",
+      "path": "answers/task29-scopes/0410-head.http",
+      "sha256": "b7e3db3c1c9938ebf23a257033dec08118f3aecdf1f84f2d77d52de6a806921d"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 410,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-04"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0410-head.request.http",
+      "sha256": "c5c3a7411a335286b0b44d32c842640e686ce79337329f98209658fb4132ba28"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 411,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-04"
+      ],
+      "kind": "response",
+      "body_sha256": "4c28d7226c5e3f12f28d8ae59bfaedf0bc5f2700cfeb1ffc7b6f82910ec0ac2a",
+      "path": "answers/task29-scopes/0411-head.http",
+      "sha256": "3b68384c36da4048ec9c060522ab942eb2ca11c8e431a932c6f0a96a1daad48b"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 411,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-04"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0411-head.request.http",
+      "sha256": "b0dffcb7ed2c84c5f2b8614a240452599055360201959f99032e6737bdaa4e15"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 619,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-04"
+      ],
+      "kind": "response",
+      "body_sha256": "606ee3622ce2c2a04bd9fe31a37f5afc2951db48ebd092c456e1ea045c609c0a",
+      "path": "answers/task29-scopes/0619-head.http",
+      "sha256": "8e8b98c053e32e7a018ab1ebfe6fa5e795ba415a98dbc0076c6d2b2a858ffa0d"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 619,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-04"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0619-head.request.http",
+      "sha256": "fddae872b9aa58f0cd884dc3f0ade7acf7d821b2800cfe91a6b0de04ce7a5a21"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 620,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-04"
+      ],
+      "kind": "response",
+      "body_sha256": "b949ba8f562003b9683f6c8ef9b62a2c2022cf12624070a3f813cd6421f212a9",
+      "path": "answers/task29-scopes/0620-head.http",
+      "sha256": "083bb60ceec633f7ddf721e1b0f4ec1a5798be5a457f3fffebba92401e0e270b"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 620,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-04"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0620-head.request.http",
+      "sha256": "96468e47e18d322773cac557865f7868a628aa40ca520c612aa8cf953331c2e3"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 651,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-02",
+        "W-04",
+        "W-21"
+      ],
+      "kind": "response",
+      "body_sha256": "d3805210e9c7ab37f08c986026bd766549d8ae96d629ff7c58b9d111e54bbe87",
+      "path": "answers/task29-scopes/0651-head.http",
+      "sha256": "1cc9e5a31517731412b5e2c5f22fb35ae5c01076f1fdb5cb48143777d013e36d"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 651,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-02",
+        "W-04",
+        "W-21"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0651-head.request.http",
+      "sha256": "59aed3964f5d75a491abfe1dcd83604fa2b9970a460a3cbebd9cc27c682b3602"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 655,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-02",
+        "W-04",
+        "W-21"
+      ],
+      "kind": "response",
+      "body_sha256": "27273a8ec626a20f66ad410d6a8188bda9e8667edfd1a4a696df8f5ff71a771f",
+      "path": "answers/task29-scopes/0655-head.http",
+      "sha256": "077d1cc4243b625002c60eeecdd8c179dd62763517e7fc8a9dd436192fd24a1b"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 655,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-02",
+        "W-04",
+        "W-21"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0655-head.request.http",
+      "sha256": "125714e527eafa66762c65fc4850edbd3fd8ecabedda747cd160fbe5af113b91"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 661,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-02",
+        "W-04",
+        "W-21"
+      ],
+      "kind": "response",
+      "body_sha256": "a84cda3740f246c091679d34447d4ce0d5947d2ad2c3045200c9323717f5a7c0",
+      "path": "answers/task29-scopes/0661-head.http",
+      "sha256": "9c6b22d7c1df15603f1bf58fdd5974c4092fb6c2d3449584f1240e5b098b341c"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 661,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-02",
+        "W-04",
+        "W-21"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0661-head.request.http",
+      "sha256": "b866282a238e81c1d417b29359b8ef4b8d127a8f47bb339c7745e64a7279a9de"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 666,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-02",
+        "W-04",
+        "W-05",
+        "W-21"
+      ],
+      "kind": "response",
+      "body_sha256": "d3805210e9c7ab37f08c986026bd766549d8ae96d629ff7c58b9d111e54bbe87",
+      "path": "answers/task29-scopes/0666-head.http",
+      "sha256": "764abfe9d09df12981e8d3267e2605064e5f5a93c4fa5961a0c05ee19906f813"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 666,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-02",
+        "W-04",
+        "W-05",
+        "W-21"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0666-head.request.http",
+      "sha256": "d5018e2c4c8082adf4c3492525ecdb2e65b0d869355735831bf4215159a3b52e"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 667,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-04",
+        "W-05"
+      ],
+      "kind": "response",
+      "body_sha256": "868c312496493b8b32f61b6b636ff4f8b85e0859fd482249b3d484bacb0b4dcf",
+      "path": "answers/task29-scopes/0667-head.http",
+      "sha256": "6a026d36d17ab596c2a241df0b9bf441ac6e9792697a525c9532d503e7e6425a"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 667,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-04",
+        "W-05"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0667-head.request.http",
+      "sha256": "4999fa04086bef50aba23860ec65dae01caa7e2c2ea84050cca12b686191e9d0"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 670,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-02",
+        "W-04",
+        "W-05",
+        "W-21"
+      ],
+      "kind": "response",
+      "body_sha256": "27273a8ec626a20f66ad410d6a8188bda9e8667edfd1a4a696df8f5ff71a771f",
+      "path": "answers/task29-scopes/0670-head.http",
+      "sha256": "f479b6414000f6cd2937ed24b54ab33592ade8a9a3d6277adeaac8be618f1009"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 670,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-02",
+        "W-04",
+        "W-05",
+        "W-21"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0670-head.request.http",
+      "sha256": "95a12404248e8c475684904f3a940c3d8be3e4ec8f5afd4e843c129a8bc1dc51"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 676,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-02",
+        "W-04",
+        "W-05",
+        "W-21"
+      ],
+      "kind": "response",
+      "body_sha256": "a84cda3740f246c091679d34447d4ce0d5947d2ad2c3045200c9323717f5a7c0",
+      "path": "answers/task29-scopes/0676-head.http",
+      "sha256": "f4a6cc048d87c56801f0797b8a2f6640153bd5e13be9a3cda8725f5ef2a75a70"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 676,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-02",
+        "W-04",
+        "W-05",
+        "W-21"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0676-head.request.http",
+      "sha256": "746abfff07d1ade763678d804e0ed2d5ae45cbee115ead903efa7c62dc1952e2"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 696,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-12"
+      ],
+      "kind": "response",
+      "body_sha256": "3237a0f08a092b90df13e0ff459694107ee7341f6e95f41884adb1fc396835ad",
+      "path": "answers/task29-scopes/0696-head.http",
+      "sha256": "00deff7f3f90b5c1db2b9f5ee277ca8da7ff8a6823e8497c5f33005bcfabd4c8"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": 696,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-12"
+      ],
+      "kind": "request",
+      "path": "answers/task29-scopes/0696-head.request.http",
+      "sha256": "60f73bb781a8cd55d32b6309e3a692a035cf994cf60114d598e12168a3c42db2"
+    },
+    {
       "path": "oracles/legacy-supplement/seed-oracle.json",
       "sha256": "93e4d0cd7bbe8aa91e794e6ba1dd766a9b803c140450932ce4f0000b3cba25aa",
       "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
@@ -3021,6 +3853,20 @@
       "source_name": "legacy-wide-fixture.json",
       "path": "oracles/ru2-tree/legacy-wide-fixture.json",
       "sha256": "fe903748323f2246604523ac452dd688fb2c05d5aca28a75d48b65a33253fd77"
+    },
+    {
+      "head": "742768f7cd3fee43d835681eeba6590ddd0722de",
+      "capture": "task29-scopes",
+      "run": "TestNodeReadTreeScopes",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "store-seeded",
+      "rows": [],
+      "kind": "json",
+      "source_name": "scopes-source-oracle.json",
+      "path": "oracles/task29-scopes/scopes-source-oracle.json",
+      "sha256": "208877944636e0d67e0ed5811a4ff603d63854a29a03ba6a05e8e20614cdae29"
     },
     {
       "path": "provenance.json",
