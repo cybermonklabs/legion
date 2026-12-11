@@ -391,7 +391,7 @@ func TestAnInboxViewEqualsTheRouteForTheSameReader(t *testing.T) {
 // package writes beside them.
 func TestEveryEventTypeHasAnInboxMarkRule(t *testing.T) {
 	t.Parallel()
-	rules := []string{inboxRuleAsk, inboxRuleIssue, inboxRuleDocument, inboxRuleProject, inboxRuleOwnSnooze, inboxRuleNone}
+	rules := []string{inboxRuleAsk, inboxRuleIssue, inboxRuleDocument, inboxRuleProject, inboxRuleOwnSnooze, inboxRuleEvery, inboxRuleNone}
 	for _, eventType := range contracts.DispatchEventTypes {
 		rule, ruled := inboxMarkRules[eventType]
 		if access := slices.Contains(listAccessEvents, eventType); ruled == access {
@@ -769,6 +769,23 @@ func TestAnInboxViewSkipsOnlyKnownUnrelatedIssueChanges(t *testing.T) {
 		if got := inboxTakesMark(view, mark); got != row.takes {
 			t.Errorf("changed %s of an unlisted issue takes a mark = %t, want %t", row.changed, got, row.takes)
 		}
+	}
+}
+
+// A references.published names no ask, yet a mention it publishes can move any listed ask's
+// backlink count, so it marks a view whatever the view lists.
+func TestAnInboxViewTakesEveryReferencesPublication(t *testing.T) {
+	t.Parallel()
+	view := &listView{state: &inboxViewState{
+		asks:     map[string]struct{}{"5d0c4b1e-2f7a-4c69-9e3b-8a1f6d2c7b40": {}},
+		issues:   map[string]struct{}{"TEST-1": {}},
+		projects: map[string]struct{}{"TEST": {}},
+	}}
+	// The event has no owner, so the relay's mark of it names no issue, document, project or ask
+	// (markOf).
+	mark := listMark{Type: "references.published"}
+	if !inboxTakesMark(view, mark) {
+		t.Error("a references.published that names nothing the view lists takes a mark = false, want true")
 	}
 }
 

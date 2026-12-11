@@ -2494,18 +2494,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
 
 - **Socket frames.**
-  A new outer-frame member is additive: the live socket (`/ws/live`) ignores a member the frame does not declare (`decodeSocketClientFrame`).
-  Older, non-list view kinds also keep their tolerance of view members they do not read.
-  List view members (`agents`, `credential_requests`, `inbox`) are an exception: a member the kind does not read is `INVALID_FRAME` naming that member, even when its value is `false` or `null`.
-  A new frame type or non-list view kind degrades on build N, which answers it `INVALID_FRAME`:
-  the page then closes the socket and reconnects with the backoff of a lost socket (`refused` in `web/src/api/live-socket.ts`), until it reaches a process that serves the frame.
-  For a list view (`agents`, `credential_requests`, `inbox`) refused `INVALID_FRAME`, the page keeps the socket and its other subscriptions open, reads that view's route once per run of refusals, and shows those rows as not current, with no timer.
-  It sends that list subscription no more on the same socket; it subscribes again on the next socket, and the next valid view frame ends the run.
-  A scoped `agents` view reads `GET /api/v1/agents/states`, an `agents` view with `all: true` reads `GET /api/v1/agents`, and the other two kinds read `GET /api/v1/credential-requests?approver=me` and `GET /api/v1/inbox`, respectively.
-  A list view refused `OAUTH_SCOPE_REQUIRED` is never subscribed again, since no reconnect changes the credential.
-  A delivery or events view's subscribe frame's `resume` is also an exception to the ignoring:
+  A new member is additive: the delivery socket (`/ws/delivery`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
+  A new frame type or view kind degrades on build N, which answers it `INVALID_FRAME`:
+  the page then closes the socket and reconnects with the backoff of a lost socket (`web/src/api/delivery-live.ts`), until it reaches a process that serves the frame.
+  A subscribe frame's `resume` is the exception to the ignoring:
   it is the point the view restarts from, so a member the view's resume does not take is refused by name (`decodeLiveResume`) rather than dropped, which would restart the view somewhere else.
-  A list view's resume is never refused: one the list hub cannot read is answered a snapshot of that view, which restarts it from the whole list (`readListResume`).
 
 - **Response members.**
   A new member is optional to every reader: a page or command of build N+1 works when build N answers without it.

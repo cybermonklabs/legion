@@ -48,6 +48,9 @@ const listInboxFloor = 2 * time.Second
 //   - project: the event moves the default assignee or gated steps of a listed ask's project.
 //     A project.updated with absent or unreadable changed fields is kept for older writers;
 //   - own-snooze: the reader's own snooze or un-snooze (askSnoozeEvent);
+//   - every: the event marks every view. A late block index's references.published publishes the
+//     mentions it wrote for a stored version, any of which can name a listed ask and so move the
+//     backlink count its row shows, and the event names none of them;
 //   - none: no event of the type can move an Inbox row, for the reason its rule gives.
 //
 // Whatever its rule, an event whose reference change names an ask the view lists marks it, since
@@ -61,6 +64,7 @@ const (
 	inboxRuleDocument  = "document"
 	inboxRuleProject   = "project"
 	inboxRuleOwnSnooze = "own-snooze"
+	inboxRuleEvery     = "every"
 	inboxRuleNone      = "none"
 )
 
@@ -130,6 +134,7 @@ var inboxMarkRules = map[string]inboxMarkRule{
 	"priority.updated":                          {inboxRuleNone, "a priority of the priorities page is no issue's priority"},
 	"project.controller_changed":                {inboxRuleNone, "a project's controller is no part of an Inbox row"},
 	"project.updated":                           {inboxRuleProject, ""},
+	"references.published":                      {inboxRuleEvery, ""},
 	"result.recorded":                           {inboxRuleNone, "a check result is no part of an Inbox row"},
 	"result.retracted":                          {inboxRuleNone, "a check result is no part of an Inbox row"},
 	"role.undelivered":                          {inboxRuleNone, "a role's delivery is no part of an Inbox row"},
@@ -281,7 +286,7 @@ func inboxTakesMark(view *listView, mark listMark) bool {
 		return false
 	}
 	rule, known := inboxMarkRules[mark.Type]
-	if !known || mark.CitedCut {
+	if !known || mark.CitedCut || rule.rule == inboxRuleEvery {
 		return true
 	}
 	state, _ := view.state.(*inboxViewState)
