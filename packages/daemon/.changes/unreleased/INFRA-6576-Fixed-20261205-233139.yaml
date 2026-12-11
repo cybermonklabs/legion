@@ -32,11 +32,13 @@ body: |-
     A person's confirmation that the workspace of a pod no path can read may go does not let the
     idle release, an update round or a launch take a pod a pause stop covers. Only its left-pod
     close uses one once neither the workflow nor a retro needs the pod. Both confirmation routes
-    refuse a pod covered by a recorded pause stop while the workflow or a retro keeps it live,
-    with 409 `POD_PAUSE_STOPPED` (daemon API contract entry `20261211012043`,
-    `pause-stopped-pod-confirmation`). A stop still owed by a machine does not trigger that
-    refusal; the acts' own fences still require a clean read of every head. A recorded pause stop
-    can refuse a repeated request without changing its original confirmation. The workspace-no-reader
+    warn when a recorded pause stop covers the pod while the workflow or a retro keeps it live,
+    but still record or return the confirmation with HTTP success. The success body stays
+    unchanged; the `Legion-Pod-Release-Warning` header carries the warning, the CLI shows it on
+    stderr, and the controller tool shows it with the result. The daemon logs the would-be
+    `POD_PAUSE_STOPPED` refusal. A stop still owed by a machine does not trigger this warning;
+    the acts' own fences still require a clean read of every head. A repeated valid request
+    returns the original confirmation and the applicable warning. The workspace-no-reader
     notices ask no person while the workflow or a retro needs the pod,
     and a launch's keep over a read of every head that found no reader records the pod's no-reader
     decline, which no timer reads again. An idle release that a confirmation lets go on, over a pod

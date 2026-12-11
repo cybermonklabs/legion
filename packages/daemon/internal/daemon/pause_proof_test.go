@@ -73,10 +73,9 @@ func TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof(t *testing.T) {
 // A confirmation authorizes an unread pod, not a clean read of every head. Both replacement
 // last words must keep a pod covered by a recorded or owed pause stop without using that
 // confirmation. A clean all-head read still replaces it, and an unused hold alone still permits
-// replacement by confirmation. The store refuses a confirmation while a recorded stop covers the
-// pod and the issue is in the workflow (store.ErrPodReleasePauseStopped), so a recorded stop's row
-// lands after the confirmation, as the row of a stop its machine owed lands once a later decision
-// repairs the write, and a confirmation after that row is refused.
+// replacement by confirmation. A recorded stop's row lands after the confirmation, as the row of
+// a stop its machine owed lands once a later decision repairs the write. A repeat then warns and
+// keeps the original record, without weakening either replacement fence.
 func TestNoReaderConfirmationCannotReplaceAPauseStoppedPod(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{"through_a_process", "by_issue"} {
@@ -124,7 +123,7 @@ func TestNoReaderConfirmationCannotReplaceAPauseStoppedPod(t *testing.T) {
 				confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
 				if tc.stop == "recorded" {
 					rig.stoppedInPod(claim.RoleArchitect, podUpdatePod)
-					wantPauseStoppedRefusal(t, rig.st, podUpdateIssue, podUpdatePod)
+					wantPauseStoppedWarning(t, rig.st, podUpdateIssue, podUpdatePod)
 				}
 				read := workspaceRead{at: rig.clock.Now(), pod: podUpdatePod, allHeads: true}
 				if !tc.clean {
@@ -164,9 +163,8 @@ func TestNoReaderConfirmationCannotReplaceAPauseStoppedPod(t *testing.T) {
 
 // A no-reader keep already told the controller about a held pod whose launch waits on it.
 // Once a recorded pause stop covers that pod, confirmation must not reopen the round on each
-// sweep: its unread disk still cannot satisfy the stop's clean-all-head requirement. The store
-// refuses a confirmation once that stop's row is recorded while the issue is in the workflow
-// (store.ErrPodReleasePauseStopped), so the person confirms first and the row lands after it.
+// sweep: its unread disk still cannot satisfy the stop's clean-all-head requirement. The person
+// confirms first and the stop's row lands after it; a repeat returns the same record with a warning.
 func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRound(t *testing.T) {
 	t.Parallel()
 	rig := heldWaitingLaunchRig(t, readsNoReader)
@@ -177,7 +175,7 @@ func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRound(t *testing.T) {
 		})
 	confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
 	rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
-	wantPauseStoppedRefusal(t, rig.st, podUpdateIssue, podUpdatePod)
+	wantPauseStoppedWarning(t, rig.st, podUpdateIssue, podUpdatePod)
 	for range 3 {
 		rig.tick()
 		rig.settleAll()
@@ -197,12 +195,11 @@ func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRound(t *testing.T) {
 // A round over P, or a launch into the round's pod, whose read of every head of P's disk finds no
 // reader while a recorded stop of a project's pause covers P and a person's confirmation of P
 // holds, keeps P by the round's own keep (keepPodForRound): only a clean read of every head lets
-// such a pod go, so the confirmation decides nothing. The store refuses a confirmation once such
-// a stop is recorded while the issue is in the workflow (store.ErrPodReleasePauseStopped), so the
-// person confirms first, over the round's earlier keep of P (the round) or a decline of P that no
-// path can read (a launch), and the stop's row lands after the confirmation, as the row of a stop
-// its machine owed lands once a later decision repairs the write. The keep writes the decline of
-// P again, logs the keep of a stopped pod that no path can read, and ends the round; the
+// such a pod go, so the confirmation decides nothing. The person confirms first, over the round's
+// earlier keep of P (the round) or a decline of P that no path can read (a launch), and the stop's
+// row lands after the confirmation, as the row of a stop its machine owed lands once a later
+// decision repairs the write. A repeat warns and keeps the original record. The keep writes the
+// decline of P again, logs the keep of a stopped pod that no path can read, and ends the round; the
 // confirmation stays unused, and no replacement is recorded, fenced or asked of the runtime. The
 // notices of P were queued once, at the first read of P (store's recordNoReader), so this keep
 // queues none and its notices' case is not read here.
@@ -254,7 +251,7 @@ func roundOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
 		return
 	}
 	rig.stoppedInPod(tester, podUpdatePod)
-	wantPauseStoppedRefusal(t, rig.st, podUpdateIssue, podUpdatePod)
+	wantPauseStoppedWarning(t, rig.st, podUpdateIssue, podUpdatePod)
 	version := declineVersion(t, rig.pool, podUpdateIssue)
 	rig.answerControllersRound(implementer, tester)
 	ended := func() bool {
@@ -295,7 +292,7 @@ func launchOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
 	confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
 	if stop {
 		rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
-		wantPauseStoppedRefusal(t, rig.st, podUpdateIssue, podUpdatePod)
+		wantPauseStoppedWarning(t, rig.st, podUpdateIssue, podUpdatePod)
 	}
 	version := declineVersion(t, rig.pool, podUpdateIssue)
 	ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[launching], podUpdatePod)

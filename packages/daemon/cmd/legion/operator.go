@@ -193,6 +193,9 @@ func (c *operatorCall) printAnswer(op operator, path string, answer []byte, prin
 type operator struct {
 	base   string
 	bearer string
+	// onSuccess reads response metadata only after a complete 2xx answer. Commands that need no
+	// headers leave it nil, so their output and refusal handling stay unchanged.
+	onSuccess func(http.Header)
 }
 
 // do is one request to the daemon: body as JSON when it is not nil, the bearer as its
@@ -228,6 +231,9 @@ func (op operator) do(ctx context.Context, method, path string, body any) (int, 
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the answer to %s %w", method, redact.RequestError(daemonServer, route, err))
+	}
+	if response.StatusCode/100 == 2 && op.onSuccess != nil {
+		op.onSuccess(response.Header)
 	}
 	return response.StatusCode, answer, nil
 }

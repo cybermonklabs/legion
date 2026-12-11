@@ -9749,10 +9749,10 @@ Where a role's shim refused the read and the notice names no work, the architect
 It also gives the comment that the architect posts on the issue after a `Done`, whose first line is `Pod release answered`, for the controller.
 The controller's copy says when the controller resumes a role with `resume_agent`, when it asks the person itself, in the cases below, and when it runs `confirm_pod_release`, with which arguments.
 Where a role's shim refused the read or no shim was asked, and the notice names no work, the controller's copy also gives a step for each day that the pod stays.
-Where a stop of a project's pause covers the pod, outside the close of a left pod, both copies say that no confirmation lets the idle release, an update round or a launch take it, and neither asks a person while the issue is in the workflow.
+Where a stop of a project's pause covers the pod, outside the close of a left pod, both copies say that no confirmation lets the idle release, an update round or a launch take it, and neither asks a person while the workflow or a retro needs the pod.
 They point to [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) and to [Pausing a project](#pausing-a-project).
-The controller's copy says that a recorded pause stop makes `confirm_pod_release` refuse while the workflow or a retro keeps the pod live.
-A stop still owed by a machine does not trigger that refusal, but no idle release, update round or launch uses a confirmation in either case.
+The controller's copy says that `confirm_pod_release` records or returns the confirmation with a warning when a recorded pause stop covers the pod and the workflow or a retro keeps it live.
+A stop still owed by a machine does not trigger that warning, but no idle release, update round or launch uses a confirmation in either case.
 The copy keeps the daily step and asks for a confirmation for the left-pod close only once neither the workflow nor a retro needs the pod.
 Where such a pod's decline also keeps work, both copies have a role push that work, as for any pod whose decline keeps work, and neither asks a person.
 The controller names the issue, the pod's uid and any ask about the pod in the day's report, and reads the pod's observation again then.
@@ -9864,9 +9864,16 @@ A 409 `POD_NOT_NO_READER` refuses these cases:
 - The no-reader decline keeps work that an earlier read of the same pod found.
   A role must push that work, and a read must find it gone.
 
-A confirmation of a pod covered by a recorded pause stop is refused with 409 `POD_PAUSE_STOPPED` while the workflow or a retro keeps it live.
-A retro can keep a closed issue's pod live, so leaving the workflow alone does not permit confirmation.
-Confirm a covered pod for its left-pod close only after it has left the workflow and no retro holds it.
+A confirmation of a pod covered by a recorded pause stop succeeds with a warning while the workflow or a retro keeps it live.
+The existing authorization and refusal checks still apply.
+The response body stays unchanged, and the `Legion-Pod-Release-Warning` HTTP header carries the warning.
+The operator CLI prints it on stderr without failing the command, and the controller tool shows it with the successful result.
+The daemon logs the would-be `POD_PAUSE_STOPPED` refusal.
+This change warns first and adds no automatic later enforcement.
+The warning says that the idle release, an update round and a launch cannot use this confirmation on the covered pod.
+Only the left-pod close can use it once the issue has left the workflow and no retro holds the pod.
+A retro can keep a closed issue's pod live, so leaving the workflow alone does not let its close use a confirmation.
+To preserve work, follow [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod).
 A confirmation while a role in the pod is in a turn is refused with 409 `POD_IN_TURN`.
 That turn's work can write to the disk.
 Confirm once the pod is idle.
@@ -9876,7 +9883,7 @@ A refusal records nothing.
 The daemon records who asked, the operator or the controller's session, the person, the source, the reason and its own time (`workspace_release_confirmations`).
 It also records the newest start and the newest turn start of the issue's claims at that time, the fence that a later start or turn passes.
 If the refusal checks still pass, the same request for the same pod, before any later start or turn, answers the original record with the same `id`, person, time and fence.
-A pause stop recorded since the first request can refuse that repeat with `POD_PAUSE_STOPPED` without changing the original confirmation.
+A pause stop recorded since the first request adds the applicable warning to that repeat without changing the original confirmation.
 After a later start or turn, a request that passes those checks records a new confirmation with a new `id` and fence.
 A confirmation stops no role and ends no turn: it records a person's word, and the next idle pass, close or round decides the act.
 That act reads the pod and can proceed by the confirmation if it finds no reader and its other checks permit removal.
@@ -9915,14 +9922,14 @@ A round over a drift that breaks the pod keeps its own rule (`roundKeeps`, [The 
 The disk of an unused pod that a pause held keeps its all-heads read after the resume ([Pausing a project](#pausing-a-project)): no ordinary read lets it go, and a pause still stops every deletion.
 Where that unused pod has no reader, a confirmation can authorize removal after its all-heads read.
 Where a pause stopped a role in the pod, however, a confirmation never replaces the clean read of every head that the stop requires.
-Both confirmation routes refuse a pod covered by a recorded pause stop while the workflow or a retro keeps it live, with 409 `POD_PAUSE_STOPPED`.
+Both confirmation routes warn when a recorded pause stop covers the pod while the workflow or a retro keeps it live; they still record or return the confirmation with HTTP success.
 A stop still owed by a machine, or one recorded after the confirmation, is not read at the call.
 Each act's own fences read both recorded and owed stops again, so no idle release, update round or launch uses the confirmation in either case.
 Only the left-pod close can use it once neither the workflow nor a retro needs the pod.
 That confirmation does not end the pod's no-reader decline, so no timer reads it again.
-The notices of a pod that a stop covers when they go out say so, ask no person while the issue is in the workflow, and point to [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) and to the acts that still take the pod ([Pausing a project](#pausing-a-project)).
+The notices of a pod that a stop covers when they go out say so, ask no person while the workflow or a retro needs the pod, and point to [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) and to the acts that still take the pod ([Pausing a project](#pausing-a-project)).
 The notices of a pod go out once, so a pod first noticed before a stop covers it keeps its original steps.
-A later recorded stop is reported by the refusal when the controller tries to confirm.
+A later recorded stop is reported by the warning when the controller confirms.
 The round's keep line says that the pause stopped a role in the pod, so no person's confirmation lets it go.
 An idle-release check that proceeds by confirmation records `readConfirmed` on that release's teardown, separately from its read scope.
 So a stop that is recorded or becomes owed after that check still cancels the teardown, including after a daemon restart.
@@ -9937,7 +9944,8 @@ The daemon deletes none of these records, and keeps them after the pod and the d
 Its operator twin, `GET /legion/v1/operator/issues/pod-release-records?issue=<KEY>`, takes the operator's bearer, and `legion issue pod-release-records <KEY>` prints its answer from an operator's shell.
 The daemon API contract entry `20261207043452_workspace-release-confirmation` adds the routes and the key.
 An older client never calls the routes, an older daemon answers each of them 404, and a caller whose plugin declares a contract before that entry's is served every issue without the key.
-The entry `20261211012043_pause-stopped-pod-confirmation` adds the refusal `POD_PAUSE_STOPPED`: a daemon older than it records a confirmation of a pod a pause stop covers and answers 200, and no act but the close of that pod uses it.
+The entry `20261211012043_pause-stopped-pod-confirmation` adds the warn-first header for the recorded-stop case, without changing the success body.
+An older daemon records the confirmation without that warning; an older client ignores the header and still reads the success body.
 
 #### Rolling back idle release
 

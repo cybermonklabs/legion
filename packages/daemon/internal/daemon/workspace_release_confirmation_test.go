@@ -44,34 +44,32 @@ func confirmationRequest(issue, pod string) store.PodReleaseRequest {
 // workspace of issue's pod may go.
 func confirmRelease(t *testing.T, st *store.Store, issue, pod string) store.PodReleaseConfirmation {
 	t.Helper()
-	confirmed, _, err := st.ConfirmPodRelease(context.Background(), "legion", confirmationRequest(issue, pod))
+	result, err := st.ConfirmPodRelease(context.Background(), "legion", confirmationRequest(issue, pod))
 	if err != nil {
 		t.Fatalf("confirm the release of %s's pod %s: %v", issue, pod, err)
 	}
-	return confirmed
+	return result.Confirmation
 }
 
-// wantPauseStoppedRefusal holds the operator's confirmation of issue's pod pod, made now, to the
-// store's refusal of a pod a recorded stop of a project's pause covers while the issue is in the
-// workflow (store.ErrPodReleasePauseStopped, which the routes answer 409 POD_PAUSE_STOPPED), and
-// to a refusal that records nothing.
-func wantPauseStoppedRefusal(t *testing.T, st *store.Store, issue, pod string) {
+// wantPauseStoppedWarning holds a repeat confirmation of issue's pod pod to the original record
+// and the warning that a recorded pause stop covers it while the workflow or a retro keeps it live.
+func wantPauseStoppedWarning(t *testing.T, st *store.Store, issue, pod string) {
 	t.Helper()
 	ctx := context.Background()
 	before, err := st.WorkspaceReleaseRecords(ctx, "legion", issue)
 	if err != nil {
 		t.Fatalf("read the records of %s: %v", issue, err)
 	}
-	if confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", confirmationRequest(issue, pod)); !errors.Is(err, store.ErrPodReleasePauseStopped) {
-		t.Fatalf("the confirmation of %s's pod %s once a recorded stop covers it = %+v, %v; want it refused with %v",
-			issue, pod, confirmed, err, store.ErrPodReleasePauseStopped)
+	if result, err := st.ConfirmPodRelease(ctx, "legion", confirmationRequest(issue, pod)); err != nil || result.Recorded || !result.PauseStopped {
+		t.Fatalf("the repeat confirmation of %s's pod %s once a recorded stop covers it = %+v, %v; want the existing record with a pause-stop warning",
+			issue, pod, result, err)
 	}
 	after, err := st.WorkspaceReleaseRecords(ctx, "legion", issue)
 	if err != nil {
 		t.Fatalf("read the records of %s: %v", issue, err)
 	}
-	if len(after.Confirmations) != len(before.Confirmations) {
-		t.Fatalf("the confirmations of %s after the refusal = %+v, want the %d before it alone", issue, after.Confirmations, len(before.Confirmations))
+	if !slices.Equal(after.Confirmations, before.Confirmations) {
+		t.Fatalf("the confirmations of %s after the repeat = %+v, want the original records unchanged: %+v", issue, after.Confirmations, before.Confirmations)
 	}
 }
 
@@ -349,11 +347,9 @@ func TestNoReaderConfirmationOfAnAlreadyPauseStoppedReleaseStaysUnused(t *testin
 // the launcher's read of every head, and the store, which reads no owed stop, records the
 // confirmation that follows.
 //
-// recorded: the store refuses a confirmation while a recorded stop covers the pod and the issue
-// is in the workflow (store.ErrPodReleasePauseStopped), so the confirmation comes first, after a
-// first release that no stop covered, and the stop's row lands after it, as the row of a stop its
-// machine owed lands once a later decision repairs the write. A confirmation after that row is
-// refused and records nothing.
+// recorded: the confirmation comes first, after a first release that no stop covered, and the
+// stop's row lands after it, as the row of a stop its machine owed lands once a later decision
+// repairs the write. A repeat after that row keeps the original record and warns.
 func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRelease(t *testing.T) {
 	t.Parallel()
 	for _, pass := range []string{"idle", "unowned"} {
@@ -383,10 +379,14 @@ func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRelease(t *testing.T) {
 				if out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, rig.rtSuspended() != 0); out.acted || out.reason != pods.DeclineWorkspaceNoReader {
 					t.Fatalf("the unread release = %+v, want the pod kept for its unread workspace", out)
 				}
-				confirmed := confirmRelease(t, rig.st, rig.issue.Key, stoppedReleasePod)
+				result, err := rig.st.ConfirmPodRelease(ctx, "legion", confirmationRequest(rig.issue.Key, stoppedReleasePod))
+				if err != nil || !result.Recorded || result.PauseStopped {
+					t.Fatalf("the confirmation before any recorded stop = %+v, %v; want it recorded without a warning, including an owed-only stop", result, err)
+				}
+				confirmed := result.Confirmation
 				if stop == "recorded" {
 					rig.stopRowIn(t, stoppedReleasePod)
-					wantPauseStoppedRefusal(t, rig.st, rig.issue.Key, stoppedReleasePod)
+					wantPauseStoppedWarning(t, rig.st, rig.issue.Key, stoppedReleasePod)
 				}
 				reads := len(rig.rt.CallsOf("PodWorkspaceWork")) + len(rig.rt.CallsOf("WorkspaceWork"))
 				for range 3 {
@@ -421,11 +421,10 @@ func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRelease(t *testing.T) {
 
 // A left-pod close is outside the pause-stop clean-all-head rule. The stop must not make its
 // no-reader decline ignore a valid confirmation: the close still stops the planner and takes
-// the pod once. The parked child has left the workflow (backlog), so the store records the
-// confirmation over the recorded stop that covers the pod; the control is the same request with no
-// rule for a status that takes an issue out of the workflow, which reads the child as in it and
-// is refused (store.ErrPodReleasePauseStopped), so the stop is read and the child's standing alone
-// lets the confirmation through.
+// the pod once. The parked child has left the workflow (backlog), so its confirmation has no
+// warning even though a recorded stop covers the pod. The control request names no workflow
+// rule, reads the child as in it and records consent with the pause-stop warning; the request
+// with the real workflow rule returns that same record without the warning.
 func TestNoReaderConfirmationStillClosesAPauseStoppedLeftPod(t *testing.T) {
 	t.Parallel()
 	rig, out := leftPodCloseOverRead(t, readsNoReader)
@@ -436,11 +435,16 @@ func TestNoReaderConfirmationStillClosesAPauseStoppedLeftPod(t *testing.T) {
 	rig.stopRowIn(t, readerPod)
 	noRule := confirmationRequest(rig.issue.Key, readerPod)
 	noRule.OutOfWorkflow = nil
-	if refused, _, err := rig.st.ConfirmPodRelease(context.Background(), "legion", noRule); !errors.Is(err, store.ErrPodReleasePauseStopped) {
-		t.Fatalf("control: the confirmation that names no rule = %+v, %v; want it refused with %v: it reads the child as in the workflow",
-			refused, err, store.ErrPodReleasePauseStopped)
+	control, err := rig.st.ConfirmPodRelease(context.Background(), "legion", noRule)
+	if err != nil || !control.Recorded || !control.PauseStopped {
+		t.Fatalf("control: the confirmation that names no rule = %+v, %v; want it recorded with a pause-stop warning: it reads the child as in the workflow",
+			control, err)
 	}
-	confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
+	result, err := rig.st.ConfirmPodRelease(context.Background(), "legion", confirmationRequest(rig.issue.Key, readerPod))
+	if err != nil || result.Recorded || result.PauseStopped || result.Confirmation != control.Confirmation {
+		t.Fatalf("the confirmation with the workflow rule = %+v, %v; want the original record without a warning", result, err)
+	}
+	confirmed := result.Confirmation
 	idlePasses(rig)
 	rig.drain(t)
 	if suspended := suspendedPods(rig); suspended != parked+1 {
@@ -661,7 +665,7 @@ func TestPodReleaseConfirmationCannotAuthorizeLaterWorkOrAnotherPod(t *testing.T
 			if out.reason != pods.DeclineUnpushedWork {
 				t.Fatalf("the decline reads %q, want %s: a read that finds work keeps the pod whatever a person confirmed", out.reason, pods.DeclineUnpushedWork)
 			}
-			if _, _, err := rig.st.ConfirmPodRelease(context.Background(), "legion", store.PodReleaseRequest{Issue: rig.issue.Key, PodUID: readerPod,
+			if _, err := rig.st.ConfirmPodRelease(context.Background(), "legion", store.PodReleaseRequest{Issue: rig.issue.Key, PodUID: readerPod,
 				By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "again"}); !errors.Is(err, store.ErrPodReleaseNotNoReader) {
 				t.Fatalf("a confirmation over the read that found work = %v, want %v", err, store.ErrPodReleaseNotNoReader)
 			}

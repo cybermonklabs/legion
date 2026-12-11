@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -165,5 +166,81 @@ func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 			"  evidence of that read: launcher: it states no readsWorkspace\n  architect's notice", 1) + confirmation
 	if out := d.succeed(append([]string{"issue", "pod-release-records", podReleaseIssue}, reach...)...); out != again {
 		t.Fatalf("pod-release-records after a later read printed\n%s\nwant\n%s", out, again)
+	}
+}
+
+// The normal output still uses podReleaseRecordsPrinter and decodeAnswer, the strict success
+// reader used before warnings existed. A warning travels only in the header: the same records
+// must parse without relaxing that reader, and --json must print the body byte for byte.
+func TestConfirmPodReleaseCommandShowsHeaderWarningWithoutChangingSuccess(t *testing.T) {
+	t.Parallel()
+	const warning = "A recorded pause stop covers the pod pod-a of LEGION-208 while the workflow or a retro keeps it live. " +
+		"Idle release, an update round and a launch cannot use this confirmation. " +
+		"Only a later left-pod close may use it once LEGION-208 has left the workflow and no retro holds the pod. " +
+		"To preserve work on the disk, follow docs/kubernetes.md, \"Carrying unpushed work out of an issue's pod\"."
+	const records = `{"observations":[],"confirmations":[{"id":3,"podUid":"pod-a","caller":{"kind":"operator"},` +
+		`"confirmedBy":"a person","source":"dispatch://ACME-1115/ask/7","reason":"The person lets the workspace go.",` +
+		`"confirmedAt":"2026-12-07T05:00:00Z","startedRow":0}]}` + "\n"
+	const normal = "LEGION-208: pods that no path could read: 0; confirmations: 1\n" +
+		"confirmation 3 of pod pod-a: a person confirmed at 2026-12-07T05:00:00Z, recorded by the operator, " +
+		"source dispatch://ACME-1115/ask/7: The person lets the workspace go.\n"
+	const warned = "legion issue confirm-pod-release: warning: " + warning + "\n"
+	confirm := []string{"confirm-pod-release", podReleaseIssue, "--pod-uid", "pod-a", "--reason", "The person lets the workspace go."}
+	confirmJSON := append(append([]string{}, confirm...), "--json")
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		route      string
+		status     int
+		header     string
+		body       string
+		wantCode   int
+		wantStdout string
+		wantStderr string
+	}{
+		{name: "warning with normal output", args: confirm, route: podReleaseConfirmationRoute,
+			status: http.StatusOK, header: warning, body: records, wantStdout: normal, wantStderr: warned},
+		{name: "warning with json output", args: confirmJSON, route: podReleaseConfirmationRoute,
+			status: http.StatusOK, header: warning, body: records, wantStdout: records, wantStderr: warned},
+		{name: "ordinary confirmation", args: confirm, route: podReleaseConfirmationRoute,
+			status: http.StatusOK, body: records, wantStdout: normal},
+		{name: "ordinary json confirmation", args: confirmJSON, route: podReleaseConfirmationRoute,
+			status: http.StatusOK, body: records, wantStdout: records},
+		{name: "records output ignores confirmation header", args: []string{"pod-release-records", podReleaseIssue}, route: podReleaseRecordsRoute,
+			status: http.StatusOK, header: warning, body: records, wantStdout: normal},
+		{name: "true refusal remains an error", args: confirm, route: podReleaseConfirmationRoute,
+			status: http.StatusConflict, header: warning,
+			body:       `{"code":"POD_IN_TURN","error":"A role of LEGION-208 is in a turn. Nothing is recorded."}`,
+			wantCode:   1,
+			wantStderr: "legion issue confirm-pod-release: the daemon answered 409 Conflict (POD_IN_TURN): A role of LEGION-208 is in a turn. Nothing is recorded.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tc.route || r.Header.Get("Authorization") != "Bearer "+pauseOperatorToken {
+					t.Errorf("request = %s %s, want the operator's request of %s", r.Method, r.URL.Path, tc.route)
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if tc.header != "" {
+					w.Header().Set(api.PodReleaseWarningHeader, tc.header)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(server.Close)
+			d := &pauseCommandDaemon{t: t, port: server.Listener.Addr().(*net.TCPAddr).Port,
+				tokenFile: writeFile(t, "operator-token", pauseOperatorToken+"\n")}
+			args := append([]string{"issue"}, tc.args...)
+			args = append(args, "--operator-token-file", d.tokenFile)
+			for attempt := range 2 {
+				code, stdout, stderr := d.legion(args...)
+				if code != tc.wantCode || stdout != tc.wantStdout || stderr != tc.wantStderr {
+					t.Fatalf("attempt %d = %d, stdout %q, stderr %q; want %d, stdout %q, stderr %q",
+						attempt+1, code, stdout, stderr, tc.wantCode, tc.wantStdout, tc.wantStderr)
+				}
+			}
+		})
 	}
 }

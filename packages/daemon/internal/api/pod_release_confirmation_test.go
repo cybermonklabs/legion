@@ -1,10 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -84,8 +87,68 @@ func confirmed(t *testing.T, recorder *httptest.ResponseRecorder) PodReleaseReco
 		t.Fatalf("the confirmation = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
 	var view PodReleaseRecordsView
-	decodeInto(t, recorder, &view)
+	decoder := json.NewDecoder(recorder.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&view); err != nil {
+		t.Fatalf("decode the unchanged confirmation records body: %v", err)
+	}
 	return view
+}
+
+// readPreWarningPodReleaseRecords keeps the pre-warning CLI's success reader independent of the
+// live API structs. Its fields are the old PodReleaseRecordsView and nested views, and its decoder
+// is cmd/legion's decodeAnswer: DisallowUnknownFields remains enabled. It reads actual handler
+// bytes while ignoring the new response header, as a deployed client does.
+func readPreWarningPodReleaseRecords(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	type actor struct {
+		Kind    string `json:"kind"`
+		Session string `json:"session,omitempty"`
+	}
+	type notice struct {
+		OutboxID    int64      `json:"outboxId"`
+		Queued      bool       `json:"queued"`
+		Attempts    int        `json:"attempts"`
+		LastError   string     `json:"lastError,omitempty"`
+		NextAt      *time.Time `json:"nextAt,omitempty"`
+		Outcome     string     `json:"outcome,omitempty"`
+		DeliveredAt *time.Time `json:"deliveredAt,omitempty"`
+	}
+	type observation struct {
+		PodUID           string     `json:"podUid"`
+		Operation        string     `json:"operation"`
+		Evidence         []string   `json:"evidence"`
+		ObservedAt       time.Time  `json:"observedAt"`
+		LastReadAt       *time.Time `json:"lastReadAt,omitempty"`
+		LastEvidence     []string   `json:"lastEvidence,omitempty"`
+		ArchitectNotice  notice     `json:"architectNotice"`
+		ControllerNotice notice     `json:"controllerNotice"`
+	}
+	type confirmation struct {
+		ID          int64      `json:"id"`
+		PodUID      string     `json:"podUid"`
+		Caller      actor      `json:"caller"`
+		ConfirmedBy string     `json:"confirmedBy"`
+		Source      string     `json:"source,omitempty"`
+		Reason      string     `json:"reason"`
+		ConfirmedAt time.Time  `json:"confirmedAt"`
+		StartedRow  int64      `json:"startedRow"`
+		TurnStart   *time.Time `json:"turnStart,omitempty"`
+		UsedAt      *time.Time `json:"usedAt,omitempty"`
+		UsedAct     string     `json:"usedAct,omitempty"`
+	}
+	var records struct {
+		Observations  []observation  `json:"observations"`
+		Confirmations []confirmation `json:"confirmations"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&records); err != nil {
+		t.Fatalf("the pre-warning strict success reader rejected the handler's body %s: %v", response.Body, err)
+	}
+	if records.Observations == nil || len(records.Confirmations) != 1 || records.Confirmations[0].ID == 0 {
+		t.Fatalf("the pre-warning success reader decoded %+v, want observations and one saved confirmation", records)
+	}
 }
 
 // The controller and the operator each record a person's confirmation of the release of an issue
@@ -266,59 +329,221 @@ func stopRoleInPod(t *testing.T, h *harness, issue, pod string, at time.Time) {
 	}
 }
 
-// A pod in which a project's pause stopped a role, whose recorded stop covers it, is refused 409
-// POD_PAUSE_STOPPED by the controller's route and by the operator's while its issue is in the
-// workflow, and neither records anything: the refusal names the pod and says that only the close
-// of the pod, once the issue has left the workflow, uses a confirmation. Once the issue's status
-// takes it out of the workflow, the operator's confirmation of the same pod is recorded: the
-// routes pass the workflow's rule for such a status (record.OutOfWorkflow), so the store reads the
-// issue's standing and not the stop alone.
-func TestPodReleaseConfirmationOfAPodAPauseStoppedARoleInWaitsForItsIssueToLeaveTheWorkflow(t *testing.T) {
+// Both routes keep valid consent and warn without changing the records body. Each can be the
+// first writer or a repeat, including a repeat after a stop was recorded. Leaving the workflow
+// removes the warning without changing the original record.
+func TestPodReleaseConfirmationWarnsForPauseStoppedPodsWithoutChangingTheRecord(t *testing.T) {
 	t.Parallel()
-	h := newPodReleaseHarness(t)
-	const issue = "LEGION-208"
-	at := time.Now().UTC().Truncate(time.Microsecond)
-	seedTree(t, h, issue)
-	h.runtime.ScriptIssuePod(issue, "pod-a")
-	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at)
-	stopRoleInPod(t, h, issue, "pod-a", at.Add(time.Minute))
-	confirmations := func() int {
-		t.Helper()
-		records, err := h.store.WorkspaceReleaseRecords(context.Background(), testProject, issue)
-		if err != nil {
-			t.Fatalf("read the records of %s: %v", issue, err)
-		}
-		return len(records.Confirmations)
-	}
-	operatorRequest := OperatorPodReleaseConfirmationRequest{Issue: issue, PodUID: "pod-a", Reason: "The operator lets the workspace go."}
-
-	for name, recorder := range map[string]*httptest.ResponseRecorder{
-		"the controller's": h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
-			GrantID: h.controllerSession(), Issue: issue, PodUID: "pod-a",
-			Reason: "The person answered the ask and lets the workspace go.", ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7",
-		}, nil),
-		"the operator's": h.operator(http.MethodPost, operatorPodReleaseConfirmationRoute, operatorRequest),
-	} {
-		text := refused(t, recorder, http.StatusConflict, podPauseStopped)
-		for _, want := range []string{"pod-a", issue, "is still in the workflow", "Only the close of the pod, once " + issue + " has left the workflow, uses one"} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s refusal says %q, want it to say %q", name, text, want)
+	for _, controllerFirst := range []bool{false, true} {
+		for _, stopAfterFirst := range []bool{false, true} {
+			name := "operator_first"
+			if controllerFirst {
+				name = "controller_first"
 			}
+			if stopAfterFirst {
+				name += "/stop_after_confirmation"
+			} else {
+				name += "/stop_before_confirmation"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				h := newPodReleaseHarness(t)
+				const issue = "LEGION-208"
+				at := time.Now().UTC().Truncate(time.Microsecond)
+				seedTree(t, h, issue)
+				h.runtime.ScriptIssuePod(issue, "pod-a")
+				declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at)
+				grant := h.controllerSession()
+				post := func(controller bool) *httptest.ResponseRecorder {
+					if controller {
+						return h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
+							GrantID: grant, Issue: issue, PodUID: "pod-a", Reason: "The person lets the workspace go.",
+							ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7",
+						}, nil)
+					}
+					return h.operator(http.MethodPost, operatorPodReleaseConfirmationRoute,
+						OperatorPodReleaseConfirmationRequest{Issue: issue, PodUID: "pod-a", Reason: "The operator lets the workspace go."})
+				}
+				if !stopAfterFirst {
+					stopRoleInPod(t, h, issue, "pod-a", at.Add(time.Minute))
+				}
+				requireWarning := func(response *httptest.ResponseRecorder) {
+					t.Helper()
+					warnings := response.Header().Values(PodReleaseWarningHeader)
+					if len(warnings) != 1 || warnings[0] == "" {
+						t.Fatalf("warning headers = %q, want exactly one nonempty warning", warnings)
+					}
+					warning := warnings[0]
+					// Go writes header bytes verbatim, but fetch decodes them as Latin-1.
+					// Printable ASCII keeps one line with the same text in both clients.
+					for i := range len(warning) {
+						if warning[i] < ' ' || warning[i] > '~' {
+							t.Fatalf("warning header byte %d = %#x, want printable ASCII on one line: %q", i, warning[i], warning)
+						}
+					}
+					for _, part := range []string{"pod-a", issue, "recorded pause stop", "workflow", "retro",
+						"Idle release", "update round", "launch", "cannot use this confirmation", "left-pod close",
+						"has left the workflow", "no retro holds the pod", "docs/kubernetes.md",
+						"Carrying unpushed work out of an issue's pod"} {
+						if !strings.Contains(warning, part) {
+							t.Errorf("warning %q lacks the required restriction or remedy %q", warning, part)
+						}
+					}
+				}
+				var original PodReleaseConfirmationView
+				for i, controller := range []bool{controllerFirst, !controllerFirst, controllerFirst} {
+					if i == 1 && stopAfterFirst {
+						stopRoleInPod(t, h, issue, "pod-a", at.Add(time.Minute))
+					}
+					response := post(controller)
+					readPreWarningPodReleaseRecords(t, response)
+					view := confirmed(t, response)
+					if len(view.Confirmations) != 1 {
+						t.Fatalf("request %d answered %+v, want one confirmation", i, view.Confirmations)
+					}
+					if i == 0 {
+						original = view.Confirmations[0]
+						if original.ID == 0 || original.ConfirmedAt.IsZero() {
+							t.Fatalf("the first record = %+v, want a saved identity and time", original)
+						}
+					} else if !reflect.DeepEqual(view.Confirmations[0], original) {
+						t.Fatalf("request %d answered %+v, want the original record unchanged: %+v", i, view.Confirmations[0], original)
+					}
+					warnings := response.Header().Values(PodReleaseWarningHeader)
+					if i == 0 && stopAfterFirst {
+						if len(warnings) != 0 {
+							t.Fatalf("the confirmation before the stop has warnings %q, want none", warnings)
+						}
+					} else {
+						requireWarning(response)
+					}
+				}
+				warned := 3
+				recorded := 1
+				if stopAfterFirst {
+					warned, recorded = 2, 0
+				}
+				identity := []string{"would refuse a confirmation", "code=" + podPauseStopped, "issue=" + issue,
+					"pod=pod-a", "confirmation=" + strconv.FormatInt(original.ID, 10), "warning=", "docs/kubernetes.md"}
+				if lines := h.serverLog.lines(identity...); len(lines) != warned {
+					t.Errorf("warning log lines = %q, want %d with the would-be code, issue, pod, confirmation and remedy", lines, warned)
+				}
+				if lines := h.serverLog.lines(append(identity, "recorded=true")...); len(lines) != recorded {
+					t.Errorf("new-record warning log lines = %q, want %d", lines, recorded)
+				}
+				if lines := h.serverLog.lines(append(identity, "recorded=false")...); len(lines) != warned-recorded {
+					t.Errorf("existing-record warning log lines = %q, want %d", lines, warned-recorded)
+				}
+				if _, err := h.store.Pool().Exec(context.Background(), `update issues set status = 'backlog' where key = $1`, issue); err != nil {
+					t.Fatalf("take %s out of the workflow: %v", issue, err)
+				}
+				response := post(!controllerFirst)
+				view := confirmed(t, response)
+				if len(response.Header().Values(PodReleaseWarningHeader)) != 0 || len(view.Confirmations) != 1 ||
+					!reflect.DeepEqual(view.Confirmations[0], original) {
+					t.Fatalf("the confirmation after leaving the workflow = %+v, headers %v; want the original record without a warning", view, response.Header())
+				}
+				if lines := h.serverLog.lines(identity...); len(lines) != warned {
+					t.Errorf("warning log lines after leaving the workflow = %q, want the same %d", lines, warned)
+				}
+				if _, err := h.store.Pool().Exec(context.Background(), `insert into run_retros
+					(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
+					values ($1, 1, $1, now() - interval '2 hours', now() - interval '1 hour',
+						now() - interval '1 hour', now() + interval '23 hours', 'legion-legion-legion-208-implementer')`, issue); err != nil {
+					t.Fatalf("open the retro that keeps the left pod live: %v", err)
+				}
+				for _, controller := range []bool{false, true} {
+					response := post(controller)
+					readPreWarningPodReleaseRecords(t, response)
+					view := confirmed(t, response)
+					requireWarning(response)
+					if len(view.Confirmations) != 1 || !reflect.DeepEqual(view.Confirmations[0], original) {
+						t.Fatalf("the confirmation while a retro holds the left pod = %+v; want the original record unchanged", view)
+					}
+				}
+				if lines := h.serverLog.lines(append(identity, "recorded=false")...); len(lines) != warned-recorded+2 {
+					t.Errorf("existing-record warning log lines after the retro holds the pod = %q, want %d", lines, warned-recorded+2)
+				}
+			})
 		}
 	}
-	if got := confirmations(); got != 0 {
-		t.Fatalf("the confirmations after the refusals = %d, want none", got)
-	}
-	if lines := h.serverLog.lines("refused a confirmation", "code="+podPauseStopped, "pod=pod-a"); len(lines) != 2 {
-		t.Errorf("the log lines of the refusals = %q, want one for each route naming the code and the pod", lines)
-	}
+}
 
-	if _, err := h.store.Pool().Exec(context.Background(), `update issues set status = 'backlog' where key = $1`, issue); err != nil {
-		t.Fatalf("take %s out of the workflow: %v", issue, err)
-	}
-	view := confirmed(t, h.operator(http.MethodPost, operatorPodReleaseConfirmationRoute, operatorRequest))
-	if len(view.Confirmations) != 1 || view.Confirmations[0].PodUID != "pod-a" {
-		t.Fatalf("the operator's confirmation once %s left the workflow answered %+v, want the one confirmation of pod-a", issue, view.Confirmations)
+// A stop that would warn never converts an invalid request to success. Both HTTP handlers keep
+// missing consent, the current-pod check, no-reader evidence, retained work and active-turn
+// refusals, and emit neither a warning header nor a would-be refusal log for them.
+func TestPodReleasePauseStopWarningsDoNotMaskConfirmationRefusals(t *testing.T) {
+	t.Parallel()
+	for _, operator := range []bool{false, true} {
+		route := "controller"
+		if operator {
+			route = "operator"
+		}
+		for _, tc := range []struct {
+			name   string
+			status int
+			code   string
+		}{
+			{name: "missing_consent", status: http.StatusBadRequest, code: "MISSING_FIELD"},
+			{name: "wrong_pod", status: http.StatusConflict, code: podUIDMismatch},
+			{name: "no_observation", status: http.StatusConflict, code: podNotNoReader},
+			{name: "retained_work", status: http.StatusConflict, code: podNotNoReader},
+			{name: "active_turn", status: http.StatusConflict, code: podInTurn},
+		} {
+			t.Run(route+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				h := newPodReleaseHarness(t)
+				const issue = "LEGION-208"
+				at := time.Now().UTC().Truncate(time.Microsecond)
+				architect := treeArchitect(t, h)
+				machine, ok := h.supervisor.Machine(architect.token)
+				if !ok {
+					t.Fatalf("no machine for %s", architect.token)
+				}
+				if tc.name != "active_turn" {
+					if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: architect.token}); err != nil {
+						t.Fatalf("end the architect's turn: %v", err)
+					}
+				}
+				h.runtime.ScriptIssuePod(issue, "pod-a")
+				if tc.name != "no_observation" {
+					declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at)
+				}
+				stopRoleInPod(t, h, issue, "pod-a", at.Add(time.Minute))
+				switch tc.name {
+				case "wrong_pod":
+					h.runtime.ScriptIssuePod(issue, "pod-b")
+				case "retained_work":
+					declinePod(t, h, issue, "pod-a", pods.DeclineUnpushedWork, at.Add(2*time.Minute))
+					declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at.Add(3*time.Minute))
+				}
+				reason := "The person lets the workspace go."
+				if tc.name == "missing_consent" {
+					reason = " "
+				}
+				var response *httptest.ResponseRecorder
+				if operator {
+					response = h.operator(http.MethodPost, operatorPodReleaseConfirmationRoute,
+						OperatorPodReleaseConfirmationRequest{Issue: issue, PodUID: "pod-a", Reason: reason})
+				} else {
+					response = h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
+						GrantID: h.controllerSession(), Issue: issue, PodUID: "pod-a", Reason: reason,
+						ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7",
+					}, nil)
+				}
+				refused(t, response, tc.status, tc.code)
+				if warnings := response.Header().Values(PodReleaseWarningHeader); len(warnings) != 0 {
+					t.Errorf("the refused request has warning headers %q, want none", warnings)
+				}
+				if lines := h.serverLog.lines("would refuse a confirmation", "code="+podPauseStopped); len(lines) != 0 {
+					t.Errorf("the refused request logged warning-success: %q", lines)
+				}
+				records, err := h.store.WorkspaceReleaseRecords(context.Background(), testProject, issue)
+				if err != nil || len(records.Confirmations) != 0 {
+					t.Fatalf("the records after refusal = %+v, %v; want no confirmation", records, err)
+				}
+			})
+		}
 	}
 }
 

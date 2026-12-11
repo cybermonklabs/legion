@@ -1,7 +1,9 @@
 kind: Changed
 body: |-
-  Daemon API contract entry `20261211012043` (`pause-stopped-pod-confirmation`): both routes that record a person's confirmation that the workspace of an issue pod no path can read may go refuse, with 409 `POD_PAUSE_STOPPED`, a pod covered by a recorded pause stop while the workflow or a retro keeps it live.
-  A newly recorded pause stop can also refuse a repeated request for the same pod and fence, without changing the original confirmation.
+  Daemon API contract entry `20261211012043` (`pause-stopped-pod-confirmation`): both confirmation routes warn when a recorded pause stop covers the pod while the workflow or a retro keeps it live.
+  They still record or return the confirmation with HTTP success, and log the would-be `POD_PAUSE_STOPPED` refusal.
+  The `Legion-Pod-Release-Warning` HTTP header carries the warning without changing the success body, which older strict clients still read.
+  A repeated valid request returns the original confirmation and the applicable warning again.
   Adds the entry fixture `fixtures/daemon-api/contracts/20261211012043_pause-stopped-pod-confirmation.json`. No request or answer shape changes.
 time: 2026-12-11T01:32:00Z
 custom:

@@ -480,7 +480,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly suspendAgent: (body: object) => Promise<unknown>;
     readonly resumeAgent: (body: object) => Promise<unknown>;
     readonly issuePodUpdate: (body: object) => Promise<unknown>;
-    readonly podReleaseConfirmation: (body: object) => Promise<unknown>;
     readonly projectPause: (body: object) => Promise<unknown>;
     readonly projectResume: (body: object) => Promise<unknown>;
     readonly intakeReplay: (body: object) => Promise<unknown>;
@@ -587,22 +586,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/issues/pod-update",
       { grantId: "grant-208", issue: "LEGION-209" },
       "issue-pod-update.json",
-    ],
-    // The controller's confirm_pod_release: a person's confirmation that the workspace of an issue
-    // pod no path can read may go, with the person and the reference to their answer. The daemon
-    // answers the issue's records, the confirmation among them.
-    [
-      "podReleaseConfirmation",
-      "/legion/v1/issues/pod-release-confirmation",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        podUid: "pod-a",
-        reason: "The person answered the ask and lets the workspace go.",
-        confirmedBy: "a person",
-        source: "dispatch://ACME-1115/ask/7",
-      },
-      "pod-release-confirmation.json",
     ],
     // The controller's pause and resume name no project: the daemon pauses its own. Each
     // answers the pause as the daemon's golden wrote it, the resume with how many held rows it
@@ -729,6 +712,69 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       body,
     });
   }
+});
+
+test("pod release confirmations keep validated records separate from the warning header without retry", async () => {
+  const records = daemonFixture("pod-release-confirmation.json");
+  const input = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    podUid: "pod-a",
+    reason: "The person answered the ask and lets the workspace go.",
+    confirmedBy: "a person",
+    source: "dispatch://ACME-1115/ask/7",
+  };
+  for (const warning of [undefined, "A recorded pause stop covers pod-a. Preserve its work."]) {
+    const { fetch, requests } = daemon(() =>
+      Response.json(
+        { ...records, futureField: true },
+        {
+          headers:
+            warning === undefined ? {} : { [legionApi.LEGION_POD_RELEASE_WARNING_HEADER]: warning },
+        }
+      )
+    );
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch,
+    });
+    await expect(client.podReleaseConfirmation(input)).resolves.toEqual({ records, warning });
+    expect(requests).toEqual([
+      {
+        method: "POST",
+        url: "http://daemon.test/legion/v1/issues/pod-release-confirmation",
+        body: input,
+      },
+    ]);
+  }
+
+  const headers = { [legionApi.LEGION_POD_RELEASE_WARNING_HEADER]: "Preserve its work." };
+  const malformed = daemon(() =>
+    Response.json({ ...records, confirmations: "not an array" }, { headers })
+  );
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: malformed.fetch,
+  });
+  await expect(client.podReleaseConfirmation(input)).rejects.toBeInstanceOf(LegionDaemonContractError);
+  expect(malformed.requests).toHaveLength(1);
+
+  const refusing = daemon(() =>
+    Response.json(
+      { code: "POD_IN_TURN", error: "A role of LEGION-208 is in a turn. Nothing is recorded." },
+      { status: 409, headers }
+    )
+  );
+  const refused = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: refusing.fetch,
+  });
+  await expect(refused.podReleaseConfirmation(input)).rejects.toMatchObject({
+    status: 409,
+    code: "POD_IN_TURN",
+    detail: "A role of LEGION-208 is in a turn. Nothing is recorded.",
+  });
+  expect(refusing.requests).toHaveLength(1);
 });
 
 test("a workflow refusal surfaces its stable code and message", async () => {
@@ -1775,13 +1821,19 @@ function once<T>(compute: () => T): () => T {
 // field no plugin code reads is optional here.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** The four helpers of `daemon-client.ts` that read an answer: `read` and `post` parse a success
- * body, `acknowledge` parses no schema at all and accepts only the empty 204, and `parseBody` is
- * what `call` runs over an answer that is not a success. A call of one of them is a parse site.
+/** The helpers of `daemon-client.ts` that read an answer: `read`, `readWithHeaders` and `post`
+ * parse a success body, `acknowledge` parses no schema at all and accepts only the empty 204, and
+ * `parseBody` is what `call` runs over an answer that is not a success. Each call is a parse site.
  * `call` is not among them: `daemonContract()` reaches the daemon through `call` and reads the
  * stated contract off the header, parsing no schema, so it is no parse site and the table owes
  * it no row. */
-const PARSE_HELPERS = new Set(["read", "post", "acknowledge", "parseBody"]);
+const PARSE_HELPERS: Record<string, true> = {
+  read: true,
+  readWithHeaders: true,
+  post: true,
+  acknowledge: true,
+  parseBody: true,
+};
 
 /** One call of one of those helpers: the schema identifier it names (`undefined` at an
  * `acknowledge`, which names none), the route the answer is parsed on (`undefined` at the
@@ -1857,10 +1909,10 @@ function siteOfCall(
 
 /** Every parse site of the client's source, and the calls this pass refuses to read.
  *
- * A call standing inside the declaration of one of the four helpers is no site: there the
- * schema and the path are that helper's own parameters, named by the call that reached it, and
- * the site is that call. Every other call of one of the four is read or refused — the census
- * fails closed, naming a call whose schema is no plain identifier or whose path it cannot read
+ * A call standing inside one of those helpers' declarations is no site: there the schema and
+ * the path are that helper's own parameters, named by the call that reached it, and the site is
+ * that call. Every other call of one of them is read or refused — the census fails closed, naming
+ * a call whose schema is no plain identifier or whose path it cannot read
  * as a literal rather than passing it over. */
 function parseSites(source: ts.SourceFile): {
   readonly sites: readonly ParseSite[];
@@ -1873,13 +1925,13 @@ function parseSites(source: ts.SourceFile): {
       (ts.isVariableDeclaration(node) || ts.isFunctionDeclaration(node)) &&
       node.name !== undefined &&
       ts.isIdentifier(node.name) &&
-      PARSE_HELPERS.has(node.name.text);
+      PARSE_HELPERS[node.name.text] === true;
     const inside = insideHelper || declaresHelper;
     if (
       !inside &&
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
-      PARSE_HELPERS.has(node.expression.text)
+      PARSE_HELPERS[node.expression.text] === true
     ) {
       const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
       const read = siteOfCall(node.expression.text, node.arguments, `daemon-client.ts:${line}`);

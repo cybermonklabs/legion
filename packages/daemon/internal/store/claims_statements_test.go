@@ -597,7 +597,7 @@ func fixtureRows(t *testing.T) []planRow {
 		// No claim of planIssue records a process, so the call reads the issue's claims once and
 		// records the confirmation.
 		one("internal/store Store.ConfirmPodRelease 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
-			_, _, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
+			_, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
 				By: PauseActor{Kind: PauseByOperator}, Reason: "the plan rows"})
 			return err
 		}),

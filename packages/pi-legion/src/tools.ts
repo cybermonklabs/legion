@@ -1211,16 +1211,17 @@ export function createLegionTool(deps: {
         "It refuses a pod unless the daemon keeps that pod because no reader can read it (POD_NOT_NO_READER). " +
         "It also refuses with POD_NOT_NO_READER while the decline keeps work that an earlier read of that pod found. " +
         "A role must push that work, and a later read must find it gone. " +
-        "It refuses a pod covered by a recorded pause stop while the workflow or a retro keeps the pod live (POD_PAUSE_STOPPED). " +
-        "A stop still owed by a machine does not trigger that refusal, but no idle release, update round or launch uses its confirmation. " +
-        "Confirm a covered pod for its left-pod close only after it has left the workflow and no retro holds it. " +
+        "A recorded pause stop that covers the pod while the workflow or a retro keeps it live adds a visible warning, not a refusal. " +
+        "A stop still owed by a machine does not trigger the warning; neither kind lets idle release, an update round or a launch use the confirmation. " +
+        "Only a later left-pod close may use it once the issue has left the workflow and no retro holds the pod. " +
+        "To preserve work, follow docs/kubernetes.md, \"Carrying unpushed work out of an issue's pod\". " +
         "It refuses a request while a role of the issue is in a turn (POD_IN_TURN). Confirm once no role of the issue is in a turn. " +
         "It refuses a request that lacks a field the record needs (MISSING_FIELD). " +
         "It refuses an issue of another project (ISSUE_OF_ANOTHER_PROJECT) and a key that is no issue key (INVALID_ISSUE). " +
         "It refuses a request while the runtime cannot say which pod the issue has now (POD_UNREAD). Ask again later. " +
         "The answer is the issue's records: each read that found no reader, with its notices, and each confirmation. " +
-        "The same request for the same pod and fence answers the same record only if the refusal checks still pass. " +
-        "A pause stop recorded since the first request can refuse a repeat with POD_PAUSE_STOPPED and leave the original record unchanged. " +
+        "The same request for the same pod and fence answers the original record if the refusal checks still pass, with any applicable warning again. " +
+        "A pause stop recorded since the first request adds that warning without changing the original record. " +
         "A later start or turn of a role of the issue ends the confirmation. " +
         "After that, confirm again only on a person's Done that covers the work written since. " +
         "The operation stops no role and ends no turn. " +
@@ -1481,7 +1482,10 @@ export function createLegionTool(deps: {
             };
             const { grantId } = await controllerGrant(active.sessionID);
             try {
-              return jsonSuccess(await client.podReleaseConfirmation({ grantId, ...request }));
+              const { records, warning } = await client.podReleaseConfirmation({ grantId, ...request });
+              return warning === undefined
+                ? jsonSuccess(records)
+                : toolSuccess(`Warning: ${warning}\n\n${JSON.stringify(records)}`, records);
             } catch (error) {
               if (
                 error instanceof LegionDaemonApiError &&

@@ -80,8 +80,7 @@ var noReaderStepLinks = []string{"“A pod no reader can read” in docs/kuberne
 //     pod in "the day's report", has the controller "read its observation again" while the pod
 //     stays, and has it ask the person on that read only where it "opened no ask about pod
 //     <pod>"; the controller's copy also confirms with confirm_pod_release of the pod under the
-//     rule that a later start or turn ends a confirmation, and confirms again after a refusal
-//     POD_PAUSE_STOPPED only once the issue has left the workflow;
+//     rule that a later start or turn ends a confirmation;
 //   - where no shim was asked, the architect's copy asks no person and asks the controller, in a
 //     Dispatch comment on the issue, to resume a role; the controller's copy starts one with
 //     resume_agent, reads lastEvidence, and only then opens the ask "Pod release of <issue>", has
@@ -117,7 +116,7 @@ func wantNoReaderSteps(t *testing.T, architect, controller, issue, pod string, s
 		}
 	}
 	ask, comment := "Pod release of "+issue, "Dispatch comment on "+issue
-	confirms := []string{"confirm_pod_release", "pod_uid " + pod, "start or turn", "refuses the pod with POD_PAUSE_STOPPED"}
+	confirms := []string{"confirm_pod_release", "pod_uid " + pod, "start or turn"}
 	daily := []string{"the day's report", "read its observation again", "opened no ask about pod " + pod}
 	push := []string{"push that work to legion/" + issue, "“Carrying unpushed work out of an issue's pod” in docs/kubernetes.md"}
 	covered := []string{"no person's confirmation lets the idle release, an update round or a launch delete this disk",
@@ -149,8 +148,7 @@ func wantNoReaderSteps(t *testing.T, architect, controller, issue, pod string, s
 		carries("controller", controller, append(covered, push[1])...)
 		lacks("architect", architect, ask, push[0])
 		lacks("controller", controller, push[0])
-		carries("controller", controller, append([]string{"while " + issue + " is in the workflow", issue + " has left the workflow", ask,
-			"confirm_pod_release refuses this pod while " + issue + " is in the workflow"}, confirms...)...)
+		carries("controller", controller, append([]string{"while " + issue + " is in the workflow", issue + " has left the workflow", ask}, confirms...)...)
 		carries("controller", controller, daily...)
 	case noReaderStopCoveredWork:
 		carries("architect", architect, append(append(covered, push...), comment)...)
@@ -614,7 +612,7 @@ func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 		}
 	}
 	wantNoReaderSteps(t, told[0].Reason, told[1].Reason, rig.issue.Key, readerPod, noReaderKeptWork)
-	if confirmed, _, err := rig.st.ConfirmPodRelease(ctx, "legion", store.PodReleaseRequest{Issue: rig.issue.Key, PodUID: readerPod,
+	if confirmed, err := rig.st.ConfirmPodRelease(ctx, "legion", store.PodReleaseRequest{Issue: rig.issue.Key, PodUID: readerPod,
 		By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "The operator lets the workspace go."}); !errors.Is(err, store.ErrPodReleaseNotNoReader) {
 		t.Fatalf("the confirmation of %s = %+v, %v; want it refused with %v while the decline keeps C", readerPod, confirmed, err, store.ErrPodReleaseNotNoReader)
 	}
@@ -784,9 +782,9 @@ func TestANoReaderReadOfAPodAStopCoversSaysNoConfirmationLetsItGo(t *testing.T) 
 // store/workspace_release.go), so the steps of a refusal would send a person to answer `Done`, and
 // the controller to confirm, for an act the store refuses. A stop of a project's pause that covers
 // the pod comes before a refusal and an unasked read: no confirmation lets the idle release, an
-// update round or a launch take such a pod, and the store refuses one while the issue is in the
-// workflow (store.ErrPodReleasePauseStopped), so its copies ask no person then. Where such a stop
-// covers a pod whose decline keeps work, the copies say both: a role pushes the work, as for kept
+// update round or a launch take such a pod, so its copies ask no person while the workflow or a
+// retro needs it. Where such a stop covers a pod whose decline keeps work, the copies say both:
+// a role pushes the work, as for kept
 // work, and no confirmation lets those acts take the pod (noReaderStopCoveredWork). Each row holds
 // the case and both copies' steps (wantNoReaderSteps), so a swap of two cases fails both the case
 // and the text of a row.
