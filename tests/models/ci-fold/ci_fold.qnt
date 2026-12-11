@@ -202,12 +202,13 @@ module ci_fold {
     else held
   }
 
-  // A full source observation or read confirms held fields once. Older input confirms nothing.
+  // Newer source input and reads confirm held fields; an equal webhook confirms only a display.
   // A conflicting completion retains the first source conclusion, unresolved, until a covering read.
   pure def takeRun(held: Run, incoming: Incoming, at: int): Run = {
     val taken = takeSource(held, incoming, at)
     val order = compareRun(held, incoming)
     if (incoming.status == ABSENT or order == OLDER) taken
+    else if (order == EQUAL and incoming.read == 0 and held.provenance == 0) taken
     else if (order == NEWER or order == EQUAL) {
       val confirmed = if (held.held and incoming.read > 0 and incoming.status == COMPLETED)
         { ...taken, read: incoming.read } else taken
@@ -1825,28 +1826,68 @@ module ci_fold {
         and record.runs.get(1).guard == 4 and record.runs.get(2).guard == 0
         and neverBackward and settlementGroupsSafe)
 
-  // A sparse legacy completion advances working source state after a revision carried queued.
-  // Both revisions keep the full queued row while held; full confirmation carries completed once.
+  // A sparse legacy completion retains a published full in-progress row. Equal webhooks and
+  // duplicates commit nothing; an equal read begun below the sparse boundary supplies the full row.
   run aCarriedRevisionRunStaysVisibleUnderASparseLegacyUpdateTest =
     init
-      .then(recreate(QUEUED_1))
+      .then(advance(1))
+      .then(recreate({ id: 1, status: IN_PROGRESS, conclusion: NONE }))
       .then(publishRevision)
-      .expect(sender.published.seq == 1 and sender.published.text.runs.get(1).status == QUEUED)
+      .expect(seq == 1 and sender.published.seq == 1 and sender.owed.length() == 0
+        and record.runs.get(1).status == IN_PROGRESS and record.runs.get(1).conclusion == NONE
+        and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0
+        and record.runs.get(1).full == { status: IN_PROGRESS, conclusion: NONE, unresolved: false }
+        and sender.published.text == text(record) and record.readAsked and not(record.complete) and neverBackward)
       .then(advance(1))
-      .then(advance(1))
+      .then(startRead)
       .then(legacyWrite(1, completed(1, SUCCESS)))
       .then(observe(QUEUED_1))
-      .expect(seq == 2 and record.runs.get(1).status == COMPLETED
-        and record.runs.get(1).held and record.runs.get(1).provenance == 0 and sourceNeverAhead
-        and sender.owed[0].text.runs.get(1).status == QUEUED and neverBackward)
+      .expect(seq == 2 and record.runs.get(1).seq == 2 and record.runs.get(1).read == 0
+        and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
+        and not(record.runs.get(1).unresolved) and record.runs.get(1).guard == 0
+        and record.runs.get(1).held and record.runs.get(1).provenance == 0
+        and record.runs.get(1).full == { status: IN_PROGRESS, conclusion: NONE, unresolved: false }
+        and text(record) == sender.published.text
+        and sender.owed.length() == 1 and sender.owed[0].seq == 2 and sender.owed[0].text == text(record)
+        and reads.pending == Set({ time: 1, boundary: 1, answer: github.runs })
+        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward)
       .then(publishRevision)
-      .expect(sender.published.seq == 2 and sender.published.text.runs.get(1).status == QUEUED)
+      .expect(seq == 2 and sender.published.seq == 2 and sender.owed.length() == 0
+        and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
+        and record.runs.get(1).held and record.runs.get(1).provenance == 0
+        and record.runs.get(1).full == { status: IN_PROGRESS, conclusion: NONE, unresolved: false }
+        and sender.published.text == text(record) and record.readAsked and not(record.complete) and neverBackward)
       .then(observe(completed(1, SUCCESS)))
-      .expect(seq == 3 and record.runs.get(1).status == COMPLETED
+      .expect(seq == 2 and record.runs.get(1).seq == 2 and record.runs.get(1).read == 0
+        and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
+        and not(record.runs.get(1).unresolved) and record.runs.get(1).guard == 0
+        and record.runs.get(1).held and record.runs.get(1).provenance == 0
+        and record.runs.get(1).full == { status: IN_PROGRESS, conclusion: NONE, unresolved: false }
+        and sender.owed.length() == 0 and sender.published.seq == 2 and sender.published.text == text(record)
+        and reads.pending == Set({ time: 1, boundary: 1, answer: github.runs })
+        and record.readAsked and not(record.complete) and neverBackward)
+      .then(observe(completed(1, SUCCESS)))
+      .expect(seq == 2 and record.runs.get(1).seq == 2 and record.runs.get(1).read == 0
+        and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
+        and not(record.runs.get(1).unresolved) and record.runs.get(1).guard == 0
+        and record.runs.get(1).held and record.runs.get(1).provenance == 0
+        and record.runs.get(1).full == { status: IN_PROGRESS, conclusion: NONE, unresolved: false }
+        and sender.owed.length() == 0 and sender.published.seq == 2 and sender.published.text == text(record)
+        and reads.pending == Set({ time: 1, boundary: 1, answer: github.runs })
+        and compareRun(record.runs.get(1), { status: COMPLETED, conclusion: SUCCESS, read: 1, boundary: 1 }) == EQUAL
+        and record.readAsked and not(record.complete) and neverBackward and settlementGroupsSafe)
+      .then(answerReadOf(1))
+      .expect(seq == 3 and record.runs.get(1).seq == 2 and record.runs.get(1).read == 1
+        and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
+        and not(record.runs.get(1).unresolved) and record.runs.get(1).guard == 0
         and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0
-        and sender.owed[0].text.runs.get(1).status == COMPLETED and neverBackward)
-      .then(observe(completed(1, SUCCESS)))
-      .expect(seq == 3 and neverBackward and settlementGroupsSafe)
+        and record.runs.get(1).full == { status: COMPLETED, conclusion: SUCCESS, unresolved: false }
+        and text(record).runs.get(1) == record.runs.get(1).full and text(record).named == 1
+        and sender.owed.length() == 1 and sender.owed[0].seq == 3 and sender.owed[0].text == text(record)
+        and sender.published.seq == 2
+        and sender.published.text.runs.get(1) == { status: IN_PROGRESS, conclusion: NONE, unresolved: false }
+        and reads.pending == Set() and record.complete and not(record.readAsked)
+        and sourceNeverAhead and neverBackward and settlementGroupsSafe)
 
   // Genuine sparse completed-with-conclusion facts advance source order even while full fields
   // are held. The prior full queued row remains visible to revisions.
@@ -1865,61 +1906,116 @@ module ci_fold {
       .expect(seq == 2 and settlements.get(1).published.entry == { id: 1, conclusion: SUCCESS, unresolved: false }
         and sourceNeverAhead and settlementGroupsSafe and neverBackward)
 
-  // Dropping ext carries no source progress, even when the marker is gone on the next bridge.
-  // After expiry the unknown display retains its earliest lower-bound provenance until confirmed.
+  // Dropping ext carries no source progress. A genuine sparse queued source stays held with no
+  // prior full row; after expiry the carried display is unconfirmed until the qualifying read.
   run aCarryOfAMaskedEntryIsNotGenuineProgressTest =
     init
       .then(legacyWrite(1, QUEUED_1))
+      .expect(seq == 0 and not(record.present) and record.runs.get(1) == NOT_HELD
+        and text(record).named == 0 and text(record).runs.get(1) == NO_RUN_TEXT
+        and sender.owed.length() == 0 and not(record.readAsked) and settlements.get(1).generation == 1)
       .then(recreate(QUEUED_1))
-      .expect(seq == 1 and projections.get(1).status == IN_PROGRESS and settlements.get(1).generation == 2)
+      .expect(seq == 1 and projections.get(1).status == IN_PROGRESS and settlements.get(1).generation == 2
+        and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
+        and record.runs.get(1).held and record.runs.get(1).provenance == 0 and record.runs.get(1).guard == 1
+        and record.runs.get(1).full == NO_RUN_TEXT and text(record).named == 0
+        and sender.owed.length() == 1 and sender.owed[0].seq == 1 and sender.owed[0].text == text(record)
+        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward)
       .then(legacyCarryMasked(1))
       .expect(seq == 1 and projections.get(1).legacy and projections.get(1).status == IN_PROGRESS
         and settlements.get(1).generation == 2 and record.runs.get(1).status == QUEUED
-        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and sourceNeverAhead)
+        and record.runs.get(1).conclusion == NONE and record.runs.get(1).provenance == 0
+        and record.runs.get(1).held and record.runs.get(1).guard == 1
+        and record.runs.get(1).full == NO_RUN_TEXT and text(record).named == 0
+        and sender.owed.length() == 1 and sender.owed[0].seq == 1 and sender.owed[0].text == text(record)
+        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward)
       .then(observe(QUEUED_1))
       .expect(seq == 1 and settlements.get(1).generation == 2
-        and record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 0
-        and not(record.runs.get(1).held) and sourceNeverAhead and neverBackward)
+        and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
+        and record.runs.get(1).provenance == 0 and record.runs.get(1).held and record.runs.get(1).guard == 1
+        and record.runs.get(1).full == NO_RUN_TEXT and text(record).named == 0
+        and sender.owed.length() == 1 and sender.owed[0].seq == 1 and sender.owed[0].text == text(record)
+        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward)
+      .then(advance(1))
+      .then(advance(1))
+      .then(legacyWrite(1, completed(1, SUCCESS)))
+      .then(observe(completed(1, SUCCESS)))
+      .expect(seq == 2 and record.runs.get(1).seq == 2 and record.runs.get(1).read == 0
+        and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
+        and record.runs.get(1).provenance == 0 and record.runs.get(1).held
+        and record.runs.get(1).guard == 1 and record.runs.get(1).unresolved
+        and record.runs.get(1).full == NO_RUN_TEXT and text(record).named == 0
+        and sender.owed.length() == 2 and sender.owed[1].seq == 2 and sender.owed[1].text == text(record)
+        and projections.get(1).status == IN_PROGRESS and projections.get(1).guarded
+        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward and settlementGroupsSafe)
       .then(legacyCarryMasked(1))
       .then(expire)
       .then(startRead)
       .then(answerUnreadableOf(1))
-      .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 2
-        and record.runs.get(1).held and text(record).runs.get(1).status == ABSENT and sourceNeverAhead)
+      .expect(seq == 3 and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
+        and record.runs.get(1).provenance == 3 and record.runs.get(1).held and record.runs.get(1).guard == 3
+        and record.runs.get(1).full == NO_RUN_TEXT and text(record).named == 0
+        and sender.owed.length() == 1 and sender.owed[0].seq == 3 and sender.owed[0].text == text(record)
+        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward)
       .then(startRead)
       .then(answerReadOf(2))
-      .expect(seq == 3 and record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 0
-        and not(record.runs.get(1).held) and record.runs.get(1).guard == 0
-        and text(record).runs.get(1).status == QUEUED and sourceNeverAhead and neverBackward)
-      .then(observe(QUEUED_1))
-      .then(observe(QUEUED_1))
-      .expect(seq == 3 and not(record.readAsked) and sourceNeverAhead and settlementGroupsSafe and neverBackward)
+      .expect(seq == 4 and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
+        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and record.runs.get(1).guard == 0
+        and not(record.runs.get(1).unresolved) and record.runs.get(1).read == 2
+        and record.runs.get(1).full == { status: COMPLETED, conclusion: SUCCESS, unresolved: false }
+        and text(record).runs.get(1) == record.runs.get(1).full and text(record).named == 1
+        and sender.owed.length() == 2 and sender.owed[1].seq == 4 and sender.owed[1].text == text(record)
+        and record.complete and not(record.readAsked) and sourceNeverAhead and neverBackward)
+      .then(observe(completed(1, SUCCESS)))
+      .expect(seq == 4 and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
+        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and record.runs.get(1).guard == 0
+        and record.runs.get(1).full == { status: COMPLETED, conclusion: SUCCESS, unresolved: false }
+        and text(record).runs.get(1) == record.runs.get(1).full and text(record).named == 1
+        and sender.owed.length() == 2 and sender.owed[1].seq == 4 and sender.owed[1].text == text(record)
+        and record.complete and not(record.readAsked) and sourceNeverAhead and settlementGroupsSafe and neverBackward)
+      .then(observe(completed(1, SUCCESS)))
+      .expect(seq == 4 and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
+        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and record.runs.get(1).guard == 0
+        and record.runs.get(1).full == { status: COMPLETED, conclusion: SUCCESS, unresolved: false }
+        and text(record).runs.get(1) == record.runs.get(1).full and text(record).named == 1
+        and sender.owed.length() == 2 and sender.owed[1].seq == 4 and sender.owed[1].text == text(record)
+        and record.complete and not(record.readAsked) and sourceNeverAhead and settlementGroupsSafe and neverBackward)
 
-  // A new sparse source run is ordered but omitted from revisions until full confirmation,
-  // which commits exactly one version; duplicate confirmations commit none.
+  // An actual unconfirmed display lower bound is omitted from revisions. Its first equal source
+  // observation commits one version; duplicate observations commit none and leave the guard/read owed.
   run aProvenanceConfirmationCommitsOneVersionAndDuplicatesCommitNoneTest =
     init
-      .then(recreate(QUEUED_1))
       .then(advance(1))
-      .then(advance(1))
-      .then(rerun)
-      .then(advance(2))
-      .then(advance(2))
-      .then(legacyWrite(1, completed(2, SUCCESS)))
-      .then(publishSettlements)
-      .expect(seq == 2 and record.runs.get(2).status == COMPLETED
-        and record.runs.get(2).held and record.runs.get(2).provenance == 0
-        and sender.owed[1].text.runs.get(2).status == ABSENT
-        and sender.owed[1].text.runs.get(1).status == QUEUED and neverBackward)
-      .then(publishRevision)
-      .then(observe(completed(2, SUCCESS)))
-      .expect(seq == 3 and record.runs.get(2).status == COMPLETED
-        and not(record.runs.get(2).held) and record.runs.get(2).provenance == 0
-        and sender.owed[1].text.runs.get(2).status == COMPLETED)
-      .then(observe(completed(2, SUCCESS)))
-      .expect(seq == 3 and neverBackward and settlementGroupsSafe)
-      .then(observe(completed(2, SUCCESS)))
-      .expect(seq == 3 and not(record.runs.get(2).held) and record.runs.get(2).provenance == 0 and neverBackward and settlementGroupsSafe)
+      .then(legacyWrite(1, { id: 1, status: IN_PROGRESS, conclusion: NONE }))
+      .then(startRead)
+      .then(answerUnreadableOf(1))
+      .expect(seq == 1 and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
+        and record.runs.get(1).held and record.runs.get(1).provenance == 1 and record.runs.get(1).guard == 1
+        and sourceStatus(record.runs.get(1)) == ABSENT and record.runs.get(1).full == NO_RUN_TEXT
+        and text(record).named == 0 and text(record).runs.get(1) == NO_RUN_TEXT
+        and sender.owed.length() == 1 and sender.owed[0].seq == 1 and sender.owed[0].text == text(record)
+        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward)
+      .then(observe(QUEUED_1))
+      .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
+        and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0 and record.runs.get(1).guard == 1
+        and record.runs.get(1).full == { status: QUEUED, conclusion: NONE, unresolved: false }
+        and text(record).named == 1 and text(record).runs.get(1) == record.runs.get(1).full
+        and sender.owed.length() == 2 and sender.owed[1].seq == 2 and sender.owed[1].text == text(record)
+        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward and settlementGroupsSafe)
+      .then(observe(QUEUED_1))
+      .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
+        and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0 and record.runs.get(1).guard == 1
+        and record.runs.get(1).full == { status: QUEUED, conclusion: NONE, unresolved: false }
+        and text(record).named == 1 and text(record).runs.get(1) == record.runs.get(1).full
+        and sender.owed.length() == 2 and sender.owed[1].seq == 2 and sender.owed[1].text == text(record)
+        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward and settlementGroupsSafe)
+      .then(observe(QUEUED_1))
+      .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
+        and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0 and record.runs.get(1).guard == 1
+        and record.runs.get(1).full == { status: QUEUED, conclusion: NONE, unresolved: false }
+        and text(record).named == 1 and text(record).runs.get(1) == record.runs.get(1).full
+        and sender.owed.length() == 2 and sender.owed[1].seq == 2 and sender.owed[1].text == text(record)
+        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward and settlementGroupsSafe)
 
   // Active evidence restores at g+1. After expiry, Option X guards at g+1 and the qualifying
   // answer plus a real projection write completes at g+2, with no extra generations on repeats.

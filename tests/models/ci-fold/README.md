@@ -30,8 +30,10 @@ While held by a sparse update, `full` retains the whole last full source state; 
 
 `takeRun` takes full webhook observations and read answers.
 `importRun` takes genuine sparse facts; `importDisplay` imports only an unknown display lower bound.
-The first full source confirmation clears the hold and commits one version even at the same visible status and conclusion.
-Equal repeated confirmations commit none.
+For source-established sparse facts, equal webhook metadata clears no hold, changes no full row and commits no evidence version or revision; any owed read stays owed.
+An independently required guard transition keeps its existing conditions and effects.
+An accepted equal read can supply the full row even when its boundary is below the sparse commit.
+For an unconfirmed display lower bound (`provenance > 0`), the first real source observation clears the hold and commits one version; later equal source observations commit none.
 A PR-only projection write commits no evidence version.
 
 Source comparison is status first, for reads and observations alike.
@@ -219,10 +221,10 @@ A read omitting a held rerun keeps its genuine sparse source state, omits it fro
 | `aLegacyProgressEntryIsNotMistakenForAMaskTest` | An unmarked legacy in-progress entry is still a display: it changes no known source or version; a genuine source observation advances it. |
 | `aMaskedProjectionAfterExpiryAcceptsAQueuedReadTest` | A mask surviving expiry imports only a held queued lower bound, omitted from revisions until a queued read confirms it. |
 | `aLegacyCompletedEntryStillAdvancesAKnownRunTest` | A genuine sparse legacy completion still advances a known run. |
-| `aCarryOfAMaskedEntryIsNotGenuineProgressTest` | A metadata-only legacy rewrite carries a mask without supplying genuine source progress. |
+| `aCarryOfAMaskedEntryIsNotGenuineProgressTest` | Series creation commits once with a genuine sparse queued source held and no prior full row; a metadata-only mask carry and equal webhook commit nothing, but an equal guarded completion still becomes unresolved and asks a read; expiry then imports an unconfirmed display until a qualifying read. |
 | `aSharedNameMaskImportsNoSourceProgressTest` | A primary masked by another App's marker also imports no source progress after expiry. |
-| `aCarriedRevisionRunStaysVisibleUnderASparseLegacyUpdateTest` | A known run carried by a published revision remains visible at its last full source state in the next revision while a sparse legacy completion holds it. |
-| `aProvenanceConfirmationCommitsOneVersionAndDuplicatesCommitNoneTest` | An unknown held run stays omitted until its first full source confirmation, which commits once; repeated confirmations commit none. |
+| `aCarriedRevisionRunStaysVisibleUnderASparseLegacyUpdateTest` | A sparse legacy completion retains the published full in-progress row; equal full webhook metadata and its duplicate each commit 0 versions and 0 revisions and leave the hold/read owed, then an equal full read begun below the sparse boundary fills the row with 1 version and 1 revision. |
+| `aProvenanceConfirmationCommitsOneVersionAndDuplicatesCommitNoneTest` | An actual unconfirmed display lower bound (`provenance > 0`) stays absent from revision text until the first equal source observation commits 1 version and 1 revision; duplicates commit 0 while the independent guard and read obligation remain. |
 | `optionXGenerationsMatchBothEvidenceBranchesTest` | Active-evidence restore publishes at exactly `g+1`; without active evidence the guard write is `g+1`, repeats and a bare answer are stable, and completion publishes at exactly `g+2`. |
 
 No model-only trace establishes a production outcome.
