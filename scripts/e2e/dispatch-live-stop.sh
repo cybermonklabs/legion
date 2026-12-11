@@ -372,24 +372,33 @@ printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-a
 signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 root="$work/head" dispatch_identity_start
 listener_port='' dispatch_port='' old_dispatch_port=''
-start_held listener listener_port ENVOY_LISTEN_FD -- \
-  env -i PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" ENVOY_LISTEN_FD=3 ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
-  PORT='{port}' ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="live-stop-$$" NATS_URLS="$nats_url" \
-  "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
+# Each setting is a --setting, so it is the service's environment and nothing else's: its value is
+# in no process's arguments, where every user of the machine would read it (the bearer tokens, and
+# Dispatch's database password and signing key below). PORT and the two URLs holding {port} are
+# --env, which held-port.py substitutes the port into.
+listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
+  ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1
+  ENVOY_MACHINE_ID="live-stop-$$" NATS_URLS="$nats_url"
+  "${dispatch_identity_listener_env[@]}")
+setting_flags "${listener_settings[@]}"
+start_held listener listener_port ENVOY_LISTEN_FD "${setting_flags[@]}" \
+  --env 'PORT={port}' -- "$work/envoy-listener"
 envoy_url="http://127.0.0.1:$listener_port"
 until_true 60 'the listener to serve' curl -fsS --max-time 2 -H "@$work/envoy-auth-header" "$envoy_url/v1/sessions"
 dispatch_ready() {
   curl -fsS --max-time 2 "http://127.0.0.1:$1/healthz" | jq -e '.ok and .nats'
 }
 start_dispatch() {
-  start_held "$1" "$2" DISPATCH_LISTEN_FD -- \
-    env -i PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" DATABASE_URL="$database_url" \
-    DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")" DISPATCH_LISTEN_FD=3 DISPATCH_PORT='{port}' \
-    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-    DISPATCH_SERVER_URL='http://127.0.0.1:{port}' DISPATCH_SIGNING_KEY="$signing_key" \
-    DISPATCH_WEB_DIST="$work/$3/packages/dispatch/web/dist" ENVOY_URL="$envoy_url" \
-    ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" \
-    "${dispatch_identity_dispatch_env[@]}" "$work/dispatch"
+  local -a settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
+    DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")"
+    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_IDENTITY=header:X-Dispatch-User
+    DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SIGNING_KEY="$signing_key"
+    DISPATCH_WEB_DIST="$work/$3/packages/dispatch/web/dist" ENVOY_URL="$envoy_url"
+    ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url"
+    "${dispatch_identity_dispatch_env[@]}")
+  setting_flags "${settings[@]}"
+  start_held "$1" "$2" DISPATCH_LISTEN_FD "${setting_flags[@]}" \
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$work/dispatch"
   until_true 120 "$1 to serve with NATS" dispatch_ready "${!2}"
 }
 start_dispatch dispatch dispatch_port head

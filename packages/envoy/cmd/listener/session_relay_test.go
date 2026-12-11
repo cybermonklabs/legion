@@ -1952,15 +1952,13 @@ func TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamO
 	delays := recordRelayNaks(t, rig, frames)
 	awaitAckState(t, rig.consumers, sessionID, held, 0)
 
-	// The next owner's pull is open before the hand-over, as the second listener's already is
-	// when a session moves to it. That pull request is what the server delivers the naked
-	// messages into, and what the cancelled run's own pull request, left subscribed, used to
-	// take some of them away from.
+	// The next owner's pull request is waiting at the server before the hand-over, as the second
+	// listener's already is when a session moves to it: openNextOwnerPull returns once the server
+	// reports it waiting. That pull request is what the server delivers the naked messages into;
+	// the hand-over detaches the cancelled run's own pull before it naks anything, since a pull
+	// request of that run's left subscribed would take some of them away from the next owner.
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
-	if err != nil {
-		t.Fatalf("pull the session's consumer as its next owner: %v", err)
-	}
+	pull := openNextOwnerPull(t, rig.consumers, sessionID)
 	defer pull.Stop()
 	// Losing the machine's durable binding cancels the run that holds the frames
 	// (sessionRelays.stopAll), as a session moving to another listener does through
@@ -2009,26 +2007,56 @@ func requireWholeRelayHandOver(t *testing.T, rig *relayRig, sessionID string, co
 	}
 }
 
-// Hand-over returns frames stamped at the same instant in the order the relay sent them, not
-// the order their tokens happen to come out of the run's map. An open pull on the same consumer
-// sees the order of the naks; a restart at the ack floor would restore stream order itself.
-func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
-	t.Parallel()
-	rig, fake := newRelayRigOnFakeClock(t)
-	now := fake.Now()
+// openNextOwnerPull opens a pull of sessionID's consumer on consumers, the test's view of the
+// session consumers, as the listener a session moves to holds one, and returns it once the server
+// reports its request waiting: the consumer's NumWaiting counts one request more than it did
+// before the pull was opened, beside the request of the run that holds the session. Pull only
+// publishes the request. Naks of a hand-over that reach the server before the request waits leave
+// the server no waiting request with interest for the first message it redelivers, which it then
+// puts back at the tail of its redelivery queue, so the next owner would receive that message last.
+func openNextOwnerPull(t *testing.T, consumers *bus.SessionConsumers, sessionID string) *bus.SessionPull {
+	t.Helper()
+	ctx := testwait.Context(t)
+	before, err := consumers.Info(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s before its next owner pulls it: %v", sessionID, err)
+	}
+	pull, err := consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	if err != nil {
+		t.Fatalf("pull the session's consumer as its next owner: %v", err)
+	}
+	testwait.Until(t, fmt.Sprintf("the server to report the next owner's pull request on the consumer of %s waiting beside the %d waiting before it", sessionID, before.NumWaiting), func() (string, bool) {
+		info, err := consumers.Info(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		return fmt.Sprintf("NumWaiting %d", info.NumWaiting), info.NumWaiting == before.NumWaiting+1
+	})
+	return pull
+}
 
-	sessionID := "ses_relay_tied_" + id.New()
+// framesAtOneInstant is how many frames holdFramesAtOneInstant has the relay hold.
+const framesAtOneInstant = 16
+
+// holdFramesAtOneInstant registers sessionID through rig, whose relay runs on fake, stores
+// framesAtOneInstant messages for the session, and returns its stand-in, which received every one
+// and answered none, with their stream sequences in the order stored. The relay holds every one as
+// a frame stamped at fake's one instant, which nothing moves, and the helper returns once the
+// relay's pull has armed its receipt deadline (relayReceiptWait) on fake, a deadline that then
+// never passes, so the relay neither pauses nor sends anything more on its own.
+func holdFramesAtOneInstant(t *testing.T, rig *relayRig, fake *clocktest.Fake, sessionID string) (*sessionStandIn, []uint64) {
+	t.Helper()
+	now := fake.Now()
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	const held = 16
-	items := make([]contracts.Envelope, 0, held)
-	stored := make([]uint64, 0, held)
-	for range held {
+	items := make([]contracts.Envelope, 0, framesAtOneInstant)
+	stored := make([]uint64, 0, framesAtOneInstant)
+	for range framesAtOneInstant {
 		item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 		items = append(items, item)
 		stored = append(stored, seq)
 	}
-	frames := standIn.receive(t, held)
+	frames := standIn.receive(t, framesAtOneInstant)
 	requireFrames(t, frames, items...)
 	for _, sent := range frames {
 		withHeldRelayFrame(t, rig, sent, func(frame *relayFrame) {
@@ -2038,18 +2066,28 @@ func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
 		})
 	}
 	fake.AwaitArmedAt(t, "the pull's receipt deadline", now.Add(relayReceiptWait))
+	return standIn, stored
+}
+
+// Hand-over returns frames stamped at the same instant in the order the relay sent them, not
+// the order their tokens happen to come out of the run's map. The next owner's pull request on the
+// same consumer is waiting at the server before the hand-over (openNextOwnerPull), so the server
+// delivers the naked messages into it in the order of the naks; a restart at the ack floor would
+// restore stream order itself.
+func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
+	t.Parallel()
+	rig, fake := newRelayRigOnFakeClock(t)
+	sessionID := "ses_relay_tied_" + id.New()
+	_, stored := holdFramesAtOneInstant(t, rig, fake, sessionID)
 
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
-	if err != nil {
-		t.Fatalf("pull the session's consumer as its next owner: %v", err)
-	}
+	pull := openNextOwnerPull(t, rig.consumers, sessionID)
 	defer pull.Stop()
 	rig.relays.setOwned(false)
 	for i, want := range stored {
 		msg, err := pull.Next(ctx)
 		if err != nil {
-			t.Fatalf("pull returned %d of %d frames after hand-over: %v", i, held, err)
+			t.Fatalf("pull returned %d of %d frames after hand-over: %v", i, framesAtOneInstant, err)
 		}
 		if msg.StreamSeq != want {
 			t.Fatalf("frames stamped at the same instant came back out of stream order: frame %d was seq %d, want %d", i+1, msg.StreamSeq, want)
