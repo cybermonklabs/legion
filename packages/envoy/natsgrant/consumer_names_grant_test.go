@@ -44,7 +44,7 @@ func startGrantedServer(t *testing.T, users ...[]grantedUser) (*testnats.Server,
 		}
 	}
 	server, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(static...), []string{"-js"}, false)
-	admin, _ := grantedConnection(t, uri, adminSeed)
+	admin, _ := censusGrantedConnection(t, uri, adminSeed)
 	return server, uri, admin
 }
 
@@ -84,7 +84,7 @@ func TestTheMigrationNamesGrantIsLimitedToItsOwningServices(t *testing.T) {
 	const otherNames = "$JS.API.CONSUMER.NAMES.OTHER_STREAM"
 
 	for _, u := range allowed {
-		conn, errs := grantedConnection(t, uri, u.seed)
+		conn, errs := censusGrantedConnection(t, uri, u.seed)
 		answer := requestUnrefused(t, ctx, conn, errs, migrationNamesRead, []byte(`{"offset":0}`), u.name)
 		require.JSONEq(t, `{"type":"io.nats.jetstream.api.v1.consumer_names_response","total":1,"offset":0,"limit":1024,"consumers":["svc-listed"]}`, string(answer.Data),
 			"%s's page of the stream's consumer names", u.name)
@@ -94,7 +94,7 @@ func TestTheMigrationNamesGrantIsLimitedToItsOwningServices(t *testing.T) {
 		requirePublishRefused(t, errs, otherNames)
 	}
 	for _, u := range refused {
-		conn, errs := grantedConnection(t, uri, u.seed)
+		conn, errs := censusGrantedConnection(t, uri, u.seed)
 		require.NoError(t, conn.Publish(migrationNamesRead, nil))
 		require.NoError(t, conn.Flush())
 		requirePublishRefused(t, errs, migrationNamesRead)
