@@ -56,6 +56,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	// holds, and the loop that proposes operations on Dispatch's graph must never propose that.
 	// Keep both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+	"DELETE /api/v1/settings/new-issue",
 	"PATCH /api/v1/artifacts/{id}",
 	"PATCH /api/v1/delivery/session-groups/{id}",
 	"PATCH /api/v1/me/agent-tokens/{id}",

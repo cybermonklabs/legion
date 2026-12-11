@@ -125,6 +125,10 @@ func projectsTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/delivery-rank-order", Status: http.StatusOK,
+			Setup: onProject(nil, map[string]any{"rank_order": "board_rank_alone"}), Missing: projectMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/controller", Status: http.StatusOK,
 			Setup: onProject(nil, nil), Missing: projectMissing,
 		},
@@ -289,6 +293,23 @@ func projectsTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/settings/new-issue", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodPut, Pattern: "/settings/new-issue", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"label": "tour", "session": ""}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/settings/new-issue", Status: http.StatusNoContent,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				set := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/settings/new-issue",
+					map[string]any{"label": "tour", "session": ""}, "alice")
+				if set.Code != http.StatusOK {
+					t.Fatalf("set new-issue defaults: %d %s", set.Code, set.Body.String())
+				}
+				return tourRequest{As: alice}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/settings/credential-broker", Status: http.StatusOK,
