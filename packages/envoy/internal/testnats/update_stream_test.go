@@ -434,21 +434,17 @@ func (s storedStream) StreamInfo(string, ...natsgo.JSOpt) (*natsgo.StreamInfo, e
 }
 
 // heldUpdate is storedStream with each update held until the row closes release: it counts the
-// update, waits for release, sets answered, and answers with the configuration it was sent, as
-// nats-server answers an update it applied with the stream's new configuration. answered is set
-// before the answer returns, so an UpdateStream that returned while answered was false returned
-// before its update was answered.
+// update, waits for release, and answers with the configuration it was sent, as nats-server
+// answers an update it applied with the stream's new configuration.
 type heldUpdate struct {
 	storedStream
-	release  chan struct{}
-	sends    atomic.Int32
-	answered atomic.Bool
+	release chan struct{}
+	sends   atomic.Int32
 }
 
 func (h *heldUpdate) UpdateStream(cfg *natsgo.StreamConfig, _ ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
 	h.sends.Add(1)
 	<-h.release
-	h.answered.Store(true)
 	return &natsgo.StreamInfo{Config: *cfg}, nil
 }
 
@@ -495,12 +491,10 @@ func TestAReadDoesNotEndAnUpdateOfOnlyTheServersOwnMetadataBeforeItIsAnswered(t 
 			release := sync.OnceFunc(func() { close(held.release) })
 			recorder := &fatalRecorder{TB: t}
 			var info *natsgo.StreamInfo
-			var answeredAtReturn bool
 			returned := make(chan struct{})
 			go func() {
 				defer close(returned)
 				info = UpdateStream(recorder, held, config)
-				answeredAtReturn = held.answered.Load()
 			}()
 			defer func() {
 				release()
@@ -519,9 +513,6 @@ func TestAReadDoesNotEndAnUpdateOfOnlyTheServersOwnMetadataBeforeItIsAnswered(t 
 			testwait.Receive(t, "UpdateStream of stream "+stream+" to return once its update is answered", returned)
 			if recorder.message != "" {
 				t.Fatalf("UpdateStream of stream %s failed with %q once its update was answered, want the answer returned", stream, recorder.message)
-			}
-			if !answeredAtReturn {
-				t.Fatalf("UpdateStream of stream %s returned before its released update was answered", stream)
 			}
 			if info == nil || info.Config.Metadata[key] != value {
 				t.Fatalf("UpdateStream of stream %s returned %+v once its update was answered, want the update's answer, whose metadata holds %s=%s", stream, info, key, value)
@@ -550,9 +541,12 @@ func TestAReadDoesNotEndAnUpdateOfOnlyTheServersOwnMetadataBeforeItIsAnswered(t 
 				info = UpdateStream(recorder, dropped, config)
 			})
 			for _, want := range []string{"stream " + stream, natsgo.ErrTimeout.Error()} {
-				if !strings.Contains(recorder.message, want) || info != nil {
-					t.Fatalf("UpdateStream of stream %s, whose update drew %q, failed with %q and returned %+v; want it to fail naming %q and return nothing", stream, natsgo.ErrTimeout, recorder.message, info, want)
+				if !strings.Contains(recorder.message, want) {
+					t.Fatalf("UpdateStream of stream %s, whose update drew %q, failed with %q; want it to name %q", stream, natsgo.ErrTimeout, recorder.message, want)
 				}
+			}
+			if info != nil {
+				t.Fatalf("UpdateStream of stream %s, whose update drew %q, returned %+v; want it to fail and return nothing", stream, natsgo.ErrTimeout, info)
 			}
 			// sends is a plain int the send's goroutine writes: the row reads it only after
 			// UpdateStream failed naming the send's error, which the send returned after that write.

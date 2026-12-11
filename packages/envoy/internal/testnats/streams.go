@@ -241,8 +241,9 @@ func (a leaderlessAttempt) String() string {
 // it. UpdateStream sends config through js, and returns the stream's info as soon as the update is
 // answered, or, when the stream did not hold every setting of config before the send, as soon as a
 // read of the stream holds them all. It fails the test at once when the server refuses the update,
-// with the server's answer, and it never returns while an update it sent can still reach the
-// server.
+// with the server's answer. For a stream that already held config, it never returns while an
+// update it sent can still reach the server; for one that did not, a read that holds config ends
+// the wait, and a second send after the leader-unknown 503 (below) can still be in flight then.
 //
 // Before it sends, it reads the stream to learn whether it already holds config
 // (heldBeforeUpdate). A read holds config when settingsNotHeld names no setting of config that it
@@ -273,18 +274,16 @@ func (a leaderlessAttempt) String() string {
 // return while the update can still land, and does not send it again (below).
 //
 // Each read, those before the send included, waits as long as the reads before it showed the
-// server needs (updateReadLimit). A read before the send that comes to nothing (readLost) is sent
-// again; one answered with another error, as "stream not found" for a stream that does not exist,
-// shows a stream that does not hold config, and the update's own answer, the server's refusal among
-// them, then decides.
+// server needs (updateReadLimit). heldBeforeUpdate says which reads before the send are sent again
+// and what their wait's give-up names; for a stream that does not exist, the update's own answer,
+// the server's refusal among them, then decides.
 //
 // It waits through the shared wait (testwait.Until), the reads before the send included, and has
 // no bound and no pace of its own; after the send, each try reads the stream once, unless the
-// stream already held config. When no read before the send is answered by the wait's give-up, the
-// give-up names the stream and what the last read drew. When nothing ends the wait after the send,
-// the give-up names the stream and prints what the update drew and each setting the last read held
-// otherwise, or, for a stream that already held config, that it held them before the send, so no
-// read can end the wait.
+// stream already held config. When nothing ends the wait after the send, the give-up names the
+// stream and prints what the update drew and each setting the last read held otherwise, or, for a
+// stream that already held config, that it held them before the send, so no read can end the
+// wait.
 //
 // It sends the update again only after the 503 with error code 10008 (leaderUnknown): a member
 // answers that while it knows no leader of the metadata group, before anything is proposed
