@@ -121,7 +121,7 @@ build constraint keeps to one target links its imports into that target's binary
 what the binary links moves:
   CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
     sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort
-Two checks hold the list. packages/daemon/cmd/legion/release_list_test.go
+Two checks cover the paths the daemon build reads. packages/daemon/cmd/legion/release_list_test.go
 (TestTheReleaseListNamesWhatLegionIsBuiltFrom, in daemon-go) runs that command for each target
 and fails naming each package the list misses, with the targets that link it, or that no target
 links any longer. It fails too naming each module file the build reads that no listed path
@@ -134,6 +134,13 @@ expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh
 and the files git reads them as, so it also holds go.work, the release scripts and the target list,
 which no `go list` names. The check's header says which program it asks each question of, and
 what it fails on.
+
+The list also includes `tools/moves/cmd/` and `tools/moves/internal/`, beside the `tools/go.mod` and `tools/go.sum` it holds because the root go.work uses `./tools`.
+The worker image compiles `legion-carry` from those paths and those module files, though the daemon binary does not link it.
+A tools-only fix must release a new legion version so `worker_image_release` names its image on a release and the pin route can deliver it.
+No check verifies that `LEGION_VERSION_ARGS` covers the carry's source files.
+When the carry build gains an input, add it to that list by hand.
+`.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, the checks of the image target and release push paths, and the carry's dependency and embed reading.
 
 ## Why GOPROXY falls through to direct
 
