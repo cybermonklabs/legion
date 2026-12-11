@@ -856,9 +856,9 @@ type Introspection struct {
 	// hold's are done. 0 is an answer good for no time at all: a token within a second of its
 	// expiry, a not-held answer whose deadline has passed (NotHeldUntilPassed), less than a second
 	// left, or an answer that names no expiry. It is absent, and nil, on an answer that is not
-	// active and on every answer of a broker built before it; it is a pointer so that a reader
-	// tells that absence from 0. No reader in this tree reads it yet, and a reader built before it
-	// reads exp and not_held_until as it always has.
+	// active and on every answer of a broker built before it. The pointer distinguishes an omitted
+	// member from an explicit 0. A reader built before it reads exp and not_held_until as it always
+	// has.
 	ValidFor *int64 `json:"valid_for,omitempty"`
 	// ClientID is the OAuth client the token was issued to.
 	ClientID string `json:"client_id,omitempty"`
