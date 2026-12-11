@@ -315,6 +315,7 @@ go_test(
         "clonecredential_test.go",
         "close_notice_test.go",
         "close_scratch_dispatch_test.go",
+        "close_wait_delivery_test.go",
         "commit_outcome_backfill_owner_test.go",
         "commit_outcome_news_owner_test.go",
         "commit_outcome_owners_test.go",
