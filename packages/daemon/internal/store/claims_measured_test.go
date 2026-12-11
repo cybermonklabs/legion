@@ -386,7 +386,7 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int)
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	vacuumMeasuredClaims(t, st)
+	requireVacuumMeasuredClaims(t, st)
 	var counts [2]int
 	if err := st.pool.QueryRow(ctx, "select count(*), count(*) filter (where state <> 'retired') from claims").Scan(&counts[0], &counts[1]); err != nil {
 		t.Fatal(err)
@@ -405,22 +405,29 @@ func measuredClaimsVisibility(ctx context.Context, st *Store) (occupied, hidden 
 	return
 }
 
-// vacuumMeasuredClaims verifies every occupied block is all-visible.
-func vacuumMeasuredClaims(t *testing.T, st *Store) {
-	t.Helper()
-	ctx := context.Background()
+// vacuumMeasuredClaims refuses a fixture unless every occupied claim block is all-visible.
+func vacuumMeasuredClaims(ctx context.Context, st *Store) (int64, error) {
 	if _, err := st.pool.Exec(ctx, "create extension if not exists pg_visibility"); err != nil {
-		t.Fatalf("install visibility inspector in the test database: %v", err)
+		return 0, fmt.Errorf("install visibility inspector in the test database: %w", err)
 	}
 	if _, err := st.pool.Exec(ctx, "vacuum (analyze) claims"); err != nil {
-		t.Fatalf("vacuum measured claims: %v", err)
+		return 0, fmt.Errorf("vacuum measured claims: %w", err)
 	}
 	occupied, hidden, err := measuredClaimsVisibility(ctx, st)
 	if err != nil {
-		t.Fatalf("read claims visibility: %v", err)
+		return 0, fmt.Errorf("read claims visibility: %w", err)
 	}
 	if occupied == 0 || hidden != 0 {
-		t.Fatalf("claims has %d occupied pages, %d not all-visible after vacuum", occupied, hidden)
+		return 0, fmt.Errorf("claims has %d occupied pages, %d not all-visible after vacuum", occupied, hidden)
+	}
+	return occupied, nil
+}
+
+func requireVacuumMeasuredClaims(t *testing.T, st *Store) {
+	t.Helper()
+	occupied, err := vacuumMeasuredClaims(context.Background(), st)
+	if err != nil {
+		t.Fatal(err)
 	}
 	t.Logf("claims visibility after vacuum: all %d occupied pages all-visible", occupied)
 }
@@ -559,7 +566,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 	dsn, seeding, counts := seededBeforeClaimsReads(t, measuredSpreadSeed)
 	seed := spreadSeed{counts: counts}
 	migrateThrough(t, seeding, shownClaimsVersion)
-	vacuumMeasuredClaims(t, seeding)
+	requireVacuumMeasuredClaims(t, seeding)
 	if err := seeding.pool.QueryRow(ctx, `select pg_relation_size('claims') / current_setting('block_size')::bigint,
 			count(distinct (ctid::text::point)[0]), count(distinct (ctid::text::point)[0]) filter (where not retired),
 			pg_relation_size('claims_live') / current_setting('block_size')::bigint
@@ -660,7 +667,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	began := time.Now()
 	migrateThrough(t, migrating, shownClaimsVersion)
 	took := time.Since(began)
-	vacuumMeasuredClaims(t, migrating)
+	requireVacuumMeasuredClaims(t, migrating)
 	migratedPages := claimsPages(t, migrating)
 	migrating.Close()
 	growth := migratedPages - mainPages
