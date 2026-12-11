@@ -199,8 +199,9 @@ var routeWildcard = regexp.MustCompile(`\{[^}]+\}`)
 // (awaitingV2Routes), answers as /api/v1 routes do - Deprecation, and Sunset while the end is
 // ahead - and links GET /api/v2 on every answer, a refusal included. The routes are read from
 // api's list of them, so a route that gets its /api/v2 route leaves the list and this test with
-// it. Each is sent with a NUL in its query and no credential, which the route's parameter check
-// refuses 400 NUL_CHARACTER before its handler runs, so it reaches no store.
+// it. Each is sent by a signed-in person, since a route that needs an identity answers 401 before
+// it reads its query, with a NUL in its query, which the route's parameter check refuses 400
+// NUL_CHARACTER before its handler runs, so it reaches no store.
 func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 	t.Parallel()
 	awaiting := awaitingV2Routes(t)
@@ -210,7 +211,10 @@ func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 	for _, name := range awaiting {
 		method, pattern, _ := strings.Cut(name, " ")
 		path := routeWildcard.ReplaceAllString(pattern, "AWAIT-1") + "?q=%00"
-		response := serveAt(handler, method, path)
+		sent := httptest.NewRequest(method, "http://dispatch.test"+path, nil)
+		sent.Header.Set("X-Dispatch-User", "alice")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, sent)
 		requireCodedRefusal(t, method+" "+path, response, http.StatusBadRequest, "NUL_CHARACTER")
 		if response.Header().Get("Deprecation") != deprecation ||
 			!slices.Equal(response.Header().Values("Link"), []string{`</api/v2>; rel="successor-version"`}) ||

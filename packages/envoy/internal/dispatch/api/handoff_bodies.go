@@ -26,7 +26,7 @@ type handoffBodies struct {
 	Left []string `json:"left"`
 }
 
-// handoffBody is one id the answer answered: the handoff's body, the exact text written, or null
+// handoffBody is one id the answer answered: the handoff's body, the text as stored, or null
 // for an id that is no handoff of the issue the path names. For a caller that asked for the
 // trees, FieldTrees is the tree of each text the body's card draws, as handoffRead carries them,
 // and nil where they would take the answer past its limit (serveHandoffBodies).
@@ -48,8 +48,8 @@ func handoffBodiesReadText(version apiVersion) string {
 		refusals = "a key no issue has, 404 ISSUE_NOT_FOUND; " + ids
 	}
 	return fmt.Sprintf("The bodies of the issue's handoffs ?ids= names, comma-separated, 1 to %[1]d whole uuids, in one answer: "+
-		"{bodies: [{id, body}], left: [id]}. bodies holds one entry for each id answered, in the order asked, body the exact "+
-		"text written, or null for an id that is no handoff of this issue, another issue's handoff included. The answer adds "+
+		"{bodies: [{id, body}], left: [id]}. bodies holds one entry for each id answered, in the order asked, body the text as "+
+		"stored, or null for an id that is no handoff of this issue, another issue's handoff included. The answer adds "+
 		"each entry's size as sent to a count - its body as a JSON string, each <, > and & written as six bytes, and its "+
 		"field_trees where it carries them - and stops before the first entry that would take the count past %[2]d bytes: "+
 		"that id and each id after it are left, in the order asked, for a later request. The first id asked is always "+

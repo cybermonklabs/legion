@@ -970,6 +970,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ask.State == "answered" && ask.Answer != nil {
+			warnLoneCRActSession(r, actor, body.Actor)
 			// Before the compare, as recordAnswer holds every answer to it: an answer actor may not
 			// make is refused, never answered as it stands by a no-op, and an approve-only token's
 			// answer of an ask that is no approval request is 403 APPROVE_ONLY_TOKEN. A request that
@@ -1003,8 +1004,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
+			// The reasons compared with line feeds alone: the sent one as recordResolution stores
+			// it, trimmed, and the stored one as every reader of it reads it, so a reason an
+			// earlier write stored with its carriage returns is still the reason sent again.
 			sent, current := body, body
-			sent.Reason, current.Reason = strings.TrimSpace(sent.Reason), resolution.Reason
+			sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
@@ -1019,12 +1023,17 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
+			warnLoneCRActSession(r, actor, body.Actor)
+			// The notes compared with line feeds alone: the sent one as recordDecline stores it,
+			// trimmed, and the stored one as every reader of it reads it, so a note an earlier
+			// write stored with its carriage returns is still the note sent again.
 			note := ""
 			if body.Reason != nil {
-				note = strings.TrimSpace(*body.Reason)
+				note = strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))
 			}
+			stored := pmdoc.LineFeeds(resolution.Reason)
 			sent, current := body, body
-			sent.Reason, current.Reason = &note, &resolution.Reason
+			sent.Reason, current.Reason = &note, &stored
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
@@ -1051,10 +1060,10 @@ func actorIdentity(actor model.Actor) string {
 
 // changeAskFollowerV2 is the follower write the /api/v2 follower routes make, as /api/v1's
 // (changeAskFollower) make it, once the path's ask is held to exist (followerFrontV2): the session
-// named in the path put on or taken off the ask's followers, recorded as who the credential acts
-// for, with readBack, where it is given, reading what the route answers of the ask and the session
-// on the write's own transaction before it commits (writeAskFollower). It writes a refusal itself
-// and answers false.
+// named in the path (followerPathSession) put on or taken off the ask's followers, recorded as who
+// the credential acts for, with readBack, where it is given, reading what the route answers of the
+// ask and the session on the write's own transaction before it commits (writeAskFollower). It
+// writes a refusal itself and answers false.
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
@@ -1086,9 +1095,8 @@ func (s *server) followerFrontV2(
 	if !held(w, r, id) {
 		return model.Actor{}, "", "", false
 	}
-	sessionID = strings.TrimSpace(r.PathValue("session_id"))
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+	sessionID, ok = followerPathSession(w, r)
+	if !ok {
 		return model.Actor{}, "", "", false
 	}
 	// A person at a browser writes as themselves (followerActor); every other credential acts

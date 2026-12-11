@@ -275,8 +275,9 @@ type whoamiAgent struct {
 // for every read-only credential, which writes nothing whoever signs in (signInRequired).
 //
 // Every caller is told the OAuth scopes its credential holds, which is what decides the routes it
-// may call (gateRouteScopes) and whether it may make an issue's priority 0 (p0): all three for a
-// person at a browser, the set its own row names for a personal token, and none for the shared
+// may call (gateRouteScopes), whether it may make an issue's priority 0 (p0), and whether it may
+// create an issue under enforcement: all of model.Scopes for a person at a browser, the set its
+// own row names for a personal token, and none for the shared
 // token, a pod's service-account token and a broker-issued token that names a service and no
 // person. The kind stays `agent` for a personal token holding the person scope, since the kind
 // names the credential and not the act; the
