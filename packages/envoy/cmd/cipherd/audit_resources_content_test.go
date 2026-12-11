@@ -325,8 +325,29 @@ type resourceRewindObservation struct {
 
 func resourceObservedRewind(txs []pgrelay.Transaction, row resourceRowIdentity, attribution resourceAttribution) (resourceRewindObservation, bool) {
 	out := resourceRewindObservation{Row: row, ScalarBytes: resourceMeasuredScalarBytes}
-	joined := false
-	for _, tx := range txs {
+	type scalar struct {
+		read     uint64
+		segment  int16
+		sequence int64
+	}
+	type descriptor struct {
+		ordinal, length     int64
+		pieceBytes          int32
+		kind                int16
+		boolean, conflicted bool
+	}
+	type fill struct {
+		tx     *pgrelay.Transaction
+		source *resourceSourceObservation
+	}
+	var fills []fill
+	descriptors := map[scalar]descriptor{}
+	associated := true
+	// A continuation fill can start at a payload without fetching its descriptor again.
+	// Bind descriptor metadata within the same row/read; payload positions below stay local
+	// to one fill and its SCROLL portal. No descriptor or payload bytes enter the evidence.
+	for ti := range txs {
+		tx := &txs[ti]
 		var source *resourceSourceObservation
 		for i := range attribution.Sources {
 			s := &attribution.Sources[i]
@@ -339,10 +360,51 @@ func resourceObservedRewind(txs []pgrelay.Transaction, row resourceRowIdentity, 
 		if source == nil {
 			continue
 		}
-		type scalar struct {
-			segment  int16
-			sequence int64
+		fills = append(fills, fill{tx, source})
+		for _, s := range tx.Statements {
+			q := sourceSQL(s.SQL)
+			if !strings.HasPrefix(q, "fetch ") || !strings.HasSuffix(q, " from "+auditFillCursor) {
+				continue
+			}
+			for _, h := range s.Heads {
+				c, widths := projectionPrefixColumns(h)
+				id, ok := resourceNativeIdentity(c)
+				if !ok || id != row || int16(binary.BigEndian.Uint16(c[3])) != 1 {
+					continue
+				}
+				if len(c) < 13 || len(widths) < 14 || len(c[4]) != 2 || len(c[5]) != 8 ||
+					len(c[6]) != 8 || len(c[7]) != 8 || len(c[8]) != 8 || len(c[9]) != 2 ||
+					len(c[10]) != 8 || len(c[11]) != 4 || len(c[12]) != 1 || c[12][0] > 1 {
+					associated = false
+					continue
+				}
+				if int64(binary.BigEndian.Uint64(c[7])) != -1 {
+					continue
+				}
+				key := scalar{source.Read, int16(binary.BigEndian.Uint16(c[4])), int64(binary.BigEndian.Uint64(c[6]))}
+				d := descriptor{
+					ordinal:    int64(binary.BigEndian.Uint64(c[5])),
+					length:     int64(binary.BigEndian.Uint64(c[10])),
+					pieceBytes: int32(binary.BigEndian.Uint32(c[11])),
+					kind:       int16(binary.BigEndian.Uint16(c[9])),
+					boolean:    c[12][0] != 0,
+				}
+				scalarKind := d.kind == int16(audit.SpanKey) || d.kind == int16(audit.SpanString) || d.kind == int16(audit.SpanNumber)
+				valid := key.segment >= 0 && key.segment <= int16(audit.SegmentFacts) && key.sequence >= 0 && d.ordinal >= key.sequence &&
+					d.kind >= 0 && d.kind <= int16(audit.SpanEndSegment) && int64(binary.BigEndian.Uint64(c[8])) == 0 &&
+					widths[13] == -1 && (!d.boolean || d.kind == int16(audit.SpanBoolean))
+				valid = valid && (scalarKind && d.length >= 0 && d.pieceBytes > 0 && d.pieceBytes <= audit.MaxProjectionPayloadBytes ||
+					!scalarKind && d.length == 0 && d.pieceBytes == 0)
+				if prior, exists := descriptors[key]; !valid || exists && prior != d {
+					d.conflicted, associated = true, false
+				}
+				descriptors[key] = d
+			}
 		}
+	}
+	joined := false
+	for _, f := range fills {
+		tx, source := f.tx, f.source
 		type position struct{ end, ordinal int64 }
 		seen := map[scalar]position{}
 		nativePosition := int64(0)
@@ -377,18 +439,30 @@ func resourceObservedRewind(txs []pgrelay.Transaction, row resourceRowIdentity, 
 				nativePosition++
 				c, widths := projectionPrefixColumns(h)
 				id, ok := resourceNativeIdentity(c)
-				if !ok || id != row || len(c) < 13 || len(widths) < 14 ||
-					len(c[4]) != 2 || len(c[6]) != 8 || len(c[7]) != 8 || len(c[8]) != 8 || len(c[9]) != 2 || len(c[10]) != 8 {
+				if !ok || id != row || int16(binary.BigEndian.Uint16(c[3])) != 1 || len(c) < 13 || len(widths) < 14 ||
+					len(c[4]) != 2 || len(c[5]) != 8 || len(c[6]) != 8 || len(c[7]) != 8 ||
+					len(c[8]) != 8 || len(c[9]) != 2 || len(c[10]) != 8 || len(c[11]) != 4 || len(c[12]) != 1 {
 					continue
 				}
 				piece := int64(binary.BigEndian.Uint64(c[7]))
-				length := int64(binary.BigEndian.Uint64(c[10]))
-				kind := int16(binary.BigEndian.Uint16(c[9]))
-				if piece < 0 || widths[13] < 1 || length != resourceMeasuredScalarBytes || kind != int16(audit.SpanString) {
+				if piece < 0 {
 					continue
 				}
-				key := scalar{int16(binary.BigEndian.Uint16(c[4])), int64(binary.BigEndian.Uint64(c[6]))}
+				key := scalar{source.Read, int16(binary.BigEndian.Uint16(c[4])), int64(binary.BigEndian.Uint64(c[6]))}
+				d, exists := descriptors[key]
 				offset := int64(binary.BigEndian.Uint64(c[8]))
+				ordinal := int64(binary.BigEndian.Uint64(c[5]))
+				if !exists || d.conflicted || d.pieceBytes <= 0 || d.length <= 0 || piece > (d.length-1)/int64(d.pieceBytes) ||
+					ordinal <= piece || ordinal-piece-1 != d.ordinal || offset != piece*int64(d.pieceBytes) ||
+					int16(binary.BigEndian.Uint16(c[9])) != d.kind || int64(binary.BigEndian.Uint64(c[10])) != 0 ||
+					int32(binary.BigEndian.Uint32(c[11])) != 0 || c[12][0] != 0 ||
+					int64(widths[13]) != min(int64(d.pieceBytes), d.length-offset) {
+					associated = false
+					continue
+				}
+				if d.length != resourceMeasuredScalarBytes || d.kind != int16(audit.SpanString) {
+					continue
+				}
 				prior := seen[key]
 				if moveOrdinal >= 0 && prior.end-offset > best.MaxBackward {
 					best.Segment, best.Sequence = key.segment, key.sequence
@@ -408,7 +482,7 @@ func resourceObservedRewind(txs []pgrelay.Transaction, row resourceRowIdentity, 
 		}
 		joined = true
 	}
-	return out, joined && len(attribution.Problems) == 0
+	return out, joined && associated && len(attribution.Problems) == 0
 }
 
 func runResourceJudgedProof(t *testing.T, in auditInputs, e *auditEvidence, selected map[string]bool) {

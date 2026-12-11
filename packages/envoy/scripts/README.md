@@ -393,6 +393,8 @@ Its handled-fault seeds must pass `witness-refused` (a removed or altered refere
 After warm rounds it resets each reader's high-water mark through `clear_refs` and requires peak VmHWM minus idle VmRSS of at most 64 MiB through a complete export of a 128-MiB legacy row and a larger one, and of a 60-MiB row that lz4 stores below the run bound, every complete encoded native DataRow at most 512 KiB, and every ordinary release served; no other load runs in that window.
 The rewind proof selects the published identity of the exact 8,388,641-byte scalar, including its generation, time and audit id.
 It accepts a backward reposition above 8,192 bytes only within that scalar's own native fill transaction on one SCROLL portal.
+Native scalar descriptors declare the decoded length and piece width; payload rows carry zero in those metadata columns.
+The observer binds payloads to descriptors from the same row and read, while rewind positions stay within one fill.
 The evidence keeps its segment, sequence, payload offsets, read/fill identity and MOVE/FETCH ordinals.
 Another fixture, another complete read or another fill cannot supply that witness.
 Header counts and coordinates hold through end of input, and each complete row equals its independent reference on two reads.
