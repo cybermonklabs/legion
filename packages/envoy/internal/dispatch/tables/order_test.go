@@ -79,11 +79,8 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 	}
 }
 
-// TestEveryNoteHoldsOnlyItsFrontMatter holds that every architecture note is front matter alone,
-// with no body after it.
 func TestEveryNoteHoldsOnlyItsFrontMatter(t *testing.T) {
-	root := repositoryRoot(t)
-	model, err := readArchitectureNotes(os.DirFS(root))
+	model, err := readArchitectureNotes(os.DirFS(repositoryRoot(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
