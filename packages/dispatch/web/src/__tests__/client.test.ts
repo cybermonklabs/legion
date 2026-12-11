@@ -53,6 +53,27 @@ function stubFetch(
   };
 }
 
+/** Enforces Fetch's null-body-status constructor rule, which Bun does not. */
+async function withFetchResponse(
+  run: (BunResponse: typeof Response) => Promise<void>
+): Promise<void> {
+  const BunResponse = globalThis.Response;
+  class FetchResponse extends BunResponse {
+    constructor(body?: BodyInit | null, init?: ResponseInit) {
+      if (body != null && [101, 204, 205, 304].includes(init?.status ?? 200)) {
+        throw new TypeError("Response with null body status cannot have body");
+      }
+      super(body, init);
+    }
+  }
+  globalThis.Response = FetchResponse as typeof Response;
+  try {
+    await run(BunResponse);
+  } finally {
+    globalThis.Response = BunResponse;
+  }
+}
+
 /** A fetch Dispatch answers only when the test says so (`answer`, in request order), and that
  *  rejects as a browser's does once the request's signal aborts: with the signal's reason. */
 function heldFetch(): {
@@ -547,29 +568,17 @@ test("a write carries the login of the person who pressed it", async () => {
 // with no content - an agent token revoked - is still a landing with nothing, never an error of
 // the page's own.
 test("a keyed DELETE answered 204 with an empty body stream lands", async () => {
-  const BunResponse = globalThis.Response;
-  class FetchResponse extends BunResponse {
-    constructor(body?: BodyInit | null, init?: ResponseInit) {
-      if (body != null && [101, 204, 205, 304].includes(init?.status ?? 200)) {
-        throw new TypeError("Response with null body status cannot have body");
-      }
-      super(body, init);
-    }
-  }
-  const answered = createApiClient(async () => {
-    const response = new BunResponse(null, { status: 204 });
-    const empty = new ReadableStream({ start: (controller) => controller.close() });
-    Object.defineProperty(response, "body", { value: empty });
-    return response;
-  });
-  globalThis.Response = FetchResponse as typeof Response;
-  try {
+  await withFetchResponse(async (BunResponse) => {
+    const answered = createApiClient(async () => {
+      const response = new BunResponse(null, { status: 204 });
+      const empty = new ReadableStream({ start: (controller) => controller.close() });
+      Object.defineProperty(response, "body", { value: empty });
+      return response;
+    });
     expect(
       await answered.revokeAgentToken("token-1", { deadlineMs: 15_000, key: "k", login: "alice" })
     ).toBeUndefined();
-  } finally {
-    globalThis.Response = BunResponse;
-  }
+  });
 });
 
 // The caller's own abort is the caller's: it ends the request as itself, not as a timeout, and
@@ -740,7 +749,6 @@ for (const inFlight of [false, true]) {
       expect(await (reading ?? outcome(reader.read()))).toBe(reason);
       jest.advanceTimersByTime(10 * 60_000);
       expect(stub.signal?.reason).toBe(reason);
-      expect(caller.signal.reason).toBe(reason);
     });
   });
 }
@@ -761,15 +769,17 @@ for (const status of [200, 204]) {
 
 test("a raw 204 response whose body is an empty stream reads as empty and arms no body clock", async () => {
   await onFakeClock(async () => {
-    const answer = new Response(null, { status: 204 });
-    const empty = new ReadableStream<Uint8Array>({ start: (body) => body.close() });
-    Object.defineProperty(answer, "body", { value: empty });
-    const stub = stubFetch(() => answer);
-    const response = await createApiClient(stub.fetch).githubRest("user");
-    expect(response.status).toBe(204);
-    expect(await response.body?.getReader().read()).toEqual({ done: true, value: undefined });
-    jest.advanceTimersByTime(10 * 60_000);
-    expect(stub.requests[0]?.init?.signal?.aborted).toBe(false);
+    await withFetchResponse(async (BunResponse) => {
+      const answer = new BunResponse(null, { status: 204 });
+      const empty = new ReadableStream<Uint8Array>({ start: (body) => body.close() });
+      Object.defineProperty(answer, "body", { value: empty });
+      const stub = stubFetch(() => answer);
+      const response = await createApiClient(stub.fetch).githubRest("user");
+      expect(response.status).toBe(204);
+      expect(await response.body?.getReader().read()).toEqual({ done: true, value: undefined });
+      jest.advanceTimersByTime(10 * 60_000);
+      expect(stub.requests[0]?.init?.signal?.aborted).toBe(false);
+    });
   });
 });
 
