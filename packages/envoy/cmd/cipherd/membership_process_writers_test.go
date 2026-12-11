@@ -39,7 +39,7 @@ func membershipBodyConfig(t *testing.T, f approvalFixture) string {
 	}
 	return path
 }
-func membershipSigned(t *testing.T, base string, pod podclient.Pod, method, path string, body any) (int, map[string]json.RawMessage) {
+func membershipSigned(t testing.TB, base string, pod podclient.Pod, method, path string, body any) (int, map[string]json.RawMessage) {
 	t.Helper()
 	signed, err := proof.Sign(pod.Key, pod.EnrollmentID, method, base+path, time.Now())
 	if err != nil {
@@ -62,8 +62,13 @@ func membershipSigned(t *testing.T, base string, pod podclient.Pod, method, path
 	}
 	return response.StatusCode, answer
 }
-func membershipBodyPopulation(t *testing.T, e *membershipEvidence, f approvalFixture, base string, pods podclient.Pods, pod podclient.Pod) {
+func membershipBodyPopulation(t testing.TB, e *membershipEvidence, f approvalFixture, base string, pods podclient.Pods, pod podclient.Pod) {
 	t.Helper()
+	status, _ := membershipSigned(t, base, pod, http.MethodGet, "/v1/enrollments/self", nil)
+	e.write(t, map[string]any{"kind": "supported-body-enrollment-precondition", "status": status, "live": status == http.StatusOK})
+	if status != http.StatusOK {
+		t.Fatalf("supported-body enrollment precondition failed before sample 0: status=%d, want 200", status)
+	}
 	runes := make([]rune, 0, 400)
 	x := uint32(0x8227cafe)
 	for len(runes) < 400 {
@@ -107,19 +112,19 @@ func membershipBodyPopulation(t *testing.T, e *membershipEvidence, f approvalFix
 		_ = json.Unmarshal(body["state"], &state)
 		_ = json.Unmarshal(body["record_id"], &id)
 		_ = json.Unmarshal(body["request_id"], &request)
+		e.write(t, map[string]any{"kind": "supported-body", "index": i, "class": sample.class, "runes": utf8.RuneCountInString(sample.reason), "locations": sample.locations, "request_sha256": membershipTextDigest(signed), "record_id": id, "request_id": request, "status": status, "state": state})
 		if sample.reason == "" {
 			if status != 200 || state != "denied" || id != "" {
-				t.Fatal("empty-reason body refusal changed")
+				t.Fatalf("empty-reason body refusal changed: index=%d status=%d state=%q record_id=%q request_id=%q", i, status, state, id, request)
 			}
 			denied++
 		} else {
 			if status != 200 || state != "pending" || id == "" {
-				t.Fatal("supported signed body was refused")
+				t.Fatalf("supported signed body was refused: index=%d status=%d state=%q record_id=%q request_id=%q", i, status, state, id, request)
 			}
 			accepted = append(accepted, id)
 			pods.Cancel(pod, request)
 		}
-		e.write(t, map[string]any{"kind": "supported-body", "index": i, "class": sample.class, "runes": utf8.RuneCountInString(sample.reason), "locations": sample.locations, "request_sha256": membershipTextDigest(signed), "record_id": id, "status": status, "state": state})
 	}
 	if len(samples) != 606 || len(accepted) != 605 || denied != 1 {
 		t.Fatal("supported body matrix must retain 602 inputs and four real writer controls")

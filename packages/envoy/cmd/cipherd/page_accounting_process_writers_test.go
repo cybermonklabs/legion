@@ -258,7 +258,7 @@ func TestPageAccountingSweep(t *testing.T) {
 }
 
 // awaitSweep observes the last request-changing boot sweep before source facts
-// are staged. The existing long interval keeps later sweeps explicit in this run.
+// are staged. The legal 60-second interval does not disable autonomous sweeps.
 func (s *pageAccountingSuite) awaitSweep(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "owned broker's initial request-changing sweep", func() (bool, bool) {

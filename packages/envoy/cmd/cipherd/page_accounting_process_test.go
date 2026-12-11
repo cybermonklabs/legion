@@ -246,7 +246,7 @@ func (s *pageAccountingSuite) start(t *testing.T, dsn string) {
 	for k, v := range s.stack.brokerEnv {
 		env[k] = v
 	}
-	for k, v := range map[string]string{"BROKER_DATABASE_URL": dsn, "BROKER_LISTEN_ADDR": "127.0.0.1:0", "BROKER_METRICS_LISTEN_ADDR": "127.0.0.1:0", "BROKER_PUBLIC_URL": s.public, "BROKER_MEMORY_SECRETS_FILE": s.secrets, "BROKER_PROFILES_FILE": s.profiles, "BROKER_PROJECT_ACCESS_URL": s.accessURL, "BROKER_PROJECT_ACCESS_TOKEN_FILE": s.accessToken, "BROKER_SWEEP_SECONDS": "86400"} {
+	for k, v := range map[string]string{"BROKER_DATABASE_URL": dsn, "BROKER_LISTEN_ADDR": "127.0.0.1:0", "BROKER_METRICS_LISTEN_ADDR": "127.0.0.1:0", "BROKER_PUBLIC_URL": s.public, "BROKER_MEMORY_SECRETS_FILE": s.secrets, "BROKER_PROFILES_FILE": s.profiles, "BROKER_PROJECT_ACCESS_URL": s.accessURL, "BROKER_PROJECT_ACCESS_TOKEN_FILE": s.accessToken, "BROKER_SWEEP_SECONDS": "60"} {
 		env[k] = v
 	}
 	cmd := exec.Command(filepath.Join(s.inputs, "bin/broker"))

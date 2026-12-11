@@ -9,22 +9,30 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -483,11 +491,144 @@ func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, f
 	return ok
 }
 
+// membershipBodyFailure captures the evidence already on disk when Fatal stops
+// the caller, without failing the smoke test that expects the driver's refusal.
+type membershipBodyFailure struct {
+	testing.TB
+	path     string
+	message  string
+	evidence []byte
+	readErr  error
+}
+
+func (f *membershipBodyFailure) Fatal(args ...any) {
+	f.Fatalf("%s", fmt.Sprint(args...))
+}
+
+func (f *membershipBodyFailure) Fatalf(format string, args ...any) {
+	f.message = fmt.Sprintf(format, args...)
+	f.evidence, f.readErr = os.ReadFile(f.path)
+	runtime.Goexit()
+}
+
+// membershipEvidenceRow decodes one evidence line, so rows compare by their field set and
+// values, whatever the key order or number spelling of the encoding.
+func membershipEvidenceRow(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var row map[string]any
+	if err := json.Unmarshal(raw, &row); err != nil {
+		t.Fatalf("decode evidence row %s: %v", raw, err)
+	}
+	return row
+}
+
+// membershipWantRow is an expected evidence row after the same JSON round trip a written row
+// takes, so its numbers decode as a written row's do.
+func membershipWantRow(t *testing.T, want map[string]any) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return membershipEvidenceRow(t, raw)
+}
+
 // TestMembershipDriverSmoke proves the driver's own refusal and comparison
 // seams without starting brokers, building controls, or loading history.
 func TestMembershipDriverSmoke(t *testing.T) {
 	// Not parallel: this smoke has a wall-clock bound and starts restricted psql children.
 	started := time.Now()
+	for _, tc := range []struct {
+		name                       string
+		liveStatus, sampleStatus   int
+		state, recordID, requestID string
+		wantSamples                int64
+	}{
+		{name: "supported_body_lapsed_enrollment", liveStatus: 401},
+		{name: "supported_body_evidence_before_fatal/unauthorized", liveStatus: 200, sampleStatus: 401, wantSamples: 1},
+		{name: "supported_body_evidence_before_fatal/unexpected_status", liveStatus: 200, sampleStatus: 202, state: "pending", recordID: "sample-record", requestID: "sample-request", wantSamples: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "evidence.jsonl")
+			file, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			var selfCalls, sampleCalls atomic.Int64
+			requestDigest := make(chan string, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Proof") == "" {
+					t.Error("synthetic broker request has no signed enrollment proof")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/enrollments/self":
+					selfCalls.Add(1)
+					raw, err := io.ReadAll(r.Body)
+					if err != nil || len(raw) != 0 {
+						t.Error("enrollment precondition GET must have no body")
+					}
+					w.WriteHeader(tc.liveStatus)
+					_, _ = io.WriteString(w, `{}`)
+				case r.Method == http.MethodPost && r.URL.Path == "/v1/requests":
+					sampleCalls.Add(1)
+					var body struct {
+						Request string `json:"request"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Request == "" {
+						t.Error("body sample must carry its signed request")
+					}
+					select {
+					case requestDigest <- membershipTextDigest(body.Request):
+					default:
+					}
+					w.WriteHeader(tc.sampleStatus)
+					_ = json.NewEncoder(w).Encode(map[string]string{"state": tc.state, "record_id": tc.recordID, "request_id": tc.requestID, "request": "do-not-record-signed-body", "pod_token": "do-not-record-token"})
+				default:
+					t.Errorf("unexpected body population route: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = io.WriteString(w, `{}`)
+				}
+			}))
+			defer server.Close()
+			key, err := proof.NewKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			pod := podclient.Pod{Key: key, EnrollmentID: "00000000-0000-4000-8000-000000000001"}
+			stopped := &membershipBodyFailure{TB: t, path: path}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				membershipBodyPopulation(stopped, &membershipEvidence{file: file}, approvalFixture{}, server.URL, podclient.Pods{}, pod)
+			}()
+			testwait.Receive(t, "body population refusal", done)
+			if stopped.message == "" || stopped.readErr != nil {
+				t.Fatalf("driver did not capture its pre-fatal evidence: message=%q read_error=%v", stopped.message, stopped.readErr)
+			}
+			if selfCalls.Load() != 1 || sampleCalls.Load() != tc.wantSamples {
+				t.Fatalf("self calls=%d sample calls=%d, want 1 and %d", selfCalls.Load(), sampleCalls.Load(), tc.wantSamples)
+			}
+			lines := bytes.Split(bytes.TrimSpace(stopped.evidence), []byte("\n"))
+			if len(lines) != 1+int(tc.wantSamples) {
+				t.Fatalf("pre-fatal evidence rows=%d, want %d", len(lines), 1+tc.wantSamples)
+			}
+			wantPrecondition := map[string]any{"kind": "supported-body-enrollment-precondition", "status": tc.liveStatus, "live": tc.liveStatus == 200}
+			if got, want := membershipEvidenceRow(t, lines[0]), membershipWantRow(t, wantPrecondition); !reflect.DeepEqual(got, want) {
+				t.Fatalf("enrollment precondition evidence=%v, want %v", got, want)
+			}
+			if tc.wantSamples == 0 {
+				t.Logf("precondition refused status=401 samples=0 evidence_before_fatal=%s", lines[0])
+				return
+			}
+			wantBody := map[string]any{"kind": "supported-body", "index": 0, "class": "four_byte_reason_sweep", "runes": 0, "locations": 0, "request_sha256": testwait.Receive(t, "signed body digest", requestDigest), "status": tc.sampleStatus, "state": tc.state, "record_id": tc.recordID, "request_id": tc.requestID}
+			if got, want := membershipEvidenceRow(t, lines[1]), membershipWantRow(t, wantBody); !reflect.DeepEqual(got, want) {
+				t.Fatalf("supported-body evidence=%v, want %v", got, want)
+			}
+			t.Logf("sample=0 response recorded before fatal: status=%d state=%q record_id=%q request_id=%q; evidence contains only metadata and request_sha256", tc.sampleStatus, tc.state, tc.recordID, tc.requestID)
+		})
+	}
 	t.Run("mutation_anchors", func(t *testing.T) {
 		module := testcheckout.Dir(t)
 		for {
