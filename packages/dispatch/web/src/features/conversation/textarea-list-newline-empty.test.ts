@@ -16,7 +16,7 @@ import {
   gfmTree,
   type MarkdownNode,
 } from "../../__tests__/markdown-list-items";
-import { itemRuns, listBlocks, pressNewline, typeZed } from "./textarea-list-fixture";
+import { itemRuns, listBlocks, pressNewline, type Run, typeZed } from "./textarea-list-fixture";
 
 /** The blocks GFM reads in the first list item of `markdown`, in order: each paragraph as its
  *  words, a task's box not among them, and each other block as its type. */
@@ -26,7 +26,7 @@ function firstItemBlocks(markdown: string): readonly string[] {
 
 /** The runs `itemRuns` reads in the items GFM reads as `items` (`gfmItems`), each item's box and
  *  its words as one run with no mark, none where it holds no words. */
-function plainRuns(items: readonly GfmItem[]) {
+function plainRuns(items: readonly GfmItem[]): readonly (readonly [boolean | null, readonly Run[]])[] {
   return items.map(([words, , , checked]) => [checked, words === "" ? [] : [[words, ""]]]);
 }
 
