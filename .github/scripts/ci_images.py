@@ -3,13 +3,14 @@ reference, the repository a row names with Docker Hub's implicit `library/` writ
 kind of row it is, the tag that kind and its digest give it, and, for a row this repository
 builds, the hash of the whole recipe its image is built from.
 
-check-ci-images.sh, mirror-ci-images.sh, check-bun-version.sh and check-playwright-version.sh,
-and the `row` and `record` steps of .github/workflows/ci-image-build.yaml, run or import it from
-the repository they work on, from that repository's root (the importers with
-`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3`). The `row` step runs it with the
-Dockerfile the call builds: it reads which row is built from that Dockerfile and hashes the whole
-build recipe with recipe_sha256, the hash the gate's rule 10 reads back out of the published
-image's label; the `record` step takes that image's tag from row_tag. One
+check-ci-images.sh, mirror-ci-images.sh, check-bun-version.sh, check-playwright-version.sh and
+the `record` step of .github/workflows/ci-image-build.yaml import it from the repository they
+work on, from that repository's root (with
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3`). The `row` step runs the run
+revision's copy, staged under .ci-image-run-reader, by absolute path. Its working directory
+stays at the built checkout, so the manifest, Dockerfile, context and workflow recipe inputs
+come from BUILT_SHA. It hashes that recipe with recipe_sha256, the hash the gate's rule 10
+reads back from the published image's label. The `record` step takes the tag from row_tag. One
 module, because the gate and the copy must read a row the same way: a row the gate counts as the
 library/golang row and the copy did not would escape the copy's Go check, and a row one reader
 counts as built and another as copied would be `crane copy`'d from a Dockerfile or held to an
@@ -226,20 +227,56 @@ def build_outputs(dockerfile: str, context: str) -> None:
     if context != Path(dockerfile).parent.as_posix():
         raise SystemExit(f"::error::{context} must be the directory containing {dockerfile}")
     images = Path(".github/ci-images.yaml")
-    document = yaml.safe_load(images.read_text())
-    rows = [
-        row for row in document["images"]
-        if (kind := row_kind(row)) and kind[0] == BUILT and Path(kind[1]) == Path(dockerfile)
-    ]
+    try:
+        document = yaml.safe_load(images.read_text())
+    except (OSError, UnicodeError, yaml.YAMLError) as error:
+        raise SystemExit(f"::error file={images}::Cannot read {images} as YAML: {error}")
+    if not isinstance(document, dict):
+        raise SystemExit(f"::error file={images}::{images} must map registry and images fields.")
+    registry = document.get("registry")
+    reference = split_reference(registry) if isinstance(registry, str) else None
+    if reference is None or reference[2] or reference[3]:
+        raise SystemExit(
+            f"::error file={images}::registry must name a nonempty repository without a tag or digest."
+        )
+    entries = document.get("images")
+    if not isinstance(entries, list):
+        raise SystemExit(f"::error file={images}::images must be a list of image rows.")
+    rows = []
+    for number, row in enumerate(entries, 1):
+        kind = row_kind(row)
+        if kind is None:
+            raise SystemExit(
+                f"::error file={images}::images row {number} must name one nonempty built or upstream field."
+            )
+        if kind[0] == BUILT and Path(kind[1]) == Path(dockerfile):
+            rows.append(row)
     if len(rows) > 1:
         raise SystemExit(f"::error file={images}::{len(rows)} rows are built from {dockerfile}. Leave one row.")
+    digest = ""
+    if rows:
+        digest = rows[0].get("digest")
+        if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+            raise SystemExit(
+                f"::error file={images}::digest for {dockerfile} must be sha256: and 64 lowercase hex characters."
+            )
+    try:
+        source = recipe_sha256(dockerfile, BUILT_WORKFLOW)
+    except OSError as error:
+        if isinstance(error, FileNotFoundError) and error.filename == BUILT_WORKFLOW:
+            raise SystemExit(
+                f"::error::Missing required build workflow {BUILT_WORKFLOW}. "
+                "If the built head predates it, merge main before building."
+            )
+        raise SystemExit(f"::error::Cannot read the build recipe: {error}")
     # The first push publishes without a row. A later push records the digest it printed.
-    print(f"registry={document['registry']}")
-    print(f"digest={rows[0]['digest'] if rows else ''}")
+    # Validate every input and hash the recipe before writing any output.
+    print(f"registry={registry}")
+    print(f"digest={digest}")
     print(f"label={image.label}")
     print(f"platforms={json.dumps(image.platforms)}")
     print(f"image-key={Path(dockerfile).stem}")
-    print(f"source={recipe_sha256(dockerfile, BUILT_WORKFLOW)}")
+    print(f"source={source}")
 
 
 if __name__ == "__main__":
