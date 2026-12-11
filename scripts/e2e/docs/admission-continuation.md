@@ -86,13 +86,13 @@ The script removes the broker store and driver work directory after stopping its
 `TestAnOldAndANewDaemonOverOneDispatch` is untagged.
 Only an absent `LEGION_E2E_ADMISSION_OLD_BIN` skips ordinary CI.
 When it is supplied, missing or wrong fixture inputs fail rather than skip.
-The released executable must report `v26.128.0 commit 7cbf71f720ccb30ca6eb6f7dd2c9f447fe746c53`.
+The released executable must report `v27.3.0 commit 1dbd77d96f91ad4ef9db6da8ac056ab708d33354`.
 Its contract is read from that executable's `version --contracts` output and passed to the existing RPC stand-in.
 Neither release sources nor current production files are overlaid onto it.
 
 ```sh
 export LEGION_E2E_REPO_ROOT="$PWD"
-export LEGION_E2E_ADMISSION_OLD_BIN='<verified legion-v26.128.0 executable>'
+export LEGION_E2E_ADMISSION_OLD_BIN='<verified legion-v27.3.0 executable>'
 export LEGION_E2E_ADMISSION_OMP_STANDIN='<internal/runtime/tmux/testdata/omp-standin.go, built from this head>'
 export LEGION_E2E_ADMISSION_DISPATCH_BIN='<prebuilt Dispatch from this head>'
 export LEGION_E2E_ADMISSION_CURRENT_BIN='<prebuilt legion from this head>'
