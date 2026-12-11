@@ -18,8 +18,8 @@ func TestMain(m *testing.M) {
 // textcheck_test's sandbox, which mounts host paths read-only, while .bazelrc's ci config passes
 // the host's GOCACHE through for the parts that run outside it (textcheck_go_list_test and
 // textcheck_claims_walk_test), so every planted load would fail there. Where the inherited GOCACHE
-// is an absolute path this process cannot write, the whole process takes a new cache under
-// os.TempDir, which Bazel points at the test's own TEST_TMPDIR, says so on stderr, and removes the
+// is an absolute path this process cannot write, the whole process creates its own cache under
+// os.TempDir, which follows TMPDIR, says so on stderr, and removes the
 // cache once every test has run. An unset GOCACHE and a writable one stay as they are, so the
 // parts outside the sandbox keep the host's warm cache; a relative GOCACHE or "off" stays too, as
 // go refuses or reads it itself.
