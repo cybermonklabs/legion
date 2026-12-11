@@ -511,10 +511,7 @@ const (
 	unreadColumnMigration   = `alter table public.issues add column backlink_unread text`
 )
 
-// TestReadForm holds R3's "a read that asks for either differs from the base in one way only: its
-// referenced_by_count is the stored count of R4, or, where no stored count of the reading build's
-// definition exists for the issue, the live count for today's page's form and a null for the new
-// page's form". Each row reads one form beside the read with no form, on one state, and requires
+// Each row reads one form beside the read with no form, on one state, and requires
 // the two answers equal but for referenced_by_count, and the read's trace to hold the stored read
 // in its first batch and the issue's own live count statement only where today's page's form found
 // no stored count, in its second batch, told from the open asks' own count statement by its text.
@@ -691,9 +688,8 @@ func TestReadForm(t *testing.T) {
 	}
 }
 
-// TestTheNewFormMissSendsNoIssueCountStatement holds R8's "where no stored count of that definition
-// exists for the issue, the new page's read answers none": over an issue with an artifact and an
-// open ask whose count the worker has not stored, the new page's form answers a null count, and
+// Over an issue with an artifact and an open ask whose count the worker has not stored,
+// the new page's form answers a null count, and
 // its two batches hold the stored read and the open ask's own count statement and never the
 // issue's own count statement. Today's page's form on the same issue sends that statement in its
 // second batch, so the trace this case reads would see it. A process that holds no definition has
@@ -717,10 +713,8 @@ func TestTheNewFormMissSendsNoIssueCountStatement(t *testing.T) {
 	})
 }
 
-// TestNoStoredCountOfTheReadingDefinition holds R8's "where no stored count of that definition
-// exists for the issue, the new page's read answers none and today's page's read takes the live
-// statement, exactly as the base does": today's page's form answers the read with no form byte for
-// byte, its live count included, and the new page's form a null count, where the reading
+// Without a stored count, today's page's form answers the read with no form byte for byte,
+// its live count included, and the new page's form a null count, where the reading
 // definition has counted nothing yet (not-counted), where every count is stored under another
 // definition alone (another-definition), and where the process holds no definition at all
 // (no-definition), whose today's form sends the live statement in batch 1 as the read with no form
@@ -772,13 +766,6 @@ func TestNoStoredCountOfTheReadingDefinition(t *testing.T) {
 	}
 }
 
-// TestTheRouteDeclaresBothCountForms holds R3's "the option has two forms, both named in the
-// route's declaration and in the OpenAPI document": GET /api/v1/issues/{key}'s parameters
-// (issueReadQuery) declare referenced_by_count with the two values stored and stored_or_live and
-// as_of beside it, the document the emitter writes, which the committed one is
-// (TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites), names that parameter with exactly those
-// two values, its description names both, and its answer's referenced_by_count is required and
-// may be null.
 func TestTheRouteDeclaresBothCountForms(t *testing.T) {
 	t.Parallel()
 	var declared *apiRoute

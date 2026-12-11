@@ -1,5 +1,5 @@
 /**
- * The Playwright fixture for `@corpus` browser specs (plan decision 18): replaces `e2e/test.ts`'s
+ * The Playwright fixture for `@corpus` browser specs: replaces `e2e/test.ts`'s
  * automatic `resetDatabase()` with a verification of the corpus database's state.
  *
  * Every `@corpus` spec imports `test` from here instead of `e2e/test.ts`. A row skips unless
@@ -23,7 +23,7 @@ import { test as base } from "@playwright/test";
 import { devSignInError, devSignInPath } from "./api";
 import { sql } from "./psql";
 
-/** The ten seeded projects of the production-sized corpus (plan section 9). */
+/** The ten seeded projects of the production-sized corpus. */
 export const CORPUS_PROJECTS = [
   "SHAPEA",
   "SHAPEB",

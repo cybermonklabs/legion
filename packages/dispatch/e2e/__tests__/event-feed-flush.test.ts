@@ -35,7 +35,7 @@ function scriptedPage(
 }
 
 /** A page whose batch holding event `eventId` has flushed, sent no read and left nothing in
- *  flight, so Verification v38's window ends at the first look. */
+ *  flight, so the flush wait ends at the first look. */
 function flushedPage(eventId: bigint): Page {
   const batch: CompletedFlushBatch = {
     flushDoneAt: 1_042,

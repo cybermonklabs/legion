@@ -769,7 +769,7 @@ describe("ReferencedByCountControlStates", () => {
 
   test.each(SURFACES)("ThreeFramesDuringOneRead (%s)", async (surface) => {
     // Three frames with no count during one read in flight give that entry one read after it, not
-    // one each: four reads would still keep R6's bound of one read for each notice, but the page
+    // one each: four reads would still meet the bound of one read for each notice, but the page
     // coalesces them.
     const initial = Promise.withResolvers<IssueDetails>();
     const again = Promise.withResolvers<IssueDetails>();

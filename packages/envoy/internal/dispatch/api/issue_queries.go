@@ -1761,8 +1761,8 @@ type issuePullRequest struct {
 // its include= names it (the route map's J3). Given no part, readIssueParts reads the row alone:
 // one batch of the row's statement and its external links', the two statements PATCH's answer
 // runs (loadIssueWithProgress), and no second batch. pullRequest is GET /api/v1/issues/{key}'s:
-// getIssueV2 does not name it, since issueReadV2 carries no pull request
-// (dispatch://INFRA-4071/spec R2). countForm is the form of the backlink count the read asks for,
+// getIssueV2 does not name it, since issueReadV2 carries no pull request.
+// countForm is the form of the backlink count the read asks for,
 // which only GET /api/v1/issues/{key} names.
 type issueReadParts struct {
 	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool

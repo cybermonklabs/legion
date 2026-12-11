@@ -270,15 +270,6 @@ func requireTheWorkerKeepsQ(t *testing.T, prepare func(t *testing.T, database *s
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 }
 
-// TestTheWorkerKeepsQ holds R4's "once the marks of a write are acknowledged, the stored count is
-// Q(a) for each reader" over c-kept's table of writes, each alone in its transaction on a database
-// of its own, over the correctness seed, which holds nodes reserved for their author: for each
-// relation the count reads an insert, an update of each column the count reads and a delete (the
-// writes TestEveryCountedWriteLeavesItsMark holds each mark of), and a truncate (of refs alone,
-// with every issue counted before it); a write into a partitioned copy of refs, through the
-// parent and straight into a leaf; an artifact's delete, cascading into its block rows and links;
-// a COPY into refs, issues and issue_links; and a change of a citing node's state and of its
-// visibility. refs/insert first shows its row adds exactly one to ACME-4's Q(NULL).
 func TestTheWorkerKeepsQ(t *testing.T) {
 	t.Parallel()
 	named := markCases(markSeed{items: map[ItemKind][2]string{}})
@@ -394,9 +385,8 @@ func citeFromTheComment(t *testing.T, database *store.Store, seed markSeed, issu
 	}
 }
 
-// TestVisibilityAndLinkInEitherOrder holds R4's "the worker turns a node mark into a mark of each
-// of the node's issues, in its own snapshot": a change of a node's visibility and a new link from
-// that node commit one after the other, in either order, with a take of the marks between them,
+// A change of a node's visibility and a new link from that node commit one after the other,
+// in either order, with a take of the marks between them,
 // and the stored counts are Q after the worker settles. Taken first, the visibility's node mark
 // reaches no issue, since the node links into none yet, and the link's own mark names its issue.
 func TestVisibilityAndLinkInEitherOrder(t *testing.T) {
@@ -443,11 +433,6 @@ func TestVisibilityAndLinkInEitherOrder(t *testing.T) {
 	}
 }
 
-// TestNodeMarkLeavesALockedIssueItsMark holds R4's "so an issue that it then skips keeps its own
-// mark": a node mark that reaches two issues, the spec's block citing ACME-2 and ACME-4, is
-// counted while another transaction holds ACME-2's claim. The pass counts ACME-4, skips ACME-2,
-// whose issue mark of the definition stays, and once the claim is let go the worker counts it
-// too, each Q.
 func TestNodeMarkLeavesALockedIssueItsMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -502,10 +487,8 @@ func TestNodeMarkLeavesALockedIssueItsMark(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 }
 
-// TestWriteDuringCountStaysOwed holds R4's "the worker counts all parts of an issue in one
-// snapshot ... and acknowledges exactly those marks" and R7's "no save waits for a count": a write
-// into ACME-2 commits while the worker counts ACME-2, stopped after its count, and does not wait
-// for it; the count stores what its snapshot held and leaves the write's mark, which the next
+// A write into ACME-2 commits while the worker counts ACME-2, stopped after its count, and does
+// not wait for it. The count stores what its snapshot held and leaves the write's mark, which the next
 // pass takes and counts, so the stored count is Q once the worker settles.
 func TestWriteDuringCountStaysOwed(t *testing.T) {
 	t.Parallel()
@@ -747,8 +730,7 @@ func snapshotXmin(t *testing.T, q store.Queryer) string {
 	return xmin
 }
 
-// TestAnEarlierSnapshotNeverReplacesALaterCount holds R4's "a count never replaces a count from a
-// later snapshot": a count pass of ACME-2 run in a snapshot taken before a write into ACME-2
+// A count pass of ACME-2 run in a snapshot taken before a write into ACME-2
 // committed, after another worker has counted ACME-2 with that write, is refused and stores
 // nothing, and the later count stands. same-xmin-different-writes holds it where the two
 // snapshots have the same xmin, which an open transaction holds back, and still differ by the
@@ -824,8 +806,7 @@ func TestAnEarlierSnapshotNeverReplacesALaterCount(t *testing.T) {
 	})
 }
 
-// TestCommitBetweenPublicAndPrivateCount holds R4's "counts all parts of an issue in one
-// snapshot": a write into ACME-2 that every reader sees commits after the worker has counted
+// A write into ACME-2 that every reader sees commits after the worker has counted
 // ACME-2's first part and before it counts alice's. Counted in two snapshots, alice's part would
 // take the write in and the first part would not; counted in one, the pass stores the parts of
 // the snapshot before the write, the write's mark is left, and the next pass stores Q.
@@ -862,8 +843,8 @@ func TestCommitBetweenPublicAndPrivateCount(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 }
 
-// TestWorkerStopsAtEachPoint runs Verification's crash case: after a write into ACME-2, a worker
-// is stopped by a fault at one point of a pass, and then a new worker of the same definition
+// After a write into ACME-2, a worker is stopped by a fault at one point of a pass, and then a
+// new worker of the same definition
 // completes. Stopped in a distribution before its commit, or in a take before its commit, the raw
 // mark is untaken by the definition and no issue mark of it exists; after the take's commit, the
 // mark is taken and its debt is the definition's issue mark of ACME-2. Stopped in a count before

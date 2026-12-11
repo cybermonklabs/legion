@@ -1,6 +1,6 @@
 /**
  * Turn-taking between the two Playwright invocations that run one awaited-save case of
- * `e2e/backlink-count-pages.e2e.ts` at once (c-page, Verification v22): the head's and `main`'s,
+ * `e2e/backlink-count-pages.e2e.ts` at once: the head's and `main`'s,
  * each over its own server and database. They take turns run by run, so that no count work of
  * one side slows the other side's save.
  *

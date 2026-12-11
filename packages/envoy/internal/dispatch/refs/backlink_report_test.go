@@ -21,9 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The checks of the report hold R6's "the worker reports the age of its oldest unacknowledged
-// mark as a metric and in its log once a minute" and decision 11: each report's row holds the age
-// the worker's own computation made and the age the fixed query of the queue read, in one snapshot
+// Each report's row holds the age the worker's own computation made and the age the fixed query
+// of the queue read, in one snapshot
 // and at one time, and the two agree within a millisecond; the line is the form the queue-age alert
 // reads, with the age of the row's own computation; and a live process's report keeps its
 // definition from being retired whatever its worker does. The reporter runs on the check's own
@@ -690,10 +689,10 @@ func TestTwoReportersInOneMinuteBothRecord(t *testing.T) {
 	}
 }
 
-// TestQuietDefinitionStillServes holds decision 12's "a live process refreshes seen_at whatever its
-// worker does, so a quiet or stopped worker never retires its definition and its stored counts are
-// answered": two definitions whose last sight was more than seven days ago, their workers quiet
-// since their fills, one of them held by a process whose reporter reports a minute; at another
+// A live process refreshes seen_at even when its worker is quiet or stopped, so its definition
+// and stored counts are not retired. Two definitions were last seen more than seven days ago,
+// their workers quiet since their fills. One is held by a process whose reporter reports a minute.
+// At another
 // definition's next distribution the reported definition keeps its row and its stored counts,
 // which the stored read answers, while the definition no process reported is retired.
 func TestQuietDefinitionStillServes(t *testing.T) {

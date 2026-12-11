@@ -850,9 +850,14 @@ two servers never count one issue at once, since each count takes that issue's o
   for seven days, such as an older version's after a roll, is removed with its counts and its
   queue. A server of that version that starts again within those days counts the marks its queue
   kept; one that starts later registers it again and fills it.
-- **The sweep.** Once each day (UTC), under one lease across the servers: a server sweeps as it
-  starts and every 24 hours after, unless a server has swept that day already. The sweep finds a
-  mark that was lost after its write committed. It compares every stored count of every issue,
+- **The sweep.** Once each day (UTC), under one lease across the servers, with the first attempt
+  at server start. Only a completed sweep serves the day.
+  After a failed sweep, a missing definition, a held lease, or a failure to acquire the lease or
+  read its record, the server retries after one minute and doubles the wait up to one hour,
+  capped at the UTC day's end.
+  After an attempt finds the day served, its next attempt is scheduled 24 hours after that attempt began.
+  The sweep finds a mark that was lost after its write committed.
+  It compares every stored count of every issue,
   the issues with the most links first, with the count made now under that issue's claim, each
   author's part included, and marks each issue a part of which differs, so the mark loop counts it
   again; it stores nothing itself. Each part that differs is

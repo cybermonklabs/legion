@@ -31,10 +31,8 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// The repairs' checks hold R5's "a restore, or a bulk load with the triggers off, ends by marking
-// every issue" and "a migration that replaces or rewrites a relation that the count reads ... ends
-// by marking every issue that the old or the new relation can name": each writes what the count
-// reads with no trigger firing, shows the write left no mark and a stored count off Q, marks every
+// Each repair check writes what the count reads with no trigger firing, shows the write left no
+// mark and a stored count off Q, marks every
 // issue as the repair does, and holds every stored count to Q once the worker settles, a key the
 // write removed from issues holding none.
 
@@ -263,9 +261,7 @@ func replaceIssueLinks(t *testing.T, q store.Queryer, keep string) string {
 	return strings.Join(statements, ";\n")
 }
 
-// TestAReplacedRelationMarksOldAndNewTargets holds R5's "a migration that replaces or rewrites a
-// relation that the count reads ... ends by marking every issue that the old or the new relation
-// can name", each over the correctness seed with every count stored, by a migration that calls
+// Each case uses the correctness seed with every count stored. Its migration calls
 // backlink_mark_every_issue before its first change and as its last statement, in its own
 // transaction:
 //
@@ -285,7 +281,7 @@ func replaceIssueLinks(t *testing.T, q store.Queryer, keep string) string {
 //     issues no longer holds it and no count of it is stored yet. The standing count then commits
 //     and stores parts of a key no issue holds, which the last call alone would leave for good;
 //     the first call's mark, taken after the migration committed, counts it again, and once the
-//     worker settles ACME-7 holds none (decision 17).
+//     worker settles ACME-7 holds none.
 func TestAReplacedRelationMarksOldAndNewTargets(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

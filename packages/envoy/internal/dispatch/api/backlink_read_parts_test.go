@@ -20,8 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheStoredReadAddsTheReadersPart holds R4's "a read answers the reader's sum" through the
-// route: over project BRK, target's count has two parts beside its first: one of alice's, for a
+// Over project BRK, target's count has two parts beside its first: one of alice's, for a
 // child issue of target reserved for her, its author, and one of a session the broker proved and
 // nobody owns (a job's token, liveJobNamedToken), for its comment citing target, whose node and
 // whose citing block's node are reserved for it (the count reads a comment's links from its
@@ -243,9 +242,8 @@ func backlinkState(t *testing.T, world *driveWorld) string {
 // storedReadStatement is a statement that reads the counts kept in the background.
 var storedReadStatement = statementOf(`\bpublic\.issue_backlink_counts\b`)
 
-// TestIssueReadWritesNothingInEitherForm holds R3's "the issue read stays a read that writes
-// nothing, for a read-only credential too" for both forms of its count, on the drive rig
-// (newDriveRig), whose tracer records every statement the whole pool runs, whatever its context:
+// Both count forms use the drive rig (newDriveRig), whose tracer records every statement the
+// whole pool runs, whatever its context:
 // over a drive project issue that a comment cites, counted by the worker, each form is read by an
 // ordinary credential (the drive's writer token), by a read-only one (its read-only token) and at
 // a cut (as_of, by the writer token), each in a window of its own that holds every statement the

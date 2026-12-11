@@ -203,12 +203,10 @@ func (w *baseAnswersWorld) read(t *testing.T, path string, trees bool) (head, ba
 	return head, answerOf(response.StatusCode, response.Header, body)
 }
 
-// TestEveryReadWithoutTheOptionAnswersAsTheBaseServer holds R3's "a read that does not ask for the
-// stored count gets the answer that the base gives on the same data": each read below, sent with
-// no form of the count to a server of this build and to a server of the base over a clone of its
-// database, answers the same status, the same body, byte for byte, and the same headers of a read
-// at a cut, on a state with stored counts, whose issue's stored count is one below its Q(NULL)
-// with the worker paused and a mark owed (stored), and on one with none (none):
+// Each read below, sent with no form of the count to a server of this build and to a server of
+// the base over a clone of its database, answers the same status, body bytes and headers at a cut.
+// It compares a state with stored counts, whose issue's stored count is one below its Q(NULL)
+// with the worker paused and a mark owed (stored), and a state with none (none):
 //
 //   - v1, v1-trees: GET /api/v1/issues/{key}, without and with Dispatch-Trees: 1;
 //   - v2-count, v2-count-trees: GET /api/v2/issues/{key}?include=referenced_by_count, without and

@@ -166,12 +166,10 @@ func backlinkRewriteProblem(text string, counted map[string]bool) string {
 	return ""
 }
 
-// TestEveryMigrationThatRewritesACountedRelationMarksEveryIssue is the census of R5's "a migration
-// that replaces or rewrites a relation that the count reads, rather than writing it by DML, ends by
-// marking every issue that the old or the new relation can name" (decision 17): every migration
-// numbered after the one that makes the marks that drops a counted relation, renames one or a
-// relation to a counted name, changes a column type of one, disables its triggers, or sets
-// session_replication_role and changes one, fires none of that relation's mark triggers, so it
+// A migration that drops a counted relation, renames one or a relation to a counted name,
+// changes a column type of one, disables its triggers, or sets session_replication_role and
+// changes one fires none of that relation's mark triggers. Every such migration numbered after
+// the one that makes the marks
 // must call backlink_mark_every_issue before its first statement that changes a counted relation,
 // while the old relations name every key they can, and as its last statement, for every key the
 // new ones name. The counted relations are the ones the migrations give a mark trigger of, read

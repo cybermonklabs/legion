@@ -73,7 +73,7 @@ test.describe("awaited saves", () => {
       test.setTimeout(turns === undefined ? 600_000 : TURNS_TEST_TIMEOUT_MS);
       let restore: (() => Promise<void>) | undefined;
       try {
-        // Count the live socket's notices inside each timed window (R6): today's page may read
+        // Count the live socket's notices inside each timed window: today's page may read
         // its issue once more for each notice.
         const liveSockets = watchLiveSockets(page);
         // What the page has in flight, from before it loads anything, so an act's `after` can wait
@@ -83,9 +83,9 @@ test.describe("awaited saves", () => {
         const act = AWAITED_ACTS[row.id];
         if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
         if (pageKind === "new") await withIssuePage(page.context(), "alice");
-        // Today's request window (Verification v39) ends no earlier than the event feed's 100 ms
-        // batch flush after the act (v38's end): observe that flush on every document load of
-        // today's page, identically on both `main`'s and the head's untouched web bundles.
+        // Today's request window ends no earlier than the event feed's 100 ms batch flush after
+        // the act. Observe that flush on every document load of today's page, identically on both
+        // `main`'s and the head's untouched web bundles.
         if (pageKind === "today") await installEventFeedFlushWatcher(page);
 
         const beforeRuns = await largeIssueArms();
@@ -144,9 +144,9 @@ test.describe("awaited saves", () => {
 
           // The API requests the page sends inside the request window, each with when it was sent
           // and how long its answer took, so a slow run names what it waited for. For today's
-          // page (Verification v39), the request window stays open past the drawn result until the
+          // page, the request window stays open past the drawn result until the
           // later of two points: the event feed's 100 ms batch carrying the act's last event has
-          // flushed and every `/api/` read it started has answered (v38's end), and 2,000 ms after
+          // flushed and every `/api/` read it started has answered, and 2,000 ms after
           // the click (`REQUEST_WINDOW_FLOOR_MS`). The watchers stay on for the trace past the
           // window's end, whose requests the record names (`after_requests`) and the run does not
           // count.
@@ -341,8 +341,8 @@ test.describe("awaited saves", () => {
           if (clock !== undefined) requireClockValues(name, clock);
           // Warm-up runs skip the latency limits but still check that the save completed and
           // produced measurements. The Job compares main's saves with main's own times and
-          // today's page with main's requests and click-to-draw time. R43's latency limits apply
-          // only to timed runs on the new page (Verification v28).
+          // today's page with main's requests and click-to-draw time. The latency limits apply
+          // only to timed runs on the new page.
           if (AWAITED_ON_MAIN || scheduled.set === "warm" || pageKind === "today") {
             continue;
           }

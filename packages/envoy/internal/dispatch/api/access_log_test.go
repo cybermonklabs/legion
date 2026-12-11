@@ -1949,19 +1949,6 @@ func requireCountSource(t *testing.T, what, line, source string) {
 	}
 }
 
-// TestIssueAccessLogNamesItsCountSource holds R1's "the access log's line of each issue read
-// names whether its count came from the stored count, from the live statement, or from neither",
-// on a server whose process holds its definition with every issue counted but late:
-//
-//   - v1-live: GET /api/v1/issues/{key} with no form sends the live statement;
-//   - v1-stored: either form of a counted issue answers its stored count;
-//   - v1-miss-live: today's page's form of late sends the live statement;
-//   - v1-miss-none: the new page's form of late sends neither;
-//   - cut-none: at a cut the read counts nothing, with either form or none;
-//   - v2-live: GET /api/v2/issues/{key}?include=referenced_by_count sends the live statement;
-//   - v2-none: GET /api/v2/issues/{key} whose include= does not name the count sends neither.
-//
-// A read of another route names no count source.
 func TestIssueAccessLogNamesItsCountSource(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rig := newBacklinkFormRig(t, true)

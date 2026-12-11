@@ -369,10 +369,10 @@ func (s *server) runArtifactRemoval(w http.ResponseWriter, r *http.Request, unto
 const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 
 // artifactRowIsUntouched answers the refusal the artifact's own row reads, or nil when that row
-// is a document of an issue. These are the four tests R10 names first - the kind, the role, the
-// issue's spec and the owner - and each reads a column of the row beginArtifactWrite re-read
-// under the owner's lock, so the removal answers them before it takes the room's lock
-// (runArtifactRemoval). The kind is read here, and the other three, in R10's order, by
+// is a document of an issue. It checks the kind, the role, the issue's spec and the owner.
+// Each check reads a column of the row beginArtifactWrite re-read under the owner's lock,
+// so the removal answers them before it takes the room's lock (runArtifactRemoval).
+// The kind is read here, and the other three, in that order, by
 // artifactRowIsRemovable. An artifact of an agent's conversation names neither an issue nor a
 // project and is never a document, so the kind test here is the one it reads.
 func artifactRowIsUntouched(artifact model.Artifact) error {

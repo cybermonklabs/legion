@@ -13,9 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestADocumentVersionKeepsQ holds R4's "every writer keeps the count" for group B1 of the writers'
-// matrix, a version of a document, written by the document service's own writer of a version of
-// live edits: the text replaced live, then the room's settlement, which writes the version,
+// The document service writes a version of live edits: the text is replaced live, then the room's
+// settlement writes the version,
 // indexes its references, its blocks' links and their nodes, and states the blocks' tuples under
 // the version's event, in one transaction. The seed's document cites DOC-2 from a block reserved
 // for alice, its author, and DOC-3 from another; the version moves the second citation to DOC-2,

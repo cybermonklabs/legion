@@ -377,8 +377,8 @@ func requireBacklinkFrame(t *testing.T, members map[string]json.RawMessage, sub,
 	}
 }
 
-// TestBacklinkCountView holds the notice of spec R6 on the live socket: a subscription to an
-// issue's backlink_count view is sent one frame at once and one each time a count of the issue is
+// A subscription to an issue's backlink_count view is sent one frame at once and one each time
+// a count of the issue is
 // stored, on every socket of every process that subscribes, and only to a reader who may read the
 // issue, checked at the subscribe and again at each frame. The relay holds its listening connection
 // only while a subscription holds it.
@@ -588,8 +588,8 @@ func TestBacklinkCountView(t *testing.T) {
 	})
 }
 
-// TestTheFirstFrameCarriesTheReadersCount holds spec v16's R6 on the live socket: a backlink_count
-// subscription's first frame carries the subscribing reader's stored count of the issue as GET
+// A backlink_count subscription's first frame carries the subscribing reader's stored count of
+// the issue as GET
 // /api/v1/issues/{key} answers it for that reader in the stored form - the issue's empty part and
 // the reader's own part, never another author's - or null where none is stored or the process
 // holds no definition; every frame after it, a notice, carries no count member.
@@ -678,9 +678,8 @@ func TestTheFirstFrameCarriesTheReadersCount(t *testing.T) {
 	})
 }
 
-// TestASubscriptionIsRegisteredBeforeItsFirstFrameReads holds spec v16's R6 "the server registers
-// the subscription first and then sends its first frame": a count stored while a subscription
-// stands at the test hooks' hold (POST /api/v1/_test/backlink-subscribe-hold), joined to the relay
+// A count stored while a subscription stands at the test hooks' hold
+// (POST /api/v1/_test/backlink-subscribe-hold), joined to the relay
 // and before its reads, is the count its first frame carries, and the subscription is sent no
 // notice of it after. The hold stops one subscription, the next of its issue, and one that ends
 // while it stands there stands there no more and leaves the relay.
@@ -763,8 +762,8 @@ func TestASubscriptionIsRegisteredBeforeItsFirstFrameReads(t *testing.T) {
 	other.quiet(t, backlinkQuiet, backlinkQuietWhy, "a subscription that ended while it stood held")
 }
 
-// TestBacklinkCountRecovery holds the recovery of spec R6: a count whose notification the relay's
-// listener could not hear, stored while it had no connection or at the edge of its LISTEN, reaches
+// A count whose notification the relay's listener could not hear, stored while it had no
+// connection or at the edge of its LISTEN, reaches
 // each subscription after the next LISTEN, with no reconnect of the socket and nothing moved of the
 // event feed, once and only to a reader who may read the issue. Each row breaks the listener by
 // ending its backend while it cannot dial (breakListener), stores what the row names, and lets it
@@ -1019,9 +1018,6 @@ func TestBacklinkCountRecovery(t *testing.T) {
 	})
 }
 
-// TestTheNoticeIsNoEvent holds spec R6's "the issue's history gains no entry for it": a stored
-// count's frame reaches the socket that also follows the event feed, which is sent no event for
-// it, and the count appends nothing to the event log and moves nothing of the issue's own sequence.
 func TestTheNoticeIsNoEvent(t *testing.T) {
 	t.Parallel()
 	rig := newBacklinkRelayRig(t, testServerOptions{})

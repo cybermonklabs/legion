@@ -168,8 +168,8 @@ func privateCitation(t *testing.T, tx pgx.Tx, madeBy string) string {
 	return comment
 }
 
-// TestPrivateParts holds R4's first sentence, the parts: for each author a of a node reserved for
-// its author linking into the issue the stored part is Q(a) − Q(NULL), and a reader's stored read,
+// For each author a of a node reserved for its author linking into the issue,
+// the stored part is Q(a) − Q(NULL), and a reader's stored read,
 // the first part and the part the bound side of the author rule finds for the reader's credential,
 // is Q(reader), over every branch of that rule: two authors of one issue; one person's two
 // credentials, a cookie and a session she owns, which read one part; a session the broker proved;
@@ -303,9 +303,6 @@ func TestArtifactRemovedWithSurvivingRefs(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 }
 
-// TestMoveTargetOldAndNew holds R4's "a mark names each issue that the changed rows name
-// themselves, before and after the change": a mention moved from ACME-3 to ACME-5 changes both
-// counts, and both are Q once the worker settles.
 func TestMoveTargetOldAndNew(t *testing.T) {
 	t.Parallel()
 	database, seed, worker := backlinkSettledSeed(t, "definition")
@@ -432,8 +429,7 @@ func TestNoticeOnlyAfterCommit(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders, "ACME-2")
 }
 
-// TestAPassThatChangesNoPartSendsNoNotice holds spec R6's notice "after a write that changes the
-// count": on a settled seed, a write that changes ACME-2's count and one pass send one notice,
+// On a settled seed, a write that changes ACME-2's count and one pass send one notice,
 // naming the generation stored; ACME-2 marked again with no write that changes any part
 // (backlink_mark_issues, as the claim hold and the sweep mark an issue) and one pass over that
 // mark send none and write no part row, so every part keeps the generation and counted_at the

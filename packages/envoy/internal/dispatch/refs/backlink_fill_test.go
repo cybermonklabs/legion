@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The fill's checks hold R8's "the fill counts every issue, the issues with the most links first"
-// over a seed of their own, whose issues have known numbers of rows in refs and block_refs that
-// point at them (fillLinks).
-
 // fillLinks is how many rows of refs and of block_refs point at each issue of the fill's seed:
 // ACME-3 and ACME-5 tie, which their keys break, and ACME-1 and ACME-4 have none.
 var fillLinks = map[string][2]int{

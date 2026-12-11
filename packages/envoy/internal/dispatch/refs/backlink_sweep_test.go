@@ -22,10 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The sweep's checks hold R5's "a daily sweep finds a lost mark on an existing count: it compares
-// each stored part of each issue with the base statement ... and marks and logs each part that
-// differs", and decision 10's record of its length. A lost mark is one a check deletes after its
-// write committed and before the worker took it, so the worker, settled, leaves the stored count
+// A lost mark is one a check deletes after its write committed and before the worker took it.
+// The worker, settled, leaves the stored count
 // of that write's issue off Q; the sweep then finds the part that differs, marks the issue alone
 // and logs the part, and the worker, settled again, stores Q.
 
@@ -231,13 +229,6 @@ func requireTheSweepEndedLine(t *testing.T, logs *logtest.Buffer, n int, swept b
 	}
 }
 
-// TestTheSweepRecordsItsLength holds decision 10's record of the sweep: over the correctness seed,
-// filled and settled by the process's own definition, a sweep stopped by a fault in its first
-// count records its start and no end, and leaves the first sweep's pair without an end; the next
-// sweep, which ends, records its own start and end as both the first and the last sweep's, and
-// logs both with its length; a second sweep moves the last pair alone, the first kept; and the
-// sweep RunBacklinkSweep runs under its lease, from a tick at its start, moves the last pair again
-// and records the period it served in duty_passes.
 func TestTheSweepRecordsItsLength(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -116,10 +116,8 @@ func (s *baseServer) call(t *testing.T, method, path string, body any, status in
 	return answer
 }
 
-// TestTheBaseServersWritesAreCountedAfterRedeploy holds R8's "a rollback is a deploy of the base,
-// which sends no option and reads the live count; the triggers keep marking, and the next deploy's
-// worker counts the marks": over a database this build migrated, whose definition a process of
-// this build registered and filled, with that process's worker stopped, a server of the base (the
+// Over a database this build migrated, whose definition a process of this build registered and
+// filled, with that process's worker stopped, a server of the base (the
 // binary DISPATCH_BASE_BINARY names) posts a comment that names a counted issue. The base's own
 // read of that issue answers the new count through its live statement while the stored count is
 // still the old one and a mark is owed; then a worker of this build over the same database takes

@@ -107,14 +107,13 @@ func (r *backlinkWriterRig) requireKept(t *testing.T, issue string, who model.Ac
 	}, r.worker.Definition, backlinkWriterReaders)
 }
 
-// TestEveryWriterGroupKeepsQ holds R4's "every writer keeps the count" over one writer of each
-// group of the writers' matrix that the API drives, each through its own route on a rig of its
-// own, whose seed holds a node reserved for its author: A4 reparents alice's private child of hub
-// onto other, so hub loses alice's part and other gains one; C4 edits a comment and D3 an issue
-// message, each citing other, to cite hub; E3 answers an ask with a text citing hub, which adds
-// the ask's answer part; F1 replies to a block of a comment whose index an older build left owed
-// and whose stored text cites hub where its index cites other, so the reply's write indexes the
-// parent and moves its citation, with no event naming hub. Each write moves a Q, and once the
+// Each API-driven writer group uses its own route on a rig of its own, whose seed holds a node
+// reserved for its author. Reparenting alice's private child of hub onto other makes hub lose
+// alice's part and other gain one. Editing a comment or an issue message, each citing other,
+// makes it cite hub. Answering an ask with a text citing hub adds the ask's answer part.
+// A reply to a block of a comment whose index an older build left owed indexes the parent and
+// moves its citation, with no event naming hub. The stored text cites hub where its index cites
+// other. Each write moves a Q, and once the
 // worker settles every stored count is Q.
 func TestEveryWriterGroupKeepsQ(t *testing.T) {
 	t.Parallel()

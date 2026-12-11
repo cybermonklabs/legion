@@ -28,8 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The checks of the count's definition hold R8's identity: what the stored counts count is the
-// hash of the build's statement, its node kinds, what it reads, the author rule's files and
+// The stored counts' definition is the hash of the build's statement, its node kinds,
+// what it reads, the author rule's files and
 // outputs, the visibility predicate, and the catalog's fingerprint of what it reads, mark triggers
 // included (backlink_definition.go); and a process keeps its definition current across the
 // migrations that change that catalog, whatever their numbers, while it is alive.
@@ -90,8 +90,7 @@ func installedDefinitionMD5(t *testing.T, q store.Queryer, signature string) str
 	return sum
 }
 
-// TestDefinitionChanges holds R8's "a definition's identity changes when" each of its inputs
-// changes, and no other: for each input the check reads the definition before and after a change
+// For each input the check reads the definition before and after a change
 // of that input alone, the catalog's changes in a transaction of their own that rolls back, and
 // requires the two identities to differ. The build's part: the statement, the node kinds, a
 // relation of the lists, the visibility predicate the arms render, the credential the author rule
@@ -949,9 +948,8 @@ func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
 // call of their own (block_pointer_targets).
 var blockRefListedCall = regexp.MustCompile(`block_ref_listed\((?:[^()]|\([^()]*\))*\)`)
 
-// TestTwoBuildsKeepTheirOwnDependencyLists holds R8's "two builds of two definitions that run at
-// once each keep their own rows" across a migration one build's statement reads and the other's
-// does not: over one database, A is this build, whose lists name block_ref_listed, and B a build
+// Two builds keep separate dependency lists across a migration one build's statement reads and
+// the other's does not. Over one database, A is this build, whose lists name block_ref_listed, and B a build
 // whose statement, written through WithCountStatement, calls no block_ref_listed and whose lists,
 // read from that statement's own pg_depend rows, name none; each has filled. A migration replaces
 // only block_ref_listed's body: A's stored read misses at once, its live statement counts Q(NULL),

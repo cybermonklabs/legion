@@ -443,9 +443,8 @@ func backlinkFingerprint(t *testing.T, q store.Queryer) string {
 	return fingerprint
 }
 
-// TestTriggerInventoryFromIssueStatement holds R5's "a relation or partition that the count reads
-// and that carries no trigger fails a test of the build": it reads the relations, columns, views
-// and functions the issue's count reads from Postgres itself, the pg_depend rows of a temporary
+// The inventory reads the relations, columns, views and functions the issue's count reads from
+// Postgres itself, the pg_depend rows of a temporary
 // view of the statement and, recursively, of each SQL function's body it calls and each view it
 // reads, and holds them to the inventory captured at the base (backlinkCountReadsFixture) and to
 // backlinkMarkedRelations. Then, for each relation it reads, and each of the relation's
@@ -1081,15 +1080,6 @@ func markCases(seed markSeed) map[string][]markCase {
 	return cases
 }
 
-// TestEveryCountedWriteLeavesItsMark holds R4's "each statement that writes a relation that the
-// count reads, by DML or COPY, and each TRUNCATE of one, leaves a mark in the same transaction":
-// for each relation backlinkMarkedRelations marks, an insert, an update of each column the count
-// reads, an update of one it does not read, which leaves no mark, a delete and a truncate, each
-// alone in its transaction, and each mark's issues and node pairs exactly; then a COPY into refs,
-// issues and issue_links, an upsert that fires both the insert and the update trigger, a
-// statement of several rows, a write rolled back, which leaves no mark, the cascades of an
-// artifact's delete and an issue's, the two functions that mark issues outside a trigger, and a
-// committed write, which notifies.
 func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

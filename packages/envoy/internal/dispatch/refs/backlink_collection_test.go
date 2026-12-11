@@ -15,10 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The checks of two definitions over one database and of distribution hold R8's "two builds of
-// two definitions that run at once each keep their own rows, and neither takes a mark that the
-// other still needs", and decision 12's distribution: a raw mark leaves the shared inbox for the
-// queue of every registered definition in one statement, each definition takes and deletes only
+// Two builds with different definitions keep their own rows, and neither takes a mark the other
+// still needs. A raw mark leaves the shared inbox for every registered definition's queue in
+// one statement. Each definition takes and deletes only
 // its own rows of its queue, registration and distribution take turns on one lock, a definition no
 // process was seen of for seven days is retired with its rows and fills again when a process of it
 // returns, and while a definition with no worker is retained, no pass of a live definition reads
@@ -502,10 +501,6 @@ func TestTwoDefinitionsKeepTheirOwnRowsAndMarks(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, b.Definition, backlinkReaders)
 }
 
-// TestStoredCountAnsweredWithTheWorkerStopped holds R8's "a read with the option answers a stored
-// count of the reading build's definition whatever the worker's state": once the process of this
-// build has filled its definition, its worker stops, and a write moves ACME-4's Q with its mark
-// owed; the stored read still answers the stored count, for every reader.
 func TestStoredCountAnsweredWithTheWorkerStopped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

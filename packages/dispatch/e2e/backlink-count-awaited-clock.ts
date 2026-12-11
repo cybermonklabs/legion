@@ -5,8 +5,7 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { expect, type Page } from "./corpus-test";
 
 /** The three limits of 200 ms each that hold an act whose result needs reads the page does not
- *  hold (c-page, Verification v20), by their key in `PageClockTimes.limits`, each with what it
- *  spans. */
+ *  hold, by their key in `PageClockTimes.limits`, each with what it spans. */
 export const READ_LIMITS = {
   drawn_after_read_ms: "from the last re-read's answer to the drawn result",
   read_sent_ms: "from the save's answer to the first re-read the page sends",

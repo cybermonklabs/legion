@@ -1,7 +1,7 @@
 /**
- * Browser-side watcher and Node-side waiter for the request window on today's issue page
- * (Verification v39, c-page): the window runs from the click until the later of two points. The
- * first is Verification v38's end: the event feed's 100 ms batch (`web/src/api/event-feed.ts`,
+ * Browser-side watcher and Node-side waiter for the request window on today's issue page.
+ * The window runs from the click until the later of two points. The first is the end of the
+ * flush wait: the event feed's 100 ms batch (`web/src/api/event-feed.ts`,
  * `BATCH_WINDOW_MS = 100`) that carries the act's last event has flushed and every `/api/` read
  * that flush sent (and any earlier `/api/` read still in flight from the click) has answered. The
  * second is the floor, `REQUEST_WINDOW_FLOOR_MS` after the click. Past the window's end the waiter
@@ -18,7 +18,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Page, Request } from "@playwright/test";
 
 /** How long `awaitEventFeedFlush` waits for the event, its 100 ms batch flush, and the flush's
- *  reads to finish before it gives up on them (`found: false`) and v38's end falls there. */
+ *  reads to finish before it gives up on them (`found: false`) and ends the flush wait. */
 const EVENT_FEED_FLUSH_TIMEOUT_MS = 5_000;
 
 /** How often `awaitEventFeedFlush` polls the browser watcher while waiting for the batch flush or
@@ -130,7 +130,7 @@ export interface RequestWindowRecord {
     readonly fired_at_ms: number | null;
     readonly reads: readonly string[];
   }[];
-  /** Where Verification v38's window ended, in ms from the click: the moment the flush and every
+  /** When the flush wait ended, in ms from the click: the moment the flush and every
    *  read it awaited had answered, or the moment the wait for them ended (`found: false`). */
   readonly flush_end_ms: number;
   readonly flush_reads: number;
@@ -794,12 +794,12 @@ function requestsStartedWithin(
 async function holdUntil(at: number): Promise<void> {
   for (let left = at - performance.now(); left > 0; left = at - performance.now()) {
     // This wait is the measurement and stands in for no state: the request window holds open to
-    // its floor, and the trace past its end lasts its span, by definition (Verification v39).
+    // its floor, and the trace past its end lasts its span, by definition.
     await sleep(left);
   }
 }
 
-/** What a record holds once v38's end is reached, before the window has ended. */
+/** What a record holds once the flush wait ends, before the window has ended. */
 type FlushRecord = Omit<
   RequestWindowRecord,
   "after_requests" | "flush_end_ms" | "late_requests" | "window_end_ms"
@@ -814,7 +814,7 @@ interface WindowClose {
   readonly traceAfterMs: number;
 }
 
-/** Ends the window from v38's end, on every path that returns a record: holds it open to
+/** Ends the window after the flush wait, on every path that returns a record: holds it open to
  *  `floorMs` after the click where that is still ahead, calls `onWindowEnd`, keeps tracing for
  *  `traceAfterMs`, and completes `record` with both ends and the requests that started near the
  *  window's end. */
@@ -838,10 +838,10 @@ async function closeWindow(
 }
 
 /**
- * Holds today's request window open from the click (`started`) until the later of Verification
- * v38's end and `floorMs` after the click (default `REQUEST_WINDOW_FLOOR_MS`, Verification v39),
+ * Holds today's request window open from the click (`started`) until the later of the flush
+ * wait's end and `floorMs` after the click (default `REQUEST_WINDOW_FLOOR_MS`),
  * then keeps tracing for `traceAfterMs` (default `AFTER_WINDOW_TRACE_MS`) before it returns.
- * v38's end is the moment the event-feed 100 ms batch carrying `actLastEventId` has flushed and
+ * The flush wait ends when the event-feed 100 ms batch carrying `actLastEventId` has flushed and
  * every `/api/` read started by the click or that flush has answered, within `timeoutMs` (default
  * 5,000 ms). Never throws on timeout: returns a `RequestWindowRecord` with `found: false` and a
  * diagnostic `reason` instead, held to the same floor, so the run still emits its full
@@ -948,7 +948,7 @@ export async function awaitEventFeedFlush({
   for (;;) {
     const sentBeforeDrain = sent.length;
     // Drain one macrotask turn in the page inside the bounded wait so a zero-delay follow-up from
-    // a settled query runs before v38's end is taken.
+    // a settled query runs before the flush wait ends.
     lastSnapshot = await readWatcherSnapshot(page, true);
     currentBatch =
       lastSnapshot.completedBatches.find((entry) => entry.id === matchedId) ?? currentBatch;

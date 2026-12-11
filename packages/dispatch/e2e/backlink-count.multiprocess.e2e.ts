@@ -67,7 +67,7 @@ const FIRST_FRAME_DRAW_LIMIT_MS = 1_000;
 // (`writeEventlessCitation`).
 const EVENTLESS_ATTEMPTS = 3;
 // How long the page must have had no `/api/` request in flight before its first load is counted
-// finished (Verification v35's `c-lag`).
+// finished.
 const FIRST_LOAD_QUIET_MS = 500;
 
 interface SentinelWindow extends Window {
