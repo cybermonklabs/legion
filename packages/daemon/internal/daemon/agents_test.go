@@ -623,7 +623,7 @@ func TestAKeyedAgentTakesTheRetrosRoleForTheRetroAfterTheClose(t *testing.T) {
 		t.Fatalf("retro started before close = %t, %v", started, err)
 	}
 	waits.Store(false)
-	r.personMoves("done", "issue.updated")
+	r.personMoves("done", "issue.closed")
 	r.credentialStartWaits(agent, launched, claim.RoleReviewer, claim.RoleImplementer, "payload ? 'retroRun'")
 	waits.Store(true)
 	r.relaunchedAs(agent, launched, claim.RoleImplementer)
