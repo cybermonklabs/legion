@@ -522,8 +522,9 @@ export function parseCommand(
   io: { readText(path: string): string }
 ): ParsedCommand {
   const [command, ...given] = argv;
-  const rest: string[] = [];
+  let rest = given;
   if (command === "config") {
+    rest = [];
     const usage = "Use dispatch config set <setting> <value> --project KEY (or list, get, unset).";
     if (given.length === 1 && given[0] === "--help")
       return { kind: "help", tool: "dispatch_config" };
@@ -549,8 +550,6 @@ export function parseCommand(
     }
     for (let i = 0; i < count; i++) rest.push(`--${CONFIG_POSITIONALS[i]}`, given[i] as string);
     rest.push(...given.slice(count));
-  } else {
-    rest.push(...given);
   }
   if (command === undefined || command === "--help") return { kind: "help" };
   const tool = toolForCommand(command);

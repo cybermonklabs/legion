@@ -105,20 +105,18 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
       repo = sourceParts.join("/");
       if (action === "unset") method = "DELETE";
       else body[setting.field] = value;
-    } else {
-      if (action === "unset") {
-        if (setting.unset === "delete") method = "DELETE";
-        else if ("resetValue" in setting) body[setting.field] = setting.resetValue;
-        else body[setting.field] = setting.unset === "empty-array" ? [] : null;
-      } else if (setting.shape === "boolean") {
-        if (value === "false") method = "DELETE";
-      } else if (setting.shape === "json" || setting.shape === "object") {
-        const parsed: unknown = JSON.parse(value as string);
-        if (setting.shape === "object") {
-          body = { ...(parsed as Record<string, unknown>), actor: context.actor };
-        } else body[setting.field] = parsed;
-      } else body[setting.field] = value;
-    }
+    } else if (action === "unset") {
+      if (setting.unset === "delete") method = "DELETE";
+      else if ("resetValue" in setting) body[setting.field] = setting.resetValue;
+      else body[setting.field] = setting.unset === "empty-array" ? [] : null;
+    } else if (setting.shape === "boolean") {
+      if (value === "false") method = "DELETE";
+    } else if (setting.shape === "json" || setting.shape === "object") {
+      const parsed: unknown = JSON.parse(value as string);
+      if (setting.shape === "object") {
+        body = { ...(parsed as Record<string, unknown>), actor: context.actor };
+      } else body[setting.field] = parsed;
+    } else body[setting.field] = value;
     let path = route(setting.write, project, repo);
     if ("sessionQuery" in setting && (setting.sessionQuery === "always" || method === "DELETE")) {
       path += `?session=${encodeURIComponent(context.actor.id)}`;

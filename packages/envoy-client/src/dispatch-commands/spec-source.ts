@@ -8,7 +8,6 @@ function sourceLine(source: SpecSource): string {
   return `${source.repo}@${source.branch}`;
 }
 
-/** `dispatch spec-source`: list repositories whose approved spec a project holds. */
 export async function specSourceCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
   const project = stringArg(args, "project");

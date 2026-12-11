@@ -176,16 +176,16 @@ export function writeRoute(method: string, path: string): WriteRoute | undefined
   const matches = (parts: readonly string[]): boolean =>
     parts.length === segments.length &&
     parts.every((part, at) => (part.startsWith("{") ? segments[at] !== "" : part === segments[at]));
-  const existing = WRITE_ROUTE_SEGMENTS.find(
-    ({ row, segments: parts }) => row.method === method && matches(parts)
-  )?.row;
   const setting = SETTING_WRITE_SEGMENTS.find(
     ({ entry, segments: parts }) =>
       (method === "PUT" ||
         (method === "DELETE" && (entry.unset === "delete" || entry.unset === "source"))) &&
       matches(parts)
   );
-  if (!setting) return existing;
+  if (!setting)
+    return WRITE_ROUTE_SEGMENTS.find(
+      ({ row, segments: parts }) => row.method === method && matches(parts)
+    )?.row;
   return {
     method: method as DispatchApiMethod,
     pattern: setting.pattern,
