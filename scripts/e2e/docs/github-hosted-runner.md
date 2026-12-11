@@ -75,6 +75,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`
 
+- `PHASE_ENTRY_HOLDS_EVIDENCE_DIR`
+
 - `PLAN_GUIDANCE_EVIDENCE_DIR`
 
 - `PLAN_RATINGS_EVIDENCE_DIR`
