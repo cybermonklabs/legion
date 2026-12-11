@@ -335,8 +335,14 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return false, errors.Join(completionErr, err)
 	}
 	state := judgeRun(jobs)
-	if !push.CompletedAt.IsZero() && state != RunIncomplete && !b.stagingReadyAtConclusion(ctx, s) {
-		return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingNotReady, nil, nil, b.Modes[s.Repo]))
+	if !push.CompletedAt.IsZero() && state != RunIncomplete {
+		ready, judged := b.stagingReadyAtConclusion(ctx, s)
+		if !judged {
+			return false, nil
+		}
+		if !ready {
+			return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingNotReady, nil, nil, b.Modes[s.Repo]))
+		}
 	}
 	var setupOnly map[int]string
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {

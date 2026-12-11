@@ -150,9 +150,12 @@ type Evaluation struct {
 	// failures; that does not invalidate the window's Heads or Admissions.
 	Judgement int64
 	// PassAt is read from the database with Judgement in the same statement.
-	PassAt     time.Time
-	Heads      []HeadVerdict
-	Admissions []Admission
+	PassAt time.Time
+	// InputFingerprint is the evaluator's canonical input before worker carry
+	// annotations, matching merge_window_passes.pending or completed.
+	InputFingerprint string
+	Heads            []HeadVerdict
+	Admissions       []Admission
 }
 
 // Admission is one pull request of the admission list, at its head: Free where its head gets a

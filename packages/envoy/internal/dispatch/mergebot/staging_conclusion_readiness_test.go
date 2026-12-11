@@ -110,7 +110,7 @@ func TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict(t *testing.T) {
 	}
 }
 
-func TestStagingConclusionWithoutAWindowSnapshotIsNotReady(t *testing.T) {
+func TestStagingConclusionWithoutAJudgedWindowWaitsAndResumes(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
@@ -118,7 +118,28 @@ func TestStagingConclusionWithoutAWindowSnapshotIsNotReady(t *testing.T) {
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, mergewindow.Snapshot{}, mergewindow.Evaluation{})
 	r.g.jobs[100] = greenStagingJobs()
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
-	if st := r.first(t); st.Verdict != mergebot.StagingNotReady {
-		t.Fatalf("an unreadable window snapshot authorized %s", st.Verdict)
+	if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 || len(st.Cancels) != 0 {
+		t.Fatalf("absence of a boot judgement discarded the concluded run: %+v", st)
+	}
+	r.step(t)
+	if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 {
+		t.Fatalf("the saved conclusion did not resume after its judgement arrived: %+v", st)
+	}
+}
+
+func TestStagingConclusionWithoutAJudgedWindowStillStalls(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	st := r.first(t)
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-interval '31 minutes' where staging=$1`, st.ID); err != nil {
+		t.Fatal(err)
+	}
+	mergebot.StagingEvaluationForTest(r.b, stagingRepo, mergewindow.Snapshot{}, mergewindow.Evaluation{})
+	r.g.jobs[100] = greenStagingJobs()
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if got := r.first(t); got.Verdict != mergebot.StagingStalled || len(got.Pushes) != 1 {
+		t.Fatalf("an unavailable boot judgement defeated the database stall bound: %+v", got)
 	}
 }

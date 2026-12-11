@@ -27,6 +27,8 @@ type StagingReads interface {
 // StagingStore is the staging loop's conditional transitions and selection reads.
 type StagingStore interface {
 	StagingSelectionReader
+	// StagingWindowInput is the latest recorded window input, pending first.
+	StagingWindowInput(ctx context.Context, repo string) (string, error)
 	StartStaging(ctx context.Context, s Staging) (bool, error)
 	InFlightStaging(ctx context.Context, repo string) (s Staging, dbNow time.Time, ok bool, err error)
 	RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error)
