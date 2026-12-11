@@ -434,13 +434,14 @@ type sessionsTranscript struct {
 
 // sessionsCall is one tool call: the tool, its arguments, the call as its transcript writes it,
 // and when it was made, the timestamp of the entry of the assistant message that holds it (zero
-// where the entry gives none). A call through the tool's xd:// device is the tool's own; eval code
-// is the tool `eval`, whose code is its text.
+// where the entry gives none). Device writes are read as their tool's call; a bash call keeps
+// its tool-command dispatches beside it so its original command remains available to readers.
 type sessionsCall struct {
-	name string
-	args map[string]any
-	text string
-	at   time.Time
+	name     string
+	args     map[string]any
+	text     string
+	at       time.Time
+	commands []sessionsCall
 }
 
 // sessionsReadTranscript is what body, a session file of Oh My Pi's, holds as this proof reads it:
@@ -448,6 +449,7 @@ type sessionsCall struct {
 // `timestamp`, an RFC 3339 time Oh My Pi writes on every entry as it appends it.
 func sessionsReadTranscript(body []byte) sessionsTranscript {
 	var read sessionsTranscript
+	pending := make(map[string]int)
 	for _, line := range bytes.Split(body, []byte("\n")) {
 		var entry struct {
 			Type       string          `json:"type"`
@@ -455,7 +457,16 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 			Timestamp  string          `json:"timestamp"`
 			Content    json.RawMessage `json:"content"`
 			Message    *struct {
-				Role        string          `json:"role"`
+				Role       string `json:"role"`
+				ToolName   string `json:"toolName"`
+				ToolCallID string `json:"toolCallId"`
+				Details    struct {
+					ToolCommands []struct {
+						Tool string          `json:"tool"`
+						Mode string          `json:"mode"`
+						Args json.RawMessage `json:"args"`
+					} `json:"toolCommands"`
+				} `json:"details"`
 				Content     json.RawMessage `json:"content"`
 				StopReason  string          `json:"stopReason"`
 				ErrorStatus int             `json:"errorStatus"`
@@ -480,6 +491,7 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 			}
 			var parts []struct {
 				Type      string          `json:"type"`
+				ID        string          `json:"id"`
 				Name      string          `json:"name"`
 				Arguments json.RawMessage `json:"arguments"`
 				Text      string          `json:"text"`
@@ -492,6 +504,13 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 					call := sessionsToolCall(part.Name, part.Arguments)
 					call.at = at
 					read.calls = append(read.calls, call)
+					if part.ID != "" {
+						if _, exists := pending[part.ID]; exists {
+							pending[part.ID] = -1
+						} else {
+							pending[part.ID] = len(read.calls) - 1
+						}
+					}
 				case part.Type == "text" && strings.TrimSpace(part.Text) != "":
 					said = append(said, part.Text)
 				}
@@ -501,6 +520,22 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 			}
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "toolResult":
 			read.results = append(read.results, sessionsText(entry.Message.Content))
+			if at, ok := pending[entry.Message.ToolCallID]; ok && at >= 0 &&
+				entry.Message.ToolName == "bash" && read.calls[at].name == "bash" {
+				call := &read.calls[at]
+				// A paired result replaces the literal fallback, even when the host omits
+				// toolCommands because nothing was dispatched. Metadata supplies arguments
+				// expanded from variables or stdin.
+				call.commands = nil
+				for _, dispatch := range entry.Message.Details.ToolCommands {
+					if dispatch.Mode != "execute" {
+						continue
+					}
+					inner := sessionsToolCall(dispatch.Tool, dispatch.Args)
+					call.commands = append(call.commands, inner)
+				}
+			}
+			delete(pending, entry.Message.ToolCallID)
 		}
 	}
 	return read
@@ -536,7 +571,132 @@ func sessionsToolCall(name string, raw json.RawMessage) sessionsCall {
 	if code, _ := args["code"].(string); name == "eval" {
 		return sessionsCall{name: name, args: args, text: code}
 	}
+	if command, _ := args["command"].(string); name == "bash" {
+		return sessionsCall{name: name, args: args, text: string(raw), commands: sessionsBashCalls(command)}
+	}
 	return sessionsCall{name: name, args: args, text: string(raw)}
+}
+
+var sessionsToolCommand = regexp.MustCompile(`^\s*(envoy_publish|envoy_send|legion)(?:\s|$)`)
+
+// With no paired bash result, only literal arguments of a leading tool command are evidence.
+// Never execute shell text, expand variables, or mistake an echo of a command for a dispatch.
+func sessionsBashCalls(command string) []sessionsCall {
+	match := sessionsToolCommand.FindStringSubmatch(command)
+	if match == nil {
+		return nil
+	}
+	call := sessionsCall{name: match[1], text: command}
+	words, literal := sessionsShellWords(command)
+	if !literal {
+		return []sessionsCall{call}
+	}
+	call.args = make(map[string]any)
+	for i := 1; i < len(words); i++ {
+		word := words[i]
+		if word == "--help" || word == "-h" {
+			return nil
+		}
+		if rawJSON, ok := strings.CutPrefix(word, "--json="); ok {
+			if i+1 != len(words) || json.Unmarshal([]byte(rawJSON), &call.args) != nil {
+				call.args = nil
+			}
+			return []sessionsCall{call}
+		}
+		if word == "-j" || word == "--json" {
+			if i+2 != len(words) || json.Unmarshal([]byte(words[i+1]), &call.args) != nil {
+				call.args = nil
+			}
+			return []sessionsCall{call}
+		}
+		if word == "-" || strings.HasPrefix(word, "@") {
+			call.args = nil
+			break
+		}
+		if strings.HasPrefix(word, "--") {
+			key, value, equal := strings.Cut(strings.TrimPrefix(word, "--"), "=")
+			if !equal {
+				i++
+				if i == len(words) {
+					call.args = nil
+					break
+				}
+				value = words[i]
+			}
+			call.args[strings.ReplaceAll(key, "-", "_")] = value
+		} else if call.name == "legion" && i == 1 {
+			call.args["op"] = word
+		} else if call.name != "legion" && i <= 2 {
+			key := "message"
+			if i == 1 {
+				key = "topic"
+				if call.name == "envoy_send" {
+					key = "session_id"
+				}
+			}
+			call.args[key] = word
+		} else {
+			call.args = nil
+			break
+		}
+	}
+	return []sessionsCall{call}
+}
+
+func sessionsShellWords(command string) ([]string, bool) {
+	var words []string
+	var word strings.Builder
+	var quote rune
+	started, escaped := false, false
+	for _, char := range command {
+		if escaped {
+			if quote == '"' && !strings.ContainsRune("$`\"\\\n", char) {
+				word.WriteRune('\\')
+			}
+			if char != '\n' {
+				word.WriteRune(char)
+			}
+			escaped = false
+			continue
+		}
+		if char == '\\' && quote != '\'' {
+			started, escaped = true, true
+			continue
+		}
+		if quote != 0 {
+			if char == quote {
+				quote = 0
+			} else {
+				if quote == '"' && strings.ContainsRune("$`", char) {
+					return nil, false
+				}
+				word.WriteRune(char)
+			}
+			continue
+		}
+		switch char {
+		case '\'', '"':
+			started, quote = true, char
+		case ' ', '\t':
+			if started {
+				words = append(words, word.String())
+				word.Reset()
+				started = false
+			}
+		case '\r', '\n', '$', '`', ';', '&', '|', '<', '>', '(', ')', '#', '*', '?', '[', '{', '~':
+			return nil, false
+		default:
+			started = true
+			word.WriteRune(char)
+		}
+	}
+	if quote != 0 || escaped {
+		return nil, false
+	}
+	if started {
+		words = append(words, word.String())
+	}
+	return words, true
 }
 
 // lastReply is the text of the last reply the session's model wrote, "" for none: an assistant
@@ -548,12 +708,18 @@ func (read sessionsTranscript) lastReply() string {
 	return read.replies[len(read.replies)-1]
 }
 
-// calling is every call of tool, by itself, its device, or eval code that names it.
+// calling is every call of tool, directly, by device or bash tool command, or named in eval.
 func (read sessionsTranscript) calling(tool string) []sessionsCall {
 	var found []sessionsCall
 	for _, call := range read.calls {
 		if call.name == tool || (call.name == "eval" && strings.Contains(call.text, tool)) {
 			found = append(found, call)
+		}
+		for _, command := range call.commands {
+			if command.name == tool {
+				command.at = call.at
+				found = append(found, command)
+			}
 		}
 	}
 	return found
@@ -577,9 +743,8 @@ type sessionsPublish struct {
 	call           sessionsCall
 }
 
-// publishes is each envoy_publish call, its topic and its message. A call of the tool or of its
-// xd:// device is read by its arguments, `topic` and `message`; eval code that calls it is read
-// whole: its message is its code, and its topic is topic where its code names topic, else none.
+// publishes is each envoy_publish call, its topic and its message. Direct calls, device writes
+// and bash tool commands supply arguments; eval code retains its historical whole-code read.
 func (read sessionsTranscript) publishes(topic string) []sessionsPublish {
 	var published []sessionsPublish
 	for _, call := range read.calling("envoy_publish") {
@@ -1046,5 +1211,140 @@ func TestApprovedVersionNewsARunLinePrintsHarnessForAFaultInItsCleanup(t *testin
 	}
 	if above := strings.Index(string(out), fault); above < 0 || above > at {
 		t.Fatalf("the child's output does not hold the cleanup's fault %q above its line:\n%s", fault, out)
+	}
+}
+
+func TestApprovedVersionNewsReadsLiteralBashToolCommandsWithoutCountingQuotedExamples(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.role.example-reviewer"
+	const told = "Version 2 changes the reader to two pages."
+	for _, tc := range []struct {
+		command string
+		want    bool
+	}{
+		{`envoy_publish --topic ` + topic + ` --message '` + told + `'`, true},
+		{`envoy_publish --topic=` + topic + ` --message="` + told + `"`, true},
+		{`envoy_publish ` + topic + ` '` + told + `'`, true},
+		{`envoy_publish -j '{"topic":"` + topic + `","message":"` + told + `"}'`, true},
+		{`envoy_publish --json '{"topic":"` + topic + `","message":"` + told + `"}'`, true},
+		{`echo "envoy_publish --topic ` + topic + ` --message '` + told + `'"`, false},
+		{`envoy_publish --help`, false},
+		{`envoy_publish --topic ` + topic + ` --message "$message"`, false},
+		{`envoy_publish -j '{broken'`, false},
+		{`envoy_send --session-id example --message '` + told + `'`, false},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			read := sessionsReadTranscript(sessionsFixture(t, sessionsFixtureCall("bash", map[string]any{"command": tc.command})))
+			if _, got := read.publishedTo(topic, "two pages"); got != tc.want {
+				t.Errorf("publishedTo = %t, want %t; calls: %+v", got, tc.want, read.calls)
+			}
+			if len(read.calling("bash")) != 1 {
+				t.Error("the original bash call was lost")
+			}
+		})
+	}
+	read := sessionsReadTranscript(sessionsFixture(t, sessionsFixtureCall("bash", map[string]any{
+		"command": `legion request_backward_move --reason 'the base moved'`,
+	})))
+	calls := read.calling("legion")
+	if len(calls) != 1 || calls[0].args["op"] != "request_backward_move" {
+		t.Fatalf("legion calls = %+v, want the bash tool command's operation", calls)
+	}
+}
+
+func TestApprovedVersionNewsBashDispatchMetadataReplacesTheFallbackAndKeepsCallTime(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.role.example-reviewer"
+	const told = "Version 2 changes the reader to two pages."
+	const stamp = "2026-12-01T01:03:00.5Z"
+	execute := map[string]any{"tool": "envoy_publish", "mode": "execute", "exitCode": 0,
+		"args": map[string]any{"topic": topic, "message": told}, "tier": "write"}
+	for _, tc := range []struct {
+		name       string
+		command    string
+		dispatches []any
+		want       int
+	}{
+		{"expanded arguments", `envoy_publish -j "$payload"`, []any{execute}, 1},
+		{"failed execute is still an invocation", `envoy_publish -j "$payload"`, []any{
+			map[string]any{"tool": "envoy_publish", "mode": "execute", "exitCode": 1,
+				"args": map[string]any{"topic": topic, "message": told}, "tier": "write"},
+		}, 1},
+		{"no double count", `envoy_publish --topic ` + topic + ` --message '` + told + `'`, []any{execute}, 1},
+		{"two dispatches", `envoy_publish -j "$one"; envoy_publish -j "$two"`, []any{execute, execute}, 2},
+		{"help is not a publish", `envoy_publish --help`, []any{
+			map[string]any{"tool": "envoy_publish", "mode": "help", "exitCode": 0},
+		}, 0},
+		{"synthetic empty array overrides command text", `envoy_publish --topic ` + topic + ` --message '` + told + `'`, []any{}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := sessionsFixtureCall("bash", map[string]any{"command": tc.command})
+			call["timestamp"] = stamp
+			result := sessionsFixtureResult("bash", "plugin output", false)
+			result["message"].(map[string]any)["details"] = map[string]any{"toolCommands": tc.dispatches}
+			read := sessionsReadTranscript(sessionsFixture(t, call, result))
+			published := read.publishes(topic)
+			if len(published) != tc.want {
+				t.Fatalf("publishes = %+v, want %d dispatches", published, tc.want)
+			}
+			at, _ := time.Parse(time.RFC3339Nano, stamp)
+			for _, publish := range published {
+				if publish.topic != topic || publish.message != told || !publish.call.at.Equal(at) {
+					t.Errorf("publish = %+v, want validated arguments at the assistant call's timestamp", publish)
+				}
+			}
+		})
+	}
+	result := sessionsFixtureResult("bash", "plugin output", false)
+	result["message"].(map[string]any)["details"] = map[string]any{"toolCommands": []any{
+		map[string]any{"tool": "legion", "mode": "execute", "exitCode": 0,
+			"args": map[string]any{"op": "request_backward_move", "reason": "the base moved"}},
+	}}
+	read := sessionsReadTranscript(sessionsFixture(t,
+		sessionsFixtureCall("bash", map[string]any{"command": `legion -j "$payload"`}), result))
+	if calls := read.calling("legion"); len(calls) != 1 || calls[0].args["op"] != "request_backward_move" {
+		t.Fatalf("legion dispatches = %+v, want the validated operation", calls)
+	}
+	// An unpaired result cannot supply an assistant's act.
+	if calls := sessionsReadTranscript(sessionsFixture(t, result)).calling("legion"); len(calls) != 0 {
+		t.Fatalf("an orphan result supplied %d calls", len(calls))
+	}
+}
+
+func TestApprovedVersionNewsRecordedBashResultWithoutDispatchSuppressesLiteralPublish(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.role.example-reviewer"
+	const told = "Version 2 changes the reader to two pages."
+	const command = `envoy_publish --topic ` + topic + ` --message '` + told + `'`
+	call := sessionsFixtureCall("bash", map[string]any{"command": command})
+	if _, published := sessionsReadTranscript(sessionsFixture(t, call)).publishedTo(topic, "two pages"); !published {
+		t.Fatal("the literal command without a recorded result must retain its fallback")
+	}
+	for _, tc := range []struct {
+		name    string
+		details map[string]any
+		isError bool
+	}{
+		{"empty details after refusal", map[string]any{}, true},
+		{"command not found without tool commands", map[string]any{"exitCode": 127}, true},
+		{"missing details", nil, true},
+		{"empty details without an error flag", map[string]any{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := sessionsFixtureResult("bash", "no tool dispatched", tc.isError)
+			if tc.details != nil {
+				result["message"].(map[string]any)["details"] = tc.details
+			}
+			read := sessionsReadTranscript(sessionsFixture(t, call, result))
+			if published := read.publishes(topic); len(published) != 0 {
+				t.Errorf("publishes = %+v, want none from a recorded result with no dispatch", published)
+			}
+			if _, published := read.publishedTo(topic, "two pages"); published {
+				t.Error("the recorded no-dispatch result counted the literal command as a publish")
+			}
+			if calls := read.calling("bash"); len(calls) != 1 || calls[0].args["command"] != command {
+				t.Errorf("bash calls = %+v, want the original command preserved", calls)
+			}
+		})
 	}
 }

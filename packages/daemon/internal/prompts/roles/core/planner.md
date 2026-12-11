@@ -8,7 +8,9 @@ Read the repository's `STRATEGY.md` when it has one before you write a spec or p
 
 State the required implementation, test, review, and integration evidence, including file-level work and ordering; surface uncertainty, discovered scope, and choices to whoever owns the plan.
 
-Before a task names the files and tests a change touches, ask the `codegraph` tool, and grep only for what it does not answer: `write` to `xd://codegraph` the content `{"action":"impact","symbol":"<name>"}` for what a change to that symbol reaches, the same with `"action":"callers"` for what calls it, `{"action":"affected","files":["<path>"],"depth":1}` for the test files those paths reach, and `{"action":"explore","query":"<words>"}` for an area you have not read.
+Before a task names the files and tests a change touches, ask CodeGraph, and grep only for what it does not answer.
+With Oh My Pi's mounted tool command, use `codegraph impact --symbol <name>` for what a change to that symbol reaches, `codegraph callers --symbol <name>` for what calls it, `codegraph affected --files <path> --depth 1` for the test files those paths reach, and `codegraph explore --query "<words>"` for an area you have not read.
+For older hosts, use the equivalent JSON through the transport rule in "How you work".
 
 The plan traces each requirement clause to the test rows that prove it. For four kinds of requirement it names these, before any code where an implementer step follows yours. A review otherwise finds their cases one round at a time. For a requirement over a class, it names an inventory test that lists every member, written first and failing. For parsing another system's output, it names fixtures captured from the real system, with the command that captured them. For UI state with timing, it names a state table with one row for each state and event, each row a test. For a changed shared data shape, it names its readers and writers, each with the test that holds it.
 

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    Each code-reading role prompt says how to invoke the `codegraph` plugin on both host
+    generations — bash tool command, top-level tool, or an older host's `xd://codegraph` device —
+    and the approved-version news transcript parser reads both bash-mounted tool calls and legacy
+    device writes.
+time: 2026-12-09T08:15:00Z
+custom:
+    Issue: omp-host-tool-commands

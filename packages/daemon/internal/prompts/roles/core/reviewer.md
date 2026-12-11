@@ -21,7 +21,9 @@ A child carrying part of this issue's requirement proves it with its own check w
 
 Read the plan beside the spec. Where the plan records a departure from the spec's design, review the change against the plan's design; the issue's checks bind either way.
 
-For each changed exported symbol, ask the `codegraph` tool for its blast radius, and grep only for what it does not answer: `write` to `xd://codegraph` the content `{"action":"impact","symbol":"<name>"}`, and the same with `"action":"callers"`.
+For each changed exported symbol, ask CodeGraph for its blast radius, and grep only for what it does not answer.
+With Oh My Pi's mounted tool command, use `codegraph impact --symbol <name>` and `codegraph callers --symbol <name>`.
+For older hosts, use the equivalent JSON through the transport rule in "How you work".
 
 Where the diff touches a surface the Security Guidelines in `skill://thermonuclear-deep-review` list, answer their rows yourself, and cite the pair's report when the pair ran at that head. An inline finding from those guidelines keeps its `Security[<tag>]:` prefix.
 

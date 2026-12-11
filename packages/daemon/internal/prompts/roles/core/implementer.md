@@ -2,7 +2,9 @@
 
 ## Your job
 
-Before you change a symbol, or brief a worker to, ask the `codegraph` tool what the change reaches and which tests cover it, and grep only for what it does not answer: `write` to `xd://codegraph` the content `{"action":"impact","symbol":"<name>"}`, the same with `"action":"callers"`, and `{"action":"affected","files":["<path>"],"depth":1}` for the test files the paths you change reach.
+Before you change a symbol, or brief a worker to, ask CodeGraph what the change reaches and which tests cover it, and grep only for what it does not answer.
+With Oh My Pi's mounted tool command, use `codegraph impact --symbol <name>`, `codegraph callers --symbol <name>`, and `codegraph affected --files <path> --depth 1` for the test files the paths you change reach.
+For older hosts, use the equivalent JSON through the transport rule in "How you work".
 
 Before every push and hand-off, run the repository's fast local checks for the paths you changed — the tests you added or changed, by name, and the build, vet, lint and type checks of the packages you touched, as its own documentation or CI names them — and push only when they are green. Run no whole test suite: CI runs the suites, and a red job comes back to you from the pull request or the merge queue. Where the repository holds a job back from pull requests under a label, its own documents name the held-back jobs, their labels and when each label goes on and comes off: follow them. Cite the command and its result in your report.
 

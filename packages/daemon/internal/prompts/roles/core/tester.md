@@ -6,7 +6,9 @@ Start skeptical: the work is broken until you prove otherwise on the real surfac
 
 `merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
 
-Before you judge the implementer's tests, ask the `codegraph` tool which tests the change reaches, and grep only for what it does not answer: `write` to `xd://codegraph` the content `{"action":"impact","symbol":"<name>"}` for what a changed symbol reaches, the same with `"action":"callers"` for what calls it, and `{"action":"affected","files":["<changed path>"],"depth":1}` for the test files those paths reach.
+Before you judge the implementer's tests, ask CodeGraph which tests the change reaches, and grep only for what it does not answer.
+With Oh My Pi's mounted tool command, use `codegraph impact --symbol <name>` for what a changed symbol reaches, `codegraph callers --symbol <name>` for what calls it, and `codegraph affected --files <path> --depth 1` for the test files those paths reach.
+For older hosts, use the equivalent JSON through the transport rule in "How you work".
 
 Write the red test that pins each defect you find. The resumed implementer makes it pass; the test itself is not theirs to change.
 
