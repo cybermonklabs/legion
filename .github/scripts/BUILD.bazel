@@ -258,8 +258,11 @@ harness_test(
 )
 
 # Job test: the CI image check. Its last case runs the package mode over this repository's own
-# image list, whose built rows it holds to the recipes ci_images.recipe_sha256 hashes: every file
-# of .github/docker and .github/pgvector-textsearch, the shared build workflow and each platform list.
+# image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes: every
+# file of that row's Dockerfile directory (.github/docker for the browser image,
+# .github/pgvector-textsearch for the pgvector-textsearch image),
+# .github/workflows/ci-image-build.yaml, the build workflow, and the row's registered platform
+# list.
 harness_test(
     name = "check_ci_images_test",
     src = "check-ci-images.test.sh",
@@ -276,7 +279,8 @@ harness_test(
     ] + glob(["testdata/permanent-answers/crane-*"]),
 )
 
-# Job test: the CI image mirror. A case hashes this repository's recipe as the check above does.
+# Job test: the CI image mirror. A case hashes this repository's recipes as the check above does:
+# both Dockerfile directories and the build workflow.
 harness_test(
     name = "mirror_ci_images_test",
     src = "mirror-ci-images.test.sh",
@@ -1220,8 +1224,10 @@ harness_test(
 # Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
 # step runs this target, `.github/scripts/check-ci-images.sh package`. It asks the
 # package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
-# each built row to the recipe ci_images.recipe_sha256 hashes, including its whole context,
-# shared workflow and platform list. The copy steps fill the package outside Bazel first.
+# each built row to the recipe ci_images.recipe_sha256 hashes: every file of that row's Dockerfile
+# directory (.github/docker for the browser image, .github/pgvector-textsearch for the
+# pgvector-textsearch image), .github/workflows/ci-image-build.yaml, the build workflow, and the
+# row's registered platform list. The copy steps fill the package outside Bazel first.
 harness_test(
     name = "check_ci_images_package",
     src = "check-ci-images.sh",
