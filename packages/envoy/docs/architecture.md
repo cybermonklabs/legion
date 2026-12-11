@@ -221,12 +221,12 @@ attempt:
 | Any other publish failure | `503` with the prefix `envoy: the message bus did not answer` and `Retry-After: 1`, carrying the bus's own reason |
 | Before the store read, the sending agent session's count under the operator's sender limit holds no message (below) | `429` with `Retry-After`, recorded `sender_rate_limited`, with nothing read, reported or stored |
 
-After local validation and authorization, both routes measure the route-built envelope's encoded JSON against the last server max payload their bus client observed (`bus.Client.TooLargeToPublish`).
+After local validation and authorization, both routes measure the route-built envelope's encoded JSON, with the `Nats-Msg-Id` header a stored publish carries where the envelope earns one, against the last server max payload their bus client observed (`bus.Client.TooLargeToPublish`).
 The check reads the cached atomic limit, takes no connection lock and sends nothing.
 An oversized envelope is refused before the sender limit or any bus request, even when the request's deadline has expired.
 On the publish route, this also precedes arming the bus-work budget and reading the deployed stream's subjects.
 When no server limit is known yet, the check refuses nothing.
-It measures only the envelope built so far, not the sender stamp or headers added later; the final publish's own size refusal still applies.
+It measures only the envelope built so far, not the sender stamp or a keep's headers added later; the size check before each send (`checkEnvelopePayload`) still refuses what crosses the limit with them.
 
 A target whose entry the store holds within the gone horizon is resolved whatever its state, so a
 send to an `unresponsive` session is published to its inbox and waits there for it. The `404` is
@@ -383,7 +383,11 @@ session routes read; a view that is not complete (`store.ErrRoleViewNotReady`) l
 and the send goes on.
 
 A publish whose caller's context has already ended puts nothing on the wire; on these two routes it
-is answered the 503 above. A role send's forward, published as a core message whose reply carries
+is answered the 503 above, with one exception. A publish that reads the connected server's payload
+limit before its send and before its context check (`checkEnvelopePayload`, `internal/bus/nats.go`)
+is answered the 413 above (`bus.ErrTooLarge`) when that read answers and the envelope is past that
+limit. A fitting envelope, or one whose limit read did not answer or reported no limit, is answered
+the 503. A role send's forward, published as a core message whose reply carries
 the stream's acknowledgement, checks its context
 immediately before it publishes (`publishConfirmed`, `internal/bus/confirm.go`): one check sees
 both a spent deadline and a cancel while the deadline is still ahead, so a cancel during a wait for

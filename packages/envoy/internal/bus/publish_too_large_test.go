@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -155,6 +157,42 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	if published := client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
 		t.Fatalf("the publish of the envelope one byte past the bound answered %v, want the check's own refusal %q", published, checked)
 	}
+
+	// An envelope whose dedupe key names its event is stored under a Nats-Msg-Id (publishJetStream),
+	// and the send weighs that header with the data (checkEnvelopePayload), so the check counts it
+	// too: the bound is still exact with the header, and an envelope whose JSON alone fits is refused
+	// when the header takes it past, in the same words as its publish's refusal.
+	t.Run("an envelope stored under a Nats-Msg-Id", func(t *testing.T) {
+		minted := func(payload string) contracts.Envelope {
+			item := envelope(payload)
+			item.DedupeKey = "publish." + strings.Repeat("0123456789abcdef", 2)
+			return item
+		}
+		if !contracts.DedupeKeyNamesTheUpstreamEvent(minted("p")) {
+			t.Fatalf("UNKNOWN: the minted dedupe key %q earns no Nats-Msg-Id", minted("p").DedupeKey)
+		}
+		header := envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{ForwardMsgID(minted("p").DedupeKey, minted("p").Topic)}}})
+		fill := maxPayload - header - (encodedSize(minted("p")) - 1)
+		atBound, pastBound := minted(strings.Repeat("p", fill)), minted(strings.Repeat("p", fill+1))
+		if size := encodedSize(pastBound); size > maxPayload {
+			t.Fatalf("UNKNOWN: the envelope one byte past the bound with its header encodes alone to %d bytes, past the max payload, %d", size, maxPayload)
+		}
+		sentBefore := client.Conn.Stats().OutMsgs
+		if err := client.TooLargeToPublish(atBound); err != nil {
+			t.Fatalf("an envelope of exactly the max payload with its Nats-Msg-Id header was refused: %v", err)
+		}
+		checked := client.TooLargeToPublish(pastBound)
+		says := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", maxPayload+1, maxPayload)
+		if !errors.Is(checked, ErrTooLarge) || !strings.Contains(fmt.Sprint(checked), says) {
+			t.Fatalf("an envelope past the max payload only with its Nats-Msg-Id header: %v, want an ErrTooLarge saying %q", checked, says)
+		}
+		if sent := client.Conn.Stats().OutMsgs - sentBefore; sent != 0 {
+			t.Fatalf("the size checks sent %d messages, want none", sent)
+		}
+		if published := client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
+			t.Fatalf("the publish of the envelope past the bound with its header answered %v, want the check's own refusal %q", published, checked)
+		}
+	})
 
 	t.Run("a client that has not connected", func(t *testing.T) {
 		unconnected, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())

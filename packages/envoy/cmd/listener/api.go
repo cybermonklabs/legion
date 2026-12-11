@@ -921,10 +921,10 @@ const senderStampReadTimeout = 1 * time.Second
 
 // refuseTooLargeToPublish answers an envelope past the server's max payload with 413, naming its
 // size and that bound, with no Retry-After. Both message routes call it after local validation and
-// authorization and before any bus request or sender charge. It ignores the route's deadline:
-// nats.go reads a publish's context before checking its size, which can otherwise turn this
-// refusal into a bus-unavailable 503. The publish's own refusal (writeNATSError) still covers bytes
-// added later by the sender stamp and the publish's headers.
+// authorization and before any bus request or sender charge, whatever is left of the route's
+// deadline, so such a message costs no bus read and none of its sender's count. The size check
+// before each send (bus checkEnvelopePayload, answered through writeNATSError) still refuses bytes
+// added later by the sender stamp and a keep's headers.
 func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope) bool {
 	err := d.client.TooLargeToPublish(item)
 	if err == nil {
