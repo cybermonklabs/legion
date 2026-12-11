@@ -26,7 +26,7 @@ A run that started before this release keeps the retro before the merge: its `St
 1. Verify that each step your task's Steps line names completed (today's line, on a task with no `Task:` line), and wait for no retro (*The retro beside you*, above). `dispatch steps --issue <issue>` lists each run of each step of the issue and how it ended. Then read the pull request: `gh pr view <n> --json number,title,url,state,baseRefName,headRefOid,mergeStateStatus,autoMergeRequest`. Its `headRefOid` is the head you merge, and every step below names that same sha; its `title` is the subject you merge under. Every handoff is a record on the Dispatch issue, never a commit, so the merge carries no handoff onto the default branch and there is nothing on the head to read for one. A non-null `autoMergeRequest` is auto-merge already armed on the pull request, which a release before this one may have left there: turn it off with `gh pr merge <n> --disable-auto` before you go on, because GitHub checks the head auto-merge was armed at only while it is being armed and never again when it merges, so an armed pull request whose head moves afterwards merges code no merger ever read.
 
    Before any merge or enqueue, read `isInMergeQueue` with step 5's watch command.
-   A pull request already in the queue lands: continue step 5, and never remove it for a window verdict.
+   For a pull request already in the queue, follow step 2 if the deployment's instructions name another merge route for this repository and base branch; otherwise continue step 5, and never remove it for a window verdict.
    Otherwise, read the head's newest `merge-window` check run:
 
    ```bash
@@ -108,7 +108,9 @@ A run that started before this release keeps the retro before the merge: its `St
    ```
 
    `enqueuePullRequest` takes no message, so GitHub writes the squash commit under the repository's own setting. With `COMMIT_MESSAGES` the commit joins every commit message of the branch, so its session trailers land on the default branch beside the change. With `PR_BODY` the commit holds the pull request's title and body, so a body with no `Dispatch:` line leaves the merged commit tied to no issue: put the line in the body before you enqueue. With `BLANK` the commit holds the title alone, and no body lands, so add nothing to the body for it. Either way, enqueue at the head you read, and watch as step 5 says.
-5. On a merge-queue base, watch the pull request with this command:
+5. All queue reactions in this step, including removal and re-enqueue, apply only when the deployment's instructions name no other merge route for this repository and base branch.
+   Where they name another route, follow step 2 instead, and make no native enqueue.
+   On a merge-queue base, watch the pull request with this command:
 
    ```bash
    gh api graphql -F number=<n> -f owner=<o> -f name=<r> -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){state mergedAt isInMergeQueue mergeStateStatus headRefOid mergeQueueEntry{state position headCommit{oid} baseCommit{oid}}}}}'
@@ -224,6 +226,9 @@ The root's design gate holds the merge, and you are one of the phase holders tol
 gh api graphql -f query='mutation($pr:ID!){dequeuePullRequest(input:{id:$pr}){mergeQueueEntry{position state}}}' \
   -f pr="$(gh pr view <n> -R <o>/<r> --json id -q .id)"
 ```
+
+A head already submitted to a deployment merge route comes back out of it as the deployment's instructions for that route say.
+Where they give no way out, tell the architect with `envoy_publish` to its encoded role token, naming the pull request, the route and the head, and keep waiting.
 
 Then wait: end each turn with a line that starts `WAITING` and names the opening you wait for. The daemon sends a task only between turns, so a turn that does not end holds back a task that carries the opening. The message reading `The design gate of <tree> opened: a person approved version <n> of its <step> document (<id>), and every step the deployment gates now stands open`, or `The design gate of <tree> opened: every step the deployment gates now stands open` where a step stands open on an ancestor's approval, is what releases the merge, and it comes only once every gated step stands open, so a deployment that gates more than one document sends it for the last of them, and you begin again at step 1, reading the head afresh: it may have moved while you waited. A merger the daemon has not started yet waits for the gate in the daemon's own start row, so a closed gate you are told of is one that closed while you were running.
 
