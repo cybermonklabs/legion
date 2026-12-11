@@ -63,6 +63,9 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 		{"leading ordered list marker", prose("1. a"), []fragment{spelled("1", `\.`), literal(" a"), syntax("\n")}},
 		{"hard break", document(paragraph(text("a"), hardBreak, text("b"))), []fragment{spelled("a", "\\\n", "b"), syntax("\n")}},
 		{"code block CR LF", document(code), []fragment{syntax("```\n"), literal("a\r\nb"), syntax("\n```\n")}},
+		{"carriage return reference after a backslash", prose("a\\\rb"), []fragment{
+			literal("a"), spelled(`\\`, "&#13;"), literal("b"), syntax("\n"),
+		}},
 		{"table cell pipe", document(table), []fragment{syntax("| "), literal("h"), syntax(" |\n| --- |\n| "), spelled("a", `\|`, "b"), syntax(" |\n")}},
 		{"heading", document(heading), []fragment{syntax("## "), literal("Heading"), syntax("\n")}},
 		// Render keeps the line ending, but it draws no character in the paragraph.

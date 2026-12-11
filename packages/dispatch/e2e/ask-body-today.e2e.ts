@@ -3,11 +3,11 @@
  *  it is, render the approval of a stored document version, and read back the answers, Keeps
  *  and anchored Changes the reader sends. The inventory reads the same records on both builds. */
 
-// DOM contract (INFRA-5702): data-ask-body and data-decision-card mark the shared roots.
+// DOM contract: data-ask-body and data-decision-card mark the shared roots.
 // AskCard still carries data-ask-card and the ask-<id> test id. The answer field is marked
-// data-ask-answer. Only real options carry data-ask-option. The body's type, author and time
-// stand on a first line of their own above the question, except that the document frame draws
-// the question and type.
+// data-ask-answer. Only real options carry data-ask-option. The body's type/state/copy group
+// stays first, followed by provenance above the question; time may take provenance's next line.
+// The document frame draws the question and type itself.
 // The decision card sits in its existing section or margin placement; its time is a <time>.
 
 import { readFile, writeFile } from "node:fs/promises";
@@ -41,6 +41,7 @@ import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
 import { documentEditor, setSheet } from "./editor";
 import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
+import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   backToList,
@@ -271,60 +272,76 @@ interface Box {
 async function readFirstLine(
   words: Locator,
   parts: readonly Locator[]
-): Promise<{ first: { bottom: number; right: number; top: number }; parts: Box[]; words: Box }> {
+): Promise<{
+  first: { bottom: number; right: number; top: number };
+  narrow: boolean;
+  parts: Box[];
+  words: Box;
+}> {
+  await nextFrames(words.page());
   const nodes = await Promise.all([words, ...parts].map((part) => part.elementHandle()));
   return words.evaluate((_, elements) => {
     const [wordsNode, ...partNodes] = elements;
     const range = document.createRange();
     range.selectNodeContents(wordsNode);
     const line = range.getClientRects()[0] ?? wordsNode.getBoundingClientRect();
+    const body = wordsNode.closest("[data-ask-body]");
+    if (body === null) throw new Error("the words stand in no ask body");
+    const style = getComputedStyle(body);
+    const content =
+      body.clientWidth -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight);
     const box = (node: Element): Box => {
       const rect = node.getBoundingClientRect();
       return { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
     };
     return {
       first: { bottom: line.bottom, right: line.right, top: line.top },
+      narrow: content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
       parts: partNodes.map(box),
       words: box(wordsNode),
     };
   }, nodes);
 }
 
-/** An open ask's first line: the kind, the asker and the time, in that order, on a line of its
- *  own above the words, from the words' left edge, with the words under it across the row's
- *  whole width. The asker and the time share one line, except when the caller allows a long
- *  name to give up its width and the body is narrower than 32rem. `author` is the asker's
- *  name, or the asker's own element where its words are not known ahead. */
-async function expectRow(
-  body: Locator,
-  question: string,
-  author: string | Locator,
-  { timeMayMoveUnderName = false }: { timeMayMoveUnderName?: boolean } = {}
-): Promise<void> {
+/** An open ask's ordered header groups above the full-width question: kind/state/copy first,
+ *  provenance on that line where it fits, or under it (always below 32rem). Time follows the
+ *  whole asker/session group, beside it or on its single next line. Inside NoTooltips the
+ *  group's values may wrap whole. `author` is the name or its own element. */
+async function expectRow(body: Locator, question: string, author: string | Locator): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   const kind = body.getByText(KIND).first();
   const asker =
     typeof author === "string" ? body.getByText(author, { exact: true }).first() : author;
   const time = body.locator("time").first();
+  const provenance = body.locator("[data-ask-card-asked]").first();
+  const named = provenance.locator(":scope > span:last-child > :first-child");
+  const label = body.locator("[data-ask-card-end] [data-ask-state-label]").first();
+  const copy = body.locator("[data-ask-card-end] [data-copy-ref] button").first();
   // The words' own column, and the row it shares with the line (`CardAskHeader`).
   const column = body.locator("[data-ask-card-words]").first();
   const row = body.locator("[data-ask-card-row]").first();
-  for (const part of [words, kind, asker, time]) await expect(part).toBeVisible();
+  for (const part of [words, kind, asker, time, provenance, named, label, copy]) {
+    await expect(part).toBeVisible();
+  }
   // One read of one layout: the visibility waits above say each part is drawn, not that the rows
   // above the ask will not move before a later read.
   const {
     first,
+    narrow,
     parts,
     words: wordsBox,
-  } = await readFirstLine(words, [kind, asker, time, column, row]);
-  const [kindBox, authorBox, timeBox, columnBox, rowBox] = parts;
+  } = await readFirstLine(words, [kind, asker, time, column, row, provenance, named, label, copy]);
+  const [kindBox, authorBox, timeBox, columnBox, rowBox, askedBox, namedBox, labelBox, copyBox] =
+    parts;
   const boxes = [kindBox, authorBox, timeBox];
   expect(
     Math.abs(columnBox.width - rowBox.width),
     "the words under the first line take the whole row"
   ).toBeLessThanOrEqual(1);
   // Each part ends at or above the top of the words' first line.
-  for (const box of boxes) {
+  for (const box of [...boxes, askedBox, labelBox, copyBox]) {
     expect(
       box.y + box.height,
       "a part of the first line stands beside or under the words"
@@ -343,23 +360,61 @@ async function expectRow(
       : box.y >= previous.y + previous.height - 1;
     expect(inOrder, "the first line runs out of order").toBe(true);
   }
-  if (timeMayMoveUnderName) {
-    // The body's own box decides, as its container rule does (`@container/ask-body`): the content
-    // box of the root, against 32rem of the root's type.
-    const narrowBody = await body.evaluate((node) => {
-      const style = getComputedStyle(node);
-      const content =
-        node.clientWidth -
-        Number.parseFloat(style.paddingLeft) -
-        Number.parseFloat(style.paddingRight);
-      return content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-    });
-    if (narrowBody) return;
-  }
+  const beside = (one: Box, other: Box) =>
+    one.y < other.y + other.height && other.y < one.y + one.height;
   expect(
-    timeBox.y < authorBox.y + authorBox.height && authorBox.y < timeBox.y + timeBox.height,
-    "the time opens a line of its own"
+    beside(kindBox, copyBox) && beside(labelBox, copyBox),
+    "kind, state and copy do not share the first line"
   ).toBe(true);
+  expect(labelBox.x, "the state precedes the kind").toBeGreaterThanOrEqual(
+    kindBox.x + kindBox.width - 1
+  );
+  expect(copyBox.x, "the copy control precedes the state").toBeGreaterThanOrEqual(
+    labelBox.x + labelBox.width - 1
+  );
+  const onFirstLine = beside(namedBox, copyBox);
+  expect(!narrow || !onFirstLine, "narrow provenance shares kind/state/copy's line").toBe(true);
+  if (onFirstLine) {
+    expect(namedBox.x, "provenance precedes the kind").toBeGreaterThanOrEqual(
+      kindBox.x + kindBox.width - 1
+    );
+    expect(
+      namedBox.x + namedBox.width,
+      "the asker/session group follows the state"
+    ).toBeLessThanOrEqual(labelBox.x + 1);
+  } else {
+    expect(namedBox.y, "provenance is not below kind/state/copy").toBeGreaterThanOrEqual(
+      Math.max(
+        kindBox.y + kindBox.height,
+        labelBox.y + labelBox.height,
+        copyBox.y + copyBox.height
+      ) - 1
+    );
+    expect(
+      Math.abs(namedBox.x - rowBox.x),
+      "provenance does not start at the row's left edge"
+    ).toBeLessThanOrEqual(1);
+  }
+  if (beside(namedBox, timeBox)) {
+    expect(timeBox.x, "the time precedes the asker/session group").toBeGreaterThanOrEqual(
+      namedBox.x + namedBox.width - 1
+    );
+    if (onFirstLine) {
+      expect(timeBox.x + timeBox.width, "the time follows the state").toBeLessThanOrEqual(
+        labelBox.x + 1
+      );
+    }
+  } else {
+    const afterName = timeBox.y - (namedBox.y + namedBox.height);
+    expect(afterName, "the time overlaps the asker/session group").toBeGreaterThanOrEqual(-1);
+    expect(afterName, "the time skips provenance's next line").toBeLessThanOrEqual(
+      copyBox.height + 1
+    );
+    expect(
+      Math.abs(timeBox.x - askedBox.x),
+      "the time's next line does not start at provenance's left edge"
+    ).toBeLessThanOrEqual(1);
+  }
 }
 
 /** The words of an ask take the body's whole column, the box beside the bullet's gutter, their
@@ -504,10 +559,9 @@ interface LineSurface {
   ): Promise<{ asker?: string; card: Locator; question: string }>;
 }
 
-/** The asker's own element (`AskHeader.tsx`'s `named`) is the sibling just before the span
- *  that holds the time and its dot. */
+/** The asker's marked name inside the header's provenance group, in either tooltip mode. */
 function askerBesideTheTime(body: Locator): Locator {
-  return body.locator("time").first().locator("xpath=../preceding-sibling::*[1]");
+  return body.locator("[data-ask-card-asked] [data-ask-asker-name]").first();
 }
 
 const LINE_SURFACES: readonly LineSurface[] = [
@@ -649,10 +703,11 @@ test("the first line stands above the question on every surface @phone", async (
       const body = shown.card.locator(BODY);
       await expect(body).toHaveCount(1);
       if (shown.asker === undefined) {
-        // carol's ask names her, the person her session acted for, beside the time.
+        // The session's name and its "(for carol)" attribution are separate in live controls.
+        // Measure only the marked name; the provenance still names the person it acted for.
         const asker = askerBesideTheTime(body);
-        await expect(asker).toContainText(/carol/i);
-        await expectRow(body, shown.question, asker, { timeMayMoveUnderName: true });
+        await expect(body.locator("[data-ask-card-asked]")).toContainText("(for carol)");
+        await expectRow(body, shown.question, asker);
       } else {
         await expectRow(body, shown.question, shown.asker);
       }
