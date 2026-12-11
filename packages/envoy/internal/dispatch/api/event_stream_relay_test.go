@@ -1223,7 +1223,8 @@ func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
 	database := storetest.Open(t)
 	holdEventWrite(t, database)
 	polls := clocktest.New(time.Now())
-	served := directServer(Deps{Store: database, PollClock: polls})
+	stores := testDeps(t, database)
+	served := directServer(Deps{Store: stores.Store, System: stores.System, PollClock: polls})
 	type answer struct {
 		head int64
 		err  error

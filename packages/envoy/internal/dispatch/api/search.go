@@ -1829,7 +1829,7 @@ func searchMeaningAskProjectionWhere(extra string) string {
 // the few left on conversation files from before such files took no asks (ARTIFACT_AGENT_OWNED).
 var searchMeaningAskOwnerRule = `
      and (owner_project is not null or issue_key is not null or ` +
-	access.ItemOwnerClause("issue_key", "coalesce(artifact_id, block_artifact_id)", searchViewer) + `)`
+	access.ItemOwnerClause("issue_key", "case when artifact_id is null then block_artifact_id else artifact_id end", searchViewer) + `)`
 
 // searchMeaningRankedPage joins the selected keyword and meaning arms, then ranks and pages
 // their results. seen is the parameter for the acting credential.

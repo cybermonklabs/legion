@@ -247,6 +247,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"system_message.go server.postSystemMessage WithSystemWork#1":               {apiSystemWork, "Background.PostSystemMessage, which the outbox calls on the outbox's own context: " + whyMarkedEntry},
 	"issue_route_status.go server.refreshListenerRecord WithSystemWork#1":       {apiSystemWork, "Background.RefreshListenerRecord, which the outbox calls on the outbox's own context before it judges a session by an expired listener record: " + whyMarkedEntry},
 	"request_keys.go server.renewRequestKey WithSystemWork#1":                   {apiSystemWork, "the keyed write's lease renewer, which renews request_keys (class N) on a context of its own"},
+	"suggestions.go server.recordRelatedChecks WithSystemWork#1":                {apiSystemWork, "the first attempt of the related checks' record (related_checks) whose context carries no viewer, as a check whose caller's access read ended before one was resolved leaves it: the server's own record of its own check, under the mark its retry runs under (retryRecord)"},
 	"maintenance.go RunMaintenanceSweep WithSystemWork#1":                       {apiSystemWork, whyMarkedEntry},
 	"suggestion_outcomes.go RunSuggestionOutcomeSweep WithSystemWork#1":         {apiSystemWork, whyMarkedEntry},
 	"related_terms.go RefreshEverySearchTermStats WithSystemWork#1":             {apiSystemWork, "the term statistics pass, which RunSearchTermStatsRefresh and cmd/dispatch-seed run: " + whyMarkedEntry},

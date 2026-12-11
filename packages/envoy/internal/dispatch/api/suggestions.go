@@ -1188,6 +1188,14 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 	if len(inserts) == 0 {
 		return
 	}
+	// A record whose context carries no viewer, such as that of a check whose caller's access read
+	// ended before one was resolved, would be refused by the request pool (store.ErrNoViewer),
+	// which no retry cures. Such a row is the server's own record of its own check, so its first
+	// attempt runs on the request store under the system-work mark, as its retry does
+	// (retryRecord). A context that carries a viewer keeps it, and the row is written under it.
+	if _, ok := store.ViewerFrom(ctx); !ok {
+		ctx = store.WithSystemWork(ctx)
+	}
 	err := s.insertRelatedChecks(ctx, inserts)
 	if err == nil {
 		return

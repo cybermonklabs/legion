@@ -576,7 +576,7 @@ const searchAsOfAskDocumentProject = `(
 // (searchAsOfOwnedReadable), and no write moves a document between a project and a session.
 const searchAsOfAskDocumentSession = `(
            select a.session_id from artifacts a
-            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))`
+            where a.id = case when k.artifact_id is null then (select b.block_artifact_id from asks b where b.id = k.id) else k.artifact_id end)`
 
 // searchAsOfDocumentLegs is searchDocumentKeywordLeg at the cut, a timestamptz literal: each
 // document's newest version at the cut, the newest artifact_versions row with markdown whose
@@ -1324,7 +1324,7 @@ func searchAsOfOwnedReadable(owned, project, session string) string {
 // alias k names sits on, read from the present document by its primary key, as no write moves a
 // document between a project and a session.
 const searchAsOfAskSessionNow = `(select owned_document.session_id from public.artifacts owned_document
-                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))`
+                   where owned_document.id = ` + askDocumentID + `)`
 
 // searchAsOfProjectIssues is the key of each issue of the project $2 names, read from the issues'
 // present rows, whose project_key no write changes (searchAsOfIssueProject).
