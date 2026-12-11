@@ -68,3 +68,18 @@ test('learns an unknown budget alone and permits at most four requests in flight
   expect(max).toBeLessThanOrEqual(4);
   db.close();
 });
+
+test('a response below the reserve stops later requests', async () => {
+  const db=openStore(':memory:');
+  const reset=Math.floor(Date.now()/1000)+3600;
+  let calls=0;
+  const client=new GithubRestClient(db,async () => {
+    calls++;
+    return {stdout:`HTTP/2.0 200 OK\r\nX-RateLimit-Remaining: 4999\r\nX-RateLimit-Reset: ${reset}\r\n\r\n[]`,stderr:'',exit:0};
+  });
+  await client.request('/repos/example/app/test','example/app');
+  await expect(client.request('/repos/example/app/test','example/app')).rejects.toThrow('REST budget');
+  expect(calls).toBe(1);
+  expect(db.query<{n:number},[]>("SELECT count(*) AS n FROM runs WHERE kind='github_rest_stop'").get()?.n).toBe(1);
+  db.close();
+});

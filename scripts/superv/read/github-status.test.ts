@@ -122,3 +122,31 @@ test('a new pending status on a current head reopens CI', async () => {
   expect(ciIntervals({...head,statuses:convert(second.statuses)})).toEqual([{from:'2026-12-10T02:00:00.000Z',to:'2026-12-10T03:00:00.000Z',state:'pending',reason:'commit status pending'}]);
   db.close();
 });
+
+test('a superseded head not reread after its last observation is unknown to its end', async () => {
+  const db=openStore(':memory:');
+  let reads=0;
+  const execute=async () => {reads++;return {body:[],headers:{}};};
+  const first=await cachedStatusHistory(db,'example/app','abc',false,execute);
+  const end=new Date(Date.parse(first.lastGoodAt!)+60_000).toISOString();
+  const second=await cachedStatusHistory(db,'example/app','abc',false,execute,undefined,end);
+  expect(reads).toBe(1);
+  expect(second.unknownFrom).toBe(first.lastGoodAt);
+  db.close();
+});
+
+test('GraphQL uppercase and REST lowercase status states cross-check as equal', async () => {
+  const db=openStore(':memory:');
+  const result=await cachedStatusHistory(db,'example/app','abc',true,async () => ({body:[{context:'ci',state:'success',created_at:'2026-12-10T01:00:00Z'}],headers:{}}),[{context:'ci',state:'SUCCESS',created_at:'2026-12-10T01:00:00Z'}]);
+  expect(result.error).toBeNull();
+  expect(result.statuses?.[0].state).toBe('success');
+  db.close();
+});
+
+test('a REST context missing from the GraphQL snapshot is not treated as cross-checked', async () => {
+  const db=openStore(':memory:');
+  const result=await cachedStatusHistory(db,'example/app','abc',true,async () => ({body:[{context:'ci',state:'pending',created_at:'2026-12-10T01:00:00Z'}],headers:{}}),[]);
+  expect(result.statuses).toBeNull();
+  expect(result.error).toContain('disagrees');
+  db.close();
+});

@@ -125,3 +125,19 @@ test('a completed attempt with an unfinished current job is unknown', () => {
   const attempts=[{id:'wf:1',runStartedAt:t1,status:'COMPLETED',jobs:[job(t1,t1,t2),job(t1,t1,null)],readAt:t4}];
   expect(ciIntervals({...head,attempts})).toEqual([{from:t1,to:t4,state:'unknown',reason:'attempt completion unreadable'}]);
 });
+
+test('an unreadable refresh makes status time unknown only after the last good read', () => {
+  const statuses=[{context:'ci',state:'success',createdAt:t1}];
+  expect(ciIntervals({...head,statuses,statusUnknownFrom:t3})).toEqual([{from:t3,to:t8,state:'unknown',reason:'status history unreadable'}]);
+});
+
+test('an unreadable attempt ends at the next recorded attempt start', () => {
+  const attempts=[
+    {id:'wf:1',runStartedAt:null,status:null,jobs:null,readAt:t8},
+    {id:'wf:2',runStartedAt:t3,status:'COMPLETED',jobs:[job(t3,t3,t4)],readAt:t8},
+  ];
+  expect(ciIntervals({...head,attempts})).toEqual([
+    {from:t0,to:t3,state:'unknown',reason:'attempt not recorded'},
+    {from:t3,to:t4,state:'pending',reason:'Actions attempt pending'},
+  ]);
+});

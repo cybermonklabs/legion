@@ -24,6 +24,8 @@ export interface CIHead {
   readAt:string;
   runs:readonly CheckRun[] | null;
   statuses:readonly CommitStatus[] | null;
+  statusUnknownFrom?:string | null;
+  pendingReruns?:readonly string[];
   attempts:readonly WorkflowAttempt[] | null;
 }
 export interface CIInterval { from:string; to:string; state:'pending' | 'unknown'; reason:string }
@@ -73,7 +75,11 @@ export function ciIntervals(head:CIHead):CIInterval[] {
   else for (const attempt of head.attempts) {
     const readAt=time(attempt.readAt);
     if (attempt.runStartedAt === null || attempt.status === null || attempt.jobs === null) {
-      add(attempt.previousEnd ? time(attempt.previousEnd) : start,readAt,'unknown','attempt not recorded',0);
+      const separator=attempt.id.lastIndexOf(':');
+      const workflow=separator < 0 ? attempt.id : attempt.id.slice(0,separator);
+      const number=separator < 0 ? NaN : Number(attempt.id.slice(separator+1));
+      const next=head.attempts.filter(candidate => candidate.runStartedAt !== null && candidate.id.startsWith(`${workflow}:`) && Number(candidate.id.slice(workflow.length+1)) > number).map(candidate => time(candidate.runStartedAt!)).sort((a,b) => a-b)[0];
+      add(attempt.previousEnd ? time(attempt.previousEnd) : start,Math.min(readAt,next ?? readAt),'unknown','attempt not recorded',0);
       continue;
     }
     const from=time(attempt.runStartedAt);
@@ -93,6 +99,7 @@ export function ciIntervals(head:CIHead):CIInterval[] {
     }
     add(from,Math.max(...current.map(job => time(job.completedAt!))),'pending','Actions attempt pending',2);
   }
+  for (const request of head.pendingReruns ?? []) add(time(request),end,'unknown','rerun start uncertain',0);
 
   if (head.statuses === null) add(start,end,'unknown','status history unreadable',0);
   else {
@@ -112,6 +119,7 @@ export function ciIntervals(head:CIHead):CIInterval[] {
       }
     }
   }
+  if (head.statusUnknownFrom) add(time(head.statusUnknownFrom),end,'unknown','status history unreadable',0);
 
   const boundaries=new Set<number>([start,end]);
   for (const span of spans) { boundaries.add(span.from); boundaries.add(span.to); }

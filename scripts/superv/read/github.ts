@@ -1,29 +1,47 @@
 import type { Store } from '../store';
 import { readWithRetry } from './retry';
 
-interface Suite { createdAt: string; completedAt: string | null; conclusion: string | null; status?:string }
-export interface HeadRecord { sha:string; pushed_at:string | null; push_kind:'force' | 'ordinary' | 'unknown'; checks_started_at:string | null; checks_settled_at:string | null; checks_state:'pending' | 'complete' | 'unknown' | 'none'; conclusion:string | null }
+// Null source fields mean GitHub did not supply a usable fact; an empty array is a read empty list.
+export interface SourceCheckRun { name:string | null; status:string | null; startedAt:string | null; completedAt:string | null }
+export interface SourceWorkflowRun { url:string | null; runId:number | null; runAttempt:number | null }
+export interface SourceCheckSuite { createdAt:string | null; appSlug:string | null; workflowRun:SourceWorkflowRun | null; workflowIdentityUnknown:boolean | null; runs:SourceCheckRun[] | null }
+export interface SourceStatusContext { context:string | null; state:string | null; createdAt:string | null }
+interface Suite { createdAt: string | null; completedAt: string | null; conclusion: string | null; status?:string; source?:SourceCheckSuite }
+// latestStatusContexts is a snapshot for cross-checking, not the REST status history.
+export interface HeadRecord { sha:string; pushed_at:string | null; push_kind:'force' | 'ordinary' | 'unknown'; checks_started_at:string | null; checks_settled_at:string | null; checks_state:'pending' | 'complete' | 'unknown' | 'none'; conclusion:string | null; suites:SourceCheckSuite[] | null; latestStatusContexts:SourceStatusContext[] | null }
 export class HeadHistoryIncompleteError extends Error {}
-interface HeadResponse { commits: { sha: string; suites: Suite[] }[]; forcePushes: { sha: string; createdAt: string }[] }
-export interface PullRequest { repo: string; number: number; headRefName: string; body: string; openedAt: string; mergedAt: string | null; closedAt: string | null; updatedAt?: string; state?: string }
+interface HeadResponse { commits: { sha: string; suites: Suite[]; latestStatusContexts?:SourceStatusContext[] | null }[]; forcePushes: { sha: string; createdAt: string }[] }
+export interface PullRequest { repo: string; number: number; headRefName: string; headRefOid?:string | null; body: string; openedAt: string; mergedAt: string | null; closedAt: string | null; updatedAt?: string; state?: string }
 interface Page<T> { nodes: T[]; pageInfo: {hasNextPage: boolean; endCursor: string | null} }
-interface SearchPr { number: number; headRefName: string; body: string; createdAt: string; mergedAt: string | null; closedAt: string | null; updatedAt?:string; state?:string }
-interface GhSuite { id: string; createdAt: string; status: string; conclusion: string | null }
-interface GhRun { completedAt: string | null }
+interface SearchPr { number: number; headRefName: string; headRefOid?:string | null; body: string; createdAt: string; mergedAt: string | null; closedAt: string | null; updatedAt?:string; state?:string }
+interface GhSuite { id: string; createdAt: string | null; status: string; conclusion: string | null; app?:{slug?:string | null} | null; workflowRun?:{url?:string | null;runAttempt?:number | null} | null }
+interface GhRun { name?:string | null; status?:string | null; startedAt?:string | null; completedAt?:string | null }
 interface TimelineEvent { createdAt?: string; afterCommit?: {oid: string} | null }
 const timeMs = (value:string) => Date.parse(value.includes('T') ? value : `${value.replace(' ','T')}Z`);
+const sourceSchema = 'source-facts-v1';
+const textOrNull = (value:unknown):string | null => typeof value === 'string' ? value : null;
+
+function workflowRunFact(value:GhSuite['workflowRun']):SourceWorkflowRun | null {
+  if (!value) return null;
+  const url=textOrNull(value.url);
+  const match=url?.match(/\/actions\/runs\/(\d+)(?:[/?#]|$)/);
+  const parsed=match ? Number(match[1]) : NaN;
+  const runId=Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  const runAttempt=typeof value.runAttempt === 'number' && Number.isSafeInteger(value.runAttempt) && value.runAttempt > 0 ? value.runAttempt : null;
+  return {url,runId,runAttempt};
+}
 
 export function matchesIssue(pr: {headRefName: string; body: string}, key: string): boolean {
   return pr.headRefName === `legion/${key}` || pr.body.split(/\r?\n/).some(line => line.trim() === `Dispatch: ${key}`);
 }
 export function headsFromResponse(response: HeadResponse, transcriptPushes: {sha: string; at: string}[]) {
   return response.commits.map(commit => {
-    const suites = [...commit.suites].sort((a,b) => a.createdAt.localeCompare(b.createdAt));
+    const suites = [...commit.suites].sort((a,b) => (a.createdAt ?? '\uffff').localeCompare(b.createdAt ?? '\uffff'));
     const force = response.forcePushes.filter(push => push.sha === commit.sha).map(push => push.createdAt).sort()[0];
     const ordinary = [suites[0]?.createdAt, ...transcriptPushes.filter(push => push.sha.length >= 7 && commit.sha.startsWith(push.sha)).map(push => push.at)].filter((x): x is string => !!x).sort((a,b) => timeMs(a)-timeMs(b))[0];
     const settled = suites.length > 0 && suites.every(s => s.completedAt) ? suites.map(s => s.completedAt as string).sort().at(-1) ?? null : null;
     const state:HeadRecord['checks_state'] = !suites.length ? 'none' : settled ? 'complete' : suites.some(suite => suite.status && suite.status !== 'COMPLETED') ? 'pending' : 'unknown';
-    return {sha:commit.sha,pushed_at:force ?? ordinary ?? null,push_kind:force ? 'force' as const : ordinary ? 'ordinary' as const : 'unknown' as const,checks_started_at:suites[0]?.createdAt ?? null,checks_settled_at:settled,checks_state:state,conclusion:settled ? suites.map(s => s.conclusion).find(c => c !== 'SUCCESS') ?? 'SUCCESS' : null};
+    return {sha:commit.sha,pushed_at:force ?? ordinary ?? null,push_kind:force ? 'force' as const : ordinary ? 'ordinary' as const : 'unknown' as const,checks_started_at:suites[0]?.createdAt ?? null,checks_settled_at:settled,checks_state:state,conclusion:settled ? suites.map(s => s.conclusion).find(c => c !== 'SUCCESS') ?? 'SUCCESS' : null,suites:suites.every(s => s.source !== undefined) ? suites.map(s => s.source!) : null,latestStatusContexts:commit.latestStatusContexts ?? null};
   });
 }
 
@@ -100,7 +118,7 @@ export async function readPrsBatch(reader: Pick<GithubReader,'graphql'>, repo:st
   for (let offset=0;offset<issues.length;offset+=25) {
     const batch = issues.slice(offset,offset+25);
     for (const issue of batch) if (!/^[A-Z][A-Z0-9]*-\d+$/.test(issue.key)) throw new Error('invalid issue key');
-    const fields = batch.map((issue,index) => `p${index}: pullRequests(headRefName:${JSON.stringify(`legion/${issue.key}`)},states:[OPEN,CLOSED,MERGED],first:5){nodes{number headRefName body createdAt updatedAt state mergedAt closedAt} pageInfo{hasNextPage endCursor}}`).join(' ');
+    const fields = batch.map((issue,index) => `p${index}: pullRequests(headRefName:${JSON.stringify(`legion/${issue.key}`)},states:[OPEN,CLOSED,MERGED],first:5){nodes{number headRefName headRefOid body createdAt updatedAt state mergedAt closedAt} pageInfo{hasNextPage endCursor}}`).join(' ');
     const data = await reader.graphql<{repository:Record<string,Page<SearchPr>>}>('pr-head-batch',2+Math.ceil(batch.length/4),
       `query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${fields}} rateLimit{cost remaining}}`,{},repo);
     const needsPaging: typeof batch[number][] = [];
@@ -108,7 +126,7 @@ export async function readPrsBatch(reader: Pick<GithubReader,'graphql'>, repo:st
       const page = data.repository[`p${index}`];
       if (!page) throw new Error(`GitHub did not return an issue's pull requests`);
       if (page.pageInfo.hasNextPage) needsPaging.push(issue);
-      result.set(issue.key,page.nodes.map(pr => ({repo,number:pr.number,headRefName:pr.headRefName,body:pr.body,openedAt:pr.createdAt,updatedAt:pr.updatedAt,state:pr.state,mergedAt:pr.mergedAt,closedAt:pr.closedAt})));
+      result.set(issue.key,page.nodes.map(pr => ({repo,number:pr.number,headRefName:pr.headRefName,headRefOid:pr.headRefOid ?? null,body:pr.body,openedAt:pr.createdAt,updatedAt:pr.updatedAt,state:pr.state,mergedAt:pr.mergedAt,closedAt:pr.closedAt})));
     });
     for (const issue of needsPaging) result.set(issue.key,await readPrs(reader,repo,issue.key,[]));
     const missing = batch.flatMap(issue => issue.numbers.filter(number => !result.get(issue.key)?.some(pr => pr.number === number)).map(number => ({key:issue.key,number})));
@@ -126,14 +144,14 @@ export async function readLinkedPrsBatch(reader:Pick<GithubReader,'graphql'>,rep
   for (let offset=0;offset<items.length;offset+=25) {
     const batch=items.slice(offset,offset+25);
     for (const item of batch) if (!Number.isSafeInteger(item.number) || item.number <= 0) throw new Error('invalid pull request number');
-    const lookup=batch.map((item,index) => `p${index}: pullRequest(number:${item.number}){number headRefName body createdAt updatedAt state mergedAt closedAt}`).join(' ');
+    const lookup=batch.map((item,index) => `p${index}: pullRequest(number:${item.number}){number headRefName headRefOid body createdAt updatedAt state mergedAt closedAt}`).join(' ');
     const response=await reader.graphql<{repository:Record<string,SearchPr | null>}>('pr-number-batch',2+Math.ceil(batch.length/4),
       `query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${lookup}} rateLimit{cost remaining}}`,{},repo);
     batch.forEach((item,index) => {
       const pr=response.repository[`p${index}`];
       if (!pr) throw new Error(`GitHub did not return linked pull request ${repo}#${item.number}`);
       const list=result.get(item.key) ?? [];
-      list.push({repo,number:pr.number,headRefName:pr.headRefName,body:pr.body,openedAt:pr.createdAt,updatedAt:pr.updatedAt,state:pr.state,mergedAt:pr.mergedAt,closedAt:pr.closedAt});
+      list.push({repo,number:pr.number,headRefName:pr.headRefName,headRefOid:pr.headRefOid ?? null,body:pr.body,openedAt:pr.createdAt,updatedAt:pr.updatedAt,state:pr.state,mergedAt:pr.mergedAt,closedAt:pr.closedAt});
       result.set(item.key,list);
     });
   }
@@ -146,7 +164,7 @@ export async function readPrs(reader: Pick<GithubReader, 'graphql'>, repo: strin
   let cursor: string | null = null;
   do {
     const data: {repository:{pullRequests:Page<SearchPr>}} = await reader.graphql('pr-head',2,
-      `query($owner:String!,$name:String!,$head:String!,$cursor:String){ repository(owner:$owner,name:$name){pullRequests(first:20,after:$cursor,headRefName:$head,states:[OPEN,CLOSED,MERGED]){nodes{number headRefName body createdAt updatedAt state mergedAt closedAt} pageInfo{hasNextPage endCursor}}} rateLimit{cost}}`,
+      `query($owner:String!,$name:String!,$head:String!,$cursor:String){ repository(owner:$owner,name:$name){pullRequests(first:20,after:$cursor,headRefName:$head,states:[OPEN,CLOSED,MERGED]){nodes{number headRefName headRefOid body createdAt updatedAt state mergedAt closedAt} pageInfo{hasNextPage endCursor}}} rateLimit{cost}}`,
       {owner,name,head:`legion/${key}`,cursor},repo);
     const page = data.repository.pullRequests;
     for (const pr of page.nodes) found.set(pr.number,pr);
@@ -156,18 +174,18 @@ export async function readPrs(reader: Pick<GithubReader, 'graphql'>, repo: strin
   for (const number of new Set(linkedNumbers)) {
     if (found.has(number)) continue;
     const data = await reader.graphql<{repository:{pullRequest:SearchPr | null}}>('pr-number',2,
-      `query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){pullRequest(number:$number){number headRefName body createdAt updatedAt state mergedAt closedAt}} rateLimit{cost}}`,
+      `query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){pullRequest(number:$number){number headRefName headRefOid body createdAt updatedAt state mergedAt closedAt}} rateLimit{cost}}`,
       {owner,name,number},repo);
     if (!data.repository.pullRequest) throw new Error(`GitHub cannot read ${repo}#${number}`);
     found.set(number,data.repository.pullRequest);
   }
-  return [...found.values()].map(pr => ({repo,number:pr.number,headRefName:pr.headRefName,body:pr.body,openedAt:pr.createdAt,updatedAt:pr.updatedAt,state:pr.state,mergedAt:pr.mergedAt,closedAt:pr.closedAt}));
+  return [...found.values()].map(pr => ({repo,number:pr.number,headRefName:pr.headRefName,headRefOid:pr.headRefOid ?? null,body:pr.body,openedAt:pr.createdAt,updatedAt:pr.updatedAt,state:pr.state,mergedAt:pr.mergedAt,closedAt:pr.closedAt}));
 }
 
 export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRequest, transcriptPushes: {sha: string; at: string}[] = [], db?:Store, unresolvedPushes = 0) {
   const [owner,name] = repository(pr.repo);
   const vars = {owner,name,number:pr.number};
-  const scope=JSON.stringify([pr.repo,pr.number,pr.updatedAt ?? null,pr.state ?? null]);
+  const scope=JSON.stringify([sourceSchema,pr.repo,pr.number,pr.updatedAt ?? null,pr.state ?? null]);
   const cache=db && (pr.updatedAt || pr.state === 'MERGED' || pr.state === 'CLOSED') ? db : undefined;
   async function load<T>(kind:string,estimate:number,query:string,variables:Record<string,string | number | null>,canCache:(data:T) => boolean = () => true):Promise<T> {
     const request=JSON.stringify([kind,query,variables]);
@@ -236,39 +254,58 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
   const pushedShas=new Set(resolvedPushes.map(push => push.sha));
   const commits: HeadResponse['commits'] = [];
   for (const sha of shas) {
+    let statusData:{repository:{object:{status?:{contexts?:Array<{context?:string | null;state?:string | null;createdAt?:string | null}> | null} | null} | null}} | null;
+    try {
+      statusData=await reader.graphql('check-status',2,
+        `query($owner:String!,$name:String!,$oid:GitObjectID!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{contexts{context state createdAt}}}}} rateLimit{cost}}`,
+        {owner,name,oid:sha},pr.repo);
+    } catch (error) {
+      if (error instanceof GithubBudgetError) throw error;
+      statusData=null;
+    }
+    if (statusData && !statusData.repository?.object) throw new Error(pushedShas.has(sha) ? `GitHub cannot read pushed head ${sha}; CI settlement unknown` : `GitHub cannot read commit ${sha}`);
+    const statusObject=statusData?.repository?.object;
+    const contexts=statusObject?.status?.contexts;
+    const latestStatusContexts=statusObject && 'status' in statusObject && statusObject.status === null ? [] : Array.isArray(contexts) ? contexts.map(context => ({context:textOrNull(context?.context),state:textOrNull(context?.state),createdAt:textOrNull(context?.createdAt)})) : null;
     const cached=cache?.query<{data:string},[string,string]>('SELECT data FROM head_checkpoint WHERE scope=? AND sha=?').get(scope,sha);
-    if (cached) { commits.push({sha,suites:JSON.parse(cached.data) as Suite[]}); continue; }
+    if (cached) { commits.push({sha,suites:JSON.parse(cached.data) as Suite[],latestStatusContexts}); continue; }
     const suites: Suite[] = [];
     do {
       const data = await load<{repository:{object:{checkSuites:Page<GhSuite>} | null}}>('check-suites',2,
-        `query($owner:String!,$name:String!,$oid:GitObjectID!,$cursor:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{checkSuites(first:100,after:$cursor){nodes{id createdAt status conclusion} pageInfo{hasNextPage endCursor}}}}} rateLimit{cost}}`,
+        `query($owner:String!,$name:String!,$oid:GitObjectID!,$cursor:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{checkSuites(first:100,after:$cursor){nodes{id createdAt status conclusion app{slug} workflowRun{url runAttempt}} pageInfo{hasNextPage endCursor}}}}} rateLimit{cost}}`,
         {owner,name,oid:sha,cursor}, value => value.repository.object !== null && (value.repository.object.checkSuites.nodes.length > 0 || pr.state === 'MERGED' || pr.state === 'CLOSED') && value.repository.object.checkSuites.nodes.every(suite => suite.status === 'COMPLETED'));
       if (!data.repository.object) throw new Error(pushedShas.has(sha) ? `GitHub cannot read pushed head ${sha}; CI settlement unknown` : `GitHub cannot read commit ${sha}`);
       const page = data.repository.object.checkSuites;
       for (const suite of page.nodes) {
-        const saved=cache?.query<{data:string},[string]>('SELECT data FROM suite_checkpoint WHERE id=?').get(suite.id);
+        const suiteKey=JSON.stringify([sourceSchema,suite.id]);
+        const saved=cache?.query<{data:string},[string]>('SELECT data FROM suite_checkpoint WHERE id=?').get(suiteKey);
         if (saved && suite.status === 'COMPLETED') { suites.push(JSON.parse(saved.data) as Suite); continue; }
         let runCursor: string | null = null;
         const runs: GhRun[] = [];
         do {
-          const runData: {node:{checkRuns:Page<GhRun>}} = await load('check-runs',2,
-            `query($id:ID!,$cursor:String){node(id:$id){... on CheckSuite{checkRuns(first:100,after:$cursor){nodes{completedAt} pageInfo{hasNextPage endCursor}}}} rateLimit{cost}}`,
-            {id:suite.id,cursor:runCursor}, () => suite.status === 'COMPLETED');
-          const runPage = runData.node.checkRuns;
+          const runData:{node:{checkRuns:Page<GhRun>} | null} = await load('check-runs',2,
+            `query($id:ID!,$cursor:String){node(id:$id){... on CheckSuite{checkRuns(first:100,after:$cursor){nodes{name status startedAt completedAt} pageInfo{hasNextPage endCursor}}}} rateLimit{cost}}`,
+            {id:suite.id,cursor:runCursor}, value => suite.status === 'COMPLETED' && !!value.node?.checkRuns);
+          const runPage:Page<GhRun> | undefined = runData.node?.checkRuns;
+          if (!runPage || !Array.isArray(runPage.nodes) || !runPage.pageInfo) throw new Error('GitHub check runs unreadable; CI settlement unknown');
           runs.push(...runPage.nodes);
           runCursor = runPage.pageInfo.hasNextPage ? runPage.pageInfo.endCursor : null;
           if (runPage.pageInfo.hasNextPage && !runCursor) throw new Error('GitHub check runs returned no next cursor');
         } while (runCursor);
         const completed = suite.status === 'COMPLETED' && runs.length > 0 && runs.every(run => run.completedAt);
-        const recorded:Suite = {createdAt:suite.createdAt,completedAt:completed ? runs.map(run => run.completedAt!).sort().at(-1)! : null,conclusion:suite.conclusion,status:suite.status};
+        const workflowRun=workflowRunFact(suite.workflowRun);
+        const appSlug=textOrNull(suite.app?.slug);
+        const workflowIdentityUnknown=appSlug === null ? null : appSlug === 'github-actions' && runs.length > 0 && (!workflowRun?.runId || !workflowRun.runAttempt);
+        const source:SourceCheckSuite={createdAt:textOrNull(suite.createdAt),appSlug,workflowRun,workflowIdentityUnknown,runs:runs.map(run => ({name:textOrNull(run?.name),status:textOrNull(run?.status),startedAt:textOrNull(run?.startedAt),completedAt:textOrNull(run?.completedAt)}))};
+        const recorded:Suite = {createdAt:source.createdAt,completedAt:completed ? runs.map(run => run.completedAt!).sort().at(-1)! : null,conclusion:suite.conclusion,status:suite.status,source};
         suites.push(recorded);
-        if (cache && suite.status === 'COMPLETED') cache.query('INSERT OR REPLACE INTO suite_checkpoint(id,data) VALUES(?,?)').run(suite.id,JSON.stringify(recorded));
+        if (cache && suite.status === 'COMPLETED') cache.query('INSERT OR REPLACE INTO suite_checkpoint(id,data) VALUES(?,?)').run(suiteKey,JSON.stringify(recorded));
       }
       cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
       if (page.pageInfo.hasNextPage && !cursor) throw new Error('GitHub suites returned no next cursor');
     } while (cursor);
     if (cache && suites.every(suite => suite.status === 'COMPLETED') && (suites.length > 0 || pr.state === 'MERGED' || pr.state === 'CLOSED')) cache.query('INSERT OR REPLACE INTO head_checkpoint(scope,sha,data) VALUES(?,?,?)').run(scope,sha,JSON.stringify(suites));
-    commits.push({sha,suites});
+    commits.push({sha,suites,latestStatusContexts});
   }
   return headsFromResponse({commits,forcePushes},resolvedPushes);
 }
