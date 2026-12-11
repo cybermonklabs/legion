@@ -452,7 +452,7 @@ LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
 
 The launcher's default is trusted `X-Dispatch-User` header identity.
 `identity: "cookie-dev-signin"` instead enables real cookies, loopback-only dev sign-in and insecure cookies for its plain HTTP origin, as the count-filters HTTP driver needs.
-Its result also exposes `databaseUrl`, the isolated database the stack owns, for seed writes no HTTP route exposes.
+Use its `readDatabase` method to read the isolated database without exposing its DSN.
 `binary` runs an existing Dispatch binary instead of building this checkout, for a negative control; the launcher still owns its database, port, readiness and cleanup.
 
 CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
