@@ -1,7 +1,9 @@
 // The fold of one head's CI evidence: how the record takes check-run observations and read
 // answers, and how its revisions and each pull request's settlements leave it.
 // tests/models/ci-fold/README.md says what the model covers and what it leaves out.
-module ci_fold {
+module ci_fold_core {
+  const NORMALIZE: bool
+
   // A check run's status, in its source's order. ABSENT is a run that GitHub has not created, or
   // that the record does not hold.
   pure val ABSENT = -1
@@ -80,6 +82,15 @@ module ci_fold {
   type Read = { time: int, boundary: int, answer: int -> RunState }
   type Reads = { started: int, pending: Set[Read] }
 
+  // One concrete leaf call, not an accumulated history or a protocol input.
+  type MBTStep = {
+    leaf: str,
+    id: int,
+    p: int,
+    observation: Observation,
+    read: Read,
+  }
+
   // A revision's text: the record's projection, frozen when its version commits.
   type Text = { named: int, runs: int -> RunText }
   type Revision = { series: int, seq: int, text: Text }
@@ -109,6 +120,7 @@ module ci_fold {
   // including one not claimed yet (sealRecord). passSafe records the emission-time group check,
   // not a comparison of an old publication against evidence that arrived after it.
   type Settlement = { generation: int, entry: Entry, marked: bool, top: int, published: Published, passSafe: bool }
+  type Emission = { pull: int, published: Published }
 
   type Events = { expiries: int, crashes: int }
 
@@ -124,8 +136,17 @@ module ci_fold {
   // property does not judge it.
   var legacySettlements: int -> Published
   var events: Events
+  var mbtStep: MBTStep
+  var settlementEmissions: List[Emission]
 
   pure val NOT_CREATED: RunState = { status: ABSENT, conclusion: NONE }
+  pure val MBT_IDLE: MBTStep = {
+    leaf: "idle",
+    id: 0,
+    p: 0,
+    observation: { id: 0, status: ABSENT, conclusion: NONE },
+    read: { time: 0, boundary: 0, answer: IDS.mapBy(_ => NOT_CREATED) },
+  }
   pure val NO_RUN_TEXT: RunText = { status: ABSENT, conclusion: NONE, unresolved: false }
   pure val NOT_HELD: Run = { status: ABSENT, conclusion: NONE, unresolved: false, read: 0, seq: 0,
     provenance: 0, held: false, full: NO_RUN_TEXT, guard: 0, covered: false }
@@ -458,6 +479,35 @@ module ci_fold {
       else { ...s, generation: s.generation + 1, marked: true }
     })
 
+  // Rank all three live names together, preserving zero, equality and order even when P or L
+  // is ahead of C. Ranking neither filters invalid tuples nor refuses a fresh successor.
+  pure def generationRank(g: int, names: Set[int]): int =
+    if (g == 0) 0 else names.filter(n => n > 0 and n <= g).size()
+
+  type GenerationState = {
+    settlements: int -> Settlement,
+    legacySettlements: int -> Published,
+  }
+
+  pure def normalizeGenerations(ss: int -> Settlement, ls: int -> Published): GenerationState =
+    if (not(NORMALIZE)) { settlements: ss, legacySettlements: ls }
+    else {
+      val ranked = PULL_REQUESTS.mapBy(p => {
+        val s = ss.get(p)
+        val l = ls.get(p)
+        val names = Set(s.generation, s.published.generation, l.generation)
+        {
+          settlement: { ...s, generation: generationRank(s.generation, names),
+            published: { ...s.published, generation: generationRank(s.published.generation, names) } },
+          legacy: { ...l, generation: generationRank(l.generation, names) },
+        }
+      })
+      {
+        settlements: PULL_REQUESTS.mapBy(p => ranked.get(p).settlement),
+        legacySettlements: PULL_REQUESTS.mapBy(p => ranked.get(p).legacy),
+      }
+    }
+
   // ---- Actions ----
 
   action init = all {
@@ -477,6 +527,8 @@ module ci_fold {
     settlements' = PULL_REQUESTS.mapBy(_ => NO_SETTLEMENT),
     legacySettlements' = PULL_REQUESTS.mapBy(_ => NO_PUBLISHED),
     events' = { expiries: 0, crashes: 0 },
+    settlementEmissions' = List(),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "init" },
   }
 
   // GitHub changes only before the record's first expiry, which comes seven days after its last
@@ -501,6 +553,7 @@ module ci_fold {
     settlements' = settlements,
     legacySettlements' = legacySettlements,
     events' = events,
+    settlementEmissions' = List(),
   }
 
   // A run moves from queued to in progress, and from in progress to completed.
@@ -509,6 +562,7 @@ module ci_fold {
     all {
       now.status == QUEUED or now.status == IN_PROGRESS,
       change(id, if (now.status == QUEUED) { status: IN_PROGRESS, conclusion: NONE } else { status: COMPLETED, conclusion: SUCCESS }, github.changed),
+      mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "advance", id: id },
     }
   }
 
@@ -517,6 +571,7 @@ module ci_fold {
     not(github.changed),
     github.runs.get(id).status == COMPLETED,
     change(id, { status: COMPLETED, conclusion: FAILURE }, true),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "changeConclusion", id: id },
   }
 
   // A rerun on one SHA: GitHub makes check run 2, of the same name, once run 1 has completed.
@@ -524,6 +579,7 @@ module ci_fold {
     github.runs.get(1).status == COMPLETED,
     github.runs.get(2).status == ABSENT,
     change(2, { status: QUEUED, conclusion: NONE }, github.changed),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "rerun" },
   }
 
   // One name, two Apps: App B makes check run 2 of the name beside App A's run 1, in place of a
@@ -546,6 +602,8 @@ module ci_fold {
     settlements' = settlements,
     legacySettlements' = legacySettlements,
     events' = events,
+    settlementEmissions' = List(),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "secondApp" },
   }
 
   // One SHA on two pull requests: the head becomes listed by pull request 2.
@@ -562,12 +620,15 @@ module ci_fold {
     settlements' = settlements,
     legacySettlements' = legacySettlements,
     events' = events,
+    settlementEmissions' = List(),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "listOnSecondPullRequest" },
   }
 
   // Commits r as the head's next version: the head sequence grows by one and never restarts, and
   // the version's text is frozen in an owed revision. A change waits while two are owed.
   action commit(r: Record, rs: Reads, prs: Set[int]): bool = {
     val ps = project(projections, prs, r, github.shared)
+    val generations = normalizeGenerations(rearmProjections(settlements, projections, ps, legacySettlements), legacySettlements)
     all {
       seq < MAX_SEQ,
       sender.owed.length() < SLOTS,
@@ -578,9 +639,10 @@ module ci_fold {
       reads' = rs,
       sender' = { ...sender, owed: sender.owed.append({ series: r.series, seq: seq + 1, text: text(r) }) },
       projections' = ps,
-      settlements' = rearmProjections(settlements, projections, ps, legacySettlements),
-      legacySettlements' = legacySettlements,
+      settlements' = generations.settlements,
+      legacySettlements' = generations.legacySettlements,
       events' = events,
+      settlementEmissions' = List(),
     }
   }
 
@@ -591,6 +653,7 @@ module ci_fold {
       not(record.present),
       github.inflight.contains(o),
       commit({ ...r, readAsked: true }, reads, github.pullRequests),
+      mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "recreate", observation: o },
     }
   }
 
@@ -599,6 +662,7 @@ module ci_fold {
   action observe(o: Observation): bool = {
     val r = observeRecord(bridgedRecord(record, projections, seq + 1, true), o, seq + 1)
     val ps = project(projections, github.pullRequests, r, github.shared)
+    val generations = normalizeGenerations(rearmProjections(settlements, projections, ps, legacySettlements), legacySettlements)
     all {
       record.present,
       github.inflight.contains(o),
@@ -611,10 +675,12 @@ module ci_fold {
         reads' = reads,
         sender' = sender,
         projections' = ps,
-        settlements' = rearmProjections(settlements, projections, ps, legacySettlements),
-        legacySettlements' = legacySettlements,
+        settlements' = generations.settlements,
+        legacySettlements' = generations.legacySettlements,
         events' = events,
+        settlementEmissions' = List(),
       },
+      mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "observe", observation: o },
     }
   }
 
@@ -633,6 +699,8 @@ module ci_fold {
     settlements' = settlements,
     legacySettlements' = legacySettlements,
     events' = { ...events, expiries: events.expiries + 1 },
+    settlementEmissions' = List(),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "expire" },
   }
 
   // A read of the whole head begins, once the read before it has its answer: its boundary is the
@@ -653,12 +721,15 @@ module ci_fold {
     settlements' = settlements,
     legacySettlements' = legacySettlements,
     events' = events,
+    settlementEmissions' = List(),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "startRead" },
   }
 
   // The answer of a read, in any order: it always commits a version and makes the record complete.
   action answerRead(rd: Read): bool = all {
     reads.pending.contains(rd),
     commit(answerRecord(record, rd, projections, seq + 1, true), { ...reads, pending: reads.pending.exclude(Set(rd)) }, Set()),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "answerRead", read: rd },
   }
 
   // A partial answer of a read: the runs read whole, another list not. It commits a version, as a
@@ -666,6 +737,7 @@ module ci_fold {
   action answerPartialRead(rd: Read): bool = all {
     reads.pending.contains(rd),
     commit(answerRecord(record, rd, projections, seq + 1, false), { ...reads, pending: reads.pending.exclude(Set(rd)) }, Set()),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "answerPartialRead", read: rd },
   }
 
   // An answer of a read that read GitHub not whole: it commits a version, which answers the read,
@@ -673,6 +745,7 @@ module ci_fold {
   action answerUnreadable(rd: Read): bool = all {
     reads.pending.contains(rd),
     commit(unreadableRecord(record, rd, projections, seq, seq + 1), { ...reads, pending: reads.pending.exclude(Set(rd)) }, Set()),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "answerUnreadable", read: rd },
   }
 
   // The revision loop sends the first owed revision, with its frozen sequence and text, and marks
@@ -689,6 +762,8 @@ module ci_fold {
     settlements' = settlements,
     legacySettlements' = legacySettlements,
     events' = events,
+    settlementEmissions' = List(),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "publishRevision" },
   }
 
   // The revision loop sends the first owed revision and crashes before its mark: it stays owed.
@@ -705,6 +780,8 @@ module ci_fold {
     settlements' = settlements,
     legacySettlements' = legacySettlements,
     events' = { ...events, crashes: events.crashes + 1 },
+    settlementEmissions' = List(),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "crashBeforeRevisionMark" },
   }
 
   // The build before's fold of observation o into pull request p's record (applyCheckRun): a lower
@@ -720,6 +797,7 @@ module ci_fold {
   // the entry re-arms the record. It never writes the evidence record.
   action legacyWrite(p: int, o: Observation): bool = {
     val ps = projections.set(p, { id: o.id, status: o.status, conclusion: o.conclusion, guarded: false, legacy: true, other: NO_PROJECTED })
+    val generations = normalizeGenerations(rearmProjections(settlements, projections, ps, legacySettlements), legacySettlements)
     all {
       github.pullRequests.contains(p),
       github.inflight.contains(o),
@@ -731,9 +809,11 @@ module ci_fold {
       reads' = reads,
       sender' = sender,
       projections' = ps,
-      settlements' = rearmProjections(settlements, projections, ps, legacySettlements),
-      legacySettlements' = legacySettlements,
+      settlements' = generations.settlements,
+      legacySettlements' = generations.legacySettlements,
       events' = events,
+      settlementEmissions' = List(),
+      mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "legacyWrite", p: p, observation: o },
     }
   }
 
@@ -755,6 +835,8 @@ module ci_fold {
       settlements' = settlements,
       legacySettlements' = legacySettlements,
       events' = events,
+      settlementEmissions' = List(),
+      mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "legacyCarryMasked", p: p },
     }
   }
 
@@ -766,6 +848,7 @@ module ci_fold {
   action legacyObserve(p: int): bool = {
     val o = projections.get(p)
     val published: Published = { generation: settlements.get(p).generation, entry: { id: o.id, conclusion: o.conclusion, unresolved: false } }
+    val generations = normalizeGenerations(settlements, legacySettlements.set(p, published))
     all {
       o.status == COMPLETED,
       legacySettlements.get(p) != published,
@@ -776,35 +859,37 @@ module ci_fold {
       reads' = reads,
       sender' = sender,
       projections' = projections.set(p, { ...o, guarded: false, legacy: true, other: NO_PROJECTED }),
-      settlements' = settlements,
-      legacySettlements' = legacySettlements.set(p, published),
+      settlements' = generations.settlements,
+      legacySettlements' = generations.legacySettlements,
       events' = events,
+      settlementEmissions' = List(),
+      mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "legacyObserve", p: p },
     }
   }
 
-  // Settle the persisted projections as they stand. No synthetic observation refreshes them
-  // from the newer evidence record. `entry` keeps the exact generation's publication snapshot, and
-  // whether the evidence record r holds a run of it unresolved or guarded.
-  pure def settle(ss: int -> Settlement, ps: int -> Projection, prs: Set[int], marked: bool, r: Record, shared: bool): int -> Settlement =
-    PULL_REQUESTS.mapBy(p => {
-      val s = ss.get(p)
-      val o = ps.get(p)
-      val e = entryOf(o, r)
-      if (not(prs.contains(p)) or not(settles(o))) s
-      else if (not(s.marked))
-        { ...s, marked: marked, published: { generation: s.generation, entry: s.entry },
-          passSafe: s.entry.conclusion != SUCCESS or not(evidenceBlocksPass(r, shared)) }
-      else if (e != s.entry or s.published.generation != s.generation)
-        {
-          generation: s.generation,
-          entry: e,
-          marked: marked,
-          top: if (entryRank(e) > s.top) entryRank(e) else s.top,
-          published: { generation: s.generation, entry: e },
-          passSafe: e.conclusion != SUCCESS or not(evidenceBlocksPass(r, shared)),
-        }
-      else s
-    })
+  // One settlement decision supplies both the protocol update and the emission diagnostic.
+  // An unmarked resend emits even when its persisted publication fields are identical.
+  pure def settle(s: Settlement, o: Projection, marked: bool, r: Record, shared: bool): { settlement: Settlement, emits: bool } = {
+    val e = entryOf(o, r)
+    if (not(settles(o))) { settlement: s, emits: false }
+    else if (not(s.marked)) {
+      settlement: { ...s, marked: marked, published: { generation: s.generation, entry: s.entry },
+        passSafe: s.entry.conclusion != SUCCESS or not(evidenceBlocksPass(r, shared)) },
+      emits: true,
+    }
+    else if (e != s.entry or s.published.generation != s.generation) {
+      settlement: {
+        generation: s.generation,
+        entry: e,
+        marked: marked,
+        top: if (entryRank(e) > s.top) entryRank(e) else s.top,
+        published: { generation: s.generation, entry: e },
+        passSafe: e.conclusion != SUCCESS or not(evidenceBlocksPass(r, shared)),
+      },
+      emits: true,
+    }
+    else { settlement: s, emits: false }
+  }
 
   // One summary pass visits PRs in order. Before a claim or publish, the same restore path
   // refreshes legacy and derived PR records whose readiness, groups or snapshot differ from the
@@ -818,6 +903,7 @@ module ci_fold {
     settlements: int -> Settlement,
     valid: bool,
   }
+  type SummaryResult = { pass: SummaryPass, emissions: List[Emission] }
 
   // The publish gate (bridgeRead): a completed entry of the record whose run the evidence holds
   // unresolved or guarded. It is kept out of the accounting, so a write from the evidence ends it.
@@ -831,13 +917,14 @@ module ci_fold {
 
   // A bare read answer writes no PR record. A later real summary authorization restores a legacy
   // or stale derived projection, only after record eligibility, debounce and claim selection.
-  pure def summarizePull(pass: SummaryPass, p: int, marked: bool, shared: bool, ls: int -> Published): SummaryPass = {
+  pure def summarizePull(result: SummaryResult, p: int, marked: bool, shared: bool, ls: int -> Published): SummaryResult = {
+    val pass = result.pass
     val o = pass.projections.get(p)
     val s = pass.settlements.get(p)
     val e = entryOf(o, pass.evidence)
     val pending = not(s.marked) or s.entry.id != e.id or s.entry.conclusion != e.conclusion or s.published.generation != s.generation
     // The build before's mark stands on a record it wrote last and settled at this generation.
-    if (not(settles(o)) or not(pending) or (o.legacy and legacySettled(s, ls.get(p)))) pass
+    if (not(settles(o)) or not(pending) or (o.legacy and legacySettled(s, ls.get(p)))) result
     else {
       val active = pass.evidence.present
       val base = if (active) pass.evidence else newRecord(pass.evidence.series + 1)
@@ -847,51 +934,66 @@ module ci_fold {
         val ps = project(pass.projections, Set(p), r, shared)
         val ss = rearmProjections(pass.settlements, pass.projections, ps, ls)
         // A rewrite the evidence already accounts for commits no evidence version.
-        if (r == pass.evidence) { ...pass, projections: ps, settlements: ss }
-        else {
-          evidence: r,
-          sequence: pass.sequence + 1,
-          reached: reach(pass.reached, r),
-          sender: { ...pass.sender, owed: pass.sender.owed.append({ series: r.series, seq: pass.sequence + 1, text: text(r) }) },
-          projections: ps,
-          settlements: ss,
-          valid: pass.valid and pass.sequence < MAX_SEQ and pass.sender.owed.length() < SLOTS,
+        val nextPass =
+          if (r == pass.evidence) { ...pass, projections: ps, settlements: ss }
+          else {
+            evidence: r,
+            sequence: pass.sequence + 1,
+            reached: reach(pass.reached, r),
+            sender: { ...pass.sender, owed: pass.sender.owed.append({ series: r.series, seq: pass.sequence + 1, text: text(r) }) },
+            projections: ps,
+            settlements: ss,
+            valid: pass.valid and pass.sequence < MAX_SEQ and pass.sender.owed.length() < SLOTS,
+          }
+        { ...result, pass: nextPass }
+      } else {
+        val decision = settle(s, o, marked, pass.evidence, shared)
+        {
+          pass: { ...pass, settlements: pass.settlements.set(p, decision.settlement) },
+          emissions: if (decision.emits)
+            result.emissions.append({ pull: p, published: decision.settlement.published })
+            else result.emissions,
         }
-      } else
-        { ...pass, settlements: settle(pass.settlements, pass.projections, Set(p), marked, pass.evidence, shared) }
+      }
     }
   }
 
-  // A pass with nothing to publish changes nothing; a crash needs a pass that published.
+  // A crash compares the raw protocol pass, never normalized names or diagnostic carriers.
   action summary(marked: bool): bool = {
     val before: SummaryPass = {
       evidence: record, sequence: seq, reached: reached, sender: sender,
       projections: projections, settlements: settlements, valid: true,
     }
-    val after = summarizePull(summarizePull(before, 1, marked, github.shared, legacySettlements), 2, marked, github.shared, legacySettlements)
+    val after = summarizePull(summarizePull({ pass: before, emissions: List() }, 1, marked, github.shared, legacySettlements), 2, marked, github.shared, legacySettlements)
+    val generations = normalizeGenerations(after.pass.settlements, legacySettlements)
     all {
-      after.valid,
-      marked or after != before,
+      after.pass.valid,
+      marked or after.pass != before,
       github' = github,
-      record' = after.evidence,
-      seq' = after.sequence,
-      reached' = after.reached,
+      record' = after.pass.evidence,
+      seq' = after.pass.sequence,
+      reached' = after.pass.reached,
       reads' = reads,
-      sender' = after.sender,
-      projections' = after.projections,
-      settlements' = after.settlements,
-      legacySettlements' = legacySettlements,
+      sender' = after.pass.sender,
+      projections' = after.pass.projections,
+      settlements' = generations.settlements,
+      legacySettlements' = generations.legacySettlements,
       events' = if (marked) events else { ...events, crashes: events.crashes + 1 },
+      settlementEmissions' = if (NORMALIZE) List() else after.emissions,
     }
   }
 
-  action publishSettlements = summary(true)
+  action publishSettlements = all {
+    summary(true),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "publishSettlements" },
+  }
 
   // Replica instances may each stop after publication and before marking. Recovery retains
   // both generations and snapshots; the replay must control claim freshness explicitly.
   action crashBeforeSettlementMark = all {
     events.crashes < MAX_CRASHES,
     summary(false),
+    mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "crashBeforeSettlementMark" },
   }
 
   action step = any {
@@ -1040,301 +1142,319 @@ module ci_fold {
     nondet rd = reads.pending.filter(r => r.time == t).oneOf()
     answerUnreadable(rd)
   }
+}
+
+// Exact generations and the original scripted schedules belong to this concrete instance.
+module ci_fold {
+  import ci_fold_core(NORMALIZE = false) as core
+
+  action init = core::init
+  action step = core::step
+  invariant neverBackward = core::neverBackward
+  invariant sourceNeverAhead = core::sourceNeverAhead
+  invariant settlementsNeverBackward = core::settlementsNeverBackward
+  invariant revisionsNeverBackward = core::revisionsNeverBackward
+  invariant settlementGroupsSafe = core::settlementGroupsSafe
+  observation expiredAndMadeAgain = core::expiredAndMadeAgain
+  observation readAnswered = core::readAnswered
+  observation crashBetweenPublishAndMark = core::crashBetweenPublishAndMark
+  observation rerunOnOneSHA = core::rerunOnOneSHA
+  observation oneSHAOnTwoPullRequests = core::oneSHAOnTwoPullRequests
 
   run expiredAndMadeAgainTest =
-    init
-      .then(recreate(QUEUED_1))
-      .then(expire)
-      .then(recreate(QUEUED_1))
-      .expect(expiredAndMadeAgain and neverBackward and seq == 2 and not(record.complete))
+    core::init
+      .then(core::recreate(core::QUEUED_1))
+      .then(core::expire)
+      .then(core::recreate(core::QUEUED_1))
+      .expect(core::expiredAndMadeAgain and core::neverBackward and core::seq == 2 and not(core::record.complete))
 
   run readAnsweredTest =
-    init
-      .then(recreate(QUEUED_1))
-      .then(startRead)
-      .then(answerReadOf(1))
-      .expect(readAnswered and neverBackward and seq == 2)
+    core::init
+      .then(core::recreate(core::QUEUED_1))
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::readAnswered and core::neverBackward and core::seq == 2)
 
   run crashBetweenPublishAndMarkTest =
-    init
-      .then(recreate(QUEUED_1))
-      .then(crashBeforeRevisionMark)
-      .expect(crashBetweenPublishAndMark and neverBackward and sender.owed[0].seq == 1)
-      .then(publishRevision)
-      .expect(sender.owed.length() == 0 and not(crashBetweenPublishAndMark) and neverBackward)
+    core::init
+      .then(core::recreate(core::QUEUED_1))
+      .then(core::crashBeforeRevisionMark)
+      .expect(core::crashBetweenPublishAndMark and core::neverBackward and core::sender.owed[0].seq == 1)
+      .then(core::publishRevision)
+      .expect(core::sender.owed.length() == 0 and not(core::crashBetweenPublishAndMark) and core::neverBackward)
 
   run rerunOnOneSHATest =
-    init
-      .then(recreate(QUEUED_1))
-      .then(advance(1))
-      .then(advance(1))
-      .then(rerun)
-      .then(observe(QUEUED_2))
-      .expect(rerunOnOneSHA and neverBackward)
+    core::init
+      .then(core::recreate(core::QUEUED_1))
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::rerun)
+      .then(core::observe(core::QUEUED_2))
+      .expect(core::rerunOnOneSHA and core::neverBackward)
 
   run oneSHAOnTwoPullRequestsTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(listOnSecondPullRequest)
-      .then(recreate(completed(1, SUCCESS)))
-      .then(publishSettlements)
-      .expect(oneSHAOnTwoPullRequests and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::listOnSecondPullRequest)
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::publishSettlements)
+      .expect(core::oneSHAOnTwoPullRequests and core::neverBackward)
 
   // A record made by a late completion is not complete and asks a read, and it settles; a queued
   // observation after it moves nothing back.
   run aLateCompletionAsksAReadTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(recreate(completed(1, SUCCESS)))
-      .expect(record.readAsked and not(record.complete) and ready(record))
-      .then(observe(QUEUED_1))
-      .expect(seq == 1 and record.runs.get(1).status == COMPLETED)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .expect(core::record.readAsked and not(core::record.complete) and core::ready(core::record))
+      .then(core::observe(core::QUEUED_1))
+      .expect(core::seq == 1 and core::record.runs.get(1).status == core::COMPLETED)
 
   // Two different completions are unresolved and never ready; a read that began after both settles
   // them.
   run aReadSettlesTwoCompletionsTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(recreate(completed(1, SUCCESS)))
-      .then(observe(completed(1, FAILURE)))
-      .expect(record.runs.get(1).unresolved and record.readAsked and not(ready(record)))
-      .then(startRead)
-      .then(publishRevision)
-      .then(answerReadOf(1))
-      .expect(not(record.runs.get(1).unresolved) and record.runs.get(1).conclusion == FAILURE and ready(record))
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::observe(core::completed(1, core::FAILURE)))
+      .expect(core::record.runs.get(1).unresolved and core::record.readAsked and not(core::ready(core::record)))
+      .then(core::startRead)
+      .then(core::publishRevision)
+      .then(core::answerReadOf(1))
+      .expect(not(core::record.runs.get(1).unresolved) and core::record.runs.get(1).conclusion == core::FAILURE and core::ready(core::record))
 
   // Of two read answers that differ, the later read wins; an observation that differs from the
   // read answer the record holds is a stale one and makes the run unresolved again.
   run theLaterReadWinsTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(startRead)
-      .then(answerReadOf(1))
-      .then(changeConclusion(1))
-      .then(startRead)
-      .then(answerReadOf(2))
-      .expect(record.runs.get(1).conclusion == FAILURE and record.runs.get(1).read == 2 and neverBackward)
-      .then(publishRevision)
-      .then(observe(completed(1, SUCCESS)))
-      .expect(record.runs.get(1).unresolved and record.readAsked and not(ready(record)) and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .then(core::changeConclusion(1))
+      .then(core::startRead)
+      .then(core::answerReadOf(2))
+      .expect(core::record.runs.get(1).conclusion == core::FAILURE and core::record.runs.get(1).read == 2 and core::neverBackward)
+      .then(core::publishRevision)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::record.runs.get(1).unresolved and core::record.readAsked and not(core::ready(core::record)) and core::neverBackward)
 
   // A completion taken after a read began, which differs from its answer, leaves the run
   // unresolved.
   run aCompletionAfterTheBoundaryStaysUnresolvedTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(startRead)
-      .then(changeConclusion(1))
-      .then(recreate(completed(1, FAILURE)))
-      .then(answerReadOf(1))
-      .expect(record.runs.get(1).unresolved and record.readAsked and record.complete and not(ready(record)))
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::startRead)
+      .then(core::changeConclusion(1))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::answerReadOf(1))
+      .expect(core::record.runs.get(1).unresolved and core::record.readAsked and core::record.complete and not(core::ready(core::record)))
 
   // A crash after the summary loop published leaves the settlement unmarked; the next pass
   // publishes it again with the same generation and entry.
   run aSettlementIsPublishedAgainAfterACrashTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(recreate(completed(1, SUCCESS)))
-      .then(crashBeforeSettlementMark)
-      .expect(not(settlements.get(1).marked) and settlements.get(1).published.generation == 1)
-      .then(publishSettlements)
-      .expect(settlements.get(1).marked and settlements.get(1).generation == 1 and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::crashBeforeSettlementMark)
+      .expect(not(core::settlements.get(1).marked) and core::settlements.get(1).published.generation == 1)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).marked and core::settlements.get(1).generation == 1 and core::neverBackward)
 
   // After expiry the bridge keeps a settled failure. A late success makes it unresolved; a read
   // begun after that version settles it, so the old success never makes another generation.
   run theBridgeKeepsASettledFailureTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(recreate(completed(1, FAILURE)))
-      .then(publishSettlements)
-      .then(expire)
-      .then(recreate(completed(1, SUCCESS)))
-      .expect(record.runs.get(1).conclusion == FAILURE and record.runs.get(1).unresolved and record.readAsked and not(ready(record)) and neverBackward)
-      .then(startRead)
-      .then(answerReadOf(1))
-      .expect(record.runs.get(1).conclusion == FAILURE and not(record.runs.get(1).unresolved) and ready(record) and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .then(core::expire)
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .expect(core::record.runs.get(1).conclusion == core::FAILURE and core::record.runs.get(1).unresolved and core::record.readAsked and not(core::ready(core::record)) and core::neverBackward)
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::record.runs.get(1).conclusion == core::FAILURE and not(core::record.runs.get(1).unresolved) and core::ready(core::record) and core::neverBackward)
 
   // A read that spans expiry cannot settle a differing conclusion that the bridge takes after
   // its boundary.
   run aReadAcrossExpiryBridgesBeforeItsAnswerTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(startRead)
-      .then(changeConclusion(1))
-      .then(recreate(completed(1, FAILURE)))
-      .then(publishSettlements)
-      .then(expire)
-      .then(answerReadOf(1))
-      .expect(record.runs.get(1).conclusion == FAILURE and record.runs.get(1).unresolved and record.readAsked and not(ready(record)) and not(record.complete) and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::startRead)
+      .then(core::changeConclusion(1))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .then(core::expire)
+      .then(core::answerReadOf(1))
+      .expect(core::record.runs.get(1).conclusion == core::FAILURE and core::record.runs.get(1).unresolved and core::record.readAsked and not(core::ready(core::record)) and not(core::record.complete) and core::neverBackward)
 
   // A read begun before the rerun existed cannot discard its higher id after expiry. The bridge
   // alone keeps the settlement forward; the summary loop has no lower-id guard.
   run aReadAcrossExpiryKeepsTheSettledRerunTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(startRead)
-      .then(rerun)
-      .then(advance(2))
-      .then(advance(2))
-      .then(recreate(completed(2, SUCCESS)))
-      .then(publishSettlements)
-      .then(expire)
-      .then(answerReadOf(1))
-      .expect(record.named == 2 and ready(record) and settlements.get(1).entry.id == 2 and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::startRead)
+      .then(core::rerun)
+      .then(core::advance(2))
+      .then(core::advance(2))
+      .then(core::recreate(core::completed(2, core::SUCCESS)))
+      .then(core::publishSettlements)
+      .then(core::expire)
+      .then(core::answerReadOf(1))
+      .expect(core::record.named == 2 and core::ready(core::record) and core::settlements.get(1).entry.id == 2 and core::neverBackward)
 
   // Preserved bridge replay prefixes, through each formerly disagreeing state.
   // Seed 0x51a9, trace_11, state 6: an older observation does not replace the PR's projection.
   run anUnsettledProjectionSurvivesExpiryTest =
-    init
-      .then(advance(1))
-      .then(recreate({ id: 1, status: IN_PROGRESS, conclusion: NONE }))
-      .then(observe(QUEUED_1))
-      .then(publishRevision)
-      .then(expire)
-      .then(recreate(QUEUED_1))
-      .expect(record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 0 and record.readAsked and projections.get(1).status == QUEUED and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::recreate({ id: 1, status: core::IN_PROGRESS, conclusion: core::NONE }))
+      .then(core::observe(core::QUEUED_1))
+      .then(core::publishRevision)
+      .then(core::expire)
+      .then(core::recreate(core::QUEUED_1))
+      .expect(core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).provenance == 0 and core::record.readAsked and core::projections.get(1).status == core::QUEUED and core::neverBackward)
 
   // Seed 0x51a7, trace_6, state 7: the read is equal to the bridged, unpublished completion.
   run aReadAcrossExpiryKeepsAnUnpublishedCompletionTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(recreate(completed(1, SUCCESS)))
-      .then(observe(QUEUED_1))
-      .then(startRead)
-      .then(expire)
-      .then(answerReadOf(1))
-      .expect(record.runs.get(1).status == COMPLETED and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0 and record.runs.get(1).read == 1 and record.runs.get(1).seq == 2 and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::observe(core::QUEUED_1))
+      .then(core::startRead)
+      .then(core::expire)
+      .then(core::answerReadOf(1))
+      .expect(core::record.runs.get(1).status == core::COMPLETED and not(core::record.runs.get(1).held) and core::record.runs.get(1).provenance == 0 and core::record.runs.get(1).read == 1 and core::record.runs.get(1).seq == 2 and core::neverBackward)
 
   // Seed 0x51a7, trace_7, state 15: an equal observation creates both PR projections.
   run aReadAcrossExpiryKeepsTheUnsettledQueuedRerunTest =
-    init
-      .then(startRead)
-      .then(listOnSecondPullRequest)
-      .then(answerReadOf(1))
-      .then(observe(QUEUED_1))
-      .then(observe(QUEUED_1))
-      .then(observe(QUEUED_1))
-      .then(crashBeforeRevisionMark)
-      .then(advance(1))
-      .then(publishRevision)
-      .then(advance(1))
-      .then(startRead)
-      .then(rerun)
-      .then(observe(QUEUED_2))
-      .then(expire)
-      .then(answerReadOf(2))
-      .expect(record.named == 2 and record.runs.get(2).status == QUEUED and record.runs.get(2).held and record.runs.get(2).provenance == 0 and projections.get(1).id == 2 and projections.get(2).id == 2 and not(record.complete) and record.readAsked and neverBackward)
+    core::init
+      .then(core::startRead)
+      .then(core::listOnSecondPullRequest)
+      .then(core::answerReadOf(1))
+      .then(core::observe(core::QUEUED_1))
+      .then(core::observe(core::QUEUED_1))
+      .then(core::observe(core::QUEUED_1))
+      .then(core::crashBeforeRevisionMark)
+      .then(core::advance(1))
+      .then(core::publishRevision)
+      .then(core::advance(1))
+      .then(core::startRead)
+      .then(core::rerun)
+      .then(core::observe(core::QUEUED_2))
+      .then(core::expire)
+      .then(core::answerReadOf(2))
+      .expect(core::record.named == 2 and core::record.runs.get(2).status == core::QUEUED and core::record.runs.get(2).held and core::record.runs.get(2).provenance == 0 and core::projections.get(1).id == 2 and core::projections.get(2).id == 2 and not(core::record.complete) and core::record.readAsked and core::neverBackward)
 
   // Seed 0x51a9, trace_2, state 8: taking the run whole does not clear the series' read ask.
   run aBridgeReadAskSurvivesANewerObservationTest =
-    init
-      .then(recreate(QUEUED_1))
-      .then(advance(1))
-      .then(listOnSecondPullRequest)
-      .then(observe(QUEUED_1))
-      .then(expire)
-      .then(startRead)
-      .then(recreate(QUEUED_1))
-      .then(observe({ id: 1, status: IN_PROGRESS, conclusion: NONE }))
-      .expect(record.readAsked and record.runs.get(1).status == IN_PROGRESS and neverBackward)
+    core::init
+      .then(core::recreate(core::QUEUED_1))
+      .then(core::advance(1))
+      .then(core::listOnSecondPullRequest)
+      .then(core::observe(core::QUEUED_1))
+      .then(core::expire)
+      .then(core::startRead)
+      .then(core::recreate(core::QUEUED_1))
+      .then(core::observe({ id: 1, status: core::IN_PROGRESS, conclusion: core::NONE }))
+      .expect(core::record.readAsked and core::record.runs.get(1).status == core::IN_PROGRESS and core::neverBackward)
 
   // Seed 0x51a9, trace_3, state 10: a bare answer creates no PR projection.
   run aReadCreatedSeriesLaterProjectsItsNamedObservationTest =
-    init
-      .then(startRead)
-      .then(listOnSecondPullRequest)
-      .then(answerReadOf(1))
-      .expect(projections.get(1) == NO_PROJECTION and projections.get(2) == NO_PROJECTION)
-      .then(publishRevision)
-      .then(advance(1))
-      .then(observe({ id: 1, status: IN_PROGRESS, conclusion: NONE }))
-      .then(advance(1))
-      .then(expire)
-      .then(startRead)
-      .then(recreate(QUEUED_1))
-      .expect(record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 0 and record.readAsked and neverBackward)
+    core::init
+      .then(core::startRead)
+      .then(core::listOnSecondPullRequest)
+      .then(core::answerReadOf(1))
+      .expect(core::projections.get(1) == core::NO_PROJECTION and core::projections.get(2) == core::NO_PROJECTION)
+      .then(core::publishRevision)
+      .then(core::advance(1))
+      .then(core::observe({ id: 1, status: core::IN_PROGRESS, conclusion: core::NONE }))
+      .then(core::advance(1))
+      .then(core::expire)
+      .then(core::startRead)
+      .then(core::recreate(core::QUEUED_1))
+      .expect(core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).provenance == 0 and core::record.readAsked and core::neverBackward)
 
   // Seed 0x51a9, trace_8, state 12: run 2's latest projection, not a settlement, seeds it.
   run theUnsettledRerunsProjectionSurvivesExpiryTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(rerun)
-      .then(listOnSecondPullRequest)
-      .then(advance(2))
-      .then(startRead)
-      .then(answerReadOf(1))
-      .then(changeConclusion(1))
-      .then(advance(2))
-      .then(observe({ id: 2, status: IN_PROGRESS, conclusion: NONE }))
-      .then(expire)
-      .then(recreate(QUEUED_2))
-      .expect(record.named == 2 and record.runs.get(2).status == QUEUED and record.runs.get(2).provenance == 0 and record.readAsked and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::rerun)
+      .then(core::listOnSecondPullRequest)
+      .then(core::advance(2))
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .then(core::changeConclusion(1))
+      .then(core::advance(2))
+      .then(core::observe({ id: 2, status: core::IN_PROGRESS, conclusion: core::NONE }))
+      .then(core::expire)
+      .then(core::recreate(core::QUEUED_2))
+      .expect(core::record.named == 2 and core::record.runs.get(2).status == core::QUEUED and core::record.runs.get(2).provenance == 0 and core::record.readAsked and core::neverBackward)
 
   // Seed 0x51a7, trace_0, state 5, reconstructed from the unchanged model and matching
   // the preserved action list: queued recreation asks even while a read is already pending.
   run aQueuedRecreationAsksWhileAReadWaitsTest =
-    init
-      .then(recreate(QUEUED_1))
-      .expect(record.readAsked)
-      .then(crashBeforeRevisionMark)
-      .then(expire)
-      .then(startRead)
-      .then(recreate(QUEUED_1))
-      .expect(record.readAsked and not(record.complete) and record.series == 2 and neverBackward)
+    core::init
+      .then(core::recreate(core::QUEUED_1))
+      .expect(core::record.readAsked)
+      .then(core::crashBeforeRevisionMark)
+      .then(core::expire)
+      .then(core::startRead)
+      .then(core::recreate(core::QUEUED_1))
+      .expect(core::record.readAsked and not(core::record.complete) and core::record.series == 2 and core::neverBackward)
 
   // Seed 0x51a7, trace_11, state 6: a read begun before expiry does not suppress the ask.
   run aQueuedRecreationAsksAfterAPublishedRevisionTest =
-    init
-      .then(recreate(QUEUED_1))
-      .expect(record.readAsked)
-      .then(startRead)
-      .then(crashBeforeRevisionMark)
-      .then(publishRevision)
-      .then(expire)
-      .then(recreate(QUEUED_1))
-      .expect(record.readAsked and not(record.complete) and record.series == 2 and neverBackward)
+    core::init
+      .then(core::recreate(core::QUEUED_1))
+      .expect(core::record.readAsked)
+      .then(core::startRead)
+      .then(core::crashBeforeRevisionMark)
+      .then(core::publishRevision)
+      .then(core::expire)
+      .then(core::recreate(core::QUEUED_1))
+      .expect(core::record.readAsked and not(core::record.complete) and core::record.series == 2 and core::neverBackward)
 
   // Source-derived candidate: preserve the safety assertion even if the faithful fold fails it.
   run aSettledFailureCannotPassAfterAnUnresolvedIntervalAndExpiryTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(recreate(completed(1, FAILURE)))
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry.conclusion == FAILURE and neverBackward)
-      .then(observe(completed(1, SUCCESS)))
-      .expect(record.runs.get(1).unresolved and projections.get(1).status == IN_PROGRESS and projections.get(1).conclusion == NONE and neverBackward)
-      .then(expire)
-      .then(recreate(completed(1, SUCCESS)))
-      .then(publishSettlements)
-      .expect(settlementsNeverBackward and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::record.runs.get(1).unresolved and core::projections.get(1).status == core::IN_PROGRESS and core::projections.get(1).conclusion == core::NONE and core::neverBackward)
+      .then(core::expire)
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::publishSettlements)
+      .expect(core::settlementsNeverBackward and core::neverBackward)
 
   // ---- Recovery of unresolved ordering across expiry and the build before ----
 
   // The settled failure of run 1, then its stale success: the run is unresolved, and the pull
   // request's record holds it in progress, with the marker.
   run anUnresolvedRunAfterAPublishedFailure =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(recreate(completed(1, FAILURE)))
-      .then(publishSettlements)
-      .then(observe(completed(1, SUCCESS)))
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
 
   // The build before writes the stale success over the in-progress entry after expiry, and settles
   // it on its own channel. This build's next write bridges the record with no active evidence:
@@ -1342,50 +1462,50 @@ module ci_fold {
   // no pass is published until a read settles the run.
   run aBuildBeforeWriteAfterExpiryIsGuardedTest =
     anUnresolvedRunAfterAPublishedFailure
-      .expect(projections.get(1).guarded and not(projections.get(1).legacy))
-      .then(expire)
-      .then(legacyWrite(1, completed(1, SUCCESS)))
-      .expect(projections.get(1).legacy and projections.get(1).status == COMPLETED and projections.get(1).conclusion == SUCCESS and not(projections.get(1).guarded))
-      .then(legacyObserve(1))
-      .expect(legacySettlements.get(1).entry.conclusion == SUCCESS and settlements.get(1).published.entry.conclusion == FAILURE and neverBackward)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry.conclusion == FAILURE and seq == 2)
-      .then(recreate(completed(1, SUCCESS)))
-      .expect(record.runs.get(1).guard == 3 and record.runs.get(1).unresolved and record.readAsked and projections.get(1).status == IN_PROGRESS and projections.get(1).guarded and not(projections.get(1).legacy) and neverBackward)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry.conclusion == FAILURE and neverBackward)
-      .then(startRead)
-      .then(answerReadOf(1))
-      .expect(record.runs.get(1).guard == 0 and record.runs.get(1).covered and record.runs.get(1).conclusion == FAILURE and not(record.runs.get(1).unresolved) and neverBackward)
-      .then(observe(completed(1, FAILURE)))
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry == { id: 1, conclusion: FAILURE, unresolved: false } and settlements.get(1).generation > legacySettlements.get(1).generation and neverBackward)
+      .expect(core::projections.get(1).guarded and not(core::projections.get(1).legacy))
+      .then(core::expire)
+      .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .expect(core::projections.get(1).legacy and core::projections.get(1).status == core::COMPLETED and core::projections.get(1).conclusion == core::SUCCESS and not(core::projections.get(1).guarded))
+      .then(core::legacyObserve(1))
+      .expect(core::legacySettlements.get(1).entry.conclusion == core::SUCCESS and core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::seq == 2)
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .expect(core::record.runs.get(1).guard == 3 and core::record.runs.get(1).unresolved and core::record.readAsked and core::projections.get(1).status == core::IN_PROGRESS and core::projections.get(1).guarded and not(core::projections.get(1).legacy) and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward)
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::record.runs.get(1).guard == 0 and core::record.runs.get(1).covered and core::record.runs.get(1).conclusion == core::FAILURE and not(core::record.runs.get(1).unresolved) and core::neverBackward)
+      .then(core::observe(core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry == { id: 1, conclusion: core::FAILURE, unresolved: false } and core::settlements.get(1).generation > core::legacySettlements.get(1).generation and core::neverBackward)
 
   // The build before writes the stale success while the evidence holds the run unresolved, and
   // this build writes nothing before the expiry: after it, Option X guards the record's run.
   run aBuildBeforeWriteBeforeExpiryIsGuardedAfterItTest =
     anUnresolvedRunAfterAPublishedFailure
-      .then(legacyWrite(1, completed(1, SUCCESS)))
-      .expect(projections.get(1).legacy and projections.get(1).conclusion == SUCCESS and record.runs.get(1).unresolved and neverBackward)
-      .then(expire)
-      .then(recreate(completed(1, SUCCESS)))
-      .expect(record.runs.get(1).guard == 3 and record.runs.get(1).unresolved and projections.get(1).status == IN_PROGRESS and neverBackward)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry.conclusion == FAILURE and neverBackward)
+      .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .expect(core::projections.get(1).legacy and core::projections.get(1).conclusion == core::SUCCESS and core::record.runs.get(1).unresolved and core::neverBackward)
+      .then(core::expire)
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .expect(core::record.runs.get(1).guard == 3 and core::record.runs.get(1).unresolved and core::projections.get(1).status == core::IN_PROGRESS and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward)
 
   // The same write, then this build's summary pass before the expiry: the publish gate writes the
   // record again from the live evidence, which restores the marker with no evidence version, and
   // after the expiry the marker re-stamps a guard.
   run aBuildBeforeWriteBeforeExpiryIsRestoredByANewWriteTest =
     anUnresolvedRunAfterAPublishedFailure
-      .then(legacyWrite(1, completed(1, SUCCESS)))
-      .then(publishSettlements)
-      .expect(seq == 2 and not(projections.get(1).legacy) and projections.get(1).guarded and projections.get(1).status == IN_PROGRESS and settlements.get(1).published.entry.conclusion == FAILURE and neverBackward)
-      .then(expire)
-      .then(recreate(completed(1, SUCCESS)))
-      .expect(record.runs.get(1).guard == 3 and record.runs.get(1).unresolved and neverBackward)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry.conclusion == FAILURE and neverBackward)
+      .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .then(core::publishSettlements)
+      .expect(core::seq == 2 and not(core::projections.get(1).legacy) and core::projections.get(1).guarded and core::projections.get(1).status == core::IN_PROGRESS and core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward)
+      .then(core::expire)
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .expect(core::record.runs.get(1).guard == 3 and core::record.runs.get(1).unresolved and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward)
 
   // A rollback writes the stale success after the first expiry; this build's next pass makes a
   // series and guards the run, and its write restores the marker; after the second expiry the
@@ -1393,667 +1513,755 @@ module ci_fold {
   // begun before that expiry, which cannot clear it.
   run aNewWriteBetweenTwoExpiriesKeepsTheGuardTest =
     anUnresolvedRunAfterAPublishedFailure
-      .then(expire)
-      .then(legacyWrite(1, completed(1, SUCCESS)))
-      .then(publishSettlements)
-      .expect(record.series == 2 and record.runs.get(1).guard == 3 and projections.get(1).guarded and not(projections.get(1).legacy) and settlements.get(1).published.entry.conclusion == FAILURE and neverBackward)
-      .then(startRead)
-      .then(expire)
-      .then(answerReadOf(1))
-      .expect(record.series == 3 and record.runs.get(1).guard == 4 and record.readAsked and record.runs.get(1).conclusion == FAILURE and projections.get(1).status == IN_PROGRESS and neverBackward)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry.conclusion == FAILURE and neverBackward)
+      .then(core::expire)
+      .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .then(core::publishSettlements)
+      .expect(core::record.series == 2 and core::record.runs.get(1).guard == 3 and core::projections.get(1).guarded and not(core::projections.get(1).legacy) and core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward)
+      .then(core::startRead)
+      .then(core::expire)
+      .then(core::answerReadOf(1))
+      .expect(core::record.series == 3 and core::record.runs.get(1).guard == 4 and core::record.readAsked and core::record.runs.get(1).conclusion == core::FAILURE and core::projections.get(1).status == core::IN_PROGRESS and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward)
 
   // Residual A: a failure never published, a differing success makes it unresolved, the evidence
   // expires, and the build before writes the stale success over the in-progress entry at an equal
   // time. Option X guards the completed run, and no pass is published until a read whose boundary
   // covers the guard returns the failure.
   run residualAAPassWaitsForAQualifyingReadTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(recreate(completed(1, FAILURE)))
-      .then(observe(completed(1, SUCCESS)))
-      .expect(settlements.get(1).published.generation == 0 and projections.get(1).status == IN_PROGRESS and projections.get(1).guarded)
-      .then(expire)
-      .then(legacyWrite(1, completed(1, SUCCESS)))
-      .expect(projections.get(1).legacy and projections.get(1).status == COMPLETED and projections.get(1).conclusion == SUCCESS)
-      .then(publishSettlements)
-      .expect(record.runs.get(1).guard == 3 and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS and record.runs.get(1).held and record.runs.get(1).provenance == 0 and not(record.runs.get(1).unresolved) and record.readAsked and projections.get(1).status == IN_PROGRESS and settlements.get(1).published.generation == 0 and neverBackward)
-      .then(startRead)
-      .then(answerReadOf(1))
-      .expect(record.runs.get(1).conclusion == FAILURE and record.runs.get(1).guard == 0 and neverBackward)
-      .then(observe(completed(1, FAILURE)))
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry == { id: 1, conclusion: FAILURE, unresolved: false } and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::settlements.get(1).published.generation == 0 and core::projections.get(1).status == core::IN_PROGRESS and core::projections.get(1).guarded)
+      .then(core::expire)
+      .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .expect(core::projections.get(1).legacy and core::projections.get(1).status == core::COMPLETED and core::projections.get(1).conclusion == core::SUCCESS)
+      .then(core::publishSettlements)
+      .expect(core::record.runs.get(1).guard == 3 and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).conclusion == core::SUCCESS and core::record.runs.get(1).held and core::record.runs.get(1).provenance == 0 and not(core::record.runs.get(1).unresolved) and core::record.readAsked and core::projections.get(1).status == core::IN_PROGRESS and core::settlements.get(1).published.generation == 0 and core::neverBackward)
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::record.runs.get(1).conclusion == core::FAILURE and core::record.runs.get(1).guard == 0 and core::neverBackward)
+      .then(core::observe(core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry == { id: 1, conclusion: core::FAILURE, unresolved: false } and core::neverBackward)
 
   // Residual B: a shared name. App A's lower-id run fails and settles, App B's higher-id run
   // passes, the evidence expires, and the build before settles App B's pass alone and drops
   // `other_runs`. Option X guards App B's run and asks a read; a whole read restores App A's
   // failure, and the name settles failed.
   run residualBASharedNameSettlesFailedAfterAWholeReadTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(recreate(completed(1, FAILURE)))
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry == { id: 1, conclusion: FAILURE, unresolved: false })
-      .then(secondApp)
-      .then(advance(2))
-      .then(advance(2))
-      .then(observe(completed(2, SUCCESS)))
-      .expect(projections.get(1).id == 2 and projections.get(1).conclusion == SUCCESS and projections.get(1).other.id == 1 and projections.get(1).other.conclusion == FAILURE)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry == { id: 2, conclusion: FAILURE, unresolved: false } and neverBackward)
-      .then(expire)
-      .then(legacyObserve(1))
-      .expect(legacySettlements.get(1).entry == { id: 2, conclusion: SUCCESS, unresolved: false } and projections.get(1).legacy and projections.get(1).other == NO_PROJECTED and neverBackward)
-      .then(recreate(completed(2, SUCCESS)))
-      .expect(record.runs.get(2).guard == 3 and record.readAsked and projections.get(1).status == IN_PROGRESS and neverBackward)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry.conclusion == FAILURE and neverBackward)
-      .then(startRead)
-      .then(answerReadOf(1))
-      .expect(record.runs.get(1).conclusion == FAILURE and record.runs.get(2).guard == 0 and neverBackward)
-      .then(observe(completed(2, SUCCESS)))
-      .expect(projections.get(1).other.conclusion == FAILURE and seq == 4)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry == { id: 2, conclusion: FAILURE, unresolved: false } and settlements.get(1).generation > legacySettlements.get(1).generation and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry == { id: 1, conclusion: core::FAILURE, unresolved: false })
+      .then(core::secondApp)
+      .then(core::advance(2))
+      .then(core::advance(2))
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .expect(core::projections.get(1).id == 2 and core::projections.get(1).conclusion == core::SUCCESS and core::projections.get(1).other.id == 1 and core::projections.get(1).other.conclusion == core::FAILURE)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry == { id: 2, conclusion: core::FAILURE, unresolved: false } and core::neverBackward)
+      .then(core::expire)
+      .then(core::legacyObserve(1))
+      .expect(core::legacySettlements.get(1).entry == { id: 2, conclusion: core::SUCCESS, unresolved: false } and core::projections.get(1).legacy and core::projections.get(1).other == core::NO_PROJECTED and core::neverBackward)
+      .then(core::recreate(core::completed(2, core::SUCCESS)))
+      .expect(core::record.runs.get(2).guard == 3 and core::record.readAsked and core::projections.get(1).status == core::IN_PROGRESS and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward)
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::record.runs.get(1).conclusion == core::FAILURE and core::record.runs.get(2).guard == 0 and core::neverBackward)
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .expect(core::projections.get(1).other.conclusion == core::FAILURE and core::seq == 4)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry == { id: 2, conclusion: core::FAILURE, unresolved: false } and core::settlements.get(1).generation > core::legacySettlements.get(1).generation and core::neverBackward)
 
   // The marker re-stamps a guard after the expiry, above the boundary of a read begun before it:
   // that read's answer, which holds the run, leaves the guard and the unresolved run.
   run aLowBoundaryReadLeavesTheGuardTest =
     anUnresolvedRunAfterAPublishedFailure
-      .then(startRead)
-      .then(expire)
-      .then(recreate(completed(1, SUCCESS)))
-      .then(answerReadOf(1))
-      .expect(record.runs.get(1).guard == 3 and record.runs.get(1).unresolved and record.readAsked and neverBackward)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry.conclusion == FAILURE and neverBackward)
+      .then(core::startRead)
+      .then(core::expire)
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::answerReadOf(1))
+      .expect(core::record.runs.get(1).guard == 3 and core::record.runs.get(1).unresolved and core::record.readAsked and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward)
 
   // An answer that read GitHub not whole, whose boundary covers the guard, clears no guard and
   // asks no read again; the record is not complete.
   run anUnreadableAnswerLeavesTheGuardTest =
     anUnresolvedRunAfterAPublishedFailure
-      .then(expire)
-      .then(recreate(completed(1, SUCCESS)))
-      .then(startRead)
-      .then(answerUnreadableOf(1))
-      .expect(record.runs.get(1).guard == 3 and record.runs.get(1).unresolved and not(record.complete) and not(record.readAsked) and neverBackward)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry.conclusion == FAILURE and neverBackward)
+      .then(core::expire)
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::startRead)
+      .then(core::answerUnreadableOf(1))
+      .expect(core::record.runs.get(1).guard == 3 and core::record.runs.get(1).unresolved and not(core::record.complete) and not(core::record.readAsked) and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward)
 
   // A partial answer that holds the run, with a boundary that covers the guard, clears it while
   // the record stays not complete; an explicit write then settles the read's failure.
   run aPartialAnswerHoldingTheRunClearsTheGuardTest =
     anUnresolvedRunAfterAPublishedFailure
-      .then(expire)
-      .then(recreate(completed(1, SUCCESS)))
-      .then(startRead)
-      .then(answerPartialReadOf(1))
-      .expect(record.runs.get(1).guard == 0 and record.runs.get(1).covered and record.runs.get(1).conclusion == FAILURE and not(record.runs.get(1).unresolved) and not(record.complete) and neverBackward)
-      .then(observe(completed(1, FAILURE)))
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry == { id: 1, conclusion: FAILURE, unresolved: false } and neverBackward)
+      .then(core::expire)
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::startRead)
+      .then(core::answerPartialReadOf(1))
+      .expect(core::record.runs.get(1).guard == 0 and core::record.runs.get(1).covered and core::record.runs.get(1).conclusion == core::FAILURE and not(core::record.runs.get(1).unresolved) and not(core::record.complete) and core::neverBackward)
+      .then(core::observe(core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry == { id: 1, conclusion: core::FAILURE, unresolved: false } and core::neverBackward)
 
   // Within one series a bare answer settles the unresolved run and leaves the marker in the
   // record: the stale marker seeds no guard, commits nothing and asks nothing, and the explicit
   // write that bridges it settles the projection with the read's failure.
   run aStaleMarkerAfterABareAnswerIsInertTest =
     anUnresolvedRunAfterAPublishedFailure
-      .then(startRead)
-      .then(publishRevision)
-      .then(answerReadOf(1))
-      .expect(not(record.runs.get(1).unresolved) and record.runs.get(1).guard == 0 and projections.get(1).guarded and not(record.readAsked))
-      .then(publishSettlements)
-      .expect(seq == 3)
-      .then(observe(completed(1, FAILURE)))
-      .expect(seq == 3 and record.runs.get(1).guard == 0 and not(record.readAsked) and projections.get(1) == { id: 1, status: COMPLETED, conclusion: FAILURE, guarded: false, legacy: false, other: NO_PROJECTED })
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry == { id: 1, conclusion: FAILURE, unresolved: false } and settlements.get(1).published.generation > 1 and neverBackward)
+      .then(core::startRead)
+      .then(core::publishRevision)
+      .then(core::answerReadOf(1))
+      .expect(not(core::record.runs.get(1).unresolved) and core::record.runs.get(1).guard == 0 and core::projections.get(1).guarded and not(core::record.readAsked))
+      .then(core::publishSettlements)
+      .expect(core::seq == 3)
+      .then(core::observe(core::completed(1, core::FAILURE)))
+      .expect(core::seq == 3 and core::record.runs.get(1).guard == 0 and not(core::record.readAsked) and core::projections.get(1) == { id: 1, status: core::COMPLETED, conclusion: core::FAILURE, guarded: false, legacy: false, other: core::NO_PROJECTED })
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry == { id: 1, conclusion: core::FAILURE, unresolved: false } and core::settlements.get(1).published.generation > 1 and core::neverBackward)
 
   // A read begun before the stale success took it leaves the run unresolved while the pull
   // request's record still passes it: the publish gate writes the record again from the evidence,
   // with no evidence version, and publishes nothing.
   run thePublishGateHoldsALowBoundaryReadConflictTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(startRead)
-      .then(recreate(completed(1, SUCCESS)))
-      .expect(projections.get(1).status == COMPLETED and projections.get(1).conclusion == SUCCESS)
-      .then(answerReadOf(1))
-      .expect(record.runs.get(1).unresolved and projections.get(1).conclusion == SUCCESS)
-      .then(publishSettlements)
-      .expect(seq == 2 and projections.get(1).status == IN_PROGRESS and projections.get(1).guarded and settlements.get(1).published.generation == 0 and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::startRead)
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .expect(core::projections.get(1).status == core::COMPLETED and core::projections.get(1).conclusion == core::SUCCESS)
+      .then(core::answerReadOf(1))
+      .expect(core::record.runs.get(1).unresolved and core::projections.get(1).conclusion == core::SUCCESS)
+      .then(core::publishSettlements)
+      .expect(core::seq == 2 and core::projections.get(1).status == core::IN_PROGRESS and core::projections.get(1).guarded and core::settlements.get(1).published.generation == 0 and core::neverBackward)
 
   // Two pull requests: the build before writes one of them after the expiry. Its record guards
   // the run, the other's marker finds the guard as proof, and both settle failed after the read.
   run twoPullRequestsKeepTheGuardTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(listOnSecondPullRequest)
-      .then(recreate(completed(1, FAILURE)))
-      .then(publishSettlements)
-      .expect(oneSHAOnTwoPullRequests)
-      .then(observe(completed(1, SUCCESS)))
-      .then(expire)
-      .then(legacyWrite(1, completed(1, SUCCESS)))
-      .expect(projections.get(1).legacy and projections.get(2).guarded)
-      .then(recreate(completed(1, SUCCESS)))
-      .expect(record.runs.get(1).guard == 3 and record.runs.get(1).unresolved and PULL_REQUESTS.forall(p => projections.get(p).status == IN_PROGRESS and projections.get(p).guarded) and neverBackward)
-      .then(publishSettlements)
-      .expect(PULL_REQUESTS.forall(p => settlements.get(p).published.entry.conclusion == FAILURE) and neverBackward)
-      .then(startRead)
-      .then(answerReadOf(1))
-      .then(observe(completed(1, FAILURE)))
-      .then(publishSettlements)
-      .expect(PULL_REQUESTS.forall(p => settlements.get(p).published.entry == { id: 1, conclusion: FAILURE, unresolved: false }) and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::listOnSecondPullRequest)
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .expect(core::oneSHAOnTwoPullRequests)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .then(core::expire)
+      .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .expect(core::projections.get(1).legacy and core::projections.get(2).guarded)
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .expect(core::record.runs.get(1).guard == 3 and core::record.runs.get(1).unresolved and core::PULL_REQUESTS.forall(p => core::projections.get(p).status == core::IN_PROGRESS and core::projections.get(p).guarded) and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::PULL_REQUESTS.forall(p => core::settlements.get(p).published.entry.conclusion == core::FAILURE) and core::neverBackward)
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .then(core::observe(core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .expect(core::PULL_REQUESTS.forall(p => core::settlements.get(p).published.entry == { id: 1, conclusion: core::FAILURE, unresolved: false }) and core::neverBackward)
 
   // A shared name: while App A's run is unresolved the name's entry is in progress with no
   // conclusion, the marker holding App A's run alone; a read settles App A's failure, and the
   // name settles failed at App B's run.
   run aSharedNameIsInProgressWhileEitherAppsRunIsUnresolvedTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(secondApp)
-      .then(advance(2))
-      .then(advance(2))
-      .then(recreate(completed(1, SUCCESS)))
-      .then(observe(completed(2, SUCCESS)))
-      .expect(projections.get(1).status == COMPLETED and projections.get(1).other.id == 1)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry == { id: 2, conclusion: SUCCESS, unresolved: false })
-      .then(publishRevision)
-      .then(observe(completed(1, FAILURE)))
-      .expect(projections.get(1).id == 2 and projections.get(1).status == IN_PROGRESS and projections.get(1).conclusion == NONE and not(projections.get(1).guarded) and projections.get(1).other.guarded and projections.get(1).other.status == IN_PROGRESS and neverBackward)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry.conclusion == SUCCESS and neverBackward)
-      .then(startRead)
-      .then(publishRevision)
-      .then(answerReadOf(1))
-      .then(observe(completed(2, SUCCESS)))
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry == { id: 2, conclusion: FAILURE, unresolved: false } and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::secondApp)
+      .then(core::advance(2))
+      .then(core::advance(2))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .expect(core::projections.get(1).status == core::COMPLETED and core::projections.get(1).other.id == 1)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry == { id: 2, conclusion: core::SUCCESS, unresolved: false })
+      .then(core::publishRevision)
+      .then(core::observe(core::completed(1, core::FAILURE)))
+      .expect(core::projections.get(1).id == 2 and core::projections.get(1).status == core::IN_PROGRESS and core::projections.get(1).conclusion == core::NONE and not(core::projections.get(1).guarded) and core::projections.get(1).other.guarded and core::projections.get(1).other.status == core::IN_PROGRESS and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry.conclusion == core::SUCCESS and core::neverBackward)
+      .then(core::startRead)
+      .then(core::publishRevision)
+      .then(core::answerReadOf(1))
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry == { id: 2, conclusion: core::FAILURE, unresolved: false } and core::neverBackward)
 
   // A shared name with live evidence: App A's run 1 settles failed beside App B's passing run 2,
   // a stale success makes run 1 unresolved so the name's entry is in progress, and the build
   // before writes run 2's completion over that entry at an equal time, dropping `other_runs`.
   // The restore path writes the guarded projection again before a claim; the per-run gate stays.
   run aSharedNameFailureCannotPassAfterABuildBeforeWriteTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(secondApp)
-      .then(advance(2))
-      .then(advance(2))
-      .then(recreate(completed(1, FAILURE)))
-      .then(observe(completed(2, SUCCESS)))
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry == { id: 2, conclusion: FAILURE, unresolved: false } and neverBackward)
-      .then(publishRevision)
-      .then(observe(completed(1, SUCCESS)))
-      .expect(neverBackward)
-      .expect(record.runs.get(1).unresolved and projections.get(1).status == IN_PROGRESS and neverBackward)
-      .then(legacyWrite(1, completed(2, SUCCESS)))
-      .expect(projections.get(1).legacy and projections.get(1).status == COMPLETED and neverBackward)
-      .then(publishSettlements)
-      .expect(neverBackward)
-      .expect(neverBackward and settlementGroupsSafe and seq == 3 and not(projections.get(1).legacy)
-        and projections.get(1).status == IN_PROGRESS and settlements.get(1).published.generation == 2)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::secondApp)
+      .then(core::advance(2))
+      .then(core::advance(2))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry == { id: 2, conclusion: core::FAILURE, unresolved: false } and core::neverBackward)
+      .then(core::publishRevision)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::neverBackward)
+      .expect(core::record.runs.get(1).unresolved and core::projections.get(1).status == core::IN_PROGRESS and core::neverBackward)
+      .then(core::legacyWrite(1, core::completed(2, core::SUCCESS)))
+      .expect(core::projections.get(1).legacy and core::projections.get(1).status == core::COMPLETED and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::neverBackward)
+      .expect(core::neverBackward and core::settlementGroupsSafe and core::seq == 3 and not(core::projections.get(1).legacy)
+        and core::projections.get(1).status == core::IN_PROGRESS and core::settlements.get(1).published.generation == 2)
 
   // The same unresolved sibling is unsafe even when this build has never published the name.
   run anUnpublishedSharedNameUnresolvedRunCannotPassAfterALegacyWriteTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(secondApp)
-      .then(advance(2))
-      .then(advance(2))
-      .then(recreate(completed(1, FAILURE)))
-      .then(observe(completed(2, SUCCESS)))
-      .then(publishRevision)
-      .then(observe(completed(1, SUCCESS)))
-      .expect(record.runs.get(1).unresolved and projections.get(1).status == IN_PROGRESS
-        and settlements.get(1).published.generation == 0)
-      .then(legacyWrite(1, completed(2, SUCCESS)))
-      .expect(projections.get(1).legacy and projections.get(1).status == COMPLETED)
-      .then(publishSettlements)
-      .expect(settlementGroupsSafe)
-      .expect(neverBackward and seq == 3 and not(projections.get(1).legacy)
-        and projections.get(1).status == IN_PROGRESS and settlements.get(1).published.generation == 0)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::secondApp)
+      .then(core::advance(2))
+      .then(core::advance(2))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .then(core::publishRevision)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::record.runs.get(1).unresolved and core::projections.get(1).status == core::IN_PROGRESS
+        and core::settlements.get(1).published.generation == 0)
+      .then(core::legacyWrite(1, core::completed(2, core::SUCCESS)))
+      .expect(core::projections.get(1).legacy and core::projections.get(1).status == core::COMPLETED)
+      .then(core::publishSettlements)
+      .expect(core::settlementGroupsSafe)
+      .expect(core::neverBackward and core::seq == 3 and not(core::projections.get(1).legacy)
+        and core::projections.get(1).status == core::IN_PROGRESS and core::settlements.get(1).published.generation == 0)
 
   // The PR record is derived, not legacy. A bare answer adds App A's failure beside App B's
   // completed pass without writing the PR. Restore must happen before a claim or a publication.
   run aBareReadAnswerCannotHideAnotherAppsFailureInADerivedRecordTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(secondApp)
-      .then(advance(2))
-      .then(advance(2))
-      .then(recreate(completed(2, SUCCESS)))
-      .expect(not(projections.get(1).legacy) and projections.get(1).other == NO_PROJECTED
-        and projections.get(1).conclusion == SUCCESS and settlements.get(1).generation == 1)
-      .then(startRead)
-      .then(answerReadOf(1))
-      .expect(record.runs.get(1).conclusion == FAILURE and projections.get(1).other == NO_PROJECTED
-        and not(projections.get(1).legacy) and seq == 2 and settlements.get(1).generation == 1)
-      .then(publishSettlements)
-      .expect(settlementGroupsSafe)
-      .expect(neverBackward and settlementGroupsSafe and seq == 2
-        and projections.get(1).other.conclusion == FAILURE and settlements.get(1).generation == 2
-        and settlements.get(1).published.generation == 0)
-      .then(publishSettlements)
-      .expect(neverBackward and settlementGroupsSafe and settlements.get(1).published.generation == 2
-        and settlements.get(1).published.entry == { id: 2, conclusion: FAILURE, unresolved: false })
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::secondApp)
+      .then(core::advance(2))
+      .then(core::advance(2))
+      .then(core::recreate(core::completed(2, core::SUCCESS)))
+      .expect(not(core::projections.get(1).legacy) and core::projections.get(1).other == core::NO_PROJECTED
+        and core::projections.get(1).conclusion == core::SUCCESS and core::settlements.get(1).generation == 1)
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::record.runs.get(1).conclusion == core::FAILURE and core::projections.get(1).other == core::NO_PROJECTED
+        and not(core::projections.get(1).legacy) and core::seq == 2 and core::settlements.get(1).generation == 1)
+      .then(core::publishSettlements)
+      .expect(core::settlementGroupsSafe)
+      .expect(core::neverBackward and core::settlementGroupsSafe and core::seq == 2
+        and core::projections.get(1).other.conclusion == core::FAILURE and core::settlements.get(1).generation == 2
+        and core::settlements.get(1).published.generation == 0)
+      .then(core::publishSettlements)
+      .expect(core::neverBackward and core::settlementGroupsSafe and core::settlements.get(1).published.generation == 2
+        and core::settlements.get(1).published.entry == { id: 2, conclusion: core::FAILURE, unresolved: false })
 
   // A legacy write drops another App's resolved failure. Rank alone cannot see this missing group:
   // the emission-time property must judge the whole name against the live evidence.
   run aResolvedSharedNameFailureCannotPassAfterALegacyWriteTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(secondApp)
-      .then(advance(2))
-      .then(recreate(completed(1, FAILURE)))
-      .then(observe({ id: 2, status: IN_PROGRESS, conclusion: NONE }))
-      .then(advance(2))
-      .then(startRead)
-      .then(publishRevision)
-      .then(answerReadOf(1))
-      .then(legacyWrite(1, completed(2, SUCCESS)))
-      .expect(projections.get(1).legacy and projections.get(1).other == NO_PROJECTED
-        and record.runs.get(1).conclusion == FAILURE and not(record.runs.get(1).unresolved))
-      .then(publishSettlements)
-      .expect(seq == 3 and projections.get(1).other.conclusion == FAILURE
-        and settlements.get(1).published.generation == 0 and settlementGroupsSafe)
-      .then(publishSettlements)
-      .expect(neverBackward and settlementGroupsSafe
-        and settlements.get(1).published.entry == { id: 2, conclusion: FAILURE, unresolved: false })
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::secondApp)
+      .then(core::advance(2))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::observe({ id: 2, status: core::IN_PROGRESS, conclusion: core::NONE }))
+      .then(core::advance(2))
+      .then(core::startRead)
+      .then(core::publishRevision)
+      .then(core::answerReadOf(1))
+      .then(core::legacyWrite(1, core::completed(2, core::SUCCESS)))
+      .expect(core::projections.get(1).legacy and core::projections.get(1).other == core::NO_PROJECTED
+        and core::record.runs.get(1).conclusion == core::FAILURE and not(core::record.runs.get(1).unresolved))
+      .then(core::publishSettlements)
+      .expect(core::seq == 3 and core::projections.get(1).other.conclusion == core::FAILURE
+        and core::settlements.get(1).published.generation == 0 and core::settlementGroupsSafe)
+      .then(core::publishSettlements)
+      .expect(core::neverBackward and core::settlementGroupsSafe
+        and core::settlements.get(1).published.entry == { id: 2, conclusion: core::FAILURE, unresolved: false })
 
   // A bare answer learns the same App's newer failing rerun without refreshing its older pass.
   run aBareReadAnswerCannotHideASameAppRerunFailureTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(recreate(completed(1, SUCCESS)))
-      .then(rerun)
-      .then(advance(2))
-      .then(advance(2))
-      .then(changeConclusion(2))
-      .then(startRead)
-      .then(answerReadOf(1))
-      .expect(not(github.shared) and record.named == 2 and record.runs.get(2).conclusion == FAILURE
-        and projections.get(1).id == 1 and projections.get(1).conclusion == SUCCESS and seq == 2)
-      .then(publishSettlements)
-      .expect(settlementGroupsSafe)
-      .expect(neverBackward and projections.get(1).id == 2 and projections.get(1).conclusion == FAILURE
-        and settlements.get(1).generation == 2 and settlements.get(1).published.generation == 0 and seq == 2)
-      .then(publishSettlements)
-      .expect(settlementGroupsSafe and neverBackward and settlements.get(1).published.generation == 2
-        and settlements.get(1).published.entry == { id: 2, conclusion: FAILURE, unresolved: false })
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::rerun)
+      .then(core::advance(2))
+      .then(core::advance(2))
+      .then(core::changeConclusion(2))
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(not(core::github.shared) and core::record.named == 2 and core::record.runs.get(2).conclusion == core::FAILURE
+        and core::projections.get(1).id == 1 and core::projections.get(1).conclusion == core::SUCCESS and core::seq == 2)
+      .then(core::publishSettlements)
+      .expect(core::settlementGroupsSafe)
+      .expect(core::neverBackward and core::projections.get(1).id == 2 and core::projections.get(1).conclusion == core::FAILURE
+        and core::settlements.get(1).generation == 2 and core::settlements.get(1).published.generation == 0 and core::seq == 2)
+      .then(core::publishSettlements)
+      .expect(core::settlementGroupsSafe and core::neverBackward and core::settlements.get(1).published.generation == 2
+        and core::settlements.get(1).published.entry == { id: 2, conclusion: core::FAILURE, unresolved: false })
 
   // Only the same App's newest run decides its current group; its older failure cannot block it.
   run aSameAppRerunCanPassAfterItsOlderFailureTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(recreate(completed(1, FAILURE)))
-      .then(publishSettlements)
-      .then(rerun)
-      .then(advance(2))
-      .then(advance(2))
-      .then(observe(completed(2, SUCCESS)))
-      .then(publishSettlements)
-      .expect(not(github.shared) and record.runs.get(1).conclusion == FAILURE
-        and projections.get(1).other == NO_PROJECTED and settlements.get(1).published.generation == 2
-        and settlements.get(1).published.entry == { id: 2, conclusion: SUCCESS, unresolved: false }
-        and settlementGroupsSafe and neverBackward and sourceNeverAhead)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .then(core::rerun)
+      .then(core::advance(2))
+      .then(core::advance(2))
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .then(core::publishSettlements)
+      .expect(not(core::github.shared) and core::record.runs.get(1).conclusion == core::FAILURE
+        and core::projections.get(1).other == core::NO_PROJECTED and core::settlements.get(1).published.generation == 2
+        and core::settlements.get(1).published.entry == { id: 2, conclusion: core::SUCCESS, unresolved: false }
+        and core::settlementGroupsSafe and core::neverBackward and core::sourceNeverAhead)
 
   // Group safety is latched at emission, not rejudged when later evidence makes the run unresolved.
   run aValidPublishedPassRemainsValidAfterLaterEvidenceTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(recreate(completed(1, SUCCESS)))
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.entry == { id: 1, conclusion: SUCCESS, unresolved: false }
-        and settlementGroupsSafe)
-      .then(changeConclusion(1))
-      .then(observe(completed(1, FAILURE)))
-      .expect(evidenceBlocksPass(record, github.shared) and projections.get(1).status == IN_PROGRESS
-        and settlements.get(1).published.generation == 1 and settlementGroupsSafe and neverBackward)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.generation == 1
-        and settlements.get(1).published.entry == { id: 1, conclusion: SUCCESS, unresolved: false }
-        and settlementGroupsSafe and neverBackward)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.entry == { id: 1, conclusion: core::SUCCESS, unresolved: false }
+        and core::settlementGroupsSafe)
+      .then(core::changeConclusion(1))
+      .then(core::observe(core::completed(1, core::FAILURE)))
+      .expect(core::evidenceBlocksPass(core::record, core::github.shared) and core::projections.get(1).status == core::IN_PROGRESS
+        and core::settlements.get(1).published.generation == 1 and core::settlementGroupsSafe and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.generation == 1
+        and core::settlements.get(1).published.entry == { id: 1, conclusion: core::SUCCESS, unresolved: false }
+        and core::settlementGroupsSafe and core::neverBackward)
 
   // A live queued source is displayed in progress while guarded. Re-importing that mask must not
   // fabricate progress that would make the covering queued read look older.
   run aMaskedQueuedProjectionNeverAdvancesKnownSourceProgressTest =
-    init
-      .then(legacyWrite(1, QUEUED_1))
-      .then(startRead)
-      .then(recreate(QUEUED_1))
-      .expect(record.runs.get(1).status == QUEUED and record.runs.get(1).guard == 1
-        and projections.get(1).status == IN_PROGRESS and projections.get(1).guarded)
-      .then(answerReadOf(1))
-      .expect(sourceNeverAhead)
-      .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).guard == 1
-        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and record.readAsked and neverBackward)
-      .then(observe(QUEUED_1))
-      .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 0
-        and projections.get(1).guarded and record.readAsked and neverBackward)
-      .then(startRead)
-      .then(publishRevision)
-      .then(answerReadOf(2))
-      .expect(seq == 3 and record.runs.get(1).status == QUEUED and record.runs.get(1).guard == 0
-        and record.complete and not(record.readAsked) and neverBackward and settlementGroupsSafe and sourceNeverAhead)
+    core::init
+      .then(core::legacyWrite(1, core::QUEUED_1))
+      .then(core::startRead)
+      .then(core::recreate(core::QUEUED_1))
+      .expect(core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).guard == 1
+        and core::projections.get(1).status == core::IN_PROGRESS and core::projections.get(1).guarded)
+      .then(core::answerReadOf(1))
+      .expect(core::sourceNeverAhead)
+      .expect(core::seq == 2 and core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).guard == 1
+        and core::record.runs.get(1).provenance == 0 and not(core::record.runs.get(1).held) and core::record.readAsked and core::neverBackward)
+      .then(core::observe(core::QUEUED_1))
+      .expect(core::seq == 2 and core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).provenance == 0
+        and core::projections.get(1).guarded and core::record.readAsked and core::neverBackward)
+      .then(core::startRead)
+      .then(core::publishRevision)
+      .then(core::answerReadOf(2))
+      .expect(core::seq == 3 and core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).guard == 0
+        and core::record.complete and not(core::record.readAsked) and core::neverBackward and core::settlementGroupsSafe and core::sourceNeverAhead)
 
   // An actual legacy in-progress entry has no marker, but is still only a display. Against a
   // known run it changes no source state, provenance, hold or version; only source input advances it.
   run aLegacyProgressEntryIsNotMistakenForAMaskTest =
-    init
-      .then(recreate(QUEUED_1))
-      .then(advance(1))
-      .then(legacyWrite(1, { id: 1, status: IN_PROGRESS, conclusion: NONE }))
-      .then(observe(QUEUED_1))
-      .expect(seq == 1 and record.runs.get(1).status == QUEUED
-        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and not(projections.get(1).guarded)
-        and text(record).runs.get(1).status == QUEUED and record.readAsked and neverBackward)
-      .then(publishRevision)
-      .then(observe({ id: 1, status: IN_PROGRESS, conclusion: NONE }))
-      .expect(seq == 2 and record.runs.get(1).status == IN_PROGRESS
-        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and neverBackward)
-      .then(observe({ id: 1, status: IN_PROGRESS, conclusion: NONE }))
-      .expect(seq == 2 and neverBackward and settlementGroupsSafe)
+    core::init
+      .then(core::recreate(core::QUEUED_1))
+      .then(core::advance(1))
+      .then(core::legacyWrite(1, { id: 1, status: core::IN_PROGRESS, conclusion: core::NONE }))
+      .then(core::observe(core::QUEUED_1))
+      .expect(core::seq == 1 and core::record.runs.get(1).status == core::QUEUED
+        and core::record.runs.get(1).provenance == 0 and not(core::record.runs.get(1).held) and not(core::projections.get(1).guarded)
+        and core::text(core::record).runs.get(1).status == core::QUEUED and core::record.readAsked and core::neverBackward)
+      .then(core::publishRevision)
+      .then(core::observe({ id: 1, status: core::IN_PROGRESS, conclusion: core::NONE }))
+      .expect(core::seq == 2 and core::record.runs.get(1).status == core::IN_PROGRESS
+        and core::record.runs.get(1).provenance == 0 and not(core::record.runs.get(1).held) and core::neverBackward)
+      .then(core::observe({ id: 1, status: core::IN_PROGRESS, conclusion: core::NONE }))
+      .expect(core::seq == 2 and core::neverBackward and core::settlementGroupsSafe)
 
   // Only a masked PR entry survives expiry. It imports no genuine source status and no invented
   // in-progress state: a held queued lower bound is omitted from revisions until the read returns.
   run aMaskedProjectionAfterExpiryAcceptsAQueuedReadTest =
-    init
-      .then(legacyWrite(1, QUEUED_1))
-      .then(recreate(QUEUED_1))
-      .then(startRead)
-      .then(expire)
-      .then(answerUnreadableOf(1))
-      .expect(seq == 2 and record.runs.get(1).status == QUEUED
-        and record.runs.get(1).provenance == 2 and record.runs.get(1).held
-        and text(record).runs.get(1).status == ABSENT and text(record).named == 0
-        and record.runs.get(1).guard == 2 and projections.get(1).status == IN_PROGRESS
-        and record.readAsked and not(record.complete) and neverBackward)
-      .then(startRead)
-      .then(answerReadOf(2))
-      .expect(seq == 3 and record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held)
-        and record.runs.get(1).guard == 0 and record.complete and not(record.readAsked)
-        and neverBackward and settlementGroupsSafe and sourceNeverAhead)
+    core::init
+      .then(core::legacyWrite(1, core::QUEUED_1))
+      .then(core::recreate(core::QUEUED_1))
+      .then(core::startRead)
+      .then(core::expire)
+      .then(core::answerUnreadableOf(1))
+      .expect(core::seq == 2 and core::record.runs.get(1).status == core::QUEUED
+        and core::record.runs.get(1).provenance == 2 and core::record.runs.get(1).held
+        and core::text(core::record).runs.get(1).status == core::ABSENT and core::text(core::record).named == 0
+        and core::record.runs.get(1).guard == 2 and core::projections.get(1).status == core::IN_PROGRESS
+        and core::record.readAsked and not(core::record.complete) and core::neverBackward)
+      .then(core::startRead)
+      .then(core::answerReadOf(2))
+      .expect(core::seq == 3 and core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).provenance == 0 and not(core::record.runs.get(1).held)
+        and core::record.runs.get(1).guard == 0 and core::record.complete and not(core::record.readAsked)
+        and core::neverBackward and core::settlementGroupsSafe and core::sourceNeverAhead)
 
   // The highest-id primary entry is masked only by another App's marker. It too imports an
   // unknown queued lower bound, never the raw in-progress placeholder or genuine progress.
   run aSharedNameMaskImportsNoSourceProgressTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(secondApp)
-      .then(advance(2))
-      .then(advance(2))
-      .then(recreate(completed(1, FAILURE)))
-      .then(observe(completed(2, SUCCESS)))
-      .then(publishRevision)
-      .then(observe(completed(1, SUCCESS)))
-      .then(startRead)
-      .expect(not(projections.get(1).guarded) and projections.get(1).other.guarded)
-      .then(expire)
-      .then(answerUnreadableOf(1))
-      .expect(seq == 4 and record.named == 2 and text(record).named == 0
-        and IDS.forall(id => record.runs.get(id).status == QUEUED
-          and record.runs.get(id).provenance == 4 and record.runs.get(id).held)
-        and record.runs.get(1).guard == 4 and record.runs.get(2).guard == 0
-        and neverBackward and settlementGroupsSafe)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::secondApp)
+      .then(core::advance(2))
+      .then(core::advance(2))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .then(core::publishRevision)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .then(core::startRead)
+      .expect(not(core::projections.get(1).guarded) and core::projections.get(1).other.guarded)
+      .then(core::expire)
+      .then(core::answerUnreadableOf(1))
+      .expect(core::seq == 4 and core::record.named == 2 and core::text(core::record).named == 0
+        and core::IDS.forall(id => core::record.runs.get(id).status == core::QUEUED
+          and core::record.runs.get(id).provenance == 4 and core::record.runs.get(id).held)
+        and core::record.runs.get(1).guard == 4 and core::record.runs.get(2).guard == 0
+        and core::neverBackward and core::settlementGroupsSafe)
 
   // A sparse legacy completion retains a published full in-progress row. Equal webhooks and
   // duplicates commit nothing; an equal read begun below the sparse boundary supplies the full row.
   run aCarriedRevisionRunStaysVisibleUnderASparseLegacyUpdateTest =
-    init
-      .then(advance(1))
-      .then(recreate({ id: 1, status: IN_PROGRESS, conclusion: NONE }))
-      .then(publishRevision)
-      .expect(seq == 1 and sender.published.seq == 1 and sender.owed.length() == 0
-        and record.runs.get(1).status == IN_PROGRESS and record.runs.get(1).conclusion == NONE
-        and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0
-        and record.runs.get(1).full == { status: IN_PROGRESS, conclusion: NONE, unresolved: false }
-        and sender.published.text == text(record) and record.readAsked and not(record.complete) and neverBackward)
-      .then(advance(1))
-      .then(startRead)
-      .then(legacyWrite(1, completed(1, SUCCESS)))
-      .then(observe(QUEUED_1))
-      .expect(seq == 2 and record.runs.get(1).seq == 2 and record.runs.get(1).read == 0
-        and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
-        and not(record.runs.get(1).unresolved) and record.runs.get(1).guard == 0
-        and record.runs.get(1).held and record.runs.get(1).provenance == 0
-        and record.runs.get(1).full == { status: IN_PROGRESS, conclusion: NONE, unresolved: false }
-        and text(record) == sender.published.text
-        and sender.owed.length() == 1 and sender.owed[0].seq == 2 and sender.owed[0].text == text(record)
-        and reads.pending == Set({ time: 1, boundary: 1, answer: github.runs })
-        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward)
-      .then(publishRevision)
-      .expect(seq == 2 and sender.published.seq == 2 and sender.owed.length() == 0
-        and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
-        and record.runs.get(1).held and record.runs.get(1).provenance == 0
-        and record.runs.get(1).full == { status: IN_PROGRESS, conclusion: NONE, unresolved: false }
-        and sender.published.text == text(record) and record.readAsked and not(record.complete) and neverBackward)
-      .then(observe(completed(1, SUCCESS)))
-      .expect(seq == 2 and record.runs.get(1).seq == 2 and record.runs.get(1).read == 0
-        and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
-        and not(record.runs.get(1).unresolved) and record.runs.get(1).guard == 0
-        and record.runs.get(1).held and record.runs.get(1).provenance == 0
-        and record.runs.get(1).full == { status: IN_PROGRESS, conclusion: NONE, unresolved: false }
-        and sender.owed.length() == 0 and sender.published.seq == 2 and sender.published.text == text(record)
-        and reads.pending == Set({ time: 1, boundary: 1, answer: github.runs })
-        and record.readAsked and not(record.complete) and neverBackward)
-      .then(observe(completed(1, SUCCESS)))
-      .expect(seq == 2 and record.runs.get(1).seq == 2 and record.runs.get(1).read == 0
-        and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
-        and not(record.runs.get(1).unresolved) and record.runs.get(1).guard == 0
-        and record.runs.get(1).held and record.runs.get(1).provenance == 0
-        and record.runs.get(1).full == { status: IN_PROGRESS, conclusion: NONE, unresolved: false }
-        and sender.owed.length() == 0 and sender.published.seq == 2 and sender.published.text == text(record)
-        and reads.pending == Set({ time: 1, boundary: 1, answer: github.runs })
-        and compareRun(record.runs.get(1), { status: COMPLETED, conclusion: SUCCESS, read: 1, boundary: 1 }) == EQUAL
-        and record.readAsked and not(record.complete) and neverBackward and settlementGroupsSafe)
-      .then(answerReadOf(1))
-      .expect(seq == 3 and record.runs.get(1).seq == 2 and record.runs.get(1).read == 1
-        and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
-        and not(record.runs.get(1).unresolved) and record.runs.get(1).guard == 0
-        and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0
-        and record.runs.get(1).full == { status: COMPLETED, conclusion: SUCCESS, unresolved: false }
-        and text(record).runs.get(1) == record.runs.get(1).full and text(record).named == 1
-        and sender.owed.length() == 1 and sender.owed[0].seq == 3 and sender.owed[0].text == text(record)
-        and sender.published.seq == 2
-        and sender.published.text.runs.get(1) == { status: IN_PROGRESS, conclusion: NONE, unresolved: false }
-        and reads.pending == Set() and record.complete and not(record.readAsked)
-        and sourceNeverAhead and neverBackward and settlementGroupsSafe)
+    core::init
+      .then(core::advance(1))
+      .then(core::recreate({ id: 1, status: core::IN_PROGRESS, conclusion: core::NONE }))
+      .then(core::publishRevision)
+      .expect(core::seq == 1 and core::sender.published.seq == 1 and core::sender.owed.length() == 0
+        and core::record.runs.get(1).status == core::IN_PROGRESS and core::record.runs.get(1).conclusion == core::NONE
+        and not(core::record.runs.get(1).held) and core::record.runs.get(1).provenance == 0
+        and core::record.runs.get(1).full == { status: core::IN_PROGRESS, conclusion: core::NONE, unresolved: false }
+        and core::sender.published.text == core::text(core::record) and core::record.readAsked and not(core::record.complete) and core::neverBackward)
+      .then(core::advance(1))
+      .then(core::startRead)
+      .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .then(core::observe(core::QUEUED_1))
+      .expect(core::seq == 2 and core::record.runs.get(1).seq == 2 and core::record.runs.get(1).read == 0
+        and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).conclusion == core::SUCCESS
+        and not(core::record.runs.get(1).unresolved) and core::record.runs.get(1).guard == 0
+        and core::record.runs.get(1).held and core::record.runs.get(1).provenance == 0
+        and core::record.runs.get(1).full == { status: core::IN_PROGRESS, conclusion: core::NONE, unresolved: false }
+        and core::text(core::record) == core::sender.published.text
+        and core::sender.owed.length() == 1 and core::sender.owed[0].seq == 2 and core::sender.owed[0].text == core::text(core::record)
+        and core::reads.pending == Set({ time: 1, boundary: 1, answer: core::github.runs })
+        and core::record.readAsked and not(core::record.complete) and core::sourceNeverAhead and core::neverBackward)
+      .then(core::publishRevision)
+      .expect(core::seq == 2 and core::sender.published.seq == 2 and core::sender.owed.length() == 0
+        and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).conclusion == core::SUCCESS
+        and core::record.runs.get(1).held and core::record.runs.get(1).provenance == 0
+        and core::record.runs.get(1).full == { status: core::IN_PROGRESS, conclusion: core::NONE, unresolved: false }
+        and core::sender.published.text == core::text(core::record) and core::record.readAsked and not(core::record.complete) and core::neverBackward)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::seq == 2 and core::record.runs.get(1).seq == 2 and core::record.runs.get(1).read == 0
+        and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).conclusion == core::SUCCESS
+        and not(core::record.runs.get(1).unresolved) and core::record.runs.get(1).guard == 0
+        and core::record.runs.get(1).held and core::record.runs.get(1).provenance == 0
+        and core::record.runs.get(1).full == { status: core::IN_PROGRESS, conclusion: core::NONE, unresolved: false }
+        and core::sender.owed.length() == 0 and core::sender.published.seq == 2 and core::sender.published.text == core::text(core::record)
+        and core::reads.pending == Set({ time: 1, boundary: 1, answer: core::github.runs })
+        and core::record.readAsked and not(core::record.complete) and core::neverBackward)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::seq == 2 and core::record.runs.get(1).seq == 2 and core::record.runs.get(1).read == 0
+        and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).conclusion == core::SUCCESS
+        and not(core::record.runs.get(1).unresolved) and core::record.runs.get(1).guard == 0
+        and core::record.runs.get(1).held and core::record.runs.get(1).provenance == 0
+        and core::record.runs.get(1).full == { status: core::IN_PROGRESS, conclusion: core::NONE, unresolved: false }
+        and core::sender.owed.length() == 0 and core::sender.published.seq == 2 and core::sender.published.text == core::text(core::record)
+        and core::reads.pending == Set({ time: 1, boundary: 1, answer: core::github.runs })
+        and core::compareRun(core::record.runs.get(1), { status: core::COMPLETED, conclusion: core::SUCCESS, read: 1, boundary: 1 }) == core::EQUAL
+        and core::record.readAsked and not(core::record.complete) and core::neverBackward and core::settlementGroupsSafe)
+      .then(core::answerReadOf(1))
+      .expect(core::seq == 3 and core::record.runs.get(1).seq == 2 and core::record.runs.get(1).read == 1
+        and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).conclusion == core::SUCCESS
+        and not(core::record.runs.get(1).unresolved) and core::record.runs.get(1).guard == 0
+        and not(core::record.runs.get(1).held) and core::record.runs.get(1).provenance == 0
+        and core::record.runs.get(1).full == { status: core::COMPLETED, conclusion: core::SUCCESS, unresolved: false }
+        and core::text(core::record).runs.get(1) == core::record.runs.get(1).full and core::text(core::record).named == 1
+        and core::sender.owed.length() == 1 and core::sender.owed[0].seq == 3 and core::sender.owed[0].text == core::text(core::record)
+        and core::sender.published.seq == 2
+        and core::sender.published.text.runs.get(1) == { status: core::IN_PROGRESS, conclusion: core::NONE, unresolved: false }
+        and core::reads.pending == Set() and core::record.complete and not(core::record.readAsked)
+        and core::sourceNeverAhead and core::neverBackward and core::settlementGroupsSafe)
 
   // Genuine sparse completed-with-conclusion facts advance source order even while full fields
   // are held. The prior full queued row remains visible to revisions.
   run aLegacyCompletedEntryStillAdvancesAKnownRunTest =
-    init
-      .then(recreate(QUEUED_1))
-      .then(advance(1))
-      .then(advance(1))
-      .then(legacyWrite(1, completed(1, SUCCESS)))
-      .then(observe(QUEUED_1))
-      .expect(seq == 2 and record.runs.get(1).status == COMPLETED
-        and record.runs.get(1).conclusion == SUCCESS and record.runs.get(1).provenance == 0
-        and record.runs.get(1).held and reached.status.get(1) == COMPLETED
-        and text(record).runs.get(1).status == QUEUED and sourceNeverAhead and neverBackward)
-      .then(publishSettlements)
-      .expect(seq == 2 and settlements.get(1).published.entry == { id: 1, conclusion: SUCCESS, unresolved: false }
-        and sourceNeverAhead and settlementGroupsSafe and neverBackward)
+    core::init
+      .then(core::recreate(core::QUEUED_1))
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .then(core::observe(core::QUEUED_1))
+      .expect(core::seq == 2 and core::record.runs.get(1).status == core::COMPLETED
+        and core::record.runs.get(1).conclusion == core::SUCCESS and core::record.runs.get(1).provenance == 0
+        and core::record.runs.get(1).held and core::reached.status.get(1) == core::COMPLETED
+        and core::text(core::record).runs.get(1).status == core::QUEUED and core::sourceNeverAhead and core::neverBackward)
+      .then(core::publishSettlements)
+      .expect(core::seq == 2 and core::settlements.get(1).published.entry == { id: 1, conclusion: core::SUCCESS, unresolved: false }
+        and core::sourceNeverAhead and core::settlementGroupsSafe and core::neverBackward)
 
   // Dropping ext carries no source progress. A genuine sparse queued source stays held with no
   // prior full row; after expiry the carried display is unconfirmed until the qualifying read.
   run aCarryOfAMaskedEntryIsNotGenuineProgressTest =
-    init
-      .then(legacyWrite(1, QUEUED_1))
-      .expect(seq == 0 and not(record.present) and record.runs.get(1) == NOT_HELD
-        and text(record).named == 0 and text(record).runs.get(1) == NO_RUN_TEXT
-        and sender.owed.length() == 0 and not(record.readAsked) and settlements.get(1).generation == 1)
-      .then(recreate(QUEUED_1))
-      .expect(seq == 1 and projections.get(1).status == IN_PROGRESS and settlements.get(1).generation == 2
-        and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
-        and record.runs.get(1).held and record.runs.get(1).provenance == 0 and record.runs.get(1).guard == 1
-        and record.runs.get(1).full == NO_RUN_TEXT and text(record).named == 0
-        and sender.owed.length() == 1 and sender.owed[0].seq == 1 and sender.owed[0].text == text(record)
-        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward)
-      .then(legacyCarryMasked(1))
-      .expect(seq == 1 and projections.get(1).legacy and projections.get(1).status == IN_PROGRESS
-        and settlements.get(1).generation == 2 and record.runs.get(1).status == QUEUED
-        and record.runs.get(1).conclusion == NONE and record.runs.get(1).provenance == 0
-        and record.runs.get(1).held and record.runs.get(1).guard == 1
-        and record.runs.get(1).full == NO_RUN_TEXT and text(record).named == 0
-        and sender.owed.length() == 1 and sender.owed[0].seq == 1 and sender.owed[0].text == text(record)
-        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward)
-      .then(observe(QUEUED_1))
-      .expect(seq == 1 and settlements.get(1).generation == 2
-        and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
-        and record.runs.get(1).provenance == 0 and record.runs.get(1).held and record.runs.get(1).guard == 1
-        and record.runs.get(1).full == NO_RUN_TEXT and text(record).named == 0
-        and sender.owed.length() == 1 and sender.owed[0].seq == 1 and sender.owed[0].text == text(record)
-        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward)
-      .then(advance(1))
-      .then(advance(1))
-      .then(legacyWrite(1, completed(1, SUCCESS)))
-      .then(observe(completed(1, SUCCESS)))
-      .expect(seq == 2 and record.runs.get(1).seq == 2 and record.runs.get(1).read == 0
-        and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
-        and record.runs.get(1).provenance == 0 and record.runs.get(1).held
-        and record.runs.get(1).guard == 1 and record.runs.get(1).unresolved
-        and record.runs.get(1).full == NO_RUN_TEXT and text(record).named == 0
-        and sender.owed.length() == 2 and sender.owed[1].seq == 2 and sender.owed[1].text == text(record)
-        and projections.get(1).status == IN_PROGRESS and projections.get(1).guarded
-        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward and settlementGroupsSafe)
-      .then(legacyCarryMasked(1))
-      .then(expire)
-      .then(startRead)
-      .then(answerUnreadableOf(1))
-      .expect(seq == 3 and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
-        and record.runs.get(1).provenance == 3 and record.runs.get(1).held and record.runs.get(1).guard == 3
-        and record.runs.get(1).full == NO_RUN_TEXT and text(record).named == 0
-        and sender.owed.length() == 1 and sender.owed[0].seq == 3 and sender.owed[0].text == text(record)
-        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward)
-      .then(startRead)
-      .then(answerReadOf(2))
-      .expect(seq == 4 and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
-        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and record.runs.get(1).guard == 0
-        and not(record.runs.get(1).unresolved) and record.runs.get(1).read == 2
-        and record.runs.get(1).full == { status: COMPLETED, conclusion: SUCCESS, unresolved: false }
-        and text(record).runs.get(1) == record.runs.get(1).full and text(record).named == 1
-        and sender.owed.length() == 2 and sender.owed[1].seq == 4 and sender.owed[1].text == text(record)
-        and record.complete and not(record.readAsked) and sourceNeverAhead and neverBackward)
-      .then(observe(completed(1, SUCCESS)))
-      .expect(seq == 4 and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
-        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and record.runs.get(1).guard == 0
-        and record.runs.get(1).full == { status: COMPLETED, conclusion: SUCCESS, unresolved: false }
-        and text(record).runs.get(1) == record.runs.get(1).full and text(record).named == 1
-        and sender.owed.length() == 2 and sender.owed[1].seq == 4 and sender.owed[1].text == text(record)
-        and record.complete and not(record.readAsked) and sourceNeverAhead and settlementGroupsSafe and neverBackward)
-      .then(observe(completed(1, SUCCESS)))
-      .expect(seq == 4 and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS
-        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and record.runs.get(1).guard == 0
-        and record.runs.get(1).full == { status: COMPLETED, conclusion: SUCCESS, unresolved: false }
-        and text(record).runs.get(1) == record.runs.get(1).full and text(record).named == 1
-        and sender.owed.length() == 2 and sender.owed[1].seq == 4 and sender.owed[1].text == text(record)
-        and record.complete and not(record.readAsked) and sourceNeverAhead and settlementGroupsSafe and neverBackward)
+    core::init
+      .then(core::legacyWrite(1, core::QUEUED_1))
+      .expect(core::seq == 0 and not(core::record.present) and core::record.runs.get(1) == core::NOT_HELD
+        and core::text(core::record).named == 0 and core::text(core::record).runs.get(1) == core::NO_RUN_TEXT
+        and core::sender.owed.length() == 0 and not(core::record.readAsked) and core::settlements.get(1).generation == 1)
+      .then(core::recreate(core::QUEUED_1))
+      .expect(core::seq == 1 and core::projections.get(1).status == core::IN_PROGRESS and core::settlements.get(1).generation == 2
+        and core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).conclusion == core::NONE
+        and core::record.runs.get(1).held and core::record.runs.get(1).provenance == 0 and core::record.runs.get(1).guard == 1
+        and core::record.runs.get(1).full == core::NO_RUN_TEXT and core::text(core::record).named == 0
+        and core::sender.owed.length() == 1 and core::sender.owed[0].seq == 1 and core::sender.owed[0].text == core::text(core::record)
+        and core::record.readAsked and not(core::record.complete) and core::sourceNeverAhead and core::neverBackward)
+      .then(core::legacyCarryMasked(1))
+      .expect(core::seq == 1 and core::projections.get(1).legacy and core::projections.get(1).status == core::IN_PROGRESS
+        and core::settlements.get(1).generation == 2 and core::record.runs.get(1).status == core::QUEUED
+        and core::record.runs.get(1).conclusion == core::NONE and core::record.runs.get(1).provenance == 0
+        and core::record.runs.get(1).held and core::record.runs.get(1).guard == 1
+        and core::record.runs.get(1).full == core::NO_RUN_TEXT and core::text(core::record).named == 0
+        and core::sender.owed.length() == 1 and core::sender.owed[0].seq == 1 and core::sender.owed[0].text == core::text(core::record)
+        and core::record.readAsked and not(core::record.complete) and core::sourceNeverAhead and core::neverBackward)
+      .then(core::observe(core::QUEUED_1))
+      .expect(core::seq == 1 and core::settlements.get(1).generation == 2
+        and core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).conclusion == core::NONE
+        and core::record.runs.get(1).provenance == 0 and core::record.runs.get(1).held and core::record.runs.get(1).guard == 1
+        and core::record.runs.get(1).full == core::NO_RUN_TEXT and core::text(core::record).named == 0
+        and core::sender.owed.length() == 1 and core::sender.owed[0].seq == 1 and core::sender.owed[0].text == core::text(core::record)
+        and core::record.readAsked and not(core::record.complete) and core::sourceNeverAhead and core::neverBackward)
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::seq == 2 and core::record.runs.get(1).seq == 2 and core::record.runs.get(1).read == 0
+        and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).conclusion == core::SUCCESS
+        and core::record.runs.get(1).provenance == 0 and core::record.runs.get(1).held
+        and core::record.runs.get(1).guard == 1 and core::record.runs.get(1).unresolved
+        and core::record.runs.get(1).full == core::NO_RUN_TEXT and core::text(core::record).named == 0
+        and core::sender.owed.length() == 2 and core::sender.owed[1].seq == 2 and core::sender.owed[1].text == core::text(core::record)
+        and core::projections.get(1).status == core::IN_PROGRESS and core::projections.get(1).guarded
+        and core::record.readAsked and not(core::record.complete) and core::sourceNeverAhead and core::neverBackward and core::settlementGroupsSafe)
+      .then(core::legacyCarryMasked(1))
+      .then(core::expire)
+      .then(core::startRead)
+      .then(core::answerUnreadableOf(1))
+      .expect(core::seq == 3 and core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).conclusion == core::NONE
+        and core::record.runs.get(1).provenance == 3 and core::record.runs.get(1).held and core::record.runs.get(1).guard == 3
+        and core::record.runs.get(1).full == core::NO_RUN_TEXT and core::text(core::record).named == 0
+        and core::sender.owed.length() == 1 and core::sender.owed[0].seq == 3 and core::sender.owed[0].text == core::text(core::record)
+        and core::record.readAsked and not(core::record.complete) and core::sourceNeverAhead and core::neverBackward)
+      .then(core::startRead)
+      .then(core::answerReadOf(2))
+      .expect(core::seq == 4 and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).conclusion == core::SUCCESS
+        and core::record.runs.get(1).provenance == 0 and not(core::record.runs.get(1).held) and core::record.runs.get(1).guard == 0
+        and not(core::record.runs.get(1).unresolved) and core::record.runs.get(1).read == 2
+        and core::record.runs.get(1).full == { status: core::COMPLETED, conclusion: core::SUCCESS, unresolved: false }
+        and core::text(core::record).runs.get(1) == core::record.runs.get(1).full and core::text(core::record).named == 1
+        and core::sender.owed.length() == 2 and core::sender.owed[1].seq == 4 and core::sender.owed[1].text == core::text(core::record)
+        and core::record.complete and not(core::record.readAsked) and core::sourceNeverAhead and core::neverBackward)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::seq == 4 and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).conclusion == core::SUCCESS
+        and core::record.runs.get(1).provenance == 0 and not(core::record.runs.get(1).held) and core::record.runs.get(1).guard == 0
+        and core::record.runs.get(1).full == { status: core::COMPLETED, conclusion: core::SUCCESS, unresolved: false }
+        and core::text(core::record).runs.get(1) == core::record.runs.get(1).full and core::text(core::record).named == 1
+        and core::sender.owed.length() == 2 and core::sender.owed[1].seq == 4 and core::sender.owed[1].text == core::text(core::record)
+        and core::record.complete and not(core::record.readAsked) and core::sourceNeverAhead and core::settlementGroupsSafe and core::neverBackward)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::seq == 4 and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).conclusion == core::SUCCESS
+        and core::record.runs.get(1).provenance == 0 and not(core::record.runs.get(1).held) and core::record.runs.get(1).guard == 0
+        and core::record.runs.get(1).full == { status: core::COMPLETED, conclusion: core::SUCCESS, unresolved: false }
+        and core::text(core::record).runs.get(1) == core::record.runs.get(1).full and core::text(core::record).named == 1
+        and core::sender.owed.length() == 2 and core::sender.owed[1].seq == 4 and core::sender.owed[1].text == core::text(core::record)
+        and core::record.complete and not(core::record.readAsked) and core::sourceNeverAhead and core::settlementGroupsSafe and core::neverBackward)
 
   // An actual unconfirmed display lower bound is omitted from revisions. Its first equal source
   // observation commits one version; duplicate observations commit none and leave the guard/read owed.
   run aProvenanceConfirmationCommitsOneVersionAndDuplicatesCommitNoneTest =
-    init
-      .then(advance(1))
-      .then(legacyWrite(1, { id: 1, status: IN_PROGRESS, conclusion: NONE }))
-      .then(startRead)
-      .then(answerUnreadableOf(1))
-      .expect(seq == 1 and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
-        and record.runs.get(1).held and record.runs.get(1).provenance == 1 and record.runs.get(1).guard == 1
-        and sourceStatus(record.runs.get(1)) == ABSENT and record.runs.get(1).full == NO_RUN_TEXT
-        and text(record).named == 0 and text(record).runs.get(1) == NO_RUN_TEXT
-        and sender.owed.length() == 1 and sender.owed[0].seq == 1 and sender.owed[0].text == text(record)
-        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward)
-      .then(observe(QUEUED_1))
-      .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
-        and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0 and record.runs.get(1).guard == 1
-        and record.runs.get(1).full == { status: QUEUED, conclusion: NONE, unresolved: false }
-        and text(record).named == 1 and text(record).runs.get(1) == record.runs.get(1).full
-        and sender.owed.length() == 2 and sender.owed[1].seq == 2 and sender.owed[1].text == text(record)
-        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward and settlementGroupsSafe)
-      .then(observe(QUEUED_1))
-      .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
-        and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0 and record.runs.get(1).guard == 1
-        and record.runs.get(1).full == { status: QUEUED, conclusion: NONE, unresolved: false }
-        and text(record).named == 1 and text(record).runs.get(1) == record.runs.get(1).full
-        and sender.owed.length() == 2 and sender.owed[1].seq == 2 and sender.owed[1].text == text(record)
-        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward and settlementGroupsSafe)
-      .then(observe(QUEUED_1))
-      .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).conclusion == NONE
-        and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0 and record.runs.get(1).guard == 1
-        and record.runs.get(1).full == { status: QUEUED, conclusion: NONE, unresolved: false }
-        and text(record).named == 1 and text(record).runs.get(1) == record.runs.get(1).full
-        and sender.owed.length() == 2 and sender.owed[1].seq == 2 and sender.owed[1].text == text(record)
-        and record.readAsked and not(record.complete) and sourceNeverAhead and neverBackward and settlementGroupsSafe)
+    core::init
+      .then(core::advance(1))
+      .then(core::legacyWrite(1, { id: 1, status: core::IN_PROGRESS, conclusion: core::NONE }))
+      .then(core::startRead)
+      .then(core::answerUnreadableOf(1))
+      .expect(core::seq == 1 and core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).conclusion == core::NONE
+        and core::record.runs.get(1).held and core::record.runs.get(1).provenance == 1 and core::record.runs.get(1).guard == 1
+        and core::sourceStatus(core::record.runs.get(1)) == core::ABSENT and core::record.runs.get(1).full == core::NO_RUN_TEXT
+        and core::text(core::record).named == 0 and core::text(core::record).runs.get(1) == core::NO_RUN_TEXT
+        and core::sender.owed.length() == 1 and core::sender.owed[0].seq == 1 and core::sender.owed[0].text == core::text(core::record)
+        and core::record.readAsked and not(core::record.complete) and core::sourceNeverAhead and core::neverBackward)
+      .then(core::observe(core::QUEUED_1))
+      .expect(core::seq == 2 and core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).conclusion == core::NONE
+        and not(core::record.runs.get(1).held) and core::record.runs.get(1).provenance == 0 and core::record.runs.get(1).guard == 1
+        and core::record.runs.get(1).full == { status: core::QUEUED, conclusion: core::NONE, unresolved: false }
+        and core::text(core::record).named == 1 and core::text(core::record).runs.get(1) == core::record.runs.get(1).full
+        and core::sender.owed.length() == 2 and core::sender.owed[1].seq == 2 and core::sender.owed[1].text == core::text(core::record)
+        and core::record.readAsked and not(core::record.complete) and core::sourceNeverAhead and core::neverBackward and core::settlementGroupsSafe)
+      .then(core::observe(core::QUEUED_1))
+      .expect(core::seq == 2 and core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).conclusion == core::NONE
+        and not(core::record.runs.get(1).held) and core::record.runs.get(1).provenance == 0 and core::record.runs.get(1).guard == 1
+        and core::record.runs.get(1).full == { status: core::QUEUED, conclusion: core::NONE, unresolved: false }
+        and core::text(core::record).named == 1 and core::text(core::record).runs.get(1) == core::record.runs.get(1).full
+        and core::sender.owed.length() == 2 and core::sender.owed[1].seq == 2 and core::sender.owed[1].text == core::text(core::record)
+        and core::record.readAsked and not(core::record.complete) and core::sourceNeverAhead and core::neverBackward and core::settlementGroupsSafe)
+      .then(core::observe(core::QUEUED_1))
+      .expect(core::seq == 2 and core::record.runs.get(1).status == core::QUEUED and core::record.runs.get(1).conclusion == core::NONE
+        and not(core::record.runs.get(1).held) and core::record.runs.get(1).provenance == 0 and core::record.runs.get(1).guard == 1
+        and core::record.runs.get(1).full == { status: core::QUEUED, conclusion: core::NONE, unresolved: false }
+        and core::text(core::record).named == 1 and core::text(core::record).runs.get(1) == core::record.runs.get(1).full
+        and core::sender.owed.length() == 2 and core::sender.owed[1].seq == 2 and core::sender.owed[1].text == core::text(core::record)
+        and core::record.readAsked and not(core::record.complete) and core::sourceNeverAhead and core::neverBackward and core::settlementGroupsSafe)
 
   // Active evidence restores at g+1. After expiry, Option X guards at g+1 and the qualifying
   // answer plus a real projection write completes at g+2, with no extra generations on repeats.
   run optionXGenerationsMatchBothEvidenceBranchesTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(secondApp)
-      .then(advance(2))
-      .then(advance(2))
-      .then(recreate(completed(1, FAILURE)))
-      .then(observe(completed(2, SUCCESS)))
-      .then(legacyObserve(1))
-      .expect(legacySettlements.get(1).generation == 2 and settlements.get(1).generation == 2)
-      .then(observe(completed(2, SUCCESS)))
-      .expect(seq == 2 and settlements.get(1).generation == 3 and projections.get(1).other.conclusion == FAILURE)
-      .then(observe(completed(2, SUCCESS)))
-      .expect(seq == 2 and settlements.get(1).generation == 3)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.generation == legacySettlements.get(1).generation + 1
-        and settlements.get(1).published.entry.conclusion == FAILURE and neverBackward and settlementGroupsSafe)
-      .then(expire)
-      .then(legacyObserve(1))
-      .expect(legacySettlements.get(1).generation == 3 and not(record.present))
-      .then(recreate(completed(2, SUCCESS)))
-      .expect(seq == 3 and settlements.get(1).generation == 4
-        and record.runs.get(2).guard == 3 and projections.get(1).status == IN_PROGRESS)
-      .then(observe(completed(2, SUCCESS)))
-      .expect(seq == 3 and settlements.get(1).generation == 4)
-      .then(startRead)
-      .then(answerReadOf(1))
-      .expect(seq == 4 and settlements.get(1).generation == 4 and record.runs.get(2).guard == 0)
-      .then(observe(completed(2, SUCCESS)))
-      .expect(seq == 4 and settlements.get(1).generation == 5)
-      .then(observe(completed(2, SUCCESS)))
-      .expect(seq == 4 and settlements.get(1).generation == 5)
-      .then(publishSettlements)
-      .expect(settlements.get(1).published.generation == legacySettlements.get(1).generation + 2
-        and settlements.get(1).published.entry.conclusion == FAILURE and neverBackward and settlementGroupsSafe)
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::secondApp)
+      .then(core::advance(2))
+      .then(core::advance(2))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .then(core::legacyObserve(1))
+      .expect(core::legacySettlements.get(1).generation == 2 and core::settlements.get(1).generation == 2)
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .expect(core::seq == 2 and core::settlements.get(1).generation == 3 and core::projections.get(1).other.conclusion == core::FAILURE)
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .expect(core::seq == 2 and core::settlements.get(1).generation == 3)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.generation == core::legacySettlements.get(1).generation + 1
+        and core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward and core::settlementGroupsSafe)
+      .then(core::expire)
+      .then(core::legacyObserve(1))
+      .expect(core::legacySettlements.get(1).generation == 3 and not(core::record.present))
+      .then(core::recreate(core::completed(2, core::SUCCESS)))
+      .expect(core::seq == 3 and core::settlements.get(1).generation == 4
+        and core::record.runs.get(2).guard == 3 and core::projections.get(1).status == core::IN_PROGRESS)
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .expect(core::seq == 3 and core::settlements.get(1).generation == 4)
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::seq == 4 and core::settlements.get(1).generation == 4 and core::record.runs.get(2).guard == 0)
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .expect(core::seq == 4 and core::settlements.get(1).generation == 5)
+      .then(core::observe(core::completed(2, core::SUCCESS)))
+      .expect(core::seq == 4 and core::settlements.get(1).generation == 5)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.generation == core::legacySettlements.get(1).generation + 2
+        and core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward and core::settlementGroupsSafe)
+
+  // Test-only views of the raw traversal; neither diagnostic participates in crash enablement.
+  val rawSummaryBefore = {
+    evidence: core::record, sequence: core::seq, reached: core::reached, sender: core::sender,
+    projections: core::projections, settlements: core::settlements, valid: true,
+  }
+  val rawCrashResult = core::summarizePull(
+    core::summarizePull({ pass: rawSummaryBefore, emissions: List() },
+      1, false, core::github.shared, core::legacySettlements),
+    2, false, core::github.shared, core::legacySettlements)
+
+  // A resend can emit identical publications without changing any raw protocol field.
+  // Comparing the diagnostic wrapper instead would incorrectly enable another crash.
+  run identicalUnmarkedResendsDoNotEnableACrashTest =
+    core::init
+      .expect(rawCrashResult.pass == rawSummaryBefore and rawCrashResult.emissions == List()
+        and core::mbtStep == { ...core::MBT_IDLE, leaf: "init" })
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::listOnSecondPullRequest)
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .expect(rawCrashResult.pass != rawSummaryBefore and rawCrashResult.pass.valid)
+      .then(core::crashBeforeSettlementMark)
+      .expect(core::PULL_REQUESTS.forall(p => not(core::settlements.get(p).marked)
+          and core::settlements.get(p).published ==
+            { generation: 1, entry: { id: 1, conclusion: core::SUCCESS, unresolved: false } })
+        and core::settlementEmissions == List(
+          { pull: 1, published: { generation: 1, entry: { id: 1, conclusion: core::SUCCESS, unresolved: false } } },
+          { pull: 2, published: { generation: 1, entry: { id: 1, conclusion: core::SUCCESS, unresolved: false } } })
+        and rawCrashResult.pass == rawSummaryBefore
+        and rawCrashResult.emissions == core::settlementEmissions
+        and rawCrashResult != { pass: rawSummaryBefore, emissions: List() })
+      .then(core::publishSettlements)
+      .expect(core::PULL_REQUESTS.forall(p => core::settlements.get(p).marked
+          and core::settlements.get(p).published ==
+            { generation: 1, entry: { id: 1, conclusion: core::SUCCESS, unresolved: false } })
+        and core::settlementEmissions == List(
+          { pull: 1, published: { generation: 1, entry: { id: 1, conclusion: core::SUCCESS, unresolved: false } } },
+          { pull: 2, published: { generation: 1, entry: { id: 1, conclusion: core::SUCCESS, unresolved: false } } })
+        and rawCrashResult.pass == rawSummaryBefore and rawCrashResult.emissions == List())
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::settlementEmissions == List()
+        and core::mbtStep == { ...core::MBT_IDLE, leaf: "observe", observation: core::completed(1, core::SUCCESS) }
+        and rawCrashResult.pass == rawSummaryBefore and core::neverBackward)
+
+  // Restoration alone changes the raw pass and therefore still enables summary(false).
+  // It emits nothing, even when re-arming advances the concrete generation.
+  run aRestorationOnlyCrashPassEmitsNothingTest =
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::rerun)
+      .then(core::advance(2))
+      .then(core::advance(2))
+      .then(core::changeConclusion(2))
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::projections.get(1).id == 1 and core::settlements.get(1).generation == 1
+        and rawCrashResult.pass.valid and rawCrashResult.pass != rawSummaryBefore
+        and rawCrashResult.emissions == List())
+      .then(core::crashBeforeSettlementMark)
+      .expect(core::events.crashes == 1 and core::seq == 2 and core::projections.get(1).id == 2
+        and core::settlements.get(1).generation == 2 and core::settlements.get(1).published.generation == 0
+        and core::settlementEmissions == List()
+        and core::mbtStep == { ...core::MBT_IDLE, leaf: "crashBeforeSettlementMark" })
+      .then(core::publishSettlements)
+      .expect(core::settlementEmissions == List(
+          { pull: 1, published: { generation: 2, entry: { id: 2, conclusion: core::FAILURE, unresolved: false } } })
+        and core::settlements.get(1).published.generation == 2 and core::neverBackward)
+}
+
+// TLC sees only this instance, with jointly ranked live names and constant diagnostics.
+module ci_fold_finite {
+  import ci_fold_core(NORMALIZE = true) as core
+
+  action init = core::init
+  action step = core::step
+  invariant neverBackward = core::neverBackward
+  invariant sourceNeverAhead = core::sourceNeverAhead
+  invariant settlementsNeverBackward = core::settlementsNeverBackward
+  invariant revisionsNeverBackward = core::revisionsNeverBackward
+  invariant settlementGroupsSafe = core::settlementGroupsSafe
+  observation expiredAndMadeAgain = core::expiredAndMadeAgain
+  observation readAnswered = core::readAnswered
+  observation crashBetweenPublishAndMark = core::crashBetweenPublishAndMark
+  observation rerunOnOneSHA = core::rerunOnOneSHA
+  observation oneSHAOnTwoPullRequests = core::oneSHAOnTwoPullRequests
 }

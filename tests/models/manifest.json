@@ -66,38 +66,49 @@
         {
           "name": "lower-id-replaces-completed",
           "patch": "tests/models/ci-fold/faults/lower-id-replaces-completed.patch",
-          "violates": "neverBackward"
+          "violates": "neverBackward",
+          "stage": "exhaustive"
         },
         {
           "name": "authorization-restore-removed",
           "patch": "tests/models/ci-fold/faults/authorization-restore-removed.patch",
-          "violates": "neverBackward"
+          "violates": "neverBackward",
+          "stage": "exhaustive"
         },
         {
           "name": "display-counted-as-source",
           "patch": "tests/models/ci-fold/faults/display-counted-as-source.patch",
-          "violates": "sourceNeverAhead"
+          "violates": "sourceNeverAhead",
+          "stage": "exhaustive"
         },
         {
           "name": "live-legacy-restore-removed",
           "patch": "tests/models/ci-fold/faults/live-legacy-restore-removed.patch",
-          "violates": "settlementGroupsSafe"
+          "violates": "settlementGroupsSafe",
+          "stage": "exhaustive"
         },
         {
           "name": "legacy-only-restore",
           "patch": "tests/models/ci-fold/faults/legacy-only-restore.patch",
-          "violates": "settlementGroupsSafe"
+          "violates": "settlementGroupsSafe",
+          "stage": "exhaustive"
         }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 20 },
-          "exhaustive": { "workers": 4, "heap": "4G" }
+          "exhaustive": { "main": "ci_fold.qnt", "module": "ci_fold_finite", "workers": 2, "heap": "4G" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
-          "exhaustive": { "workers": 4, "heap": "8G" }
+          "exhaustive": {
+            "main": "ci_fold.qnt",
+            "module": "ci_fold_finite",
+            "workers": 4,
+            "heap": "8G",
+            "timeouts": { "hold": "1800s", "witness": "600s", "fault": "1200s", "transpile": "300s" }
+          }
         }
       },
       "inputs": []

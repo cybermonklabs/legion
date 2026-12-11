@@ -4,6 +4,66 @@
 The production paths are `packages/envoy/internal/cistore`; source ordering follows `packages/envoy/cievidence`.
 `compareRun` and `settledByRead` follow `cievidence.CompareRun`, and `namedRun` follows `cievidence.NewestRunOfName`.
 
+## Concrete and finite entries
+
+`ci_fold.qnt` has one protocol definition, `ci_fold_core`, parameterized by `NORMALIZE`.
+`ci_fold` instantiates it with `false` for scripted tests, simulation and concrete replay.
+`ci_fold_finite` instantiates it with `true` for exhaustive TLC at both manifest depths.
+Both entries declare local `init`, `step`, five hold properties and five witnesses because manifest validation reads declarations in the selected module.
+The original 51 `...Test` schedules and their shared run prefix remain once in `ci_fold`, with only `core::` qualification added.
+The core retains `QUEUED_1`, `QUEUED_2`, `completed` and the three `...Of` scripted helpers; they declare no variables and are unreachable from the finite entry's protocol or properties.
+
+For each PR, finite states jointly rename the three live generations: current `C = settlements[p].generation`, published `P = settlements[p].published.generation` and legacy `L = legacySettlements[p].generation`.
+Zero stays zero; distinct positive values receive their ascending ranks, so `(27,21,27)` becomes `(2,1,2)`.
+The maps are never normalized independently.
+Initialization is already canonical.
+`rearmProjections` retains its sole raw `C + 1` rule; copies and raw branch conditions also stay unchanged.
+Only `commit`, non-committing `observe`, `legacyWrite`, `legacyObserve` and the outer `summary` normalize their complete successor tuples.
+The summary visits PR 1 then PR 2 before normalization.
+There is no cap, saturation, modulo, disabled successor or smaller input domain.
+Alternating legacy success/failure writes remain possible indefinitely.
+
+Current generation starts at zero, only increases, and is the source of publication copies, so it is structurally the greatest live name.
+Its raw successor is therefore fresh and greater than every retained name.
+Joint ranking preserves every within-PR equality, order and zero test, including an invalid tuple with a published name ahead of current.
+There are at most three positive stored names (ranks 1..3) and a temporary successor at most 4.
+Dropping an unused name may lower a rank; it is not a concrete generation decrease or a publication identity.
+No model observer compares generations across PRs or accepts an arbitrary historical generation.
+Normalizing after each raw update relates the two interpretations in both directions, preserving protocol-labelled transitions, counterexamples, witnesses and action depths.
+Concrete scripts keep their literal generation assertions, including 1..5 and exact `g+1`/`g+2`; replay must never use finite ranks.
+
+The two diagnostic variables below do not enter protocol guards, properties, source ordering, generation normalization or publication decisions.
+In the finite instance every leaf writes `mbtStep = MBT_IDLE`, and every transition writes `settlementEmissions = List()`.
+Initialization establishes these constants, so each carrier has one reachable value and adds no state-space multiplier.
+All other fields keep the bounds listed below; source/reached/revision series require sequence-increasing commits, and settlement `top` is an entry rank, not a generation counter.
+Under the current-maximum invariant, each PR has at most 12 canonical C/P/L shapes and both PRs at most 144 before correlations; this is not a measured total state count.
+
+### Concrete replay diagnostics
+
+`mbtStep` has exactly `leaf`, `id`, `p`, `observation` and `read`.
+Each of the 19 protocol leaves plus `init` owns one atomic assignment, starting from `MBT_IDLE` and setting only its literal leaf name and real arguments.
+`advance` and `changeConclusion` record `id`; `recreate` and `observe` record `observation`; the three answer leaves record the full selected `Read`; `legacyWrite` records `p` and `observation`; `legacyObserve` and `legacyCarryMasked` record `p`.
+Every other leaf has no arguments, and unused fields stay neutral.
+`change`, `commit`, `summary`, `step` and the three `...Of` helpers never replace the leaf label.
+The answer helpers still select a pending read and call its real answer leaf.
+
+`settlementEmissions` records at most two `{pull, published}` values in PR visit order for one transition, including identical unmarked resends.
+The single `settle` decision returns both the next settlement and whether that branch emits.
+`SummaryResult = {pass: SummaryPass, emissions: List[Emission]}` keeps diagnostics outside the protocol-only `SummaryPass`.
+Skipped and restoration-only branches emit nothing.
+Initialization and every nonsummary transition clear the list.
+`summary(false)` still requires raw `after.pass != before`, before normalization, regardless of emissions or the previous leaf label.
+A restoration-only pass can therefore enable a crash without emitting, while an identical unmarked resend cannot enable one merely because its emission list is nonempty.
+The two focused diagnostic scripts assert these cases without changing an existing schedule.
+
+The manifest keeps concrete CI simulation at 10000 samples by 20 steps, deep simulation at 200000 by 40, and scripted checking at 10000 samples.
+CI exhaustive search uses two TLC workers and its existing heap; deep keeps four workers and its existing heap.
+Deep timeouts are hold 1800s, witness 600s, fault 1200s and transpile 300s.
+The one combined hold, five witness and five fault searches plus six transpiles total 12600s of timeout bounds, within the existing 21000s validator ceiling.
+Concrete simulation and finite TLC use different entries, so a sampled witness cannot replace a finite exhaustive search.
+All five Quint faults target the shared core and run at `stage: "exhaustive"`.
+This representation is not an exhaustive, five-minute timing or Go replay pass.
+
 ## Scope
 
 The head has two check runs of one name and can appear on two pull requests.
@@ -147,6 +207,8 @@ The record stays legacy.
 | `settlements` | Each PR's generation, publication snapshot/mark, highest published rank and emission-time `passSafe` observation. |
 | `legacySettlements` | The build before's separate publication channel. |
 | `events` | Expiry and crash counts. |
+| `mbtStep` | Last concrete leaf and only its explicit arguments; always `MBT_IDLE` finitely. |
+| `settlementEmissions` | This transition's actual settlement emissions, in PR order; always empty finitely. |
 
 `step` chooses GitHub advances or a conclusion change; `rerun` or `secondApp`; `listOnSecondPullRequest`; `recreate(o)` or `observe(o)`; `expire`; `startRead`; `answerRead(rd)`, `answerPartialRead(rd)` or `answerUnreadable(rd)`; `legacyWrite(p, o)`, `legacyObserve(p)` or `legacyCarryMasked(p)`; revision publication/crash; or settlement publication/crash.
 `recreate` and `observe` bridge before taking the webhook and update every listed PR even for an equal or older webhook.
@@ -226,6 +288,8 @@ A read omitting a held rerun keeps its genuine sparse source state, omits it fro
 | `aCarriedRevisionRunStaysVisibleUnderASparseLegacyUpdateTest` | A sparse legacy completion retains the published full in-progress row; equal full webhook metadata and its duplicate each commit 0 versions and 0 revisions and leave the hold/read owed, then an equal full read begun below the sparse boundary fills the row with 1 version and 1 revision. |
 | `aProvenanceConfirmationCommitsOneVersionAndDuplicatesCommitNoneTest` | An actual unconfirmed display lower bound (`provenance > 0`) stays absent from revision text until the first equal source observation commits 1 version and 1 revision; duplicates commit 0 while the independent guard and read obligation remain. |
 | `optionXGenerationsMatchBothEvidenceBranchesTest` | Active-evidence restore publishes at exactly `g+1`; without active evidence the guard write is `g+1`, repeats and a bare answer are stable, and completion publishes at exactly `g+2`. |
+| `identicalUnmarkedResendsDoNotEnableACrashTest` | Both PRs resend identical publications in order; raw unchanged resends cannot enable a crash, and nonsummary calls clear emissions. |
+| `aRestorationOnlyCrashPassEmitsNothingTest` | A stale derived record is restored and re-armed without emission; its raw changed pass still enables a crash, and the next pass publishes. |
 
 No model-only trace establishes a production outcome.
 
