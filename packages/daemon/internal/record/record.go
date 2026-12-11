@@ -5164,7 +5164,7 @@ type Store interface {
 	// start is fenced on its check, its look and the look's id rather than on the generation (the
 	// outbox's checkLookHolds), so a row queued before the issue's last run carries the generation
 	// before it. The boot reads it (workflow's RepairOpenChecks).
-	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
+	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, bool, error)
 }
 
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
@@ -5245,11 +5245,12 @@ type RoleRun struct {
 // the daemon's clock would read the skew between the two clocks as age (the same reason
 // Notice.PacedFrom gives).
 type QueuedSupervise struct {
-	ID       int64
-	Request  SuperviseRequest
-	Attempts int
-	Running  bool
-	Age      time.Duration
+	ID         int64
+	Request    SuperviseRequest
+	Unreadable *Unreadable
+	Attempts   int
+	Running    bool
+	Age        time.Duration
 }
 
 // RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what

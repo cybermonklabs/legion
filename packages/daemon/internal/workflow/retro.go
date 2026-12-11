@@ -1227,7 +1227,9 @@ func (e *Engine) retroWakeOwed(ctx context.Context, tx pgx.Tx, root record.Issue
 // retroWakeQueued is whether a start of a retro's wake of the architect whose run this is waits in
 // the outbox (retroWakeStart).
 func retroWakeQueued(run record.RoleRun) bool {
-	return slices.ContainsFunc(run.Queued, retroWakeStart)
+	return slices.ContainsFunc(run.Queued, func(queued record.QueuedSupervise) bool {
+		return queued.Unreadable != nil || retroWakeStart(queued)
+	})
 }
 
 // retroWakeHeld is whether the claim of run holds the task of a retro's wake

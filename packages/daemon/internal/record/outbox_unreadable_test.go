@@ -17,11 +17,20 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
+func exampleRowIssue(kind OutboxKind) string {
+	switch kind {
+	case OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish:
+		return "LEGION"
+	default:
+		return "LEGION-208"
+	}
+}
+
 func TestAnUnknownFieldThatNoCritNameNamesDecodes(t *testing.T) {
 	t.Parallel()
 	for kind, payload := range OnePayloadOfEachKind("LEGION-208", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
 		t.Run(string(kind), func(t *testing.T) {
-			row, err := NewOutboxRow("LEGION-208", payload, time.Time{})
+			row, err := NewOutboxRow(exampleRowIssue(kind), payload, time.Time{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -129,7 +138,7 @@ func TestOnePayloadOfEachKindCoversEveryKind(t *testing.T) {
 				t.Errorf("missing %s", kind)
 				continue
 			}
-			if _, err := NewOutboxRow("LEGION-208", payload, time.Time{}); err != nil {
+			if _, err := NewOutboxRow(exampleRowIssue(kind), payload, time.Time{}); err != nil {
 				t.Errorf("%s: %v", kind, err)
 			}
 		}
@@ -192,7 +201,7 @@ func TestADesignGateStepTheBuildDoesNotKnowLeavesTheRowUnread(t *testing.T) {
 func TestThisBuildWritesNoCrit(t *testing.T) {
 	t.Parallel()
 	for kind, payload := range OnePayloadOfEachKind("LEGION-208", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
-		row, err := NewOutboxRow("LEGION-208", payload, time.Time{})
+		row, err := NewOutboxRow(exampleRowIssue(kind), payload, time.Time{})
 		if err != nil {
 			t.Fatalf("%s: %v", kind, err)
 		}

@@ -1293,9 +1293,9 @@ func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
 // the key again.
 func TestAnIssueSuspensionCarriesNoReleaseField(t *testing.T) {
 	row := OutboxRow{ID: 40, Kind: OutboxKindIssueSuspend, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":3,"treeGeneration":7}`)}
-	got, err := DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("DecodeOutboxPayload: %v", err)
+	got, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatalf("DecodeOutboxPayload: %v", unreadable)
 	}
 	want := IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7}
 	if got != want {
@@ -1349,9 +1349,9 @@ func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testin
 	row := OutboxRow{ID: 43, Kind: OutboxKindSupervise, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing",` +
 			`"assignment":"A1","needsSlot":true,"task":"` + task + `"}`)}
-	got, err := DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("decoding the start the previous release owed a tester = %v, want it accepted: a refused payload retries for ever and fails the admission pass that reads it", err)
+	got, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatalf("decoding the start the previous release owed a tester = %v, want it accepted", unreadable)
 	}
 	want := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1,
 		Phase: phase.Testing, Assignment: "A1", NeedsSlot: true, Task: task}

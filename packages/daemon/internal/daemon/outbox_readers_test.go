@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -26,6 +28,28 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		id, due, held := earlierNoticeFor(tree, claim.Token("legion-LEGION-208-architect"), func(claim.Token) bool { return false })
 		if id != 0 || !due.IsZero() || held {
 			t.Fatalf("unreadable earlier notice held a later notice: id=%d due=%v held=%v", id, due, held)
+		}
+	})
+	t.Run("finishesItsOwnRow", func(t *testing.T) {
+		row := record.OutboxRow{Kind: record.OutboxKindIssueBundle, Issue: "LEGION-208", Payload: []byte(`{"tree":"LEGION-208","crit":["probeKey"],"probeKey":1}`)}
+		if finishesItsOwnRow(row) {
+			t.Fatal("unreadable row counted as one that finishes itself")
+		}
+	})
+	t.Run("ownerStepOfRow", func(t *testing.T) {
+		row := record.OutboxRow{Kind: record.OutboxKindNotice, Payload: []byte(`{"ownerStep":5}`)}
+		if ownerStepOfRow(row) != nil {
+			t.Fatal("malformed owner step was read")
+		}
+	})
+	t.Run("claimed-row-refusals", func(t *testing.T) {
+		row := record.OutboxRow{Kind: "probe_unknown_kind", Issue: "LEGION-208", Payload: []byte(`{}`)}
+		r := &outbox{}
+		if err := r.run(context.Background(), row); err == nil {
+			t.Fatal("run accepted an unreadable claimed row")
+		}
+		if err := r.finishRefused(context.Background(), row, errors.New("refused")); err == nil {
+			t.Fatal("finishRefused accepted an unreadable claimed row")
 		}
 	})
 	// An added reader needs an explicit choice rather than inheriting another reader's behavior.

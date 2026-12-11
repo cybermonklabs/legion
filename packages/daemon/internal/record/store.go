@@ -3518,9 +3518,9 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 		if err != nil {
 			return nil, fmt.Errorf("scan a changes request the outbox holds: %w", err)
 		}
-		payload, err := DecodeOutboxPayload(row)
-		if err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		payload, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil {
+			continue
 		}
 		request, ok := ChangesRequest(payload)
 		if !ok {
@@ -6961,7 +6961,20 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 			and next_at > $4 and (lease_until is null or lease_until <= $4)
 		order by id limit 1 for update`,
 		string(OutboxKindDispatchMessage), issue, string(role), now, now.Add(-window)))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, fmt.Errorf("read the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
+	}
+	open := errors.Is(err, pgx.ErrNoRows)
+	var prompts UndeliveredHookPrompts
+	if !open {
+		payload, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil {
+			open = true
+		} else {
+			prompts = *payload.(MessagePost).HookPrompts
+		}
+	}
+	if open {
 		opened, err := NewOutboxRow(issue, UndeliveredHookPrompts{Role: role, Paragraphs: []string{paragraph}}.Message(issue), now.Add(window))
 		if err != nil {
 			return time.Time{}, false, fmt.Errorf("open the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
@@ -6972,22 +6985,15 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 		}
 		return opened.NextAt, true, nil
 	}
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("read the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
-	}
-	payload, err := DecodeOutboxPayload(row)
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("read the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
-	}
-	// The query took a message row whose payload names role's undelivered prompts, so the payload
-	// is such a message.
-	prompts := *payload.(MessagePost).HookPrompts
 	prompts.Paragraphs = append(prompts.Paragraphs, paragraph)
-	joined, err := NewOutboxRow(issue, prompts.Message(issue), row.NextAt)
-	if err != nil {
+	message := prompts.Message(issue)
+	if _, err := NewOutboxRow(issue, message, row.NextAt); err != nil {
 		return time.Time{}, false, fmt.Errorf("name a prompt in the message of %s's undelivered hook prompts on %s, outbox row %d: %w", role, issue, row.ID, err)
 	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, row.ID, string(joined.Payload)); err != nil {
+	if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(jsonb_set(payload, '{hook_prompts,paragraphs}',
+		(case when jsonb_typeof(payload#>'{hook_prompts,paragraphs}') = 'array' then payload#>'{hook_prompts,paragraphs}'
+			else '[]'::jsonb end) || to_jsonb(array[$2::text])), '{body}', to_jsonb($3::text))
+		where id = $1`, row.ID, paragraph, message.Body); err != nil {
 		return time.Time{}, false, fmt.Errorf("name a prompt in the message of %s's undelivered hook prompts on %s, outbox row %d: %w", role, issue, row.ID, err)
 	}
 	return row.NextAt, false, nil
@@ -7122,18 +7128,18 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		if !wanted {
 			continue
 		}
-		decoded, err := DecodeOutboxPayload(row)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		request, ok := decoded.(SuperviseRequest)
-		if !ok {
-			rows.Close()
-			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+		decoded, unreadable := DecodeOutboxPayload(row)
+		var request SuperviseRequest
+		if unreadable == nil {
+			var ok bool
+			request, ok = decoded.(SuperviseRequest)
+			if !ok {
+				rows.Close()
+				return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+			}
 		}
 		run := runs[token]
-		run.Queued = append(run.Queued, QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts,
+		run.Queued = append(run.Queued, QueuedSupervise{ID: row.ID, Request: request, Unreadable: unreadable, Attempts: row.Attempts,
 			Running: running, Age: age})
 		runs[token] = run
 	}
@@ -7188,35 +7194,35 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 	return held, nil
 }
 
-// QueuedLookStarts is Store.QueuedLookStarts. A phase start carries no checkLook key
-// (SuperviseRequest.CheckLook is omitted at 0), so the key alone tells a look's start, and each row
-// found is decoded as strictly as the outbox decodes it (DecodeOutboxPayload).
-func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error) {
+// QueuedLookStarts is Store.QueuedLookStarts. An unreadable start remains present.
+func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, bool, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
 		where kind = $1 and issue = $2 and payload->>'op' = 'start' and payload->>'role' = $3 and payload ? 'checkLook'
 		order by id`, string(OutboxKindSupervise), issue, string(role))
 	if err != nil {
-		return nil, fmt.Errorf("read the queued look starts of %s's %s: %w", issue, role, err)
+		return nil, false, fmt.Errorf("read the queued look starts of %s's %s: %w", issue, role, err)
 	}
 	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) {
 		return scanOutbox(row)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the queued look starts of %s's %s: %w", issue, role, err)
+		return nil, false, fmt.Errorf("read the queued look starts of %s's %s: %w", issue, role, err)
 	}
 	starts := make([]SuperviseRequest, 0, len(queued))
+	var opaque bool
 	for _, row := range queued {
-		decoded, err := DecodeOutboxPayload(row)
-		if err != nil {
-			return nil, err
+		decoded, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil {
+			opaque = true
+			continue
 		}
 		start, ok := decoded.(SuperviseRequest)
 		if !ok {
-			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+			return nil, false, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
 		}
 		starts = append(starts, start)
 	}
-	return starts, nil
+	return starts, opaque, nil
 }
 
 // readRoleClaims hands each claim of tokens to found, in no order: the one statement RoleRuns and

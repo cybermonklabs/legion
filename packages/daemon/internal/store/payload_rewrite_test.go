@@ -3,9 +3,14 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
@@ -68,4 +73,19 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			t.Fatalf("retell lost or miswrote data: %s", result)
 		}
 	})
+}
+
+func TestMergeReadProgressKeysMatchRecord(t *testing.T) {
+	t.Parallel()
+	var tags []string
+	for field := range reflect.TypeFor[record.MergeReadProgress]().Fields() {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		tags = append(tags, name)
+	}
+	keys := slices.Clone(mergeReadProgressKeys)
+	slices.Sort(tags)
+	slices.Sort(keys)
+	if !slices.Equal(tags, keys) {
+		t.Fatalf("progress keys = %v, record declares %v", keys, tags)
+	}
 }

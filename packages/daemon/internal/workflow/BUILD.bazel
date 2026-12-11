@@ -352,6 +352,7 @@ go_test(
         "review_test.go",
         "rig_world_test.go",
         "role_for_test.go",
+        "role_run_unreadable_test.go",
         "roles_pull_requests_test.go",
         "roll_forward_hold_test.go",
         "root_close_generation_test.go",

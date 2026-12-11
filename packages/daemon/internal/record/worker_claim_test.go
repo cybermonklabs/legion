@@ -203,16 +203,16 @@ func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			named, err := DecodeOutboxPayload(OutboxRow{ID: 1, Issue: "LEGION-208", Kind: tc.kind, Payload: json.RawMessage(tc.named)})
-			if err != nil {
-				t.Fatalf("decode a row that names its claim: %v", err)
+			named, unreadable := DecodeOutboxPayload(OutboxRow{ID: 1, Issue: "LEGION-208", Kind: tc.kind, Payload: json.RawMessage(tc.named)})
+			if unreadable != nil {
+				t.Fatalf("decode a row that names its claim: %v", unreadable)
 			}
 			if got := tc.claimOf(named); got != keyed {
 				t.Fatalf("the claim of a row that names one = %q, want %q", got, keyed)
 			}
-			unnamed, err := DecodeOutboxPayload(OutboxRow{ID: 2, Issue: "LEGION-208", Kind: tc.kind, Payload: json.RawMessage(tc.unnamed)})
-			if err != nil {
-				t.Fatalf("decode a row of the release before: %v", err)
+			unnamed, unreadable := DecodeOutboxPayload(OutboxRow{ID: 2, Issue: "LEGION-208", Kind: tc.kind, Payload: json.RawMessage(tc.unnamed)})
+			if unreadable != nil {
+				t.Fatalf("decode a row of the release before: %v", unreadable)
 			}
 			if got := tc.claimOf(unnamed); got != "" {
 				t.Fatalf("the claim of a row of the release before = %q, want none", got)
@@ -221,9 +221,9 @@ func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode: %v", err)
 			}
-			back, err := DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("decode what was encoded: %v", err)
+			back, unreadable := DecodeOutboxPayload(row)
+			if unreadable != nil {
+				t.Fatalf("decode what was encoded: %v", unreadable)
 			}
 			if got := tc.claimOf(back); got != keyed {
 				t.Fatalf("the claim after a round trip = %q, want %q", got, keyed)

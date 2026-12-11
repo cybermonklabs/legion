@@ -689,9 +689,9 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 // line says the refusal as the row and the notice keep it (storetext.FarSideError); settle logged
 // it whole.
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return fmt.Errorf("decode outbox row %d: %w", row.ID, unreadable)
 	}
 	kept := storetext.FarSideError(cause.Error())
 	// follow is what the transaction does beside the finish, handed the transaction's ctx, and told
@@ -1222,9 +1222,9 @@ func waitsForTheRoute(kind record.OutboxKind) bool {
 
 // run is the executor of row's kind.
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return fmt.Errorf("decode outbox row %d: %w", row.ID, unreadable)
 	}
 	switch value := payload.(type) {
 	case record.StatusWrite:
@@ -3704,9 +3704,10 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 	}
 	size := stateCarried(encodedFrame) + stateCarried(first)
 	for _, row := range after {
-		decoded, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		decoded, unreadable := record.DecodeOutboxPayload(row)
+		if unreadable != nil {
+			message.More = true
+			break
 		}
 		event, _, _, err := stateEventOf(row, decoded)
 		if err != nil {

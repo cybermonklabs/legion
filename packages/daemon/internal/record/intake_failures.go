@@ -3,6 +3,7 @@ package record
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -467,30 +468,42 @@ func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
 		where kind = $1 and split_part(issue, '-', 1) = $2 and payload->>'kind' = $3 and lease_until is null and attempts = 0
 		order by id limit 1 for update`, string(OutboxKindControllerNotice), project, string(IntakeGaveUpNotice)))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
+	}
+	open := errors.Is(err, pgx.ErrNoRows)
+	var notice ControllerNotice
+	if !open {
+		payload, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil {
+			open = true
+		} else {
+			notice = payload.(ControllerNotice)
+		}
+	}
+	if open {
 		opened, err := NewOutboxRow(project, ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}, now.Add(giveUpNoticeDelay))
 		if err != nil {
 			return 0, fmt.Errorf("open %s's intake-gave-up notice: %w", project, err)
 		}
 		return s.EnqueueID(ctx, tx, opened)
 	}
-	if err != nil {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
-	}
-	payload, err := DecodeOutboxPayload(row)
-	if err != nil {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
-	}
-	notice, _ := payload.(ControllerNotice)
 	notice.Count++
+	added := []NoticeGiveUp{}
 	if len(notice.GiveUps) < giveUpNoticeNames {
 		notice.GiveUps = append(notice.GiveUps, giveUp)
+		added = append(added, giveUp)
 	}
-	counted, err := NewOutboxRow(row.Issue, notice, row.NextAt)
-	if err != nil {
+	if _, err := NewOutboxRow(row.Issue, notice, row.NextAt); err != nil {
 		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
 	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, row.ID, string(counted.Payload)); err != nil {
+	encoded, err := json.Marshal(added)
+	if err != nil {
+		return 0, fmt.Errorf("encode a give-up for notice %d: %w", row.ID, err)
+	}
+	if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{count}', to_jsonb($2::bigint))
+		|| jsonb_build_object('giveUps', (case when jsonb_typeof(payload->'giveUps') = 'array'
+			then payload->'giveUps' else '[]'::jsonb end) || $3::jsonb) where id = $1`, row.ID, notice.Count, string(encoded)); err != nil {
 		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
 	}
 	return row.ID, nil

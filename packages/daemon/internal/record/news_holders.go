@@ -408,7 +408,7 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 // one is all a claim needs, since each reads what it carries when it runs.
 func NewsStartQueued(run RoleRun) bool {
 	return slices.ContainsFunc(run.Queued, func(queued QueuedSupervise) bool {
-		return queued.Request.Op == "start" && queued.Request.News
+		return queued.Unreadable != nil || queued.Request.Op == "start" && queued.Request.News
 	})
 }
 
