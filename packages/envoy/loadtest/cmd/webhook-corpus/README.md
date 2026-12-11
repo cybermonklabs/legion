@@ -455,17 +455,28 @@ d=$(mktemp -d) && query='sum by (route, event, action, hook) (increase(envoy_web
 ## Staging and reading a corpus
 
 Each corpus version a run uses is staged under the build bucket's `in/`, `<version>` naming the
-mix file and the seed (`provisional-2026-12-07-seed-1`).
+mix, the seed and the commit whose generator wrote it (`provisional-2026-12-07-seed-1-16d20acf`).
 Generate into `<parent>/corpus`: the recursive copy retains the `corpus` directory name under `<version>/`.
+Staging copies with `--if-generation-match=0`, so it never replaces a version another run uses.
 
 ```bash
-gcloud storage cp -r <parent>/corpus gs://<build-io bucket>/in/envoy-intake-corpus/<version>/
+gcloud storage cp -r --if-generation-match=0 <parent>/corpus gs://<build-io bucket>/in/envoy-intake-corpus/<version>/
 gcloud storage objects describe gs://<build-io bucket>/in/envoy-intake-corpus/<version>/corpus/manifest.json --format='value(generation)'
 ```
 
-| Version | Manifest sha256 | Generation of `manifest.json` |
-| --- | --- | --- |
-| `provisional-2026-12-07-seed-1` | `edf45d593ec22dc828cbb27ecf2d50610af2f81b64fc2484e9857e206eabc0e6` | not staged yet |
+| Version | Mix | Manifest sha256 | Generation of `manifest.json` |
+| --- | --- | --- | --- |
+| `provisional-2026-12-07-seed-1-16d20acf` | `mix/provisional-2026-12-07.json` | `799d99e9310180cbca8dd878cab3d34b895b1d9a74933d23d757da1082ab1d04` | `1796984945198801` |
+| `session-capture-2026-12-11-seed-1-b6361169` | `captured-mix.json`, built from `testdata/prometheus/session-capture.json` as below | `ffb1192884fd272823a65c4b3f774319480352e027e8f762e78114f8a7893cbf` | `1796986281539050` |
+
+The captured version's mix comes from the committed session capture, with this reading text and file name, which the manifest records:
+
+```bash
+go run ./loadtest/cmd/webhook-corpus mix -read loadtest/cmd/webhook-corpus/testdata/prometheus/session-capture.json \
+  -reading 'the session capture testdata/prometheus/session-capture.json from builds Job infra8775-capture-precise-dfq6b' \
+  -out <parent>/captured-mix.json
+go run ./loadtest/cmd/webhook-corpus -mix <parent>/captured-mix.json -seed 1 -out <parent>/corpus
+```
 
 A build Job reads it with its build account, which reads `in/`.
 It checks every file before replay because any build account may replace an object under `in/`.
