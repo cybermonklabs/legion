@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // fakePGClock is a local clock and a Postgres whose clock is ahead of it by `ahead` (behind when
@@ -95,7 +96,7 @@ func TestPGClockFailedReadGivesAnErrorAndNoNumber(t *testing.T) {
 // not answer gives start.error and no number.
 func TestMetaRecordsAFailedPGClockRead(t *testing.T) {
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	cfg := runConfig{boxBusyBefore: 0, ep: endpoints{pg: "postgres://postgres@127.0.0.1:1/dispatch?sslmode=disable", pids: map[string]int{}}}
 	meta := collectMeta(context.Background(), cfg, log.New(&logged, "", 0))
 	if meta.PGClock == nil || meta.PGClock.Start == nil || meta.PGClock.Start.Error == "" || meta.PGClock.Start.OffsetMs != nil {
