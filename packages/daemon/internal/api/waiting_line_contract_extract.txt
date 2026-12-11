@@ -1,23 +1,16 @@
-# Every matching passage of the six shipped texts listed in
-# packages/daemon/internal/textcheck/waiting_line_texts_test.go, copied here verbatim.
+# Every matching passage of the shipped texts outside packages/daemon, copied here verbatim.
 # One section is one window of one file: the 220 bytes on either side of a `contract <N>`
 # or a bare `below <N>` beside `waitingLine`, excluding the two neighbouring contract states.
-# This header avoids their names so the API scanner cannot skip a section because of it.
+# This header avoids their names so the API scanner cannot skip a window because of it.
 #
-# The check has two halves so a guide or changelog edit does not rebuild the API tests.
 # internal/api's TestTheShippedTextsNameTheWaitingLinesOwnContract reads the daemon's sources
 # and this copy, holding each number to waitingLineContract, or whyAndLineFieldsContract where
-# the window names `partPlace`. internal/textcheck's
-# TestTheWaitingLineContractExtractIsEveryWindowOfTheShippedTexts recomputes every window
-# from the six source files and compares their paths, order and bytes against this copy.
-# It also requires Markdown windows to agree as written and as the rendered page shows them.
-# Neither half alone proves that a shipped description names the daemon's own boundary:
-# a corrected source with an old copy fails the text check, and a wrong number in both fails
-# the API check. A source passage and its extract change together.
+# the window names `partPlace`. It does not compare these windows with their sources, so a
+# source passage and its window here change in the same commit.
 #
 # The format: a line `# <path>` opens one window of that file. Every line under it, to the
-# next recognized path marker, is that window's own bytes. A file yielding no window has no
-# section, but remains in the six-file source list so any new matching passage must be copied.
+# next such line, is that window's own bytes. A file yielding no window has no section, and a
+# window a file gains is one this copy must gain with it.
 # Window endpoints can cut a word or a line; they are byte offsets, not prose boundaries.
 # Only trailing newline bytes are removed from each window before its section is written.
 # packages/contracts/src/legion-api.ts

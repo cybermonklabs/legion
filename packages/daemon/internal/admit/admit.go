@@ -59,11 +59,12 @@ type Admission struct {
 	stalledTreeNotice time.Duration
 
 	// mu guards pending, stamps, target, catchingUp, retroHeldReads, retroHeldPass, waitsLogged,
-	// waitsPass and the catch-up releases, the only Admission state a caller outside its own
-	// transactions touches: the daemon's boot-owned poll calls Held on every tick, outside any
-	// transaction and the database's own advisory fact lock, concurrently with whatever release call
-	// currently holds both while it clears them, and a commit hook that runs late clears or writes
-	// them on the commit watcher's goroutine (clearReleased, rememberHeldRetro, logWaits).
+	// waitsPass, the catch-up releases and the owed pass's state, the only Admission state a caller
+	// outside its own transactions touches: the daemon's boot-owned poll calls Held on every tick,
+	// outside any transaction and the database's own advisory fact lock, concurrently with whatever
+	// release call currently holds both while it clears them, the owed pass's timer reads the owed
+	// count from its own goroutine (OwedPasses), and a commit hook that runs late clears or writes
+	// them on the commit watcher's goroutine (clearReleased, rememberHeldRetro, logWaits, passed).
 	mu sync.Mutex
 	// pending holds, for every key Reconcile found the Dispatch consumer still needs to catch up
 	// before an admission decision on it is safe, the boot listing's own summary of that key —
@@ -94,9 +95,29 @@ type Admission struct {
 	// pass does not lift it.
 	catchingUp map[string]struct{}
 	// catchUpReleases counts the catch-up holds released (ReleaseCatchUp), and catchUpPassed is
-	// the count the last committed pass that ran saw (promoteHolds): the difference is the pass
-	// the pass rule (Apply) owes the releases.
+	// the count the last committed pass that ran past the pause saw (promoteHolds).
 	catchUpReleases, catchUpPassed uint64
+
+	// owed counts the passes the pass rule owes (Apply's endFact, ReleaseCatchUp), and paid is
+	// the largest owed count a committed pass read when it began (passed): a pass is owed while
+	// owed is above paid, and intake.OwedPass runs it (applyOwedPass). owedByWrite is the owed
+	// count the last owe of a fact that wrote a record admission reads raised (owe): while it is
+	// above paid, that owe stands unpaid, and the pass that pays it judges the block even where
+	// the project's pause stops it (beginPass, Apply's block rule). lastPass is the committed pass
+	// that began last, or the bound of one whose commit's outcome the store could not say
+	// (bounded): the owed pass's rest runs from its end, and its start is what the owed pass
+	// compares with the start of the pass the timer rested from (applyOwedPass, intake.OwedPass's
+	// Since). unsettled is the last pass whose commit's outcome the store could not say
+	// (unsettle), the zero report for none: its report waits for the store, and the
+	// owed pass rests from it until its report, a pass that began after it, or the owed pass that
+	// bounds its end settles it (passed, bounded). owedTimer is the daemon's timer for the owed
+	// pass (UseOwedPassTimer), told of each change; nil, which a test that registers none leaves,
+	// is told nothing.
+	owed, paid  uint64
+	owedByWrite uint64
+	lastPass    PassReport
+	unsettled   PassReport
+	owedTimer   OwedPassTimer
 
 	// retroHeldReads is, for each parent held before its retro (record.HoldForChildren), what the
 	// facts of the last pass that read its release, committed, and whose hook ran before a later
@@ -147,6 +168,11 @@ type Admission struct {
 	// Reconcile), and only a pass writes it, inside the transaction it runs in, as
 	// unclassifiedLogged is written.
 	last *passJudgement
+
+	// fact records the fact or listing being applied (factRun): whether it owes a pass, and the
+	// pass it runs. Apply and reconcile start it for each operation and clear it as they return;
+	// it is written and read only under the fact lock, as last is.
+	fact factRun
 
 	// workerSilence is how long a phase worker's last recorded step may be in the past before
 	// the tick notice names its issue silent (config.Config.WorkerSilence,
@@ -276,7 +302,8 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // label a person set (queuePersonHandover) and wakes the controller for one whose label a session
 // set (a controller notice, not a record), and promotes the waiting line while capacity remains,
 // releasing the slot of every issue that no longer needs one on the way (promoteHolds) and waking
-// the controller when a slot it released is still free after that (wakeForFreeSlot). The workflow
+// the controller when a slot it released is still free after that (wakeForFreeSlot), in the pass
+// the pass rule below gives each fact, its own or the owed pass (intake.OwedPass). The workflow
 // handler runs first: it records every live-tree child, leaving admission to record only a
 // still-unrecorded root or orphan. A release's adoption of children it cannot adopt
 // (adoptChildren) is the one fact admission refuses. A Dispatch issue fact's Reread is written
@@ -284,32 +311,52 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // sweep (intake.EntrySweep) promotes nothing: it converges the phase entries and does no more
 // (convergeEntries). The linger deadline (intake.LingerDeadline) does nothing at all but end its
 // pass. Every fact, those two included, ends at endPass: the project's admission block, judged
-// where the block rule below has it and written where it moved, the free-slot wake, and the tick's
-// own wake, all from one judgement of the project after the fact's last write.
+// where the block rule below has it and written where it moved, the owed todo wake and the
+// free-slot wake of a pass that ran, and the tick's own wake, all from one judgement of the
+// project after the fact's last write.
 //
-// The pass rule, which every other comment of this package refers to. A fact runs the pass where
-// its transaction wrote a record admission reads (record.RecordsWritten), and also where a
-// catch-up hold was released since the last pass that ran (ReleaseCatchUp): the next fact runs
-// the pass that release owes, whatever it wrote, and a pass a pause skipped pays nothing of it.
-// The Dispatch consumer's position runs it whatever it wrote, whether or not it releases a hold
-// (release), and so do the controller tick and the facts passFact names. Any other fact that
-// wrote nothing runs none (promoteWritten).
+// The pass rule, which every other comment of this package refers to. A fact the rule gives a
+// pass only because its transaction wrote a record admission reads (record.RecordsWritten), or
+// because a catch-up release stands that no pass past the pause has seen (catchUpPassOwed), owes
+// that pass and runs none (oweWritten): its commit raises the owed count (endFact), and
+// intake.OwedPass, which the daemon's timer applies once a pass is owed and the rest since the
+// last pass has passed, runs the pass, the block judged with it as the block rule below has it
+// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp). These facts run
+// the pass in their own transaction whatever they wrote: the Dispatch consumer's position, whether
+// or not it releases a hold (release), the controller tick, a signal's deadline and the facts
+// passFact names. These run it in their own transaction where they wrote a
+// record (promoteWritten): a hand-over, and a Dispatch issue fact whose observation sets, changes or
+// removes its issue's parent, re-reads a root's Dispatch chain, or first records a child under a
+// live tree (applyFact). That pass adopts queued roots into a live tree (adoptQueuedRoots), and a
+// later event can move the parent back before an owed pass would run. Every committed pass,
+// timed, synchronous or listing, pays the owed count it read when it began (beginPass, passed),
+// so a pass owed before it began is not owed after it. Any other fact that wrote nothing runs
+// none and owes none.
 //
 // The block rule, which endPass and queueAdmissionBlock refer to. A fact judges the admission
 // block where it took a pass's read or a judgement of the line (last, which every pass that runs
-// past the project's pause records: judged, and convergeEntries for the entry sweep's read, so the
-// sweep judges the block through its read), where its transaction wrote a record admission reads
-// (record.RecordsWritten), and where it exists to judge the block whatever it wrote: the
-// controller tick and the linger deadline. Any other fact took neither and wrote no record the
-// block reads, so judging it would cost a read of the whole project (finalJudgement) under the
-// lock every fact takes (intake.SerializeFacts) for a block no write of its own moved: the read
-// the pass rule spares a fact that wrote nothing (promoteWritten). A sweep the project's pause
-// stops is such a fact, since it reads nothing. What moves the block with no such write is judged
-// too: the tick reads the rows whose writers keep no mark (record.RecordsWritten), and so does
-// the sweep's read where it runs, and the linger deadline reads the clock a linger runs out
-// against (queueAdmissionBlock).
+// past the project's pause records, the owed pass's among them: judged, and convergeEntries for
+// the entry sweep's read, so the sweep judges the block through its read), where it ran a pass of
+// its own, which the project's pause stopped, and either its transaction wrote a record admission
+// reads (record.RecordsWritten) or the pass pays the owe of a fact that wrote one (paysWrite), and
+// where it exists to judge the block whatever it wrote: the controller tick and the linger
+// deadline. A fact that wrote such a record and ran no pass owes the judgement with the pass (the
+// pass that pays the owe judges it, whether or not the pause stops that pass), so it reads nothing
+// of the project (finalJudgement) under the lock every fact takes (intake.SerializeFacts). Any
+// other fact took neither and wrote no record the block reads, so judging it would cost that read
+// for a block no write of its own moved. So neither an owed pass that runs no pass nor a pass the
+// pause stops that pays only the owes of facts that wrote nothing judges the block.
+// A sweep the project's pause stops reads nothing, and owes the judgement where it wrote. What moves the
+// block with no such write is judged too: the tick reads the rows whose writers keep no mark
+// (record.RecordsWritten), and so does the sweep's read where it runs, and the linger deadline
+// reads the clock a linger runs out against (queueAdmissionBlock).
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	a.last = nil
+	a.fact = startFact(fact, a.now())
+	defer func() { a.fact = factRun{} }()
+	// The fact's reads of the project's live records are counted in the context it hands down
+	// (factReadsKey), so a read outside any fact, which runs beside this one, counts in none.
+	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	if read, ok := fact.(intake.RankDecisionRead); ok {
 		matched, err := a.applyRankRead(ctx, tx, read)
 		if err != nil || !matched {
@@ -322,23 +369,40 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	if err != nil {
 		return intake.Result{}, err
 	}
-	block := a.last != nil || record.RecordsWritten(ctx)
+	block := a.last != nil
 	switch fact.(type) {
 	case intake.ControllerTick, intake.LingerDeadline:
 		block = true
 	}
+	if run := a.fact.pass; run != nil && run.paysWrite {
+		block = true
+	}
+	if !block && record.RecordsWritten(ctx) {
+		if a.fact.pass != nil {
+			block = true
+		} else {
+			a.fact.owes, a.fact.wrote = true, true
+		}
+	}
 	_, tick := fact.(intake.ControllerTick)
-	return intake.Result{Refusal: refusal}, a.endPass(ctx, tx, released, tick, block)
+	if err := a.endPass(ctx, tx, released, tick, block); err != nil {
+		return intake.Result{}, err
+	}
+	a.endFact(ctx)
+	return intake.Result{Refusal: refusal}, nil
 }
 
 // endPass ends each applied fact, boot reconciliation or repository recovery with its readers of
 // the final judgement (finalJudgement), which it takes once and only if a reader needs it:
 // block where block says so (queueAdmissionBlock), which Apply sets by its block rule and
 // Reconcile, itself a pass, always sets, and nothing of the block where block is false, the linger
-// wake's report included; the free-slot wake for the slots the pass released (wakeForFreeSlot);
-// and, for the controller tick, the tick's own wake (tickWake). The judgement is taken after every
-// write of the pass that any judgement reads, and the rows these three write are none of those
-// (finalJudgement says why), so each reads the transaction's final state.
+// wake's report included; the controller's todo wake the fact's pass pays (wakeForOwedTodo); the
+// free-slot wake for the slots the pass released (wakeForFreeSlot); and, for the controller tick,
+// the tick's own wake (tickWake). The judgement is taken after every write of the pass that any
+// judgement reads, and the rows these four write are none of those (finalJudgement says why), so
+// each reads the transaction's final state; each such row is output, so the pass's last read is
+// kept across its write (keepLastAcross). The pass's rank ask is made where its promotion ends
+// (finalRank), over the same final records these readers judge.
 func (a *Admission) endPass(ctx context.Context, tx pgx.Tx, released []string, tick, block bool) error {
 	var judged *passJudgement
 	final := func() (*passJudgement, error) {
@@ -354,13 +418,18 @@ func (a *Admission) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 			return err
 		}
 	}
+	if _, err := a.keepLastAcross(ctx, tx, func() error { return a.wakeForOwedTodo(ctx, tx, final) }); err != nil {
+		return err
+	}
 	if err := a.wakeForFreeSlot(ctx, tx, released, final); err != nil {
 		return err
 	}
-	if !tick {
-		return nil
+	if tick {
+		if err := a.tickWake(ctx, tx, final); err != nil {
+			return err
+		}
 	}
-	return a.tickWake(ctx, tx, final)
+	return nil
 }
 
 // queueAdmissionBlock is the first reader of the pass's end (endPass), which calls it only where
@@ -375,17 +444,18 @@ func (a *Admission) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 //
 // The block rule asks what the fact wrote, not what the pass promoted: a fact the pass promotes
 // nothing on can still move the block — a Dispatch rank or a blocker link the mirror wrote, a
-// phase the workflow wrote. A block also moves with no write at all, where the held list's
-// tree_closed word reads a root's linger against the pass's clock (record.HeldReasonOf), so each
-// judgement of the block ends by telling the daemon's linger wake (UseLingerWake) the earliest
-// linger deadline after the judgement's clock among the records the block was judged from
-// (record.NextLingerEnd), once its transaction commits: the daemon runs a pass at that deadline
-// (intake.LingerDeadline), and the block's change is written, and its event queued, then. Each
-// judgement tells it, not only one that wrote the block, because a fact can start a linger, or end
-// one by a re-admission, and leave the block as it was until the deadline itself. A fact the block
-// rule leaves unjudged tells nothing: a linger is set and taken off only by a write of its
-// record's issues row, which keeps the mark (record.RecordsWritten), so such a fact moved no
-// deadline, and the one last told stands.
+// phase the workflow wrote — and a fact that wrote such a record and ran no pass owes the block's
+// judgement to the owed pass, which judges it over the records every owing fact wrote. A block
+// also moves with no write at all, where the held list's tree_closed word reads a root's linger
+// against the pass's clock (record.HeldReasonOf), so each judgement of the block ends by telling
+// the daemon's linger wake (UseLingerWake) the earliest linger deadline after the judgement's
+// clock among the records the block was judged from (record.NextLingerEnd), once its transaction
+// commits: the daemon runs a pass at that deadline (intake.LingerDeadline), and the block's change
+// is written, and its event queued, then. Each judgement tells it, not only one that wrote the
+// block, because a fact can start a linger, or end one by a re-admission, and leave the block as
+// it was until the deadline itself. A fact the block rule leaves unjudged tells nothing: a linger
+// is set and taken off only by a write of its record's issues row, which keeps the mark
+// (record.RecordsWritten), so such a fact moved no deadline, or owes the judgement that tells it.
 func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
 	if !a.store.StatePublished() {
 		return nil
@@ -460,10 +530,15 @@ func (a *Admission) OpenFact(ctx context.Context) context.Context {
 // SettleFact settles the fact's runs, then restores rows for permitted continuations that settle
 // made runnable. releaseHeldParents can start a retro after the ordinary admission pass; its
 // marked start must be claimable at this commit, not at the next event. This final restoration
-// admits no new run and reads neither signals nor delivery order.
+// admits no new run and reads neither signals nor delivery order. A fact that ran no pass of its
+// own judged nothing (last) and reads nothing here either: it owes its pass (the pass rule,
+// Apply), and that pass gives each permitted run its settlement made runnable its row back.
 func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := a.engine.SettleFact(ctx, tx); err != nil {
 		return err
+	}
+	if a.last == nil {
+		return nil
 	}
 	keys := record.IssuesWritten(ctx)
 	if len(keys) == 0 {
@@ -500,6 +575,10 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // applyFact is Apply's work, and reports the issues whose slots it released and the refusal of a
 // release's adoption.
 func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, *intake.Refusal, error) {
+	if owed, ok := fact.(intake.OwedPass); ok {
+		released, err := a.applyOwedPass(ctx, tx, owed)
+		return released, nil, err
+	}
 	if adoption, ok := fact.(intake.ChildAdoption); ok {
 		return a.adoptChildren(ctx, tx, adoption)
 	}
@@ -543,12 +622,12 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
 			return returned, nil, err
 		}
-		promote := a.promoteWritten
 		if passFact(fact) {
-			promote = a.promote
+			_, returned, err := a.promote(ctx, tx)
+			return returned, nil, err
 		}
-		_, returned, err := promote(ctx, tx)
-		return returned, nil, err
+		a.oweWritten(ctx)
+		return nil, nil, nil
 	}
 	if err := a.applyReread(ctx, tx, observation.Reread); err != nil {
 		return nil, nil, err
@@ -561,12 +640,20 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if observation, err = workflow.SettleRetainedRepository(observation, stored); err != nil {
 		return nil, nil, err
 	}
+	// The pass rule keeps an observation's pass in its own transaction when it sets, changes or
+	// removes its issue's parent, carries a re-read of a root's Dispatch chain, or first records
+	// a child under a live tree. That pass decides whether a queued root joins the tree
+	// (adoptQueuedRoots); a later event can remove the parent before an owed pass would run.
+	// First recording can make a queued root adoptable without changing its Dispatch ancestry.
+	// A removal changes no tree (recordObservation takes a root into one only), and is kept as
+	// every parent change is. An already-applied observation changes nothing.
+	reparents := len(observation.Reread) > 0 || workflow.DispatchParentChangedInFact(ctx)
 	if stored != nil {
+		reparents = reparents || !stored.Outdates(record.EventSeq, observation.Seq) && !sameParent(stored.Parent, record.ParentOf(observation.Parent))
 		if err := a.applyObservation(ctx, tx, *stored, observation); err != nil {
 			return nil, nil, err
 		}
-		_, released, err := a.promoteWritten(ctx, tx)
-		return released, nil, err
+		return a.issuePass(ctx, tx, reparents)
 	}
 	handed := observation.HandedOver
 	// A root in triage handed to Legion is queued by the daemon when a person set the label
@@ -600,37 +687,47 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	// found it would have release admit on that stale information instead.
 	//
 	// Every exit below is still a look at the waiting line where the fact wrote a record, though it
-	// records nothing of the issue: the blockers.Mirror handler, which runs first, has already
-	// written this issue's row in this transaction wherever the event is newer than the row, and a
-	// root or a child may be waiting on exactly this issue. Its close is an observation of an
-	// unrecorded issue out of todo, so without this look a waiting root whose last blocker is an
-	// issue Legion keeps no record of would wait for the controller tick to be admitted.
+	// records nothing of the issue, which the fact owes to the owed pass: the blockers.Mirror
+	// handler, which runs first, has already written this issue's row in this transaction wherever
+	// the event is newer than the row, and a root or a child may be waiting on exactly this issue.
+	// Its close is an observation of an unrecorded issue out of todo, so without this look a waiting
+	// root whose last blocker is an issue Legion keeps no record of would wait for the controller
+	// tick to be admitted.
 	switch {
 	case observation.Status != "todo":
 		a.refreshHeldSummary(observation)
-		_, released, err := a.promoteWritten(ctx, tx)
-		return released, nil, err
+		return a.issuePass(ctx, tx, reparents)
 	case !handed:
 		a.log.Debug("admission: not handed to Legion", "issue", observation.Key, "label", dispatch.LegionLabel)
 		a.refreshHeldSummary(observation)
+		// An issue in todo that nobody handed to Legion wakes the controller while a slot stands
+		// free; the controller takes nothing for it, since only a person hands Legion work
+		// (skill://legion-controller, "Free slots"). The notice waits todoWakeDelay, so the
+		// events of one edit burst find it pending and fold into it. Whether a slot stands free is
+		// a judgement of the whole project, so the fact holds a normal todo notice in the outbox
+		// until its paying pass judges the slot after its own promotion and releases
+		// (wakeForOwedTodo). The row's creation time keeps this event's original due time across a
+		// restart. It owes the pass as one that wrote a record admission reads where the mirror
+		// wrote this issue's row (factRun.wrote).
+		now := a.now()
+		if !reparents {
+			a.fact.owes, a.fact.wrote = true, record.RecordsWritten(ctx)
+			return nil, nil, a.holdTodoWake(ctx, tx, observation.Key, now)
+		}
 		// Promotion comes before the slot is judged: a root this look admits takes a slot that
 		// was free before it, and the wake must name a slot still free once this fact commits,
-		// never one the same transaction has just filled.
+		// never one the same transaction has just filled. The slot is judged from the judgement
+		// of the project after the promotion (finalJudgement), which the pass's end reads again
+		// where nothing a judgement reads was written after it.
 		_, released, err := a.promoteWritten(ctx, tx)
 		if err != nil {
 			return nil, nil, err
 		}
-		// An issue in todo that nobody handed to Legion wakes the controller while a slot stands
-		// free; the controller takes nothing for it, since only a person hands Legion work
-		// (skill://legion-controller, "Free slots"). The notice waits todoWakeDelay, so the
-		// events of one edit burst find it pending and fold into it. The slot is judged from the
-		// judgement of the project after the promotion (finalJudgement), which the pass's end
-		// reads again where nothing a judgement reads was written after it.
 		judged, err := a.finalJudgement(ctx, tx)
 		if err != nil || !a.slotFree(judged) {
 			return released, nil, err
 		}
-		_, err = a.wakePassController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, a.now().Add(todoWakeDelay))
+		_, err = a.wakePassController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, now.Add(todoWakeDelay))
 		return released, nil, err
 	}
 	a.mu.Lock()
@@ -649,34 +746,61 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		// event already acknowledged as processed. promote's own pending membership check —
 		// not this one — is what still holds the freshly recorded candidate back from a slot
 		// until pending is actually clear; a later pass once the hold clears promotes it. The
-		// replay records nothing of itself, but where the mirror wrote its row it runs the pass,
+		// replay records nothing of itself, but where the mirror wrote its row it owes the pass,
 		// as the pass rule (Apply) has it.
-		_, released, err := a.promoteWritten(ctx, tx)
-		return released, nil, err
+		return a.issuePass(ctx, tx, reparents)
 	}
 	if err := a.putNewRoot(ctx, tx, observation, true); err != nil {
 		return nil, nil, err
+	}
+	return a.issuePass(ctx, tx, reparents || observation.Parent != "")
+}
+
+// issuePass is the pass of a Dispatch issue fact under the pass rule (Apply): the fact's own
+// (promoteWritten) where its observation changes its issue's parent (reparents, applyFact), and
+// owed (oweWritten) where it does not. It reports the slots its own pass released.
+func (a *Admission) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) ([]string, *intake.Refusal, error) {
+	if !reparents {
+		a.oweWritten(ctx)
+		return nil, nil, nil
 	}
 	_, released, err := a.promoteWritten(ctx, tx)
 	return released, nil, err
 }
 
-// promoteWritten is the pass a fact runs under the pass rule (Apply): promote, where the rule
-// gives one, and no pass where it does not. A fact that wrote nothing leaves every input of the
-// pass as the last pass left it, so a pass would decide nothing new and would cost every read it
-// makes under the lock every fact takes (intake.SerializeFacts): a push to a branch no issue
-// records, or a check of a head no pull request records, are most of what GitHub sends. What
-// changes without a fact — a claim's state, the clock, a catch-up hold's release — is the tick's,
-// the hold release's and the owed pass's.
+// oweWritten is the pass rule (Apply) for a fact whose pass the rule owes: where the rule gives
+// the fact a pass — it wrote a record admission reads (record.RecordsWritten), or a catch-up
+// release stands that no pass past the pause has seen (catchUpPassOwed) — the fact owes it, which
+// its commit records (endFact), and runs none. An owe for a record it wrote is marked so
+// (factRun.wrote), since the pass that pays it judges the block even where the project's pause
+// stops it (Apply's block rule). A fact that wrote nothing leaves every input of the pass as the
+// last pass left it, so a pass would decide nothing new: a push to a branch no issue records, or
+// a check of a head no pull request records, are most of what GitHub sends. What changes without
+// a fact — a claim's state, the clock, a catch-up hold's release — is the tick's, the hold
+// release's and the owed pass's.
+func (a *Admission) oweWritten(ctx context.Context) {
+	if record.RecordsWritten(ctx) {
+		a.fact.owes, a.fact.wrote = true, true
+	} else if a.catchUpPassOwed() {
+		a.fact.owes = true
+	}
+}
+
+// promoteWritten is the pass of a fact the pass rule (Apply) keeps in its own transaction where it
+// wrote a record admission reads (record.RecordsWritten): a hand-over, and a Dispatch issue fact
+// that changes its issue's parent (issuePass). Where it wrote none, the pass a catch-up release
+// owes is owed rather than run (oweWritten), as every other fact owes it.
 func (a *Admission) promoteWritten(ctx context.Context, tx pgx.Tx) (int, []string, error) {
-	if !record.RecordsWritten(ctx) && !a.catchUpPassOwed() {
+	if !record.RecordsWritten(ctx) {
+		a.oweWritten(ctx)
 		return 0, nil, nil
 	}
 	return a.promote(ctx, tx)
 }
 
 // catchUpPassOwed says whether a catch-up hold was released since the last pass that ran past the
-// pause committed.
+// pause committed, which makes a fact whose pass the rule owes (oweWritten) owe it though it wrote
+// nothing.
 func (a *Admission) catchUpPassOwed() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -698,16 +822,16 @@ func (a *Admission) passCatchUpReleases(ctx context.Context) {
 	})
 }
 
-// passFact says whether fact is one the pass rule (Apply) runs the pass on whatever its
-// transaction wrote: each stands for a change made outside any fact, or is itself a pass. The
-// resume of a pause (intake.ProjectResumed) is the pass the pause held back; the end of a root's
-// boot catch-up (intake.CatchUpApplied) is the pass that decides it; the boot (intake.DaemonBooted)
-// is a pass of the boot; a role's agent taking its task (intake.TaskConfirmed) stands for the
-// confirmation the supervisor wrote outside the fact, which decides whether a root whose
-// architect owed that task now waits on a person (workflow's ReconcileAwaiting).
-// Project updates, rank answers and expiries also run the pass. A foreign issue (intake.ForeignIssue)
-// is not among them: one that invalidates the decision writes the rank state, which runs the pass
-// by the rule (promoteWritten), and one that changes nothing needs none.
+// passFact says whether fact is one the pass rule (Apply) runs the pass on in its own transaction
+// whatever its transaction wrote: each stands for a change made outside any fact, or is itself a
+// pass. The resume of a pause (intake.ProjectResumed) is the pass the pause held back; the end of
+// a root's boot catch-up (intake.CatchUpApplied) is the pass that decides it; the boot
+// (intake.DaemonBooted) is a pass of the boot; a role's agent taking its task
+// (intake.TaskConfirmed) stands for the confirmation the supervisor wrote outside the fact, which
+// decides whether a root whose architect owed that task now waits on a person (workflow's
+// ReconcileAwaiting). Project updates, rank answers and expiries also run the pass. A foreign
+// issue (intake.ForeignIssue) is not among them: one that invalidates the decision writes the rank
+// state, which owes the pass by the rule (oweWritten), and one that changes nothing needs none.
 func passFact(fact intake.Fact) bool {
 	switch fact.(type) {
 	case intake.ProjectResumed, intake.CatchUpApplied, intake.DaemonBooted, intake.TaskConfirmed,
@@ -1389,6 +1513,13 @@ func (a *Admission) Recover(ctx context.Context, tx pgx.Tx, summaries []intake.D
 
 func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target int64, position intake.DispatchConsumerPosition, boot bool) ([]string, error) {
 	a.last = nil
+	name := "admit.Recover"
+	if boot {
+		name = "admit.Reconcile"
+	}
+	a.fact = factRun{name: name, began: a.now()}
+	defer func() { a.fact = factRun{} }()
+	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	var rankInputs []rankInput
 	if boot {
 		rankInputs = []rankInput{bootRankInput}
@@ -1439,7 +1570,11 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	if err != nil {
 		return nil, err
 	}
-	return refused, a.endPass(ctx, tx, released, false, true)
+	if err := a.endPass(ctx, tx, released, false, true); err != nil {
+		return nil, err
+	}
+	a.endFact(ctx)
+	return refused, nil
 }
 
 // parentsFirst orders a Dispatch listing by how many of each issue's ancestors the listing itself
@@ -3026,8 +3161,17 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // candidate the promotion passes over, in one line once the fact commits where any slot moved
 // (logPassMoves), whichever return ends the pass. The one other path is the release of a
 // re-admitted root's tree while its project is paused, which writes a line of its own
-// (releaseTreeSlots).
-func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (int, []string, error) {
+// (releaseTreeSlots). And it begins the pass of the fact Apply runs (beginPass), which pays the
+// owed count it reads now and writes its own line once the fact commits (passed), with what it
+// admitted and released and whether the pause stopped it.
+func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (admitted int, released []string, err error) {
+	run := a.beginPass()
+	defer func() {
+		if run != nil {
+			run.admitted += admitted
+			run.released += len(released)
+		}
+	}()
 	var moves passMoves
 	defer a.logPassMoves(ctx, &moves)
 	// A paused project promotes nothing (decision 11 of dispatch://INFRA-3759): no slot, no owed
@@ -3040,6 +3184,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// A paused project asks for no rank read either: the resume's own pass finds the line with no
 	// current decision and asks then, and a pass the pause stops reads nothing of the project.
 	if err != nil || paused {
+		if run != nil {
+			run.paused = paused
+		}
 		return 0, nil, err
 	}
 	// The pass is taken past the pause, so a pause's skipped pass leaves a catch-up release owed.
@@ -3093,7 +3240,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		issues, slots, facts = read.issues, read.slots, read.facts
 	}
-	released, err := a.releaseSlots(ctx, tx, issues, facts, &moves)
+	released, err = a.releaseSlots(ctx, tx, issues, facts, &moves)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -3175,6 +3322,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		a.judged(read, rows, facts, line, dropped)
 	}
+	// Whether a current delivery rank decision ordered the line before the pass gave any row: the
+	// pass's end marks the rank unread only where none did (finalRank).
+	decided := facts.RankCurrent
 	// Restore all runnable permitted rows before counting the ceiling for new runs. A legacy
 	// post-review issue may owe no start, so the line alone is not a complete holder inventory.
 	beforeRestore := len(slots)
@@ -3224,17 +3374,16 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	// A line no current delivery rank decision orders starts no new run. Continuations
-	// still go on; ask only after their promotions leave the final transaction's line.
+	// still go on; the pass's end asks for the line they leave (finalRank).
 	line, heldNew := promotable(line, facts.RankCurrent && a.cap > 0)
 	if len(line) == 0 && a.cap <= 0 {
-		return 0, released, a.needFinalRank(ctx, tx)
+		return 0, released, a.finalRank(ctx, tx, decided)
 	}
 	// What the loop below reads of each candidate's wait is logged once the pass commits, a wait
 	// once until its issues change and its end once (logWaits, waitsLogged).
 	waits := a.readWaits()
 	// The new runs the rank read or the ceiling holds are not reached; their waits have not ended.
 	waits.stop(heldNew)
-	admitted := 0
 	for {
 		// Only a read that still stands before this round can be refreshed by its proven
 		// promotion keys. Earlier slot-wait marks or repairs require the full read instead.
@@ -3589,7 +3738,33 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// every pass rather than waiting for a fact about it. The other half that once needed a pass
 	// of its own — a merger's READY the dropped step refused — went with READY: the merger merges
 	// the head it read and no gate refuses a completion (dispatch://INFRA-714 R2).
-	return admitted, released, a.needFinalRank(ctx, tx)
+	return admitted, released, a.finalRank(ctx, tx, decided)
+}
+
+// finalRank ends a pass that ran past the project's pause on the judgement of the transaction's
+// final records (finalJudgement), which the readers of the pass's end (endPass) and the fact's
+// settlement (SettleFact) take again without judging again, and asks for the next delivery rank
+// read where that judgement finds the decision not current, so the ask lists the line, the holders
+// and the waiters the pass leaves (rankAskOf). decided says whether a current decision ordered the
+// line before the pass gave any row (promoteHolds). Where none did, the pass started no new run,
+// and it marks the rank unread as it asks (needRank). Where the pass's own rows — a permitted
+// run's row given back, a promotion — left a current decision behind, it asks and writes no rank
+// state: no later fact is sure to run a pass that asks (the pass rule, Apply), and every judgement
+// after the pass finds that decision not current from the rows themselves (blockers.JudgeLine),
+// so no new run starts on it. The ask's serial is above that of every ask the pass made before it
+// and above the one a rank read's answer reserved (applyRankRead), so it is the ask that stands
+// once the fact commits (askRank). A pass the project's pause stops asks nothing: the resume's own
+// pass finds the line with no current decision and asks then.
+func (a *Admission) finalRank(ctx context.Context, tx pgx.Tx, decided bool) error {
+	judged, err := a.finalJudgement(ctx, tx)
+	if err != nil || judged.judgedFacts.RankCurrent {
+		return err
+	}
+	if !decided {
+		return a.needRank(ctx, tx, judged)
+	}
+	a.askRank(ctx, rankAskOf(a.project, judged))
+	return nil
 }
 
 // reread is the project's live read as every pass takes it (readLive) — its live records, the
@@ -3703,13 +3878,22 @@ func (a *Admission) HoldForCatchUp(keys ...string) {
 	}
 }
 
-// ReleaseCatchUp ends key's catch-up hold; the next pass decides it, which the pass rule (Apply)
-// owes the release (catchUpPassOwed).
+// ReleaseCatchUp ends key's catch-up hold, and owes the pass that decides it by itself: the owed
+// count rises at once, the release being made outside any transaction, and the owed pass's timer
+// is told, so the owed pass (intake.OwedPass) decides the root with no fact after the release.
+// Until a pass that runs past the pause has seen the release (catchUpPassOwed), a fact whose pass
+// the rule owes (oweWritten) owes one even where it wrote nothing, since a pass the pause stopped
+// decided nothing of the root.
 func (a *Admission) ReleaseCatchUp(key string) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	delete(a.catchingUp, key)
 	a.catchUpReleases++
+	a.owed++
+	owed, timer := a.owed, a.owedTimer
+	a.mu.Unlock()
+	if timer != nil {
+		timer.Owe(owed)
+	}
 }
 
 // CatchUpHeld is every key the boot's catch-up still holds, in no order.
@@ -3995,7 +4179,7 @@ func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 	releasing := a.releasable(position)
 	caughtUp := releasing != nil
 	if caughtUp {
-		issues, err := a.store.LiveIssues(ctx, tx, a.project)
+		issues, err := a.liveIssues(ctx, tx)
 		if err != nil {
 			return nil, fmt.Errorf("list admission issues: %w", err)
 		}

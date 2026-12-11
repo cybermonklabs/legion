@@ -283,7 +283,8 @@ func TestMergeWaitContractIsTheContractThatAddedTheObject(t *testing.T) {
 
 // Shipped descriptions must name the boundary the daemon actually serves: waitingLineContract
 // for place and length, or whyAndLineFieldsContract for a window naming partPlace. The daemon's
-// sources are read directly; textcheck holds the external windows in the extract to their sources.
+// sources are read directly, and every other text through its windows in
+// waiting_line_contract_extract.txt; this scan does not compare that copy with its sources.
 // Windows naming retired or stranded describe another contract and are not waiting-line windows.
 // This scan cannot cover numbers more than 220 bytes from the field; declaration comments that
 // need whole-comment coverage use contractScan.declarations, as the quiet-time scan does.
@@ -336,7 +337,7 @@ type contractDeclaration struct{ file, declares string }
 
 // contractNumbers reads both contract <N> and below <N>, with spaces or one wrapped line between
 // word and number. The wrapped line may open with one Go, TypeScript or YAML comment marker.
-// A blank paragraph is not a wrap. textcheck independently uses this pattern for its windows.
+// A blank paragraph is not a wrap.
 var contractNumbers = regexp.MustCompile(`(?:contract|below)(?:[ \t]+|[ \t]*\n[ \t]*(?:(?://|\*|#)[ \t]*)?)(\d+)`)
 
 // scanContractTexts reads the scan's files and declarations, reports each wrong number and
@@ -467,8 +468,8 @@ func declarationComment(text, declares string) (start, end int, err error) {
 }
 
 // Every supported wrap must reach the scanner's number check, not merely match its regex.
-// A paragraph break must yield neither a held number nor a rejected phrase. textcheck separately
-// proves that the external extract includes windows around wrapped numbers.
+// A paragraph break must yield neither a held number nor a rejected phrase. This test does not
+// check that the extract carries every wrapped window of the shipped texts.
 func TestTheContractScanHoldsANumberWrappedOntoTheNextLine(t *testing.T) {
 	stale := waitingLineContract - 1
 	for _, wrapped := range []struct {

@@ -86,12 +86,13 @@ func TestAGitHubFactThatWritesNoRecordRunsNoAdmissionPass(t *testing.T) {
 	}
 }
 
-// A fact whose transaction writes an issue record runs one pass, and that pass promotes the
+// A fact whose transaction writes an issue record owes one pass, and that pass promotes the
 // waiting line: a push to the branch a recorded pull request names, which the workflow records on
-// that pull request's record as a push waiting for its head to arrive, admits the root waiting
-// for the free slot. Refreshing the promoted root by key keeps the original whole-project
-// read bound explicit, including any independently committed rank answers.
-func TestAFactThatWritesAnIssueRecordRunsOnePassThatPromotesTheLine(t *testing.T) {
+// that pull request's record as a push waiting for its head to arrive, reads nothing of the
+// project itself, and the owed pass after it admits the root waiting for the free slot. The owed
+// pass reads the project's live records once, since promoting that root writes nothing that makes
+// them stale.
+func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission, reads := passCounted(t, 2)
@@ -104,18 +105,26 @@ func TestAFactThatWritesAnIssueRecordRunsOnePassThatPromotesTheLine(t *testing.T
 		}
 	})
 	seedWaiting(t, pool, "LEGION-ROOT", "B")
-	// Take the rank without granting a slot, so the push's own pass is what promotes the line.
+	// Take the rank without granting a slot, before counting the push's reads.
 	tick(t, pool, quiet(t, 0), "rank")
 
-	applyAsTheDaemon(t, pool, admission, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-PR",
-		Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}, admission.engine)
+	applyUnsettled(t, pool, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-PR",
+		Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"},
+		Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 
 	if !pushRecorded(t, pool, "LEGION-PR", "2222222") {
 		t.Fatal("the pull request's record holds no push to 2222222, want the push the workflow writes into it")
 	}
-	// The push and its independently committed final-rank answer each read the project once.
-	if reads.live != 2 {
-		t.Fatalf("the push read the project's live records %d times, want 2: one for the push and one for its final-rank answer", reads.live)
+	if reads.live != 0 {
+		t.Fatalf("the push read the project's live records %d times, want none: it owes its pass", reads.live)
+	}
+	assertWaiting(t, pool, []string{"LEGION-ROOT"})
+
+	if applied := settleOwedPasses(t, pool, admission); applied != 1 {
+		t.Fatalf("%d owed passes settled the push, want one", applied)
+	}
+	if reads.live != 1 {
+		t.Fatalf("the owed pass read the project's live records %d times, want 1: one pass", reads.live)
 	}
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-PR", Index: 0, AdmittedAt: fixedNow},
@@ -156,13 +165,12 @@ func TestADispatchPositionAtAHeldRootsTargetRunsThePassThatReleasesIt(t *testing
 	assertWaiting(t, pool, nil)
 }
 
-// A completion that writes its phase row and the issue's movement, and no other record, runs the
+// A completion that writes its phase row and the issue's movement, and no other record, owes the
 // pass: the tester records its phase's handoff and reports no verdict, which moves the issue no
 // further than that row, as a handoff landing after its issue left the phase moves it no further.
-// The pass reads the phase rows and the movement (resumeSlottedWorkers, tellStalledTrees), and it
-// promotes the root waiting for the free slot. Before the phase row and the movement kept the
-// mark, such a completion ran no pass.
-func TestACompletionThatWritesItsPhaseRowAloneRunsThePass(t *testing.T) {
+// The owed pass reads the phase rows and the movement (resumeSlottedWorkers, tellStalledTrees),
+// and it promotes the root waiting for the free slot.
+func TestACompletionThatWritesItsPhaseRowAloneOwesThePass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission, reads := passCounted(t, 2)
@@ -170,15 +178,23 @@ func TestACompletionThatWritesItsPhaseRowAloneRunsThePass(t *testing.T) {
 	seedWaiting(t, pool, "LEGION-ROOT", "B")
 	tick(t, pool, quiet(t, 0), "rank")
 
-	applyAsTheDaemon(t, pool, admission, "api", "tester-handoff", intake.HandoffComplete{Issue: "LEGION-208",
-		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test"}, admission.engine)
+	applyUnsettled(t, pool, "api", "tester-handoff", intake.HandoffComplete{Issue: "LEGION-208",
+		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test"},
+		Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 
 	if got := issue(t, pool, "LEGION-208"); got.Phase != phase.Testing {
 		t.Fatalf("LEGION-208 stands in %s after the tester's handoff, want testing: the completion records its row and moves nothing", got.Phase)
 	}
-	// The completion and its independently committed final-rank answer each read the project once.
-	if reads.live != 2 {
-		t.Fatalf("the completion read the project's live records %d times, want 2: one for the completion and one for its final-rank answer", reads.live)
+	if reads.live != 0 {
+		t.Fatalf("the completion read the project's live records %d times, want none: it owes its pass", reads.live)
+	}
+	assertWaiting(t, pool, []string{"LEGION-ROOT"})
+
+	if applied := settleOwedPasses(t, pool, admission); applied != 1 {
+		t.Fatalf("%d owed passes settled the completion, want one", applied)
+	}
+	if reads.live != 1 {
+		t.Fatalf("the owed pass read the project's live records %d times, want 1: one pass", reads.live)
 	}
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow},
@@ -186,10 +202,12 @@ func TestACompletionThatWritesItsPhaseRowAloneRunsThePass(t *testing.T) {
 	})
 }
 
-// A catch-up hold released while the project is paused stays owed its pass: the pass the next
-// fact runs for it returns at the pause and pays nothing of the debt, so once the pause ends the
-// next fact that writes nothing still runs the pass, and the root the hold kept out takes the
-// free slot. The resume's own pass is not applied here, as where it failed.
+// A catch-up hold released while the project is paused owes its pass by itself, and the owed pass
+// the release wakes stops at the pause and admits nothing: a pass a pause stops pays the owed count
+// but no catch-up release's debt. So once the pause ends, the next fact, though it writes nothing,
+// finds that debt standing and owes the pass again, and the pass after the resume admits the root
+// the hold kept out into the free slot. The resume's own pass is not applied here, as where it
+// failed.
 func TestACatchUpReleaseAPauseHeldBackIsOwedThePassAfterTheResume(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -199,11 +217,11 @@ func TestACatchUpReleaseAPauseHeldBackIsOwedThePassAfterTheResume(t *testing.T) 
 	pause := pauseTestProject(t, pool, fixedNow)
 
 	admission.ReleaseCatchUp("LEGION-HELD")
-	applyAsTheDaemon(t, pool, admission, "timer", "paused-linger", intake.LingerExpired{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{})
+	settleAdmission(t, pool, admission)
 	assertSlots(t, pool, nil)
 
 	endTestPause(t, pool, pause, fixedNow)
-	applyAsTheDaemon(t, pool, admission, "timer", "resumed-linger", intake.LingerExpired{Issue: "LEGION-UNRELATED-2", Generation: 1}, engineStub{})
+	applyAsTheDaemon(t, pool, admission, "timer", "resumed-linger", intake.LingerExpired{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-HELD", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, nil)
 }

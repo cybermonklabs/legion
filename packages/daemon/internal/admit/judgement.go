@@ -56,11 +56,11 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	return a.readLive(ctx, tx, writes, counted)
 }
 
-// readLive reads the project's live records (record.Store.LiveIssues) and builds the pass read
-// over them (passReadOf) at writes and counted, the transaction's count its caller took before
-// this read.
+// readLive reads the project's live records (liveIssues, which counts the read among the fact's)
+// and builds the pass read over them (passReadOf) at writes and counted, the transaction's count
+// its caller took before this read.
 func (a *Admission) readLive(ctx context.Context, tx pgx.Tx, writes int64, counted bool) (passRead, error) {
-	issues, err := a.store.LiveIssues(ctx, tx, a.project)
+	issues, err := a.liveIssues(ctx, tx)
 	if err != nil {
 		return passRead{}, fmt.Errorf("list admission issues: %w", err)
 	}
@@ -148,6 +148,21 @@ func (a *Admission) lastStands(ctx context.Context, tx pgx.Tx) (bool, error) {
 	}
 	writes, counted, err := a.store.JudgedWrites(ctx, tx)
 	return err == nil && counted && writes == last.writes, err
+}
+
+// standingRead is the pass's last read where it still stands in tx (lastStands), and a fresh read
+// of the project (readPass) otherwise: a pass that follows a judgement of the same records in its
+// own transaction, with nothing a judgement reads written between — a rank read's pass after the
+// check of its answer (applyRankRead) — reads them no second time.
+func (a *Admission) standingRead(ctx context.Context, tx pgx.Tx) (passRead, error) {
+	stands, err := a.lastStands(ctx, tx)
+	if err != nil {
+		return passRead{}, err
+	}
+	if stands {
+		return a.last.passRead, nil
+	}
+	return a.readPass(ctx, tx)
 }
 
 // keepLastAcross runs write and keeps the pass's last read (last) across it: where that read

@@ -9,6 +9,7 @@ go_library(
         "continuation.go",
         "handlers.go",
         "judgement.go",
+        "owed_pass.go",
         "pass_record.go",
         "rank.go",
         "signal_gate.go",
@@ -113,6 +114,8 @@ go_test(
         "next_change_start_test.go",
         "next_change_write_test.go",
         "operator_tree_test.go",
+        "owed_pass_outcome_test.go",
+        "owed_pass_test.go",
         "owed_start_test.go",
         "owner_status_write_test.go",
         "p0_priority_test.go",
@@ -170,6 +173,8 @@ go_test(
         "stopped_before_work_test.go",
         "stopped_worker_test.go",
         "tick_slots_test.go",
+        "todo_wake_restart_test.go",
+        "todo_wake_test.go",
         "tree_lifecycle_test.go",
         "tree_quiet_test.go",
         "tree_run_reads_test.go",
@@ -184,6 +189,7 @@ go_test(
     ],
     data = [
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
+        "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/record:all_files",  # keep
@@ -200,6 +206,7 @@ go_test(
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",

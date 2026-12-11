@@ -2,16 +2,12 @@
 # waiting-line block of `legion state`, copied here verbatim: the sample's header and one
 # starting member, then the empty and old-caller alternatives from the later explanation.
 # cmd/legion's TestTheShippedWordsNameTheWaitingLineBlock renders all four lines and finds
-# them below. This header includes none of those rendered lines, so it cannot satisfy that
-# check in place of the guide's own text.
-#
-# The check has two halves so a guide edit does not rebuild the command's tests.
-# The product test builds each line from the sample's state. internal/textcheck's
-# TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock holds both passages to the guide,
-# both as written and as rendered. A guide edit and this copy change together.
+# them below. It checks this copy, not the guide. This header includes none of those rendered
+# lines, so it cannot satisfy that check in place of the guide's own text.
 #
 # This is separate from awaiting_summary_extract.txt because the sample and its alternatives
 # are not one contiguous passage; quoting everything between them would pin unrelated prose.
+# Update both copies when the sample changes.
 # The format: a line `# <path>` opens one passage, and everything under it to the next such
 # marker is the guide's own bytes, indentation included.
 

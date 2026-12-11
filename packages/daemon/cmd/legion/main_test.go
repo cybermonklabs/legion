@@ -2971,8 +2971,7 @@ func TestWaitingLineBlockPrintsEntriesAndMissingReasonStates(t *testing.T) {
 
 // The guide's `legion state` sample prints `awaitingSummary` for one unanswered root, so this
 // test builds that line and checks it against `awaiting_summary_extract.txt`.
-// internal/textcheck's TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample holds the
-// extract to the visible guide.
+// It checks the copy, not the guide.
 func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 	t.Parallel()
 	const extract = "awaiting_summary_extract.txt"
@@ -2995,8 +2994,7 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 
 // The guide's `legion state` sample prints the waiting-line header and one starting member, and
 // a later passage gives the empty and old-caller alternatives. This test renders all four lines
-// and finds them in `waiting_line_block_extract.txt`, which internal/textcheck's
-// TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock holds to the guide.
+// and finds them in `waiting_line_block_extract.txt`. It checks the copy, not the guide.
 func TestTheShippedWordsNameTheWaitingLineBlock(t *testing.T) {
 	t.Parallel()
 	const starting = "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank."

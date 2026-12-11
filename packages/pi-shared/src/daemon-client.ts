@@ -149,19 +149,14 @@ export interface LegionDaemonClient {
   readonly ready: (input: ReadyInput, options?: { readonly signal?: AbortSignal }) => Promise<void>;
   readonly readyForUpdate: (input: ReadyForUpdateInput) => Promise<void>;
   readonly exit: (input: ExitInput) => Promise<void>;
-  /** `claim.TurnOutcomeRequest`: how one of the claim's turns ended, under the sequence the
-   * reporting plugin counted itself (`packages/pi-legion/src/turn-outcome.ts`). The answer is the
-   * trailing run of refused turns the daemon derived (`LegionTurnOutcomeResponse` says what its
-   * `failed` holds). */
+  /** The turn's outcome and the run of refused turns the daemon derived, or undefined when the
+   * claim retired before it could record the report. */
   readonly turnOutcome: (
     input: z.input<typeof LegionTurnOutcomeRequest>
-  ) => Promise<z.output<typeof LegionTurnOutcomeResponse>>;
-  /** The session's report of what it is doing, after each of its turns and whenever the report's
-   * content changes. It is authenticated by the claim, as `ready` is, and answers 204. `signal`
-   * aborts the request, its answer's body included: both hosts send a turn-end report under
-   * `ACTIVITY_REPORT_BOUND_MS` (`reportActivityWithin` in `src/session-activity.ts`) and a report
-   * between turns under `ACTIVITY_BETWEEN_TURNS_BOUND_MS` (`reportActivityBetweenTurns`), and
-   * abort it at its bound rather than leave it open. */
+  ) => Promise<z.output<typeof LegionTurnOutcomeResponse> | undefined>;
+  /** The session's activity, reported after each turn and on changes. The route answers 204
+   * when it records the report and 409 CLAIM_RETIRED when the claim has retired; both are normal.
+   * `signal` aborts the request and its body at the host's turn-end or between-turns bound. */
   readonly activity: (
     input: ActivityInput,
     options?: { readonly signal?: AbortSignal }
@@ -396,6 +391,13 @@ export class LegionDaemonApiError extends Error {
     );
     this.name = "LegionDaemonApiError";
   }
+}
+
+/** The claim ended before the daemon could record this report. */
+function retiredClaimRefusal(error: unknown): boolean {
+  return (
+    error instanceof LegionDaemonApiError && error.status === 409 && error.code === "CLAIM_RETIRED"
+  );
 }
 
 /** Which of the two builds is behind, for the refusals of an answer this build cannot read (the
@@ -920,14 +922,27 @@ export function createLegionDaemonClient(
     ready: (input, options) => acknowledge("/legion/v1/claims/ready", input, options?.signal),
     readyForUpdate: (input) => acknowledge("/legion/v1/claims/ready-for-update", input),
     exit: (input) => acknowledge("/legion/v1/claims/exit", input),
-    turnOutcome: (input) =>
-      post(
-        "/legion/v1/claims/turn-outcome",
-        LegionTurnOutcomeRequest,
-        LegionTurnOutcomeResponse,
-        input
-      ),
-    activity: (input, options) => acknowledge("/legion/v1/claims/activity", input, options?.signal),
+    turnOutcome: async (input) => {
+      try {
+        return await post(
+          "/legion/v1/claims/turn-outcome",
+          LegionTurnOutcomeRequest,
+          LegionTurnOutcomeResponse,
+          input
+        );
+      } catch (error) {
+        if (retiredClaimRefusal(error)) return undefined;
+        throw error;
+      }
+    },
+    activity: async (input, options) => {
+      try {
+        await acknowledge("/legion/v1/claims/activity", input, options?.signal);
+      } catch (error) {
+        if (retiredClaimRefusal(error)) return;
+        throw error;
+      }
+    },
     // async, so a request the contract refuses comes back as a rejected promise, not a throw.
     owed: async (input, options) =>
       post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, options?.signal),

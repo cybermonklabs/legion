@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -32,18 +35,76 @@ func firstAdmissionProject(t testing.TB, pool store.TxPool, project string) {
 	}
 }
 
-// applyRankedFact gives a committed fact the same separate reads as the daemon's reader.
+// applyRankedFact applies a committed fact as the daemon does and then settles every admission
+// among handlers as the daemon's timer and rank reader would (settleAdmission): the pass the fact
+// owes runs (intake.OwedPass), and the separate reads of the rank it asks for answer. So an
+// assertion of what the fact admitted holds the owed pass to what the fact's own pass decided. A
+// test that pins that a fact runs no pass applies it with applyUnsettled instead.
 func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) (intake.Result, error) {
 	t.Helper()
 	result, err := intake.ApplyFact(ctx, pool, source, id, fact, handlers...)
 	if err == nil && !store.CommitScoped(ctx) {
 		for _, h := range handlers {
 			if a, ok := h.(*Admission); ok {
-				drainRank(t, pool, a)
+				settleAdmission(t, pool, a)
 			}
 		}
 	}
 	return result, err
+}
+
+// applyUnsettled applies a committed fact as the daemon does and settles nothing after it: no
+// owed pass runs and no rank read answers, so a test reads what the fact's own transaction did.
+func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) {
+	t.Helper()
+	if _, err := intake.ApplyFact(context.Background(), pool, source, id, fact, handlers...); err != nil {
+		t.Fatalf("apply %s/%s: %v", source, id, err)
+	}
+}
+
+// settleAdmission runs what a owes once a fact has committed, as the daemon runs it with no other
+// fact arriving: the owed pass (settleOwedPasses) and the rank reads the passes ask for
+// (drainRank), until a owes neither.
+func settleAdmission(t testing.TB, pool store.TxPool, a *Admission) {
+	t.Helper()
+	for {
+		settleOwedPasses(t, pool, a)
+		drainRank(t, pool, a)
+		if owed, paid, _ := a.OwedPasses(); owed <= paid {
+			return
+		}
+	}
+}
+
+// owedPassDelivery numbers the owed passes the tests apply, so each has an event id of its own.
+var owedPassDelivery atomic.Uint64
+
+// settleOwedPasses applies intake.OwedPass while a owes a pass (Admission.OwedPasses), each from
+// the last pass a committed, as the daemon's timer applies it once the rest has passed, and
+// answers how many it applied. An owed pass pays what it read at its start, so one apply settles
+// every pass owed before it; a second is only for a count an owe raised after it began.
+func settleOwedPasses(t testing.TB, pool store.TxPool, a *Admission) int {
+	t.Helper()
+	for applied := 0; ; applied++ {
+		owed, paid, last := a.OwedPasses()
+		if owed <= paid {
+			return applied
+		}
+		if applied == 3 {
+			t.Fatalf("%d owed passes left the owed count %d above the count paid, %d", applied, owed, paid)
+		}
+		applyOwedPass(t, pool, a, last.Began)
+	}
+}
+
+// applyOwedPass applies one intake.OwedPass to a, as the daemon's timer applies it, measured from
+// the pass that began at since.
+func applyOwedPass(t testing.TB, pool store.TxPool, a *Admission, since time.Time) {
+	t.Helper()
+	id := fmt.Sprintf("owed-pass:%s:test:%d", a.project, owedPassDelivery.Add(1))
+	if _, err := intake.ApplyFact(context.Background(), pool, "owed-pass", id, intake.OwedPass{Since: since}, a); err != nil {
+		t.Fatalf("apply the owed pass %s: %v", id, err)
+	}
 }
 
 func drainRank(t testing.TB, pool store.TxPool, a *Admission) {
@@ -134,4 +195,52 @@ func buildTestRank(t testing.TB, pool store.TxPool, a *Admission, ask intake.Ran
 		t.Fatal(err)
 	}
 	return answer
+}
+
+// lineEntryOf is key's entry in the test project's waiting line, judged as waitingLine judges it,
+// and false where the line holds none.
+func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry, bool) {
+	t.Helper()
+	var found record.LineEntry
+	var stands bool
+	inTx(t, pool, func(tx pgx.Tx) {
+		records, ctx := record.NewStore(), context.Background()
+		issues, err := records.Issues(ctx, tx)
+		if err != nil {
+			t.Fatalf("list issues: %v", err)
+		}
+		slots, err := records.Slots(ctx, tx)
+		if err != nil {
+			t.Fatalf("list slots: %v", err)
+		}
+		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
+		if err != nil {
+			t.Fatalf("read the line facts: %v", err)
+		}
+		_, _, line, _, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, slots, facts, nil, time.Now())
+		if err != nil {
+			t.Fatalf("judge the waiting line: %v", err)
+		}
+		for _, entry := range line {
+			if entry.Issue.Key == key {
+				found, stands = entry, true
+			}
+		}
+	})
+	return found, stands
+}
+
+// assertStandsAs reads that key stands in the waiting line as kind, in part, holding a slot or
+// not as holds says: the place a row of the line's kinds is about, read before the pass that
+// promotes it.
+func assertStandsAs(t *testing.T, pool *pgxpool.Pool, key string, kind record.LineKind, part record.LinePart, holds bool) {
+	t.Helper()
+	entry, stands := lineEntryOf(t, pool, key)
+	if !stands {
+		t.Fatalf("%s stands nowhere in the waiting line %v, want it there as %s", key, waitingLine(t, pool, testProject, nil), kind)
+	}
+	if entry.Kind != kind || entry.Part != part || entry.Holds != holds {
+		t.Fatalf("%s stands in the line as %s in part %s holding a slot %t, want %s in part %s holding a slot %t",
+			key, entry.Kind, entry.Part, entry.Holds, kind, part, holds)
+	}
 }

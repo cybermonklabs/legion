@@ -3,14 +3,12 @@
 # renders the unanswered-root summary in this passage. The surrounding lines identify the
 # guide's sample; they are not separate renderer assertions.
 #
-# The check has two halves so a guide edit does not rebuild the command's tests.
 # cmd/legion's TestTheShippedWordsNameTheWaitingLineCount renders the summary for the sample's
-# one unanswered root and finds it below. internal/textcheck's
-# TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample holds the whole passage to the
-# guide, both as written and as rendered. A guide edit and this copy change together.
+# one unanswered root and finds it below. It checks this copy, not the guide.
 #
 # waiting_line_block_extract.txt separately quotes the sample's waiting-line block and its
-# alternatives, which the guide keeps in another passage.
+# alternatives, which the guide keeps in another passage. Update both copies when the sample
+# changes.
 # The format: the leading `#` lines are this header; below the blank line are the guide's
 # own bytes, indentation included.
 
