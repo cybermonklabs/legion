@@ -45,6 +45,8 @@ A row that counts admitted connections gives its connection the test's own give-
 The handshake can time out after the server admits CONNECT but before the client reads PONG.
 A row that reads exactly one reconnect, or holds a handshake, gives its connection the test's own give-up with `testnats.OwnConnectTimeout` for an existing connection, `WithConnectTimeout` for a bus client's first and fresh recovery or replacement connections, or `nats.Timeout(UntilGiveUp(t))` when creating a raw connection.
 `WithConnectTimeout` also sets the direct and SOCKS5 dial bounds and applies to `Dial`; a shorter caller deadline still wins.
+Set `WithConnectTimeout` before constructing the client or calling `Dial` to own the initial direct or SOCKS5 dial and handshake.
+`testnats.OwnConnectTimeout` changes only later handshake attempts on an existing connection.
 The stopped-dial row, `TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError`, sets `WithConnectTimeout` to its give-up and always awaits the abandoned connection's close callbacks before reading its error log.
 
 No option sets the flush of a subscription's drain: nats.go's `checkDrained` flushes with its own fixed 10 s (`nc.Flush()`, nats.go v1.55.0 `nats.go:5516` and `:6162-6164`).

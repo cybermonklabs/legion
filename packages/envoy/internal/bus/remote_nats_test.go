@@ -188,8 +188,8 @@ func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 // connect goes through the proxy: while each connection is up the proxy relays exactly one open
 // tunnel, of a request it received since that connect began, and none once it is closed; every
 // request names the server as its URL spells it; and from a connect's return to its close the
-// proxy receives no request. The row counts open tunnels and not requests, since a 5 s bound of the
-// real clock can add a request on correct code (waitForTunnels says why it cannot change an open
+// proxy receives no request. The row counts open tunnels and not requests, since a failed dial or
+// handshake can add a request on correct code (waitForTunnels says why it cannot change an open
 // tunnel), so a client that hands the proxy a request it does not need, drops it at once and
 // connects over the next passes the row, as a correct retry does.
 func TestASetProxyIsRemoteReach(t *testing.T) {
@@ -203,7 +203,7 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 	// the row.
 	connects := map[string]func(environment func(string) (string, bool), up func()) error{
 		"Connect": func(environment func(string) (string, bool), up func()) error {
-			client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
+			client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment), bus.WithConnectTimeout(bus.UntilGiveUp(t)))...)
 			if err == nil {
 				defer client.Close()
 				up()
@@ -211,7 +211,7 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 			return err
 		},
 		"ConnectOwningStream": func(environment func(string) (string, bool), up func()) error {
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment), bus.WithConnectTimeout(bus.UntilGiveUp(t)))...)
 			if err == nil {
 				defer client.Close()
 				up()
@@ -219,7 +219,7 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 			return err
 		},
 		"Dial": func(environment func(string) (string, bool), up func()) error {
-			conn, err := bus.Dial("proxied", []string{uri}, environment)
+			conn, err := bus.Dial("proxied", []string{uri}, environment, bus.WithConnectTimeout(bus.UntilGiveUp(t)))
 			if err == nil {
 				defer conn.Close()
 				up()
