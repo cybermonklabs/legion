@@ -148,11 +148,12 @@ A restore on a standalone server can keep the snapshot's `Created`, and its stre
 The role claim
 watcher reads its bucket in full again for a repair only: every 65 seconds, and at once after a
 resumed read of the role claims completes, the copy's check (`store.Registry.StartRoleCopyCheck`,
-`checkRoleCopy` in `internal/store/role_claim_repair.go`, started beside the role claim reaper)
+`checkRoleCopy` in `internal/store/role_claim_repair.go`)
 reads the bucket's stream and scans its records' metadata, values left out, and asks for a whole
 read only where the copy differs from the bucket; and the watcher reads in full on its own once
 its copy, still following, has stayed behind the last sequence a stream probe found for 30
 seconds (`kvwatch.WithMissedChangeRead`, `roleMissedChangeBound`).
+The listener starts the check after the interest and role claim cache warm-up, before the session warm-ups and durable binding.
 A check whose attempt fails or runs past its 10-second deadline is tried again 5 seconds later.
 A whole read, by the same
 rules, repairs both directions of its copy: it puts back a claim the copy lost and takes out one

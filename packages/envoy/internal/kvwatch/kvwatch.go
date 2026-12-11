@@ -1415,14 +1415,6 @@ func (w *Watcher) current(generation uint64) bool {
 	return generation == w.generation
 }
 
-// applies reports whether a record generation's watcher delivered may reach the cache: generation
-// is still the current watcher's, and its revision space has not ended (resetPending).
-func (w *Watcher) applies(generation uint64) bool {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	return generation == w.generation && !w.resetPending
-}
-
 func (w *Watcher) signalReady() {
 	w.readyOnce.Do(func() { close(w.ready) })
 }

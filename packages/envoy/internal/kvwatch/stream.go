@@ -158,7 +158,7 @@ func (w *Watcher) confirmStream(generation uint64) streamCheck {
 	gone := errors.Is(err, nats.ErrStreamNotFound)
 	w.mu.Lock()
 	// The read ends under the lock its finding is recorded under: a record that waited for it reads
-	// the watcher's state under mu before it is applied (applies), so it sees that finding.
+	// the watcher's state under mu before it is applied (appliesAs), so it sees that finding.
 	w.confirming--
 	w.attemptedAt = w.now()
 	if w.confirming == 0 {

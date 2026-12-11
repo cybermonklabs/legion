@@ -115,7 +115,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The refill live proof (.github/ci-notes/ci.md#what-the-refill-live-proof-shows).
+  # The refill live proof (packages/envoy/scripts/README.md#e2e-refillsh).
   envoy-refill:
     if: inputs.job == 'envoy-refill'
     runs-on: ubuntu-24.04-arm

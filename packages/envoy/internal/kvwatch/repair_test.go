@@ -362,7 +362,7 @@ func TestAWaitARepairClearedReportsNotTheNextStop(t *testing.T) {
 		t.Fatalf("rewatch: %v", err)
 	}
 	// The replacement's read completes, its stream confirmed, while the bucket still exists: a
-	// delete during that confirmation would make it arm a re-read of its own (rereadDelay), a wait
+	// delete during that confirmation would make it arm a re-read of its own (RereadDelay), a wait
 	// neither stop armed. WaitComplete would not do here: the copy stays servable through its
 	// stale episode, so it can answer before the replacement's read has completed.
 	eventually(t, "the replacement's read to complete", w.Following)

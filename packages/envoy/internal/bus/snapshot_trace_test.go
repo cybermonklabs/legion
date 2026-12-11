@@ -16,8 +16,8 @@ import (
 
 func snapshotBucket(t *testing.T, uri string, bucket string) KeyValue {
 	t.Helper()
-	conn := testnats.Connect(t, uri)
-	t.Cleanup(conn.Close)
+	client := serverClient(t, uri, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	conn := client.Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
@@ -163,8 +163,12 @@ func TestSnapshotAuthorityModesAndExactBracketRange(t *testing.T) {
 func TestSettledClusteredR1SnapshotCertifiesWithoutRaftTenure(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	conn := testnats.Connect(t, cluster.URL())
-	t.Cleanup(conn.Close)
+	var options []ConnectOption
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		options = append(options, WithBucketReadTimeout(time.Until(end)))
+	}
+	client := serverClient(t, cluster.URL(), options...)
+	conn := client.Connection()
 	raw := cluster.CreateKeyValue(t, conn, &nats.KeyValueConfig{Bucket: "snapshot_R1", Replicas: 1})
 	kv, err := OpenKeyValue(testwait.Context(t), conn, mustSnapshotJS(t, conn), raw.Bucket())
 	if err != nil {

@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
@@ -448,15 +449,13 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 // DefaultSubPendingBytesLimit, 500,000 messages and 64 MiB), so nats.go drops none as a slow
 // consumer.
 //
-// The read under test, the Rewatch's watch on a connection of the row's own, waits on four things
-// in turn: the server's answer to the watch's create, which nats.go waits 5 s for (the JetStream
-// request wait, bus.KeyValue.WatchKeys); each release of the stand-in; the end of its scan,
-// nats.go's nil after the last record; then its read of the bucket's stream, which the watcher
-// makes once the scan has ended (kvwatch's completeRead) and waits 10 s for (bus.RequestTimeout).
-// Both limits run on the machine's clock, the second since no bus client owns the connection, and
-// no hold falls in front of either answer: the create has been answered before the watch installs
-// the read, and the stream read is sent only once the scan has ended. The row's waits name these
-// in turn. The scan's idle wait (kvwatch.ScanIdleTimeout, 10 s) is held as well: the registry's
+// The Rewatch's read waits for the server's create answer, each release of the stand-in, its scan's
+// end (nats.go's nil after the last record), then its confirming read of the bucket's stream.
+// The owning bus client holds the clock for its create wait and stream-read bound (bustest.HeldClient).
+// Its requests wait until the shared give-up. No hold falls before either answer:
+// the create is answered before the watch installs the read, and the stream read follows the scan's end.
+// The row's waits name these in turn.
+// The scan's idle wait (kvwatch.ScanIdleTimeout, 10 s) is held as well: the registry's
 // role watch arms it through a watcherWaits the row never fires (kvwatch.WithScanIdleAfterFunc). A
 // hold does not count toward that wait, since the watcher takes an entry as the scan's last from
 // the moment the stand-in returns, but a scan whose records stopped coming would time out, and the
@@ -477,12 +476,12 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 // cannot hang on that read: the watcher calls the stand-in outside its applyMu, and the Rewatch's
 // stop of the previous watcher unsubscribes it without reading its updates (kvwatch's consume,
 // watch and subscription.stop). The watcher arms no stream probe (kvwatch.WithStreamProbeInterval),
-// which would find the recreated bucket within 2 s and read it, and its scheduled read, due a
-// minute after each read that completed (kvwatch.WithScheduledRead), is kept on kvwatchtest.Waits
-// and never fired (kvwatch.WithAfterFunc). Waits hands the watcher's shorter waits to
-// time.AfterFunc, and with the stream probe off a re-read's is the one left, which the old watcher
-// does not arm once its read has completed and nothing more is delivered to it. A scan's idle wait
-// never reaches Waits: the role watch arms it through the row's watcherWaits (above).
+// which would find the recreated bucket within 2 s and read it. Role claims have no scheduled whole
+// read. The watcher's long waits stay on kvwatchtest.Waits and are never fired
+// (kvwatch.WithAfterFunc). Waits hands the watcher's shorter waits to time.AfterFunc.
+// With the stream probe off, a re-read's is the one left, which the old watcher does not arm once
+// its read has completed and nothing more is delivered to it. A scan's idle wait never reaches
+// Waits: the role watch arms it through the row's watcherWaits (above).
 // setupSessionsTest's own registry is ended first (store.Registry.EndWatch), which unsubscribes its
 // watchers and deletes their consumers, so nats.go makes no consumer again for its role claim
 // watcher once the bucket is deleted, and the role stream carries no consumer but the old watcher's
@@ -510,15 +509,14 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	// The session rows and the interest rows are setupSessionsTest's. Its registry's watchers are
 	// ended at once (store.Registry.EndWatch), and nothing reads that registry again. The routes
 	// read a registry of the test's own on the same account, whose role claim watcher arms no
-	// stream probe, keeps its scheduled read on reads and its scans' idle waits on idleWaits, none
+	// stream probe, keeps its long waits on reads and its scans' idle waits on idleWaits, none
 	// of them fired, hands the read of each entry of a scan to applies before it applies the entry,
 	// and whose first read of the interest bucket takes both rows into its copy.
 	seeding, sessions := setupSessionsTest(t,
 		map[string][]string{holder: nil, target: nil},
 		[]string{holder, target})
 	seeding.EndWatch(testwait.Context(t))
-	rewatchConn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(rewatchConn.Close)
+	rewatchConn := bustest.HeldClient(t, testnats.URL(t)).Connection()
 	applies := newApplyHolds(t, 1, entries-1)
 	reads, idleWaits := &kvwatchtest.Waits{}, &watcherWaits{}
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),

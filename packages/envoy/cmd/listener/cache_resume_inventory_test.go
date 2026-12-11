@@ -273,8 +273,9 @@ func requireMarkerPurgeInventory(t *testing.T) {
 	t.Helper()
 	rows := []markerPurgeRow{
 		{"internal/store/interest_markers.go markerCollector.pass PurgeStream", bus.InterestBucket, "internal/store", "interestMarkerPurgeAge"},
-		// One send site implements both the role floor and sequence-bounded subject forms.
+		// The role collector's seam and raw send each cover both floor and sequence-bounded subject forms.
 		{"internal/store/role_markers.go markerCollector.purgeRoleMarkers PurgeStream", bus.RoleClaimBucket, "internal/store", "roleMarkerPurgeAge"},
+		{"internal/store/role_markers.go requestMarkerPurge RequestWithContext", bus.RoleClaimBucket, "internal/store", "roleMarkerPurgeAge"},
 		{"internal/kvchunk/markers.go PurgeMarkers Purge", bus.KnownSessionBucket, "internal/kvchunk", "MarkerGrace"},
 		{"internal/session/known_chunks.go KnownSessions.purgeChunkMarkers PurgeMarkers", bus.KnownSessionBucket, "internal/kvchunk", "MarkerGrace"},
 		{"internal/bus/stream.go purgeLegacyRoleMessages PurgeStream", "", "", ""},
@@ -292,15 +293,48 @@ func requireMarkerPurgeInventory(t *testing.T) {
 		}
 		for _, file := range files {
 			for _, decl := range file.Decls {
+				// Raw sends use a literal subject or literal-prefix concatenation, directly or
+				// through one local assignment. No other subject construction is resolved here.
+				subjects := map[string]ast.Expr{}
 				ast.Inspect(decl, func(node ast.Node) bool {
+					if assign, ok := node.(*ast.AssignStmt); ok && len(assign.Lhs) == 1 && len(assign.Rhs) == 1 {
+						if name, ok := assign.Lhs[0].(*ast.Ident); ok {
+							subjects[name.Name] = assign.Rhs[0]
+						}
+					}
 					call, ok := node.(*ast.CallExpr)
 					if !ok {
 						return true
 					}
 					selector, ok := call.Fun.(*ast.SelectorExpr)
-					if ok && slices.Contains([]string{"PurgeStream", "Purge", "PurgeMarkers"}, selector.Sel.Name) {
-						found = append(found, cacheSourceSite(positions, file, decl)+" "+selector.Sel.Name)
+					if !ok {
+						return true
 					}
+					switch selector.Sel.Name {
+					case "PurgeStream", "Purge", "PurgeMarkers":
+					case "RequestWithContext":
+						if len(call.Args) < 2 {
+							return true
+						}
+						subject := call.Args[1]
+						if name, ok := subject.(*ast.Ident); ok {
+							subject = subjects[name.Name]
+						}
+						if joined, ok := subject.(*ast.BinaryExpr); ok && joined.Op == token.ADD {
+							subject = joined.X
+						}
+						literal, ok := subject.(*ast.BasicLit)
+						if !ok || literal.Kind != token.STRING {
+							return true
+						}
+						prefix, err := strconv.Unquote(literal.Value)
+						if err != nil || !strings.HasPrefix(prefix, "$JS.API.STREAM.PURGE.") {
+							return true
+						}
+					default:
+						return true
+					}
+					found = append(found, cacheSourceSite(positions, file, decl)+" "+selector.Sel.Name)
 					return true
 				})
 			}

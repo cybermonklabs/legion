@@ -22,6 +22,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -577,18 +578,14 @@ func newRollbackRigWith(t *testing.T, setup rollbackSetup, steps ...watchStep) *
 	return r
 }
 
-// reconnectingConn is a connection named for the test and role that reconnects forever, every
-// rollbackReconnectWait: testnats.Connect's never reconnects, and the cut restarts the server,
-// which the watcher's subscription and the test's own must outlive, as the listener's connection
-// outlives it (bus.Connect). The server is the row's own, so no other test meets the connection.
+// reconnectingConn belongs to a bus client named for the test and role. It reconnects forever,
+// every rollbackReconnectWait, so the watcher's subscription and the test's own outlive the cut's
+// server restart. The client keeps the wall clock and waits for answers until the shared give-up.
+// The server is the row's own, so no other test meets the connection.
 func reconnectingConn(t *testing.T, uri, role string) *natsgo.Conn {
 	t.Helper()
-	conn, err := natsgo.Connect(uri, natsgo.Name(t.Name()+" "+role), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(rollbackReconnectWait))
-	if err != nil {
-		t.Fatalf("connect the %s connection: %v", role, err)
-	}
-	t.Cleanup(conn.Close)
-	return conn
+	return bustest.Client(t, uri, bustest.AnsweredOnTheWallClock(t,
+		bus.WithName(t.Name()+" "+role), bus.WithReconnectWait(rollbackReconnectWait))...).Connection()
 }
 
 // rollBack takes the bucket's stream back to its restoredRevision-th record under the same creation
@@ -3289,8 +3286,7 @@ func (s groupedStream) CachedInfo() *jetstream.StreamInfo {
 func clusterBucket(t *testing.T, keys ...string) (*testnats.Cluster, *natsgo.Conn, bus.KeyValue) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	conn := testnats.Connect(t, cluster.URL())
-	t.Cleanup(conn.Close)
+	conn := bustest.Client(t, cluster.URL(), bustest.AnsweredOnTheWallClock(t)...).Connection()
 	kv := wrap(t, conn, cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: testBucketName, Replicas: 3}))
 	for _, key := range keys {
 		if _, err := kv.Put(key, []byte(key)); err != nil {

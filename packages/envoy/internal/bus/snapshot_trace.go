@@ -138,7 +138,7 @@ func (t *SnapshotTrace) sentRequest(now func() time.Time, subject string, payloa
 		}
 		return
 	}
-	if _, ok := createdStream(subject); !ok {
+	if !createdStream(subject) {
 		return
 	}
 	t.creates++
@@ -252,14 +252,14 @@ func (w *snapshotWatcher) Stop() error {
 	return w.KeyWatcher.Stop()
 }
 
-func createdStream(subject string) (string, bool) {
+func createdStream(subject string) bool {
 	for _, marker := range [...]string{".CONSUMER.CREATE.", ".CONSUMER.DURABLE.CREATE."} {
 		if at := strings.Index(subject, marker); at >= 0 {
 			stream, _, _ := strings.Cut(subject[at+len(marker):], ".")
-			return stream, stream != ""
+			return stream != ""
 		}
 	}
-	return "", false
+	return false
 }
 
 func placementOf(payload []byte) (ConsumerPlacement, bool) {

@@ -163,7 +163,7 @@ func (w *Watcher) certify(run context.Context, kv bus.KeyValue, s *setup, first 
 	}
 	kept = first
 	creates := 1
-	if !first.certified() && !wentBack && w.resumeAge > 0 {
+	if !first.certified() && !wentBack {
 		kept, creates = c.again(first)
 	}
 	if s.budget.Err() != nil && kept.certified() {

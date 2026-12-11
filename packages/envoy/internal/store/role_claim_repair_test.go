@@ -2535,33 +2535,9 @@ func TestACompletedResumedRoleReadRunsOneCheckAtOnce(t *testing.T) {
 func holdRoleWatcherLost(t *testing.T, rig *repairRig) *testnats.ConsumerHold {
 	t.Helper()
 	rig.caughtUp()
-	const stream = "KV_" + bus.RoleClaimBucket
 	admin := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(admin.Close)
-	js, err := jetstream.New(admin)
-	if err != nil {
-		t.Fatalf("admin JetStream: %v", err)
-	}
-	consumer := testwait.Until(t, "the role claim watcher's consumer to report every record delivered", func() (string, bool) {
-		s, err := js.Stream(t.Context(), stream)
-		if err != nil {
-			return "", false
-		}
-		last := s.CachedInfo().State.LastSeq
-		lister := s.ListConsumers(t.Context())
-		var found []*jetstream.ConsumerInfo
-		for info := range lister.Info() {
-			found = append(found, info)
-		}
-		if len(found) != 1 {
-			return "", false
-		}
-		return found[0].Name, found[0].Delivered.Stream == last && found[0].NumPending == 0
-	})
-	if err := rig.conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the registry's connection: %v", err)
-	}
-	return testnats.HoldConsumerLost(t, admin, stream, consumer)
+	return holdRoleWatcherLostOn(t, rig, admin)
 }
 
 // A missed change starts one whole read: the role claim watcher's consumer is lost and held so, so
@@ -2724,12 +2700,8 @@ func newRoleRollbackRig(t *testing.T, options ...OpenOption) *roleRollbackRig {
 	t.Helper()
 	server, uri := testnats.Start(t)
 	connect := func(role string) *natsgo.Conn {
-		conn, err := natsgo.Connect(uri, natsgo.Name(t.Name()+" "+role), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(10*time.Millisecond))
-		if err != nil {
-			t.Fatalf("connect the %s connection: %v", role, err)
-		}
-		t.Cleanup(conn.Close)
-		return conn
+		return bustest.Client(t, uri, bustest.AnsweredOnTheWallClock(t,
+			bus.WithName(t.Name()+" "+role), bus.WithReconnectWait(10*time.Millisecond))...).Connection()
 	}
 	admin, conn := connect("test"), connect("registry")
 	js, err := admin.JetStream(testnats.MaxWait(t))
