@@ -680,13 +680,8 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	// query's membership filter. Neither can use the single-priority statement.
 	if inSQL && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
 		// The decoder records only the keys the request gave, including false and empty values.
-		// A request the decoder did not read takes the general statement.
-		decoded, read := decodedV2(r)
-		priority, onePriority := "", false
-		if read {
-			priority, onePriority = priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances)
-		}
-		if onePriority {
+		decoded, _ := decodedV2(r)
+		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
 			if source, served := s.priorityPageSource(r.Context()); served {
 				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})
 				if !ok {
