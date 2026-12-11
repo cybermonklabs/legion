@@ -8,6 +8,8 @@ import { Time } from "./forms/Time";
 import type { KindValue, PersonValue, PriorityValue, StatusValue, TimeValue } from "./forms/types";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./Menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "./Popover";
+import { useTooltips } from "./surface";
+import { Tooltip } from "./Tooltip";
 
 /** The sheet's seven places, in its order. */
 export const CARD_HEADER_PLACES = [
@@ -58,6 +60,9 @@ export interface CardHeaderButtonAction {
   readonly pending?: boolean;
   readonly refused?: string | boolean;
   readonly held?: string | boolean;
+  readonly pressed?: boolean;
+  readonly tooltip?: string;
+  readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
   readonly onPress: () => void;
 }
 
@@ -87,6 +92,8 @@ export interface CardHeaderStatusMessage {
   readonly tone?: CardHeaderStatusTone;
   readonly detail?: string;
   readonly action?: CardHeaderButtonAction;
+  readonly testId?: string;
+  readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
 }
 
 /** The status place's three subplaces: the record state, the wording or rewrite state, and the
@@ -140,25 +147,29 @@ const MORE_GLYPH = "M3.5 8h.1M8 8h.1M12.5 8h.1";
 const DETAIL_GLYPH = "M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12ZM8 7.5V11M8 5v.1";
 
 function ButtonAct({ action }: { action: CardHeaderButtonAction }) {
+  const tooltips = useTooltips();
   const shared = {
+    ...action.dataAttributes,
     variant: action.variant ?? "ghost",
     pending: action.pending,
     refused: action.refused,
     held: action.held,
+    "aria-pressed": action.pressed,
+    "aria-description": tooltips ? undefined : action.tooltip,
     onPress: action.onPress,
   };
-  if (action.iconOnly && action.glyph !== undefined)
-    return (
+  const button =
+    action.iconOnly && action.glyph !== undefined ? (
       <Button {...shared} iconOnly aria-label={action.label}>
         <Glyph path={action.glyph} />
       </Button>
+    ) : (
+      <Button {...shared}>
+        {action.glyph !== undefined && <Glyph path={action.glyph} />}
+        {action.label}
+      </Button>
     );
-  return (
-    <Button {...shared}>
-      {action.glyph !== undefined && <Glyph path={action.glyph} />}
-      {action.label}
-    </Button>
-  );
+  return <Tooltip content={action.tooltip}>{button}</Tooltip>;
 }
 
 function MenuAct({ action }: { action: CardHeaderMenuAction }) {
@@ -197,7 +208,13 @@ export function HeaderActions({ actions }: { readonly actions: readonly CardHead
 export function HeaderStatusMessage({ message }: { readonly message: CardHeaderStatusMessage }) {
   return (
     <>
-      <span className={`type-meta ${TONE_CLASS[message.tone ?? "muted"]}`}>{message.word}</span>
+      <span
+        {...message.dataAttributes}
+        data-testid={message.testId}
+        className={`type-meta ${TONE_CLASS[message.tone ?? "muted"]}`}
+      >
+        {message.word}
+      </span>
       {message.detail !== undefined && (
         <Popover>
           <PopoverTrigger aria-label={`Details: ${message.word}`}>

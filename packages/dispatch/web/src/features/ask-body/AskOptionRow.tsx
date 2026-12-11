@@ -1,3 +1,4 @@
+import { Checkbox, Radio } from "@legion/design";
 import {
   cardHoverBorder,
   selectedCardBg,
@@ -13,10 +14,8 @@ import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
 
-/** The shape of an option's row, whichever palette draws it. One line of `text-sm` (20 px) and
- *  12 px above and below it is the 44 px tap target, so a one-line option sits centred in its
- *  row; the mark beside it is centred on that first line. */
-const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg border px-3 py-3 text-sm leading-5";
+/** Each choice keeps its mark beside the complete label and description in one tap target. */
+const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-control border px-3 py-3 type-body";
 
 /**
  * The colours of an option's row by the palette its host hands (`AskPalette`), as
@@ -78,7 +77,7 @@ function OptionText({
         })}
       </span>
       {option.description === undefined ? null : (
-        <span className={`mt-0.5 block text-sm ${tones.description}`}>
+        <span className={`mt-1 block type-body ${tones.description}`}>
           {renderText({
             markdown: option.description,
             source,
@@ -127,17 +126,29 @@ export function AskChoiceRow({
   // A chosen option takes the same border and fill the recorded answer shows afterwards, so
   // choosing and having chosen read alike.
   return (
-    <label className={`${ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`}>
-      <input
-        className="mt-0.5 size-4 shrink-0"
-        checked={checked}
-        data-ask-option={hotkey ? "" : undefined}
-        name={name}
-        onChange={onChange}
-        type={multiple ? "checkbox" : "radio"}
-      />
-      <OptionText option={option} palette={palette} renderText={renderText} source={source} />
-    </label>
+    <div
+      className={`${ROW_SHAPE} [&>span]:w-full [&_label]:min-w-0 [&_label]:flex-1 ${checked ? tones.chosen : tones.choice} ${className}`}
+    >
+      {multiple ? (
+        <Checkbox
+          checked={checked}
+          data-ask-option={hotkey ? "" : undefined}
+          label={
+            <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+          }
+          name={name}
+          onCheckedChange={onChange}
+        />
+      ) : (
+        <Radio
+          data-ask-option={hotkey ? "" : undefined}
+          label={
+            <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+          }
+          value={option.label}
+        />
+      )}
+    </div>
   );
 }
 

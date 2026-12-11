@@ -1,5 +1,5 @@
+import { Button, Tooltip } from "@legion/design";
 import { ChevronIcon, DisclosureToggle } from "@legion/design/components/DisclosureToggle";
-import { useTooltips } from "@legion/design/components/surface";
 import { dangerText, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
@@ -72,7 +72,7 @@ function ApprovedChangeView({
   );
   if (compared === "failed") {
     return (
-      <p className={`text-sm ${tones.failed}`} {...marks?.pageChrome}>
+      <p className={`type-body ${tones.failed}`} {...marks?.pageChrome}>
         {ASK_APPROVAL_WORDS.diff_failed}
       </p>
     );
@@ -89,7 +89,7 @@ function ApprovedChangeView({
     );
   }
   return (
-    <p className={`text-sm ${tones.quiet}`} {...marks?.pageChrome}>
+    <p className={`type-body ${tones.quiet}`} {...marks?.pageChrome}>
       {ASK_APPROVAL_WORDS.diff_loading}
     </p>
   );
@@ -122,7 +122,6 @@ export function EarlierApproval({
   palette?: AskPalette;
 }): ReactNode {
   const [diffOpen, setDiffOpen] = useState(false);
-  const tooltips = useTooltips();
   const tones = TONES[palette];
   const { approved } = approval;
   if (approved === undefined) {
@@ -130,32 +129,30 @@ export function EarlierApproval({
   }
   const label = diffOpen ? ASK_APPROVAL_WORDS.hide_diff : ASK_APPROVAL_WORDS.show_diff;
   return (
-    <div className={`mt-1 text-xs ${tones.quiet}`}>
+    <div className={`mt-1 type-meta ${tones.quiet}`}>
       <p {...marks?.pageChrome}>
         {`${ASK_APPROVAL_WORDS.approved.at_version} `}
         {authored(marks, approved.version)}
         {` ${ASK_APPROVAL_WORDS.approved.on}`}{" "}
-        <time
-          dateTime={approved.at}
-          title={tooltips ? approved.at : undefined}
-          {...marks?.authorText}
-        >
-          {approved.at.slice(0, 10)}
-        </time>{" "}
+        <Tooltip content={approved.at}>
+          <time dateTime={approved.at} tabIndex={0} {...marks?.authorText}>
+            {approved.at.slice(0, 10)}
+          </time>
+        </Tooltip>{" "}
         {`${ASK_APPROVAL_WORDS.approved.by} `}
         <AskAgent actor={approved.by} agentNames={agentNames} inline marks={marks} />
       </p>
       {palette === "page" ? (
-        <button
+        <Button
           aria-expanded={diffOpen}
-          className={`flex min-h-11 items-center gap-1 text-sm font-medium ${tones.quiet}`}
-          onClick={() => setDiffOpen((open) => !open)}
-          type="button"
+          className={`flex min-h-11 items-center gap-1 type-body font-medium ${tones.quiet}`}
+          onPress={() => setDiffOpen((open) => !open)}
+          variant="ghost"
           {...marks?.pageChrome}
         >
           {label}
           <ChevronIcon expanded={diffOpen} />
-        </button>
+        </Button>
       ) : (
         ownPart(
           marks,

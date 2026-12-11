@@ -99,7 +99,7 @@ export function AskAnchorHeader({
           className={
             tone === "success"
               ? `mb-2 font-medium ${tones.link}`
-              : `mb-2 text-sm font-medium ${tones.link}`
+              : `mb-2 type-body font-medium ${tones.link}`
           }
           {...marks?.authorText}
         >

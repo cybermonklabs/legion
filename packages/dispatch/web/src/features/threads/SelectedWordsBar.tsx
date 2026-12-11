@@ -4,6 +4,7 @@
 // wherever the text has a reply box, and Define (`d`) where the text offers it (an ask's words),
 // each with its key beside its name. Mounted once, by the shell: each text records what it does
 // with a selection of its words (`useQuoteTarget`), and the bar asks the one holding the selection.
+import { Button } from "@legion/design";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -112,19 +113,20 @@ function BarButton({
   touch: boolean;
 }): ReactNode {
   return (
-    <button
-      className={`flex items-center gap-1.5 rounded-full ${touch ? "min-h-11 px-3.5 text-sm" : "px-1.5 py-0.5"} ${selectionBarButtonHoverBg}`}
+    <Button
+      className={`flex items-center gap-2 rounded-full ${touch ? "min-h-11 px-4 type-body" : "px-2 py-1"} ${selectionBarButtonHoverBg}`}
       data-selection-action={label}
-      onClick={onPress}
+      onPress={onPress}
+      variant="ghost"
       type="button"
     >
       {label}
       <kbd
-        className={`min-w-[18px] rounded px-1 text-center font-mono text-xs leading-4 font-medium ${selectionBarKey}`}
+        className={`min-w-4 rounded-control px-1 text-center font-mono type-meta font-medium ${selectionBarKey}`}
       >
         {hotkey}
       </kbd>
-    </button>
+    </Button>
   );
 }
 
@@ -196,11 +198,7 @@ export function SelectedWordsBar(): ReactNode {
       aria-label="Selected words"
       // On a touch screen the bar docks at the foot of the screen, clear of the browser's own
       // selection menu, as the document's does.
-      className={`fixed z-[190] flex items-center gap-1.5 rounded-full border px-2 py-1.5 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
-        touch
-          ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 max-w-[calc(100vw-24px)] -translate-x-1/2"
-          : ""
-      }`}
+      className={`fixed z-popup flex items-center gap-2 rounded-full border px-2 py-2 type-meta ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${touch ? "design-safe-bottom inset-x-3 bottom-3 mx-auto w-fit max-w-full" : ""}`}
       data-selection-bar=""
       // A press on the bar must not take the reader's selection, which its actions read.
       onPointerDown={(event) => event.preventDefault()}

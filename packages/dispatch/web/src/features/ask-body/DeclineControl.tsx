@@ -1,8 +1,7 @@
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { heldPress } from "@legion/design/components/held-press";
-import { useDialog } from "@legion/design/shell/useDialog";
-import { backdrop40, focusBorder, primaryButtonDisabled } from "@legion/design/theme/classes";
+import { Button, Dialog, DialogDescription, DialogPopup, DialogTitle } from "@legion/design";
+import { focusBorder, primaryButtonDisabled } from "@legion/design/theme/classes";
 import {
   card,
   dangerText,
@@ -57,7 +56,6 @@ import { type AskPalette, authored, type TextMarks } from "./ask-text";
  */
 const TONES = {
   main: {
-    backdrop: backdrop40,
     cancel: `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`,
     count: textMutedOnSurface,
     decline: `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
@@ -69,16 +67,15 @@ const TONES = {
     label: undefined,
   },
   page: {
-    backdrop: "bg-icon-rail/40",
     cancel: `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
     count: pageQuietText,
-    decline: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
+    decline: `${pageInkFill} refused:cursor-not-allowed refused:bg-surface-hover refused:text-text-muted`,
     dialog: `${pageHairBorder} ${pagePaperBg}`,
     explained: pageMutedText,
     failed: pageFailedText,
     field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
     heading: pageInkText,
-    label: `block text-sm font-medium ${pageMutedText}`,
+    label: `block type-body font-medium ${pageMutedText}`,
   },
 } as const;
 
@@ -147,97 +144,90 @@ function DeclineDialog({
   // The dialog moves the focus into the box it opens over, which the field hands back as its
   // own element (`MentionFieldHandle`).
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  // Every way out of the dialog is this one: Cancel, Escape (`useDialog`) and the backdrop. While
-  // the decline is out it closes nothing, as the held Cancel button refuses to: the dialog shows
-  // the refusal that may follow over the note it keeps, and outside an Inbox it is the one
-  // surface that refusal is shown on.
+  // Every way out is held while saving, so a refusal remains over the note it explains.
   const close = () => {
     if (!saving) onClose();
   };
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: textareaRef,
-    onClose: close,
-    open: true,
-  });
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
   // One answer for both ways out of this box, the button and Ctrl/Cmd+Enter: a decline is sent
   // while none is out and the note is within the bound a pick may have carried it past.
   const canSend = !saving && left >= 0;
 
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${tones.backdrop}`} onClick={close} />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        <div
-          aria-label={ASK_DECLINE_WORDS.decline}
-          aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${tones.dialog}`}
-          ref={dialog.containerRef}
-          role="dialog"
-          {...marks?.authorText}
-        >
-          <h2 className={`text-sm font-semibold ${tones.heading}`} {...marks?.pageChrome}>
-            {ASK_DECLINE_WORDS.decline}
-          </h2>
-          <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
-            {ASK_DECLINE_WORDS.explained}
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !saving) onClose();
+      }}
+    >
+      <DialogPopup
+        aria-label={ASK_DECLINE_WORDS.decline}
+        className={`w-full max-w-sm space-y-3 border p-4 ${tones.dialog}`}
+        initialFocus={textareaRef}
+        {...marks?.authorText}
+      >
+        <DialogTitle className={tones.heading} {...marks?.pageChrome}>
+          {ASK_DECLINE_WORDS.decline}
+        </DialogTitle>
+        <DialogDescription className={tones.explained} {...marks?.pageChrome}>
+          {ASK_DECLINE_WORDS.explained}
+        </DialogDescription>
+        <MentionField
+          body={note}
+          className="type-body"
+          describedBy={[countId]}
+          fieldClassName={tones.field}
+          fieldRef={(handle) => {
+            textareaRef.current = handle?.textarea() ?? null;
+          }}
+          held={saving}
+          issueKey={issueKey}
+          label={ASK_DECLINE_WORDS.note}
+          labelClassName={tones.label}
+          maxLength={DISPATCH_EVENT_BODY_MAX}
+          onChange={(change) => setNote(change.body)}
+          onKeyDown={(event) =>
+            submitOnModifiedEnter(event, {
+              onFormlessSubmit: () => {
+                if (canSend) onSubmit(note.trim());
+              },
+            })
+          }
+          project={project}
+          writing={dispatchWritingBox("ask-decline-note", "ask-decline")}
+        />
+        <p className={`type-meta ${tones.count}`} id={countId} {...marks?.pageChrome}>
+          {authored(marks, left)}{" "}
+          {left === 1 ? ASK_DECLINE_WORDS.character : ASK_DECLINE_WORDS.characters}
+          {` ${ASK_DECLINE_WORDS.left}`}
+        </p>
+        {error === null ? null : (
+          <p className={`type-body ${tones.failed}`} role="alert">
+            {declineRefusal(error)}
           </p>
-          <MentionField
-            body={note}
-            className="text-sm"
-            describedBy={[countId]}
-            fieldClassName={tones.field}
-            fieldRef={(handle) => {
-              textareaRef.current = handle?.textarea() ?? null;
-            }}
+        )}
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            className={`rounded-control border px-3 py-2 type-body font-medium ${tones.cancel}`}
             held={saving}
-            issueKey={issueKey}
-            label={ASK_DECLINE_WORDS.note}
-            labelClassName={tones.label}
-            maxLength={DISPATCH_EVENT_BODY_MAX}
-            onChange={(change) => setNote(change.body)}
-            onKeyDown={(event) =>
-              submitOnModifiedEnter(event, {
-                onFormlessSubmit: () => {
-                  if (canSend) onSubmit(note.trim());
-                },
-              })
-            }
-            project={project}
-            writing={dispatchWritingBox("ask-decline-note", "ask-decline")}
-          />
-          <p className={`text-xs ${tones.count}`} id={countId} {...marks?.pageChrome}>
-            {authored(marks, left)}{" "}
-            {left === 1 ? ASK_DECLINE_WORDS.character : ASK_DECLINE_WORDS.characters}
-            {` ${ASK_DECLINE_WORDS.left}`}
-          </p>
-          {error === null ? null : (
-            <p className={`text-sm ${tones.failed}`} role="alert">
-              {declineRefusal(error)}
-            </p>
-          )}
-          <div className="flex items-center justify-end gap-2">
-            <button
-              className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${tones.cancel}`}
-              {...heldPress(saving, close)}
-              type="button"
-              {...marks?.pageChrome}
-            >
-              {ASK_DECLINE_WORDS.cancel}
-            </button>
-            <button
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium ${tones.decline}`}
-              {...heldPress(saving, () => onSubmit(note.trim()))}
-              disabled={left < 0}
-              type="button"
-              {...marks?.pageChrome}
-            >
-              {saving ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
-            </button>
-          </div>
+            onPress={close}
+            {...marks?.pageChrome}
+          >
+            {ASK_DECLINE_WORDS.cancel}
+          </Button>
+          <Button
+            className={`rounded-control px-3 py-2 type-body font-medium ${tones.decline}`}
+            held={saving}
+            onPress={() => onSubmit(note.trim())}
+            variant="primary"
+            disabled={left < 0}
+            {...marks?.pageChrome}
+          >
+            {saving ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
+          </Button>
         </div>
-      </div>
-    </>
+      </DialogPopup>
+    </Dialog>
   );
 }
 

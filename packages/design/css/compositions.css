@@ -22,6 +22,10 @@
   padding-inline: var(--size-content-edge);
 }
 
+.design-time-compact {
+  display: none;
+}
+
 @container card-header (width < 32rem) {
   .design-card-header {
     grid-template-columns: minmax(var(--size-status-place-min-width), 1fr) auto;
@@ -31,6 +35,14 @@
       "who time"
       "status actions";
     padding-inline: var(--size-content-edge-narrow);
+  }
+
+  .design-time-long {
+    display: none;
+  }
+
+  .design-time-compact {
+    display: inline;
   }
 }
 

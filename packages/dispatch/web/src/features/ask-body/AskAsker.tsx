@@ -27,28 +27,25 @@ import { ASK_CARD_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
 const ON_PAGE = {
   frame: `${pageHairBorder} ${pagePaperBg}`,
   quiet: pageQuietText,
-  quietAct: `${pageQuietText} hover:text-page-muted`,
+  quietAct: `${pageQuietText} hover:text-text-muted`,
   rule: pageHairBg,
 } as const;
 
 /**
- * Who asked, on the ask body's first line: a control that opens the asker's popover (the
- * session's copy handles and every session the answer reaches), wrapping the pre-rendered asker
- * name from `AskHeader` (`CardAskHeader`'s `control`). The body keeps whether the popover is
- * open (`open`).
+ * The asker's disclosure opens the session's copy handles and every session the answer reaches.
+ * Its children label the trigger; the body keeps whether the popover is open.
  */
 export function AskAsker({
   ask,
-  label,
+  children,
   onOpenChange,
   open,
   thread,
 }: {
   /** The ask the body draws (`AskAnswerForm.displayedAsk`). */
   ask: Ask;
-  /** Pre-rendered asker name from `AskHeader` (`CardAskHeader`'s `control`), wrapped directly in
-   *  the trigger button so the header keeps its own baseline, clamp and `data-ask-asker-name`. */
-  label: ReactNode;
+  /** The trigger's accessible label or visible content. */
+  children: ReactNode;
   onOpenChange: (open: boolean) => void;
   open: boolean;
   /** The ask's thread read, which names whom the answer reaches. */
@@ -77,7 +74,7 @@ export function AskAsker({
     <>
       {sessionAuthor === undefined ? null : (
         <div
-          className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+          className={`flex flex-wrap items-center gap-x-3 gap-y-1 type-meta ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
         >
           <CopyButton value={sessionAuthor.id} what={ASK_CARD_WORDS.copy_id_what}>
             {ASK_CARD_WORDS.copy_id}
@@ -116,13 +113,13 @@ export function AskAsker({
       }}
       label={
         <>
-          {label}
+          {children}
           <ChevronIcon expanded={open} />
         </>
       }
       onOpenChange={onOpenChange}
       open={open}
-      panelClassName={`z-50 flex w-80 flex-col gap-3 rounded-lg border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+      panelClassName={`z-popup flex w-80 flex-col gap-3 rounded-card border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
       // Inside `NoTooltips` the popover is named by the asker's name as the body draws it, so a
       // session nothing names is An agent there too; its id is the copy's own name.
       panelLabel={tooltips ? askerTitle : agentText.author(ask.author)}

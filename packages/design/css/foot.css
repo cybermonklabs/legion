@@ -37,3 +37,8 @@
     --foot-floor: 0px;
   }
 }
+
+/* A docked control keeps its sheet spacing above the device's safe-area inset. */
+.design-safe-bottom {
+  margin-bottom: env(safe-area-inset-bottom, 0px);
+}

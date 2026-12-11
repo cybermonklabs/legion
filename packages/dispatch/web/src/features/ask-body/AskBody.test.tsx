@@ -479,13 +479,12 @@ test("the first line draws the kind, the author and the time on a line of its ow
     const body = bodyOf(card.container);
     const words = await within(body).findByText("Approve spec.md (version 12)?");
     const kind = within(body).getByText("question", { exact: true });
-    // The line's end holds what leads it and who asked in a part of their own, beside the label
-    // and the copy control (`CardAskHeader`), so it is found by its own mark.
-    const end = kind.closest<HTMLElement>("[data-ask-card-end]");
-    if (end === null) throw new Error("the kind stands in no line");
+    // The shared foundation keeps its metadata separate from the question.
+    const end = kind.closest<HTMLElement>(".design-card-header-frame");
+    if (end === null) throw new Error("the kind stands in no foundation header");
     // The line's end and the words share one row, the end first, and the end holds none of the
     // words: they have a line of their own under it.
-    expect(end.parentElement?.contains(words)).toBe(true);
+    expect(end.closest("[data-ask-header]")?.contains(words)).toBe(true);
     expect(end.contains(words)).toBe(false);
     expect(precedes(end, words)).toBe(true);
     // On the line: the approval's mark beside the kind, then who asked, then when.
@@ -519,7 +518,7 @@ test("the first line draws the kind, the author and the time on a line of its ow
   }
 });
 
-test("a rewrite's badge stands in the first line's end, in who asked and when, after the time", async () => {
+test("a rewrite's badge stands in the header's wording subplace after the time", async () => {
   const rewritten = openAsk({
     rewrite: {
       at: "2026-10-08T00:05:00Z",
@@ -534,23 +533,21 @@ test("a rewrite's badge stands in the first line's end, in who asked and when, a
     const badge = await within(body).findByRole("button", { name: "Rewritten" });
     const end = within(body)
       .getByText("question", { exact: true })
-      .closest<HTMLElement>("[data-ask-card-end]");
-    if (end === null) throw new Error("the kind stands in no line");
-    const asked = end.querySelector("[data-ask-card-asked]");
-    if (asked === null) throw new Error("the line draws no who asked and when");
-    const time = asked.querySelector("time");
-    if (time === null) throw new Error("who asked and when draw no time");
-    // On the line itself, in the part that holds who asked and when, after the time: not on a
-    // row of its own under the line, which would move the question's words down.
+      .closest<HTMLElement>(".design-card-header-frame");
+    if (end === null) throw new Error("the kind stands in no foundation header");
+    const wording = end.querySelector('[data-status-subplace="wording"]');
+    if (wording === null) throw new Error("the header draws no wording subplace");
+    const time = end.querySelector("time");
+    if (time === null) throw new Error("the header draws no time");
     expect(end.contains(badge)).toBe(true);
-    expect(asked.contains(badge)).toBe(true);
+    expect(wording.contains(badge)).toBe(true);
     expect(precedes(time, badge)).toBe(true);
   } finally {
     card.unmount();
   }
 });
 
-test("inside NoTooltips no time carries a title", async () => {
+test("foundation times carry no native titles, including inside NoTooltips", async () => {
   const outside = draw(<Body ask={approvalAsk()} />);
   try {
     const body = bodyOf(outside.container);
@@ -558,7 +555,7 @@ test("inside NoTooltips no time carries a title", async () => {
     const times = [...body.querySelectorAll("time")];
     // The first line's time, and the earlier approval's.
     expect(times).toHaveLength(2);
-    for (const time of times) expect(time.hasAttribute("title")).toBe(true);
+    for (const time of times) expect(time.hasAttribute("title")).toBe(false);
   } finally {
     outside.unmount();
   }
@@ -611,9 +608,10 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
     const body = bodyOf(set.container);
     const kind = await within(body).findByText("question", { exact: true });
     const high = within(body).getByText("High", { exact: true });
-    // The urgency word, then the mark between them, then the kind: side by side on one line.
-    expect(high.parentElement).toBe(kind.parentElement);
-    expect(high.nextElementSibling?.nextElementSibling).toBe(kind);
+    // Urgency and kind share the foundation composition, each in its named place.
+    expect(high.closest(".design-card-header")).toBe(kind.closest(".design-card-header"));
+    expect(high.closest("[data-place]")?.getAttribute("data-place")).toBe("urgency");
+    expect(kind.closest("[data-place]")?.getAttribute("data-place")).toBe("kind");
   } finally {
     set.unmount();
   }
@@ -790,8 +788,10 @@ test("a Rewrite failed badge on an answered ask offers no retry and no Try again
   const view = draw(<AskCard ask={answered} initialThread={thread(answered)} mode="change" />);
   try {
     const badge = await within(view.container).findByRole("button", { name: "Rewrite failed" });
-    expect(badge).toHaveAttribute("title", "Model timed out.");
-    expect(badge.getAttribute("title")).not.toContain("Try again (r)");
+    await user.hover(badge);
+    const tooltip = await within(document.body).findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Model timed out.");
+    expect(tooltip).not.toHaveTextContent("Try again (r)");
     await user.click(badge);
     expect(rewriteAsk).not.toHaveBeenCalled();
   } finally {
@@ -822,7 +822,8 @@ test("after a failed rewrite press, an ask read with a later rewrite shows that 
     await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
 
     const failed = await within(body).findByRole("button", { name: "Rewrite failed" });
-    expect(failed.getAttribute("title")).toContain("Quota exceeded");
+    await user.hover(failed);
+    expect(await within(document.body).findByRole("tooltip")).toHaveTextContent("Quota exceeded");
     expect(rewrite).toHaveBeenCalledTimes(1);
 
     const updated = openAsk({

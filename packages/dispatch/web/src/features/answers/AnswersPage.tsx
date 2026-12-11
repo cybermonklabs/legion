@@ -1,6 +1,7 @@
+import { Button, Row } from "@legion/design";
 import { CappedGroup } from "@legion/design/components/CappedGroup";
 import { EmptyState } from "@legion/design/components/EmptyState";
-import { LabelPill, Pill } from "@legion/design/components/Pill";
+import { Pill } from "@legion/design/components/Pill";
 import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
 import { useKeymapScope } from "@legion/design/shell/keymap";
 import { focusIsLoose } from "@legion/design/shell/roving";
@@ -22,13 +23,14 @@ import type { MyAnswerRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ShowMore } from "../../components/ShowMore";
 import { AskCard } from "../inbox/AskCard";
-import { AskOwnerLink } from "../inbox/AskOwnerLink";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
-import { Timestamp } from "../refs/Timestamp";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { relativeTimeLabel } from "../refs/relative-time";
+import { useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
@@ -53,7 +55,7 @@ function ChangeAnswerCard({
   if (thread.isPending) return <LoadingSkeleton label="Loading the ask" />;
   if (thread.isError) {
     return (
-      <p className={`text-sm ${dangerText}`}>Could not load the ask: {thread.error.message}</p>
+      <p className={`type-body ${dangerText}`}>Could not load the ask: {thread.error.message}</p>
     );
   }
   return (
@@ -110,19 +112,44 @@ function AnswerRow({
   const source = textSourceOf("ask", row.ask_id, row.owner.issue?.key);
   const unchangeable = row.kind === "answer" && row.current ? unchangeableReason(row) : undefined;
   const changeable = row.kind === "answer" && row.current && unchangeable === undefined;
+  useRelativeTimeTick();
+  const owner = row.owner;
+  const ownerTitle = owner.issue
+    ? `${owner.issue.key} ${owner.issue.title}`
+    : owner.document
+      ? `${owner.document.project} · ${owner.document.name}`
+      : "";
+  const ownerHref = owner.issue
+    ? buildIssuePath({ key: owner.issue.key, kind: "issue" })
+    : owner.document
+      ? buildProjectPath({
+          kind: "document",
+          project: owner.document.project,
+          slug: owner.document.slug,
+        })
+      : undefined;
+  const at = new Date(row.at);
   return (
-    <li className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-answer-row={row.ask_id}>
-      <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${textMutedOnCanvas}`}>
-        <Timestamp at={row.at} />
-        {/* The owner itself, not the ask: the row's Open already goes to the ask. */}
-        <AskOwnerLink owner={row.owner} />
-        {row.kind === "answer" && !row.current ? <LabelPill>Changed since</LabelPill> : null}
-      </div>
+    <li className={`rounded-card border p-3 ${card} ${borderDefault}`} data-answer-row={row.ask_id}>
+      <Row
+        title={ownerTitle}
+        href={ownerHref}
+        time={{
+          relative: relativeTimeLabel(at, Date.now()),
+          full: at.toLocaleString(),
+          dateTime: row.at,
+        }}
+        status={
+          row.kind === "answer" && !row.current
+            ? { state: "idle", word: "Changed since" }
+            : undefined
+        }
+      />
       {/* The question is Markdown its asker wrote, so it is formatted and then cut to two lines,
           as the reply below is to three; the note the person answered with is drawn whole
           (`MarkdownBody`). */}
       <MarkdownPreview
-        className={`mt-1 text-sm font-medium ${textPrimaryOnCanvas}`}
+        className={`mt-1 type-body font-medium ${textPrimaryOnCanvas}`}
         fullTitle
         lines={2}
         markdown={row.question}
@@ -131,12 +158,12 @@ function AnswerRow({
         tree={row.question_tree}
       />
       {row.kind === "answer" && row.answer !== undefined ? (
-        <div className={`mt-2 text-sm ${textPrimaryOnCanvas}`}>
+        <div className={`mt-2 type-body ${textPrimaryOnCanvas}`}>
           {(row.answer.selected ?? []).length === 0 ? null : (
             // One chip per option picked. An option's label can be a whole sentence, so a chip is
             // never wider than the row: its words wrap inside it, an unbroken run breaking
             // anywhere, where a label pill keeps its words on one line.
-            <CappedGroup className="flex flex-wrap gap-1.5" label="options" name="options">
+            <CappedGroup className="flex flex-wrap gap-2" label="options" name="options">
               {(row.answer.selected ?? []).map((label, index) => (
                 <Pill className="max-w-full" key={label} tone="selected-label">
                   <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
@@ -169,7 +196,7 @@ function AnswerRow({
         </div>
       ) : null}
       {row.kind === "reply" && row.reply !== undefined ? (
-        <div className={`mt-2 flex items-baseline gap-1 text-sm ${textPrimaryOnCanvas}`}>
+        <div className={`mt-2 flex items-baseline gap-1 type-body ${textPrimaryOnCanvas}`}>
           <span className={`shrink-0 font-medium ${textMutedOnCanvas}`}>
             Replied
             <EditedMark at={row.reply.edited_at} deleted={postDeletion(row.reply)} />:
@@ -185,23 +212,24 @@ function AnswerRow({
           />
         </div>
       ) : null}
-      <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
+      <div className="mt-2 flex flex-wrap items-center gap-4 type-body">
         {/* The server's `ref` is the ask's own item route: an issue ask's lands an anchored ask on
             its document with the card selected and an unanchored one on its Conversation turn. */}
         <Link className={`font-medium ${linkText} ${linkHoverText}`} to={row.ref}>
           Open
         </Link>
         {changeable && !changing ? (
-          <button
+          <Button
             className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
             onClick={onChange}
             type="button"
+            variant="ghost"
           >
             Change answer
-          </button>
+          </Button>
         ) : null}
         {unchangeable === undefined ? null : (
-          <span className={`text-xs ${textMutedOnCanvas}`} data-answer-unchangeable="">
+          <span className={`type-meta ${textMutedOnCanvas}`} data-answer-unchangeable="">
             {unchangeable}
           </span>
         )}
@@ -268,14 +296,14 @@ export function AnswersPage(): ReactNode {
 
   return (
     <section aria-label="Answered by you">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/">
+      <header className={`mb-6 border-b pb-4 ${borderDefault}`}>
+        <Link className={`type-body ${linkText} ${linkHoverText}`} to="/">
           ← Inbox
         </Link>
-        <h1 className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
+        <h1 className={`mt-1 type-title font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
           Answered by you
         </h1>
-        <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
+        <p className={`mt-1 type-body ${textMutedOnCanvas}`}>
           Every answer you gave and every reply you wrote on an ask, newest first.
         </p>
       </header>

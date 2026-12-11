@@ -19,6 +19,8 @@ export interface PriorityValue {
 export interface PersonValue {
   readonly kind: "person" | "agent" | "role" | "unknown";
   readonly name?: string;
+  readonly href?: string;
+  readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
   readonly avatarUrl?: string;
   readonly status?: StatusValue;
 }
@@ -30,6 +32,7 @@ export interface KindValue {
 
 export interface TimeValue {
   readonly relative: string;
+  readonly compact?: string;
   readonly full: string;
   readonly dateTime?: string;
 }

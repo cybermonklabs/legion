@@ -313,8 +313,9 @@ export function AskCard({
       quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
-      thread={completed === null ? threadNode : undefined}
-    />
+    >
+      {completed === null ? threadNode : undefined}
+    </AskBody>
   );
   const readNotice =
     form.unsettled === undefined ? null : (

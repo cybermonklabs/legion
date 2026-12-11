@@ -28,7 +28,18 @@ export function Time({
           .join(" ")}
         tabIndex={tabIndex ?? (tooltips || focusableWhenNoTooltips ? 0 : undefined)}
       >
-        {value.relative}
+        {tooltips && value.compact !== undefined && value.compact !== value.relative ? (
+          <>
+            <span className="design-time-long" data-time-form="long">
+              {value.relative}
+            </span>
+            <span className="design-time-compact" data-time-form="short">
+              {value.compact}
+            </span>
+          </>
+        ) : (
+          value.relative
+        )}
         {!tooltips && <span className="sr-only">{` (${value.full})`}</span>}
       </time>
     </Tooltip>

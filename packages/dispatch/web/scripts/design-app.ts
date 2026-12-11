@@ -70,20 +70,6 @@ export const designApp: DesignApp = {
   functionBranches: [SHELL_CLASS_FUNCTION_BRANCHES],
   headerCards: [
     header(
-      "AskHeader",
-      "features/ask-body/AskHeader.tsx",
-      "card",
-      ["issue", "urgency", "kind", "who", "time", "status", "actions"],
-      askStates
-    ),
-    header(
-      "NamedAskHeader",
-      "features/ask-body/AskHeader.tsx",
-      "card",
-      ["issue", "urgency", "kind", "who", "time", "status", "actions"],
-      askStates
-    ),
-    header(
       "DrawnAskHeader",
       "features/ask-body/AskHeader.tsx",
       "card",
@@ -91,53 +77,11 @@ export const designApp: DesignApp = {
       askStates
     ),
     header(
-      "CardAskHeader",
-      "features/ask-body/AskHeader.tsx",
-      "card",
-      ["issue", "urgency", "kind", "who", "time", "status", "actions"],
-      askStates
-    ),
-    header(
-      "RecordAskHeader",
-      "features/ask-body/AskHeader.tsx",
-      "card",
-      ["issue", "urgency", "kind", "who", "time", "status", "actions"],
-      writeStates
-    ),
-    header(
-      "BlockAskHeader",
-      "features/ask-body/AskHeader.tsx",
-      "card",
-      ["urgency", "kind", "who", "time", "status", "actions"],
-      writeStates
-    ),
-    header(
       "AskCard",
       "features/inbox/AskCard.tsx",
       "card",
       ["issue", "urgency", "kind", "who", "time", "status", "actions"],
       askStates
-    ),
-    header(
-      "AskBody",
-      "features/ask-body/AskBody.tsx",
-      "card",
-      ["issue", "urgency", "kind", "who", "time", "status", "actions"],
-      askStates
-    ),
-    header(
-      "AnsweredAsk",
-      "features/ask-body/AskCompletionCard.tsx",
-      "card",
-      ["issue", "urgency", "kind", "who", "time", "status", "actions"],
-      writeStates
-    ),
-    header(
-      "ResolvedAsk",
-      "features/ask-body/AskCompletionCard.tsx",
-      "card",
-      ["issue", "urgency", "kind", "who", "time", "status", "actions"],
-      writeStates
     ),
     header(
       "AskBlockCard",

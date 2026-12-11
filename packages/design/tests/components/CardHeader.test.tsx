@@ -340,6 +340,50 @@ test("a long failure stays readable through its own disclosure and moves no plac
     }
   }));
 
+test("a typed toggle keeps its pressed state, data attributes and tooltip", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const onPress = mock();
+    const view = render(
+      <CardHeader
+        status={{
+          record: {
+            word: "Open",
+            testId: "record-state",
+            dataAttributes: { "data-record-state": "open" },
+          },
+          wording: {
+            word: "",
+            action: {
+              kind: "button",
+              id: "wording",
+              label: "Original",
+              pressed: true,
+              tooltip: "Show the rewrite",
+              dataAttributes: { "data-wording": "original" },
+              onPress,
+            },
+          },
+        }}
+      />
+    );
+    try {
+      expect(screen.getByTestId("record-state")).toHaveTextContent("Open");
+      expect(screen.getByTestId("record-state")).toHaveAttribute("data-record-state", "open");
+      const button = screen.getByRole("button", { name: "Original" });
+      expect(button).toHaveAttribute("aria-pressed", "true");
+      expect(button).toHaveAttribute("data-wording", "original");
+      expect(button).not.toHaveAttribute("title");
+      await user.hover(button);
+      await tick(300);
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Show the rewrite");
+      await user.click(button);
+      expect(onPress).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  }));
+
 test("actions draw the foundation Button and Menu, keeping pending, refused and held", () =>
   onFakeClock(async () => {
     const user = userOnFakeClock();

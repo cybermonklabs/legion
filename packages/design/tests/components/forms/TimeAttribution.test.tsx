@@ -66,6 +66,21 @@ test("Time draws the supplied relative word as tabular native time with its mach
   }
 });
 
+test("a compact header age keeps both words in one machine-readable time", () => {
+  const view = render(<Time value={{ ...time, relative: "2 hours ago", compact: "2h ago" }} />);
+  try {
+    const instant = view.container.querySelector("time");
+    expect(instant).toHaveAttribute("datetime", time.dateTime);
+    expect(instant?.querySelector('[data-time-form="long"]')).toHaveTextContent("2 hours ago");
+    expect(instant?.querySelector('[data-time-form="long"]')).toHaveClass("design-time-long");
+    expect(instant?.querySelector('[data-time-form="short"]')).toHaveTextContent("2h ago");
+    expect(instant?.querySelector('[data-time-form="short"]')).toHaveClass("design-time-compact");
+    expect(view.container.querySelectorAll("time")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Time opens the foundation tooltip with the full date on hover", () =>
   onFakeClock(async () => {
     const user = userOnFakeClock();

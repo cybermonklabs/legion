@@ -4,12 +4,20 @@
     {
       "component": "AskHeader",
       "file": "features/ask-body/AskHeader.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "DrawnAskHeader",
+        "file": "features/ask-body/AskHeader.tsx"
+      }
     },
     {
       "component": "NamedAskHeader",
       "file": "features/ask-body/AskHeader.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "DrawnAskHeader",
+        "file": "features/ask-body/AskHeader.tsx"
+      }
     },
     {
       "component": "DrawnAskHeader",
@@ -19,29 +27,57 @@
     {
       "component": "CardAskHeader",
       "file": "features/ask-body/AskHeader.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "DrawnAskHeader",
+        "file": "features/ask-body/AskHeader.tsx"
+      }
     },
     {
       "component": "RecordAskHeader",
       "file": "features/ask-body/AskHeader.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "DrawnAskHeader",
+        "file": "features/ask-body/AskHeader.tsx"
+      }
     },
     {
       "component": "BlockAskHeader",
       "file": "features/ask-body/AskHeader.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "DrawnAskHeader",
+        "file": "features/ask-body/AskHeader.tsx"
+      }
     },
     { "component": "AskCard", "file": "features/inbox/AskCard.tsx", "classification": "card" },
-    { "component": "AskBody", "file": "features/ask-body/AskBody.tsx", "classification": "card" },
+    {
+      "component": "AskBody",
+      "file": "features/ask-body/AskBody.tsx",
+      "classification": "card",
+      "replacedBy": {
+        "component": "DrawnAskHeader",
+        "file": "features/ask-body/AskHeader.tsx"
+      }
+    },
     {
       "component": "AnsweredAsk",
       "file": "features/ask-body/AskCompletionCard.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "DrawnAskHeader",
+        "file": "features/ask-body/AskHeader.tsx"
+      }
     },
     {
       "component": "ResolvedAsk",
       "file": "features/ask-body/AskCompletionCard.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "DrawnAskHeader",
+        "file": "features/ask-body/AskHeader.tsx"
+      }
     },
     {
       "component": "AskBlockCard",

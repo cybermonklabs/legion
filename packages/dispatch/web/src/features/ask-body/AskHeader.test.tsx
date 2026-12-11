@@ -2,6 +2,7 @@ import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -125,7 +126,8 @@ test("the Inbox card draws an open ask's state label as text", () => {
   }
 });
 
-test("the card says when it was asked in one time, short under 32rem of body and long wider, and a record says it long", () => {
+test("the card says when it was asked in one time, short under 32rem of body and long wider, and a record says it long", async () => {
+  const user = userEvent.setup();
   const at = new Date(ask.created_at);
   const now = at.getTime() + 23 * 60 * 60_000;
   const nowSpy = spyOn(Date, "now").mockReturnValue(now);
@@ -139,16 +141,21 @@ test("the card says when it was asked in one time, short under 32rem of body and
     const time = times[0];
     // The instant is the ask's in either form, and its tooltip says it whole.
     expect(time?.dateTime).toBe(ask.created_at);
-    expect(time?.title).toBe(at.toLocaleString());
+    expect(time?.hasAttribute("title")).toBe(false);
+    if (time === undefined) throw new Error("the header drew no time");
+    await user.hover(time);
+    expect(await within(document.body).findByRole("tooltip")).toHaveTextContent(
+      at.toLocaleString()
+    );
     const long = time?.querySelector('[data-time-form="long"]');
     const short = time?.querySelector('[data-time-form="short"]');
     expect(long?.textContent).toBe(relativeTimeLabel(at, now, "long"));
     expect(short?.textContent).toBe(relativeTimeLabel(at, now, "short"));
     // The container query of the ask body's own width shows one and takes the other out.
-    expect(long?.className).toBe("@max-[32rem]/ask-body:hidden");
-    expect(short?.className).toBe("hidden @max-[32rem]/ask-body:inline");
+    expect(long?.className).toBe("design-time-long");
+    expect(short?.className).toBe("design-time-compact");
     // A record's line wraps as text does and says the long form alone.
-    const recordTime = header(record.container).querySelector("time");
+    const recordTime = header(record.container).querySelector(`time[datetime="${ask.created_at}"]`);
     expect(recordTime?.textContent).toBe(relativeTimeLabel(at, now, "long"));
     expect(recordTime?.querySelector("[data-time-form]")).toBeNull();
   } finally {
@@ -171,7 +178,9 @@ test("the answered record draws the urgency mark, the asker's name and the copy 
     expect(head.dataset.askCopy).toBe("dispatch://CORE-1/ask/ask-1");
     expect(within(head).getByText("BLOCKING")).toBeDefined();
     expect(labels(head)).toEqual(["Answered"]);
-    expect(within(head).getByRole("link", { name: "Architect for CORE-1" })).toBeDefined();
+    expect(
+      within(head).getByRole("link", { name: "Architect for CORE-1 (for sjawhar)" })
+    ).toBeDefined();
     expect(
       within(head).getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
     ).toBeDefined();

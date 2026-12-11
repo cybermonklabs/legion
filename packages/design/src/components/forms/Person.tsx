@@ -1,3 +1,4 @@
+import { Link } from "./Link";
 import { Status } from "./Status";
 import type { PersonValue } from "./types";
 
@@ -33,7 +34,11 @@ export function Person({ value, className }: PersonProps) {
           name?.slice(0, 1).toUpperCase()
         )}
       </span>
-      <span>{name}</span>
+      {value.href !== undefined && !missing ? (
+        <Link {...value.dataAttributes} href={value.href}>{name}</Link>
+      ) : (
+        <span {...value.dataAttributes}>{name}</span>
+      )}
       {value.status && <Status value={value.status} compact />}
     </span>
   );

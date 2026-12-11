@@ -76,7 +76,7 @@ export function AskTurnLine({
           whole, and read as one phrase: "Waiting on bruno, handed on by dana 20 minutes ago". */}
       {turnLabel === null && !handedOn ? null : (
         <p
-          className={`mt-1.5 flex min-w-0 items-center gap-x-1.5 text-xs ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
+          className={`mt-2 flex min-w-0 items-center gap-x-2 type-meta ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
         >
           {turnLabel === null ? null : (
             <span
@@ -100,7 +100,7 @@ export function AskTurnLine({
           ) : null}
         </p>
       )}
-      <HandOnOutcome className="mt-1.5" marks={marks} write={handOn} />
+      <HandOnOutcome className="mt-2" marks={marks} write={handOn} />
     </>
   );
 }

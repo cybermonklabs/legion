@@ -252,12 +252,13 @@ function ThreadTurns({
       count={folded.length}
       onToggle={() => setShowEarlier(!showEarlier)}
       open={showEarlier}
-      replies={(id) => (
+    >
+      {(id) => (
         <div className="space-y-2" id={id}>
           {folded.map(turnView)}
         </div>
       )}
-    />
+    </EarlierReplies>
   );
   return (
     <div className="mt-2 space-y-2" data-inbox-thread={threadId}>

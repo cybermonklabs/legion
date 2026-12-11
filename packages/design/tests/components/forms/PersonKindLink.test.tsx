@@ -105,6 +105,28 @@ test("the optional live status follows the name as a compact named mark", () => 
   }
 });
 
+test("a named person's destination uses the foundation link without linking the avatar", () => {
+  const view = render(
+    <Person
+      value={{
+        kind: "agent",
+        name: "builder",
+        href: "#builder",
+        dataAttributes: { "data-person-name": "" },
+      }}
+    />
+  );
+  try {
+    const link = screen.getByRole("link", { name: "builder" });
+    expect(link).toHaveAttribute("href", "#builder");
+    expect(link).toHaveAttribute("data-person-name", "");
+    expect(link).toHaveClass("text-accent", ...FOCUS_RING_CLASS.split(" "));
+    expect(link).not.toContainElement(screen.getByText("B"));
+  } finally {
+    view.unmount();
+  }
+});
+
 const kindNames = [
   "issue",
   "document",
