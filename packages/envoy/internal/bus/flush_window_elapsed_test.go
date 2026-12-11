@@ -51,8 +51,6 @@ func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 	}
 }
 
-// A flush whose own timeout runs out on its window clock answers nats.ErrTimeout,
-// keeping its timeout distinct from its caller's cancellation or deadline.
 func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
 	t.Parallel()
 	t.Run("window timeout", func(t *testing.T) {
