@@ -432,6 +432,14 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 			members: map[string]any{"answer_id": "answer-15"},
 		},
 		{
+			name: "a request list the broker refuses before its membership generation is ready", v2Route: "GET /api/v2/credential-requests",
+			v2Path: "/api/v2/credential-requests", v1Method: http.MethodGet, v1Path: "/api/v1/credential-requests?approver=me",
+			call: brokerPendingCall, status: http.StatusServiceUnavailable, retryAfter: "60",
+			body: `{"code":"PENDING_GENERATION_NOT_READY","error":"the pending membership generation 1 this broker reads is not ready; send the request again after Retry-After","answer_id":"answer-16"}`,
+			want: apicode.PendingGenerationNotReady, message: "the pending membership generation 1 this broker reads is not ready; send the request again after Retry-After",
+			members: map[string]any{"answer_id": "answer-16"},
+		},
+		{
 			name: "an approval of a secret request, its page kept", v2Route: "PUT /api/v2/credential-requests/{id}/state",
 			v2Path: "/api/v2/credential-requests/rec1/state", v2Body: map[string]any{"state": "approved"},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/approve",

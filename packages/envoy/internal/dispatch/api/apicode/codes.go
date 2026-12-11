@@ -769,6 +769,10 @@ var (
 	PageInvalid              = v2Only("PAGE_INVALID", http.StatusBadRequest)
 	PendingPagingRequired    = v2Only("PENDING_PAGING_REQUIRED", http.StatusConflict)
 
+	// PendingGenerationNotReady is the broker's 503 to a pending list read before the membership
+	// generation its build reads is ready, with the broker's Retry-After.
+	PendingGenerationNotReady = v2Only("PENDING_GENERATION_NOT_READY", http.StatusServiceUnavailable)
+
 	// The broker's refusals of Dispatch's own call, which it answers on any of those routes
 	// before the route runs (accountAuth in its route table), each under the broker's name: those
 	// of Dispatch's own ServiceAccount token, RATE_LIMITED, which spends the bucket of the
