@@ -174,8 +174,8 @@ func (r Replacement) Held() []Target {
 // SettlingDrainedQueues is the replacement settling the source's row of each drained queue too
 // (DrainedQueues, RefsFormsOwed, RefsOneSourceOwed), in the statement that settles the whole
 // grammar's (queueSettleSourceOwed), and its rows of the queues a delete from RefsFormsOwed relays
-// into (RefsStoreFormsOwed, RefsDecisionsFormsOwed) and of the Decisions page's bootstrap queue
-// (RefsDecisionsFormsSeedOwed) in the statement after it, so the settle costs the write no more
+// into (RefsResultFormsOwed, RefsStoreFormsOwed, RefsDecisionsFormsOwed) and of the Decisions
+// page's bootstrap queue (RefsDecisionsFormsSeedOwed) in the statement after it, so the settle costs the write no more
 // than that statement. A writer asks for it only where the replacement is the last of the writes
 // that index the source's whole text - the blocks it holds, an ask's parts - queued after every
 // delete and every insert that index makes, each of which owes one of those queues the source
@@ -288,13 +288,13 @@ func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*
 // re-index queue (RefsGrammarOwed), which a write settles once it has read the source's own text
 // with the whole grammar, and of the row it owes each queue of settle, in the same statement,
 // and, where settle holds the forms queue (RefsFormsOwed), of the rows it owes the queues a delete
-// from that one relays into (RefsStoreFormsOwed and RefsDecisionsFormsOwed, with
-// RefsDecisionsFormsSeedOwed, the bootstrap half of the second) in a statement after that one: a
-// write names a queue there only once it has indexed the source's whole text, its blocks too,
+// from that one relays into (RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed,
+// with RefsDecisionsFormsSeedOwed, the bootstrap half of the last) in a statement after that one:
+// a write names a queue there only once it has indexed the source's whole text, its blocks too,
 // after every delete and every insert that index made, which is the statement order of its write
-// phase. The delete from RefsFormsOwed relays each row it removes into RefsStoreFormsOwed and
-// RefsDecisionsFormsOwed (migrations 20261206140100 and 20261126040100), whoever sends it, at the
-// end of its statement, so the rows it relays are cleared by a statement that comes after it
+// phase. The delete from RefsFormsOwed relays each row it removes into those three live queues
+// (migrations 20261211023100, 20261206140100 and 20261126040100), whoever sends it, at the end of
+// its statement, so the rows it relays are cleared by a statement that comes after it
 // (settleRelayedFormsStatement), never by one beside it in a common table expression, which would
 // run before the relay and leave the row for good. It runs in the write's own transaction, which
 // holds that source's owner: every write of the text was committed before this transaction read
@@ -308,8 +308,8 @@ func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*
 //
 // A build older than a queue's table settles nothing of it, so a text it indexes stays owed in
 // that table until a build that reads its grammar indexes it (RefsFormsOwed); a build that settles
-// RefsFormsOwed and knows nothing of RefsStoreFormsOwed or RefsDecisionsFormsOwed leaves what the
-// relay wrote there owed, which is what those queues are for.
+// RefsFormsOwed and knows nothing of one of its relayed queues leaves what the relay wrote there
+// owed, which is what those queues are for.
 func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, settle []OwedQueue) {
 	id, ok := canonicalUUID(fromID)
 	if !ok {
@@ -325,6 +325,7 @@ func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, settle 
 	b.Queue(fmt.Sprintf("settle the index owed by %s %s", fromKind, fromID), statement, fromKind, id)
 	// kept for one release: decisions-ref-repair
 	// kept for one release: store-forms-ref-repair
+	// kept for one release: result-forms-ref-repair
 	if slices.Contains(settle, RefsFormsOwed) {
 		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", fromKind, fromID),
 			settleRelayedFormsStatement, fromKind, id)

@@ -36,7 +36,7 @@ exports_files(
         "//packages/envoy/internal/dispatch/delivery:__pkg__",
         "//packages/envoy/internal/dispatch/specform:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
-        "//packages/envoy/internal/dispatch/text:__pkg__",
+        "//packages/envoy/internal/dispatch/text/mentions:__pkg__",
         "//packages/envoy/loadtest:__pkg__",
     ],
 )

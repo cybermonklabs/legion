@@ -622,6 +622,10 @@ var storedTextReads = map[string]storedTextRead{
 	// each of the two is read too: the trade-off with its finding and the pre-mortem with its risk.
 	"GET /api/v1/lenses": {also: []string{"/api/v1/lenses?on=$specRef", "/api/v1/lenses?on=$lensRef", "/api/v1/lenses?on=$premortemRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
+	// The v2 read answers what the v1 read answers, and its chain=<lens address> reads the whole
+	// chain the trade-off stands in.
+	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
+		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
 	// A reference target's name carries a tree only where it names a node of the node-model kinds
 	// (nameTreeKinds), and the drive names an issue and a document.
 	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef"},

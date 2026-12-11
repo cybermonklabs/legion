@@ -19,7 +19,7 @@ import (
 //   - issue_key: the input is a whole issue key (IsIssueKey): the reference grammar, the route
 //     values, a near-copy lexeme upper-cased, the load test's fetch;
 //   - project_key: the input is a whole project key (IsProjectKey);
-//   - in_prose: the keys the mention reader (text.Mentions) finds in "See <input>.", by its own
+//   - in_prose: the keys the mention reader (mentions.Mentions) finds in "See <input>.", by its own
 //     start and end rules around IssueKeyPrefix, which let an emphasis delimiter such as `_` stand
 //     beside a key;
 //   - as_word: the keys IssueKeyWordPattern finds in the input (attribution, the near-copy title

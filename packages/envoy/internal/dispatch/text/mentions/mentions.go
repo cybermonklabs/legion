@@ -1,4 +1,4 @@
-package text
+package mentions
 
 import (
 	"strconv"
@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Resolver says what a bare issue key, a `#id` and a short id name for one text. Mentions asks it
@@ -19,7 +20,7 @@ type Resolver interface {
 	Issues(keys []string) (map[string]bool, error)
 	// Questions is the question map of the document the text belongs to: each question block id
 	// to the ask reference a `#` and that id makes. A text that belongs to no document has none.
-	Questions() (map[string]Ref, error)
+	Questions() (map[string]text.Ref, error)
 	// Items is the whole id of each short id prefixes writes: for every index of prefixes it
 	// resolved, the id of the one ask, comment, message or block that index names. An index the
 	// map leaves out stays as the text writes it, so a short id that names nothing, and one that
@@ -32,19 +33,19 @@ type Resolver interface {
 // one: the block id (Ref.Block) when Block is true, the item id (Ref.ID) when it is false. A
 // reference that writes both short is two prefixes.
 type Prefix struct {
-	Ref   Ref
+	Ref   text.Ref
 	Block bool
 }
 
-// Mentions is ExtractAt with the references a text writes bare or short: each issue key the
+// Mentions is text.ExtractAt with the references a text writes bare or short: each issue key the
 // resolver says exists, as the issue reference `dispatch://<KEY>` makes, each `#id` the resolver's
 // question map names, as that ask's reference, and each reference whose item id or block id is
 // written short (IsIDPrefix), as the whole id the resolver answers with. Every mention keeps its
-// byte offset (a `#id`'s is its `#`), in body order, repeats included, as ExtractAt reports them,
+// byte offset (a `#id`'s is its `#`), in body order, repeats included, as text.ExtractAt reports them,
 // and a reference whose id is rewritten keeps the offset it was written at. A bare candidate
 // inside a reference span (a `dispatch://` or `http(s)://` address, whether or not it names
 // anything) is part of that address, never a mention of its own. A nil resolver reads no key, no
-// `#id` and no short id, so Mentions is then ExtractAt. Every resolver error is returned.
+// `#id` and no short id, so Mentions is then text.ExtractAt. Every resolver error is returned.
 //
 // A bare candidate stands alone (mentionStart): at the start of the text, after whitespace or a
 // numeric character reference to whitespace (`&#32;`, as stored markdown writes the space at a
@@ -53,13 +54,13 @@ type Prefix struct {
 // number from 1 up with no leading zero), ending as keyEnds says. A `#id` is `#` and the longest
 // run of the block-id characters [A-Za-z0-9_-], read as questionRef reads it. There is no
 // markdown parse here, so a candidate in code is read, as a reference in code is, and is marked
-// as written there (Located.InCode) by the one reading of the body's code contexts extractSpans
-// makes. A candidate is no address (Located.Address): a key and a `#id` are what the text shows
-// rather than writes where code holds them, so an index drops those two there and keeps an
-// address (Indexed).
-func Mentions(body string, origins Origins, r Resolver) ([]Located, error) {
-	spans := referencePattern.FindAllStringIndex(body, -1)
-	located, code := extractSpans(body, origins, spans, true)
+// as written there (text.Located.InCode) by the one reading of the body's code contexts
+// text.ExtractSpans makes. A candidate is no address (text.Located.Address): a key and a `#id` are
+// what the text shows rather than writes where code holds them, so an index drops those two there
+// and keeps an address (text.Indexed).
+func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, error) {
+	spans := text.ReferenceSpans(body)
+	located, code := text.ExtractSpans(body, origins, spans, true)
 	if r == nil {
 		return located, nil
 	}
@@ -78,7 +79,7 @@ func Mentions(body string, origins Origins, r Resolver) ([]Located, error) {
 			return nil, err
 		}
 	}
-	var questions map[string]Ref
+	var questions map[string]text.Ref
 	if hasID {
 		var err error
 		if questions, err = r.Questions(); err != nil {
@@ -86,23 +87,23 @@ func Mentions(body string, origins Origins, r Resolver) ([]Located, error) {
 		}
 	}
 
-	resolved := make([]Located, 0, len(candidates))
+	resolved := make([]text.Located, 0, len(candidates))
 	for _, item := range candidates {
 		if item.key != "" {
 			if issues[item.key] {
-				resolved = append(resolved, Located{
-					Ref:    Ref{Kind: "issue", IssueKey: item.key, ID: item.key},
+				resolved = append(resolved, text.Located{
+					Ref:    text.Ref{Kind: "issue", IssueKey: item.key, ID: item.key},
 					Offset: item.offset,
-					InCode: inCode(code, item.offset),
+					InCode: text.InCode(code, item.offset),
 				})
 			}
 			continue
 		}
 		if ref, ok := questionRef(questions, item.id); ok {
-			resolved = append(resolved, Located{
+			resolved = append(resolved, text.Located{
 				Ref:    ref,
 				Offset: item.offset,
-				InCode: inCode(code, item.offset),
+				InCode: text.InCode(code, item.offset),
 			})
 		}
 	}
@@ -110,7 +111,7 @@ func Mentions(body string, origins Origins, r Resolver) ([]Located, error) {
 		return located, nil
 	}
 
-	merged := make([]Located, 0, len(located)+len(resolved))
+	merged := make([]text.Located, 0, len(located)+len(resolved))
 	for len(located) > 0 && len(resolved) > 0 {
 		if located[0].Offset < resolved[0].Offset {
 			merged, located = append(merged, located[0]), located[1:]
@@ -181,8 +182,8 @@ func bareCandidates(body string, spans [][]int) (candidates []bareMention, keys 
 // block carries an id a prefix can name, so no other reference is asked about; an exact id is
 // never asked about either (IsIDPrefix), since it needs no resolving. A short id the resolver
 // leaves out - it names nothing, or two items or more - stays exactly as the text writes it, as
-// does one whose whole id would carry the reference past the bounds the index keys (inBound).
-func resolvePrefixes(located []Located, r Resolver) error {
+// does one whose whole id would carry the reference past the bounds the index keys (text.InBound).
+func resolvePrefixes(located []text.Located, r Resolver) error {
 	var prefixes []Prefix
 	// The reference each prefix was read from, in step with prefixes: whether it is the item's
 	// id or its block's is the prefix's own Block.
@@ -214,7 +215,7 @@ func resolvePrefixes(located []Located, r Resolver) error {
 		} else {
 			ref.ID = whole
 		}
-		if inBound(ref) {
+		if text.InBound(ref) {
 			located[at[index]].Ref = ref
 		}
 	}
@@ -278,7 +279,7 @@ func isHexByte(c byte) bool {
 // q1, else, when what is left is an id written short (IsIDPrefix), the one question block id it is
 // a prefix of. A declared id wins over a short one, and a short one two question blocks or more
 // carry names nothing.
-func questionRef(questions map[string]Ref, id string) (Ref, bool) {
+func questionRef(questions map[string]text.Ref, id string) (text.Ref, bool) {
 	// The other spelling to try: the id without the trailing `_` and `-` an emphasis or a
 	// sentence leaves on it, and "" where there is none to try (its twin on the web is
 	// text-references.ts's `shortened`).
@@ -300,20 +301,20 @@ func questionRef(questions map[string]Ref, id string) (Ref, bool) {
 	if shortened != "" {
 		return questionPrefix(questions, shortened)
 	}
-	return Ref{}, false
+	return text.Ref{}, false
 }
 
-func questionPrefix(questions map[string]Ref, value string) (Ref, bool) {
+func questionPrefix(questions map[string]text.Ref, value string) (text.Ref, bool) {
 	if !IsIDPrefix(value) {
-		return Ref{}, false
+		return text.Ref{}, false
 	}
-	found, count := Ref{}, 0
+	found, count := text.Ref{}, 0
 	for id, ref := range questions {
 		if len(id) < len(value) || !strings.EqualFold(id[:len(value)], value) {
 			continue
 		}
 		if count++; count > 1 {
-			return Ref{}, false
+			return text.Ref{}, false
 		}
 		found = ref
 	}
@@ -345,7 +346,7 @@ func keyEnds(body string, end int) bool {
 }
 
 // mentionStart reports whether a bare key or `#id` may start at offset: the start of the text,
-// whitespace as referenceEnd spells it, a numeric character reference to such whitespace, or one
+// whitespace as text.referenceEnd spells it, a numeric character reference to such whitespace, or one
 // of ( [ " ' * _ > ` ~ |, the characters that open a parenthesis, a link's text, a quote,
 // emphasis, a quote block, a code span, strikethrough or a table cell.
 func mentionStart(body string, offset int) bool {
@@ -388,7 +389,7 @@ func endsWithWhitespaceReference(prefix string) bool {
 	return isReferenceSpace(rune(value))
 }
 
-// isReferenceSpace is the whitespace that ends a reference (referenceEnd): tab, line feed, form
+// isReferenceSpace is the whitespace that ends a reference (text.referenceEnd): tab, line feed, form
 // feed, carriage return and the Unicode space separators, not a vertical tab or U+FEFF.
 func isReferenceSpace(r rune) bool {
 	return r == '\t' || r == '\n' || r == '\f' || r == '\r' || unicode.Is(unicode.Z, r)
@@ -398,10 +399,6 @@ func isLetterOrDigit(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
-func isDigitByte(c byte) bool {
-	return c >= '0' && c <= '9'
-}
-
 func IsBlockIDByte(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || isDigitByte(c) || c == '_' || c == '-'
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || text.IsDigitByte(c) || c == '_' || c == '-'
 }

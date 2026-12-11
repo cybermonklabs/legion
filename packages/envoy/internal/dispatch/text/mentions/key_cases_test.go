@@ -1,10 +1,12 @@
-package text
+package mentions
 
 import (
 	"encoding/json"
 	"os"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // TestTheReferenceGrammarAndTheMentionReaderReadTheKeyCases reads the shared key cases
@@ -15,7 +17,7 @@ import (
 // "See <input>." exactly the keys of its in_prose column, with a resolver that says every key
 // names an issue.
 func TestTheReferenceGrammarAndTheMentionReaderReadTheKeyCases(t *testing.T) {
-	raw, err := os.ReadFile("../../../dispatchwire/testdata/cases/keys.json")
+	raw, err := os.ReadFile("../../../../dispatchwire/testdata/cases/keys.json")
 	if err != nil {
 		t.Fatalf("read the key cases: %v", err)
 	}
@@ -29,17 +31,17 @@ func TestTheReferenceGrammarAndTheMentionReaderReadTheKeyCases(t *testing.T) {
 		t.Fatalf("read %d key cases: %v", len(cases), err)
 	}
 	for _, c := range cases {
-		ref, ok := ParseRef("dispatch://"+c.Input, Origins{})
+		ref, ok := text.ParseRef("dispatch://"+c.Input, text.Origins{})
 		if got := ok && ref.Kind == "issue" && ref.IssueKey == c.Input; got != c.IssueKey {
 			t.Errorf("ParseRef(dispatch://%s) = %+v, %t: an issue's reference %t, want issue_key %t", c.Input, ref, ok, got, c.IssueKey)
 		}
-		ref, ok = ParseRef("dispatch://"+c.Input+"/component/web", Origins{})
+		ref, ok = text.ParseRef("dispatch://"+c.Input+"/component/web", text.Origins{})
 		if got := ok && ref.Kind == "component" && ref.Project == c.Input; got != c.ProjectKey {
 			t.Errorf("ParseRef(dispatch://%s/component/web) = %+v, %t: a component's reference %t, want project_key %t", c.Input, ref, ok, got, c.ProjectKey)
 		}
 
 		body := "See " + c.Input + "."
-		located, err := Mentions(body, Origins{}, everyKeyResolver{})
+		located, err := Mentions(body, text.Origins{}, everyKeyResolver{})
 		if err != nil {
 			t.Fatalf("Mentions(%q): %v", body, err)
 		}
@@ -67,6 +69,6 @@ func (everyKeyResolver) Issues(keys []string) (map[string]bool, error) {
 	return found, nil
 }
 
-func (everyKeyResolver) Questions() (map[string]Ref, error) { return nil, nil }
+func (everyKeyResolver) Questions() (map[string]text.Ref, error) { return nil, nil }
 
 func (everyKeyResolver) Items([]Prefix) (map[int]string, error) { return nil, nil }

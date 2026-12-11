@@ -6,13 +6,15 @@ import (
 	"strings"
 )
 
-// codeRange is a half-open byte range of a body, [start, end). block is true for a fenced or an
-// indented code block and false for a code span, set by codeRanges as it places the range, so
-// CodeRanges tells the two apart without working it out again.
-type codeRange struct {
-	start int
-	end   int
-	block bool
+// CodeRange is one code context of a body, the half-open byte range [Start, End) codeRanges
+// reads (see there for what it reads and what it deliberately does not). Block is true for a
+// fenced or an indented code block, which runs from the first byte of its opening line,
+// containers' markers included, to the end of its last line, and false for a code span. codeRanges
+// sets it as it places the range, so CodeRanges tells the two apart without working it out again.
+type CodeRange struct {
+	Start int
+	End   int
+	Block bool
 }
 
 // container is one container open at the line being read - a block quote, a list item or a
@@ -70,7 +72,7 @@ const (
 // delivered to for it, and an index keeps it only where the text writes it as an address - a
 // bare issue key or a `#id` written there is held by no index, a `dispatch://` address or a
 // dashboard URL is (Indexed). It is computed once per body, by the one walk every extraction
-// goes through (extractSpans), and read with inCode.
+// goes through (ExtractSpans), and read with InCode.
 //
 // Every line is read through the containers open at it - a block quote's `>` with the one space
 // after it, a list item's own content indentation, a footnote definition's four columns - so a
@@ -176,31 +178,21 @@ const (
 //   - A code span crossing a construct only a real parse resolves. The paragraph a table's rows
 //     or a block of HTML ends carries on for this reader, so a run opened before one can be
 //     closed by a run after it.
-func codeRanges(body string) []codeRange {
+func codeRanges(body string) []CodeRange {
 	blocks, breaks, quoted := codeBlocks(body)
 	html := newHTMLReader(body, quoted)
 	if len(blocks) == 0 {
 		return appendCodeSpans(nil, &html, 0, len(body), breaks)
 	}
-	ranges := make([]codeRange, 0, 2*len(blocks)+1)
+	ranges := make([]CodeRange, 0, 2*len(blocks)+1)
 	at := 0
 	for _, block := range blocks {
-		ranges = appendCodeSpans(ranges, &html, at, block.start, breaks)
-		block.block = true
+		ranges = appendCodeSpans(ranges, &html, at, block.Start, breaks)
+		block.Block = true
 		ranges = append(ranges, block)
-		at = block.end
+		at = block.End
 	}
 	return appendCodeSpans(ranges, &html, at, len(body), breaks)
-}
-
-// CodeRange is one code context of a body, the half-open byte range [Start, End) codeRanges
-// reads (see there for what it reads and what it deliberately does not). Block is true for a
-// fenced or an indented code block, which runs from the first byte of its opening line,
-// containers' markers included, to the end of its last line, and false for a code span.
-type CodeRange struct {
-	Start int
-	End   int
-	Block bool
 }
 
 // CodeRanges is every code context of body, in order and never overlapping, each telling a block
@@ -209,12 +201,7 @@ type CodeRange struct {
 // range's kind included, so a reference this package reads as written in code is in code for that
 // reader too.
 func CodeRanges(body string) []CodeRange {
-	ranges := codeRanges(body)
-	exported := make([]CodeRange, len(ranges))
-	for index, candidate := range ranges {
-		exported[index] = CodeRange{Start: candidate.start, End: candidate.end, Block: candidate.block}
-	}
-	return exported
+	return codeRanges(body)
 }
 
 // CodeBlockLines reports, for each line of body as strings.Split cuts it at its line feeds,
@@ -228,10 +215,10 @@ func CodeBlockLines(body string) []bool {
 	code := make([]bool, 0, strings.Count(body, "\n")+1)
 	block := 0
 	for start := 0; ; {
-		for block < len(blocks) && blocks[block].end <= start {
+		for block < len(blocks) && blocks[block].End <= start {
 			block++
 		}
-		code = append(code, block < len(blocks) && blocks[block].start <= start)
+		code = append(code, block < len(blocks) && blocks[block].Start <= start)
 		end := strings.IndexByte(body[start:], '\n')
 		if end < 0 {
 			return code
@@ -240,14 +227,14 @@ func CodeBlockLines(body string) []bool {
 	}
 }
 
-// inCode reports whether the byte at offset is inside one of ranges, which codeRanges wrote in
+// InCode reports whether the byte at offset is inside one of ranges, which codeRanges wrote in
 // order: the reference whose first character it is was written in a code context.
-func inCode(ranges []codeRange, offset int) bool {
-	_, found := slices.BinarySearchFunc(ranges, offset, func(candidate codeRange, offset int) int {
+func InCode(ranges []CodeRange, offset int) bool {
+	_, found := slices.BinarySearchFunc(ranges, offset, func(candidate CodeRange, offset int) int {
 		switch {
-		case candidate.end <= offset:
+		case candidate.End <= offset:
 			return -1
-		case candidate.start > offset:
+		case candidate.Start > offset:
 			return 1
 		}
 		return 0
@@ -264,7 +251,7 @@ func inCode(ranges []codeRange, offset int) bool {
 // runs from the start of its opening line, containers' markers included, since nothing of a line
 // before the code is a reference. A break is the start of a line that ends the paragraph above
 // it, which is where a code span's search for its closing run ends too (appendCodeSpans).
-func codeBlocks(body string) (blocks []codeRange, breaks []int, quoted []quotedLine) {
+func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedLine) {
 	var stack []container
 	paragraph := false
 	leaf := noLeaf
@@ -280,7 +267,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int, quoted []quotedL
 		case fencedLeaf:
 			if matched == len(stack) {
 				if fence.ClosedBy(column-col, body[indent:end]) {
-					blocks = append(blocks, codeRange{start: start, end: next})
+					blocks = append(blocks, CodeRange{Start: start, End: next})
 					leaf = noLeaf
 				}
 				at = next
@@ -289,7 +276,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int, quoted []quotedL
 			// The line left the containers the fence opened in, and no code block is carried on
 			// by a line that leaves them: the block ends with the line before this one, which is
 			// then read as any other.
-			blocks = append(blocks, codeRange{start: start, end: at})
+			blocks = append(blocks, CodeRange{Start: start, End: at})
 			leaf = noLeaf
 		case indentedLeaf:
 			if matched == len(stack) {
@@ -304,7 +291,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int, quoted []quotedL
 					continue
 				}
 			}
-			blocks = append(blocks, codeRange{start: start, end: last})
+			blocks = append(blocks, CodeRange{Start: start, End: last})
 			leaf = noLeaf
 		}
 
@@ -448,9 +435,9 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int, quoted []quotedL
 
 	switch leaf {
 	case fencedLeaf:
-		blocks = append(blocks, codeRange{start: start, end: len(body)})
+		blocks = append(blocks, CodeRange{Start: start, End: len(body)})
 	case indentedLeaf:
-		blocks = append(blocks, codeRange{start: start, end: last})
+		blocks = append(blocks, CodeRange{Start: start, End: last})
 	}
 	return blocks, breaks, quoted
 }
@@ -658,7 +645,7 @@ func indentTo(body string, at, end, col, want int) (int, int) {
 // every line that ends a paragraph, so an unmatched backtick mutes nothing written past its own
 // paragraph. The dashboard's appendCodeSpans reads the same rule
 // (`packages/dispatch/web/src/features/refs/code-ranges.ts`).
-func appendCodeSpans(spans []codeRange, html *htmlReader, from, to int, breaks []int) []codeRange {
+func appendCodeSpans(spans []CodeRange, html *htmlReader, from, to int, breaks []int) []CodeRange {
 	// A break on from itself cuts nothing, the paragraph starting there.
 	index, _ := slices.BinarySearch(breaks, from+1)
 	start := from
@@ -677,7 +664,7 @@ func appendCodeSpans(spans []codeRange, html *htmlReader, from, to int, breaks [
 // that opens inline raw HTML or an autolink inside the stretch is read to that construct's end
 // (htmlReader.constructEnd), so a backtick inside it opens nothing; one that opens neither is a
 // character of the text. Whichever of a span and such a construct starts first hides the other.
-func appendParagraphSpans(spans []codeRange, html *htmlReader, from, to int) []codeRange {
+func appendParagraphSpans(spans []CodeRange, html *htmlReader, from, to int) []CodeRange {
 	body := html.body
 	for at := from; at < to; {
 		switch body[at] {
@@ -696,21 +683,21 @@ func appendParagraphSpans(spans []codeRange, html *htmlReader, from, to int) []c
 			at++
 			continue
 		}
-		opener := backtickRunEnd(body, at, to)
+		opener := BacktickRunEnd(body, at, to)
 		width := opener - at
 		closer := nextBacktickRun(body, opener, to, width)
 		if closer < 0 {
 			at = opener
 			continue
 		}
-		spans = append(spans, codeRange{start: at, end: closer + width})
+		spans = append(spans, CodeRange{Start: at, End: closer + width})
 		at = closer + width
 	}
 	return spans
 }
 
-// backtickRunEnd is the end of the run of backticks starting at offset, within [offset, to).
-func backtickRunEnd(text string, offset, to int) int {
+// BacktickRunEnd is the end of the run of backticks starting at offset, within [offset, to).
+func BacktickRunEnd(text string, offset, to int) int {
 	for offset < to && text[offset] == '`' {
 		offset++
 	}
@@ -727,7 +714,7 @@ func nextBacktickRun(text string, from, to, width int) int {
 			return -1
 		}
 		start := at + found
-		at = backtickRunEnd(text, start, to)
+		at = BacktickRunEnd(text, start, to)
 		if at-start == width {
 			return start
 		}
@@ -1071,7 +1058,7 @@ func isASCIILetter(char byte) bool {
 }
 
 func isASCIIAlphanumeric(char byte) bool {
-	return isASCIILetter(char) || isDigitByte(char)
+	return isASCIILetter(char) || IsDigitByte(char)
 }
 
 // lineBounds is where the line starting at offset ends, before its line ending, and where the

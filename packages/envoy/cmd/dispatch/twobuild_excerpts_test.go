@@ -52,16 +52,18 @@ const (
 	excerptLeaseNamespace int32 = 0x4C4F4F50
 	// previousRefsFormsLease is the lease the release before the Decisions page's reading drains
 	// refs_forms_owed under, previousRefsFormsDecisionsLease the one the release that added that
-	// reading drains its forms queues under, and previousRefsFormsStoreLease the one a build of
-	// main before this one drains those queues and the store forms queue under. This build runs
-	// its reference drains, the forms queues' and the one-source queue's, under
-	// docs.RefsDrainsLease, a name no earlier build takes (cmd/dispatch's README, "That lease is
-	// named apart from the releases before this one"), so a row that holds the forms drain of a
-	// database a process of an earlier build serves holds every name (formsLeases), whichever of
-	// those builds the previous build is.
+	// reading drains its forms queues under, previousRefsFormsStoreLease the one the release that
+	// added the store forms queue drains those queues and that queue under, and
+	// previousRefsFormsResultLease the one a build of main before this one drains those queues and
+	// the result forms queue under. This build runs its reference drains, the forms queues' and the
+	// one-source queue's, under docs.RefsDrainsLease, a name no earlier build takes (cmd/dispatch's
+	// README, "That lease is named apart from the releases before this one"), so a row that holds
+	// the forms drain of a database a process of an earlier build serves holds every name
+	// (formsLeases), whichever of those builds the previous build is.
 	previousRefsFormsLease          = "refs-forms"
 	previousRefsFormsDecisionsLease = "refs-forms-decisions"
 	previousRefsFormsStoreLease     = "refs-forms-store"
+	previousRefsFormsResultLease    = "refs-forms-result"
 
 	// excerptLeaseRan matches the log line duty.Exclusive writes once a leased pass runs.
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
@@ -210,9 +212,9 @@ func (o processOutputs) String() string {
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
 // formsLeases is the reference drains' lease under each name a build of the pair takes it by:
-// this build's docs.RefsDrainsLease and the previous build's, previousRefsFormsStoreLease,
-// previousRefsFormsDecisionsLease or previousRefsFormsLease.
-var formsLeases = []string{docs.RefsDrainsLease, previousRefsFormsStoreLease, previousRefsFormsDecisionsLease, previousRefsFormsLease}
+// this build's docs.RefsDrainsLease and the previous build's, previousRefsFormsResultLease,
+// previousRefsFormsStoreLease, previousRefsFormsDecisionsLease or previousRefsFormsLease.
+var formsLeases = []string{docs.RefsDrainsLease, previousRefsFormsResultLease, previousRefsFormsStoreLease, previousRefsFormsDecisionsLease, previousRefsFormsLease}
 
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
 // advisory locks of the three background drains (reference-excerpts, block-index and the
@@ -1440,9 +1442,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	rewindBehind := func(side *excerptSide, docID string, v1Row storedExcerptRow) {
 		t.Helper()
 		// The owed queues this side's schema holds, in the order the rewind empties them. The
-		// delete from refs_forms_owed relays its row into the Decisions and store forms queues
-		// (migrations 20261126040100 and 20261206140100) at the end of its statement. Either
-		// queue's drain (docs.drainFormsDocument) re-indexes the document at its latest version,
+		// delete from refs_forms_owed relays its row into the Decisions, store and result forms
+		// queues at the end of its statement. Each queue's drain (docs.drainFormsDocument)
+		// re-indexes the document at its latest version,
 		// which writes back the block_refs this rewind deleted: the side whose drain ran first
 		// would answer the mention from its block. So the relayed rows go too, each in a
 		// statement of its own after the one that relayed them.
@@ -1453,6 +1455,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			"refs_decisions_forms_owed",
 			// kept for one release: store-forms-ref-repair
 			"refs_store_forms_owed",
+			// kept for one release: result-forms-ref-repair
+			"refs_result_forms_owed",
 		} {
 			if hasTable(t, side.database, queue) {
 				owedQueues = append(owedQueues, queue)

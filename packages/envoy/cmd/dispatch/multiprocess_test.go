@@ -4390,10 +4390,10 @@ const (
 // read before whatever woke it, so after the release each process runs at least one pass and no
 // count is held to one. The other ten are not observable, and this row says so rather than
 // pretending: refs-drains is a timer loop whose passes, on a database owing nothing and whose
-// one-source seed is done, are a read and a count of each of its four live queues
-// (refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed and refs_one_source_owed),
-// one read of the seed's cursor row, and one pass of its bootstrap queue, which it then stops
-// reading, so whether the two processes' passes meet is luck;
+// one-source seed is done, are a read and a count of each of its five live queues
+// (refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed, refs_result_forms_owed and
+// refs_one_source_owed), one read of the seed's cursor row, and one pass of its bootstrap queue,
+// which it then stops reading, so whether the two processes' passes meet is luck;
 // issue-ask-repair's first leased pass is one IssueAskRepairInterval (10 min) in, the
 // boot's repair taking no lease; suggestion-outcomes is held only by the keyed writes'
 // maintenance sweep now (api.RunMaintenanceSweep, the suggestion outcome sweep taking no lease),
@@ -4514,7 +4514,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
-		{"refs-drains", "a timer loop whose passes, on a database owing nothing and whose one-source seed is done, are one read and one count of each of refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed and refs_one_source_owed and one read of the seed's cursor row, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the loop then stops reading, so whether the two processes' passes meet is luck"},
+		{"refs-drains", "a timer loop whose passes, on a database owing nothing and whose one-source seed is done, are one read and one count of each of refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed, refs_result_forms_owed and refs_one_source_owed and one read of the seed's cursor row, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the loop then stops reading, so whether the two processes' passes meet is luck"},
 		{"issue-ask-repair", "its first leased pass is one IssueAskRepairInterval (10 min) after each process started"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},

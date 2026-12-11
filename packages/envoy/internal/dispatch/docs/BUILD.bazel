@@ -345,6 +345,7 @@ go_test(
         "refs_forms_drain_test.go",
         "refs_grammar_drain_test.go",
         "refs_one_source_drain_test.go",
+        "refs_result_forms_drain_test.go",
         "refs_store_forms_drain_test.go",
         "refusal_order_test.go",
         "refused_find_test.go",

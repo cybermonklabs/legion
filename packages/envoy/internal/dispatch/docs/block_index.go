@@ -1249,8 +1249,8 @@ var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b",
 // nothing, and a mark of a higher rule written in between stays.
 //
 // settle is the row of the queue the caller drains with this index (drainFormsDocument: the
-// forms queue's, either of the Decisions page's queues', the store forms queue's or the
-// one-source queue's), nil for the block index's own batch. It is read under the document owner's
+// forms queue's, either of the Decisions page's queues', the store forms queue's, the result forms
+// queue's or the one-source queue's), nil for the block index's own batch. It is read under the document owner's
 // lock, after every check above, and the index runs for it only while it holds the enqueued_at it
 // was listed with (refs.StillOwed): a row this index did not run for - a document another process
 // indexed first, one retired, one whose live text is ahead, one whose read is not its latest

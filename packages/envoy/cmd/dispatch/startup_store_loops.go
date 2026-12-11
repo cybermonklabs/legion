@@ -161,10 +161,10 @@ func (startup *startupState) startStoreLoops() {
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
 	// (refs_forms_owed), each one the release before the Decisions page's reading settled that
 	// reads an issue's Decisions page as no more than its document (refs_decisions_forms_owed,
-	// and refs_decisions_forms_seed_owed for the text stored before it), each one the release
-	// before indexed without the reference forms of this release's node kinds
-	// (refs_store_forms_owed), and each source a build that predates the one-source rule indexed
-	// with the rule before it (refs_one_source_owed). One loop under one lease
+	// and refs_decisions_forms_seed_owed for the text stored before it), each one an older build
+	// indexed without the reference forms of the store's node kinds (refs_store_forms_owed) or of a
+	// check result (refs_result_forms_owed), and each source a build that predates the one-source
+	// rule indexed with the rule before it (refs_one_source_owed). One loop under one lease
 	// (docs.RefsDrainsLease) runs a pass of each queue, on the block index's interval, and before
 	// the one-source queue's a batch of the walk that seeds that queue with the text stored before
 	// its triggers (store.WalkRefsOneSourceSeed, migration 20261203001010) while that walk is not
