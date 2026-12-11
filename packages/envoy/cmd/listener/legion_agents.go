@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -248,11 +249,15 @@ func legionProjectAnswers(ctx context.Context, registry *legionagents.Store, pro
 }
 
 // legionAgentReadContext bounds a whole registry read, a session key and its role token's listing
-// among them, to legionagents.ReadTimeout: every call the store makes on the bucket takes this
-// context, a listing's watch included, so a read the bucket does not answer is a 503 inside the
-// listener's 10 s HTTP write timeout rather than a dropped connection.
-func legionAgentReadContext(r *http.Request) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(r.Context(), legionagents.ReadTimeout)
+// among them, to legionagents.ReadTimeout on d's clock (listenerDeps.clk), shown to nats.go as a
+// deadline it can read (clock.WithShownTimeout); the store bounds each of its calls on its own
+// clock besides (legionagents.WithClock), the real one in production as d's is there: every
+// call the store makes on the bucket takes this context, a listing's watch included, so a read the
+// bucket does not answer is a 503 inside the listener's 10 s HTTP write timeout rather than a
+// dropped connection. A write takes the request's own context: each of its calls is bounded by the
+// store (legionagents.ReadTimeout), and the write as a whole is not.
+func legionAgentReadContext(d *listenerDeps, r *http.Request) (context.Context, context.CancelFunc) {
+	return clock.WithShownTimeout(d.clk(), r.Context(), legionagents.ReadTimeout)
 }
 
 // legionAgentErrorStatus is the status a registry failure answers: a session moved to another issue
@@ -345,7 +350,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			if !ok {
 				return
 			}
-			ctx, cancel := legionAgentReadContext(r)
+			ctx, cancel := legionAgentReadContext(d, r)
 			defer cancel()
 			agent, err := registry.Get(ctx, sessionID)
 			if err == nil {
@@ -428,7 +433,7 @@ func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		ctx, cancel := legionAgentReadContext(r)
+		ctx, cancel := legionAgentReadContext(d, r)
 		defer cancel()
 		agents, err := registry.ByRoleToken(ctx, token)
 		if err != nil {
@@ -479,7 +484,7 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			if !ok {
 				return
 			}
-			ctx, cancel := legionAgentReadContext(r)
+			ctx, cancel := legionAgentReadContext(d, r)
 			defer cancel()
 			agents, err := registry.ByIssue(ctx, issue)
 			if err != nil {

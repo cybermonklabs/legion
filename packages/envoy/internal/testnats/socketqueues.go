@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -84,7 +85,7 @@ func probeSocketQueues(t *testing.T) (bool, error) {
 	writer := make(chan uint64, 1)
 	var returned atomic.Int64
 	go func() {
-		writer <- goroutineID()
+		writer <- goroutinetest.ID()
 		payload := make([]byte, 64<<10)
 		for {
 			if _, err := client.Write(payload); err != nil {

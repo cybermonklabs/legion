@@ -1,6 +1,7 @@
 package legionagents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,14 +18,17 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// ReadTimeout bounds each call the store makes on the bucket: the JetStream MaxWait its handle
-// carries, which every get and put waits at most (openHandle), and the idle bound of a listing's
-// scan on the real clock (list). A test sets an option in place of each (WithReadWait, the
-// handle's MaxWait; WithScanClock, the clock the scan's idle bound runs on); production opens the
-// store with neither, so both are ReadTimeout on the real clock there. The listener bounds a
-// route's whole read with it too (legionAgentReadContext in cmd/listener), as
-// roleHolderReadTimeout bounds the session bucket's, and a listing's scan takes that context, so a
-// route answers inside the listener's 10 s HTTP write timeout while NATS does not.
+// ReadTimeout bounds each call the store makes on the bucket, a get or a put, on the store's clock
+// (WithClock, bound), unless a test sets another bound (WithReadWait), and is the idle bound of a
+// listing's scan on the scan clock (WithScanClock; list). Production sets neither (the listener's
+// WithReadWait is zero in every deployed build), so there each call is bounded by ReadTimeout on
+// the listener's clock and each scan's idle bound is ReadTimeout on the real clock. The listener
+// bounds a route's whole read with it too, on its own clock (legionAgentReadContext in
+// cmd/listener), as roleHolderReadTimeout bounds the session bucket's, and a listing's scan takes
+// that context, so a route answers inside the listener's 10 s HTTP write timeout while NATS does
+// not. A write is bounded call by call and never as a whole: a batch (PutAll) reads each entry's
+// session key, then claims each entry's key up to claimAttempts times, reading it again before
+// each claim after the first, and writes its two index keys, each call under a bound of its own.
 const ReadTimeout = 2 * time.Second
 
 // openTimeout bounds the bucket's open, which creates it on a first start, as store.Open's, unless
@@ -37,13 +41,15 @@ type Store struct {
 	// kvMu guards kv, which Reopen moves to a replacement connection.
 	kvMu sync.RWMutex
 	kv   bus.KeyValue
-	now  func() time.Time
-	log  *slog.Logger
+	// clk is the clock each call's bound runs on (bound) and recorded_at reads.
+	clk clock.Clock
+	log *slog.Logger
 	// scanClock is the clock a listing's scan idle bound runs on (WithScanClock); nil is the real
 	// clock (kvwatch.ScanExistingKeysOn).
 	scanClock clock.Clock
-	// readWait is the JetStream MaxWait of the store's handle (WithReadWait), which Reopen opens
-	// its next handle under too.
+	// readWait is the bound of each call the store makes on the bucket (WithReadWait, bound), and
+	// the JetStream MaxWait of the legacy context Open and Reopen look the bucket up under
+	// (openHandle).
 	readWait time.Duration
 }
 
@@ -52,7 +58,7 @@ type Option func(*options)
 
 type options struct {
 	replicas  int
-	now       func() time.Time
+	clk       clock.Clock
 	log       *slog.Logger
 	scanClock clock.Clock
 	readWait  time.Duration
@@ -65,9 +71,14 @@ func WithReplicas(n int) Option {
 	return func(o *options) { o.replicas = n }
 }
 
-// WithClock sets the clock recorded_at reads. Tests set it to tell a first write from a rewrite.
-func WithClock(now func() time.Time) Option {
-	return func(o *options) { o.now = now }
+// WithClock sets the clock the store reads and waits on: the bound of each call it makes on the
+// bucket (ReadTimeout, or WithReadWait's; bound) and the recorded_at of a session's first write.
+// The default, and the clock a nil c names, is clock.Real, which production keeps; a test hands it
+// a clocktest.Fake, which moves only where the test moves it, so no call of the store ends because
+// the machine is slow and a recorded_at tells a first write from a rewrite. A listing's scan idle
+// bound does not run on it, but on the scan clock (WithScanClock).
+func WithClock(c clock.Clock) Option {
+	return func(o *options) { o.clk = c }
 }
 
 // WithLogger sets the logger the one line a listing's failed watch stop writes goes to, the
@@ -80,17 +91,19 @@ func WithLogger(log *slog.Logger) Option {
 // WithScanClock sets the clock the idle bound of a listing's scan runs on (ReadTimeout, list): a
 // listing whose watch delivers no key for ReadTimeout on c gives up as timed out. nil, or no
 // WithScanClock, is the real clock (kvwatch.ScanExistingKeysOn reads a nil clock as clock.Real()),
-// the clock production's listings run on. A test sets a clocktest.Fake it never moves, so each
-// listing ends with its last key or its caller's context however slowly the machine runs, never on
-// the wall clock.
+// the clock production's listings run on, whatever clock WithClock set for the store's calls. A
+// test sets a clocktest.Fake it never moves, so each listing ends with its last key or its
+// caller's context however slowly the machine runs, never on the wall clock.
 func WithScanClock(c clock.Clock) Option {
 	return func(o *options) { o.scanClock = c }
 }
 
-// WithReadWait sets the JetStream MaxWait of the store's handle (openHandle), which bounds each
-// get and put the store makes on the bucket; Reopen opens its next handle under it too. Zero or
-// less, or no WithReadWait, is ReadTimeout, the wait production's calls make. A test whose rows
-// need each call answered sets the time left to its shared give-up (testwait.GiveUpAt).
+// WithReadWait sets the bound of each get and put the store makes on the bucket, on the store's
+// clock (WithClock, bound), in place of ReadTimeout, and the JetStream MaxWait of the legacy
+// context Open and Reopen look the bucket up under (openHandle). Zero or less, or no
+// WithReadWait, is ReadTimeout, the bound production's calls take. A listing's scan idle bound
+// stays ReadTimeout (WithScanClock). A test whose rows need each call answered sets the time left
+// to its shared give-up (testwait.GiveUpAt).
 func WithReadWait(d time.Duration) Option {
 	return func(o *options) { o.readWait = d }
 }
@@ -107,10 +120,11 @@ func WithOpenWait(d time.Duration) Option {
 // TTL, one value per key, the replicas WithReplicas names. ctx bounds the open's waits on the
 // cluster (bus.EnsureKeyValue).
 func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) {
-	o := options{replicas: 1, now: time.Now, log: slog.Default()}
+	o := options{replicas: 1, log: slog.Default()}
 	for _, opt := range opts {
 		opt(&o)
 	}
+	o.clk = cmp.Or(o.clk, clock.Real())
 	if o.readWait <= 0 {
 		o.readWait = ReadTimeout
 	}
@@ -133,15 +147,16 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &Store{kv: kv, now: o.now, log: o.log, scanClock: o.scanClock, readWait: o.readWait}, nil
+	return &Store{kv: kv, clk: o.clk, log: o.log, scanClock: o.scanClock, readWait: o.readWait}, nil
 }
 
-// openHandle opens the bucket on conn under wait, the JetStream MaxWait every call through the
-// legacy handle waits at most: a get, a put, a delete. Open passes the store's wait, ReadTimeout
-// unless WithReadWait set another, and Reopen the same one. A listing watches through the
-// bucket's jetstream handle instead, which this MaxWait does not reach, so what bounds its
-// consumer create and its wait for the next key is the read's own context, and ReadTimeout on the
-// store's scan clock as the scan's idle bound (list, WithScanClock).
+// openHandle opens the bucket on conn. No call of the store goes through the bucket's legacy
+// handle: every get and put is made through its jetstream handle under the store's own bound on
+// its clock (bound), and a listing watches through that handle too. So wait, the JetStream MaxWait
+// of the legacy context, bounds only the legacy lookup of the bucket, a STREAM.INFO that takes no
+// context, which bus.OpenKeyValue waits for until ctx ends and no longer; ctx bounds the jetstream
+// handle's open. Open and Reopen both pass the store's read wait, ReadTimeout unless WithReadWait
+// set another.
 func openHandle(ctx context.Context, conn *nats.Conn, wait time.Duration) (bus.KeyValue, error) {
 	js, err := conn.JetStream(nats.MaxWait(wait))
 	if err != nil {
@@ -172,6 +187,15 @@ func (s *Store) bucket() bus.KeyValue {
 	s.kvMu.RLock()
 	defer s.kvMu.RUnlock()
 	return s.kv
+}
+
+// bound is ctx under the store's read wait (ReadTimeout unless WithReadWait set another) on the
+// store's clock, the bound of one call the store makes on the bucket, shown to nats.go as a
+// deadline it can read (clock.WithShownTimeout): the jetstream package bounds a call whose context
+// reports none by a wait of its own on the wall clock, and a clocktest.Fake's context keeps its
+// deadline to itself.
+func (s *Store) bound(ctx context.Context) (context.Context, context.CancelFunc) {
+	return clock.WithShownTimeout(s.clk, ctx, s.readWait)
 }
 
 func sessionKey(id string) string { return "session." + id }
@@ -246,7 +270,9 @@ func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, erro
 	if err := ctx.Err(); err != nil {
 		return Entry{}, 0, err
 	}
-	found, err := s.bucket().Get(sessionKey(sessionID))
+	callCtx, cancel := s.bound(ctx)
+	found, err := s.bucket().GetWithin(callCtx, sessionKey(sessionID))
+	cancel()
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return Entry{}, 0, fmt.Errorf("%w %s", ErrNotFound, sessionID)
 	}
@@ -384,7 +410,7 @@ func (s *Store) prepare(ctx context.Context, entry Entry, earlier map[string]pre
 		}
 	}
 	if !found {
-		entry.RecordedAt = s.now().UTC().Format(time.RFC3339)
+		entry.RecordedAt = s.clk.Now().UTC().Format(time.RFC3339)
 		return prepared{entry: entry}, nil
 	}
 	if !sameSession(current.entry, entry) {
@@ -412,9 +438,9 @@ func (s *Store) write(ctx context.Context, next prepared) (Entry, error) {
 		if err != nil {
 			return Entry{}, fmt.Errorf("encode legion agent %s: %w", next.entry.SessionID, err)
 		}
-		err = claim(ctx, kv, next, value)
+		err = s.claim(ctx, kv, next, value)
 		if err == nil {
-			if err := putIndexKeys(ctx, kv, next.entry, value); err != nil {
+			if err := s.putIndexKeys(ctx, kv, next.entry, value); err != nil {
 				return Entry{}, err
 			}
 			return next.entry, nil
@@ -431,17 +457,20 @@ func (s *Store) write(ctx context.Context, next prepared) (Entry, error) {
 	}
 }
 
-// claim writes value under the session key at the revision next was prepared against.
-func claim(ctx context.Context, kv bus.KeyValue, next prepared, value []byte) error {
+// claim writes value under the session key at the revision next was prepared against, under one
+// call's bound (bound).
+func (s *Store) claim(ctx context.Context, kv bus.KeyValue, next prepared, value []byte) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("write legion agent %s: %w", next.entry.SessionID, err)
 	}
 	key := sessionKey(next.entry.SessionID)
+	callCtx, cancel := s.bound(ctx)
+	defer cancel()
 	var err error
 	if next.revision == 0 {
-		_, err = kv.Create(key, value)
+		_, err = kv.CreateWithin(callCtx, key, value)
 	} else {
-		_, err = kv.Update(key, value, next.revision)
+		_, err = kv.UpdateWithin(callCtx, key, value, next.revision)
 	}
 	if err != nil {
 		return fmt.Errorf("claim legion agent key %s: %w", key, err)
@@ -449,13 +478,17 @@ func claim(ctx context.Context, kv bus.KeyValue, next prepared, value []byte) er
 	return nil
 }
 
-// putIndexKeys writes value under entry's role key, then its issue key.
-func putIndexKeys(ctx context.Context, kv bus.KeyValue, entry Entry, value []byte) error {
+// putIndexKeys writes value under entry's role key, then its issue key, each under a call's bound
+// of its own (bound).
+func (s *Store) putIndexKeys(ctx context.Context, kv bus.KeyValue, entry Entry, value []byte) error {
 	for _, key := range []string{rolePrefix(entry.RoleToken) + entry.SessionID, issuePrefix(entry.Issue) + entry.SessionID} {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("write legion agent %s: %w", entry.SessionID, err)
 		}
-		if _, err := kv.Put(key, value); err != nil {
+		callCtx, cancel := s.bound(ctx)
+		_, err := kv.PutWithin(callCtx, key, value)
+		cancel()
+		if err != nil {
 			return fmt.Errorf("write legion agent key %s: %w", key, err)
 		}
 	}

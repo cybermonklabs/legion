@@ -18,25 +18,28 @@ import (
 // allows, or whitespace) is ErrInvalidSubject, each refused before anything is sent. nats.go's own
 // refusal of a key outside its alphabet is named the ErrInvalidKey it is (invalidKey), so every
 // key a call refuses however often it is named is an ErrRefused. A write (Put, PutString, Create,
-// Update) is held to the longest subject any call on its key builds, a watcher's create request, so
-// a key written through it stays readable, watchable and deletable, and a value the bus refuses for
-// its size, past the server's max payload or the bucket's largest value, is ErrTooLarge naming the
-// size and the bound (tooLarge). Any other call is held only to the subject it builds itself, so
-// a key an earlier build stored past the write bound still lists and deletes, and still reads
-// while its get fits: a store serves it or skips it, and a reaper removes it.
+// Update, CreateWithin, UpdateWithin, PutWithin) is held to the longest subject any call on its key
+// builds, a watcher's create request, so a key written through it stays readable, watchable and
+// deletable, and a value the bus refuses for its size, past the server's max payload or the
+// bucket's largest value, is ErrTooLarge naming the size and the bound (tooLarge). Any other call
+// is held only to the subject it builds itself, so a key an earlier build stored past the write
+// bound still lists and deletes, and still reads while its get fits: a store serves it or skips it,
+// and a reaper removes it.
 //
 // Every read and write goes through the bucket's legacy nats.KeyValue, except these. What
 // nats.go runs as a watcher, a watch of the bucket (WatchKeys, WatchFilteredKeys) and a key's
-// history (ReadHistory), goes through the same bucket's jetstream.KeyValue instead.
+// history (ReadHistory), goes through the same bucket's jetstream.KeyValue instead, and so do the
+// reads and writes a caller bounds by a context of its own (GetWithin, CreateWithin, UpdateWithin
+// and PutWithin), since the legacy handle's take none and wait out its JetStream MaxWait.
 // ReadStreamState, tooLarge's read of the bucket's largest value and internal/kvchunk's
 // PurgeMarkers, which purges chunk markers, reach the bucket's stream through the connection's
 // jetstream context (streams), while Status reads the stream through the legacy handle. The
 // reads of one key's messages on the bucket's stream make nats.go's legacy GetLastMsg or GetMsg
 // call on that jetstream context's connection: the leader-answered reads of one key
 // (leaderMessage, for NewestFromLeader, ReadFromLeader, GetFromLeader and GetLatestFromLeader,
-// and for GetRevisionFromLeader) and GetLatest's marker
-// read (newestMessage, for newestMarker) each make one. nats.go's legacy KV watcher, which its
-// legacy Watch, History and Keys all run, arms an init timer while its scan is pending whose
+// and for GetRevisionFromLeader), GetLatest's marker read and CreateWithin's marker probe
+// (newestMessage, for newestMarker and newestWithin) each make one. nats.go's legacy KV watcher,
+// which legacy Watch, History and Keys all run, arms an init timer while its scan is pending whose
 // callback can send on the channels the subscription's end has just closed, a "send on closed
 // channel" panic in a goroutine nats.go owns (the `initDoneTimer.Reset` of
 // `(*kvs).WatchFiltered` in v1.55.0). The jetstream package's watcher has no
@@ -55,8 +58,9 @@ type KeyValue struct {
 	// legacy is the bucket's legacy handle, which every checked read and write goes through. It is
 	// not embedded, so none of its watcher calls is promoted.
 	legacy nats.KeyValue
-	// watch is the same bucket as a jetstream handle, the one every watch of the bucket and every
-	// read of a key's history go through.
+	// watch is the same bucket as a jetstream handle, the one every watch of the bucket, every
+	// read of a key's history and every call a caller bounds by its context (GetWithin and the
+	// rest) go through.
 	watch jetstream.KeyValue
 	// streams is the same connection's jetstream context. ReadStreamState, tooLarge's read of the
 	// bucket's largest value and internal/kvchunk's PurgeMarkers (through Streams) reach the
@@ -233,7 +237,9 @@ func (kv KeyValue) Opened() bool {
 	return kv.legacy != nil
 }
 
-// WatchHandle is the jetstream handle kv's watches go through.
+// WatchHandle is the jetstream handle kv's watches and its calls under a context (GetWithin,
+// CreateWithin, UpdateWithin, PutWithin) go through, for a test that wraps it to inject a fault
+// (NewKeyValue).
 func (kv KeyValue) WatchHandle() jetstream.KeyValue {
 	return kv.watch
 }
@@ -423,17 +429,40 @@ func (kv KeyValue) MaxPayload() int {
 // For a stream's refusal (jsStreamMessageExceedsMaximum), it reads the bucket's limit from the
 // stream and leaves the limit out if the read fails. The same write is refused at every retry,
 // so its caller answers it as the caller's own input, a 413, rather than as a bus that did not
-// answer. Any other error is returned as it is.
+// answer. Any other error is returned as it is. It is the answer of the writes that take no
+// context (Put, PutString, Create, Update), whose diagnostic read has a bound of its own.
 func (kv KeyValue) tooLarge(key string, value int, err error) error {
+	return kv.tooLargeWithin(context.Background(), key, value, err)
+}
+
+// tooLargeWithin is tooLarge for a write its caller bounds by ctx (UpdateWithin, PutWithin, and
+// so CreateWithin): its diagnostic reads, the stream's limit and an unowned handle's max payload,
+// are made within what is left of ctx, and are waited for only until ctx ends (Bounded), since
+// nats.go takes its connection lock to send the read and again to forget its reply, and a
+// reconnect's handshake holds that lock. A read that fails or that ctx ends leaves its limit out
+// of the answer, which stays the ErrTooLarge of the refusal the server already sent: the caller
+// gets the known refusal at its own bound, never a timeout in its place and never a later answer.
+// A ctx carrying no deadline also bounds the stream read by RequestTimeout on the owning client's
+// clock, as a write with no context does. tooLarge's ctx, context.Background(), never ends: the
+// stream read takes that bound alone, and an unowned handle reads its max payload and the stream on
+// the caller's goroutine (Bounded waits for nothing on a ctx that cannot end).
+func (kv KeyValue) tooLargeWithin(ctx context.Context, key string, value int, err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, nats.ErrMaxPayload) {
 		var maxPayload int64
-		if kv.owner == nil {
-			maxPayload = int64(kv.MaxPayload())
-		} else if maxPayload = kv.owner.maxPayload.Load(); maxPayload == 0 {
-			return fmt.Errorf("%w: a value of %d bytes for key %q exceeds the server's max payload: %w", ErrTooLarge, value, key, err)
+		switch {
+		case kv.owner != nil:
+			if maxPayload = kv.owner.maxPayload.Load(); maxPayload == 0 {
+				return fmt.Errorf("%w: a value of %d bytes for key %q exceeds the server's max payload: %w", ErrTooLarge, value, key, err)
+			}
+		default:
+			read, _, readErr := Bounded(ctx, nil, func() (int, error) { return kv.MaxPayload(), nil })
+			if readErr != nil {
+				return fmt.Errorf("%w: a value of %d bytes for key %q exceeds the server's max payload: %w", ErrTooLarge, value, key, err)
+			}
+			maxPayload = int64(read)
 		}
 		return fmt.Errorf("%w: a value of %d bytes for key %q against the server's max payload of %d bytes: %w", ErrTooLarge, value, key, maxPayload, err)
 	}
@@ -441,20 +470,20 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 	if !errors.As(err, &apiErr) || apiErr.ErrorCode != jsStreamMessageExceedsMaximum {
 		return err
 	}
-	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), context.Background(), kv.owner.ownBucketReadTimeout())
+	readCtx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
 	defer cancel()
 	bucket := kv.Bucket()
-	read := func() (jetstream.Stream, error) { return kv.streams.Stream(ctx, "KV_"+bucket) }
+	read := func() (jetstream.Stream, error) { return kv.streams.Stream(readCtx, "KV_"+bucket) }
 	var (
 		stream    jetstream.Stream
 		streamErr error
 	)
-	if kv.owner == nil {
+	if ctx.Done() == nil && kv.owner == nil {
 		stream, streamErr = read()
 	} else {
 		// The request can wait for nats.go's connection lock before the send or after its
-		// context ends. Wait only until RequestTimeout; the diagnostic needs no retry.
-		stream, _, streamErr = Bounded(ctx, nil, read)
+		// context ends. Wait only until the bound; the diagnostic needs no retry.
+		stream, _, streamErr = Bounded(readCtx, nil, read)
 	}
 	if streamErr != nil {
 		return fmt.Errorf("%w: a value of %d bytes for key %q past the largest value of bucket %s: %w", ErrTooLarge, value, key, bucket, err)
@@ -877,9 +906,9 @@ func (kv KeyValue) RefusesRead(key string) error {
 	return nil
 }
 
-// RefusesWrite answers the refusal a Put, PutString, Create or Update of key through this handle
-// would answer before anything is sent, and nil when a write of key would reach the bucket. It
-// sends nothing itself.
+// RefusesWrite answers the refusal a Put, PutString, Create, Update, CreateWithin, UpdateWithin or
+// PutWithin of key through this handle would answer before anything is sent, and nil when a write
+// of key would reach the bucket. It sends nothing itself.
 //
 // It is for a caller that builds a key from text it does not control and must know, before it
 // acts, whether this build can ever write that key, rather than meet the refusal partway through
@@ -988,10 +1017,16 @@ func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error)
 		return 0, err
 	}
 	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Update(key, value, last) })
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(err)))
+}
+
+// existsOnMismatch is an Update's refusal matching nats.ErrKeyExists whichever wrong-last-sequence
+// code the stream sent (Update).
+func existsOnMismatch(err error) error {
 	if errors.Is(err, nats.ErrKeyRevisionMismatch) && !errors.Is(err, nats.ErrKeyExists) {
-		err = fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+		return fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
 	}
-	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+	return err
 }
 
 // IsCASConflict reports whether err is JetStream's refusal of a conditional write over a record

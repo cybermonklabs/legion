@@ -18,21 +18,7 @@ import (
 func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	t.Helper()
 	uri := testnats.URL(t)
-	client, err := Connect([]string{uri})
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
-	if err != nil {
-		t.Fatalf("create bucket %s: %v", bucket, err)
-	}
-	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	return uri, kv
+	return uri, withinBucket(t, uri, bucket, nil)
 }
 
 // requestFor is the next message the subscription holds whose subject names stream, waited for up

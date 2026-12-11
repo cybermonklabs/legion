@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -26,30 +27,19 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
-// clock is a test's clock, which a test moves to tell a first write's recorded_at from a rewrite's.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) advance(d time.Duration) {
-	c.mu.Lock()
-	c.now = c.now.Add(d)
-	c.mu.Unlock()
-}
-
-// registry is one test's store over its own NATS account, with the bucket's raw handle beside it so
-// a test can say what the bucket holds.
+// registry is one test's store over its own NATS account, on a bus client's connection
+// (bustest.HeldClient), with the bucket's raw handle beside it so a test can say what the bucket
+// holds. clock is the store's (legionagents.WithClock), a fake the test moves: to tell a first
+// write's recorded_at from a rewrite's, and past a call's ReadTimeout, which no call of the store
+// meets while the test leaves it standing. scanClock is the clock a listing's scan idle bound runs
+// on (legionagents.WithScanClock), a fake of its own: a test moves the caller's clock or the scan's,
+// never both, so a listing ends on the one the test moved.
 type registry struct {
-	store *legionagents.Store
-	raw   natsgo.KeyValue
-	clock *clock
+	store     *legionagents.Store
+	raw       natsgo.KeyValue
+	clock     *clocktest.Fake
+	scanClock *clocktest.Fake
+	client    *bus.Client
 }
 
 func openRegistry(t *testing.T) *registry {
@@ -59,10 +49,11 @@ func openRegistry(t *testing.T) *registry {
 
 func openRegistryAt(t *testing.T, uri string) *registry {
 	t.Helper()
-	conn := testnats.Connect(t, uri)
-	t.Cleanup(conn.Close)
-	c := &clock{now: time.Date(2026, 10, 26, 4, 0, 0, 0, time.UTC)}
-	store, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1), legionagents.WithClock(c.Now))
+	client := bustest.HeldClient(t, uri)
+	conn := client.Conn
+	c := clocktest.New(time.Date(2026, 10, 26, 4, 0, 0, 0, time.UTC))
+	scan := clocktest.New(time.Date(2026, 10, 26, 4, 0, 0, 0, time.UTC))
+	store, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1), legionagents.WithClock(c), legionagents.WithScanClock(scan))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -74,7 +65,7 @@ func openRegistryAt(t *testing.T, uri string) *registry {
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
-	return &registry{store: store, raw: raw, clock: c}
+	return &registry{store: store, raw: raw, clock: c, scanClock: scan, client: client}
 }
 
 // contents is every key the bucket holds and its value.
@@ -208,7 +199,7 @@ func TestARewriteKeepsRecordedAtAndRewritesEveryKey(t *testing.T) {
 		t.Fatalf("first put: %v", err)
 	}
 	before := r.contents(t)
-	r.clock.advance(time.Hour)
+	r.clock.Advance(time.Hour)
 	if stored, err := r.store.Put(ctx(t), first); err != nil || stored.RecordedAt != "2026-10-26T04:00:00Z" {
 		t.Fatalf("identical rewrite = %#v, %v; want the first recorded_at", stored, err)
 	}
@@ -613,18 +604,22 @@ func TestReopenMovesTheStoreToANewConnection(t *testing.T) {
 	}
 }
 
-// heldReads holds the first n reads of key until all n have arrived, so n writes of one session all
-// read it before any of them claims it.
+// heldReads holds the first pending reads of key until the row releases them (release), so that
+// many writes of one session all read it before any of them claims it. Each read hands the row
+// what it answered as it arrives (arrived), so the row sees every read absent before it releases
+// them. A read whose context ends first answers that end: nothing but the row's release lets a
+// held read go on.
 type heldReads struct {
-	natsgo.KeyValue
+	jetstream.KeyValue
 	key     string
 	mu      sync.Mutex
 	pending int
+	arrived chan error
 	release chan struct{}
 }
 
-func (h *heldReads) Get(key string) (natsgo.KeyValueEntry, error) {
-	entry, err := h.KeyValue.Get(key)
+func (h *heldReads) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+	entry, err := h.KeyValue.Get(ctx, key)
 	if key != h.key {
 		return entry, err
 	}
@@ -634,13 +629,12 @@ func (h *heldReads) Get(key string) (natsgo.KeyValueEntry, error) {
 		return entry, err
 	}
 	h.pending--
-	if h.pending == 0 {
-		close(h.release)
-	}
+	h.arrived <- err
 	h.mu.Unlock()
 	select {
 	case <-h.release:
-	case <-time.After(5 * time.Second):
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	return entry, err
 }
@@ -678,23 +672,70 @@ func (r *registry) listsUnder(t *testing.T, issue, role string, want []string) {
 
 // Two writes moving one session to different issues, both reading it before either claims it,
 // record it once: one is stored, the other is refused naming the winner's issue, and only the
-// winner's issue and role token list the session.
+// winner's issue and role token list the session. The row starts the second write only once the
+// first's read of the session key has answered absent, and releases both reads only once the
+// second has answered absent too (heldReads), so neither write claims before both have read.
+//
+// The subtest is the barrier's own control, on a bucket that holds nothing: a read that arrives
+// and is held is not let go by any passage of time before the second read arrives, however late
+// that second read is, so the row cannot pass by reading one write after the other. The negative
+// controls are a barrier that lets a held read go after five seconds, which fails the subtest, and
+// a claim that writes whatever the key holds, which fails the row after the barrier.
 func TestConcurrentWritesOfOneSessionRecordItOnce(t *testing.T) {
+	t.Run("a delayed second reader cannot release the first", func(t *testing.T) {
+		testwait.Bubble(t, func(t testing.TB) {
+			gate := &heldReads{KeyValue: absentRegistryRead{}, key: "k", pending: 2, arrived: make(chan error, 2), release: make(chan struct{})}
+			c, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			first := make(chan error, 1)
+			go func() { _, err := gate.Get(c, "k"); first <- err }()
+			testwait.Receive(t, "the first read to arrive at the barrier", gate.arrived)
+			testwait.Idle(t, 6*time.Second, "past the five seconds after which a barrier with a timed escape would let a held read go without the second")
+			select {
+			case err := <-first:
+				t.Fatalf("the first read went on before the second arrived at the barrier: %v", err)
+			default:
+			}
+			second := make(chan error, 1)
+			go func() { _, err := gate.Get(c, "k"); second <- err }()
+			testwait.Receive(t, "the delayed second read to arrive at the barrier", gate.arrived)
+			close(gate.release)
+			for _, answer := range []<-chan error{first, second} {
+				if err := testwait.Receive(t, "a read the barrier released", answer); !errors.Is(err, jetstream.ErrKeyNotFound) {
+					t.Fatalf("a read the barrier released = %v, want %v", err, jetstream.ErrKeyNotFound)
+				}
+			}
+		})
+	})
 	r := openRegistry(t)
-	r.store.WrapBucket(func(kv natsgo.KeyValue) natsgo.KeyValue {
-		return &heldReads{KeyValue: kv, key: "session.ses-raced", pending: 2, release: make(chan struct{})}
+	var held *heldReads
+	r.store.WrapBucket(func(kv jetstream.KeyValue) jetstream.KeyValue {
+		held = &heldReads{KeyValue: kv, key: "session.ses-raced", pending: 2, arrived: make(chan error, 2), release: make(chan struct{})}
+		return held
 	})
 	writes := []legionagents.Entry{
 		agent("infra", "INFRA-448", "tester", "ses-raced", "2026-10-26T03:15:00Z"),
 		agent("infra", "INFRA-449", "tester", "ses-raced", "2026-10-26T03:15:00Z"),
 	}
-	c := ctx(t)
+	c, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
 	errs := make([]error, len(writes))
-	var wg sync.WaitGroup
+	done := make(chan int, len(writes))
 	for i, entry := range writes {
-		wg.Go(func() { _, errs[i] = r.store.Put(c, entry) })
+		go func() { _, errs[i] = r.store.Put(c, entry); done <- i }()
+		if err := testwait.Receive(t, "the read of write "+strconv.Itoa(i)+" to arrive at the barrier", held.arrived); !errors.Is(err, jetstream.ErrKeyNotFound) {
+			t.Fatalf("a first read at the concurrent-write barrier = %v, want absent", err)
+		}
 	}
-	wg.Wait()
+	select {
+	case i := <-done:
+		t.Fatalf("write %d answered before the barrier released both reads: %v", i, errs[i])
+	default:
+	}
+	close(held.release)
+	for range writes {
+		testwait.Receive(t, "the two writes to answer once the barrier released them", done)
+	}
 	won, lost := 0, 1
 	if errs[0] != nil {
 		won, lost = 1, 0
@@ -711,20 +752,27 @@ func TestConcurrentWritesOfOneSessionRecordItOnce(t *testing.T) {
 	}
 }
 
-// claimFirst runs before the first claim of key through the handle it wraps: another writer's
-// claim of the same session lands between a batch's read and its write.
+// absentRegistryRead is a bucket that holds no key: the barrier subtest's, which needs no server.
+type absentRegistryRead struct{ jetstream.KeyValue }
+
+func (absentRegistryRead) Get(context.Context, string) (jetstream.KeyValueEntry, error) {
+	return nil, jetstream.ErrKeyNotFound
+}
+
+// claimFirst runs before the first claim of key through the jetstream handle it wraps: another
+// writer's claim of the same session lands between a batch's read and its write.
 type claimFirst struct {
-	natsgo.KeyValue
+	jetstream.KeyValue
 	key    string
 	before func()
 	once   sync.Once
 }
 
-func (c *claimFirst) Create(key string, value []byte) (uint64, error) {
-	if key == c.key {
+func (c *claimFirst) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if key == c.key && revision == 0 {
 		c.once.Do(c.before)
 	}
-	return c.KeyValue.Create(key, value)
+	return c.KeyValue.Update(ctx, key, value, revision)
 }
 
 // A batch whose session another write claims after the batch read it is refused at that entry as a
@@ -735,7 +783,7 @@ func TestABatchLosingASessionMidWriteNamesWhatItWrote(t *testing.T) {
 	r := openRegistryAt(t, uri)
 	other := openRegistryAt(t, uri)
 	claimed := agent("infra", "INFRA-448", "tester", "ses-raced", "2026-10-26T03:15:00Z")
-	r.store.WrapBucket(func(kv natsgo.KeyValue) natsgo.KeyValue {
+	r.store.WrapBucket(func(kv jetstream.KeyValue) jetstream.KeyValue {
 		return &claimFirst{KeyValue: kv, key: "session.ses-raced", before: func() {
 			if _, err := other.store.Put(ctx(t), claimed); err != nil {
 				t.Errorf("the other write: %v", err)
@@ -760,21 +808,22 @@ func TestABatchLosingASessionMidWriteNamesWhatItWrote(t *testing.T) {
 	r.listsUnder(t, "INFRA-450", "reviewer", []string{"ses-first"})
 }
 
-// failingPuts fails every index key write after the first left, as a write that ends partway.
+// failingPuts fails every index key write through the jetstream handle it wraps after the first
+// left, as a write that ends partway.
 type failingPuts struct {
-	natsgo.KeyValue
+	jetstream.KeyValue
 	mu   sync.Mutex
 	left int
 }
 
-func (f *failingPuts) Put(key string, value []byte) (uint64, error) {
+func (f *failingPuts) Put(ctx context.Context, key string, value []byte) (uint64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.left == 0 {
 		return 0, errors.New("the write ended here")
 	}
 	f.left--
-	return f.KeyValue.Put(key, value)
+	return f.KeyValue.Put(ctx, key, value)
 }
 
 // A write that ends after its claim leaves the session key, and no issue key, so it orphans no
@@ -791,7 +840,7 @@ func TestAWriteEndingAfterItsClaimIsCompletedByItsRetry(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			uri := testnats.URL(t)
 			crashed := openRegistryAt(t, uri)
-			crashed.store.WrapBucket(func(kv natsgo.KeyValue) natsgo.KeyValue { return &failingPuts{KeyValue: kv, left: tc.puts} })
+			crashed.store.WrapBucket(func(kv jetstream.KeyValue) jetstream.KeyValue { return &failingPuts{KeyValue: kv, left: tc.puts} })
 			entry := agent("infra", "INFRA-448", "tester", "ses-crashed", "2026-10-26T03:15:00Z")
 			if _, err := crashed.store.Put(ctx(t), entry); err == nil || !strings.Contains(err.Error(), "the write ended here") {
 				t.Fatalf("the write that ends = %v, want its failure", err)
@@ -850,7 +899,7 @@ func TestGetAnswersTheSessionKeyWithItsReplacementAfterAnEndedWrite(t *testing.T
 				t.Fatalf("put: %v", err)
 			}
 			ended := openRegistryAt(t, uri)
-			ended.store.WrapBucket(func(kv natsgo.KeyValue) natsgo.KeyValue { return &failingPuts{KeyValue: kv} })
+			ended.store.WrapBucket(func(kv jetstream.KeyValue) jetstream.KeyValue { return &failingPuts{KeyValue: kv} })
 			entry.Title = "Legion tester · INFRA-448, renamed"
 			if _, err := ended.store.Put(ctx(t), entry); err == nil || !strings.Contains(err.Error(), "the write ended here") {
 				t.Fatalf("the write that ends = %v, want its failure", err)
@@ -913,17 +962,9 @@ func (w *stalledWatcher) Stop() error {
 	return w.KeyWatcher.Stop()
 }
 
-// A listing of a bucket that stops delivering fails at the caller's context, not at some longer
-// bound of the scan's own: the route that reads under legionagents.ReadTimeout answers its 503
-// inside the listener's HTTP write timeout rather than dropping the connection
-// (dispatch://INFRA-448). Get fails there too, since its session key is answered and only its role
-// token's listing stalls. Each read's caller context is production's, legionagents.ReadTimeout, on
-// a clocktest.Fake. The read runs on a goroutine of its own; the row waits until it has started its
-// watch of the stalled bucket (stalledWatchKV), moves the fake to the context's deadline, waits for
-// the read to return, and requires its error to be that context's end (context.DeadlineExceeded)
-// and not the scan's idle bound's (kvwatch.ErrScanTimedOut). The idle bound is a real ReadTimeout
-// on the wall clock, which the fake does not move, so a read that ignored its caller's context
-// would return there, 2 s on, with the scan's error, and fail the row.
+// A listing whose watch stops delivering ends with its caller, not its scan's idle bound: the scan's
+// idle bound runs on openRegistryAt's scan clock, which nothing moves, so a read that ignored its
+// caller's context would fail at the shared give-up.
 func TestAStalledListingFailsWithinTheReadTimeout(t *testing.T) {
 	uri := testnats.URL(t)
 	r := openRegistryAt(t, uri)
@@ -934,7 +975,7 @@ func TestAStalledListingFailsWithinTheReadTimeout(t *testing.T) {
 	// Each subtest's read starts one watch, whose send the subtest takes before the next subtest's
 	// read begins, so one slot lets the read go on without waiting for the test to take it.
 	watching := make(chan struct{}, 1)
-	stalled.store.WrapWatch(func(kv jetstream.KeyValue) jetstream.KeyValue {
+	stalled.store.WrapBucket(func(kv jetstream.KeyValue) jetstream.KeyValue {
 		return stalledWatchKV{KeyValue: kv, watching: watching}
 	})
 	for name, read := range map[string]func(context.Context) error{

@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/url"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +19,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -495,7 +495,7 @@ const stalledWriteSubject = "testnats.stalled-write"
 // v1.55.0:2364), so once the socket stops taking bytes the publish parks in the socket's write
 // holding the lock.
 func publishUntil(conn *natsgo.Conn, stop <-chan struct{}, id chan<- uint64, returned *atomic.Int64) {
-	id <- goroutineID()
+	id <- goroutinetest.ID()
 	payload := make([]byte, 64<<10)
 	for {
 		select {
@@ -511,15 +511,6 @@ func publishUntil(conn *natsgo.Conn, stop <-chan struct{}, id chan<- uint64, ret
 	}
 }
 
-// goroutineID is the calling goroutine's id, as the first line of its stack names it.
-func goroutineID() uint64 {
-	buf := make([]byte, 64)
-	buf = buf[:runtime.Stack(buf, false)]
-	var id uint64
-	_, _ = fmt.Sscanf(string(buf), "goroutine %d ", &id)
-	return id
-}
-
 // writeParked reports whether the goroutine numbered id, publishUntil's, is parked waiting for its
 // socket to take a write: in the stacks the runtime reports for every goroutine, its own says "IO
 // wait" and runs through internal/poll's FD.Write. That goroutine does nothing but publish, so a
@@ -527,22 +518,87 @@ func goroutineID() uint64 {
 // package github.com/nats-io/nats%2ego, writing the dot of its last path element escaped. It reads
 // the goroutine's state, not how long it has been in it.
 func writeParked(id uint64) bool {
-	buf := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			buf = buf[:n]
-			break
-		}
-		buf = make([]byte, 2*len(buf))
-	}
 	header := fmt.Sprintf("goroutine %d [", id)
-	for _, stack := range strings.Split(string(buf), "\n\n") {
+	for _, stack := range goroutinetest.Traces() {
 		if strings.HasPrefix(stack, header) {
 			return strings.HasPrefix(stack[len(header):], "IO wait") && strings.Contains(stack, "internal/poll.(*FD).Write(")
 		}
 	}
 	return false
+}
+
+// AwaitCallParkedOnLock waits until the goroutine numbered id (goroutinetest.ID) waits for a nats.go
+// connection lock: its trace (goroutinetest.Traces) says it is parked on a sync lock (the state its
+// header gives starts with sync., as sync.RWMutex.RLock, sync.RWMutex.Lock and sync.Mutex.Lock do)
+// in a method of sync.RWMutex that a method of nats.go's Conn calls. Conn.mu, the connection lock a
+// held handshake holds, is such a sync.RWMutex (connLock), and a goroutine merely passing through a
+// lock's free path is not parked. The trace spells nats.go's package github.com/nats-io/nats%2ego
+// (writeParked).
+//
+// A row that holds a reconnect's handshake and hands a jetstream call to a wrapper of its own
+// learns from the wrapper only that the call has begun (its began channel), not that it waits for
+// the lock the handshake holds. nats.go's requestWithContext answers ctx.Err() before it takes any
+// lock (v1.55.0 context.go:49-50), and its first lock is the read lock useOldRequestStyle takes
+// (nats.go:4921). So a row that moves its clock once the call has begun can end the call's context
+// before the call reaches that check, and a call made on the caller's own goroutine then answers
+// context.DeadlineExceeded without waiting for the lock: the negative control that makes the call
+// there passes. Once the call is parked on the lock, the end of its context does not reach it.
+//
+// id is the goroutine that makes the call: the wrapper reads it (goroutinetest.ID) as the call
+// begins, on the goroutine that runs the wrapper, and sends it on began. That goroutine is
+// bus.Bounded's under a Within call of bus.KeyValue, and the caller's own under a raw call. The
+// runtime gives its id no other goroutine, so neither another row of the test running beside it nor
+// another test is read. From began until the call returns, which it cannot do before the row moves
+// its clock or releases the hold, that goroutine runs the call alone, so a nats.go connection lock
+// it is parked on is the call's.
+//
+// It reads the goroutine's state, not how long it has been in it, through the shared wait
+// (testwait.Until), whose one end is its give-up. There the test fails naming the goroutine's id and
+// the state its trace's header gave, or that the goroutine had returned.
+func AwaitCallParkedOnLock(t testing.TB, id uint64) {
+	t.Helper()
+	header := fmt.Sprintf("goroutine %d ", id)
+	what := fmt.Sprintf("goroutine %d, which makes the call, to be parked on a nats.go connection lock", id)
+	testwait.Until(t, what, func() (string, bool) {
+		for _, trace := range goroutinetest.Traces() {
+			if strings.HasPrefix(trace, header) {
+				parked, state := parkedOnConnLock(trace)
+				if parked {
+					return fmt.Sprintf("goroutine %d is parked on a nats.go connection lock, in the state %s", id, state), true
+				}
+				return fmt.Sprintf("goroutine %d is not parked on a nats.go connection lock: its state is %s", id, state), false
+			}
+		}
+		return fmt.Sprintf("goroutine %d has returned", id), false
+	})
+}
+
+// parkedOnConnLock reads trace, one goroutine's (goroutinetest.Traces): whether the goroutine is
+// parked on a sync lock in a method of sync.RWMutex that a method of nats.go's Conn calls
+// (AwaitCallParkedOnLock), and the state its header gives, with its brackets. Its frames run
+// innermost first, each a line naming the function and a line, starting with a tab, naming its
+// file; the line naming the goroutine's creator starts with "created by".
+func parkedOnConnLock(trace string) (parked bool, state string) {
+	header, frames, _ := strings.Cut(trace, "\n")
+	state = header
+	if open := strings.Index(header, " ["); open >= 0 {
+		state = strings.TrimSuffix(header[open+1:], ":")
+	}
+	lock, conn := false, false
+	for {
+		line, rest, more := strings.Cut(frames, "\n")
+		switch {
+		case strings.HasPrefix(line, "sync.(*RWMutex)."):
+			lock = true
+		case lock && strings.HasPrefix(line, "github.com/nats-io/nats%2ego.(*Conn)."):
+			conn = true
+		}
+		if !more {
+			break
+		}
+		frames = rest
+	}
+	return strings.HasPrefix(state, "[sync.") && conn, state
 }
 
 // RequireLockHeld fails the test unless conn's connection lock is taken now (lockTaken): the

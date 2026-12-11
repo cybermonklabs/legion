@@ -226,8 +226,9 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 // listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up
 // (heldToTheGiveUp), and the registry store opens with handoffRegistryOptions: its listings' scan
 // idle bound on such a clock too, and the time left to the shared give-up as the JetStream MaxWait
-// of the bucket's open and of each get and put it makes. The handler runs on the test goroutine,
-// so a hand-off read the server never answers ends at the give-up, where the row fails by name.
+// of the bucket's open and as the bound of each get and put it makes. The handler runs on the test
+// goroutine, so a hand-off read the server never answers ends at the give-up, where the row fails
+// by name.
 func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
