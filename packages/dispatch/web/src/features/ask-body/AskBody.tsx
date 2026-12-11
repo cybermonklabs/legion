@@ -222,15 +222,16 @@ export interface AskBodyProps {
  * (`inbox/ask-card.ts`).
  *
  * An open ask starts with a bullet in the question's colour, as `NodeRow.tsx` draws a question's
- * bullet, beside the body's own layout: a first line holding the kind's tag (in the colour
- * `NodeRow.tsx`'s `RowMargin` draws a question's tag in), who asked (whose popover holds the
- * session's copy handles and every session the answer reaches, `AskAsker`) and when, the state
- * label and the copy control on a line of their own (`AskHeader`, the one header every place
- * draws an ask's fields through), the rewrite's badge under it, the question's words under it
- * across the row's whole width, and under the words everything else the body draws. In a
- * document's ask block the block's frame draws the question and its kind, so the body draws
- * neither, and no bullet; its first line keeps who asked and when. The answer box always stands
- * in place under the options, in the ask's one answer area (`AskAnswerArea`), with the card's
+ * bullet, beside the body's header (`AskHeader`): the kind's tag, who asked (whose popover holds
+ * the session's copy handles and every session the answer reaches, `AskAsker`), time and rewrite
+ * badge, then the state label and copy control. Below 32rem of body, and from 32rem wherever the
+ * line cannot hold its parts with the widest state of the rewrite badge (`AskHeader`'s
+ * `CardAskHeader`), provenance takes its own line below the kind/state/copy line in every badge
+ * state. The question follows across the row's whole width before everything else the body
+ * draws. A document's ask block already draws the question and
+ * kind, so the body draws neither and no bullet; its narrow header puts state/copy above
+ * provenance. The answer box always stands in place under the options, in the
+ * ask's one answer area (`AskAnswerArea`), with the card's
  * split button under it: Answer, and a menu of the card's other actions - Rewrite, Ask back,
  * Hand this question to…, Decline to answer and Define selected words - which the card's keys
  * press too (`inbox/ask-card-keys.ts`).
@@ -858,12 +859,8 @@ export function AskBody({
   const questionClass = `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
   const rest = (
     <>
-      {/* The one header every place draws an ask's fields through: the kind, who asked (whose
-          popover holds the session's handles and recipients, `AskAsker`) and when, the state
-          label and the copy control on the row's first line, the rewrite's badge under it, and
-          the question's words on the line under that, across the row's whole width (`basis-full`,
-          `CardAskHeader`). In a decision block the agent's original wording stands in place of
-          the document's text while the reader views it (`data-ask-original`). */}
+      {/* In a decision block the original wording replaces the document's text while the reader
+          views it (`data-ask-original`). */}
       <AskHeader
         agentNames={agentNames}
         ask={displayedAsk}
