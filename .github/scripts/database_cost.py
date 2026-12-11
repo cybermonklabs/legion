@@ -219,32 +219,32 @@ environment names the variable: exactly one of its postgres entries lists it in 
 established instance. The entry names the test binaries it reads, and the span then reads that
 entry's server, `service:<instance>`, as a span of a row with one service entry does. A span that
 names its server or lies in an own-server window keeps that server, and every other case stays
-ambiguous. The selector reading validates postgres_selector before the one-service rule only for
-proven selector-dependent keys: a selector_servers entry names the key (even if its pin binding is
-missing), or the key is emitted, as a resolved Go string expression, inside a package whose pinned
-code has a resolved read of DISPATCH_TEST_DATABASE_URL_FROM. The small lexical string reader handles
-Go escapes, constant aliases and concatenations, including var initializers and closures, but does
-not build a call graph, evaluate callbacks or prove independence by absence. An unreadable pin fails
-closed. Every other span keeps the one-service rule (row_service) and the variable_servers fallback.
-In particular, unbound
-cross-package caller-supplied spans such as apitest seeds, testdb.DatabaseOn and callback work stay
-unresolved on multi-service rows and receive no positive selector attribution; on one-service rows
-they keep the one-service rule (row_service) unless an entry names the key.
-Exact historical direct-variable proofs are unchanged.
-A proven selector-dependent span reads a service only when its record is valid and its entry holds.
-Missing is unrecorded, never unset; malformed, unsupported, contradicted and unmatched records stay
-ambiguous even on one-service rows. The chosen variable is the default for unset/empty/named-empty,
-and the named variable for named-nonempty, with no fallback on parse failure and exactly one
-established same-execution service required. Source bindings cover the chooser, reader, constants,
-complete connection path, producer, joins, consumer and bound helper package files. Key sites across
-the entire pin must lie in bound chooser-package bodies. Callers must also be bound, except listed,
-hash-bound exported entrypoints taking only testing/context plumbing, not connections, strings or
-callbacks. Every bound directory checks connection-field writes and chooser/reader mentions, and
-every bound directory or selector-mention file refuses dot and blank imports except `_ "embed"`,
-which only embeds files and runs no code. The setter search includes
-the default variable, selector, admitted selected variables and unresolved setters/function values.
-Explicit server identity and established own-server windows keep precedence; only source facts are
-cached, never an execution's choice or service. Fourth, "unset job": a Go target of a package of
+ambiguous.
+A selector-dependent span needs valid postgres_selector and an admitted source entry for its key, pin and binary, even when the chosen variable matches the sole service.
+Missing is unrecorded, never unset; malformed, unsupported, contradicted and unmatched records stay ambiguous.
+Unset, empty and named-empty choose the default variable; named-nonempty chooses its named variable.
+There is no fallback on parse failure, and exactly one established same-execution service is required.
+Selector-dependence discovery is separate from source admission; this validator proves no complete helper-chain discovery or independence by absence.
+Exact historical direct-variable proofs remain unchanged.
+Bindings cover the chooser, reader, constants, connection path, producer, joins, consumer, root test files and bound directories' non-test files.
+The entry's test_binaries roots, never the current execution package, decide which test files enter compiled-context scans.
+Dependency-only tests leave those scans, not existing bindings or the whole-pin key-site and setter searches.
+Unknown roots, source or imports refuse.
+Only chooser-package declarations are caller-containment roots, not hash-bound foreign generic helpers.
+Their own reads and connection-field writes remain checked.
+Per-pin origins are individually bound exported package functions recomputed from the actual reverse reference closure, wrappers included.
+Only proven origins may have unbound chooser-package callers.
+Complete signatures check nested input types and callback direction, not the connection ownership of an origin's result.
+Every non-plumbing input has an ordered name/type account of its use and why it cannot select the URL or supply the operation connection.
+Every key names its bound span-start body and chain-opened statement connection, with separate provenance for callback work and its own keys.
+Unresolved flow, mutable escape, aliases, getters, constructors and cached connection history remain gaps.
+Connection fields must be unexported, and root-test writes are checked.
+Outside the chooser, only exported qualified identifiers through resolved chooser imports, and conservative exported-method references, enter containment.
+Dot imports of bound packages and go:linkname refuse in the compiled scope, scanned conservatively over the pin's non-test superset.
+Bound directories and selector-mention files retain every blank/dot-import refusal except exact standard-library `_ "embed"`.
+The setter search still includes the default variable, selector, admitted selected variables and unresolved setters/function values.
+Explicit server identity and established own-server windows keep precedence; only source facts are cached, never an execution's choice or service.
+Fourth, "unset job": a Go target of a package of
 users.txt that a job runs with no test database and no wrapper, in a job that keeps no go test events,
 reads its package's row of that job
 from the Bazel result's test.xml, when an `unset_jobs` entry naming the job (its jobs API name) and
@@ -2946,6 +2946,8 @@ GO_DECLARATION = re.compile(r"(?m)^(?:func[ \t]+(?:\([ \t]*(?:\w+[ \t]+)?\*?[ \t
                             r"[ \t]*)?(\w+)|type[ \t]+(\w+)|(?:const|var)[ \t]+(\(|[A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*))")
 # The names a spec of a const or var group starts with.
 GO_SPEC = re.compile(r"[ \t]*([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)")
+# A func's body brace after a struct or interface result type on the same line.
+GO_BODY_AFTER_RESULT = re.compile(r"[ \t]*\{")
 
 
 def git_at(repo: Repo, *args: str) -> subprocess.CompletedProcess:
@@ -3155,7 +3157,9 @@ def go_declared(code: str) -> list[tuple[list[str], int, int | None]]:
                     braces += 1
                 elif depth == 0 and char == "}":
                     braces -= 1
-                    if braces == 0:
+                    # A struct or interface result type closes before the body opens on the same line.
+                    if braces == 0 and not (code.startswith("func", match.start())
+                                            and GO_BODY_AFTER_RESULT.match(code, index + 1)):
                         end = index + 1
                         break
                 elif depth == 0 and braces == 0 and char == "\n" and not go_in_raw(code, index):
@@ -3278,17 +3282,30 @@ GO_KEYWORDS = frozenset({"break", "case", "chan", "const", "continue", "default"
 def go_import_specs(text: str, code: str | None = None) -> list[tuple[str, str]]:
     """Each import's code name and decoded Go string path, preserving repeated aliases; invalid literals refuse."""
     code, imports = (go_code(text) if code is None else code), []
-    for found in re.finditer(r"(?m)^import\b[ \t]*(\()?", code):
+    for found in re.finditer(r"(?m)^[ \t]*import\b[ \t]*(\()?", code):
         stop = code.find(")" if found[1] else "\n", found.end())
+        if found[1] and stop < 0:
+            raise Failure("not read: unresolved Go import path")
         stop = len(code) if stop < 0 else stop
-        for spec in re.finditer(r'(?:([\w.]+)[ \t]+)?("[^"\n]*"|`[^`]*`)', code[found.end():stop]):
-            start, end = (found.end() + index for index in spec.span(2))
+        position, before = found.end(), len(imports)
+        while position < stop:
+            separator = re.match(r"[\s;]*", code[position:stop])
+            position += separator.end()
+            if position == stop:
+                break
+            spec = re.match(r'(?:([A-Za-z_]\w*|\.)\s*)?("[^"\n]*"|`[^`]*`)', code[position:stop])
+            if spec is None:
+                raise Failure("not read: unresolved Go import path")
+            start, end = (position + index for index in spec.span(2))
             path = go_string_literal(text[start:end])
-            if path is None:
+            if not path or re.search(r'[\s"\\]', path):
                 raise Failure("not read: unresolved Go import path")
             parts = path.split("/")
             name = spec[1] or (parts[-2] if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]) else parts[-1])
             imports.append((name, path))
+            position += spec.end()
+        if not found[1] and len(imports) != before + 1:
+            raise Failure("not read: unresolved Go import path")
     return imports
 
 
@@ -3864,7 +3881,6 @@ GO_STRING_TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|`[^`]*`|'
 GO_STRING_ASSIGN = re.compile(r"(?m)^[ \t]*(?:(?:const|var)[ \t]+)?"
                               r"([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)"
                               r"(?:[ \t]+string)?[ \t]*(?::=|=(?!=))[ \t]*")
-ENTRYPOINT_TYPES = frozenset(("testing.TB", "*testing.T", "*testing.B", "*testing.F", "context.Context"))
 
 
 def go_string_literal(literal: str) -> str | None:
@@ -4339,58 +4355,523 @@ def python_declarations(repo: Repo, head: str, group: dict[str, dict[str, str]])
     return out
 
 
-def selector_entrypoints(entry: dict, bodies: dict) -> bool:
-    """Only bound exported functions with plumbing-only signatures may have unbound external callers."""
-    declared = {name: (code, start, end, go_imports(text)) for rel, (code, spans, text) in bodies.items()
-                for start, end, name in spans if code.startswith("func", start)
-                and (posixpath.dirname(rel) or ".") == entry["package"]}
-    for name in entry.get("entrypoints", []):
-        if "." in name or not name[:1].isupper() or name not in declared:
-            return False
-        code, start, end, imports = declared[name]
-        header = re.match(rf"func\s+{re.escape(name)}\s*\(([^()]*)\)", code[start:end])
-        if header is None:
-            return False
-        inherited = ""
-        grouped_names = False
-        for parameter in reversed(header[1].split(",")):
-            words = parameter.split()
-            if not words:
+def go_type_tokens(text: str) -> list[str]:
+    """Tokens for the bounded signature/type reader, with Go's inserted field semicolons.
+
+    Declaration spans, comment/literal masking and import decoding remain the shared Go readers'.
+    This reader checks types and reviewed inputs, not execution or connection flow.
+    """
+    code = go_code(text)
+    tokens, previous = [], 0
+    for match in re.finditer(r"\.\.\.|<-|[A-Za-z_]\w*|\d+|[^\s]", code):
+        newline = code.find("\n", previous, match.start())
+        if newline >= 0 and go_statement_ends(code, newline):
+            tokens.append(";")
+        tokens.append(match[0])
+        previous = match.end()
+    return tokens
+
+
+def go_type_group(tokens: list[str], start: int = 0) -> tuple[list[str], int]:
+    """One balanced group and the first token after it; mismatched or missing closers refuse."""
+    pairs, stack = {"(": ")", "[": "]", "{": "}"}, []
+    if start >= len(tokens) or tokens[start] not in pairs:
+        raise Failure("not read: unresolved Go signature group")
+    for index in range(start, len(tokens)):
+        token = tokens[index]
+        if token in pairs:
+            stack.append(pairs[token])
+        elif token in (")", "]", "}"):
+            if not stack or token != stack.pop():
+                break
+            if not stack:
+                return tokens[start + 1:index], index + 1
+    raise Failure("not read: unbalanced Go signature")
+
+
+def go_type_split(tokens: list[str], delimiter: str = ",") -> list[list[str]]:
+    """Split only outside balanced groups; unlike a depth counter, reject mismatched delimiters."""
+    parts, start, index = [], 0, 0
+    while index < len(tokens):
+        if tokens[index] in ("(", "[", "{"):
+            _, index = go_type_group(tokens, index)
+            continue
+        if tokens[index] in (")", "]", "}"):
+            raise Failure("not read: unbalanced Go type")
+        if tokens[index] == delimiter:
+            parts.append(tokens[start:index])
+            start = index + 1
+        index += 1
+    parts.append(tokens[start:])
+    return parts
+
+
+def go_parameters(tokens: list[str]) -> list[tuple[str, list[str]]]:
+    """Complete parameters in signature order, expanding grouped names and retaining unnamed inputs."""
+    if not tokens:
+        return []
+    result, pending, named = [], [], None
+    parts = go_type_split(tokens)
+    for index, part in enumerate(parts):
+        if not part and index == len(parts) - 1:
+            continue
+        if not part or len(go_type_split(part, ";")) != 1:
+            raise Failure("not read: unresolved Go parameter")
+        identifier = re.fullmatch(r"[A-Za-z_]\w*", part[0]) is not None
+        has_name = (identifier and part[0] not in ("func", "map", "chan", "struct", "interface")
+                    and len(part) > 1 and part[1] not in (".", "|")
+                    and (part[1] != "[" or go_type_group(part, 1)[1] < len(part)))
+        if has_name:
+            if named is False:
+                raise Failure("not read: mixed named and unnamed Go parameters")
+            result.extend((name, part[1:]) for name in [*pending, part[0]])
+            pending, named = [], True
+        elif len(part) == 1 and identifier:
+            pending.append(part[0])
+        else:
+            if pending:
+                if named is True:
+                    raise Failure("not read: missing grouped Go parameter type")
+                result.extend(("", [name]) for name in pending)
+                pending = []
+            if named is True:
+                raise Failure("not read: mixed named and unnamed Go parameters")
+            result.append(("", part))
+            named = False
+    if pending:
+        if named is True:
+            raise Failure("not read: missing grouped Go parameter type")
+        result.extend(("", [name]) for name in pending)
+    names = [name for name, _ in result if name and name != "_"]
+    if len(names) != len(set(names)) or any(
+            kind[0] == "..." and index != len(result) - 1
+            for index, (_, kind) in enumerate(result)):
+        raise Failure("not read: unresolved variadic or repeated Go parameter")
+    return result
+
+
+def go_type_node(tokens: list[str], depth: int = 0) -> tuple:
+    """Parse type structure completely, including callback inputs/results and generic arguments."""
+    if not tokens or depth > 64 or len(tokens) > 4096:
+        raise Failure("not read: unresolved or oversized Go type")
+    nested = lambda part: go_type_node(part, depth + 1)
+    union = go_type_split(tokens, "|")
+    if len(union) > 1:
+        return "union", tuple(nested(part) for part in union)
+    first = tokens[0]
+    if first in ("*", "...", "~"):
+        return first, nested(tokens[1:])
+    if first == "(":
+        inner, stop = go_type_group(tokens)
+        if stop != len(tokens):
+            raise Failure("not read: unresolved parenthesized Go type")
+        return nested(inner)
+    if first == "[":
+        length, stop = go_type_group(tokens)
+        if any(token in (";", "{", "}") for token in length):
+            raise Failure("not read: unresolved Go array length")
+        return ("array" if length else "slice"), nested(tokens[stop:])
+    if first in ("chan", "<-"):
+        start = 2 if tokens[:2] in (["<-", "chan"], ["chan", "<-"]) else 1
+        if first == "<-" and start != 2:
+            raise Failure("not read: unresolved Go channel")
+        direction = "recv" if first == "<-" else ("send" if start == 2 else "both")
+        return "chan", direction, nested(tokens[start:])
+    if first == "map":
+        key, stop = go_type_group(tokens, 1)
+        if tokens[1] != "[":
+            raise Failure("not read: unresolved Go map")
+        return "map", nested(key), nested(tokens[stop:])
+    if first == "func":
+        parameters, stop = go_type_group(tokens, 1)
+        if tokens[1] != "(":
+            raise Failure("not read: unresolved Go function type")
+        arguments = tuple((name, nested(kind)) for name, kind in go_parameters(parameters))
+        results = tokens[stop:]
+        if results and results[0] == "(":
+            results, stop = go_type_group(results)
+            if stop != len(tokens) - len(parameters) - 3:
+                raise Failure("not read: unresolved Go function results")
+            returned = tuple(nested(kind) for _, kind in go_parameters(results))
+        else:
+            returned = (nested(results),) if results else ()
+        return "func", arguments, returned
+    if first in ("struct", "interface"):
+        members, stop = go_type_group(tokens, 1)
+        if tokens[1] != "{" or stop != len(tokens):
+            raise Failure("not read: unresolved Go aggregate type")
+        fields = []
+        for part in go_type_split(members, ";"):
+            if not part:
                 continue
-            if len(words) == 2:
-                inherited = words[1]
-                grouped_names = True
-            elif len(words) == 1 and grouped_names and re.fullmatch(r"[A-Za-z_]\w*", words[0]):
-                pass
-            elif len(words) == 1:
-                inherited = words[0]
-                grouped_names = False
+            # go_code keeps tag delimiters, but their contents have no type meaning.
+            if len(part) >= 2 and part[-1] in ('"', "`") and part[-2] == part[-1]:
+                part = part[:-2]
+            if first == "interface" and len(part) > 1 and part[1] == "(":
+                fields.append((part[0], nested(["func", *part[1:]])))
+            elif first == "interface":
+                fields.append(("", nested(part)))
             else:
-                return False
-            if inherited not in ENTRYPOINT_TYPES:
-                return False
-            package = inherited.lstrip("*").partition(".")[0]
-            if imports.get(package) != package:
-                return False
-    return True
+                fields.extend((name, nested(kind)) for name, kind in go_parameters(part))
+        return first, tuple(fields)
+    if not re.fullmatch(r"[A-Za-z_]\w*", first) or first in GO_KEYWORDS:
+        raise Failure("not read: unresolved Go named type")
+    qualifier, name, stop = "", first, 1
+    if len(tokens) > 1 and tokens[1] == ".":
+        if len(tokens) < 3 or not re.fullmatch(r"[A-Za-z_]\w*", tokens[2]):
+            raise Failure("not read: unresolved Go qualified type")
+        qualifier, name, stop = first, tokens[2], 3
+    arguments = ()
+    if stop < len(tokens) and tokens[stop] == "[":
+        inner, stop = go_type_group(tokens, stop)
+        arguments = tuple(nested(part) for part in go_type_split(inner))
+    if stop != len(tokens):
+        raise Failure("not read: unresolved Go type suffix")
+    return "name", qualifier, name, arguments
 
 
-def selector_held(repo: Repo, head: str, entry: dict, bodies: dict) -> bool:
-    """Strict key/caller containment, independently of any heuristic about connection provenance.
+def go_origin_signature(source: str, name: str) -> tuple[list, dict]:
+    """Parse a complete package function signature; results are syntax, not incoming connections."""
+    tokens = go_type_tokens(source)
+    if tokens[:2] != ["func", name]:
+        raise Failure("not read: origin is not a package function")
+    index, generics = 2, {}
+    if index < len(tokens) and tokens[index] == "[":
+        parameters, index = go_type_group(tokens, index)
+        for parameter, kind in go_parameters(parameters):
+            if not parameter:
+                raise Failure("not read: unresolved Go type parameter")
+            generics[parameter] = go_type_node(kind)
+    parameters, index = go_type_group(tokens, index)
+    parsed = [(parameter, " ".join(kind), go_type_node(kind)) for parameter, kind in go_parameters(parameters)]
+    # Find the body only after consuming the entire result, which may itself contain braces.
+    rest = tokens[index:]
+    stop, cursor = None, 0
+    while cursor < len(rest):
+        if rest[cursor] in ("(", "[", "{"):
+            _, after = go_type_group(rest, cursor)
+            if rest[cursor] == "{" and after == len(rest):
+                stop = cursor
+                break
+            cursor = after
+        else:
+            cursor += 1
+    if stop is None:
+        raise Failure("not read: unresolved origin body")
+    results = rest[:stop]
+    if results and results[0] == "(":
+        result_parameters, end = go_type_group(results)
+        if end != len(results):
+            raise Failure("not read: unresolved origin results")
+        for _, kind in go_parameters(result_parameters):
+            go_type_node(kind)
+    elif results:
+        go_type_node(results)
+    return parsed, generics
 
-    Every resolved key site across the pin must lie in a bound body in the chooser package. Bound function
-    references must be bound too, except plumbing-only entrypoints. All bound directories and selector
-    mention files reject dot and blank imports except `_ "embed"`, which only embeds files and runs no code;
-    all bound directories check connection writes.
+
+class GoOriginTypes:
+    """Fail-closed input types, with callback direction and source-bound local type declarations."""
+
+    def __init__(self, context: dict, bodies: dict, directory: str):
+        self.context, self.bodies = context, bodies
+        self.types = defaultdict(list)
+        for rel, (text, code, _) in context["files"].items():
+            if ((posixpath.dirname(rel) or ".") == directory
+                    and re.match(r"\s*package\s+(\w+)", code)[1] == context["package"]):
+                for names, start, end in go_declared(code):
+                    if code.startswith("type", start):
+                        for name in names:
+                            self.types[name].append((rel, start, end))
+
+    def local(self, name: str, arguments: tuple) -> tuple:
+        declarations = self.types.get(name, ())
+        if len(declarations) != 1:
+            raise Failure("not read: unresolved origin parameter type")
+        rel, start, end = declarations[0]
+        if end is None or rel not in self.bodies or (start, end, name) not in self.bodies[rel][1]:
+            raise Failure("not read: unbound origin parameter type")
+        tokens = go_type_tokens(self.context["files"][rel][0][start:end])
+        index, parameters = 2, []
+        if len(tokens) > 2 and tokens[2] == "[":
+            generic, index = go_type_group(tokens, 2)
+            parameters = go_parameters(generic)
+        if len(parameters) != len(arguments):
+            raise Failure("not read: unresolved origin generic type")
+        alias = index < len(tokens) and tokens[index] == "="
+        return (rel, go_type_node(tokens[index + int(alias):]),
+                {parameter: argument for (parameter, _), argument in zip(parameters, arguments)}, alias)
+
+    def owns_connection(self, node: tuple, rel: str) -> bool:
+        """Whether a direct foreign named type is a known connection owner, using this file's aliases."""
+        if node[0] != "name" or not node[1] or node[3]:
+            return False
+        _, qualifier, name, _ = node
+        imported = dict(self.context["files"][rel][2]).get(qualifier)
+        return bool(imported and (
+            imported in ("net/url", "database/sql")
+            or imported.startswith("github.com/jackc/pgx")
+            or (imported.rsplit("/", 1)[-1] in ("store", "testdb", "testpool")
+                and name in ("Store", "Pool", "Conn", "Connection", "AdminPool", "Config"))))
+
+    def check(self, node: tuple, rel: str, generics: dict, incoming: bool = True,
+              seen: frozenset = frozenset(), path: str = "") -> list[str]:
+        """Return callback paths; callback arguments go out, callback results come in.
+
+        A callback receiving the chain's Store is not a caller supplying a Store.
+        Its bound account must still prove the argument's origin and exclude redirection.
+        Mutable outgoing containers are also inputs: the callback can write a replacement through them.
+        """
+        if len(seen) > 128:
+            raise Failure("not read: oversized origin type proof")
+        kind, *parts = node
+        if kind in ("*", "slice", "map", "chan", "func", "..."):
+            seen = seen | {("guard", item) for item in seen if item[0] == "type"}
+        if kind == "scope":
+            home, definition, parameters = parts
+            return self.check(definition, home, dict(parameters), incoming, seen, path)
+        if kind == "name":
+            qualifier, name, arguments = parts
+            if qualifier:
+                imports = dict(self.context["files"][rel][2])
+                imported = imports.get(qualifier)
+                if imported is None:
+                    raise Failure("not read: unresolved origin type import")
+                if (imported, name) in (("testing", "TB"), ("testing", "T"), ("testing", "B"),
+                                         ("testing", "F"), ("testing", "M"), ("context", "Context")):
+                    return []
+                if self.owns_connection(node, rel) and not incoming:
+                    return []
+                raise Failure("not read: connection-owning or unresolved origin input")
+            if name in generics:
+                if arguments:
+                    raise Failure("not read: invalid generic type parameter input")
+                marker = ("generic", rel, name, generics[name], incoming)
+                if marker in seen:
+                    raise Failure("not read: unresolved recursive generic input")
+                return self.check(generics[name], rel, generics, incoming, seen | {marker}, path)
+            if name not in self.types:
+                if name in GO_BUILTINS - {"new", "make", "append", "cap", "clear", "close", "copy", "delete",
+                                          "complex", "imag", "len", "max", "min", "panic", "print", "println", "real", "recover"}:
+                    if arguments:
+                        raise Failure("not read: invalid generic builtin input")
+                    return []
+                if name in ("any", "comparable"):
+                    raise Failure("not read: unconstrained origin input")
+                raise Failure("not read: unresolved origin parameter type")
+            home, definition, substitutions, alias = self.local(name, arguments)
+            marker = ("alias" if alias else "type", name, arguments, incoming)
+            if marker in seen:
+                if alias or ("guard", marker) not in seen:
+                    raise Failure("not read: unresolved recursive origin type")
+                return []
+            if not alias:
+                seen = frozenset(item for item in seen if item[0] != "alias")
+            # Type arguments keep the caller's aliases and generic bindings, not the declaration's.
+            substitutions = {parameter: ("scope", rel, argument, tuple(generics.items()))
+                             for parameter, argument in substitutions.items()}
+            return self.check(definition, home, substitutions, incoming, seen | {marker}, path)
+        if kind == "func":
+            parameters, results = parts
+            callbacks = [path]
+            for index, (name, parameter) in enumerate(parameters):
+                callbacks += self.check(parameter, rel, generics, not incoming, seen,
+                                        f"{path}.argument:{name or index}")
+            for index, result in enumerate(results):
+                callbacks += self.check(result, rel, generics, incoming, seen, f"{path}.result:{index}")
+            return callbacks
+        if kind in ("struct", "interface"):
+            fields = parts[0]
+            if kind == "interface" and not fields:
+                raise Failure("not read: unconstrained origin interface")
+            return [callback for name, field in fields for callback in
+                    self.check(field, rel, generics, incoming, seen, f"{path}.{name}" if name else path)]
+        if kind == "chan":
+            direction, element = parts
+            return self.check(element, rel, generics, incoming or direction != "recv", seen, path)
+        if not incoming and kind in ("*", "slice", "map", "..."):
+            # A direct Store pointer is needed by Fill; pointers to containers or to another pointer are not.
+            incoming = kind != "*" or not self.owns_connection(parts[0], rel)
+        children = parts[0] if kind == "union" else parts
+        return [callback for child in children for callback in
+                self.check(child, rel, generics, incoming, seen, path)]
+
+    def plumbing(self, node: tuple, rel: str, seen: frozenset = frozenset()) -> bool:
+        pointer = node[0] == "*"
+        inner = node[1] if pointer else node
+        if inner[0] != "name" or inner[3]:
+            return False
+        _, qualifier, name, _ = inner
+        if qualifier:
+            imported = dict(self.context["files"][rel][2]).get(qualifier)
+            return ((not pointer and (imported, name) in (("testing", "TB"), ("context", "Context")))
+                    or (pointer and imported == "testing" and name in ("T", "B", "F", "M")))
+        if name in seen or name not in self.types:
+            return False
+        home, definition, _, alias = self.local(name, ())
+        return alias and self.plumbing(("*", definition) if pointer else definition, home, seen | {name})
+
+
+def selector_context(repo: Repo, head: str, entry: dict, bodies: dict) -> dict:
+    """Resolve entry-owned binary roots, and bindable source in roots and bound directories.
+
+    Dependency tests are not compiled into an importing binary.
+    Unknown roots, missing files, duplicate import names and unresolved repository imports refuse.
+    """
+    roots = entry.get("test_binaries")
+    if (not isinstance(roots, list) or not roots
+            or any(not isinstance(root, str) or posixpath.normpath(root) != root for root in roots)
+            or len(set(roots)) != len(roots)):
+        raise Failure("not read: unresolved selector binary roots")
+    directories = {entry["package"], *(posixpath.dirname(rel) or "." for rel in bodies), *roots}
+    files = {}
+    for directory in sorted(directories):
+        imported = pin_import_path(repo, head, directory)
+        sources, tests = pin_go_files(repo, head, directory, False), []
+        if directory in roots:
+            tests = pin_test_files(repo, head, directory)
+        if (imported is None or pin_package_dir(repo, head, imported) != directory or sources is None
+                or tests is None or not sources + tests or (directory in roots and not tests)):
+            raise Failure("not read: unresolved selector compilation context")
+        for rel in sources + tests:
+            data = pin_source(repo, head, rel)
+            try:
+                text = data.decode("utf-8") if data is not None else None
+            except UnicodeError:
+                text = None
+            if text is None:
+                raise Failure("not read: unreadable selector source")
+            code, specs = go_code(text), go_import_specs(text)
+            if re.match(r"\s*package\s+[A-Za-z_]\w*\b", code) is None:
+                raise Failure("not read: unresolved selector source package")
+            aliases = [alias for alias, _ in specs if alias != "_"]
+            if len(aliases) != len(set(aliases)):
+                raise Failure("not read: unresolved selector import aliases")
+            for _, path in specs:
+                dependency = pin_package_dir(repo, head, path)
+                if dependency is not None and not pin_go_files(repo, head, dependency, False):
+                    raise Failure("not read: unresolved selector repository import")
+            files[rel] = text, code, specs
+    chooser_files = [rel for rel, (_, spans, _) in bodies.items() if (posixpath.dirname(rel) or ".") == entry["package"]
+                     and any(name == entry["chooser"] for _, _, name in spans)]
+    if len(chooser_files) != 1 or chooser_files[0] not in files:
+        raise Failure("not read: unresolved chooser source context")
+    package = re.match(r"\s*package\s+(\w+)", files[chooser_files[0]][1])[1]
+    return {"roots": set(roots), "directories": directories, "files": files, "package": package}
+
+
+def selector_evidence(evidence: object, bodies: dict, required: tuple[str, str] | None = None) -> bool:
+    """Reviewed accounts cite individual bound declarations, never just a filename or an origin name."""
+    if not isinstance(evidence, list) or not evidence:
+        return False
+    references = []
+    for item in evidence:
+        if not isinstance(item, dict) or set(item) != {"file", "name"}:
+            return False
+        rel, name = item["file"], item["name"]
+        if (not isinstance(rel, str) or not isinstance(name, str) or rel not in bodies
+                or name not in {declared for _, _, declared in bodies[rel][1]}):
+            return False
+        references.append((rel, name))
+    return required is None or required in references
+
+
+def selector_origins(entry: dict, binding: dict, bodies: dict, context: dict) -> set[str]:
+    """Recompute the chooser's reverse reference closure at this pin, including production wrappers.
+
+    Compiled tests may call proven origins without binding their own bodies.
+    References to any other closure declaration require binding, in tests as in production.
+    """
+    declarations, held = {}, set()
+    for rel, (_, code, _) in context["files"].items():
+        if ((posixpath.dirname(rel) or ".") != entry["package"]
+                or re.match(r"\s*package\s+(\w+)", code)[1] != context["package"]):
+            continue
+        for names, start, end in go_declared(code):
+            if not code.startswith(("func", "var"), start):
+                continue
+            for name in names:
+                if name in declarations or end is None:
+                    raise Failure("not read: unresolved chooser declaration")
+                declarations[name] = rel, start, end
+                if rel in bodies and (start, end, name) in bodies[rel][1]:
+                    held.add(name)
+    closure = {entry["chooser"], entry["reader"]}
+    for rel, (code, spans, text) in bodies.items():
+        if (posixpath.dirname(rel) or ".") == entry["package"]:
+            closure.update(name for start, end, name in spans if code.startswith("func", start)
+                           and any(go_literal(text, code, start, end, key) for key in entry["keys"]))
+    if not closure <= declarations.keys():
+        raise Failure("not read: unresolved chooser reference roots")
+    while True:
+        previous = set(closure)
+        for name, (rel, start, end) in declarations.items():
+            targets = closure
+            if rel.endswith("_test.go"):
+                targets = {target for target in closure if "." in target or not target[:1].isupper()}
+            pattern = "|".join(rf"\b{re.escape(target.rpartition('.')[2])}\b" for target in targets)
+            if pattern and re.search(pattern, context["files"][rel][1][start:end]):
+                closure.add(name)
+        if previous == closure:
+            break
+    if any(name[:1].isupper() and context["files"][declarations[name][0]][1].startswith("var", declarations[name][1])
+           for name in closure):
+        raise Failure("not read: exported selector variable escapes caller containment")
+    origins = {name for name in closure if "." not in name and name[:1].isupper()}
+    proofs = binding.get("origins")
+    if not closure <= held or not isinstance(proofs, dict) or set(proofs) != origins:
+        raise Failure("not read: unbound or changed selector origin closure")
+    types = GoOriginTypes(context, bodies, entry["package"])
+    for name in sorted(origins):
+        rel, start, end = declarations[name]
+        proof = proofs[name]
+        if (not isinstance(proof, dict) or proof.get("file") != rel
+                or not isinstance(proof.get("connection"), str) or not proof["connection"].strip()
+                or not selector_evidence(proof.get("evidence"), bodies, (rel, name))):
+            raise Failure("not read: missing bound origin connection account")
+        parameters, generics = go_origin_signature(context["files"][rel][0][start:end], name)
+        expected = []
+        for parameter, spelling, node in parameters:
+            callbacks = types.check(node, rel, generics, path=parameter)
+            if not types.plumbing(node, rel):
+                expected.append((parameter, spelling, callbacks))
+        accounts = proof.get("parameters")
+        if not isinstance(accounts, list) or len(accounts) != len(expected):
+            raise Failure("not read: incomplete selector origin parameter account")
+        for account, (parameter, spelling, callbacks) in zip(accounts, expected):
+            if (not isinstance(account, dict) or (account.get("name"), account.get("type")) != (parameter, spelling)
+                    or any(not isinstance(account.get(field), str) or not account[field].strip()
+                           for field in ("use", "not_url", "not_connection"))
+                    or not selector_evidence(account.get("evidence"), bodies, (rel, name))):
+                raise Failure("not read: changed or unproved selector origin parameter")
+            reviewed = account.get("callbacks", [])
+            if (not isinstance(reviewed, list) or any(not isinstance(item, dict) for item in reviewed)
+                    or [item.get("path") for item in reviewed] != callbacks):
+                raise Failure("not read: incomplete selector callback provenance")
+            for callback in reviewed:
+                if (callback.get("work") != "separate-keys"
+                        or any(not isinstance(callback.get(field), str) or not callback[field].strip()
+                               for field in ("arguments", "no_redirect"))
+                        or not selector_evidence(callback.get("evidence"), bodies, (rel, name))):
+                    raise Failure("not read: unresolved selector callback connection")
+    return origins
+
+
+def selector_held(repo: Repo, head: str, binding: dict, entry: dict, bodies: dict, context: dict) -> bool:
+    """Whole-pin key sites and chooser-only caller containment, in the entry's compiled-test context.
+
+    Foreign helpers are not containment roots.
+    Their bound reads and every bound directory's connection writes are still checked.
     """
     paths = pin_go_sources(repo, head)
     try:
-        if paths is None or not selector_entrypoints(entry, bodies):
+        if paths is None:
             return False
+        origins = selector_origins(entry, binding, bodies, context)
         mentions = pin_string_sites(repo, head, SELECTOR_VARIABLE)
     except Failure:
         return False
-    directories = {entry["package"], *(posixpath.dirname(rel) or "." for rel in bodies)}
+    directories = context["directories"]
     if mentions is None:
         return False
     mention_files = {rel for rel, _, _ in mentions}
@@ -4406,61 +4887,125 @@ def selector_held(repo: Repo, head: str, entry: dict, bodies: dict) -> bool:
         if not sites or any((posixpath.dirname(rel) or ".") != entry["package"] or not contained(rel, start, end)
                             for rel, start, end in sites):
             return False
-    functions = [(posixpath.dirname(rel) or ".", name) for rel, (code, spans, _) in bodies.items()
-                 for start, _, name in spans if code.startswith("func", start)
-                 and not ((posixpath.dirname(rel) or ".") == entry["package"]
-                          and name in entry.get("entrypoints", []))]
-    names = sorted({name.rpartition(".")[2] for _, name in functions})
-    hits = pin_grep(repo, head, ["-E", "-e", "|".join(rf"\b{re.escape(name)}\b" for name in names)]) if names else []
-    if hits is None:
+    held_declarations = [name for rel, (code, spans, _) in bodies.items()
+                         if (posixpath.dirname(rel) or ".") == entry["package"]
+                         for start, _, name in spans if code.startswith(("func", "var"), start) and name not in origins]
+    home_import = pin_import_path(repo, head, entry["package"])
+    bound_imports = {pin_import_path(repo, head, directory) for directory in directories}
+    if home_import is None or None in bound_imports or any(
+            not isinstance(field, str) or not re.fullmatch(r"[a-z_]\w*", field)
+            for field in entry["connection_fields"]):
         return False
-    callers = {rel for rel, _ in hits}
-    target = r"[\w.\[\]*]+[ \t]*"
-    writes = [re.compile(rf"(?m)^[ \t]*(?:{target},[ \t]*)*[\w.\[\]*]*\.{re.escape(field)}"
-                         rf"[ \t]*(?:,[ \t]*{target})*=(?!=)|[{{,]\s*{re.escape(field)}[ \t]*:(?!=)")
+    # Tuple targets and address-taking refuse conservatively rather than hiding an indirect write.
+    writes = [re.compile(rf"\.\s*{re.escape(field)}\b(?:\s*(?:\.\s*\w+|\[[^\]\n]*\]))*\s*"
+                         rf"(?:,|=(?!=)|(?:[+*/%&|^\-]|<<|>>|&\^)=|\+\+|--)"
+                         rf"|[{{,]\s*{re.escape(field)}\s*:(?!=)"
+                         rf"|&\s*[\w.\[\]()*]*\.\s*{re.escape(field)}\b")
               for field in entry["connection_fields"]]
     for rel in paths:
         directory = posixpath.dirname(rel) or "."
-        if directory not in directories and rel not in mention_files and rel not in callers:
+        if rel.endswith("_test.go") and directory not in context["roots"]:
             continue
-        data = pin_source(repo, head, rel)
-        try:
-            text = data.decode("utf-8") if data is not None else None
-        except UnicodeError:
-            text = None
-        if text is None:
+        if rel in context["files"]:
+            text, code, specs = context["files"][rel]
+        else:
+            data = pin_source(repo, head, rel)
+            try:
+                text = data.decode("utf-8") if data is not None else None
+                if text is None:
+                    return False
+                code = go_code(text)
+                specs = go_import_specs(text, code)
+            except (UnicodeError, Failure):
+                return False
+        # The pin-wide non-test superset is conservative when build tags cannot be resolved.
+        if any(not go_in_raw(code, match.start()) for match in re.finditer(r"(?m)^[ \t]*//go:linkname\b", text)):
             return False
-        code = go_code(text)
-        try:
-            specs = go_import_specs(text, code)
-        except Failure:
+        if (any(alias == "." and path in bound_imports for alias, path in specs)
+                or ((directory in directories or rel in mention_files)
+                    and any(alias == "." or (alias == "_" and path != "embed") for alias, path in specs))):
             return False
-        imports = dict(specs)
-        if (directory in directories or rel in mention_files) and any(
-                alias == "." or (alias == "_" and path != "embed") for alias, path in specs):
-            return False
-        if directory in directories and not rel.endswith("_test.go"):
+        if directory in directories:
             patterns = [re.compile(rf"\b(?:{re.escape(entry['chooser'])}|{re.escape(entry['reader'])})\b"), *writes]
             if any(not contained(rel, match.start(), match.end())
                    for pattern in patterns for match in pattern.finditer(code)):
                 return False
-        for home, name in functions:
+        aliases = [alias for alias, path in specs if path == home_import and alias not in ("_", ".")]
+        for name in held_declarations:
             bare = name.rpartition(".")[2]
-            if home == directory:
+            if (directory == entry["package"]
+                    and re.match(r"\s*package\s+(\w+)", code)
+                    and re.match(r"\s*package\s+(\w+)", code)[1] == context["package"]):
                 pattern = rf"\b{re.escape(bare)}\b"
+            elif not bare[:1].isupper():
+                continue
             elif "." in name:
-                if not bare[:1].isupper():
-                    continue
-                # Without type inference, any same-named method reference is potentially this method.
+                # Exported methods can be used through a value without a direct package import.
                 pattern = rf"\.\s*{re.escape(bare)}\b"
-            else:
-                home_import = pin_import_path(repo, head, home)
-                aliases = [alias for alias, path in imports.items() if path == home_import]
-                if not aliases:
-                    continue
+            elif aliases:
                 pattern = rf"\b(?:{'|'.join(re.escape(alias) for alias in aliases)})\s*\.\s*{re.escape(bare)}\b"
+            else:
+                continue
             if any(not contained(rel, match.start(), match.end()) for match in re.finditer(pattern, code)):
                 return False
+    return True
+
+
+def selector_operations(repo: Repo, head: str, binding: dict, entry: dict, bodies: dict) -> bool:
+    """Check per-key reviewed connection accounts against their exact bound span-start declarations.
+
+    Accounts are source review evidence, not a data-flow inference from a key or a body hash.
+    Callback work has separate keys, even when the chain supplies its URL or Store.
+    """
+    operations = binding.get("operations")
+    if not isinstance(operations, dict) or set(operations) != set(entry["keys"]):
+        return False
+    callbacks = {(origin, callback["path"]) for origin, proof in binding["origins"].items()
+                 for parameter in proof["parameters"] for callback in parameter.get("callbacks", [])}
+    strings = GoStrings(repo, head)
+    for key, proof in operations.items():
+        if not isinstance(proof, dict):
+            return False
+        rel, name = proof.get("file"), proof.get("body")
+        if (rel not in bodies or (posixpath.dirname(rel) or ".") != entry["package"]
+                or proof.get("flow") != "chain-opened" or proof.get("mutable_escape") != "none"
+                or any(not isinstance(proof.get(field), str) or not proof[field].strip()
+                       for field in ("connection", "statements", "no_redirect"))
+                or not selector_evidence(proof.get("evidence"), bodies, (rel, name))):
+            return False
+        reviewed = proof.get("callbacks")
+        if (not isinstance(reviewed, list) or any(not isinstance(item, dict) for item in reviewed)
+                or len(reviewed) != len(callbacks)
+                or {(item.get("origin"), item.get("path")) for item in reviewed} != callbacks):
+            return False
+        code, spans, text = bodies[rel]
+        homes = [(start, end) for start, end, declared in spans if declared == name and code.startswith("func", start)]
+        if len(homes) != 1:
+            return False
+        start, end = homes[0]
+        aliases = {alias for alias, path in go_import_specs(text, code)
+                   if path.endswith("/testdbcost") and alias not in (".", "_")}
+        tokens = strings.tokens(text, start, end)
+        found = False
+        for index, token in enumerate(tokens):
+            if (token[0] != "Start" or index < 2 or tokens[index - 1][0] != "."
+                    or tokens[index - 2][0] not in aliases or index + 1 >= len(tokens)
+                    or tokens[index + 1][0] != "("):
+                continue
+            arguments, current, depth = [], [], 0
+            for item in tokens[index + 2:]:
+                word = item[0]
+                if depth == 0 and word in (",", ")"):
+                    arguments.append(current)
+                    current = []
+                    if word == ")" or len(arguments) == 3:
+                        break
+                else:
+                    current.append(item)
+                    depth += 1 if word in ("(", "[", "{") else (-1 if word in (")", "]", "}") else 0)
+            found |= len(arguments) >= 3 and key in strings.expression(arguments[2], rel, token[1])
+        if not found:
+            return False
     return True
 
 
@@ -4472,29 +5017,31 @@ def selector_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
     body are exactly the ones `reads` lists for it, by their argument's text, and none reads the whole
     environment; the chooser reads the selector's constant. Each key is a string literal of a bound body, and
     selector_held finds no key literal, mention of the chooser or reader, or connection field write outside them.
-    Its files also bind the producer, joins and consumer (SELECTOR_IO), and every non-test file of the chooser's
-    package and of each package whose bodies it binds: a changed or added helper file invalidates the entry.
+    Its files bind the producer, joins, consumer, root test files and non-test files of every bound directory.
+    selector_origins recomputes and checks each origin's signature and ordered source-bound input accounts.
+    selector_operations requires each key's bound span starter and chain-opened statement/callback provenance.
+    Added or changed source, types, inputs or wrappers invalidate the entry.
     The producer, the wrapper's SELECTOR_PRODUCER declarations, has its SHA-256 there too: its SELECTOR is the
     selector, and its PG_VARS holds the default variable and each selected one. The search for a setter
     (setter_hits) of the default variable, the selector, their constants and each selected variable, computed
     setters too, finds exactly the hits the entry rules out there, each as many times as it lists it."""
+    bodies = bound_bodies(repo, head, binding["bodies"])
+    if bodies is None:
+        return False
+    try:
+        context = selector_context(repo, head, entry, bodies)
+    except Failure:
+        return False
     files = binding.get("files") or {}
-    required_files = set(SELECTOR_IO)
-    directories = {entry["package"], *(posixpath.dirname(rel) for rel in binding["bodies"])}
-    for directory in directories:
-        sources = pin_go_files(repo, head, directory, False)
-        if sources is None:
-            return False
-        required_files.update(sources)
+    required_files = SELECTOR_IO | context["files"].keys()
     if not required_files <= set(files):
         return False
     for rel, digest in files.items():
         data = pin_source(repo, head, rel)
         if data is None or hashlib.sha256(data).hexdigest() != digest:
             return False
-    bodies = bound_bodies(repo, head, binding["bodies"])
     producer = python_declarations(repo, head, binding["producer"])
-    if bodies is None or producer is None or entry["selector"] != SELECTOR_VARIABLE:
+    if producer is None or entry["selector"] != SELECTOR_VARIABLE:
         return False
     declared = [(rel, start, end, name) for rel, (_, spans, _) in bodies.items() for start, end, name in spans]
     for name, value in ((entry["constant"], entry["variable"]), (entry["selector_constant"], entry["selector"]),
@@ -4516,7 +5063,11 @@ def selector_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
             if None in arguments or sorted(arguments) != sorted(reads.get(name, [])):
                 return False
             keys |= {key for key in entry["keys"] if go_literal(text, code, start, end, key)}
-    if keys != set(entry["keys"]) or not selector_held(repo, head, entry, bodies):
+    try:
+        if (keys != set(entry["keys"]) or not selector_held(repo, head, binding, entry, bodies, context)
+                or not selector_operations(repo, head, binding, entry, bodies)):
+            return False
+    except Failure:
         return False
     wrapper, required = SELECTOR_PRODUCER
     declarations = producer.get(wrapper, {})

@@ -381,23 +381,41 @@ It looks for a `Setenv(` or `Unsetenv(` on a line that names the variable or its
 The third is that the row's environment names the variable: exactly one of its `postgres` entries lists it in its `vars`, on an established instance (`.github/scripts/database_cost.py#variable_service`).
 The entry names the test binaries it reads, and each span of its keys then reads that entry's server, `service:<instance>`, as a span of a row with one service entry does (`.github/scripts/database_cost.py#variable_servers`).
 A span that names its server or lies in an own-server window keeps that server, and every other case stays ambiguous.
-The selector reading validates `postgres_selector` before the one-service rule only for proven selector-dependent keys (`.github/scripts/database_cost.py#span_selector_dependence`).
-A key is proven dependent when a `selector_servers` entry names it, even if that entry's pin binding is absent, or when the key is emitted as a resolved Go string expression in a package whose pinned code has a resolved selector-name environment read.
-The lexical string reader decodes Go escapes, constant aliases and concatenations and scans initializers and closures as well as function bodies (`.github/scripts/database_cost.py#selector_source`).
-It builds no call graph, follows no connection carriers and infers no independence from an unresolved expression or an absent match.
-Every other serverless span keeps the one-service rule (`row_service`) and the `variable_servers` fallback.
-In particular, unbound cross-package caller-supplied spans such as `apitest.SeedRoleDocumentAsFile`, `testdb.DatabaseOn` and callback work keep the one-service rule but remain unresolved on multi-service rows; hashing a generic external emitter cannot grant positive selector attribution.
-Exact legacy direct-variable entries keep their reading, while an unreadable pin fails closed.
-For a proven-dependent span, missing, malformed, unsupported, contradicted or unmatched `postgres_selector` remains ambiguous even on a one-service row (`.github/scripts/database_cost.py#selector_choice`).
+For a selector-dependent key, valid `postgres_selector` metadata is necessary but does not establish the span's connection.
+Even when its effective variable names the row's sole service, the key stays `not read: ambiguous server` without an admitted selector source entry for that key, pin and test binary (`.github/scripts/database_cost.py#selector_servers`).
 Missing metadata is unrecorded, never observed `unset`.
+Malformed, unsupported, contradicted or unmatched metadata supplies no selector reading (`.github/scripts/database_cost.py#selector_choice`).
 A `named` record with `named_nonempty=false` contradicts a row whose `postgres` entries list that variable and cannot fall back to the default.
 Unset, empty and non-contradicted named-empty records select the default variable; named-nonempty selects the named variable, with no fallback on URL parse failure and exactly one established same-execution service required (`.github/scripts/database_cost.py#variable_service`).
-Explicit server identity and established own-server windows keep precedence.
+Explicit server identity and established own-server windows keep precedence, and the unchanged legacy direct-variable proofs retain their reading.
+Selector-dependence discovery is separate from source admission; this proof validator establishes no complete helper-chain discovery or independence by absence.
 Positive selector attribution requires the exact hash-bound chooser, reader, constants, connection path, producer, joins, consumer and helper package files (`.github/scripts/database_cost.py#selector_holds`).
-Key literal sites across the whole pin must lie inside bound bodies in the chooser's package, and callers must be bound except listed hash-bound exported entrypoints with testing/context plumbing parameters only, never pools, connections, stores, URLs, strings or callbacks (`.github/scripts/database_cost.py#selector_held`).
-Every bound directory checks connection-field writes and chooser/reader mentions; every bound directory or selector-mention file refuses dot and blank imports except `_ "embed"`, which only embeds files and runs no code.
-The repository-wide setter search covers the default variable, selector, admitted selected variables and unresolved setters/function values (`.github/scripts/database_cost.py#setter_hits`).
-Only source/grep validity facts are cached, never an execution's selector choice or service.
+The entry's `test_binaries` directories, resolved at its pin, define the binary roots rather than the execution package (`.github/scripts/database_cost.py#selector_context`).
+Bindings include root source and test files and all non-test files of bound directories.
+Compiled-context import, reference, chooser/reader-mention and connection-field-write scans include root tests but exclude dependency-only tests.
+Existing bindings and the whole-pin key-site and setter searches keep their scope.
+Missing roots, unreadable source and unresolved imports refuse the proof.
+Caller containment has only chooser-package declarations as roots, not foreign generic helpers whose bodies happen to be bound (`.github/scripts/database_cost.py#selector_held`).
+Those foreign bodies still have exact read checks and connection-field-write coverage.
+Within the chooser package, bare-name references must be bound except callers of individually proven origins.
+Outside it, package-function references require exported identifiers and a resolved qualified chooser import; exported methods are handled conservatively, while unrelated lowercase methods are not matched.
+Dot imports of bound packages and `//go:linkname` refuse in the compiled scope; the pin-wide non-test scan is a conservative superset when build tags are unresolved.
+Bound directories and selector-mention files retain every blank/dot-import refusal except `_ "embed"`, the exact standard-library import that embeds files and runs no code.
+Each pin's `origins` enumerates exactly the exported package-level chooser functions found by recomputing the actual reverse reference closure, including wrappers above other origins (`.github/scripts/database_cost.py#selector_origins`).
+Each is individually bound, with a reviewed account of why its callers cannot select or replace the operation's connection.
+Complete signatures are parsed, including grouped, variadic, function and generic forms and resolved aliases (`.github/scripts/database_cost.py#go_origin_signature`).
+Nested connection-supplying or unresolved types refuse, including relevant local type declarations; callback inputs go out to the callback, while callback results come into the chain (`.github/scripts/database_cost.py#GoOriginTypes`).
+An origin's own result is not an incoming connection, so returning a Store does not reject the helper.
+Outside the fixed `testing.TB`, `*testing.T`, `*testing.B`, `*testing.F`, `*testing.M` and `context.Context` plumbing set, every parameter is listed in signature order with its parsed name and type.
+Its source-bound account explains the chain's use of the input, why it cannot become or select the server URL, and why it supplies no operation connection.
+Changed inputs, types, bodies or origin sets invalidate the entry; a name or hash alone gives no origin credit.
+Every key's `operations` evidence names its bound span-start body and explains why all its statements use the connection the chain opened (`.github/scripts/database_cost.py#selector_operations`).
+Callback accounts explicitly cover the bound URL supplied to `OpenFrom`'s migrate callback and the separate keys of its own work.
+They do not admit connection replacement through setters or connection-field writes.
+Connection fields must be unexported, and unresolved flow, mutable escape, aliases, getters, constructors and cached connection history remain gaps.
+These accounts are reviewed source evidence tied to exact bound declarations, not flow facts inferred from prose.
+The repository-wide setter search still covers the default variable, selector, admitted selected variables and unresolved setters/function values (`.github/scripts/database_cost.py#setter_hits`).
+Only source validity facts are cached, never an execution's selector choice or service.
 Fourth, a Go target of a listed package that a job runs with no test database and no wrapper, in a job that keeps no go test events, reads its package's row of that job from its Bazel result's `test.xml` ("unset job"), when an `unset_jobs` entry naming the job and the target shows three things at the run's pin.
 The job's workflow sets none of the variables of the pinned wrapper's list (`.github/scripts/go-cpu-exec.py#PG_VARS`), the binary's database helpers skip without them, and the binary starts no PostgreSQL of its own.
 The entry names the job as the jobs API names it, the Bazel target and the package directory, gives each reading in words, and binds by SHA-256, for each pin, the job's workflow file and each test file (`files`) and helper body (`bodies`) a reading cites (`.github/scripts/database_cost.py#unset_differs`).
