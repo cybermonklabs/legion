@@ -421,9 +421,11 @@ func slotReasons(agents []planAgent, d Deployment, found *reasons) {
 // files as `<claim>-gh` (Deployment.GHDirBesideFiles; claim.GHDirSuffix), a refusal for each
 // name of the issue that would take the path of another agent's directory, since the claim of the
 // role named so writes its own file there and the later of the two to launch fails: each role p
-// defines named `<n>-gh` where `<n>` is a built-in claim role, a deployment-defined role or one of
-// the supplied agents, in role-block order; then each supplied agent `<n>` where d defines a role
-// `<n>-gh`. Built-in step roles that hold no claim, such as acceptance, reserve no directory.
+// defines named `<n>-gh` where `<n>` is a numbered agent's name, a built-in claim role, a
+// deployment-defined role or one of the supplied agents, in role-block order; then each supplied
+// agent `<n>` where d defines a role `<n>-gh`. A numbered name is reserved even if no role defines
+// its prefix and no step currently needs a second agent. Built-in step roles that hold no claim,
+// such as acceptance, reserve no directory.
 func ghReasons(p Plan, d Deployment, agents []planAgent, found *reasons) {
 	if !d.GHDirBesideFiles {
 		return
@@ -442,7 +444,7 @@ func ghReasons(p Plan, d Deployment, agents []planAgent, found *reasons) {
 		others[string(agent.name)] = true
 	}
 	for _, role := range p.Roles {
-		if n, ok := strings.CutSuffix(role.Name, claim.GHDirSuffix); ok && others[n] {
+		if n, ok := strings.CutSuffix(role.Name, claim.GHDirSuffix); ok && (others[n] || claim.IsNumberedAgentName(n)) {
 			found.add(ghDirectory, "", func() string {
 				return fmt.Sprintf("the plan defines the role %s, the name of the GitHub directory the tmux runtime keeps for the agent %s beside its files%s",
 					quoted(role.Name), quoted(n), fails)

@@ -411,7 +411,7 @@ func TestNoEnvoyBearerIsHandedOutWithoutTheKey(t *testing.T) {
 			if slices.Contains(names, "ENVOY_TOKEN") != tc.bearer || held != tc.bearer {
 				t.Fatalf("every launch carries the launch secrets %v (read %d), want ENVOY_TOKEN among them: %v", names, len(secrets), tc.bearer)
 			}
-			if _, err := checkOperatorConfig(cfg, lookup); err != nil {
+			if err := checkOperatorConfig(cfg, lookup); err != nil {
 				t.Fatalf("checkOperatorConfig: %v", err)
 			}
 			// The runtime is built from the same configuration: it hands no launch the bearer, and

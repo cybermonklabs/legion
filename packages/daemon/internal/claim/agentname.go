@@ -35,8 +35,8 @@ func NumberedAgentName(role Role, n int) Agent {
 
 // agentNumber is the role prefix before name's last dash and the number after it, read from
 // FirstAgentNumber, and ok false where name is no numbered agent name (NumberedAgentName): no
-// dash, a tail that is no number, or a number below FirstAgentNumber. AgentOfRole and
-// NumberedAgentRole both parse a numbered name through it.
+// dash, a tail that is no number, or a number below FirstAgentNumber. AgentOfRole,
+// IsNumberedAgentName and NumberedAgentRole parse a numbered name through it.
 func agentNumber(name string) (prefix string, n int, ok bool) {
 	cut := strings.LastIndexByte(name, '-')
 	if cut < 0 {
@@ -47,6 +47,14 @@ func agentNumber(name string) (prefix string, n int, ok bool) {
 		return "", 0, false
 	}
 	return name[:cut], n, true
+}
+
+// IsNumberedAgentName reports whether name is a name NumberedAgentName can give an agent,
+// without requiring its role to be defined in the deployment or the current plan. The parser
+// supplies the number and its lower bound; the round trip keeps the name's grammar and spelling.
+func IsNumberedAgentName(name string) bool {
+	prefix, n, ok := agentNumber(name)
+	return ok && IsRoleName(prefix) && NumberedAgentName(Role(prefix), n) == Agent(name)
 }
 
 // AgentOfRole says whether agent is a name an agent of role takes: the role's own name

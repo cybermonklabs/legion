@@ -129,6 +129,44 @@ func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
 	}
 }
 
+// A role cannot take any numbered agent's adjacent GitHub directory under tmux, even when the
+// plan names the role at only one step and nobody defines the agent's role. Pod runtimes keep
+// GitHub files in a separate volume, and the first agent of a role never takes the number 1.
+func TestValidateRefusesARoleNamedForANumberedAgentsGitHubDirectory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, role string
+		pods       bool
+		refused    bool
+	}{
+		{"a_tmux_prober_2_gh_at_one_step", "prober-2-gh", false, true},
+		{"b_tmux_prober_3_gh", "prober-3-gh", false, true},
+		{"c_kubernetes_prober_2_gh", "prober-2-gh", true, false},
+		{"d_tmux_prober_1_gh", "prober-1-gh", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := oneTask("a", tc.role)
+			p.Roles = []PlanRole{{Name: tc.role, Type: TypeTesting}}
+			d := Deployment{Roles: BuiltinRoles(), PodSlots: tc.pods, GHDirBesideFiles: !tc.pods}
+			got := Validate(p, d)
+			if !tc.refused {
+				if len(got) != 0 {
+					t.Fatalf("Validate refused the role: %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Task != "" {
+				t.Fatalf("Validate = %+v, want one refusal of the role", got)
+			}
+			for _, word := range []string{tc.role, strings.TrimSuffix(tc.role, claim.GHDirSuffix), "GitHub directory"} {
+				if !strings.Contains(got[0].Reason, word) {
+					t.Errorf("refusal %q does not name %q", got[0].Reason, word)
+				}
+			}
+		})
+	}
+}
+
 // A plan with no task block gives Legion no work, and Validate refuses it with the one reason no
 // later release lifts, so the route answers it as each other plan Legion does not take. The
 // control: a plan of one block with no `steps` is taken.
