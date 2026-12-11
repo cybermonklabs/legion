@@ -726,8 +726,9 @@ type RouteMux interface {
 // Every route outside the read class (routeDecl.Read) but the caller-introspection routes,
 // and GET /ws/live, answers a read-only token 403 READ_ONLY_TOKEN. A read-only token that carries a
 // cut is answered as of its cut on every row of kind answers (asOfGate); GET /api/v1/whoami and
-// GET /api/v2/me name its cut, and caller-introspection routes answer with no cut. Every other
-// read and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Every route that states neither
+// GET /api/v2/me name its cut, caller-introspection routes answer with no cut, and the reads of
+// several records leave each member's route to answer the token. Every other read and GET
+// /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Every route that states neither
 // ResultsScope (routeDecl.ResultsScope), which no /api/v2 row states, nor CallerIntrospection
 // answers a results token 403 RESULTS_ONLY_TOKEN.
 // These refusals come before anything else the route does (refuseLimitedToken).
@@ -1233,7 +1234,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	handler = s.asOfGate(route, handler)
 	// Outside the scope gate and every layer inside it, so that, on routes without
 	// CallerIntrospection, a read-only token on a row outside the read class, or one that carries
-	// a cut on a read that answers no cut, a results token on a row the results list does not
+	// a cut on a read of kind asOfNoHistory, a results token on a row the results list does not
 	// name, or an approve-only token on a row the approve list does not name, is refused before
 	// anything the row does: before the row's own scopes, which would name a scope to ask for
 	// where no scope makes the row its to call, or which an approve-only token would pass with its
@@ -1941,15 +1942,16 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (apiRoute.ApproveOnly), GET /ws/live among them for both, and next does not run. Then a caller
 // whose credential is read-only (readOnlyCredential, which a results read reads the caller by too)
 // and carries a cut (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut
-// and the row, on GET /ws/live and on every read of kind asOfNoHistory: every read but GET
-// /api/v1/whoami and GET /api/v2/me (asOfCaller) and the rows of kind answers (asOfAnswers), and
-// next does not run: such a row holds no answer at a past time, and it must not answer the token
-// with the present.
+// and the row, on GET /ws/live and on every read of kind asOfNoHistory, and next does not run:
+// such a row holds no answer at a past time, and it must not answer the token with the present.
+// The reads of several records (asOfMemberReads) admit that token, so each single read they run
+// answers it through its own limited-token and as_of gates.
 // Every other read-only credential is refused with 403 READ_ONLY_TOKEN on every row that is
 // not a read (readWritesNothing), every live conversation read, and GET /ws/live.
 // In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the
-// token's cut, and a row of kind answers answers as of it (asOfGate). The broker's verifier
-// marks a credential as at most one of these three kinds (ciphertoken.shapeOf).
+// token's cut, a row of kind answers answers as of it (asOfGate), and the reads of several records
+// leave each member's route to answer it. The broker's verifier marks a credential as at most one
+// of these three kinds (ciphertoken.shapeOf).
 //
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
@@ -1966,6 +1968,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	}
 	// A cut holds no answer on the socket, nor on a read that holds no history (asOfNoHistory).
 	// whoami and GET /api/v2/me (asOfCaller) name the cut, and a row of kind answers answers at it.
+	// The reads of several records (asOfMemberReads) leave each single read to answer that token.
 	refusesACut := name == liveSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -2118,7 +2121,9 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // as_of it sends, so the layer reads no as_of for it: on a row that answers as_of it runs next
 // under the token's cut (serveAtCut), as it runs next under an as_of below, and on every other
 // row it runs next without a cut. The limited-token gate has already refused such a caller every
-// row but whoami, GET /api/v2/me, the rows that answer as_of and caller-introspection routes.
+// row but whoami, GET /api/v2/me, the rows that answer as_of, caller-introspection routes and
+// the reads of several records. The last run with no cut themselves, so each member's own gates
+// answer the token as its single read does.
 // The caller is already resolved: only a broker-issued token carries a cut, and decideBrokerToken
 // resolves it before the limited-token gate.
 //
@@ -2136,11 +2141,11 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 //     history.
 //   - A request with no as_of runs next as it always did, whatever else in its query does not
 //     decode. The layer reads no database and puts nothing on the context.
-//   - A request that sends as_of to a row that does not answer it (asOfNoHistory, asOfCaller, and
-//     every row that is not a GET row) is answered 400 AS_OF_NOT_SERVED, naming the row, and next
-//     does not run. An as_of whose query does not decode gets the same answer: the row refuses
-//     every as_of whatever its value, and the answer tells the caller what to change, to send it
-//     no as_of.
+//   - A request that sends as_of to a row that does not answer it (asOfNoHistory, asOfCaller,
+//     asOfMemberReads, and every row that is not a GET row) is answered 400 AS_OF_NOT_SERVED,
+//     naming the row, and next does not run. An as_of whose query does not decode gets the same
+//     answer: the row refuses every as_of whatever its value, and the answer tells the caller
+//     what to change, to send it no as_of.
 //   - On a row that answers as_of (asOfAnswers), a query that names as_of and does not decode is
 //     answered 400 INVALID_AS_OF: the pair that url.ParseQuery drops can be the as_of, or a second
 //     one, so the layer cannot know which cut the caller asks for. Otherwise asof.ParseCut reads

@@ -69,6 +69,12 @@ const (
 	// (refuseLimitedToken), and the as_of gate runs the row with no cut on its reads (asOfGate),
 	// so the row would answer that token with the present.
 	asOfCaller
+	// asOfMemberReads is a row that runs other rows' single reads (asOfMemberReadsRows). It
+	// keeps no history of its own and answers no as_of. The limited-token gate lets a read-only
+	// token that carries a cut reach it, and the as_of gate runs it with no cut on its context.
+	// Each single read then answers that token through its own layers: at its cut where that
+	// route answers as_of, otherwise 403 AS_OF_TOKEN_NOT_SERVED in that member's body.
+	asOfMemberReads
 )
 
 // asOfCallerRow is the /api/v1 row of kind asOfCaller.
@@ -82,6 +88,16 @@ const asOfCallerV2Row = "GET /api/v2/me"
 // asOfCaller: GET /api/v1/whoami and GET /api/v2/me.
 func asOfCallerRows(name string) bool {
 	return name == asOfCallerRow || name == asOfCallerV2Row
+}
+
+// asOfMemberReadsRow and asOfMemberReadsV2Row are the two mounts of the read of several records.
+const asOfMemberReadsRow = "GET /api/v1/reference-reads"
+const asOfMemberReadsV2Row = "GET /api/v2/reference-reads"
+
+// asOfMemberReadsRows reports whether name, "<method> <pattern>", may run other rows' single
+// reads under their own layers, leaving each to answer a read-only token's cut.
+func asOfMemberReadsRows(name string) bool {
+	return name == asOfMemberReadsRow || name == asOfMemberReadsV2Row
 }
 
 // callerIntrospectionRoutes reports whether the route name, "<method> <pattern>" as mounted, may
@@ -110,7 +126,8 @@ type readEntry struct {
 	// handler makes the server write on its own context, or when its class differs from what a
 	// first reading of its handler suggests, and then it says why.
 	WriteNote string
-	// AsOf is the row's as_of kind: asOfAnswers, asOfNoHistory or asOfCaller, never asOfUnset.
+	// AsOf is the row's as_of kind: asOfAnswers, asOfNoHistory, asOfCaller or asOfMemberReads,
+	// never asOfUnset.
 	AsOf asOfKind
 	// AtACut is what a row of kind answers (asOfAnswers) answers at a past time, the cut. routes()
 	// puts it in the row's description before the sentences that every such row shares
@@ -138,6 +155,8 @@ func asOfDescription(name string, entry readEntry) string {
 		return " " + strings.Join([]string{entry.AtACut, asOfAnswersDescription, asOfAbsentDescription(name), asOfCutErrorDescription}, " ")
 	case asOfCaller:
 		return " " + asOfCallerDescription
+	case asOfMemberReads:
+		return " " + asOfMemberReadsDescription
 	case asOfNoHistory:
 		if entry.Writes == readWritesState {
 			return " " + asOfNoHistoryWriteDescription
@@ -187,8 +206,16 @@ const asOfCallerDescription = "This route describes the caller now and keeps no 
 	"It answers a read-only token that carries a cut, and its cut member names that cut. " +
 	"A route that answers as_of answers such a token as of its cut. " +
 	"GET /api/v1/whoami and GET /api/v2/me both report the caller's current identity for this token. " +
-	"Other GET routes that do not write or serve history refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + ". " +
+	"The reads of several records pass that token to each single read named. " +
+	"Other GET reads that hold no history, except caller-introspection routes, refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + ". " +
 	"GET /ws/live also returns that refusal."
+
+// asOfMemberReadsDescription is what the reads of several records say of as_of and of a
+// read-only token that carries a cut. Both mounts decode the query, so both refuse as_of as an
+// undeclared key (apiRoute.decoded).
+const asOfMemberReadsDescription = "This route keeps no history of its own and answers no as_of; it refuses as_of with 400 QUERY_KEY_UNKNOWN. " +
+	"A read-only token that carries a cut reaches each single read named, which answers it as its own route answers that token: " +
+	"at the cut where that route answers as_of, otherwise 403 " + contracts.DispatchAsOfTokenNotServed + " in that member's body."
 
 // asOfNoHistoryDescription is what a read (readWritesNothing) that holds no history
 // (asOfNoHistory) says of as_of and of a read-only token that carries a cut (asOfGate,
@@ -275,7 +302,8 @@ const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400
 // Read, in its own row file: the one field the read-only gate and the as_of gate read (refuseLimitedToken,
 // asOfGate). The routes of the plan's table "Routes and their kinds" (INFRA-4620) answer as_of
 // (asOfAnswers), GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me describe the caller
-// now (asOfCaller), and every other GET route holds no history (asOfNoHistory); each route of kind
+// now (asOfCaller), the reads of several records run each single read's own layers
+// (asOfMemberReads), and every other GET route holds no history (asOfNoHistory). Each route of kind
 // answers also says what it answers at a cut (AtACut). register refuses to mount a table whose GET
 // routes are not all classed with a kind, or whose write states a class (readClassRefusals,
 // routes_table.go), so a GET route added later is served to no read-only credential and answers
@@ -304,8 +332,10 @@ func declaredRead(name string) readEntry {
 
 // v2AsOf is entry, a /api/v1 route's read class, with the as_of kind the /api/v2 row that shares
 // its core takes. A route that describes the caller now (asOfCaller, GET /api/v1/whoami) keeps it:
-// its successor GET /api/v2/me names the cut a token carries as whoami does. Every other kind
-// holds no history at /api/v2 (asOfNoHistory), and says nothing of a cut. /api/v2 stands at the
+// its successor GET /api/v2/me names the cut a token carries as whoami does. A row that runs other
+// rows' single reads (asOfMemberReads) also keeps its kind, so each single read answers the token
+// as its own route does. Every other kind holds no history at /api/v2 (asOfNoHistory), and says
+// nothing of a cut. /api/v2 stands at the
 // freeze, which answered no read at a past time, and a past-time answer names the
 // members it leaves out by the /api/v1 route's own answer (asof.AbsentFields), which is no
 // /api/v2 answer's shape: a /api/v2 row that answered a cut would name members its answer does not
@@ -314,7 +344,7 @@ func declaredRead(name string) readEntry {
 // with no cut (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on
 // a route whose query it reads (asOfGate). Neither refusal answers with the present.
 func v2AsOf(entry readEntry) readEntry {
-	if entry.AsOf != asOfCaller {
+	if entry.AsOf != asOfCaller && entry.AsOf != asOfMemberReads {
 		entry.AsOf, entry.AtACut = asOfNoHistory, ""
 	}
 	return entry

@@ -146,13 +146,11 @@ export async function isolatedFocusRecovery(
             })),
           ])
         ),
-        requests_after_show: ledger.entries
-          .slice(from)
-          .map((entry) => ({
-            path: normalize(entry.path),
-            outcome: entry.outcome,
-            single: entry.multi === null,
-          })),
+        requests_after_show: ledger.entries.slice(from).map((entry) => ({
+          path: normalize(entry.path),
+          outcome: entry.outcome,
+          single: entry.multi === null,
+        })),
       },
     };
   } finally {

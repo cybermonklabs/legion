@@ -43,6 +43,9 @@ body: |-
   Dispatch answered `404`, its target gone, is neither tried again nor read again on a window
   focus, and an event's refresh of a record the page already holds goes with the page's next
   request rather than waiting for the readers that hold the page's last one.
+  A read-only token that carries a cut reaches each read named, answered at its cut where that
+  single read answers one, or refused `403 AS_OF_TOKEN_NOT_SERVED` in that member where the single
+  read is refused.
 time: 2026-12-10T22:36:29Z
 custom:
     Issue: document-link-reads

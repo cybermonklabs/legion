@@ -11,8 +11,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/reference-reads", Auth: authAny,
-		Read: readNoHistoryNoted("Writes nothing itself: each read runs the single read it names, whose own route " +
-			"states what that read writes."),
+		Read: readEntry{Writes: readWritesNothing, AsOf: asOfMemberReads,
+			WriteNote: "Writes nothing itself: each read runs the single read it names, whose own route " +
+				"states what that read writes."},
 		Description: fmt.Sprintf("The single reads of many records in one request, each answered as its own route "+
 			"answers it the same caller: read=<path and query of a single read under /api/v1> once per read, at most %d "+
 			"of them, each one of %s. One member per read in the request's order (a read named twice answered twice): "+
@@ -27,7 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"400 CAP_EXCEEDED. limit 1 to %d (default %d, so one read of at most the cap is one page) and offset page "+
 			"the members; total the count of reads named.",
 			referenceTargetsMax, strings.Join(referenceReadRoutes, ", "), referenceReadsAtOnce,
-			referenceTargetsMax, referenceTargetsMax, referenceTargetsMax),
+			referenceTargetsMax, referenceTargetsMax, referenceTargetsMax) + " " + asOfMemberReadsDescription,
 		Handler:  s.listReferenceReads,
 		Resource: "reference-reads", Kind: kindCollection,
 		Query: referenceReadsQuery{},
