@@ -300,9 +300,9 @@ env $(bazel/history/names.sh) bazel test //tools/moves/registry:registry_test
 ```
 
 Bazel packs the real commit objects and the trees and blobs the checker needs.
-The test materializes them in a writable repository under `$TEST_TMPDIR` and runs the same map checks there.
+The test materializes them in a temporary writable repository and runs the same map checks there.
 It reads neither the checkout's worktree nor its live Git store.
-Without the exported names, the generated facts are absent and the test fails with a command naming `bazel/history/names.sh`.
+Without the exported names, the generated facts are absent and the test fails with a message naming `bazel/history/names.sh`.
 
 On a merge group, text-checks points `origin/main` at the commit of `main` under the group.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.

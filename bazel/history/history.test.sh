@@ -285,6 +285,26 @@ for snapshot in "$base" "$head" "$move" "$LEGION_HISTORY_HEAD"; do
     "$(is "$(g "$work/changed-repo" write-tree)" "$(g "$plain" rev-parse "$snapshot^{tree}")")"
 done
 
+echo 'case: a registry file edit without a new map packs the changed pair, not full snapshots'
+edit=$work/registry-edit
+init_repo "$edit"
+g "$edit" update-ref refs/remotes/origin/main "$(g "$edit" rev-parse HEAD)"
+printf 'package registry_test\n' > "$edit/tools/moves/registry/extra_test.go"
+mkdir -p "$edit/outside/nested"
+printf 'edited beside the registry file\n' > "$edit/outside/nested/beside.txt"
+g "$edit" add -A
+g "$edit" commit -q -m 'registry file edit'
+export_names "$edit"
+generate "$work/registry-edit-facts"
+materialize "$work/registry-edit-facts" "$work/registry-edit-repo"
+check 'the changed pair diffs as in the source' \
+  "$(is "$(g "$work/registry-edit-repo" diff-tree -r --no-renames --name-only HEAD^1 HEAD)" "$(g "$edit" diff-tree -r --no-renames --name-only HEAD^1 HEAD)")"
+check 'the edited registry file is readable' "$(is "$(g "$work/registry-edit-repo" show HEAD:tools/moves/registry/extra_test.go)" 'package registry_test')"
+check 'a blob beside the edit is not packed without a new map' \
+  "$(is "$(has_object "$work/registry-edit-repo" "$(g "$edit" rev-parse HEAD:outside/nested/beside.txt)")" false)"
+check 'an untouched blob is not packed without a new map' \
+  "$(is "$(has_object "$work/registry-edit-repo" "$(g "$edit" rev-parse HEAD:outside/source.txt)")" false)"
+
 echo 'case: a missing source object is an error, never an empty result'
 missing=$work/missing
 init_repo "$missing"

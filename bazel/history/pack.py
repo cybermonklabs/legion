@@ -190,22 +190,29 @@ def moves(store, head, base):
     # a merge base on a side branch. Those parents need their registry trees too.
     selected.update(parent for commit in ranges for parent in parents[commit])
     registry = {commit: store.path(commit, REGISTRY) for commit in sorted(selected)}
-    changed = set()
-    for commit in ranges:
-        first = parents[commit][:1]
-        before = registry[first[0]] if first else None
-        if registry[commit] != before:
-            changed.add(commit)
-    if changed:
-        snapshots = set(bases) | set(tips) | changed
-        snapshots.update(parent for commit in changed for parent in parents[commit][:1])
-        for commit in sorted(snapshots):
-            store.subtree(store.root(commit))
-    else:
-        # CheckUnedited always diffs the whole tree, even when it finds no move to transform.
-        # Keep its changed directory objects without widening this to unrelated blobs.
-        for merge_base in bases:
-            store.diff_trees(store.root(merge_base), store.root(head))
+
+    def maps(commit):
+        """The registry directory names, as manifest.RegistryIDs lists them with ls-tree -d."""
+        entry = registry[commit] if commit else None
+        if entry is None or entry[0] != b"40000":
+            return set()
+        return {name for name, (mode, _) in store.tree(entry[1]).items() if mode == b"40000"}
+
+    # check.holdTo diffs each pair it checks (CheckUnedited, always) and reads both full trees only
+    # for a pair whose later side adds a map (CheckRegenerates). Head mode checks each merge base
+    # with head; committed-range mode checks each registry-changing commit with its first parent.
+    pairs = [(merge_base, head) for merge_base in bases]
+    for commit in sorted(ranges):
+        first = parents[commit][0] if parents[commit] else None
+        if registry[commit] != (registry[first] if first else None):
+            pairs.append((first, commit))
+    snapshots = set()
+    for before, after in pairs:
+        store.diff_trees(store.root(before) if before else None, store.root(after))
+        if maps(after) - maps(before):
+            snapshots.update(commit for commit in (before, after) if commit)
+    for commit in sorted(snapshots):
+        store.subtree(store.root(commit))
 
 
 def generate(args):

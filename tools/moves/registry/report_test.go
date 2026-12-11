@@ -97,7 +97,7 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 			testrepo.Git(t, dir, "update-ref", "refs/remotes/origin/main", tc.originMain)
 			testrepo.Git(t, dir, "checkout", "-q", "--detach", tc.head)
 
-			report, err := registryReport(ctx)
+			report, err := registryReport(ctx, ".")
 			if tc.refusal != "" {
 				var refusal *refuse.Refusal
 				if !errors.As(err, &refusal) || refusal.Kind != tc.refusal {
@@ -145,14 +145,14 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 			t.Setenv("GITHUB_EVENT_NAME", event)
 			t.Setenv("GITHUB_REF", "refs/heads/main")
 			testrepo.Git(t, dir, "update-ref", "refs/remotes/origin/main", side)
-			_, err := registryReport(ctx)
+			_, err := registryReport(ctx, ".")
 			var refusal *refuse.Refusal
 			if !errors.As(err, &refusal) || refusal.Kind != "base-not-first-parent" {
 				t.Fatalf("registryReport with a second-parent base = %v; want base-not-first-parent", err)
 			}
 
 			testrepo.Git(t, dir, "update-ref", "-d", "refs/remotes/origin/main")
-			if _, err := registryReport(ctx); err == nil || !strings.Contains(err.Error(), main) {
+			if _, err := registryReport(ctx, "."); err == nil || !strings.Contains(err.Error(), main) {
 				t.Fatalf("registryReport with no origin/main = %v; want a read failure naming %s", err, main)
 			}
 		})
