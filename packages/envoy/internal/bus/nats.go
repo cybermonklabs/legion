@@ -30,10 +30,10 @@ type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
 // WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, WithClock, WithDialClock, WithConnectTimeout, WithReconnectWait and
-// WithRedialWait. Dial's name and environment are its parameters, so WithName and WithEnvironment
-// are not DialOptions, and neither are the options of a client's JetStream (WithReplicas,
-// WithPublishAcknowledgementClock).
+// WithReconnectErrClock, WithClock, WithDialClock, WithConnectTimeout, WithReconnectWait,
+// WithDrainTimeout and WithRedialWait. Dial's name and environment are its parameters, so WithName
+// and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -100,6 +100,8 @@ type connectOpts struct {
 	closeSettleBound   time.Duration
 	// connectTimeout is WithConnectTimeout's dial and handshake bound, zero or less for the default.
 	connectTimeout time.Duration
+	// drainTimeout is WithDrainTimeout's connection-drain bound, zero or less for nats.go's default.
+	drainTimeout time.Duration
 	// clock is WithClock's clock and dialClock WithDialClock's, each clock.Real once
 	// parseConnectOptions has run; reconnectWait and requestWait are WithReconnectWait's and
 	// WithRequestWait's waits, zero for the bus's own; and connectedVersion is
@@ -120,8 +122,8 @@ type connectOpts struct {
 // (connectTrying): the NATS credential names (credential, nil for none), the pings of
 // WithSilentCutDetection, the redial waits of WithPromptReconnect (handed to WithRedialWait's
 // take when one is set), the write deadline of WithWriteDeadline, the inbox prefix of
-// WithInboxPrefix, the connect timeout of WithConnectTimeout and the reconnect wait of
-// WithReconnectWait, each when the client asked for it.
+// WithInboxPrefix, the connect timeout of WithConnectTimeout, the reconnect wait of
+// WithReconnectWait and the connection-drain timeout of WithDrainTimeout, each when requested.
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
 	if o.silentCutDetection {
@@ -141,6 +143,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.reconnectWait != 0 {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
+	}
+	if o.drainTimeout > 0 {
+		settings = append(settings, nats.DrainTimeout(o.drainTimeout))
 	}
 	if len(settings) == 1 {
 		return credential
@@ -574,6 +579,15 @@ func WithConnectTimeout(d time.Duration) DialOption {
 // long that took. No deployment sets it, and no caller outside a test may.
 func WithReconnectWait(d time.Duration) DialOption {
 	return func(o *connectOpts) { o.reconnectWait = d }
+}
+
+// WithDrainTimeout bounds nats.go's connection drain by d on the first connection and each fresh
+// recovery or replacement connection, including Dial's connection. Zero or less keeps nats.go's
+// 30-second default. It does not change the bus's outer Drain deadline or its client's clock.
+// A test that needs the connection drain held gives it the time left to its give-up.
+// No deployment sets this option, and no caller outside a test may pass it.
+func WithDrainTimeout(d time.Duration) DialOption {
+	return func(o *connectOpts) { o.drainTimeout = d }
 }
 
 // WithRequestWait has nats.go wait d for the answer to each JetStream request it runs for the
@@ -1092,7 +1106,7 @@ type Client struct {
 // connected (a core subscription made on it before then is sent once it connects),
 // WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
 // WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithConnectTimeout,
-// WithReconnectWait and WithRedialWait.
+// WithReconnectWait, WithDrainTimeout and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.

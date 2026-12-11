@@ -883,14 +883,15 @@ func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 		name string
 		// subscribe subscribes handler on client to subject, as the delivery or the subscription the
 		// row holds.
-		subscribe func(client *Client, subject string, handler nats.MsgHandler) error
-		end       time.Duration
+		subscribe       func(client *Client, subject string, handler nats.MsgHandler) error
+		end             time.Duration
+		connectionDrain bool
 	}{
 		{name: "the deliveries' share", end: timeout - drainHookReserve, subscribe: func(client *Client, subject string, handler nats.MsgHandler) error {
 			_, err := client.SubscribeCore(subject, handler)
 			return err
 		}},
-		{name: "the connection's drain", end: timeout, subscribe: func(client *Client, subject string, handler nats.MsgHandler) error {
+		{name: "the connection's drain", end: timeout, connectionDrain: true, subscribe: func(client *Client, subject string, handler nats.MsgHandler) error {
 			_, err := client.Connection().Subscribe(subject, handler)
 			return err
 		}},
@@ -899,7 +900,11 @@ func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 			t.Parallel()
 			start := time.Now()
 			fake := clocktest.New(start)
-			client := sharedServerClient(t, WithClock(fake))
+			options := []ConnectOption{WithClock(fake)}
+			if row.connectionDrain {
+				options = append(options, WithDrainTimeout(UntilGiveUp(t)))
+			}
+			client := sharedServerClient(t, options...)
 			held := make(chan struct{}, 1)
 			release := make(chan struct{})
 			t.Cleanup(func() { close(release) })

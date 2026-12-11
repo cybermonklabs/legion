@@ -497,7 +497,7 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 // the one in-place reconnect would never pass.
 func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))), bus.WithDrainTimeout(bus.UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -594,7 +594,7 @@ func TestDrainEndsWhenTheConnectionClosesWhileNATSDrainsIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	for attempt := 1; attempt <= 10; attempt++ {
-		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))), bus.WithDrainTimeout(bus.UntilGiveUp(t)))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}

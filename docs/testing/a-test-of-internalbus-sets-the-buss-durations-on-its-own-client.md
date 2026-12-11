@@ -54,8 +54,62 @@ Set `WithConnectTimeout` before constructing the client or calling `Dial` to own
 `testnats.OwnConnectTimeout` changes only later handshake attempts on an existing connection.
 The stopped-dial row, `TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError`, sets `WithConnectTimeout` to its give-up and always awaits the abandoned connection's close callbacks before reading its error log.
 
+`WithDrainTimeout` sets nats.go's connection-drain timeout on the client's first and fresh replacement connections, and on `Dial`'s connection.
+Omitted, zero and negative values keep nats.go's 30-second default.
+No deployment sets this option, and no caller outside a test may pass it.
+A row sets `WithDrainTimeout(UntilGiveUp(t))` when it constructs its client.
+That samples the shared wait's remaining duration once, so the shared wait gives up before the library drain deadline.
+Under `-timeout 0`, the same helper supplies its positive 24-hour fallback rather than restoring the library default.
+The bus's independent outer `Drain` deadline remains on its client's clock.
+These are the only rows that set the option:
+
+- `TestADrainEndsTheKVWatchersBeforeTheConnection/consumer_present`
+
+- `TestADrainEndsTheKVWatchersBeforeTheConnection/consumer_already_gone`
+
+- `TestADrainsDeadlineRunsOnItsClientsClock/the_connection's_drain`
+
+- `TestDrainKeepsAConnectionThatReconnectedBeforeIt`
+
+- `TestDrainEndsWhenTheConnectionClosesWhileNATSDrainsIt`
+
+- `TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish/after_Drain_has_taken_its_last`
+
+The connection-drain row of `TestADrainsDeadlineRunsOnItsClientsClock` still ends at the outer deadline on its fake clock.
+
 No option sets the flush of a subscription's drain: nats.go's `checkDrained` flushes with its own fixed 10 s (`nc.Flush()`, nats.go v1.55.0 `nats.go:5516` and `:6162-6164`).
 The rows whose verdict needs that flush to end, `TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery` and `TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound`, wait it out through `testwait`, and no verdict reads how long it took.
+
+The fixed final connection-drain flush remains only in these two rows:
+
+- `TestADrainEndsTheKVWatchersBeforeTheConnection/consumer_present`
+
+- `TestADrainEndsTheKVWatchersBeforeTheConnection/consumer_already_gone`
+
+In nats.go v1.55.0, `drainConnection` calls `nc.FlushTimeout(5 * time.Second)` after draining its subscriptions.
+No option reaches that fixed five-second flush.
+
+The fixed watcher-delete wait remains only in these four rows:
+
+- `TestADrainEndsTheKVWatchersBeforeTheConnection/consumer_present`
+
+- `TestADrainEndsTheKVWatchersBeforeTheConnection/consumer_already_gone`
+
+- `TestADrainHookLosingTheConnectionWarns/the_link_drops_with_the_delete_in_flight`
+
+- `TestAStuckDeliveryStillEndsTheKVWatchers`
+
+In nats.go v1.55.0, `legacyJetStream()` builds the push context without `MaxWait`.
+`watcher.Stop` calls `Unsubscribe`, then `deleteConsumer`, then `DeleteConsumer` without options.
+`getJSContextOpts` therefore uses the five-second `defaultRequestWait`.
+The bus's `WithRequestWait` does not reach that context.
+These exceptions cover only the specified waits in the named rows.
+They change no log, consumer-state, fake-clock or error assertion, and no verdict reads elapsed time.
+A real-clock read may seed a row's fake clock, but the row still judges its drain on that fake.
+If a fixed bound ends a run, the preserved assertions fail and show what the row read.
+On a nats.go upgrade, re-read these paths.
+These exceptions add no check.
+
 A client whose requests, start, bucket reads, core subscriptions and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`).
 With a test give-up, `answered` samples the time left once for its request wait, start guard, bucket-read bound and core subscription-confirmation wait.
 Each later call reuses that duration, so it can run past the original give-up.

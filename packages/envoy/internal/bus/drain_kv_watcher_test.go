@@ -47,7 +47,7 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			logs := captureBusLogs()
 
 			name := t.Name()
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))...)
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger), bus.WithDrainTimeout(bus.UntilGiveUp(t)))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}

@@ -31,7 +31,11 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uri := testnats.URL(t)
-			client, err := ConnectOwningStream([]string{uri}, answered(t)...)
+			options := answered(t)
+			if tc.late {
+				options = append(options, WithDrainTimeout(UntilGiveUp(t)))
+			}
+			client, err := ConnectOwningStream([]string{uri}, options...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
