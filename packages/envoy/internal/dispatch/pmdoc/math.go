@@ -570,14 +570,7 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 // then any spaces, tabs, LFs and CRs, then the backtick) is the character KaTeX's `\char` macro
 // takes, unexpanded (src/macros.ts), wherever it stands: it pairs with nothing, stays as it is
 // inside a held group and is written `\$` outside one, since `\char` reads the control symbol
-// `\$` as the same character. A macro's argument can take a dollar too, which this rule does not
-// expand, so in a source that defines a macro a held group is one atom, as Markdown reads it:
-// none of its dollars pairs or is rewritten, its braces count nothing, and the scan resumes
-// after its closing brace, keeping any verb region that reaches beyond it. A source defines a
-// macro where it holds a control word `\def`, `\gdef`, `\edef`, `\xdef`, `\let`, `\futurelet`,
-// `\newcommand`, `\renewcommand` or `\providecommand` (src/functions/def.ts and src/macros.ts;
-// `\global` and `\long` only prefix one), found as the comment pass finds a control word, outside
-// verb regions and comments.
+// `\$` as the same character.
 //
 // In a table cell an escaped `|`, with its last backslash, is written `\Vert`, followed by a space
 // where a letter or `@` follows. A cell escapes each remaining `|` and reads that backslash off
@@ -656,9 +649,6 @@ func cellVerts(source string) string {
 // dollar in its held group (CanonicalInlineSource).
 func escapedDollars(source string) string {
 	dollars := unescapedDollars(source)
-	if len(dollars) == 0 {
-		return source
-	}
 	var out strings.Builder
 	written := 0
 	for _, dollar := range dollars {
@@ -1616,28 +1606,25 @@ type inlineDollar struct {
 // group. Pairing follows KaTeX's braces across held-group boundaries, while heldTextGroups decides
 // which dollars Markdown holds, in verb content too. Verb regions hide their braces and dollars
 // from pairing, but only a held group keeps their dollars bare. The one scan visits held groups'
-// content rather than skipping them, so it can pair a dollar inside one with a partner beyond it,
-// except in a source that defines a macro (definesMacro), where it jumps over each held group as
-// one atom. A dollar `\char`'s backtick takes (charCodeAt) pairs with nothing. A run of
-// backslashes counts every byte here, a verb region's too, as Markdown's dollar rule reads it: a
-// `$` it reads as escaped needs no backslash, and one it reads bare outside a held group gets one.
+// content rather than skipping them, so it can pair a dollar inside one with a partner beyond it.
+// A dollar `\char`'s backtick takes (charTokenAt) pairs with nothing. A run of backslashes counts
+// every byte here, a verb region's too, as Markdown's dollar rule reads it: a `$` it reads as
+// escaped needs no backslash, and one it reads bare outside a held group gets one.
 func unescapedDollars(source string) []inlineDollar {
 	if !strings.Contains(source, "$") {
 		return nil
 	}
 	held := heldTextGroups(source)
-	// The verb regions in order, each read once: by the loop where it starts, or by the jump over
-	// the atom it starts in.
+	// The verb regions in order, each read once, by the loop where it starts.
 	var verbs []verbToken
 	eachVerb(source, func(verb verbToken) {
 		if verb.end >= 0 {
 			verbs = append(verbs, verb)
 		}
 	})
-	atoms := held != nil && definesMacro(source, verbs)
 	var dollars []inlineDollar
 	pending := []int{-1}
-	backslashes, verbEnd, heldEnd, charCode := 0, 0, 0, -1
+	backslashes, verbEnd, heldEnd, charToken := 0, 0, 0, -1
 	// escaped is whether an odd run of backslashes, which holds no byte of a verb region, ends
 	// right before index, as KaTeX's lexer reads it (withoutComments).
 	escaped := false
@@ -1652,17 +1639,10 @@ func unescapedDollars(source string) []inlineDollar {
 			if char == '\\' && backslashes%2 == 0 {
 				heldEnd = held[index]
 			}
-			if atoms && heldEnd > 0 {
-				for ; len(verbs) > 0 && verbs[0].start < heldEnd; verbs = verbs[1:] {
-					verbEnd = max(verbEnd, verbs[0].end)
-				}
-				index, heldEnd, backslashes, escaped = heldEnd-1, 0, 0, false
-				continue
-			}
 		}
 		if char == '\\' && index >= verbEnd && !escaped {
-			if at := charCodeAt(source, index); at > 0 {
-				charCode = at
+			if at := charTokenAt(source, index); at > 0 {
+				charToken = at
 			}
 		}
 		switch {
@@ -1681,7 +1661,7 @@ func unescapedDollars(source string) []inlineDollar {
 				dollars = append(dollars, inlineDollar{at: index, replacement: replacement, held: heldEnd})
 				depth := len(pending) - 1
 				switch open := pending[depth]; {
-				case index == charCode:
+				case index == charToken:
 					// `\char` takes this dollar as its character: it pairs with nothing.
 				case open >= 0:
 					if heldEnd == 0 || dollars[open].held != heldEnd {
@@ -1709,12 +1689,12 @@ func unescapedDollars(source string) []inlineDollar {
 	return dollars
 }
 
-// charCodeAt is the offset just past the backtick of a `\char` that KaTeX reads at index, an
+// charTokenAt is the offset just past the backtick of a `\char` that KaTeX reads at index, an
 // unescaped backslash outside verb regions, and zero where none stands there: the control word
 // `\char`, then any spaces, tabs, LFs and CRs, which KaTeX's lexer reads into the control word,
 // then a backtick. KaTeX's `\char` macro (src/macros.ts) takes the token right after that
 // backtick as its character, unexpanded, so a `$` there is data and no math shift.
-func charCodeAt(source string, index int) int {
+func charTokenAt(source string, index int) int {
 	const word = `\char`
 	if !strings.HasPrefix(source[index:], word) {
 		return 0
@@ -1730,45 +1710,6 @@ func charCodeAt(source string, index int) int {
 		return at + 1
 	}
 	return 0
-}
-
-// definesMacro reports whether source defines a macro with one of KaTeX 0.16.47's definers
-// (CanonicalInlineSource), found as the comment pass finds a control word (withoutComments): an
-// unescaped backslash, then the ASCII letters and `@` that follow it, outside verb regions
-// (verbs, in order) and comments.
-func definesMacro(source string, verbs []verbToken) bool {
-	if !strings.Contains(source, "def") && !strings.Contains(source, "let") && !strings.Contains(source, "command") {
-		return false
-	}
-	verbEnd, escaped := 0, false
-	for index := 0; index < len(source); index++ {
-		if len(verbs) > 0 && verbs[0].start == index {
-			verbEnd = max(verbEnd, verbs[0].end)
-			verbs = verbs[1:]
-		}
-		char := source[index]
-		switch {
-		case index < verbEnd, escaped:
-			escaped = false
-		case char == '%' && !combiningMarkAt(source, index+1):
-			next := strings.IndexByte(source[index:], '\n')
-			if next < 0 {
-				return false
-			}
-			index += next
-		case char == '\\':
-			end := index + 1
-			for end < len(source) && controlWordLetter(source[end]) {
-				end++
-			}
-			switch source[index+1 : end] {
-			case "def", "gdef", "edef", "xdef", "let", "futurelet", "newcommand", "renewcommand", "providecommand":
-				return true
-			}
-			escaped = true
-		}
-	}
-	return false
 }
 
 // trimInlineSource is source with the whitespace at either end and an ending backslash that

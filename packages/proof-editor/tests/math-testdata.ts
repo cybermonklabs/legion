@@ -17,6 +17,7 @@ type MathSourcePart = string | [number, number] | { each: [number, number]; befo
 
 export interface MathCanonicalData {
   canonical: MathCanonicalRow[];
+  open_macro_arguments: MathCanonicalRow[];
   large_canonical: {
     source: MathSourcePart[];
     cell: boolean;

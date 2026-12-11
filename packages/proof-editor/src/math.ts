@@ -61,20 +61,6 @@ const controlWordLetter = /[A-Za-z@]/;
  * KaTeX's functions/math.ts reads `$` and `\(` as the same text-mode math body, each with its own
  * closing token, so the pair still draws alike and Markdown finds no closing dollar there.
  *
- * Some dollars are data to KaTeX rather than math shifts. A `$` right after the backtick of
- * `\char` (an unescaped backslash outside verb regions, then `char` and no further letter or `@`,
- * then any spaces, tabs, LFs and CRs, then the backtick) is the character KaTeX's `\char` macro
- * takes, unexpanded (src/macros.ts), wherever it stands: it pairs with nothing, stays as it is
- * inside a held group and is written `\$` outside one, since `\char` reads the control symbol
- * `\$` as the same character. A macro's argument can take a dollar too, which this rule does not
- * expand, so in a source that defines a macro a held group is one atom, as Markdown reads it:
- * none of its dollars pairs or is rewritten, its braces count nothing, and the scan resumes
- * after its closing brace, keeping any verb region that reaches beyond it. A source defines a
- * macro where it holds a control word `\def`, `\gdef`, `\edef`, `\xdef`, `\let`, `\futurelet`,
- * `\newcommand`, `\renewcommand` or `\providecommand` (src/functions/def.ts and src/macros.ts;
- * `\global` and `\long` only prefix one), found as the comment pass finds a control word, outside
- * verb regions and comments.
- *
  * KaTeX draws a source and its canonical form alike but for the five exceptions listed above
  * CanonicalInlineSource, which
  * tests/math-canonical-drawing.ts recognises by rule: in a text-mode argument, a space or a control
@@ -1012,9 +998,8 @@ interface InlineDollar {
  * follows KaTeX's braces across held-group boundaries, while heldTextGroups decides which dollars
  * Markdown holds, in verb content too. Verb regions hide their braces and dollars from pairing,
  * but only a held group keeps their dollars bare. The one scan visits held groups' content rather
- * than skipping them, so it can pair a dollar inside one with a partner beyond it, except in a
- * source that defines a macro (definesMacro), where it jumps over each held group as one atom.
- * A dollar `\char`'s backtick takes (charCodeAt) pairs with nothing. A run of backslashes counts
+ * than skipping them, so it can pair a dollar inside one with a partner beyond it.
+ * A dollar `\char`'s backtick takes (charTokenAt) pairs with nothing. A run of backslashes counts
  * every unit here, a verb region's too, as Markdown's dollar rule reads it: a `$` it reads as
  * escaped needs no backslash, and one it reads bare outside a held group gets one.
  */
@@ -1022,18 +1007,16 @@ function unescapedDollars(source: string): InlineDollar[] {
   const dollars: InlineDollar[] = [];
   if (!source.includes("$")) return dollars;
   const held = heldTextGroups(source);
-  // The verb regions in order, each read once: by the loop where it starts, or by the jump over
-  // the atom it starts in.
+  // The verb regions in order, each read once, by the loop where it starts.
   const verbs: VerbToken[] = [];
   eachVerb(source, (verb) => {
     if (verb.end >= 0) verbs.push(verb);
   });
-  const atoms = held !== undefined && held.size > 0 && definesMacro(source, verbs);
   const pending = [-1];
   let backslashes = 0;
   let verbEnd = 0;
   let heldEnd = 0;
-  let charCode = -1;
+  let charToken = -1;
   // Whether an odd run of backslashes, which holds no unit of a verb region, ends right before
   // `index`, as KaTeX's lexer reads it (withoutComments).
   let escaped = false;
@@ -1043,20 +1026,10 @@ function unescapedDollars(source: string): InlineDollar[] {
     const char = source.charAt(index);
     if (index >= heldEnd) {
       heldEnd = char === "\\" && backslashes % 2 === 0 ? (held?.get(index) ?? 0) : 0;
-      if (atoms && heldEnd > 0) {
-        for (; next < verbs.length && verbs[next].start < heldEnd; next++) {
-          verbEnd = Math.max(verbEnd, verbs[next].end);
-        }
-        index = heldEnd - 1;
-        heldEnd = 0;
-        backslashes = 0;
-        escaped = false;
-        continue;
-      }
     }
     if (char === "\\" && index >= verbEnd && !escaped) {
-      const at = charCodeAt(source, index);
-      if (at > 0) charCode = at;
+      const at = charTokenAt(source, index);
+      if (at > 0) charToken = at;
     }
     if (index < verbEnd) {
       if (char === "$" && backslashes % 2 === 0 && heldEnd === 0) {
@@ -1067,7 +1040,7 @@ function unescapedDollars(source: string): InlineDollar[] {
         dollars.push({ at: index, replacement: heldEnd === 0 ? "$" : "", held: heldEnd });
         const depth = pending.length - 1;
         const open = pending[depth];
-        if (index === charCode) {
+        if (index === charToken) {
           // `\char` takes this dollar as its character: it pairs with nothing.
         } else if (open >= 0) {
           if (heldEnd === 0 || dollars[open].held !== heldEnd) {
@@ -1097,52 +1070,12 @@ function unescapedDollars(source: string): InlineDollar[] {
  * (src/macros.ts) takes the token right after that backtick as its character, unexpanded, so a
  * `$` there is data and no math shift.
  */
-function charCodeAt(source: string, index: number): number {
+function charTokenAt(source: string, index: number): number {
   if (!source.startsWith("\\char", index)) return 0;
   let at = index + "\\char".length;
   if (controlWordLetter.test(source.charAt(at))) return 0;
   while (at < source.length && " \t\n\r".includes(source.charAt(at))) at++;
   return source.charAt(at) === "`" ? at + 1 : 0;
-}
-
-/**
- * Whether source defines a macro with one of KaTeX 0.16.47's definers (CanonicalInlineSource),
- * found as the comment pass finds a control word (withoutComments): an unescaped backslash,
- * then the ASCII letters and `@` that follow it, outside verb regions (verbs, in order) and comments.
- */
-function definesMacro(source: string, verbs: VerbToken[]): boolean {
-  if (!source.includes("def") && !source.includes("let") && !source.includes("command")) return false;
-  let next = 0;
-  let verbEnd = 0;
-  let escaped = false;
-  for (let index = 0; index < source.length; index++) {
-    if (verbs[next]?.start === index) verbEnd = Math.max(verbEnd, verbs[next++].end);
-    const char = source.charAt(index);
-    if (index < verbEnd || escaped) {
-      escaped = false;
-    } else if (char === "%" && !combiningMark.test(source.charAt(index + 1))) {
-      const lineFeed = source.indexOf("\n", index);
-      if (lineFeed < 0) return false;
-      index = lineFeed;
-    } else if (char === "\\") {
-      let end = index + 1;
-      while (end < source.length && controlWordLetter.test(source.charAt(end))) end++;
-      switch (source.slice(index + 1, end)) {
-        case "def":
-        case "gdef":
-        case "edef":
-        case "xdef":
-        case "let":
-        case "futurelet":
-        case "newcommand":
-        case "renewcommand":
-        case "providecommand":
-          return true;
-      }
-      escaped = true;
-    }
-  }
-  return false;
 }
 
 /**

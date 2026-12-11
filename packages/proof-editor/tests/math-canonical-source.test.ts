@@ -89,6 +89,7 @@ test("each generated source reads back through the creating engine's writer and 
 test("the canonical form of an inline source is Go's", () => {
   for (const { source, cell, canonical } of [
     ...mathCanonicalData.canonical,
+    ...mathCanonicalData.open_macro_arguments,
     ...mathLargeCanonicalRows,
   ]) {
     expect([source, cell, canonicalInlineSource(source, cell)]).toEqual([source, cell, canonical]);
@@ -128,6 +129,13 @@ function expectCanonicalReadBack(
     withoutIds(tree.toJSON())
   );
 }
+
+test("open macro-argument canonical forms read back in a cell and outside one", async () => {
+  const engine = await creatingEngine();
+  for (const { canonical, cell } of mathCanonicalData.open_macro_arguments) {
+    expectCanonicalReadBack(engine, canonical, cell);
+  }
+});
 
 test("exhausted-delimiter splits read back in a cell and outside one", async () => {
   const engine = await creatingEngine();

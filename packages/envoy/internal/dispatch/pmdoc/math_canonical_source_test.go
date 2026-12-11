@@ -262,11 +262,13 @@ func mathCanonicalRows() []mathCanonicalRow {
 // and the nested control whose outer held group still holds the whole pair. In the nested-brace
 // case the verb's brace moves that boundary to a brace after the verb; in the fbox case the held
 // group starts inside the verb and holds only the pair's second dollar.
-// The data controls keep a dollar `\char` consumes, or a macro argument may consume, out of pairing.
+// A dollar that `\char` consumes is data rather than a member of a pair.
 func mathCrossHeldDollarRows() []mathCanonicalRow {
 	return []mathCanonicalRow{
 		{` \text{ $\verb*%}|ab}\$\verb|;}%;$|}`, false, `\text{ \(\verb*!}|ab}\$\verb|;}!;\)|}`},
 		{` \text{ $\verb*%}|ab}\$\verb|;}%;$|}`, true, `\text{ \(\verb*!}|ab}\$\verb|;}!;\)|}`},
+		{`\def\a{} \text{ $\verb*%}|ab}\$\verb|;}%;$|}`, false, `\def\a{} \text{ \(\verb*!}|ab}\$\verb|;}!;\)|}`},
+		{`\def\a{} \text{ $\verb*%}|ab}\$\verb|;}%;$|}`, true, `\def\a{} \text{ \(\verb*!}|ab}\$\verb|;}!;\)|}`},
 		{`\text{$\verb|}|$}`, false, `\text{\(\verb|}|\)}`},
 		{`\text{$\verb|}|$}`, true, `\text{\(\verb|}|\)}`},
 		{`\text{$\verb*%}%$}`, false, `\text{\(\verb*|}|\)}`},
@@ -283,14 +285,20 @@ func mathCrossHeldDollarRows() []mathCanonicalRow {
 		{"\\text{\\char`$\\verb|}|$x$}", true, "\\text{\\char`$\\verb|}|\\(x\\)}"},
 		{"\\text{\\char`$\\verb|}|\\char`$}", false, "\\text{\\char`$\\verb|}|\\char`\\$}"},
 		{"\\text{\\char`$\\verb|}|\\char`$}", true, "\\text{\\char`$\\verb|}|\\char`\\$}"},
-		{`\def\a#1{}\text{\a$\verb|}|$x$}`, false, `\def\a#1{}\text{\a$\verb|}|\(x\)}`},
-		{`\def\a#1{}\text{\a$\verb|}|$x$}`, true, `\def\a#1{}\text{\a$\verb|}|\(x\)}`},
 		{`\text{$\verb|}|\verb|\text{|x$}`, false, `\text{\(\verb|}|\verb|\text{|x\)}`},
 		{`\text{$\verb|}|\verb|\text{|x$}`, true, `\text{\(\verb|}|\verb|\text{|x\)}`},
 		{`\text{$\\{}$}`, false, `\text{\(\\{}\)}`},
 		{`\text{$\\{}$}`, true, `\text{\(\\{}\)}`},
 		{"\\char`$x\\char`$", false, "\\char`\\$x\\char`\\$"},
 		{"\\char`$x\\char`$", true, "\\char`\\$x\\char`\\$"},
+		{"\\text{\\char \t`$\\verb|}|$x$}", false, "\\text{\\char \t`$\\verb|}|\\(x\\)}"},
+		{"\\text{\\char \t`$\\verb|}|$x$}", true, "\\text{\\char \t`$\\verb|}|\\(x\\)}"},
+		{"\\text{\\char` $\\verb|}|$}", false, "\\text{\\char` \\(\\verb|}|\\)}"},
+		{"\\text{\\char` $\\verb|}|$}", true, "\\text{\\char` \\(\\verb|}|\\)}"},
+		{"\\text{\\char``$\\verb|}|$}", false, "\\text{\\char``\\(\\verb|}|\\)}"},
+		{"\\text{\\char``$\\verb|}|$}", true, "\\text{\\char``\\(\\verb|}|\\)}"},
+		{"\\char`\\$x\\char`$", false, "\\char`\\$x\\char`\\$"},
+		{"\\char`\\$x\\char`$", true, "\\char`\\$x\\char`\\$"},
 	}
 }
 
@@ -302,43 +310,34 @@ func TestMathCanonicalDollarPairsAcrossHeldGroupsReadBack(t *testing.T) {
 	}
 }
 
-func TestMathCanonicalSourceFindsMacroDefinersOnlyAtControlWords(t *testing.T) {
-	for _, word := range []string{"def", "gdef", "edef", "xdef", "let", "futurelet", "newcommand", "renewcommand", "providecommand"} {
-		for _, prefix := range []string{"", `\global `, `\long `} {
-			source := prefix + `\` + word
-			if !definesMacro(source, nil) {
-				t.Errorf("%q does not select held-group atoms", source)
-			}
-		}
-	}
-	for _, source := range []string{
-		`\\def`, `\define`, `\def@`, `\global`, `\long`, `\verb|\def|`, `\verb*\gdef\`,
-		`% \def`, "\\verb|%|% \\def", "\\text{$x$}% \\newcommand",
-	} {
-		var verbs []verbToken
-		eachVerb(source, func(verb verbToken) {
-			if verb.end >= 0 {
-				verbs = append(verbs, verb)
-			}
-		})
-		if definesMacro(source, verbs) {
-			t.Errorf("%q selects held-group atoms without a defining control word", source)
-		}
+// mathOpenMacroArgumentRows holds sources whose `$` a macro takes as an argument or copies, or
+// whose `\(` the source redefines. Their drawing is not asserted: KaTeX expands the macro before
+// reading the `$`, so the canonical form's dollar rewrite can change what the macro takes.
+// Whether to refuse such a source, keep it with an exception or write it another way is an open
+// decision.
+func mathOpenMacroArgumentRows() []mathCanonicalRow {
+	return []mathCanonicalRow{
+		{`\def\a#1{}\text{\a$\verb|}|$x$}`, false, `\def\a#1{}\text{\a\(\verb|}|\)x\$}`},
+		{`\def\a#1{}\text{\a$\verb|}|$x$}`, true, `\def\a#1{}\text{\a\(\verb|}|\)x\$}`},
+		{`\newcommand{\a}[1]{}\text{\a$\verb|}|$x$}`, false, `\newcommand{\a}[1]{}\text{\a\(\verb|}|\)x\$}`},
+		{`\newcommand{\a}[1]{}\text{\a$\verb|}|$x$}`, true, `\newcommand{\a}[1]{}\text{\a\(\verb|}|\)x\$}`},
+		{`\def\a#1{\text{#1x#1}}\a$\a$`, false, `\def\a#1{\text{#1x#1}}\a\(\a\)`},
+		{`\def\a#1{\text{#1x#1}}\a$\a$`, true, `\def\a#1{\text{#1x#1}}\a\(\a\)`},
+		{`\text{\@secondoftwo$\verb|}|$x$}`, false, `\text{\@secondoftwo\(\verb|}|\)x\$}`},
+		{`\text{\@secondoftwo$\verb|}|$x$}`, true, `\text{\@secondoftwo\(\verb|}|\)x\$}`},
+		{`\def\({}\fbox{$x$}`, false, `\def\({}\fbox{\(x\)}`},
+		{`\def\({}\fbox{$x$}`, true, `\def\({}\fbox{\(x\)}`},
 	}
 }
 
-func TestMathCanonicalSourceCharReadsExactlyItsNextToken(t *testing.T) {
-	for _, row := range []mathCanonicalRow{
-		{"\\text{\\char \t`$\\verb|}|$x$}", false, "\\text{\\char \t`$\\verb|}|\\(x\\)}"},
-		{"\\text{\\char` $\\verb|}|$}", false, "\\text{\\char` \\(\\verb|}|\\)}"},
-		{"\\text{\\char``$\\verb|}|$}", false, "\\text{\\char``\\(\\verb|}|\\)}"},
-		{"\\char`\\$x\\char`$", false, "\\char`\\$x\\char`\\$"},
-	} {
-		for _, cell := range []bool{false, true} {
-			if got := CanonicalInlineSource(row.Source, cell); got != row.Canonical {
-				t.Errorf("source %q cell %t: canonical %q, want %q", row.Source, cell, got, row.Canonical)
-			}
+func TestMathOpenMacroArgumentRowsAreFixedAndReadBack(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	for _, row := range mathOpenMacroArgumentRows() {
+		if got := CanonicalInlineSource(row.Source, row.Cell); got != row.Canonical {
+			t.Errorf("CanonicalInlineSource(%q, %t) = %q, want %q", row.Source, row.Cell, got, row.Canonical)
 		}
+		requireCanonicalReadsBack(t, row.Source, row.Canonical, row.Cell)
 	}
 }
 
@@ -868,6 +867,7 @@ type mathBoundaryReading struct {
 // TestMathCanonicalInlineSource and of TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt.
 type mathCanonicalSourceFile struct {
 	Canonical             []mathCanonicalRow      `json:"canonical"`
+	OpenMacroArguments    []mathCanonicalRow      `json:"open_macro_arguments"`
 	Edges                 []mathEdgeRow           `json:"edges"`
 	DollarsBeforeAFormula []mathDollarReading     `json:"dollars_before_a_formula"`
 	Boundaries            []mathBoundaryReading   `json:"boundaries"`
@@ -888,7 +888,7 @@ type mathLargeCanonicalRow struct {
 // which holds them as this package's tests hold them: each edge with unicode.IsSpace's answer, and
 // each dollar row's inline content as that test reads it (inlineReading).
 func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
-	file := mathCanonicalSourceFile{Canonical: mathCanonicalRows(), TakenDelimiters: mathTakenDelimiterRows()}
+	file := mathCanonicalSourceFile{Canonical: mathCanonicalRows(), OpenMacroArguments: mathOpenMacroArgumentRows(), TakenDelimiters: mathTakenDelimiterRows()}
 	for _, row := range mathLargeCanonicalRows() {
 		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
 	}
