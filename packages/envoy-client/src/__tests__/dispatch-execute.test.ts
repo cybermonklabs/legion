@@ -1931,6 +1931,64 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  // Dispatch stores a reply's body with line feeds alone, each CR LF and lone carriage return
+  // written as a line feed, and answers with the body it stored. That body is still the text the
+  // session sent, so a new reply reads as posted and a repeat as text Dispatch already has, never
+  // as a reply Dispatch held before this call.
+  test("reports a reply whose CR LF and lone CR Dispatch stored as line feeds as the text it sent", async () => {
+    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const written = "First line.\r\nSecond line.\rThird line.";
+    const replyWith = async (answer: Record<string, unknown>) => {
+      const sent: unknown[] = [];
+      const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        if (new URL(String(url)).pathname !== `/api/v1/messages/${parent}/reply`) {
+          throw new Error("unexpected request");
+        }
+        sent.push(JSON.parse(init?.body as string).body);
+        return response({
+          id: "reply-1",
+          issue_key: null,
+          body: "First line.\nSecond line.\nThird line.",
+          in_reply_to: parent,
+          ...answer,
+        });
+      };
+      const result = await executeDispatchTool({
+        tool: "dispatch_message",
+        args: { body: written, in_reply_to: parent },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "ses_reader",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      return { sent, result };
+    };
+
+    const posted = await replyWith({});
+    expect(posted.sent).toEqual([written]);
+    expect(posted.result.details).toEqual({
+      message: "reply-1",
+      in_reply_to: parent,
+      posted: true,
+    });
+    expect(posted.result.text).toBe(
+      `Replied to message ${parent} with message reply-1. dispatch read --message ${parent} ` +
+        "reads the conversation back."
+    );
+
+    const repeated = await replyWith({ duplicate: true });
+    expect(repeated.sent).toEqual([written]);
+    expect(repeated.result.details).toEqual({
+      message: "reply-1",
+      in_reply_to: parent,
+      posted: false,
+      duplicate: true,
+    });
+  });
+
   // A Stop whose withdrawal of the attempt commits before the session's reply leaves Dispatch
   // nothing to answer: the route stores no reply and answers 200 with the attempt as the Stop
   // left it, which is no message. The result says nothing was posted, names no message of its
