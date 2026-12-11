@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"iter"
 	"net/http"
 	"slices"
 	"strconv"
@@ -248,10 +247,7 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 	}
 	const backfill = `msg="dispatch: decisions step stated rows written before this release on the store" kind=asks rows=1 `
 	testwait.WithinPolling(t, 2*docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the candidate's decisions tick to state ask "+ask, func() bool {
-		for range completeLines(b.b.Output.String(), backfill) {
-			return markedAsk(t, b.database, ask)
-		}
-		return false
+		return len(completeLines(b.b.Output.String(), backfill)) > 0 && markedAsk(t, b.database, ask)
 	})
 	if writer := migrateRead[string](t, b.database, `select writer from twobuild_harness.ask_writes where ask_id = $1 and action = 'UPDATE'`, ask); writer != candidateTickApplication {
 		t.Fatalf("ask %s was stated by %q, want %q", ask, writer, candidateTickApplication)
@@ -266,7 +262,7 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 		t.Logf("the tick that stated ask %s started %.1f ms after the earlier build opened it", ask, float64(started.Sub(opened).Microseconds())/1000)
 		output := waitForAskTickRead(t, b.b, started)
 		var statingRead time.Time
-		for line := range completeLines(output, asksReadLine) {
+		for _, line := range completeLines(output, asksReadLine) {
 			tick := decisionStepLogTime(t, line, "tick_started")
 			readAt := decisionStepLogTime(t, line, "asks_read_at")
 			owed, err := strconv.ParseBool(decisionStepLogAttr(t, line, "asks_owed"))
@@ -301,32 +297,27 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 	t.Logf("the candidate's decisions tick stated ask %s", ask)
 }
 
-// completeLines yields each line of output that ends in a newline and holds every one of parts,
+// completeLines answers each line of output that ends in a newline and holds every one of parts,
 // without its newline, so a line the candidate is still writing is never read.
-func completeLines(output string, parts ...string) iter.Seq[string] {
-	return func(yield func(string) bool) {
-		for line := range strings.Lines(output) {
-			if strings.HasSuffix(line, "\n") && holdsAll(line, parts...) && !yield(strings.TrimSuffix(line, "\n")) {
-				return
-			}
+func completeLines(output string, parts ...string) []string {
+	var lines []string
+	for line := range strings.Lines(output) {
+		if body, ok := strings.CutSuffix(line, "\n"); ok && holdsAll(body, parts...) {
+			lines = append(lines, body)
 		}
 	}
+	return lines
 }
 
 // requireStatingTick answers the tick_started of the candidate's only line that holds backfill.
 // With one ask owed, no other line can identify the tick that stated it.
 func requireStatingTick(t *testing.T, output, backfill, ask string) time.Time {
 	t.Helper()
-	var line string
-	var count int
-	for next := range completeLines(output, backfill) {
-		line = next
-		count++
+	lines := completeLines(output, backfill)
+	if len(lines) != 1 {
+		t.Fatalf("the candidate logged %d lines stating ask %s, want exactly one holding %q:\n%s", len(lines), ask, backfill, output)
 	}
-	if count != 1 {
-		t.Fatalf("the candidate logged %d lines stating ask %s, want exactly one holding %q:\n%s", count, ask, backfill, output)
-	}
-	return decisionStepLogTime(t, line, "tick_started")
+	return decisionStepLogTime(t, lines[0], "tick_started")
 }
 
 const asksReadLine = `msg="dispatch: decisions step read the asks owed"`
@@ -338,7 +329,7 @@ func waitForAskTickRead(t *testing.T, p *dispatchProcess, started time.Time) str
 	var output string
 	testwait.WithinPolling(t, docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the stating tick's read of the asks owed", func() bool {
 		output = p.Output.String()
-		for line := range completeLines(output, asksReadLine) {
+		for _, line := range completeLines(output, asksReadLine) {
 			if decisionStepLogTime(t, line, "tick_started").Equal(started) {
 				return true
 			}
