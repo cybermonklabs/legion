@@ -1504,7 +1504,12 @@ describe("AskGate and the commands whose specs bind their routes", () => {
     ["POST", `/api/v1/asks/${ASK}/decline`, "dispatch decline-ask", GATED_NO_COMMAND],
     // A route a hand-written command sends too, with a query, which the round trip's exception
     // does not let through: the refusal names that command alone.
-    ["POST", `${ROUND_TRIP}?format=markdown`, "dispatch check-markdown", `${GATED}dispatch artifact`],
+    [
+      "POST",
+      `${ROUND_TRIP}?format=markdown`,
+      "dispatch check-markdown",
+      `${GATED}dispatch artifact`,
+    ],
   ])(
     "dispatch api's refusal of %s %s never names %s, which is refused there too",
     async (method, path, bound, refusal) => {
