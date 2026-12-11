@@ -184,6 +184,7 @@ var (
 	groupCArtifact  = groupCID("b", groupCRead)
 	groupCComment   = groupCID("c", groupCRead)
 	groupCMessage   = groupCID("e", groupCRead)
+	groupCResult    = groupCID("d", groupCRead)
 	groupCComponent = fmt.Sprintf("%s/part-%d", groupCProject, groupCRead)
 	// groupCFixture writes the rows and analyzes every table it wrote.
 	groupCFixture = []string{
@@ -325,6 +326,30 @@ func groupCPostMarks(kind refs.ItemKind, id string) *indexExplain {
 	}
 	return groupCStatement(statement, arguments...)
 }
+
+// groupCResultFixture is groupCFixture with groupCRows recorded results, each of the check of the
+// document and the issue of its own number, so a read of one result by its id is a rare match. A
+// result read's EXPLAIN analyzes check_results after it (explainUnderRequestRole).
+var groupCResultFixture = append(slices.Clone(groupCFixture),
+	groupCRowsOf(`insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
+			check_sha256, role, commit_sha, verdict, actor)
+		select %[2]s, '%[1]s-' || n, '%[1]s-' || n, ('00000000-0000-4000-b000-' || lpad(n::text, 12, '0'))::uuid, 'k1', 1,
+			'x', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}' from generate_series(1, %[3]d) n`, "d"))
+
+// groupCResultNode is the EXPLAIN of refs.Node's load of the recorded result groupCResult, opted
+// in to result nodes (refs.WithResultNodes) as every read that answers one is, over
+// groupCResultFixture: the result loader's statement.
+var groupCResultNode = &indexExplain{fixture: groupCResultFixture, viewer: groupCViewer, holding: "from check_results r",
+	record: func(ctx context.Context, q store.Queryer) error {
+		_, _, err := refs.Node(refs.WithResultNodes(ctx), q, groupCActor, refs.ResultNodeKind, groupCResult, false)
+		return err
+	}}
+
+// groupCResultIssue is the EXPLAIN of the issue a recorded result stands under (refs.StandingIssueSQL
+// of groupCResult), whose walk ends at the result at once and reads its check's issue through the
+// result arm of issueOfSQL, over groupCResultFixture.
+var groupCResultIssue = &indexExplain{fixture: groupCResultFixture, viewer: groupCViewer,
+	statement: "select " + refs.StandingIssueSQL(`'`+refs.ResultNodeKind+`'`, "$1::text"), arguments: []any{groupCResult}}
 
 // The EXPLAINs of groups C and F, each shared by every index its read keeps. refs.Edges is read at
 // an item's uuid (a comment, an ask, a message, a document), at a component and at a text end, an
@@ -973,6 +998,13 @@ var indexDisposition = map[string]indexUse{
 		{at: "the graph_edges view's replies_to arm at a message, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "messages_in_reply_to", explain: groupCInMessage},
 		{at: "refs/backlink_counts.go backlinkArms, a message's replies_to", form: indexFormLeakproof, keptBy: "messages_in_reply_to", explain: groupCCountMessage},
 	}},
+	// main's index of a recorded result's id as text (migration 20261210232943): the result
+	// loader and the result arm of the issue a reasoning node stands under compare check_results'
+	// uuid column itself, so its primary key keeps each read.
+	"check_results_id_text": {group: "C", readers: []indexReader{
+		{at: "refs/result_nodes.go loadResultNodes", form: indexFormLeakproof, keptBy: "check_results_pkey", explain: groupCResultNode},
+		{at: "refs/reasoning_nodes.go issueOfSQL, the result arm", form: indexFormLeakproof, keptBy: "check_results_pkey", explain: groupCResultIssue},
+	}},
 	"ask_followers_ask_id_text": {group: "C", readers: []indexReader{
 		{at: "the graph_edges view's followed_by arm, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "ask_followers_pkey", explain: groupCOutAsk},
 	}},
@@ -1362,7 +1394,7 @@ var indexDisposition = map[string]indexUse{
 	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 	// The writing check's partial index of the outcomes it does not count (migration
 	// 20261119050001): its predicate calls cardinality, which is not leakproof.
-	"writing_check_events_uncounted_idx": {group: "H", systemOnly: "no request read keys it: writing_check_events is of class X (store.RowSecurityClasses), on which the role migration 20261210181340_dispatch_app_role revokes every privilege of dispatch_app, and no statement of this release reads it; its one writer, store.InsertWritingCheckEvent (api's recordWritingCheck, for a Rewrite request's rewrite_requested row), inserts in a transaction of its own under the server's lifetime context, which the request store runs on the system pool (store.WithSystemWork)"},
+	"writing_check_events_uncounted_idx": {group: "H", systemOnly: "no request read keys it: writing_check_events is of class X (store.RowSecurityClasses), on which the role migration 20261211150005_dispatch_app_role revokes every privilege of dispatch_app, and no statement of this release reads it; its one writer, store.InsertWritingCheckEvent (api's recordWritingCheck, for a Rewrite request's rewrite_requested row), inserts in a transaction of its own under the server's lifetime context, which the request store runs on the system pool (store.WithSystemWork)"},
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own

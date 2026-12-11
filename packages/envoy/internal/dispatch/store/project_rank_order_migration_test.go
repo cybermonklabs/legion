@@ -19,7 +19,7 @@ const (
 	rankOrderCarryVersion  = 20261206233626
 	rankOrderLookupVersion = 20261207104630
 	rankOrderPolicyVersion = 20261207104633
-	rankOrderRoleVersion   = 20261210181340
+	rankOrderRoleVersion   = 20261211150005
 )
 
 // rankOrderFiles and rankOrderCarryFiles are the forward migration files of the two, as the
@@ -31,7 +31,7 @@ var (
 	rankOrderCarryFiles  = []string{"migrations/20261206233626_project_rank_orders_carry.up.sql"}
 	rankOrderPolicyFiles = []string{"migrations/20261207104633_row_security_project_rank_orders.up.sql"}
 	rankOrderLookupFiles = []string{"migrations/20261207104630_owner_lookup_project_rank_order.up.sql"}
-	rankOrderRoleFiles   = []string{"migrations/20261210181340_dispatch_app_role.up.sql"}
+	rankOrderRoleFiles   = []string{"migrations/20261211150005_dispatch_app_role.up.sql"}
 )
 
 // rankOrderFirstText is the first text of 20261201141645, which added projects.rank_order, byte for

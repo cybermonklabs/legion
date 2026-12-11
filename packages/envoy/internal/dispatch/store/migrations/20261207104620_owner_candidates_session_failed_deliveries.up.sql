@@ -40,7 +40,7 @@
 -- the present to one scan of the session's window.
 --
 -- This makes functions. It neither reads, rewrites nor refuses any row.
--- It names no role, so it comes before 20261210181340_dispatch_app_role, which stays last. The
+-- It names no role, so it comes before 20261211150005_dispatch_app_role, which stays last. The
 -- release before this one names neither function, and rollback is an image rollback alone.
 
 -- The failed message deliveries the session reported since a time, each event passing events'

@@ -215,9 +215,11 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"refs_decisions_forms_owe_inserted_comment_block_refs": invoker,
 	"refs_decisions_forms_owe_inserted_message_block_refs": invoker,
 	"refs_decisions_forms_owe_inserted_ask_block_refs":     invoker,
-	// main's relay of refs_forms_owed into refs_store_forms_owed (20261206140100) reads only the
-	// deleted sources and writes that class N queue, as the decisions relay does.
+	// main's relays of refs_forms_owed into refs_store_forms_owed (20261206140100) and
+	// refs_result_forms_owed (20261211023100) read only the deleted sources and write those class N
+	// queues, as the decisions relay does.
 	"refs_store_forms_relay":              invoker,
+	"refs_result_forms_relay":             invoker,
 	"dispatch_pull_request_heads_in_repo": definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
 	"dispatch_document_version_event":     definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
 	"dispatch_decision_actor_relations":   definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
@@ -243,7 +245,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"projects_session_projects_swept":       definer("projects' trigger (projects_session_projects_swept): it sweeps the session_projects pairs of every session for the project, rows of sessions the writer does not see"),
 	"user_threads_record":                   definer("the user_threads bump (0095_user_threads.up.sql:73-77): a reply moves replied_at on every other participant's row of the thread, rows of other logins"),
 	"events_session_title":                  definer("events' constraint trigger, deferred to the commit (20261117100015, replaced by 20261202060310, 20261203094538, 20261203200909, 20261206010101 and 20261206095646): it upserts the session_titles row of the session the event's actor names, with the title that actor's origin carries, a row no viewer but the session's own passes while a project is private (dispatch_session_visible), so a write of a session that a shared-token request names in its body could not commit; it writes that one row, the session's own record of its own write, reads no other and returns nothing, and session_titles' policy judges every read as before; first it takes priority_members_lock_shared, as the issue-field triggers take it, so it holds no session's title row while it waits for that lock (store.sessionTitleFunctionBody); then it asks store.ClaimedSessionHiddenSQL of the event's actor, reading the fill's marker (session_projects_filled), that session's session_projects pairs and its listener record (route_roster_session_projects), which the caller need not see, and writes nothing for a claimed session that the session rule hides from the request's viewer by a tie to a project that viewer does not see, or while that tie cannot be known, whose title is a row the request may not move (TestTheSessionTitleTriggerIsTheBodyGoRenders)"),
-	"dispatch_node_visible":                 definer("graph_nodes' policy, and graph_tuples' through dispatch_tuple_end_visible: a node's rule by its kind reads its item's node, a role's held_by tuples and a session's pairs, so no policy reads graph_tuples or graph_nodes under row security and none recurses"),
+	"dispatch_node_visible":                 definer("graph_nodes' policy, and graph_tuples' through dispatch_tuple_end_visible: a node's rule by its kind reads its item's node, a recorded result's own issue and check issue from check_results by uuid, a role's held_by tuples and a session's pairs, so no policy reads graph_tuples, graph_nodes or check_results under row security and none recurses"),
 	"dispatch_tuple_end_visible":            definer("graph_tuples' policy: it reads the node an end of the tuple names as the owner, then judges it by dispatch_node_visible"),
 	"dispatch_broadcast_visible":            definer("broadcasts' policy: access.BroadcastClause reads the broadcast and every copy of it, and a copy to a session the viewer may not read must refuse the broadcast, not be skipped under row security; a policy of broadcasts may not read broadcasts again"),
 	"dispatch_workflow_node_visible":        definer("workflow_nodes' policy: it reads the node's part_of tuple, whose policy reads workflow_nodes, so the node's issue is resolved as the owner"),
@@ -568,7 +570,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issues_search_items_queue":   invoker,
 	// main's 20261203165018 gives this function the owner bump of a message as well: it calls
 	// question_owner_bump with its own row's issue keys alone, which dispatch_app may call
-	// (20261210181340_dispatch_app_role) and which runs as its owner.
+	// (20261211150005_dispatch_app_role) and which runs as its owner.
 	"messages_search_items_queue": invoker,
 	"search_items_queue_by_id":    invoker,
 
@@ -770,7 +772,7 @@ func readsOnly(answers string) string {
 //
 // The rules that the policies call are here, since the read login runs every policy, and so are
 // the owner's lookups that dispatch_app calls. A function that runs as its owner and writes a
-// table loses PUBLIC's EXECUTE in 20261210181340_dispatch_app_role instead (ownerRunWriters in
+// table loses PUBLIC's EXECUTE in 20261211150005_dispatch_app_role instead (ownerRunWriters in
 // request_pool_test.go calls each), and dispatch_app is granted EXECUTE on it only where a
 // function that runs as its invoker calls it under the request role.
 var reviewedPublicCalls = map[string]string{
@@ -787,7 +789,7 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_session_content_visible":   readsOnly("whether the viewer passes the rule of a session's content"),
 	"dispatch_party_visible":             readsOnly("whether the viewer passes the rule of a conversation's parties"),
 	"dispatch_role_visible":              readsOnly("whether the viewer passes a role's rule, from its held_by tuples and their holders"),
-	"dispatch_node_visible":              readsOnly("whether the viewer passes a graph node's rule, from the node's item, a role's held_by tuples, a session's pairs and a person's member_kind"),
+	"dispatch_node_visible":              readsOnly("whether the viewer passes a graph node's rule, from the node's item, a recorded result's own issue and check issue, a role's held_by tuples, a session's pairs and a person's member_kind"),
 	"dispatch_tuple_end_visible":         readsOnly("whether the viewer passes the rule of the node an end of a tuple names"),
 	"dispatch_broadcast_visible":         readsOnly("whether the viewer passes a broadcast's rule, from the broadcast and its copies"),
 	"dispatch_workflow_node_visible":     readsOnly("whether the viewer passes a workflow node's rule, from its part_of tuple and its issue"),

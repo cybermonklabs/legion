@@ -25,7 +25,7 @@
 -- index and retirement regression tests keep the shadows' row-security and cut semantics.
 --
 -- This makes functions and reads or rewrites no existing row. It expands
--- the schema before 20261210181340_dispatch_app_role, which stays last. The preceding release
+-- the schema before 20261211150005_dispatch_app_role, which stays last. The preceding release
 -- names neither function, so rollback is an image rollback alone.
 
 -- The role the document held before its first retirement, null for an absent or empty role.

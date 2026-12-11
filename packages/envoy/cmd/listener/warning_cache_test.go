@@ -61,7 +61,7 @@ func warningDeps(t *testing.T, lookup streamInfoLookup) (*listenerDeps, *clockte
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	fake := clocktest.New(time.Now())
-	return onStillClock(&listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client, sessions), streamName: "notifications", streamInfo: lookup, repositoryWarnings: &repositoryWarningCache{}}, fake), fake
+	return onStillClock(&listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery(), consumers: setupSessionConsumers(t, client, sessions), streamName: "notifications", streamInfo: lookup, repositoryWarnings: &repositoryWarningCache{}}, fake), fake
 }
 
 func warningFor(t *testing.T, deps *listenerDeps, topic string) string {

@@ -30,6 +30,8 @@
 --     its parties and its message's source project, and so does a block of a message, through the
 --     message that owns it. Every other arm, the signature, the settings and the fast path are
 --     20261207104632's, word for word.
+--     The result arm of that definition also reads the recorded result's issue and its check's
+--     issue through dispatch_issue_visible, with no graph_nodes row required for the result.
 --   - dispatch_event_row_visible, events' policy: an event of no owner whose type is a message's
 --     (message.created, message.answered, message.delivery and the rest of message.*) passes the
 --     session it is addressed to and the source project of the message it names, by the key the
@@ -45,7 +47,7 @@
 -- Rollback is an image rollback: the release before this one runs as the owner and meets no policy.
 --
 -- It comes after 20261208164633, whose column these bodies read, and it names no role, so it comes
--- before 20261210181340_dispatch_app_role.
+-- before 20261211150005_dispatch_app_role.
 
 create function public.dispatch_message_source_visible(message_id uuid) returns boolean
 language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
@@ -81,6 +83,11 @@ begin
 			when node_parties is not null then public.dispatch_party_visible(node_parties)
 				and (node_kind <> 'message' or public.dispatch_message_source_visible(public.dispatch_uuid_of(node_id)))
 			else false end, false);
+	when 'result' then
+		return coalesce((
+			select public.dispatch_issue_visible(seen.issue_key) and public.dispatch_issue_visible(seen.check_issue_key)
+			from public.check_results seen
+			where seen.id = public.dispatch_uuid_of(node_id)), false);
 	when 'ask_block', 'comment_block', 'message_block' then
 		select true, owner_item.project_key, owner_item.parties into owner_found, owner_project, owner_parties
 		from public.graph_nodes owner_item

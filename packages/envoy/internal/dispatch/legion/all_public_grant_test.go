@@ -102,7 +102,7 @@ func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 		if refusals := hub.refusals(); len(refusals) != 1 {
 			t.Fatalf("logged %d refusals %v before the intake's clock moved, want the first alone", len(refusals), refusals)
 		}
-		if refused := hub.busRefusals(); refused != 1 {
+		if refused := hub.awaitBusRefusals(t, 1); refused != 1 {
 			t.Fatalf("the private durable's client logged %d refusals of the hub before the intake's clock moved, want 1", refused)
 		}
 
@@ -112,7 +112,7 @@ func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 		if retried["level"] != "WARN" || retried["step"] != "look up NATS consumer" {
 			t.Fatalf("the retried refusal is %v, want a WARN naming the refused lookup", retried)
 		}
-		if refused := hub.busRefusals(); refused != 2 {
+		if refused := hub.awaitBusRefusals(t, 2); refused != 2 {
 			t.Fatalf("the private durable's client logged %d refusals of the hub after one retry, want 2", refused)
 		}
 
@@ -385,7 +385,8 @@ func (h *allPublicHub) awaitRefusals(t *testing.T, want int) []map[string]any {
 
 // busRefusals is how many of the hub's refusals the private durable's client logged: the bus logs
 // each refusal the server reports to a client, "envoy nats async error" naming the client's
-// connection, which the refused take-over call draws.
+// connection, which the refused take-over call draws. Its line is written off the callback
+// goroutine, so it can trail the durable's own refusal line.
 func (h *allPublicHub) busRefusals() int {
 	refused := 0
 	for line := range strings.Lines(h.logs.String()) {
@@ -395,6 +396,19 @@ func (h *allPublicHub) busRefusals() int {
 			refused++
 		}
 	}
+	return refused
+}
+
+// awaitBusRefusals waits up to 10 s for at least want bus refusals, and answers the count read.
+func (h *allPublicHub) awaitBusRefusals(t *testing.T, want int) int {
+	t.Helper()
+	var refused int
+	h.rig.waitFor(10*time.Second, func() bool {
+		refused = h.busRefusals()
+		return refused >= want
+	}, func() string {
+		return fmt.Sprintf("the private durable's client logged %d refusals of the hub, want %d", refused, want)
+	})
 	return refused
 }
 

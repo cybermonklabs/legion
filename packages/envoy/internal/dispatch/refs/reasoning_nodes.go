@@ -217,16 +217,17 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 
 // issueOfSQL is the issue key of the node of no standing kind whose kind and store id are the
 // SQL kindExpr and idExpr, as every loader of those kinds answers its IssueKey: an issue is its
-// own key; a document (by its ref_key, as the store keys it) belongs to its issue; an ask, a
-// comment or a message to its issue; and a block, named `<owner>#<block id>`, belongs to its
-// owner's issue, the item whose kind and uuid the owner spells (`comment/<uuid>`) or else the
-// document whose ref_key it is, whichever block kind names it, each document's issue read through
-// documentIssue, which is given the SQL address of the document (documentIssueSQL or
-// spelledDocumentIssueSQL). A kind of no node that stands under an issue answers null. An item is
-// read by its primary key, its uuid read off the id behind `offset 0` in its canonical spelling
-// (store.CanonicalUUID), the one spelling id::text has, so the same row answers and an id that is
-// no uuid answers null; the comparison is uuid with uuid, which row security keeps on the key,
-// where a cast of the column in the lookup's own condition is held leaky (form F1).
+// own key; a document (by its ref_key, as the store keys it) belongs to its issue; a recorded
+// result to its check's issue; an ask, a comment or a message to its issue; and a block, named
+// `<owner>#<block id>`, belongs to its owner's issue, the item whose kind and uuid the owner spells
+// (`comment/<uuid>`) or else the document whose ref_key it is, whichever block kind names it, each
+// document's issue read through documentIssue, which is given the SQL address of the document
+// (documentIssueSQL or spelledDocumentIssueSQL). A kind of no node that stands under an issue
+// answers null. A result and an item are each read by the primary key, the uuid read off the id
+// behind `offset 0` in its canonical spelling (store.CanonicalUUID), the one spelling id::text
+// has, so the same row answers and an id that is no uuid answers null; the comparison is uuid with
+// uuid, which row security keeps on the key, where a cast of the column in the lookup's own
+// condition is held leaky (form F1), the result's check_results_id_text among them.
 func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
 	owner := `split_part(` + idExpr + `, '#', 1)`
 	var items, blocks strings.Builder
@@ -240,7 +241,9 @@ func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) stri
 	}
 	return `(case ` + kindExpr + `
 			when '` + graphstore.KindIssue + `' then ` + idExpr + `
-			when '` + graphstore.KindArtifact + `' then ` + documentIssue(idExpr) +
+			when '` + graphstore.KindArtifact + `' then ` + documentIssue(idExpr) + `
+			when '` + ResultNodeKind + `' then (select owner_result.check_issue_key from (select ` + store.CanonicalUUID(idExpr) +
+		` as id offset 0) addressed join check_results owner_result on owner_result.id = addressed.id)` +
 		items.String() + `
 			else case when ` + kindExpr + ` in ` + blockNodeKinds + ` then case` + blocks.String() + `
 				else ` + documentIssue(owner) + ` end end

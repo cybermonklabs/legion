@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // blockSchemaRead is what GET /api/v1/schema/blocks answers: the block schema this process
@@ -116,14 +117,10 @@ type lensKindSourceRead struct {
 // between the reads is read whole or not at all, and the store's types in one round trip
 // (schemanodes.StoreTypesIn). The catalogue is read through the predicate with no credential, as
 // the route takes none: a lens kind and its source are project-visible and in no project, so every
-// caller reads them. The store's types and the catalogue are nodes of no project, which row
-// security (dispatch_node_visible, migration 20261207104632) shows to every viewer that is set;
-// an anonymous caller of this public route is served the viewer that sees nothing
-// (model.Viewer{}), for which the request store answers none of them. So both are read on the
-// system store, and the catalogue reads nodes of no project alone (refs.LensCatalogue), so the
-// route answers every caller what a signed-in viewer reads and no row of a project. Nothing here
-// is cached, so a type or a kind a migration or
-// `envoy-dispatch lens-kind-add` writes is answered by the next request of every process.
+// caller reads them. Both are read on cataloguePool, so the route answers every caller what a
+// signed-in viewer reads and no row of a project. Nothing here is cached, so a type or a kind a
+// migration or `envoy-dispatch lens-kind-add` writes is answered by the next request of every
+// process.
 func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	var answer blockSchemaRead
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &answer); err != nil {
@@ -131,11 +128,7 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	pool := s.deps.Store.Pool
-	if s.deps.System != nil && s.deps.System.Pool != nil {
-		pool = s.deps.System.Pool
-	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.cataloguePool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("begin the read of the store's types and the lens catalogue: %w", err))
 		return
@@ -163,9 +156,20 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	// Each kind's words and each source's texts are registered with the request's reader against
 	// the fields of the answer itself, whose lists nothing appends to afterwards.
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	answer.LensKinds = make([]lensKindRead, len(catalogue))
+	answer.LensKinds = readLensKinds(catalogue, reader)
+	// The reader reads the table and stores what it did not hold on connections of its own, which
+	// the pool refuses a caller still holding the transaction's, so the read ends here, ahead of
+	// the deferred rollback.
+	_ = tx.Rollback(ctx)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+// readLensKinds builds both catalogue answers from the same recorded kinds and source fields.
+func readLensKinds(catalogue []refs.CatalogueKind, reader *displayTreeReader) []lensKindRead {
+	answer := make([]lensKindRead, len(catalogue))
 	for index, kind := range catalogue {
-		read := &answer.LensKinds[index]
+		read := &answer[index]
 		*read = lensKindRead{
 			ID: kind.ID, Ref: refs.StoreRef(graphstore.KindLensKind, kind.ID), Words: kind.Words,
 			Sources: make([]lensKindSourceRead, len(kind.Sources)),
@@ -181,12 +185,23 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 			reader.text(&held.ReferenceTree, held.Reference)
 		}
 	}
-	// The reader reads the table and stores what it did not hold on connections of its own, which
-	// the pool refuses a caller still holding the transaction's, so the read ends here, ahead of
-	// the deferred rollback.
-	_ = tx.Rollback(ctx)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, answer)
+	return answer
+}
+
+// cataloguePool is the pool the deployment's own nodes of no project are read on: the store's
+// types and the lens catalogue, which GET /api/v1/schema/blocks and GET /api/v2/lens-kinds answer
+// every caller, one with no credential among them. Row security shows those nodes to every viewer
+// that is set (dispatch_node_visible, migration 20261207104632), and an anonymous caller of those
+// public routes is served the viewer that sees nothing (model.Viewer{}), for which the request
+// store answers none of them. So they are read on the system store while the server has one; the
+// catalogue reads nodes of no project alone (refs.LensCatalogue), and the store's types are nodes
+// of no project, so no row of a project reaches either answer. A server with no system store
+// reads them on its store.
+func (s *server) cataloguePool() *store.Pool {
+	if s.deps.System != nil && s.deps.System.Pool != nil {
+		return s.deps.System.Pool
+	}
+	return s.deps.Store.Pool
 }
 
 // getBlockSchemaBytes answers GET /api/v2/block-schema: the block schema this process installed,

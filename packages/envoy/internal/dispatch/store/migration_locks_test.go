@@ -95,9 +95,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// one table each and of the five migrations of one table that lock issues or projects, keyed by
 	// migration stem, with each relation's lock modes in ascending alphabetical order. Two of
 	// main's, the concurrent builds of the write advice's indexes, hold events to SHARE UPDATE
-	// EXCLUSIVE, which no read or write of an event waits on. Three of main's hold issues to SHARE
-	// UPDATE EXCLUSIVE, which no read or write of an issue waits on: the fillfactor change, the
-	// concurrent build of issues_in_flight_projects, and the concurrent drop of issues_in_flight.
+	// EXCLUSIVE, which no read or write of an event waits on, and the concurrent build of
+	// check_results_id_text holds check_results to the same lock. Three of main's hold issues to
+	// SHARE UPDATE EXCLUSIVE, which no read or write of an issue waits on: the fillfactor change,
+	// the concurrent build of issues_in_flight_projects, and the concurrent drop of issues_in_flight.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -296,6 +297,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261210003352_events_issue_session_writes": {
 			"events": {"ShareUpdateExclusiveLock"},
+		},
+		"20261210232943_check_results_id_text": {
+			"check_results": {"ShareUpdateExclusiveLock"},
+		},
+		"20261211023000_refs_result_forms_owed": {},
+		"20261211023100_refs_forms_result_relay_trigger": {
+			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},

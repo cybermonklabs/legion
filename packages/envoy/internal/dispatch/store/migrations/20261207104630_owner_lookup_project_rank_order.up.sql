@@ -22,7 +22,7 @@
 --
 -- This adds a function and reads or rewrites no existing row.
 -- It follows the setting's table and carry migrations and precedes
--- 20261210181340_dispatch_app_role, which stays last. No table lock of SHARE or stronger is
+-- 20261211150005_dispatch_app_role, which stays last. No table lock of SHARE or stronger is
 -- needed, and no lock bound changes. The preceding build names no such function, so rollback
 -- is an image rollback alone.
 

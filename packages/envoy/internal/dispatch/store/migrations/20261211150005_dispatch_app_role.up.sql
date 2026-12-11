@@ -1,4 +1,4 @@
--- 20261210181340_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants.
+-- 20261211150005_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants.
 --
 -- The request pool runs every statement as dispatch_app (set role), which meets the policies the
 -- row-security migrations before this one made. The role is NOLOGIN (only the migrating login
@@ -44,7 +44,9 @@
 -- merge_group_cancel_events and merge_group_cancel_calls: only owner work touches them.
 -- Their identity sequences are revoked too. This final role migration sorts after main's
 -- 20261207134734_event_write_ids, 20261209083726_primary_version_issue_lock_order,
--- 20261210003351_events_issue_person_events and 20261210003352_events_issue_session_writes, after
+-- 20261210003351_events_issue_person_events, 20261210003352_events_issue_session_writes,
+-- 20261210232943_check_results_id_text, 20261211023000_refs_result_forms_owed and
+-- 20261211023100_refs_forms_result_relay_trigger, after
 -- 20261206095646_row_security_priority_field_writers, which restates main's
 -- 20261206095642 recompute as security definer, after
 -- 20261210105051_owner_lookup_session_writes_since_person,
@@ -98,10 +100,10 @@
 -- The question map's four revision tables (20261203165018) take the grant on every table, as every
 -- other table does: a request reads them under their policies (20261206023400 to 20261206023403),
 -- and no request statement writes them, since only the owner-run bumps do, so the role migration
--- revokes nothing on them. main's refs_store_forms_owed (20261206140000), class N as the other
--- reference queues are, takes it too: a request's index of a text settles its row
--- (refs.queueSettleSourceOwed), and the relay of 20261206140100, which runs as its invoker, writes
--- it.
+-- revokes nothing on them. main's refs_store_forms_owed (20261206140000) and
+-- refs_result_forms_owed (20261211023000), class N as the other reference queues are, take it
+-- too: a request's index of a text settles each one's row (refs.queueSettleSourceOwed), and the
+-- relays of 20261206140100 and 20261211023100, which run as their invoker, write them.
 --
 -- Every row-security migration of this release comes before it. It touches no table's rows.
 -- The release before this one never takes the

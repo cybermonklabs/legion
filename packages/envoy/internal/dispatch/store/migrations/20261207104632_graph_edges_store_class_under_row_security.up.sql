@@ -46,6 +46,10 @@
 --     hold it to, and the registry's predicate, which compares the whole acting credential with the
 --     run's author and which every read of the kind binds (refs' credentialAuthoredKind), keeps it
 --     to its author, as it does where a project is public.
+--   - a recorded result, whose node has no graph_nodes row, by the canonical issue rule over
+--     both the result's issue_key and check_issue_key, as the result loader's row security and
+--     explicit check-issue predicate require. Its uuid probes check_results' primary key; a
+--     tuple ending at the result uses this same rule through dispatch_tuple_end_visible.
 --
 -- A finding of a lens is a node of kind block, which the arm of a document's block judges by its
 -- project as before. Every other arm, the signature, the settings and the fast path are
@@ -59,7 +63,7 @@
 -- rollback: the release before this one reads graph_edges as its owner, which answers what
 -- 20261126050007 answered, and calls neither graph_edge_links nor dispatch_node_visible.
 --
--- It names no role, so it comes before 20261210181340_dispatch_app_role.
+-- It names no role, so it comes before 20261211150005_dispatch_app_role.
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
 with (security_invoker = on) as
@@ -277,6 +281,11 @@ begin
 		return coalesce(case when node_project is not null then public.dispatch_sees_project(node_project)
 			when node_parties is not null then public.dispatch_party_visible(node_parties)
 			else false end, false);
+	when 'result' then
+		return coalesce((
+			select public.dispatch_issue_visible(seen.issue_key) and public.dispatch_issue_visible(seen.check_issue_key)
+			from public.check_results seen
+			where seen.id = public.dispatch_uuid_of(node_id)), false);
 	when 'ask_block', 'comment_block', 'message_block' then
 		select true, owner_item.project_key, owner_item.parties into owner_found, owner_project, owner_parties
 		from public.graph_nodes owner_item

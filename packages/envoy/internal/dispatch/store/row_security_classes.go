@@ -300,7 +300,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"event_write_ids":               {RowSecurityThroughEvent, reasonThroughEvent + "; its primary key still reserves each UUID globally, including events the writer cannot read"},
 
 	// G: graph nodes.
-	"graph_nodes": {RowSecurityGraphNodes, "dispatch_node_visible, the rule of the node's kind: a project kind's node by its project, else its parties, else no viewer, and a message's node, and a block of a message, by its message's source project as well (dispatch_message_source_visible); an item's block by its item; a component by its address's project; a person, a session and a role by access.PersonClause, SessionClause and RoleClause; a page by its session's or role's; the block schema's nodes to every viewer"},
+	"graph_nodes": {RowSecurityGraphNodes, "dispatch_node_visible, the rule of the node's kind: a project kind's node by its project, else its parties, else no viewer, and a message's node, and a block of a message, by its message's source project as well (dispatch_message_source_visible); an item's block by its item; a component by its address's project; a person, a session and a role by access.PersonClause, SessionClause and RoleClause; a page by its session's or role's; a recorded result by both its own issue and its check's issue, through dispatch_issue_visible and with no graph_nodes row required; the block schema's nodes to every viewer"},
 
 	// GT: graph tuples.
 	"graph_tuples": {RowSecurityGraphTuples, "both nodes it joins, each by dispatch_tuple_end_visible (the node read as the owner, judged by dispatch_node_visible); an attribute's value (to_kind value) is no node"},
@@ -442,6 +442,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"refs_forms_owed":                          {RowSecurityNone, reasonMachinery},
 	"refs_decisions_forms_owed":                {RowSecurityNone, reasonMachinery},
 	"refs_store_forms_owed":                    {RowSecurityNone, reasonMachinery},
+	"refs_result_forms_owed":                   {RowSecurityNone, reasonMachinery},
 	"refs_decisions_forms_seed_owed":           {RowSecurityNone, reasonMachinery},
 	"doc_compaction_owed":                      {RowSecurityNone, reasonMachinery},
 	"doc_settlements_pending":                  {RowSecurityNone, reasonMachinery},

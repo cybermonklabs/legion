@@ -29,7 +29,7 @@
 -- refused. Rollback is an image rollback: the release before this one
 -- runs as the owner and meets no policy.
 --
--- It names no role, so it comes before 20261210181340_dispatch_app_role.
+-- It names no role, so it comes before 20261211150005_dispatch_app_role.
 
 alter table public.reference_excerpt_freshness enable row level security;
 create policy viewer on public.reference_excerpt_freshness for all to public

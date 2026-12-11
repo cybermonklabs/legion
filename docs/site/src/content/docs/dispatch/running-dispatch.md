@@ -985,6 +985,9 @@ Only a test process with `DISPATCH_TEST_HOOKS=1` can set `DISPATCH_TEST_POOL_BUD
 That budget counts request and system connections separately (`store.PoolSizes.Request` and `System`).
 Opening the request pool after migration uses the same scaled plan (`store.ScaledPoolSizes`).
 At the smallest budget, each of those pools has two connections, and the lease pool has five for four concurrent durable take-overs.
+Only a test process with those hooks can also set `DISPATCH_TEST_POOL_IDLE` (`store.WithMaxConnIdleTime`).
+It changes idle retirement and the health-check period on the system pool and every copied pool, the request pool included, without changing their sizes.
+The request pool still keeps its idle floor for the two hedged reads.
 
 There are twenty-six leased names: sixteen periodic loops, including CI reconcile, and `ci-verify`, taken only by a pass with a request to answer.
 The remaining names are four durable take-overs, two fills, `parent-status-fix`, `merge-window-reconcile` and `merge-window`.
@@ -1208,7 +1211,7 @@ The migrating login needs `CREATEROLE`.
 The GCP component creates `dispatch` as a Cloud SQL built-in user with `sql.NewUser` and no user type (`packages/envoy/infra/gcp/dispatch_cloud.go`).
 Cloud SQL creates that login with the `CREATEROLE` attribute, as a member of `cloudsqlsuperuser`.
 On PostgreSQL 16 and later, a role's creator holds `ADMIN` on it and can grant it to itself.
-Migration `20261210181340_dispatch_app_role` remains last, so its grants and revokes cover the complete schema.
+Migration `20261211150005_dispatch_app_role` remains last, so its grants and revokes cover the complete schema.
 `TestTheRequestRoleMigrationRunsLast` refuses a forward migration that sorts after it.
 The role and policy migration headers describe their grants, locks and rollback behavior.
 

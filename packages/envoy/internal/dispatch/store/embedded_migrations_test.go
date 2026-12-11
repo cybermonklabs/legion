@@ -80,10 +80,10 @@ func TestTheRequestRoleMigrationRunsLast(t *testing.T) {
 	if err := check(set); err != nil {
 		t.Fatal(err)
 	}
-	const later = "20261210181341_later.up.sql"
+	const later = "20261211150006_later.up.sql"
 	set["migrations/"+later] = &fstest.MapFile{Data: []byte("select 1;")}
 	err := check(set)
-	if err == nil || !strings.Contains(err.Error(), "20261210181340_dispatch_app_role.up.sql") || !strings.Contains(err.Error(), later) {
+	if err == nil || !strings.Contains(err.Error(), "20261211150005_dispatch_app_role.up.sql") || !strings.Contains(err.Error(), later) {
 		t.Fatalf("the set with a forward migration after the role: %v; want a refusal naming the role and %s", err, later)
 	}
 }

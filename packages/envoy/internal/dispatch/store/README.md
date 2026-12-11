@@ -89,11 +89,14 @@ The nested-acquire mark is one mark across both pools: a caller that holds a con
 `Pool.IsRequest` tells a request pool from the system pool, and the system pool closes the request pools opened beside it and counts their connections in `Use`.
 `storetest.Request` is a test's request store beside its database, and `storetest.RequestAsOwner` is the same store run as the owner, which sends the settings and meets no policy.
 
-`OpenWithin` sizes both the system pool and the request pool to the test process's connection budget (`ScaledPoolSizes`).
+`Open` with `WithPoolBudget` sizes both the system pool and the request pool to the test process's connection budget (`ScaledPoolSizes`).
 `PoolSizes.Request` and `PoolSizes.System` count them separately; `OpenRequestPool` takes the request size from the system pool's `Sizes`, rather than opening production's request pool beside a scaled system pool.
 At the smallest budget the request pool keeps two connections for the two reads of a hedged search, the system pool keeps two for the decisions step's session lock and its statements, and the lease pool keeps five for four durable take-overs that each hold a lease while recording their token.
 Production stays at 48 request connections, 16 system connections and 36 lease connections.
 The test-only request wrappers also cap their request pool at the wrapped system pool's own `MaxConns`, so a one-connection plan test still uses one request connection.
+`WithMaxConnIdleTime` sets idle retirement and `HealthCheckPeriod` on the system pool before it opens, and the request pool and every separate pool inherit both from its configuration.
+The request pool still keeps its idle floor for hedged reads; each separate pool resets both minimums to zero.
+With no idle option, the pools keep the connection string's idle time and health-check period, or pgxpool's defaults.
 
 **Row security decides which rows the request role reads and writes.**
 `RowSecurityClasses` names each table's class with its reason, and `TestEveryTableIsClassedForRowSecurity` holds it to the catalog.
