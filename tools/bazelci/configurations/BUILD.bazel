@@ -6,6 +6,11 @@ go_test(
         "configurations_test.go",
         "tagged_test.go",
     ],
+    data = [
+        # The live catalog and every workflow, which the catalog tests read and copy.
+        "//:.github/ci/configurations.json",  # keep
+        "//:github_workflows",  # keep
+    ],
     embed = [":configurations"],
 )
 

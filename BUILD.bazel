@@ -409,7 +409,6 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
-        ".github/ci/cold-seconds.tsv",
         ".github/ci/pull-request-held-back.json",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
@@ -433,7 +432,8 @@ exports_files(
     ],
 )
 
-# The configured population catalog is also read by the native coverage inventory harness.
+# The configured population catalog is also read by the native coverage inventory harness and by
+# the catalog reader's test.
 # keep
 exports_files(
     [".github/ci/configurations.json"],
@@ -441,6 +441,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//bazel:__pkg__",
+        "//tools/bazelci/configurations:__pkg__",
     ],
 )
 
@@ -585,8 +586,8 @@ step_test(
 )
 
 # Every workflow, for the harnesses that read each of them (ci-ok's, the router's, the workflow
-# file check's and actionlint's) and envoy-go-build's spec-check guard step
-# (//.github/ci/jobs:envoy-go-build_steps, and its target,
+# file check's and actionlint's), the catalog reader's test, and envoy-go-build's spec-check guard
+# step (//.github/ci/jobs:envoy-go-build_steps, and its target,
 # //packages/envoy/cmd/spec-check:guard_repository).
 # keep
 filegroup(
@@ -596,6 +597,7 @@ filegroup(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
+        "//tools/bazelci/configurations:__pkg__",
     ],
 )
 

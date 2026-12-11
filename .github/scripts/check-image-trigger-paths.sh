@@ -92,10 +92,10 @@
 #     `|| 'false'` fallback. It must read no selector step. Every step reference must name the
 #     exact scope script pinned by DISPATCH_SCOPE_RUN below: the policy may negate only its
 #     two_builds_alone and formal_models_deep outputs, which that script sets to true only on
-#     workflow_dispatch and leaves empty on every path event. Widening disjuncts may also read
-#     its every_job output, and must end in 'true'. Unknown terms and unverified steps are
-#     refused. Such a policy cannot skip a path event, so every build input is checked against
-#     the workflow's triggers directly, with no Bazel filter.
+#     workflow_dispatch and leaves empty on every path event. Widening disjuncts read the same
+#     two outputs and must end in 'true'. Unknown terms and unverified steps are refused. Such a
+#     policy cannot skip a path event, so every build input is checked against the workflow's
+#     triggers directly, with no Bazel filter.
 #     One more term is
 #     admitted beside the answers, in a job's `if:` only: a
 #     CALL MODE, `inputs.<name> == ''`, exactly the empty literal, on a <name> the workflow's
@@ -1465,9 +1465,11 @@ if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* 
   echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
   exit 1
 fi
-[ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
-[ "$GITHUB_EVENT_NAME" != schedule ] || v=true
-echo "every_job=$v" >> "$GITHUB_OUTPUT"
+# The base step needs the commit main pointed at before the push a dispatch of main tests.
+if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]; then
+  echo "::error::a dispatch of main must name migration-base, the commit main pointed at before the push it tests; main-bypass-check.yaml passes it" >&2
+  exit 1
+fi
 echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
 echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
 [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
@@ -1507,8 +1509,7 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
             if policy and not negated:
                 return False
             reference = STEP_OUTPUT.fullmatch(unwrap(term[1:]) if negated else term)
-            allowed = dispatch_flags if policy else dispatch_flags | {"every_job"}
-            if not reference or reference.group(2) not in allowed:
+            if not reference or reference.group(2) not in dispatch_flags:
                 return False
             step_ids.add(reference.group(1))
     for step_id in step_ids:

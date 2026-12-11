@@ -22,7 +22,7 @@ To inspect a local committed-head plan with an explicit comparison base:
 work=$(mktemp -d)
 bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
   --configurations .github/ci/configurations.json --workflow .github/workflows/ci.yaml \
-  --cold-seconds .github/ci/cold-seconds.tsv --registry-mode head --base origin/main \
+  --registry-mode head --base origin/main \
   --out "$work/configured-plan.json"
 bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- list \
   --plan "$work/configured-plan.json" --source contracts/contracts

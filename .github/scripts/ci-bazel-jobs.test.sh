@@ -29,6 +29,9 @@
 #                              modules beside it) is a source file of
 #                              //.github/ci/jobs:<job>_steps. A test file (*.test.sh,
 #                              *.test.ts, *_test.go) is its test target's input, not a step's.
+#                              No _steps target but envoy-go-build's holds every workflow file
+#                              (//:github_workflows), so a change to one called workflow starts
+#                              only the jobs it defines or that call it.
 #   step-directories-declared  a directory a step reads is declared whole: each file under
 #                              .dispatch/architecture (envoy-go-build's architecture-check step)
 #                              and under .github/workflows, .github/actions, .github/scripts and
@@ -657,6 +660,16 @@ def every_step_file_declared():
         for path, reason in sorted(step_files(name).items()):
             if path not in held:
                 problems.append(f"{name}: {path} is no source file of {target} ({reason})")
+    # A workflow file is a step file of the jobs it defines or that call it. A _steps target that
+    # holds every workflow file (//:github_workflows) makes a change to any one called workflow
+    # start that job whole; envoy-go-build's steps read every workflow, and no other job's do.
+    whole, error = query("attr(name, '_steps$', rdeps(//.github/ci/jobs:all, //:github_workflows))")
+    if whole is None:
+        problems.append(f"the query of the _steps targets that hold every workflow file fails: {error}")
+        return
+    for label in sorted(set(whole) - {"//.github/ci/jobs:envoy-go-build_steps"}):
+        problems.append(f"{label} holds every workflow file (//:github_workflows), so a change to any "
+                        "called workflow starts its job whole: declare the workflow files its steps read")
 
 
 @cache

@@ -95,6 +95,14 @@ runs:
           cp "$out/selection.json" "$out/listed.json"
           exit 0
         fi
+        if [ -s "$out/targets.txt" ]; then
+          # .github/scripts/go_cpu_record.py (BAZEL_LEG) reads this line and the list after it to
+          # find each leg's targets in a run's log.
+          legs=$(jq -er --arg caller "$JOB" --arg unit "$UNIT" \
+            '[.entries[] | select(.caller == $caller and .unit == $unit)] | length' "$plan")
+          echo "bazel-test: $JOB/$UNIT leg $LEG of $legs runs $(wc -l < "$out/targets.txt") target(s):"
+          cat "$out/targets.txt"
+        fi
         if [ "$COMMAND" = test ] && [ -s "$out/targets.txt" ]; then
           evidence="$RUNNER_TEMP/go-test-events/bazel/$JOB-$UNIT-$LEG"
           mkdir -p "$evidence" "$RUNNER_TEMP/go-test-events/cpu"

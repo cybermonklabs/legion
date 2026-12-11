@@ -104,14 +104,9 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
-      # Only what the multiprocess tag adds: envoy-go runs cmd/dispatch's untagged tests, so the
-      # filter comes from go-tagged-tests.sh at run time
+      # Only what the multiprocess tag adds: envoy-go runs cmd/dispatch's untagged tests, so
+      # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
-      - name: List the multiprocess-tagged tests to run
-        id: tagged-tests
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/dispatch)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
       - name: Two-process tests of the Dispatch server
         uses: ./.github/actions/bazel-test
         with:

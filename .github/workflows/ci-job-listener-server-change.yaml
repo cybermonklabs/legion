@@ -77,13 +77,8 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # Only what the serverchange tag adds: envoy-go-race runs cmd/listener's untagged tests, so
-      # the filter comes from go-tagged-tests.sh at run time
+      # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
-      - name: List the serverchange-tagged tests to run
-        id: tagged-tests
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh serverchange packages/envoy/cmd/listener)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
       - name: Server-change soak of the listener
         uses: ./.github/actions/bazel-test
         with:

@@ -193,6 +193,18 @@ echo "case: configured planning succeeded"
 run_ci_ok "$(needs success "$(jq -c '. + {planner_failed: "false"}' <<<"$selects")" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "passes" "$(is "$status" 0)"
 
+echo "case: changes wrote no held-work projection although every job succeeded"
+run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped | jq -c 'del(.changes.outputs.held_back)')"
+check "fails" "$(is "$status" 1)"
+check "names the missing projection" \
+  "$(contains "$out" '^::error::changes has no valid held-work projection, so this run cannot pass$')"
+
+echo "case: changes wrote a held-work projection that is not an object although every job succeeded"
+run_ci_ok "$(needs success "$(jq -c '. + {held_back: "[]"}' <<<"$selects")" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
+check "fails" "$(is "$status" 1)"
+check "names the invalid projection" \
+  "$(contains "$out" '^::error::changes has no valid held-work projection, so this run cannot pass$')"
+
 echo "case: dispatch-browser-pr's false output is an ordinary unselected skip"
 saved_selected_by=$selected_by
 saved_pull_request_only=$pull_request_only
@@ -881,7 +893,8 @@ tool = scripts / "ci_unit_results.py"
 head = "1111111111111111111111111111111111111111"
 base = "2222222222222222222222222222222222222222"
 
-def write_plan(folder, *, head_sha=head, run_id="42", attempt="1", entries=None, requested=None, legs=None):
+def write_plan(folder, *, head_sha=head, run_id="42", attempt="1", entries=None, requested=None, legs=None,
+               failed=False):
     folder.mkdir(parents=True, exist_ok=True)
     labels_dir = folder / "configured-plan-labels"
     labels_dir.mkdir(exist_ok=True)
@@ -909,8 +922,10 @@ def write_plan(folder, *, head_sha=head, run_id="42", attempt="1", entries=None,
         "schema": 1, "selection_complete": True, "head": head_sha, "event": "pull_request",
         "profile": "pull-request", "run_id": run_id, "run_attempt": attempt, "ci_base_sha": base,
         "registry_mode": "head", "entries": entries,
-        "outputs": {"planner_failed": "false", "held_back": "{}"}, "requested": requested,
+        "outputs": {"planner_failed": "true" if failed else "false", "held_back": "{}"}, "requested": requested,
     }
+    if failed:
+        plan["placement_error"] = "placement reader refused the projection"
     path = folder / "configured-plan.json"
     path.write_text(json.dumps(plan))
     return path
@@ -970,6 +985,7 @@ results["wrong_run"] = run_tool("plan", write_plan(work / "wrong-run", run_id="9
 results["future_plan_attempt"] = run_tool("plan", write_plan(work / "future-plan", attempt="2"), run_attempt="1")
 results["invalid_plan_attempt"] = run_tool("plan", write_plan(work / "invalid-plan-att", attempt="01"), run_attempt="1")
 results["missing_group"] = run_tool("plan", write_plan(work / "missing-group", entries=[], requested={}))
+results["planner_failed"] = run_tool("plan", write_plan(work / "planner-failed", failed=True))
 
 ok_plan = write_plan(work / "ok")
 results["missing_terminal"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-missing-summary", ok_plan, include_summary=False))
@@ -1011,7 +1027,7 @@ print(json.dumps({
 }))
 PY
 )
-for name in missing_plan malformed_plan wrong_head wrong_run future_plan_attempt invalid_plan_attempt missing_group \
+for name in missing_plan malformed_plan wrong_head wrong_run future_plan_attempt invalid_plan_attempt missing_group planner_failed \
   missing_terminal changed_targets wrong_evidence_run wrong_workflow wrong_configuration wrong_entry \
   wrong_plan_digest wrong_plan_run_attempt future_evidence_attempt invalid_evidence_attempt \
   extra_identity_field stale_plan_evidence evidence_before_plan_attempt; do

@@ -130,7 +130,6 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 	flags.SetOutput(stderr)
 	catalog := flags.String("configurations", "", "configured population catalog")
 	workflow := flags.String("workflow", "", "root workflow of the checkout")
-	cold := flags.String("cold-seconds", "", "recorded timings; never a selection or repartition input")
 	out := flags.String("out", "", "new immutable plan path, with label files beside it")
 	root := flags.String("root", defaultRoot(), "checkout root")
 	base := flags.String("base", "", "actual history comparison base")
@@ -150,16 +149,12 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 	}
 	baseGiven := false
 	flags.Visit(func(f *flag.Flag) { baseGiven = baseGiven || f.Name == "base" })
-	if flags.NArg() != 0 || *catalog == "" || *workflow == "" || *cold == "" || *out == "" || (*mode != "head" && *mode != "merged-range") || (*noBase && (baseGiven || *event != "")) || (*quality && *event != "") || (!*noBase && *base == "" && !deep) {
-		fmt.Fprintln(stderr, "bazel-shards plan: requires --configurations, --workflow, --cold-seconds, --out, --registry-mode head|merged-range, and --base (or local --no-base)")
+	if flags.NArg() != 0 || *catalog == "" || *workflow == "" || *out == "" || (*mode != "head" && *mode != "merged-range") || (*noBase && (baseGiven || *event != "")) || (*quality && *event != "") || (!*noBase && *base == "" && !deep) {
+		fmt.Fprintln(stderr, "bazel-shards plan: requires --configurations, --workflow, --out, --registry-mode head|merged-range, and --base (or local --no-base)")
 		return 2
 	}
 	file, err := configurations.Read(fromWorkingDirectory(*catalog), fromWorkingDirectory(*workflow))
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	if _, err := os.ReadFile(fromWorkingDirectory(*cold)); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}

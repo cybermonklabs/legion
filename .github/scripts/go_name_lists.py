@@ -230,11 +230,15 @@ def named(pattern: str, have: set) -> list:
 
 
 def units():
-    """Every configured pattern set with its invocation's literal flags."""
+    """Every configured pattern set that Bazel tests, with its invocation's flags. A native
+    configuration runs no Bazel test and a build configuration runs no test, so neither is a unit
+    here. A tagged configuration runs only the tests of its tag: the planner computes its
+    --test_filter at plan time (configurations.TaggedFilter), so the marker stands for that filter."""
     try:
-        return [(patterns, configuration["flags"])
+        return [(patterns, configuration["flags"] + (["--test_filter"] if configuration.get("tag") else []))
                 for _, _, patterns, _, configuration
-                in bazel_patterns.pattern_sets(REPO_ROOT)]
+                in bazel_patterns.pattern_sets(REPO_ROOT)
+                if configuration["execution"] == "bazel" and configuration["command"] == "test"]
     except bazel_patterns.ConfigurationsFailed as error:
         problems.append(str(error))
         return None

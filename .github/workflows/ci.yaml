@@ -20,7 +20,9 @@ on:
         type: string
         required: false
       every-job:
-        description: Run every job on a branch too, as a run on main does.
+        description: >-
+          Selects nothing: every ordinary dispatch already requests the full eligible population.
+          The scope step refuses it beside two-builds-previous or formal-models-deep.
         type: boolean
         default: false
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
@@ -152,7 +154,7 @@ jobs:
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#scope-before-checkout
-      - name: Read whether this run selects every job
+      - name: Read the dispatch's scope and refuse inputs that conflict
         id: scope
         timeout-minutes: 1
         env:
@@ -160,6 +162,7 @@ jobs:
           EVERY_JOB: ${{ inputs.every-job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
+          MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
@@ -171,9 +174,11 @@ jobs:
             echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
             exit 1
           fi
-          [ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
-          [ "$GITHUB_EVENT_NAME" != schedule ] || v=true
-          echo "every_job=$v" >> "$GITHUB_OUTPUT"
+          # The base step needs the commit main pointed at before the push a dispatch of main tests.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]; then
+            echo "::error::a dispatch of main must name migration-base, the commit main pointed at before the push it tests; main-bypass-check.yaml passes it" >&2
+            exit 1
+          fi
           echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
           echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
           [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
@@ -216,8 +221,6 @@ jobs:
         timeout-minutes: 30
         env:
           BASE: ${{ steps.base.outputs.sha }}
-          TWO_BUILDS_ALONE: ${{ steps.scope.outputs.two_builds_alone }}
-          FORMAL_MODELS_ALONE: ${{ steps.scope.outputs.formal_models_deep }}
         run: |
           set -euo pipefail
           mode='head'
@@ -227,7 +230,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/configured-plan"
           bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --workflow .github/workflows/ci.yaml \
-            --cold-seconds .github/ci/cold-seconds.tsv --registry-mode "$mode" --base "$BASE" \
+            --registry-mode "$mode" --base "$BASE" \
             --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
             --out "$RUNNER_TEMP/configured-plan/configured-plan.json" >> "$GITHUB_OUTPUT"
       - name: Keep the immutable configured plan and requested label files

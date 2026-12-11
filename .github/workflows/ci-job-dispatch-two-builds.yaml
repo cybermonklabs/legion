@@ -283,16 +283,7 @@ jobs:
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # Only what the twobuild tag adds: envoy-go's unit step runs ./cmd/dispatch's untagged tests,
-      # so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the
-      # source at run time. The assignment is a line of its own: under bash -e it carries the
-      # script's exit status, so an empty or refused list fails the step instead of running
-      # -run "", which matches every test.
-      - name: List the twobuild-tagged tests to run
-        id: tagged-tests
-        if: inputs.dispatch_two_builds_go == 'true'
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh twobuild packages/envoy/cmd/dispatch)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      # so the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       - name: Two-build tests of the Dispatch server
         if: inputs.dispatch_two_builds_go == 'true'
         env:
@@ -492,12 +483,7 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      # The job above's Go step, its -run read the same way, against this tree's own build.
-      - name: List the twobuild-tagged tests to run
-        id: tagged-tests
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh twobuild packages/envoy/cmd/dispatch)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      # The job above's Go step, with the same tagged filter, against this tree's own build.
       - name: Two-build tests of the Dispatch server against its own build
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
@@ -649,6 +650,174 @@ func TestPlanNativeBrowserAndImageReachIsolation(t *testing.T) {
 						t.Fatalf("%s: selected labels %v, want %v", e.Entry, e.Groups[0].Labels, wantLabels)
 					}
 				}
+			}
+		})
+	}
+}
+
+// plannedRepository commits base, then head over it, in a new git repository and returns its root
+// and both commits.
+func plannedRepository(t *testing.T, base, head map[string]string) (string, string, string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root := t.TempDir()
+	if _, err := gitOutput(root, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	var commits []string
+	for _, files := range []map[string]string{base, head} {
+		for name, body := range files {
+			path := filepath.Join(root, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := gitOutput(root, "add", "-A"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gitOutput(root, "-c", "user.name=planner", "-c", "user.email=planner@example.invalid", "commit", "-q", "-m", "commit"); err != nil {
+			t.Fatal(err)
+		}
+		commit, err := gitOutput(root, "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		commits = append(commits, commit)
+	}
+	return root, commits[0], commits[1]
+}
+
+// runPlanFor runs the plan command on planFixture's catalog, with the ci.yaml and executor
+// workflow it names, for event at root's HEAD against base, and returns the saved plan. Bazel is
+// a no-op executable; d's unset query and placement return the fixture's labels and keep the
+// plan's own admission.
+func runPlanFor(t *testing.T, root, base, event string, d dependencies) *shardPlan {
+	t.Helper()
+	_, catalog := planFixture(t, "merge_group")
+	raw, err := json.Marshal(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"configurations.json":         string(raw),
+		".github/workflows/ci.yaml":   "jobs:\n  caller:\n    uses: ./.github/workflows/work.yaml\n",
+		".github/workflows/work.yaml": "jobs:\n  producer:\n    runs-on: ubuntu-24.04-arm\n    timeout-minutes: 5\n    strategy:\n      matrix:\n        leg: [1, 2, 3]\n    env:\n      CONFIGURED_GROUP: caller/unit\n",
+		"event.json":                  `{"inputs":{}}`,
+		"bazel":                       "#!/bin/sh\nexit 0\n",
+	}
+	for name, body := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d.query == nil {
+		d.query = func(string) ([]target, error) {
+			return []target{{Label: "//p:c_test"}, {Label: "//p:a_test"}, {Label: "//p:b_test"}}, nil
+		}
+	}
+	if d.placement == nil {
+		d.placement = func(outputs map[string]string) (map[string]string, error) { return outputs, nil }
+	}
+	out := filepath.Join(dir, "plan", "configured-plan.json")
+	var stdout, stderr bytes.Buffer
+	if code := runPlan([]string{
+		"--configurations", filepath.Join(dir, "configurations.json"), "--workflow", filepath.Join(dir, ".github/workflows/ci.yaml"),
+		"--out", out, "--root", root, "--registry-mode", "head", "--base", base,
+		"--event-name", event, "--event-path", filepath.Join(dir, "event.json"), "--bazel", filepath.Join(dir, "bazel"),
+	}, &stdout, &stderr, d); code != 0 {
+		t.Fatalf("plan exited %d: %s", code, stderr.String())
+	}
+	p, err := readPlan(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func selectedPopulation(p *shardPlan) map[string][]string {
+	population := map[string][]string{}
+	for _, e := range p.Entries {
+		if e.Selected {
+			population[e.Entry] = e.Groups[0].Labels
+		}
+	}
+	return population
+}
+
+var fullPopulation = map[string][]string{"example-1": {"//p:a_test"}, "example-2": {"//p:b_test"}, "example-3": {"//p:c_test"}}
+
+func TestRunPlanReachesOnlyOnPullRequests(t *testing.T) {
+	root, base, head := plannedRepository(t,
+		map[string]string{"MODULE.bazel": "module(name = \"planned\")\n", ".bazelversion": "8.0.0\n"},
+		map[string]string{"p/BUILD.bazel": "\n"})
+	for _, event := range []string{"pull_request", "merge_group", "schedule", "workflow_dispatch"} {
+		t.Run(event, func(t *testing.T) {
+			var calls [][2]string
+			p := runPlanFor(t, root, base, event, dependencies{reach: func(base, head string) (map[string]bool, error) {
+				calls = append(calls, [2]string{base, head})
+				return map[string]bool{"//p:b_test": true}, nil
+			}})
+			wantCalls, wantPopulation := [][2]string(nil), fullPopulation
+			if event == "pull_request" {
+				wantCalls, wantPopulation = [][2]string{{base, head}}, map[string][]string{"example-2": {"//p:b_test"}}
+			}
+			if !reflect.DeepEqual(calls, wantCalls) {
+				t.Fatalf("reach calls = %v, want %v", calls, wantCalls)
+			}
+			if got := selectedPopulation(p); !reflect.DeepEqual(got, wantPopulation) {
+				t.Fatalf("selected population = %v, want %v", got, wantPopulation)
+			}
+		})
+	}
+}
+
+func TestRunPlanSkipsBazelDiffForAnIncompatibleBase(t *testing.T) {
+	module := "module(name = \"planned\")\n"
+	for _, tc := range []struct {
+		name       string
+		base, head map[string]string
+		diff       bool
+	}{
+		{"base without MODULE.bazel", map[string]string{".bazelversion": "8.0.0\n"}, map[string]string{"MODULE.bazel": module}, false},
+		{"base with another Bazel version", map[string]string{"MODULE.bazel": module, ".bazelversion": "7.4.0\n"}, map[string]string{".bazelversion": "8.0.0\n"}, false},
+		{"compatible base", map[string]string{"MODULE.bazel": module, ".bazelversion": "8.0.0\n"}, map[string]string{"p/BUILD.bazel": "\n"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, base, _ := plannedRepository(t, tc.base, tc.head)
+			dir := t.TempDir()
+			calls, diff := filepath.Join(dir, "bazel-diff-calls"), filepath.Join(dir, "bazel-diff")
+			body := `#!/bin/sh
+printf '%s\n' "$1" >> "$DIFF_CALLS"
+if [ "$1" = get-impacted-targets ]; then
+  while [ "$1" != --output ]; do shift; done
+  printf '%s\n' '//p:a_test' > "$2"
+fi
+`
+			if err := os.WriteFile(diff, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("BAZEL_DIFF", diff)
+			t.Setenv("DIFF_CALLS", calls)
+			p := runPlanFor(t, root, base, "pull_request", dependencies{})
+			_, err := os.Stat(calls)
+			if invoked := err == nil; invoked != tc.diff {
+				t.Fatalf("bazel-diff invoked = %v, want %v", invoked, tc.diff)
+			}
+			want := fullPopulation
+			if tc.diff {
+				want = map[string][]string{"example-1": {"//p:a_test"}}
+			}
+			if got := selectedPopulation(p); !reflect.DeepEqual(got, want) {
+				t.Fatalf("selected population = %v, want %v", got, want)
 			}
 		})
 	}

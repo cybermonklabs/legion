@@ -113,13 +113,8 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
-      # Only what the memory tag adds: envoy-go runs untagged tests of cmd/dispatch, so the filter
-      # comes from go-tagged-tests.sh at run time.
-      - name: List the memory-tagged tests to run
-        id: tagged-tests
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh memory packages/envoy/cmd/dispatch)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      # Only what the memory tag adds: envoy-go runs untagged tests of cmd/dispatch, so
+      # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the Dispatch server
         env:
@@ -167,13 +162,8 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-      # Only what the memory tag adds: envoy-go runs untagged tests of internal/cistore, so the
-      # filter comes from go-tagged-tests.sh at run time.
-      - name: List the memory-tagged tests to run
-        id: tagged-tests
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh memory packages/envoy/internal/cistore)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      # Only what the memory tag adds: envoy-go runs untagged tests of internal/cistore, so
+      # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the CI store
         uses: ./.github/actions/bazel-test

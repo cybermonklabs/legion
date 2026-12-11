@@ -1063,7 +1063,8 @@ harness_test(
 )
 
 # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
-# comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git remote).
+# comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git remote),
+# and the step gates and fail-open sub-jobs of the called workflows it reads.
 harness_test(
     name = "workflow_expressions_test",
     src = "workflow-expressions.test.sh",
@@ -1072,6 +1073,10 @@ harness_test(
         "fetch-depth-if-shallow.sh",
         "workflow_expressions.py",
         "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/ci-job-daemon-go.yaml",
+        "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
+        "//:.github/workflows/ci-job-lint.yaml",
+        "//:.github/workflows/ci-job-text-checks.yaml",
         "//:.github/workflows/dispatch-browser.yaml",
         "//.github/actions/bazel-test:all_files",
     ],

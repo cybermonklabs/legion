@@ -70,7 +70,7 @@ declarations, while the coverage tool inventories their actual native commands.
 
 The `changes` job reads its ref and scope before checking out the run's commit.
 No repository script is available at the scope step on a fresh runner, so its body stays inline.
-The step applies the [branch dispatch rule](#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job), [two-build-only rule](#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone), [deep-model rule](#a-dispatch-can-run-the-formal-models-at-deep-depth) and [daily full-run rule](#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
+The step writes the flags of the [two-build-only rule](#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone) and the [deep-model rule](#a-dispatch-can-run-the-formal-models-at-deep-depth), refuses dispatch inputs that conflict with them, and refuses a dispatch of main that names no `migration-base`.
 
 ## Fast outputs
 
@@ -539,16 +539,14 @@ The `every-job` input selects nothing more: an ordinary dispatch already request
 the full eligible configured population without it. It does not override event eligibility
 or measured placement.
 
-The changes job's step "Read whether this run selects every job" decides the scope, and writes
-`every_job=true` on a `workflow_dispatch` run whose ref step read exactly `refs/heads/main`, whose
-`every-job` input is true, or whose ref is no branch, and on every scheduled run
-(#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and on no other event. It never
-does so on a dispatch that names `two-builds-previous`, which selects the two-build job alone
-(#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone), or on one that sets
-`formal-models-deep`, which selects the formal-models job alone
-(#a-dispatch-can-run-the-formal-models-at-deep-depth): the scope step writes `two_builds_alone` or
-`formal_models_deep` instead.
-On every other run it writes each of them empty, which an expression reads as false; it never writes
+The changes job's step "Read the dispatch's scope and refuse inputs that conflict" writes
+`two_builds_alone` on a dispatch that names `two-builds-previous`, which selects the two-build job
+alone (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone), and
+`formal_models_deep` on one that sets `formal-models-deep`, which selects the formal-models job
+alone (#a-dispatch-can-run-the-formal-models-at-deep-depth). It refuses a dispatch of main that
+names no `migration-base`, since the base step needs the commit main pointed at before the push the
+run tests; main-bypass-check.yaml passes it.
+On every other run it writes each flag empty, which an expression reads as false; it never writes
 `false`, a non-empty string an expression reads as true. The planner reads the actual event and
 specialized inputs to choose its eligible population; modelled outputs read `steps.select.outputs`
 without a label gate. The planner runs on ordinary dispatches and schedules too.
@@ -710,9 +708,9 @@ change to the input's name or to what the bypass check passes changes both.
 - envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
   .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
   and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
-  push landed. A dispatch on main without it fails the `changes` job's base step, which cannot
-  tell what the run lands, so the run plans no work. A dispatch on another branch without it
-  compares with the branch's merge base with main.
+  push landed. The `changes` job's scope step refuses a dispatch on main without it, naming the
+  input, since the base step could not tell what the run lands. A dispatch on another branch
+  without it compares with the branch's merge base with main.
 - The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
   reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
   ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass
@@ -1246,7 +1244,7 @@ A result has one of four states.
 Evidence that is missing, unsuccessful or truncated is refused.
 The result of the unit's producing job must be `success` whenever a leg is planned.
 It is one value for the job's whole matrix, so a leg that failed, was cancelled or was skipped refuses the unit.
-A selector that failed cannot prove a unit either.
+A planner that failed cannot prove a unit either: a plan whose `planner_failed` is not `false` is refused.
 An OpenAPI receipt from another run or attempt is refused; configured-plan evidence follows the separate plan-producer and invocation-execution identities below.
 So are unfinished commands and receipts whose commands do not together check both API versions.
 
@@ -1255,7 +1253,7 @@ The component job is skipped when its plan is absent.
 A skipped check carries no pass, and it fails nothing.
 
 A plan step reports `planned` or `absent` without judging execution, and succeeds for both.
-A failed selector, unreadable plan or repeated leg returns `refused` and fails the producer job.
+A failed planner, unreadable plan or repeated leg returns `refused` and fails the producer job.
 
 The planned legs come from the immutable `configured-plan` artifact (`configured-plan.json` and its
 digest-bound label files), never from whichever legs finished.

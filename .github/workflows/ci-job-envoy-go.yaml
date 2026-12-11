@@ -738,18 +738,6 @@ jobs:
             packages/envoy/internal/testnats/nats.go VMHubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
       - *setup_bazel
-      # Only what the natslive tag adds across the five packages
-      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
-      - name: List the natslive-tagged tests to run
-        id: tagged-tests
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive'] != null
-        run: |
-          f1=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/internal/testnats)
-          f2=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/internal/bus)
-          f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/internal/cipher/natscallout)
-          f4=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/natsgrant)
-          f5=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/cmd/listener)
-          echo "filter=$f1,$f2,$f3,$f4,$f5" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5

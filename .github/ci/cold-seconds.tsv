@@ -1,4 +1,0 @@
-# Dedicated stage-A entries retain their source contiguous share; timings never repartition them.
-# The prepared consolidated configurations do not identify these dedicated executors.
-# Their cold timings are unknown, not zero and not evidence of a speedup.
-configuration	label	seconds	source

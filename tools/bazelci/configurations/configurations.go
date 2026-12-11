@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -59,8 +60,20 @@ type PatternSet struct {
 var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 var sourcePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$`)
 
-// Read refuses missing, malformed and unexecutable catalogs. workflowPath locates the checkout;
-// every configuration's own executor supplies the job and deadline to resolve.
+// groupKey matches an executor job's env entry that names one of its pattern sources. The image
+// build workflow names its groups BAZEL_UNIT[_<n>] because its bytes are hashed into the image
+// recipes; every other executor names them CONFIGURED_GROUP[_<n>].
+var groupKey = regexp.MustCompile(`^(CONFIGURED_GROUP|BAZEL_UNIT)(_[1-9][0-9]*)?$`)
+
+// testAction runs one planned group. callerJob is how a reusable workflow passes on the ci.yaml
+// job that called it.
+const testAction = "./.github/actions/bazel-test"
+const callerJob = "${{ inputs.job }}"
+
+// Read refuses missing, malformed and unexecutable catalogs. workflowPath is the checkout's
+// ci.yaml; every configuration's own executor supplies the job and deadline to resolve.
+// A pattern source the workflows do not run is refused too: the plan would admit a unit no job
+// reads, so its steps would skip and ci-ok would pass with its tests never run.
 func Read(path, workflowPath string) (*File, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -78,9 +91,25 @@ func Read(path, workflowPath string) (*File, error) {
 	if len(file.Configurations) == 0 {
 		return nil, fmt.Errorf("%s: no configurations", path)
 	}
+	raw, err = os.ReadFile(workflowPath)
+	if err != nil {
+		return nil, err
+	}
+	var router struct {
+		Jobs map[string]struct {
+			Uses string `yaml:"uses"`
+			With struct {
+				Job string `yaml:"job"`
+			} `yaml:"with"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &router); err != nil {
+		return nil, fmt.Errorf("%s: %w", workflowPath, err)
+	}
 	root := filepath.Dir(filepath.Dir(filepath.Dir(workflowPath)))
 	workflows := map[string]map[string]yaml.Node{}
 	names := map[string]bool{}
+	sources := map[string]bool{}
 	for i := range file.Configurations {
 		c := &file.Configurations[i]
 		if err := c.validate(); err != nil {
@@ -112,8 +141,85 @@ func Read(path, workflowPath string) (*File, error) {
 		if err := c.Executor.resolve(&job); err != nil {
 			return nil, fmt.Errorf("%s: %w", c.Name, err)
 		}
+		var declared struct {
+			Env map[string]yaml.Node `yaml:"env"`
+		}
+		if err := job.Decode(&declared); err != nil {
+			return nil, fmt.Errorf("%s: %w", c.Name, err)
+		}
+		for _, set := range c.PatternSets {
+			caller, _, _ := strings.Cut(set.From, "/")
+			if router.Jobs[caller].Uses != "./"+c.Executor.Workflow {
+				return nil, fmt.Errorf("%s: configuration %q: pattern source %q: %s has no job %s that calls %s", path, c.Name, set.From, workflowPath, caller, c.Executor.Workflow)
+			}
+			named := false
+			for key, value := range declared.Env {
+				named = named || groupKey.MatchString(key) && value.Kind == yaml.ScalarNode && value.Value == set.From
+			}
+			if !named {
+				return nil, fmt.Errorf("%s: configuration %q: pattern source %q: executor job %s of %s names it in no CONFIGURED_GROUP or BAZEL_UNIT entry", path, c.Name, set.From, c.Executor.Job, c.Executor.Workflow)
+			}
+			sources[set.From] = true
+		}
+	}
+	for _, workflow := range slices.Sorted(maps.Keys(workflows)) {
+		var callers []string
+		for _, job := range router.Jobs {
+			if job.Uses == "./"+workflow {
+				callers = append(callers, job.With.Job)
+			}
+		}
+		slices.Sort(callers)
+		if err := checkTestSteps(workflow, workflows[workflow], callers, sources); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
 	}
 	return &file, nil
+}
+
+// checkTestSteps refuses a bazel-test step whose <job>/<unit> is no pattern source: the plan never
+// admits it, so the step would skip. A reusable workflow's ${{ inputs.job }} stands for the with.job
+// of each ci.yaml job that calls it (callers). The workflow's own conditions choose which caller
+// runs which unit, so one caller's source suffices.
+func checkTestSteps(workflow string, jobs map[string]yaml.Node, callers []string, sources map[string]bool) error {
+	for _, id := range slices.Sorted(maps.Keys(jobs)) {
+		node := jobs[id]
+		var job struct {
+			Steps []struct {
+				Uses string `yaml:"uses"`
+				With struct {
+					Job  string `yaml:"job"`
+					Unit string `yaml:"unit"`
+				} `yaml:"with"`
+			} `yaml:"steps"`
+		}
+		if err := node.Decode(&job); err != nil {
+			return fmt.Errorf("%s: job %s: %w", workflow, id, err)
+		}
+		for _, step := range job.Steps {
+			if step.Uses != testAction {
+				continue
+			}
+			unit := step.With.Unit
+			if strings.Contains(unit, "${{") {
+				return fmt.Errorf("%s: job %s: bazel-test unit %q is not literal", workflow, id, unit)
+			}
+			names := []string{step.With.Job}
+			if step.With.Job == callerJob {
+				names = callers
+			} else if strings.Contains(step.With.Job, "${{") {
+				return fmt.Errorf("%s: job %s: bazel-test job %q is neither literal nor %s", workflow, id, step.With.Job, callerJob)
+			}
+			candidates := make([]string, len(names))
+			for i, name := range names {
+				candidates[i] = name + "/" + unit
+			}
+			if !slices.ContainsFunc(candidates, func(source string) bool { return sources[source] }) {
+				return fmt.Errorf("%s: job %s: bazel-test source %s (job %q) is no pattern set's from", workflow, id, strings.Join(candidates, " or "), step.With.Job)
+			}
+		}
+	}
+	return nil
 }
 
 func (c Configuration) validate() error {

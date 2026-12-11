@@ -166,6 +166,8 @@ def labels(values, source):
 def selected_plan(unit, path, head, run_id, attempt):
     """Read the immutable requested groups, never infer selection from completed artifacts."""
     document = read_configured_plan(path, head, run_id, attempt)
+    if document["outputs"]["planner_failed"] != "false":
+        raise Refused("configured planning failed (planner_failed is not false), so no unit can be proven")
     job, name = unit.split("/", 1)
     entries = [entry for entry in document["entries"]
                if (entry["caller"], entry["unit"]) == (job, name)]

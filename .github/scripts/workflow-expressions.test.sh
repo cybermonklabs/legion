@@ -280,36 +280,36 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
     def test_scope_step_admission_refusals_and_broken_copy_controls(self):
         all_false = {"dispatch_two_builds": "false", "dispatch_two_builds_go": "false", "formal_models": "false"}
-        # Dispatch of main, schedule, every-job on branch, and tags set every_job=true.
-        on_main = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/main", select_outputs=all_false)
+        empty_scope = {"two_builds_alone": "", "formal_models_deep": ""}
+        # A dispatch of main names the commit main pointed at before the push it tests.
+        on_main = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/main",
+                                     inputs={"migration-base": NAMED_BASE}, select_outputs=all_false)
         self.assertFalse(on_main["refused"])
-        self.assertEqual(on_main["steps"]["scope"]["outputs"], {"every_job": "true", "two_builds_alone": "", "formal_models_deep": ""})
+        self.assertEqual(on_main["steps"]["scope"]["outputs"], empty_scope)
         self.assertEqual(on_main["outputs"]["ref_is_main"], "true")
         self.assertEqual(on_main["outputs"]["pull_request"], "")
         self.assertEqual(on_main["outputs"]["test"], "true")
+        # Without it the scope step refuses the run, naming the input, before the base step runs.
+        main_missing = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/main")
+        self.assertTrue(main_missing["refused"])
+        self.assertEqual(main_missing["step"], "scope")
+        self.assertIn("::error::a dispatch of main must name migration-base", main_missing["stderr"])
 
         on_schedule = run_changes_prefix(CI_DOC, "schedule", select_outputs=all_false)
         self.assertFalse(on_schedule["refused"])
-        self.assertEqual(on_schedule["steps"]["scope"]["outputs"]["every_job"], "true")
+        self.assertEqual(on_schedule["steps"]["scope"]["outputs"], empty_scope)
         self.assertEqual(on_schedule["outputs"]["ref_is_main"], "true")
         self.assertEqual(on_schedule["outputs"]["envoy_go"], "true")
 
-        on_branch = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature", select_outputs=all_false)
-        self.assertEqual(on_branch["steps"]["scope"]["outputs"], {"every_job": "", "two_builds_alone": "", "formal_models_deep": ""})
-        self.assertEqual(on_branch["outputs"]["ref_is_main"], "false")
-
-        on_every = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
-                                      inputs={"every-job": True}, select_outputs=all_false)
-        self.assertEqual(on_every["steps"]["scope"]["outputs"]["every_job"], "true")
-        self.assertEqual(on_every["outputs"]["ref_is_main"], "false")
-
-        for tag in ("refs/tags/main", "refs/tags/v1"):
-            on_tag = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=tag, select_outputs=all_false)
-            self.assertEqual(on_tag["steps"]["scope"]["outputs"]["every_job"], "true")
-            self.assertEqual(on_tag["outputs"]["ref_is_main"], "false")
+        for ref, inputs in (("refs/heads/feature", None), ("refs/heads/feature", {"every-job": True}),
+                            ("refs/tags/main", None), ("refs/tags/v1", None)):
+            ordinary = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs, select_outputs=all_false)
+            self.assertFalse(ordinary["refused"], (ref, inputs))
+            self.assertEqual(ordinary["steps"]["scope"]["outputs"], empty_scope, (ref, inputs))
+            self.assertEqual(ordinary["outputs"]["ref_is_main"], "false")
 
         on_pr = run_changes_prefix(CI_DOC, "pull_request", select_outputs=all_false)
-        self.assertEqual(on_pr["steps"]["scope"]["outputs"]["every_job"], "")
+        self.assertEqual(on_pr["steps"]["scope"]["outputs"], empty_scope)
         self.assertEqual(on_pr["outputs"]["pull_request"], "true")
         self.assertEqual(on_pr["outputs"]["envoy_go_race_docs"], "true")
 
@@ -318,8 +318,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             two = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
                                      inputs={"two-builds-previous": OLD_SHA}, select_outputs=all_false)
             self.assertFalse(two["refused"])
-            self.assertEqual(two["steps"]["scope"]["outputs"],
-                             {"every_job": "", "two_builds_alone": "true", "formal_models_deep": ""})
+            self.assertEqual(two["steps"]["scope"]["outputs"], {"two_builds_alone": "true", "formal_models_deep": ""})
             self.assertEqual(two["outputs"]["dispatch_two_builds"], "true")
             self.assertEqual(two["outputs"]["dispatch_two_builds_go"], "true")
             for native in ("test", "envoy_go", "envoy_go_race_docs"):
@@ -328,23 +327,22 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         # Empty two-builds-previous on a tag stays an ordinary tag dispatch.
         empty_two = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/tags/v1",
                                        inputs={"two-builds-previous": ""}, select_outputs=all_false)
-        self.assertEqual(empty_two["steps"]["scope"]["outputs"]["every_job"], "true")
-        self.assertEqual(empty_two["steps"]["scope"]["outputs"]["two_builds_alone"], "")
+        self.assertEqual(empty_two["steps"]["scope"]["outputs"], empty_scope)
         # Refused combinations for two-builds-previous.
-        for ref, inputs in (("refs/heads/main", {"two-builds-previous": OLD_SHA}),
+        for ref, inputs in (("refs/heads/main", {"two-builds-previous": OLD_SHA, "migration-base": NAMED_BASE}),
                             ("refs/heads/feature", {"two-builds-previous": OLD_SHA, "every-job": True})):
             refused = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs)
             self.assertTrue(refused["refused"])
             self.assertEqual(refused["step"], "scope")
             self.assertIn("::error::two-builds-previous runs the two-build job alone", refused["stderr"])
 
-        # Specialized formal-models-deep mode on branch and main skips base, suppresses native fallbacks, turns on formal_models.
+        # Specialized formal-models-deep mode on branch and main skips base (so main needs no
+        # migration-base), suppresses native fallbacks, turns on formal_models.
         for ref in ("refs/heads/feature", "refs/heads/main"):
             deep = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
                                       inputs={"formal-models-deep": True}, select_outputs=all_false)
             self.assertFalse(deep["refused"])
-            self.assertEqual(deep["steps"]["scope"]["outputs"],
-                             {"every_job": "", "two_builds_alone": "", "formal_models_deep": "true"})
+            self.assertEqual(deep["steps"]["scope"]["outputs"], {"two_builds_alone": "", "formal_models_deep": "true"})
             self.assertFalse(deep["base_ran"])
             self.assertEqual(deep["select_env"]["BASE"], "")
             self.assertEqual(deep["outputs"]["formal_models"], "true")
@@ -359,19 +357,22 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertEqual(refused["step"], "scope")
             self.assertIn("::error::formal-models-deep runs alone", refused["stderr"])
 
-        # Negative broken-copy controls against real ci.yaml scope and specialized outputs.
-        no_main = mutate_ci(('[ "$IS_MAIN" = true ] || ', ""))
-        self.assertEqual(run_changes_prefix(no_main, "workflow_dispatch", ref="refs/heads/main")["steps"]["scope"]["outputs"]["every_job"], "")
-        no_sched = mutate_ci(('\n          [ "$GITHUB_EVENT_NAME" != schedule ] || v=true', ""))
-        self.assertEqual(run_changes_prefix(no_sched, "schedule")["steps"]["scope"]["outputs"]["every_job"], "")
-        no_branch = mutate_ci((' || [[ $GITHUB_REF != refs/heads/* ]]', ""))
-        self.assertEqual(run_changes_prefix(no_branch, "workflow_dispatch", ref="refs/tags/main")["steps"]["scope"]["outputs"]["every_job"], "")
-        writes_false = mutate_ci(("&& v=true || v=", "&& v=true || v=false"))
-        self.assertTrue(truthy(run_changes_prefix(writes_false, "workflow_dispatch", ref="refs/heads/feature")["steps"]["scope"]["outputs"]["every_job"]))
-        self.assertTrue(truthy(run_changes_prefix(writes_false, "pull_request")["steps"]["scope"]["outputs"]["every_job"]))
-        two_every = mutate_ci(('[ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME"', '[ "$GITHUB_EVENT_NAME"'))
-        self.assertEqual(run_changes_prefix(two_every, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
-                                            inputs={"two-builds-previous": OLD_SHA})["steps"]["scope"]["outputs"]["every_job"], "true")
+        # Negative broken-copy controls against the real scope step and specialized outputs.
+        no_refusal = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]', 'false'))
+        self.assertFalse(run_changes_prefix(no_refusal, "workflow_dispatch", ref="refs/heads/main")["refused"])
+        no_input = mutate_ci(("          MIGRATION_BASE: ${{ inputs.migration-base }}\n        run: |\n          [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] && [ -n \"$TWO_BUILDS_PREVIOUS\" ]",
+                              "        run: |\n          [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] && [ -n \"$TWO_BUILDS_PREVIOUS\" ]"))
+        self.assertTrue(run_changes_prefix(no_input, "workflow_dispatch", ref="refs/heads/main",
+                                           inputs={"migration-base": NAMED_BASE})["refused"])
+        deep_refused = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]',
+                                  '[ "$IS_MAIN" = true ] && [ -z "$MIGRATION_BASE" ]'))
+        self.assertTrue(run_changes_prefix(deep_refused, "workflow_dispatch", ref="refs/heads/main",
+                                           inputs={"formal-models-deep": True})["refused"])
+        branch_refused = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]',
+                                    '[ -z "$d" ] && [ -z "$MIGRATION_BASE" ]'))
+        self.assertTrue(run_changes_prefix(branch_refused, "workflow_dispatch", ref="refs/heads/feature")["refused"])
+        two_writes_false = mutate_ci(('[ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=', '[ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=false'))
+        self.assertEqual(run_changes_prefix(two_writes_false, "pull_request", select_outputs=all_false)["outputs"]["test"], "false")
         no_go_term = mutate_ci(("steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go",
                                 "steps.select.outputs.dispatch_two_builds_go"))
         self.assertEqual(run_changes_prefix(no_go_term, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
@@ -504,8 +505,9 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                          inputs={"migration-base": c1})
             self.assertEqual((main_named.returncode, main_named.stdout.strip()), (0, c1), main_named.stderr)
 
-            main_missing = run_base_script(CI_DOC, "main-missing", "workflow_dispatch", "refs/heads/main", c3)
-            self.assertEqual(main_missing.returncode, 2)
+            # The script still refuses a dispatch of main with no migration-base, but the scope step
+            # refuses it first (test_scope_step_admission_refusals_and_broken_copy_controls).
+            self.assertTrue(run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=c3)["refused"])
 
             pr = run_base_script(CI_DOC, "pr", "pull_request", "refs/pull/1/merge", pr_merge)
             self.assertEqual((pr.returncode, pr.stdout.strip()), (0, c3), pr.stderr)
@@ -520,7 +522,8 @@ class RetainedCallerAdmission(unittest.TestCase):
         for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
             for graph_answer in ("false", "true"):
                 with self.subTest(event=event, graph_answer=graph_answer):
-                    prefix = run_changes_prefix(CI_DOC, event, select_outputs={
+                    given = {"migration-base": NAMED_BASE} if event == "workflow_dispatch" else None
+                    prefix = run_changes_prefix(CI_DOC, event, inputs=given, select_outputs={
                         output: graph_answer for output in callers.values()})
                     ctx = make_context(CI_DOC, event)
                     ctx["needs"] = {"changes": {"result": "success", "outputs": prefix["outputs"]}}
@@ -542,13 +545,141 @@ class RetainedCallerAdmission(unittest.TestCase):
             ctx["needs"]["changes"]["outputs"]["dispatch_browser_pr"] = "false"
             self.assertFalse(runs(CI_DOC["jobs"]["dispatch-browser-pr"], Evaluator(ctx), "unselected PR browser"))
 
-    def test_status_assignments_preserve_cache_save_trust_checks(self):
-        for failed, cancelled in ((False, False), (True, False), (False, True), (True, True)):
-            evaluator = Evaluator({}, failure=failed, cancelled=cancelled)
-            self.assertTrue(evaluator.evaluate("always()"))
-            self.assertEqual(evaluator.evaluate("success()"), not (failed or cancelled))
-            self.assertEqual(evaluator.evaluate("failure()"), failed)
-            self.assertEqual(evaluator.evaluate("cancelled()"), cancelled)
+
+FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
+
+
+def workflow_text(name):
+    return (REPO / ".github/workflows" / name).read_text()
+
+
+def broken_workflow(name, old, new):
+    text = workflow_text(name)
+    if text.count(old) != 1:
+        raise AssertionError(f"expected one match for {old!r} in {name}, found {text.count(old)}")
+    return yaml.safe_load(text.replace(old, new, 1))
+
+
+def called_context(event, inputs):
+    return {"github": {"event_name": event, "run_attempt": "1"}, "inputs": inputs}
+
+
+def changes_input(result, units=None):
+    outputs = {} if units is None else {"bazel_units": json.dumps(units)}
+    return json.dumps({"result": result, "outputs": outputs})
+
+
+class RetainedStepGates(unittest.TestCase):
+    """The step gates and fail-open sub-jobs of the called workflows, read through the same
+    reader as the changes job: each runs on the answer it reads, and on a failed `changes`."""
+
+    def gated_steps(self, document, job, condition):
+        steps = [step for step in document["jobs"][job]["steps"] if step.get("if") == condition]
+        return steps
+
+    NOTICES = "inputs.changes-result != 'success' || inputs.go_notices == 'true'"
+
+    def lint_notices(self, document, positions):
+        steps = document["jobs"]["lint"]["steps"]
+        verdicts = {}
+        for result, answer in (("success", "true"), ("success", "false"), ("failure", "false"), ("cancelled", "false")):
+            ctx = called_context("merge_group", {"changes-result": result, "go_notices": answer})
+            verdicts[(result, answer)] = tuple(runs(steps[i], Evaluator(ctx), steps[i].get("name", "go_notices step"))
+                                               for i in positions)
+        return verdicts
+
+    def test_go_notices_steps_run_on_the_answer_and_on_a_failed_changes(self):
+        document = yaml.safe_load(workflow_text("ci-job-lint.yaml"))
+        positions = [i for i, step in enumerate(document["jobs"]["lint"]["steps"]) if step.get("if") == self.NOTICES]
+        self.assertEqual(len(positions), 4)
+        expected = {("success", "true"): (True,) * 4, ("success", "false"): (False,) * 4,
+                    ("failure", "false"): (True,) * 4, ("cancelled", "false"): (True,) * 4}
+        self.assertEqual(self.lint_notices(document, positions), expected)
+        # Broken copy: the notices step that dropped the fail-open term skips when changes failed.
+        broken = broken_workflow("ci-job-lint.yaml",
+                                 f"        if: {self.NOTICES}\n        run: .github/scripts/harness-pool.sh start go-release-notices",
+                                 "        if: inputs.go_notices == 'true'\n        run: .github/scripts/harness-pool.sh start go-release-notices")
+        self.assertNotEqual(self.lint_notices(broken, positions), expected)
+        self.assertEqual(self.lint_notices(broken, positions)[("failure", "false")], (True, False, True, True))
+
+    def test_two_build_go_step_runs_on_its_answer(self):
+        document = yaml.safe_load(workflow_text("ci-job-dispatch-two-builds.yaml"))
+        condition = "inputs.dispatch_two_builds_go == 'true'"
+        jobs = [job for job, body in document["jobs"].items()
+                if any(step.get("if") == condition for step in body.get("steps") or [])]
+        self.assertEqual(len(jobs), 1)
+        steps = self.gated_steps(document, jobs[0], condition)
+        self.assertEqual(len(steps), 1)
+        for answer, expected in (("true", True), ("false", False), ("", False)):
+            ctx = called_context("merge_group", {"dispatch_two_builds_go": answer})
+            self.assertEqual(runs(steps[0], Evaluator(ctx), "two-build Go step"), expected, answer)
+        # Broken copy: a gate that reads any non-empty answer runs the step on 'false'.
+        broken = broken_workflow("ci-job-dispatch-two-builds.yaml", f"        if: {condition}\n        env:",
+                                 "        if: inputs.dispatch_two_builds_go != ''\n        env:")
+        step = [s for s in broken["jobs"][jobs[0]]["steps"] if s.get("name") == steps[0].get("name")][0]
+        self.assertTrue(runs(step, Evaluator(called_context("merge_group", {"dispatch_two_builds_go": "false"})),
+                             "broken two-build Go step"))
+
+    def daemon_go(self, document, event, changes):
+        ctx = called_context(event, {"ci-ok-changes": changes})
+        seen = {}
+        for job in ("daemon-go-legs", "daemon-go-race-legs", "daemon-go-race-rest"):
+            body = document["jobs"][job]
+            if not runs(body, Evaluator(ctx), job):
+                seen[job] = None
+                continue
+            matrix = (body.get("strategy") or {}).get("matrix")
+            if matrix is None:
+                fail_open = [step for step in body["steps"] if FAIL_OPEN in str(step.get("if", ""))]
+                seen[job] = tuple(runs(step, Evaluator(ctx), step.get("name", job)) for step in fail_open)
+            else:
+                try:
+                    rows, unresolved = resolved_matrix(matrix, Evaluator(ctx))
+                except Refused as error:
+                    seen[job] = ("refused", str(error))
+                    continue
+                seen[job] = ("unresolved",) if unresolved else tuple(row["leg"] for row in rows)
+        return seen
+
+    def test_fail_open_daemon_go_sub_jobs_and_legs(self):
+        document = yaml.safe_load(workflow_text("ci-job-daemon-go.yaml"))
+        rest_steps = [step for step in document["jobs"]["daemon-go-race-rest"]["steps"] if FAIL_OPEN in str(step.get("if", ""))]
+        self.assertGreaterEqual(len(rest_steps), 5)
+        failed = self.daemon_go(document, "merge_group", changes_input("failure"))
+        self.assertEqual(failed, {"daemon-go-legs": (1, 2, 3), "daemon-go-race-legs": (1, 2, 3),
+                                  "daemon-go-race-rest": (True,) * len(rest_steps)})
+        no_units = self.daemon_go(document, "merge_group", changes_input("success", {}))
+        self.assertEqual(no_units, {"daemon-go-legs": None, "daemon-go-race-legs": None, "daemon-go-race-rest": None})
+        reached = self.daemon_go(document, "merge_group", changes_input("success", {"daemon-go": {"legs": [2], "race-daemon": [3], "race": [1]}}))
+        self.assertEqual(reached["daemon-go-legs"], (2,))
+        self.assertEqual(reached["daemon-go-race-legs"], (3,))
+        self.assertIsNotNone(reached["daemon-go-race-rest"])
+        # A pull request whose changes failed runs the fast second leg alone; the race jobs skip.
+        pr_failed = self.daemon_go(document, "pull_request", changes_input("failure"))
+        self.assertEqual(pr_failed, {"daemon-go-legs": (2,), "daemon-go-race-legs": None, "daemon-go-race-rest": None})
+        # Broken copies: the legs fallback and the job's fail-open term.
+        no_legs = broken_workflow("ci-job-daemon-go.yaml",
+                                  "|| (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs']) }}",
+                                  "|| fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}")
+        self.assertNotEqual(self.daemon_go(no_legs, "merge_group", changes_input("failure"))["daemon-go-legs"], (1, 2, 3))
+        no_race_term = broken_workflow("ci-job-daemon-go.yaml",
+                                       "    if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null)",
+                                       "    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null")
+        self.assertIsNone(self.daemon_go(no_race_term, "merge_group", changes_input("failure"))["daemon-go-race-legs"])
+
+    def test_fail_open_text_checks_sub_job(self):
+        document = yaml.safe_load(workflow_text("ci-job-text-checks.yaml"))
+        job = document["jobs"]["text-checks"]
+        for changes, expected in ((changes_input("failure"), True), (changes_input("success", {}), False),
+                                  (changes_input("success", {"text-checks": {"text-checks": [1]}}), True)):
+            ctx = called_context("merge_group", {"ci-ok-changes": changes})
+            self.assertEqual(runs(job, Evaluator(ctx), "text-checks"), expected, changes)
+        broken = broken_workflow("ci-job-text-checks.yaml",
+                                 "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
+                                 "    if: ")
+        self.assertFalse(runs(broken["jobs"]["text-checks"],
+                              Evaluator(called_context("merge_group", {"ci-ok-changes": changes_input("failure")})),
+                              "broken text-checks"))
 
 
 class BrowserProducerAdmission(unittest.TestCase):
