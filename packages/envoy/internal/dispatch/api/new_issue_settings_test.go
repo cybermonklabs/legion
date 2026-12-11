@@ -189,8 +189,24 @@ func TestNewIssueSettingsWritesAreSharedAndValidateInput(t *testing.T) {
 		if read := decodeBody[newIssueSettings](t, dispatchRequest(t, second, http.MethodGet, path, nil, "alice")); read.Label != "" || read.Session != "" {
 			t.Fatalf("%s clear restored environment: %+v", version, read)
 		}
-		if _, err := database.Pool.Exec(t.Context(), `delete from new_issue_settings`); err != nil {
-			t.Fatal(err)
+		reset := dispatchRequest(t, first, http.MethodDelete, path, nil, "alice")
+		if reset.Code != http.StatusNoContent {
+			t.Fatalf("%s reset: %d %s", version, reset.Code, reset.Body.String())
+		}
+		if read := decodeBody[newIssueSettings](t, dispatchRequest(t, second, http.MethodGet, path, nil, "alice")); read.Label != "environment" || read.Session != "env-session" {
+			t.Fatalf("%s reset did not restore environment: %+v", version, read)
+		}
+		if again := dispatchRequest(t, first, http.MethodDelete, path, nil, "alice"); again.Code != http.StatusNoContent {
+			t.Fatalf("%s reset absent row: %d %s", version, again.Code, again.Body.String())
+		}
+
+		withoutActor := agentRequest(t, first, http.MethodDelete, path, nil, "agent-token")
+		if code, _ := refusalOf(t, withoutActor); withoutActor.Code != http.StatusBadRequest || code != "ACTOR_KIND" {
+			t.Fatalf("%s reset without actor: %d %s", version, withoutActor.Code, withoutActor.Body.String())
+		}
+		withActor := agentRequest(t, first, http.MethodDelete, path, map[string]any{"actor": map[string]string{"kind": "session", "id": "session-2"}}, "agent-token")
+		if withActor.Code != http.StatusNoContent {
+			t.Fatalf("%s reset with actor: %d %s", version, withActor.Code, withActor.Body.String())
 		}
 	}
 }
@@ -203,6 +219,10 @@ func TestNewIssueSettingsRefuseProjectScopedCredentials(t *testing.T) {
 		response := rig.send(t, scopedToken, http.MethodPut, path, map[string]any{"label": "x", "session": ""})
 		if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != "PROJECT_SCOPE_DEPLOYMENT" {
 			t.Fatalf("%s scoped write: %d %s", version, response.Code, response.Body.String())
+		}
+		deleted := rig.send(t, scopedToken, http.MethodDelete, path, nil)
+		if code, _ := refusalOf(t, deleted); deleted.Code != http.StatusForbidden || code != "PROJECT_SCOPE_DEPLOYMENT" {
+			t.Fatalf("%s scoped delete: %d %s", version, deleted.Code, deleted.Body.String())
 		}
 	}
 }

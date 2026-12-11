@@ -90,8 +90,8 @@ export const DISPATCH_SETTINGS = {
     shape: "object",
     requiredStringFields: ["label", "session"],
     field: "",
-    unset: "reset",
-    resetValue: { label: "", session: "" },
+    unset: "delete",
+    noContentOnDelete: true,
   },
   delivery: {
     scope: "deployment",

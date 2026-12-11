@@ -156,3 +156,19 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	WriteJSON(w, http.StatusOK, set)
 }
+
+func (s *server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireActor(w, r, v2Body[actorInput](r).Actor); !ok {
+		return
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if _, err := pool.Exec(r.Context(), `delete from new_issue_settings where singleton`); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

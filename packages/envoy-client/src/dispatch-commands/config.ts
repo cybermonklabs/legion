@@ -108,10 +108,8 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     } else {
       if (action === "unset") {
         if (setting.unset === "delete") method = "DELETE";
-        else if ("resetValue" in setting) {
-          if (typeof setting.resetValue === "string") body[setting.field] = setting.resetValue;
-          else body = { ...setting.resetValue, actor: context.actor };
-        } else body[setting.field] = setting.unset === "empty-array" ? [] : null;
+        else if ("resetValue" in setting) body[setting.field] = setting.resetValue;
+        else body[setting.field] = setting.unset === "empty-array" ? [] : null;
       } else if (setting.shape === "boolean") {
         if (value === "false") method = "DELETE";
       } else if (setting.shape === "json" || setting.shape === "object") {

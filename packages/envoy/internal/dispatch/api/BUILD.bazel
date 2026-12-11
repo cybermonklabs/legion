@@ -662,6 +662,7 @@ go_library(
         "route_api_v2_settings_credential-broker+get.go",
         "route_api_v2_settings_delivery+get.go",
         "route_api_v2_settings_delivery+put.go",
+        "route_api_v2_settings_new-issue+delete.go",
         "route_api_v2_settings_new-issue+get.go",
         "route_api_v2_settings_new-issue+put.go",
         "route_api_v2_settings_text-model+get.go",

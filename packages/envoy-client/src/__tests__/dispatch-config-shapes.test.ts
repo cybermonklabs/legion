@@ -88,6 +88,10 @@ beforeEach(() => {
         if (request.method === "PUT") {
           newIssue = { label: String(body?.label), session: String(body?.session) };
         }
+        if (request.method === "DELETE") {
+          newIssue = { label: "environment", session: "env-session" };
+          return new Response(null, { status: 204 });
+        }
         return Response.json(newIssue);
       }
       const prefix = "/api/v1/projects/CORE/";
@@ -249,7 +253,7 @@ describe("config setting shapes through the CLI", () => {
     ]);
   });
 
-  test("sets and clears the new-issue defaults", async () => {
+  test("sets new-issue defaults and restores the environment on unset", async () => {
     const value = { label: "intake", session: "session-1" };
     const set = await run("set", "new-issue", JSON.stringify(value));
     expect(set.code, set.stdout + set.stderr).toBe(0);
@@ -260,15 +264,12 @@ describe("config setting shapes through the CLI", () => {
     expect(unset.code, unset.stdout + unset.stderr).toBe(0);
     const cleared = await run("get", "new-issue");
     expect(cleared.code).toBe(0);
-    expect(JSON.parse(cleared.stdout)).toEqual({ label: "", session: "" });
+    expect(JSON.parse(cleared.stdout)).toEqual({ label: "environment", session: "env-session" });
     expect(
       requests
-        .filter(({ method }) => method === "PUT")
-        .map(({ path, body }) => ({ path, label: body?.label, session: body?.session }))
-    ).toEqual([
-      { path: "/api/v1/settings/new-issue", label: "intake", session: "session-1" },
-      { path: "/api/v1/settings/new-issue", label: "", session: "" },
-    ]);
+        .filter(({ path, method }) => path === "/api/v1/settings/new-issue" && method !== "GET")
+        .map(({ method }) => method)
+    ).toEqual(["PUT", "DELETE"]);
   });
 
   test("round-trips the default repository, gated steps and proven sessions", async () => {
