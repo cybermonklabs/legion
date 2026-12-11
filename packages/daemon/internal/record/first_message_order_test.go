@@ -1,0 +1,64 @@
+package record
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+)
+
+func TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Now().UTC()
+	const issue = "LEGION-208"
+	token, err := claim.NewToken("legion", issue, claim.RoleTester)
+	must(t, err)
+	var first, phaseStart, other int64
+	inTx(t, st, func(tx pgx.Tx) {
+		put := func(payload SuperviseRequest) int64 {
+			t.Helper()
+			row, err := NewOutboxRow(issue, payload, now)
+			must(t, err)
+			id, err := records.EnqueueID(ctx, tx, row)
+			must(t, err)
+			return id
+		}
+		first = put(SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleTester, Claim: token,
+			Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token)})
+		phaseStart = put(SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleTester,
+			Generation: 1, Phase: phase.Testing, Entry: 1, Task: "Run the tests."})
+		other = put(SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleReviewer,
+			Generation: 1, Phase: phase.Reviewing, Entry: 1, Task: "Review the change."})
+	})
+	read := func() map[int64]bool {
+		t.Helper()
+		var rows []OutboxRow
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			rows, err = records.DueRows(ctx, tx, "LEGION", issue, nil, now.Add(time.Minute))
+			must(t, err)
+		})
+		ids := make(map[int64]bool, len(rows))
+		for _, row := range rows {
+			ids[row.ID] = true
+		}
+		return ids
+	}
+	if due := read(); !due[first] || due[phaseStart] || !due[other] {
+		t.Fatalf("due rows = %v, want first-message row %d and other role %d, but not phase start %d", due, first, other, phaseStart)
+	}
+	if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, first); err != nil {
+		t.Fatalf("finish the first-message start: %v", err)
+	}
+	if due := read(); !due[phaseStart] || !due[other] {
+		t.Fatalf("due rows after first message = %v, want phase start %d and other role %d", due, phaseStart, other)
+	}
+}
