@@ -1264,6 +1264,136 @@
       "source": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=",
       "cell": true,
       "canonical": "\\verb¢\\verb¡!+/:;=|¡\\verb¡|!+/:;="
+    },
+    {
+      "source": " \\text{ $\\verb*%}|ab}\\$\\verb|;}%;$|}",
+      "cell": false,
+      "canonical": "\\text{ \\(\\verb*!}|ab}\\$\\verb|;}!;\\)|}"
+    },
+    {
+      "source": " \\text{ $\\verb*%}|ab}\\$\\verb|;}%;$|}",
+      "cell": true,
+      "canonical": "\\text{ \\(\\verb*!}|ab}\\$\\verb|;}!;\\)|}"
+    },
+    {
+      "source": "\\text{$\\verb|}|$}",
+      "cell": false,
+      "canonical": "\\text{\\(\\verb|}|\\)}"
+    },
+    {
+      "source": "\\text{$\\verb|}|$}",
+      "cell": true,
+      "canonical": "\\text{\\(\\verb|}|\\)}"
+    },
+    {
+      "source": "\\text{$\\verb*%}%$}",
+      "cell": false,
+      "canonical": "\\text{\\(\\verb*|}|\\)}"
+    },
+    {
+      "source": "\\text{$\\verb*%}%$}",
+      "cell": true,
+      "canonical": "\\text{\\(\\verb*|}|\\)}"
+    },
+    {
+      "source": "\\text{$x{\\verb|}|a}y$}",
+      "cell": false,
+      "canonical": "\\text{\\(x{\\verb|}|a}y\\)}"
+    },
+    {
+      "source": "\\text{$x{\\verb|}|a}y$}",
+      "cell": true,
+      "canonical": "\\text{\\(x{\\verb|}|a}y\\)}"
+    },
+    {
+      "source": "\\fbox{$\\verb|\\text{|x$}",
+      "cell": false,
+      "canonical": "\\fbox{\\(\\verb|\\text{|x\\)}"
+    },
+    {
+      "source": "\\fbox{$\\verb|\\text{|x$}",
+      "cell": true,
+      "canonical": "\\fbox{\\(\\verb|\\text{|x\\)}"
+    },
+    {
+      "source": "\\text{$\\verb!a\\|b}!$}",
+      "cell": false,
+      "canonical": "\\text{\\(\\verb!a\\|b}!\\)}"
+    },
+    {
+      "source": "\\text{$\\verb!a\\|b}!$}",
+      "cell": true,
+      "canonical": "\\text{\\(\\verb!a\\!\\verb!|b}!\\)}"
+    },
+    {
+      "source": "\\text{\\text{$\\verb|}|x$}}",
+      "cell": false,
+      "canonical": "\\text{\\text{$\\verb|}|x$}}"
+    },
+    {
+      "source": "\\text{\\text{$\\verb|}|x$}}",
+      "cell": true,
+      "canonical": "\\text{\\text{$\\verb|}|x$}}"
+    },
+    {
+      "source": "\\text{\\char`$\\verb|}|$x$}",
+      "cell": false,
+      "canonical": "\\text{\\char`$\\verb|}|\\(x\\)}"
+    },
+    {
+      "source": "\\text{\\char`$\\verb|}|$x$}",
+      "cell": true,
+      "canonical": "\\text{\\char`$\\verb|}|\\(x\\)}"
+    },
+    {
+      "source": "\\text{\\char`$\\verb|}|\\char`$}",
+      "cell": false,
+      "canonical": "\\text{\\char`$\\verb|}|\\char`\\$}"
+    },
+    {
+      "source": "\\text{\\char`$\\verb|}|\\char`$}",
+      "cell": true,
+      "canonical": "\\text{\\char`$\\verb|}|\\char`\\$}"
+    },
+    {
+      "source": "\\def\\a#1{}\\text{\\a$\\verb|}|$x$}",
+      "cell": false,
+      "canonical": "\\def\\a#1{}\\text{\\a$\\verb|}|\\(x\\)}"
+    },
+    {
+      "source": "\\def\\a#1{}\\text{\\a$\\verb|}|$x$}",
+      "cell": true,
+      "canonical": "\\def\\a#1{}\\text{\\a$\\verb|}|\\(x\\)}"
+    },
+    {
+      "source": "\\text{$\\verb|}|\\verb|\\text{|x$}",
+      "cell": false,
+      "canonical": "\\text{\\(\\verb|}|\\verb|\\text{|x\\)}"
+    },
+    {
+      "source": "\\text{$\\verb|}|\\verb|\\text{|x$}",
+      "cell": true,
+      "canonical": "\\text{\\(\\verb|}|\\verb|\\text{|x\\)}"
+    },
+    {
+      "source": "\\text{$\\\\{}$}",
+      "cell": false,
+      "canonical": "\\text{\\(\\\\{}\\)}"
+    },
+    {
+      "source": "\\text{$\\\\{}$}",
+      "cell": true,
+      "canonical": "\\text{\\(\\\\{}\\)}"
+    },
+    {
+      "source": "\\char`$x\\char`$",
+      "cell": false,
+      "canonical": "\\char`\\$x\\char`\\$"
+    },
+    {
+      "source": "\\char`$x\\char`$",
+      "cell": true,
+      "canonical": "\\char`\\$x\\char`\\$"
     }
   ],
   "edges": [

@@ -541,24 +541,44 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 // needed. Its content includes the final spelling of later verbs on that line. Its source was a
 // KaTeX error. The passes run once more to read the newly closed content.
 //
-// On that one-line source an unescaped `\text{` whose group balances is kept whole, including
-// every dollar inside it, wherever it opens: one in a verb's content is held too, as Markdown's
-// dollar rule, which knows no verbs, holds it (`\verb|\text{$x$}|` stays as it is). For this test,
-// every `{` adds depth and every `}` takes one; a run of backslashes and the character after it
-// count nothing. The scan resumes after the held group's closing brace; where that brace is a `}`
-// of a verb's content, the rest of that verb is a verb region outside the group
-// (`\text{\verb|}$a$|}` holds `\text{\verb|}`, and is `\text{\verb|}\$a\$|}`). No other control
-// word or spacing before `{` holds a group.
+// On that one-line source an unescaped `\text{` whose group balances holds its dollars wherever
+// it opens: one in a verb's content is held too, as Markdown's dollar rule, which knows no verbs,
+// holds it (`\verb|\text{$x$}|` stays as it is). For this test, every `{` adds depth and every `}`
+// takes one; a run of backslashes and the character after it count nothing. A held group holds
+// only its own bytes: where its closing brace is a `}` of a verb's content, the rest of that verb
+// is a verb region outside the group (`\text{\verb|}$a$|}` holds `\text{\verb|}`, and is
+// `\text{\verb|}\$a\$|}`). No other control word or spacing before `{` holds a group.
 //
-// Outside held groups each unescaped `$` is paired with the next one at the same brace depth in
-// the same group, and the pair is written `\(` and `\)`. An unescaped `{` opens a group; an
-// unescaped `}` closes the innermost group, leaving any pending dollar there unpaired. An
-// unmatched `}` changes nothing. Braces inside verb regions take no part; a held group is one
-// atom. Each unpaired dollar, and every unescaped dollar inside a verb region outside a held
-// group, is written `\$`: these literal dollars cannot stand between Markdown's dollars. Here
-// a run of backslashes counts every byte, as Markdown's dollar rule reads it: a dollar the run
-// already escapes needs no further backslash. The verb regions here are the ones the written
-// source holds, which its next read finds.
+// Each unescaped `$` outside verb regions is paired with the next one at the same brace depth in
+// the same group, counting braces as KaTeX's lexer reads them: backslash pairs escape the next
+// character, and verb regions, which the lexer reads as single tokens, hide every brace they hold.
+// An unescaped `{` opens a group; an unescaped `}` closes the innermost group, leaving any pending
+// dollar there unpaired. An unmatched `}` changes nothing. A pair wholly inside one held group
+// stays as it is. Every other pair is written `\(` and `\)`, including a pair whose first dollar
+// is held and whose second is not: a brace inside a verb can end Markdown's held group before
+// KaTeX's group ends (`\text{$\verb|}|$}` is `\text{\(\verb|}|\)}`). In text mode KaTeX's `$` and
+// `\(` open the same math body, closed by `$` and `\)` respectively (functions/math.ts), so this
+// keeps their drawing and leaves no dollar at which Markdown would end the formula.
+// Each unpaired dollar outside held groups, and every unescaped dollar inside a verb region
+// outside a held group, is written `\$`: these literal dollars cannot stand between Markdown's
+// dollars. Here a run of backslashes counts every byte, as Markdown's dollar rule reads it: a
+// dollar the run already escapes needs no further backslash. The held groups and verb regions are
+// the ones the written source holds, which its next read finds.
+//
+// Some dollars are data to KaTeX rather than math shifts. A `$` right after the backtick of
+// `\char` (an unescaped backslash outside verb regions, then `char` and no further letter or `@`,
+// then any spaces, tabs, LFs and CRs, then the backtick) is the character KaTeX's `\char` macro
+// takes, unexpanded (src/macros.ts), wherever it stands: it pairs with nothing, stays as it is
+// inside a held group and is written `\$` outside one, since `\char` reads the control symbol
+// `\$` as the same character. A macro's argument can take a dollar too, which this rule does not
+// expand, so in a source that defines a macro a held group is one atom, as Markdown reads it:
+// none of its dollars pairs or is rewritten, its braces count nothing, and the scan resumes
+// after its closing brace, keeping any verb region that reaches beyond it. A source defines a
+// macro where it holds a control word `\def`, `\gdef`, `\edef`, `\xdef`, `\let`, `\futurelet`,
+// `\newcommand`, `\renewcommand` or `\providecommand` (src/functions/def.ts and src/macros.ts;
+// `\global` and `\long` only prefix one), found as the comment pass finds a control word, outside
+// verb regions and comments.
+//
 // In a table cell an escaped `|`, with its last backslash, is written `\Vert`, followed by a space
 // where a letter or `@` follows. A cell escapes each remaining `|` and reads that backslash off
 // again (unescapeTablePipes); `\\|` would end the cell in both parsers.
@@ -632,21 +652,29 @@ func cellVerts(source string) string {
 	return out.String()
 }
 
-// escapedDollars is source with each dollar unescapedDollars finds written with a backslash
-// before it, in its place or as `\(` or `\)` (CanonicalInlineSource).
+// escapedDollars writes the replacements unescapedDollars chooses; a zero replacement keeps the
+// dollar in its held group (CanonicalInlineSource).
 func escapedDollars(source string) string {
 	dollars := unescapedDollars(source)
 	if len(dollars) == 0 {
 		return source
 	}
 	var out strings.Builder
-	out.Grow(len(source) + len(dollars))
 	written := 0
 	for _, dollar := range dollars {
+		if dollar.replacement == 0 {
+			continue
+		}
+		if written == 0 {
+			out.Grow(len(source) + len(dollars))
+		}
 		out.WriteString(source[written:dollar.at])
 		out.WriteByte('\\')
 		out.WriteByte(dollar.replacement)
 		written = dollar.at + 1
+	}
+	if written == 0 {
+		return source
 	}
 	out.WriteString(source[written:])
 	return out.String()
@@ -1579,61 +1607,88 @@ func opensTextGroup(source string, open int) bool {
 
 type inlineDollar struct {
 	at          int
-	replacement byte
+	replacement byte // zero keeps a dollar in its held group
+	held        int  // the held group's exclusive end, zero outside one
 }
 
-// unescapedDollars locates the dollars the canonical form writes with a backslash before them:
-// outside held text groups each pairs at its brace depth, and inside verb regions each stays a
-// dollar. A held group is one atom wherever its `\text{` stands, in a verb region's content too,
-// as Markdown's dollar rule (closingDollar), which knows no verbs, reads it. A held group holds
-// only its own bytes: where a `}` of a verb region's content closes the group, that region holds
-// each dollar after the group's end as any verb region does. A run of backslashes counts every
-// byte here, a verb region's too, as Markdown's dollar rule reads it: a `$` it reads as escaped
-// needs no backslash, and one it reads bare gets one.
+// unescapedDollars locates unescaped dollars and the replacement each needs: zero keeps one in its
+// held group, '$' escapes one outside, and '(' and ')' write a pair not wholly inside one held
+// group. Pairing follows KaTeX's braces across held-group boundaries, while heldTextGroups decides
+// which dollars Markdown holds, in verb content too. Verb regions hide their braces and dollars
+// from pairing, but only a held group keeps their dollars bare. The one scan visits held groups'
+// content rather than skipping them, so it can pair a dollar inside one with a partner beyond it,
+// except in a source that defines a macro (definesMacro), where it jumps over each held group as
+// one atom. A dollar `\char`'s backtick takes (charCodeAt) pairs with nothing. A run of
+// backslashes counts every byte here, a verb region's too, as Markdown's dollar rule reads it: a
+// `$` it reads as escaped needs no backslash, and one it reads bare outside a held group gets one.
 func unescapedDollars(source string) []inlineDollar {
 	if !strings.Contains(source, "$") {
 		return nil
 	}
 	held := heldTextGroups(source)
 	// The verb regions in order, each read once: by the loop where it starts, or by the jump over
-	// the held group it starts in.
+	// the atom it starts in.
 	var verbs []verbToken
 	eachVerb(source, func(verb verbToken) {
 		if verb.end >= 0 {
 			verbs = append(verbs, verb)
 		}
 	})
+	atoms := held != nil && definesMacro(source, verbs)
 	var dollars []inlineDollar
 	pending := []int{-1}
-	backslashes, verbEnd := 0, 0
+	backslashes, verbEnd, heldEnd, charCode := 0, 0, 0, -1
+	// escaped is whether an odd run of backslashes, which holds no byte of a verb region, ends
+	// right before index, as KaTeX's lexer reads it (withoutComments).
+	escaped := false
 	for index := 0; index < len(source); index++ {
 		if len(verbs) > 0 && verbs[0].start == index {
 			verbEnd = max(verbEnd, verbs[0].end)
 			verbs = verbs[1:]
 		}
 		char := source[index]
-		switch {
-		case char == '\\' && backslashes%2 == 0 && held[index] > index:
-			end := held[index]
-			for ; len(verbs) > 0 && verbs[0].start < end; verbs = verbs[1:] {
-				verbEnd = max(verbEnd, verbs[0].end)
+		if index >= heldEnd {
+			heldEnd = 0
+			if char == '\\' && backslashes%2 == 0 {
+				heldEnd = held[index]
 			}
-			index, backslashes = end-1, 0
-			continue
+			if atoms && heldEnd > 0 {
+				for ; len(verbs) > 0 && verbs[0].start < heldEnd; verbs = verbs[1:] {
+					verbEnd = max(verbEnd, verbs[0].end)
+				}
+				index, heldEnd, backslashes, escaped = heldEnd-1, 0, 0, false
+				continue
+			}
+		}
+		if char == '\\' && index >= verbEnd && !escaped {
+			if at := charCodeAt(source, index); at > 0 {
+				charCode = at
+			}
+		}
+		switch {
 		case index < verbEnd:
-			if char == '$' && backslashes%2 == 0 {
-				dollars = append(dollars, inlineDollar{index, '$'})
+			if char == '$' && backslashes%2 == 0 && heldEnd == 0 {
+				dollars = append(dollars, inlineDollar{at: index, replacement: '$'})
 			}
 		case backslashes%2 == 1:
 		default:
 			switch char {
 			case '$':
-				dollars = append(dollars, inlineDollar{index, '$'})
+				replacement := byte(0)
+				if heldEnd == 0 {
+					replacement = '$'
+				}
+				dollars = append(dollars, inlineDollar{at: index, replacement: replacement, held: heldEnd})
 				depth := len(pending) - 1
-				if open := pending[depth]; open >= 0 {
-					dollars[open].replacement, dollars[len(dollars)-1].replacement = '(', ')'
+				switch open := pending[depth]; {
+				case index == charCode:
+					// `\char` takes this dollar as its character: it pairs with nothing.
+				case open >= 0:
+					if heldEnd == 0 || dollars[open].held != heldEnd {
+						dollars[open].replacement, dollars[len(dollars)-1].replacement = '(', ')'
+					}
 					pending[depth] = -1
-				} else {
+				default:
 					pending[depth] = len(dollars) - 1
 				}
 			case '{':
@@ -1649,8 +1704,71 @@ func unescapedDollars(source string) []inlineDollar {
 		} else {
 			backslashes = 0
 		}
+		escaped = char == '\\' && index >= verbEnd && !escaped
 	}
 	return dollars
+}
+
+// charCodeAt is the offset just past the backtick of a `\char` that KaTeX reads at index, an
+// unescaped backslash outside verb regions, and zero where none stands there: the control word
+// `\char`, then any spaces, tabs, LFs and CRs, which KaTeX's lexer reads into the control word,
+// then a backtick. KaTeX's `\char` macro (src/macros.ts) takes the token right after that
+// backtick as its character, unexpanded, so a `$` there is data and no math shift.
+func charCodeAt(source string, index int) int {
+	const word = `\char`
+	if !strings.HasPrefix(source[index:], word) {
+		return 0
+	}
+	at := index + len(word)
+	if at < len(source) && controlWordLetter(source[at]) {
+		return 0
+	}
+	for at < len(source) && strings.IndexByte(" \t\n\r", source[at]) >= 0 {
+		at++
+	}
+	if at < len(source) && source[at] == '`' {
+		return at + 1
+	}
+	return 0
+}
+
+// definesMacro reports whether source defines a macro with one of KaTeX 0.16.47's definers
+// (CanonicalInlineSource), found as the comment pass finds a control word (withoutComments): an
+// unescaped backslash, then the ASCII letters and `@` that follow it, outside verb regions
+// (verbs, in order) and comments.
+func definesMacro(source string, verbs []verbToken) bool {
+	if !strings.Contains(source, "def") && !strings.Contains(source, "let") && !strings.Contains(source, "command") {
+		return false
+	}
+	verbEnd, escaped := 0, false
+	for index := 0; index < len(source); index++ {
+		if len(verbs) > 0 && verbs[0].start == index {
+			verbEnd = max(verbEnd, verbs[0].end)
+			verbs = verbs[1:]
+		}
+		char := source[index]
+		switch {
+		case index < verbEnd, escaped:
+			escaped = false
+		case char == '%' && !combiningMarkAt(source, index+1):
+			next := strings.IndexByte(source[index:], '\n')
+			if next < 0 {
+				return false
+			}
+			index += next
+		case char == '\\':
+			end := index + 1
+			for end < len(source) && controlWordLetter(source[end]) {
+				end++
+			}
+			switch source[index+1 : end] {
+			case "def", "gdef", "edef", "xdef", "let", "futurelet", "newcommand", "renewcommand", "providecommand":
+				return true
+			}
+			escaped = true
+		}
+	}
+	return false
 }
 
 // trimInlineSource is source with the whitespace at either end and an ending backslash that

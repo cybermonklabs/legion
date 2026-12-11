@@ -127,7 +127,7 @@ type mathCanonicalRow struct {
 
 // mathCanonicalRows is the rows TestMathCanonicalInlineSource holds CanonicalInlineSource to.
 func mathCanonicalRows() []mathCanonicalRow {
-	return append([]mathCanonicalRow{
+	rows := append([]mathCanonicalRow{
 		{"x", false, "x"},
 		{"x ", false, "x"},
 		{" x", false, "x"},
@@ -255,6 +255,91 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"a\\|b % c\nd", true, "a\\Vert b d"},
 		{"a\\|%c\nb", true, "a\\Vert b"},
 	}, mathGroupedCanonicalRows()...)
+	return append(rows, mathCrossHeldDollarRows()...)
+}
+
+// mathCrossHeldDollarRows holds pairs that KaTeX reads across a Markdown-held group's boundary,
+// and the nested control whose outer held group still holds the whole pair. In the nested-brace
+// case the verb's brace moves that boundary to a brace after the verb; in the fbox case the held
+// group starts inside the verb and holds only the pair's second dollar.
+// The data controls keep a dollar `\char` consumes, or a macro argument may consume, out of pairing.
+func mathCrossHeldDollarRows() []mathCanonicalRow {
+	return []mathCanonicalRow{
+		{` \text{ $\verb*%}|ab}\$\verb|;}%;$|}`, false, `\text{ \(\verb*!}|ab}\$\verb|;}!;\)|}`},
+		{` \text{ $\verb*%}|ab}\$\verb|;}%;$|}`, true, `\text{ \(\verb*!}|ab}\$\verb|;}!;\)|}`},
+		{`\text{$\verb|}|$}`, false, `\text{\(\verb|}|\)}`},
+		{`\text{$\verb|}|$}`, true, `\text{\(\verb|}|\)}`},
+		{`\text{$\verb*%}%$}`, false, `\text{\(\verb*|}|\)}`},
+		{`\text{$\verb*%}%$}`, true, `\text{\(\verb*|}|\)}`},
+		{`\text{$x{\verb|}|a}y$}`, false, `\text{\(x{\verb|}|a}y\)}`},
+		{`\text{$x{\verb|}|a}y$}`, true, `\text{\(x{\verb|}|a}y\)}`},
+		{`\fbox{$\verb|\text{|x$}`, false, `\fbox{\(\verb|\text{|x\)}`},
+		{`\fbox{$\verb|\text{|x$}`, true, `\fbox{\(\verb|\text{|x\)}`},
+		{`\text{$\verb!a\|b}!$}`, false, `\text{\(\verb!a\|b}!\)}`},
+		{`\text{$\verb!a\|b}!$}`, true, `\text{\(\verb!a\!\verb!|b}!\)}`},
+		{`\text{\text{$\verb|}|x$}}`, false, `\text{\text{$\verb|}|x$}}`},
+		{`\text{\text{$\verb|}|x$}}`, true, `\text{\text{$\verb|}|x$}}`},
+		{"\\text{\\char`$\\verb|}|$x$}", false, "\\text{\\char`$\\verb|}|\\(x\\)}"},
+		{"\\text{\\char`$\\verb|}|$x$}", true, "\\text{\\char`$\\verb|}|\\(x\\)}"},
+		{"\\text{\\char`$\\verb|}|\\char`$}", false, "\\text{\\char`$\\verb|}|\\char`\\$}"},
+		{"\\text{\\char`$\\verb|}|\\char`$}", true, "\\text{\\char`$\\verb|}|\\char`\\$}"},
+		{`\def\a#1{}\text{\a$\verb|}|$x$}`, false, `\def\a#1{}\text{\a$\verb|}|\(x\)}`},
+		{`\def\a#1{}\text{\a$\verb|}|$x$}`, true, `\def\a#1{}\text{\a$\verb|}|\(x\)}`},
+		{`\text{$\verb|}|\verb|\text{|x$}`, false, `\text{\(\verb|}|\verb|\text{|x\)}`},
+		{`\text{$\verb|}|\verb|\text{|x$}`, true, `\text{\(\verb|}|\verb|\text{|x\)}`},
+		{`\text{$\\{}$}`, false, `\text{\(\\{}\)}`},
+		{`\text{$\\{}$}`, true, `\text{\(\\{}\)}`},
+		{"\\char`$x\\char`$", false, "\\char`\\$x\\char`\\$"},
+		{"\\char`$x\\char`$", true, "\\char`\\$x\\char`\\$"},
+	}
+}
+
+func TestMathCanonicalDollarPairsAcrossHeldGroupsReadBack(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	for _, row := range mathCrossHeldDollarRows() {
+		requireCanonicalReadsBack(t, row.Source, row.Canonical, row.Cell)
+	}
+}
+
+func TestMathCanonicalSourceFindsMacroDefinersOnlyAtControlWords(t *testing.T) {
+	for _, word := range []string{"def", "gdef", "edef", "xdef", "let", "futurelet", "newcommand", "renewcommand", "providecommand"} {
+		for _, prefix := range []string{"", `\global `, `\long `} {
+			source := prefix + `\` + word
+			if !definesMacro(source, nil) {
+				t.Errorf("%q does not select held-group atoms", source)
+			}
+		}
+	}
+	for _, source := range []string{
+		`\\def`, `\define`, `\def@`, `\global`, `\long`, `\verb|\def|`, `\verb*\gdef\`,
+		`% \def`, "\\verb|%|% \\def", "\\text{$x$}% \\newcommand",
+	} {
+		var verbs []verbToken
+		eachVerb(source, func(verb verbToken) {
+			if verb.end >= 0 {
+				verbs = append(verbs, verb)
+			}
+		})
+		if definesMacro(source, verbs) {
+			t.Errorf("%q selects held-group atoms without a defining control word", source)
+		}
+	}
+}
+
+func TestMathCanonicalSourceCharReadsExactlyItsNextToken(t *testing.T) {
+	for _, row := range []mathCanonicalRow{
+		{"\\text{\\char \t`$\\verb|}|$x$}", false, "\\text{\\char \t`$\\verb|}|\\(x\\)}"},
+		{"\\text{\\char` $\\verb|}|$}", false, "\\text{\\char` \\(\\verb|}|\\)}"},
+		{"\\text{\\char``$\\verb|}|$}", false, "\\text{\\char``\\(\\verb|}|\\)}"},
+		{"\\char`\\$x\\char`$", false, "\\char`\\$x\\char`\\$"},
+	} {
+		for _, cell := range []bool{false, true} {
+			if got := CanonicalInlineSource(row.Source, cell); got != row.Canonical {
+				t.Errorf("source %q cell %t: canonical %q, want %q", row.Source, cell, got, row.Canonical)
+			}
+		}
+	}
 }
 
 // mathGroupedCanonicalRows holds nested groups, verb tokens and control words beside comments.

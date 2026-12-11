@@ -192,6 +192,34 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
   });
 });
 
+test("a dollar pair across a Markdown-held text group keeps its KaTeX math body", async () => {
+  const rows: [string, string][] = [
+    [" \\text{ $\\verb*%}|ab}\\$\\verb|;}%;$|}", "\\text{ \\(\\verb*!}|ab}\\$\\verb|;}!;\\)|}"],
+    ["\\text{$\\verb|}|$}", "\\text{\\(\\verb|}|\\)}"],
+    ["\\text{$\\verb*%}%$}", "\\text{\\(\\verb*|}|\\)}"],
+    ["\\text{$x{\\verb|}|a}y$}", "\\text{\\(x{\\verb|}|a}y\\)}"],
+    ["\\fbox{$\\verb|\\text{|x$}", "\\fbox{\\(\\verb|\\text{|x\\)}"],
+    ["\\text{\\char`$\\verb|}|$x$}", "\\text{\\char`$\\verb|}|\\(x\\)}"],
+    ["\\text{\\char`$\\verb|}|\\char`$}", "\\text{\\char`$\\verb|}|\\char`\\$}"],
+    ["\\def\\a#1{}\\text{\\a$\\verb|}|$x$}", "\\def\\a#1{}\\text{\\a$\\verb|}|\\(x\\)}"],
+    ["\\text{$\\verb|}|\\verb|\\text{|x$}", "\\text{\\(\\verb|}|\\verb|\\text{|x\\)}"],
+    ["\\text{$\\\\{}$}", "\\text{\\(\\\\{}\\)}"],
+    ["\\char`$x\\char`$", "\\char`\\$x\\char`\\$"],
+  ];
+  await withDomWindow((window) => {
+    const target = window.document.createElement("span") as unknown as HTMLElement;
+    for (const [source, expected] of rows) {
+      const before = drawn(target, source);
+      expect(before).not.toBeNull();
+      for (const cell of [false, true]) {
+        const canonical = canonicalInlineSource(source, cell);
+        expect(canonical).toBe(expected);
+        expect(drawn(target, canonical)).toBe(before);
+      }
+    }
+  });
+});
+
 test("the classifier refuses each wrong canonical form beside the difference an exception explains", async () => {
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;
