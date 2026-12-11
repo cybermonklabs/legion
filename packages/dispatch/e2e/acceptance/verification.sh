@@ -144,7 +144,6 @@ cleanup() {
     [[ "${closed[$index]}" == 1 ]] || close_written "$issue"
   done
   if [[ "$set_default" == 1 ]]; then
-    # A setting, which the person's sign-in holds the settings scope for (the reading section).
     person_send PUT "/api/v1/projects/$project/default-repository" '{"repo": null}'
     [[ "$status" == 2?? ]] ||
       printf 'verification.sh: could not clear the default repository of %s: HTTP %s: %s\n' \
@@ -835,11 +834,6 @@ elif [[ -z "$default_repo" && -z "$dev_login" ]]; then
   skip reading "a result at the pull request's head: PROJECT has no default repository, and setting one is a write of a setting, which needs the settings scope: DEV_SIGNIN_LOGIN is unset, so no person who holds it is signed in"
 else
   if [[ -z "$default_repo" ]]; then
-    # PROJECT has no default repository, so this section sets the one the setup gave the fake —
-    # that repository, the head, the look-alike and pull request 7 — as PROJECT's default, and
-    # every issue this run wrote resolves to it from here on. Where PROJECT has one, it is already
-    # this section's, so nothing is set here. The default is a setting, so the person the review
-    # section signed in writes it: the bearer need not hold the settings scope.
     person_send PUT "/api/v1/projects/$project/default-repository" \
       "$(jq -cn --arg r "$driven_repo" '{repo: $r}')"
     want_status 200 reading "set $driven_repo as $project's default repository"

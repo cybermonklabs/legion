@@ -325,12 +325,10 @@ type authorityWhere struct {
 // depends on the data, such as who wrote the object, stays in the handler, and the row's
 // description names it.
 type authorityRule struct {
-	Where  authorityWhere
-	Value  string
-	Absent bool
-	Scopes routeScopeSet
-	// Alternative is the rule that admits a request whose credential lacks Scopes (scopeRule),
-	// decided by the gate once it knows the project the route writes; the zero value names none.
+	Where       authorityWhere
+	Value       string
+	Absent      bool
+	Scopes      routeScopeSet
 	Alternative scopeRule
 }
 
@@ -442,10 +440,7 @@ type routeRow struct {
 	List listBounds
 
 	// OAuthScopes are the scopes every request to the route needs (gateRouteScopes).
-	OAuthScopes routeScopeSet
-	// OAuthAlternative is the rule that admits a request whose credential lacks OAuthScopes
-	// (routeDecl.OAuthAlternative), decided once the project the route writes is known
-	// (gateControllerRule).
+	OAuthScopes      routeScopeSet
 	OAuthAlternative scopeRule
 	// Authorities are the scopes one value of a request needs beside OAuthScopes (R1.8).
 	Authorities []authorityRule

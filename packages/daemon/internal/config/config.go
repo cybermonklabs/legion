@@ -1692,7 +1692,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveControllerLaunch(file, &cfg); err != nil {
 		return Config{}, err
 	}
-	resolveControllerP0(file, &cfg)
+	warnObsoleteControllerP0(file, &cfg)
 	if err := checkSlackChannels(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1797,15 +1797,9 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	return nil
 }
 
-// controllerP0Obsolete is the warning of a file that still sets `controller_p0`, which no longer
-// changes anything (resolveControllerP0).
 const controllerP0Obsolete = "controller_p0 is obsolete and changes nothing: under dispatch_token_broker the daemon publishes the registered controller's session at every start, and Dispatch lets that session's broker credential write its own project's settings and make its work P0; delete the key"
 
-// resolveControllerP0 warns of a file that still sets `controller_p0`, true or false: the key
-// once decided whether the daemon published the registered controller's session to Dispatch, and
-// every daemon under dispatch_token_broker now publishes it at every start. The file loads, so a
-// deployment's file need not change with the release.
-func resolveControllerP0(file fileConfig, cfg *Config) {
+func warnObsoleteControllerP0(file fileConfig, cfg *Config) {
 	if file.ControllerP0 != nil {
 		cfg.Warnings = append(cfg.Warnings, controllerP0Obsolete)
 	}

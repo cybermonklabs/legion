@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestBrokerDaemonPublishesProjectController uses the real workflow boot, registration store and
-// outbox runner against scratch Dispatch. Every P0 attempt comes from a broker-proven role. The
-// daemon publishes the registered controller at every boot under the broker, with no setting that
-// turns the publication off.
 func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -381,7 +377,5 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 			t.Fatalf("shared-file daemon sent a controller publication: %+v", request)
 		}
 	}
-	// The shared-file daemon registered first.session and published nothing, so Dispatch still
-	// holds the binding the last broker boot published.
 	requireSession(rollback.session)
 }

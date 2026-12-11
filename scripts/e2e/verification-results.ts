@@ -823,7 +823,6 @@ for (const [key, name, defaultRepo] of [
   await asPerson("POST", "/api/v1/projects", { key, name }).catch((error: unknown) =>
     setupFailed(`project ${key}`, error)
   );
-  // A setting: the person's browser credential holds the settings scope; the shared token does not.
   await asPerson("PUT", `/api/v1/projects/${key}/default-repository`, {
     repo: defaultRepo,
   }).catch((error: unknown) => setupFailed(`default repository ${defaultRepo} of ${key}`, error));

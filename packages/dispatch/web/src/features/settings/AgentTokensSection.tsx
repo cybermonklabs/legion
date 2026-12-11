@@ -98,10 +98,7 @@ const WRITING_SCOPES: readonly DispatchScopeChoice<WritingTokenScope>[] = [
 ];
 /** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
-  ACT_AS_YOU,
-  APPROVE,
-  SET_P0,
-  CHANGE_SETTINGS,
+  ...WRITING_SCOPES,
   READ_ONLY,
 ];
 
@@ -120,8 +117,6 @@ function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
   return DISPATCH_TOKEN_SCOPES.filter((known) => scopes?.includes(known) ?? false);
 }
 
-/** Change one choice while preserving scopes not offered. Read only excludes every writing scope
- *  except person; approve also requires person. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
@@ -234,14 +229,15 @@ export function AgentTokensSection(): ReactNode {
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
-  // Offer each explicit-only scope only after whoami confirms the caller holds it.
   const callerScopes = useQuery({
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
   });
   const offered = <Id extends DispatchTokenScope>(choices: readonly DispatchScopeChoice<Id>[]) =>
-    choices.filter(({ id }) =>
-      !(DISPATCH_EXPLICIT_ONLY_SCOPES as readonly string[]).includes(id) || callerScopes.data?.includes(id) === true
+    choices.filter(
+      ({ id }) =>
+        !(DISPATCH_EXPLICIT_ONLY_SCOPES as readonly string[]).includes(id) ||
+        callerScopes.data?.includes(id) === true
     );
   const mintScopes = offered(MINT_SCOPES);
   const writingScopes = offered(WRITING_SCOPES);

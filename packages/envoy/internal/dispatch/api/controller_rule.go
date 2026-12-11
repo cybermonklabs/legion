@@ -34,27 +34,17 @@ import (
 // p0_role.
 const controllerRoleName = "controller"
 
-// provesControllerSession reports whether caller can be any project's controller at all: its
-// credential itself proved the session it acts as (model.Actor.Proven), which only a broker token
-// does. A credential that names its session in a body or a query proves nothing.
 func provesControllerSession(caller model.Actor) bool {
 	return caller.Proven && credentialProvesSession(caller)
 }
 
-// canUseControllerRole reports whether writer may be project's controller: it proves its session,
-// and its credential names no project or names this one.
 func canUseControllerRole(writer issueWriter, project string) bool {
 	return provesControllerSession(writer.actor) &&
 		(writer.callerProject == "" || writer.callerProject == project)
 }
 
-// controllerSelect finds the binding by its project key and matches the credential's session.
 const controllerSelect = `select 1 from project_controllers where project_key = $1 and session = $2`
 
-// controllerRole returns "controller" for a proven, in-scope writer whose session matches the
-// written project's binding, and "" for every other writer. This read takes no row lock: a write it
-// admits holds the binding again before it commits (recheckPatchP0, commitSettingsWrite, or the
-// project's owner lock a create takes).
 func controllerRole(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
 	if !canUseControllerRole(writer, project) {
 		return "", nil
@@ -85,35 +75,21 @@ func queryControllerRole(ctx context.Context, q queryer, statement, project, ses
 	return controllerRoleName, nil
 }
 
-// controllerAdmission is the project and the session the controller rule admitted a request's
-// settings write for, which the request's context carries (controllerAdmissionKey) from the gate
-// that admitted it to the write that commits it (commitSettingsWrite).
 type controllerAdmission struct {
 	project, session string
 }
 
 type controllerAdmissionKey struct{}
 
-// controllerRuleRefusal is the message of the 403 OAUTH_SCOPE_REQUIRED a route that names the
-// controller rule answers a credential that lacks scope and that the rule does not admit; needer
-// names what needs the scope, as the gate's other refusals name it: "this route", or an authority
-// rule (`the member default_assignee`).
 func controllerRuleRefusal(scope, needer string) string {
 	return fmt.Sprintf("this request's credential does not hold the %s scope, which %s requires, "+
 		"and it proves no session of the registered Legion controller of the project this route writes", scope, needer)
 }
 
-// controllerRuleText is the sentence the description of every route that names the controller
-// rule ends with, so each says the rule in the same words.
 const controllerRuleText = " The project's registered Legion controller writes it without the settings scope, on a " +
 	"broker credential that proves the controller's session, for its own project alone; a controller replaced " +
 	"or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written."
 
-// admitController asks the controller rule whether caller writes the project route addresses as
-// that project's controller. It answers r with the admission on its context where it does, and a
-// request already admitted (a PATCH whose second member asks again) as it is. The project is the
-// one route's path names (routeRow.ProjectOf), read as withinProjectScope reads it; a path that
-// resolves to no project admits nothing, and the handler answers it.
 func (s *server) admitController(r *http.Request, route apiRoute, caller model.Actor) (*http.Request, bool, error) {
 	if _, admitted := r.Context().Value(controllerAdmissionKey{}).(controllerAdmission); admitted {
 		return r, true, nil

@@ -185,8 +185,6 @@ want_status() {
   [[ "$status" == "$1" ]] || fail "$2" "$3" "HTTP $status, want $1: $(body)"
 }
 
-# dev_signin SECTION: signs DEV_SIGNIN_LOGIN in at the dev sign-in route, once, the session cookie
-# kept in $work/jar, which person_send presents.
 dev_signin() {
   [[ ! -s "$work/jar" ]] || return 0
   status="$(curl -sS -o "$work/body" -w '%{http_code}' -c "$work/jar" \
@@ -737,8 +735,6 @@ component_node() {
 # Components, from the source COMPONENT_SOURCE names.
 case "$component_source" in
   fixture)
-    # An architecture source is a setting, which needs the settings scope: the person
-    # DEV_SIGNIN_LOGIN signs in holds it, and the bearer need not.
     [[ -n "$dev_login" ]] || fail R12 component \
       "COMPONENT_SOURCE=fixture adds an architecture source, a write of a setting, which needs the settings scope: set DEV_SIGNIN_LOGIN, whose person holds it"
     dev_signin R12

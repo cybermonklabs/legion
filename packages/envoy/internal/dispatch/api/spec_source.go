@@ -19,10 +19,6 @@ import (
 // from. A project names several, as it names several architecture sources, and a source stays on
 // until it is removed: every write stores enabled true, as an architecture source's does. This
 // file holds the setting alone.
-//
-// Each write appends settings.spec_source.updated with the source and its writer. Both writes are
-// writes of a setting, so each needs the settings scope, as every such write does (their
-// declarations' OAuthScopes), and neither checks a scope of its own.
 
 // putSpecSourceInput is the body of PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}.
 type putSpecSourceInput struct {

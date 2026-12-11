@@ -128,8 +128,6 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 				if actor.Credential.Holds(scope) {
 					continue
 				}
-				// A rule that names the controller rule admits the project's controller in place
-				// of the scope; the project check has run, so the project the row writes is known.
 				if rule.Alternative == controllerRule {
 					admitted, ok, err := s.admitController(r, route, actor)
 					if err != nil {

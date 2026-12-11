@@ -21,13 +21,6 @@ import (
 // which is then the session's role only on a credential that proves the session, and no role on
 // any other.
 //
-// Both writes are writes of a setting, so each needs the settings scope, as every such write does:
-// PUT and DELETE /api/v1/projects/{key}/proven-sessions declare it (their declarations'
-// OAuthScopes), and PATCH /api/v2/projects/{key} needs it for proven_sessions by the row's
-// authority rule, whatever its value. No credential the deployment configured holds that scope,
-// so no machine turns the setting on or off. Turning it off records the person a person's own
-// credential acts for, and any other writer as requireActor records it (settingsWriter).
-//
 // Turning it on before the project's daemon writes with a credential that proves its session
 // stops every architect write and every role-holder publication on the shared token, and stores
 // every result recorded on the shared token with no role, until a person turns it off. That costs
