@@ -365,7 +365,8 @@ func keyedMethod(route apiRoute) bool {
 // table holds only its hash. The request is released as a 5xx's is, so a write it committed answers
 // a repeat with 409 KEY_COMMITTED - made, and not shown again - and one it did not runs again.
 var answerHoldsSecret = map[string]bool{
-	http.MethodPost + " /api/v1/me/agent-tokens": true,
+	http.MethodPost + " /api/v1/me/agent-tokens":              true,
+	http.MethodPost + " /api/v2/members/{email}/passkey-link": true,
 }
 
 // requestKeyClaim is a keyed request's hold on its key: whose key, which key, and the attempt that

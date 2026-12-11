@@ -153,26 +153,9 @@ func accessTourRegistered(t *testing.T, tour *routeTour) string {
 	return email
 }
 
-// passkeyLinkNotInvited is the code a passkey link for an email nothing invites is refused with,
-// found in apicode's declared list by its /api/v2 name: the zero Code while the list declares none.
-var passkeyLinkNotInvited = declaredV2Code("PASSKEY_LINK_NOT_INVITED")
-
-// declaredV2Code is the code apicode declares under the /api/v2 name name, or the zero Code.
-func declaredV2Code(name string) apicode.Code {
-	for _, code := range apicode.All() {
-		if code.Name() == name {
-			return code
-		}
-	}
-	return apicode.Code{}
-}
-
 // accessTourUninvited is a tourRefusal's change that names in the path an address nothing invites.
 func accessTourUninvited(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
-	if passkeyLinkNotInvited.IsZero() {
-		t.Fatal("apicode declares no /api/v2 code PASSKEY_LINK_NOT_INVITED, the refusal of a passkey link for an email nothing invites")
-	}
 	return refusalPath("email", uuid.NewString()+"@outside.example")(t, tour, request)
 }
 

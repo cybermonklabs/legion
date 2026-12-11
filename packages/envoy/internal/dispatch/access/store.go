@@ -583,6 +583,10 @@ func readProject(ctx context.Context, q Querier, key, where string, args ...any)
 	if err != nil {
 		return model.ProjectAccess{}, fmt.Errorf("read the access of project %s: %w", key, err)
 	}
+	access.Passkeys, err = store.CountsByEmail(ctx, q, access.People)
+	if err != nil {
+		return model.ProjectAccess{}, err
+	}
 	return access, nil
 }
 

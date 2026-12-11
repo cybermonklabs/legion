@@ -388,7 +388,7 @@ func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore, 
 // DISPATCH_SIGNING_KEY and confirmed by nobody. Dev sign-in has no issuer either and keeps its
 // cookie: it mints that cookie itself. That case is read from boot, which says what the
 // deployment configured, and not from signIn.
-func requestIdentityFor(boot bootConfig, rule identity.SignInRule, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) (identity.Identity, error) {
+func requestIdentityFor(boot bootConfig, rule identity.SignInRule, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow, passkeys identity.PasskeyConfirmer) (identity.Identity, error) {
 	if boot.IdentityHeader != "" {
 		return identity.HeaderIdentity{People: people}, nil
 	}
@@ -408,7 +408,7 @@ func requestIdentityFor(boot bootConfig, rule identity.SignInRule, signingKey au
 	}
 	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: rule}
+		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: rule, Passkeys: passkeys}
 	}
 	return cookieIdentity, nil
 }

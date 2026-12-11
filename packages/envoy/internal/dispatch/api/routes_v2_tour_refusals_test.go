@@ -80,7 +80,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"POST /api/v2/members/{email}/passkey-link": {
 		{Name: "not an administrator", Change: accessTourOtherPerson, Code: apicode.AdminRequired},
-		{Name: "an email nothing invites", Change: accessTourUninvited, Code: passkeyLinkNotInvited},
+		{Name: "an email nothing invites", Change: accessTourUninvited, Code: apicode.PasskeyLinkNotInvited},
 	},
 	"DELETE /api/v2/members/{email}/passkeys": {
 		{Name: "not an administrator", Change: accessTourOtherPerson, Code: apicode.AdminRequired},

@@ -86,7 +86,7 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 	if err != nil {
 		return fmt.Errorf("build the memory seed sign-in rule: %w", err)
 	}
-	identity, err := requestIdentityFor(boot, rule, signingKey, people, sessions, nil)
+	identity, err := requestIdentityFor(boot, rule, signingKey, people, sessions, nil, nil)
 	if err != nil {
 		return fmt.Errorf("build the memory seed request identity: %w", err)
 	}

@@ -150,6 +150,12 @@ func namesAStoredObject(route apiRoute, wildcard string) bool {
 	// A PUT of a member's {email} registers a missing person.
 	case wildcard == "email" && route.Method == http.MethodPut && route.Pattern == "/api/v2/members/{email}":
 		return false
+	// A link needs an invitation, not a people row; an uninvited email is a 409.
+	case wildcard == "email" && route.Method == http.MethodPost && route.Pattern == "/api/v2/members/{email}/passkey-link":
+		return false
+	// Deleting passkeys is idempotent even when the email holds none.
+	case wildcard == "email" && route.Method == http.MethodDelete && route.Pattern == "/api/v2/members/{email}/passkeys":
+		return false
 	// A PUT of a project access person's {email} grants access without a people row.
 	case wildcard == "email" && route.Method == http.MethodPut && route.Pattern == "/api/v2/projects/{key}/access/persons/{email}":
 		return false

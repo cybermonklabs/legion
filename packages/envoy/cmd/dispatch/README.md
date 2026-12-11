@@ -1910,6 +1910,41 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   It is answered as any failed read of the caller is: `500 IDENTITY_ERROR` on `/auth/whoami`, a `500` on an API route that needs a caller, and the no-credential answer on a route that needs none.
   The sessions, refresh token and confirmation stay, so the next request checks again.
 
+- An invited email outside the Workspace can also sign in with a discoverable passkey, without a Google account.
+  An admin makes a single-use link at `POST /api/v2/members/{email}/passkey-link`, and gives it to the person.
+  It is `<DISPATCH_SERVER_URL>/enroll#<token>`, from the canonical address even when made at a served address.
+  The fragment holds 32 random bytes in unpadded base64url, and only their SHA-256 is stored.
+  The link lapses seven days after it is made, works once, and a new link ends every unused link of that email.
+  Enrollment and sign-in both require a standing invitation and refuse Workspace addresses.
+  Both settle the member exactly as an invited Google sign-in does: limited unless an admin registered the email with a chosen kind.
+  A passkey and a Google account of one email are the same member, with the same projects and agent tokens.
+  Each canonical or served origin has its own relying party, named by that origin's host, so a passkey enrolled at one address signs in only there.
+
+- Passkey sign-in has no setting and the four `/auth/passkey/*` routes are mounted in every deployment.
+  They run only where the boot's request identity is `CookieIdentity`: Google under a domain, Google under a Cognito group, or dev sign-in.
+  Header identity, IAP and no browser sign-in answer all four `503 SIGNIN_UNCONFIGURED` before the former-address check, origin check, begin bound or any cookie, database read or write.
+  No such identity reads a passkey's session cookie as a fallback.
+  A former address answers `404` and a request from another page origin answers `403 ORIGIN_REFUSED`.
+  Each begin is bounded per caller address in each process: ten at once, then one a second; IPv6 addresses share their /64.
+  Past the bound it answers `429 PASSKEY_RATE_LIMITED` with `Retry-After: 1` and no cookie.
+  The limiter remembers at most 10,000 addresses, forgets idle refilled buckets, and serves a new address without remembering it while full.
+  Finishes take no begin bound.
+  A ceremony's state travels for five minutes in the signed, HttpOnly, SameSite Strict, host-only `__Host-dispatch_passkey_ceremony` cookie, named `dispatch_passkey_ceremony` under `DISPATCH_INSECURE_COOKIE`.
+  Its finish clears it before reading it, and a used challenge is also recorded in Postgres so another process cannot finish it twice.
+
+- A passkey-only session's hourly recheck reads the same invitations as an invited Google sign-in and renews `passkey_accounts.confirmed_at`.
+  An email no longer invited, or now on a Workspace domain, loses its passkeys and unused links and has its confirmation cleared and browser sessions ended.
+  A failed invitation read ends nothing.
+  The maintenance pass also rechecks accounts that still hold a passkey and whose confirmation is absent or at least an hour old, so a person with no session loses their passkeys too.
+  It renews an account still invited and outside the Workspace, and logs a failed read without ending or renewing that account.
+  An account with no passkeys is not swept again.
+  `DELETE /api/v2/members/{email}/passkeys` lets an admin delete the keys and clear the confirmation immediately, with `204` even when neither exists.
+  A deletion or an end advances the person's session generation only when it deleted a key or cleared a confirmation, in that same transaction, ending every browser session of the email, a Google one included.
+  Each finish signs only the generation it captured in its write transaction, and confirms that generation and its account still stand before issuing the cookie.
+  A later enrollment cannot revive that old generation.
+  Google refresh tokens and Google's account columns remain Google's, and a row holding a Google refresh token keeps the Google recheck.
+  While a release rolls, an older build answers a passkey-only person's session `401` until every process carries this path.
+
 - A person is their email, so an address passed from one account to another is one person.
   In domain mode `people.sub` records the Google account (`sub`, never reused) that last signed in to the address:
   a sign-in under another `sub` ends every session of the address in the transaction that records the new one (a failed revoke records nothing, so the retry revokes again), logged `msg="dispatch: a sign-in under another Google account ended every session of the address"` at WARN with the email, and the hourly confirmation ends them when the refreshed token's `sub` is not the recorded one.
@@ -8695,6 +8730,67 @@ Each item below names a path with its method and identity, then its purpose.
   `500 SIGNIN_RECORD_FAILED` when recording the person fails, including a failed invitation read in that transaction or a bucket failure;
   `500 SESSION_FAILED` when the session generation cannot be recorded;
   `409 SIGNIN_SUPERSEDED` and no cookie when, under a domain, another account signed in to the address between this sign-in's record and its cookie.
+
+- `/auth/passkey/register/begin` (POST; none), body `{token}`
+
+  Read the link's fragment without spending it; answer `200 {publicKey, email}` and the ceremony cookie.
+  The creation options require a resident credential and user verification, request no attestation and exclude the email's existing credentials.
+
+- `/auth/passkey/register/finish` (POST; ceremony cookie), body the browser's `PublicKeyCredential.toJSON()` from `create`
+
+  Verify the challenge, origin, relying party and user verification; enroll the passkey, spend the link and sign the member in.
+  Answer `200 {login}` and the ordinary session cookie at the generation captured by the finish.
+
+- `/auth/passkey/login/begin` (POST; none), body `{}` or empty
+
+  Answer `200 {publicKey}` and the ceremony cookie.
+  The options require user verification and name the request origin's host as `rpId`, with no email or `allowCredentials`.
+
+- `/auth/passkey/login/finish` (POST; ceremony cookie), body the browser's `PublicKeyCredential.toJSON()` from `get`
+
+  Consume the challenge, verify the credential and its user handle and counter, read the invitation and sign its member in.
+  Answer `200 {login}` and the ordinary session cookie at the captured generation.
+
+The four ceremonies use the deployment, former-address, origin and begin gates described under Identity.
+Their refusal bodies are the ordinary `{code, error}`:
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 503 | `SIGNIN_UNCONFIGURED` | The deployment does not use cookie identity; no cookie or row is written. |
+| 403 | `ORIGIN_REFUSED` | `Origin` is not the request's own origin, or neither it nor `Sec-Fetch-Site: same-origin` is present. |
+| 429 | `PASSKEY_RATE_LIMITED` | A begin is past its caller address's bound; carries `Retry-After`. |
+| 404 | `INVITATION_UNKNOWN` | The link token is malformed, unknown or ended by a newer link. |
+| 410 | `INVITATION_USED` | The link already enrolled a passkey. |
+| 410 | `INVITATION_EXPIRED` | The link's seven days have passed. |
+| 403 | `INVITATION_NOT_LISTED` | Nothing invites the enrollment's email any more. |
+| 403 | `NOT_LISTED` | Nothing invites the sign-in's email; its passkey sign-in is ended. |
+| 403 | `WORKSPACE_ADDRESS` | The email is a Workspace address, which signs in with Google alone. |
+| 503 | `MEMBERSHIP_UNREADABLE` | The invitation could not be read; nothing is ended. |
+| 401 | `PASSKEY_UNKNOWN` | The credential is unknown or deleted. |
+| 401 | `PASSKEY_SIGN_COUNT` | The signature count did not advance, unless both counts are zero. |
+| 400 | `CEREMONY_EXPIRED` | The ceremony cookie is missing, invalid, lapsed or used, or another enrollment established a different handle first. |
+| 400 | `PASSKEY_REFUSED` | The body is malformed or WebAuthn verification failed. |
+| 409 | `SIGNIN_SUPERSEDED` | The finish's generation or confirmation no longer stands; no session cookie is set. |
+| 500 | `PASSKEY_ERROR` | The ceremony could not be started or completed. |
+| 500 | `SESSION_FAILED` | The finish's session confirmation could not be read; no session cookie is set. |
+
+`400 FORWARDED_FOR_INVALID` is the outer router's refusal of a trusted proxy header that names no trustworthy caller address, as on every route.
+
+- `/api/v2/members/{email}/passkey-link` (POST; admin, person and approve scopes, deployment scope)
+
+  Answer `201 {link, expires_at}` for an invited email outside the Workspace; replace its unused links in one system-pool transaction.
+  The answer holds a credential and no Idempotency-Key keeps it: a repeat answers `409 KEY_COMMITTED` with no link.
+  A Workspace address is `409 PASSKEY_LINK_WORKSPACE_EMAIL`; an uninvited email is `409 PASSKEY_LINK_NOT_INVITED`.
+  No credential is `401 NO_IDENTITY`; a non-admin, a project's owner included, is `403 ADMIN_REQUIRED`; a token without the scopes is `403 OAUTH_SCOPE_REQUIRED`.
+  A project-scoped token is refused, and a box sign-in's approve token is `403 BROWSER_SIGN_IN_REQUIRED`.
+
+- `/api/v2/members/{email}/passkeys` (DELETE; admin, person and approve scopes, deployment scope)
+
+  Delete the email's passkeys, clear its confirmation and end its browser sessions in one transaction when either existed.
+  Answer `204`, also when nothing exists.
+  It has the same credential, admin and scope gates as the link route, but creates no credential.
+  Both admin routes refuse an invalid email `400 MEMBER_INPUT`, and answer in every deployment mode.
+  Member lists in both API versions carry each member's integer `passkeys`; project access answers carry `passkeys`, an object from every directly listed email to its count, zero included.
 
 - `/auth/logout` (POST; cookie or trusted header)
 

@@ -297,6 +297,7 @@ type Member struct {
 	Email      string `json:"email"`
 	MemberKind string `json:"member_kind" enum:"full,limited"`
 	SignedIn   bool   `json:"signed_in"`
+	Passkeys   int    `json:"passkeys"`
 }
 
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
@@ -615,6 +616,8 @@ type ProjectAccess struct {
 	Visibility string   `json:"visibility" enum:"public,private"`
 	People     []string `json:"people"`
 	Groups     []string `json:"groups"`
+	// Passkeys counts each directly listed person's credentials, including zero.
+	Passkeys map[string]int `json:"passkeys"`
 	// SlackChannels are the Slack channel ids the project's credentials may post to, at most 16,
 	// sorted, always present and [] for none. Its owner names them. The secrets broker reads a
 	// private project's channels to release the Legion Slack bot token to its credentials for those

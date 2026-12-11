@@ -476,7 +476,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		return nil, err
 	}
 	built.SignInRule = rule
-	built.Identity, err = requestIdentityFor(boot, rule, built.SigningKey, built.People, built.Sessions, built.SignIn)
+	built.Identity, err = requestIdentityFor(boot, rule, built.SigningKey, built.People, built.Sessions, built.SignIn, nil)
 	if err != nil {
 		return nil, err
 	}

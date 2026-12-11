@@ -85,6 +85,23 @@ func newHostOrigins(serverURL string, served, former []string) (hostOrigins, err
 	return table, nil
 }
 
+// PasskeyOrigins is the canonical and served origins as the router answers them, with no
+// former address. Boot builds its relying parties from this table too: a ServerURL's base
+// path or trailing slashes belong to links, never to a WebAuthn origin.
+func PasskeyOrigins(serverURL string, served []string) ([]string, error) {
+	table, err := newHostOrigins(serverURL, served, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(table.origins) != 0 {
+		return table.origins, nil
+	}
+	if table.canonical == "" {
+		return nil, nil
+	}
+	return []string{table.canonical}, nil
+}
+
 // tableOrigins is each of entries, the list name names, as weborigin.Parse reads it.
 func tableOrigins(name string, entries []string) ([]tableOrigin, error) {
 	origins := make([]tableOrigin, 0, len(entries))

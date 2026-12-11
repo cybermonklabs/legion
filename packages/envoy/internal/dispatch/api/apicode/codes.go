@@ -598,6 +598,12 @@ var (
 	ForwardedForInvalid = both("FORWARDED_FOR_INVALID", http.StatusBadRequest)
 )
 
+// The administrator's passkey routes are served only in /api/v2.
+var (
+	PasskeyLinkNotInvited     = v2Only("PASSKEY_LINK_NOT_INVITED", http.StatusConflict)
+	PasskeyLinkWorkspaceEmail = v2Only("PASSKEY_LINK_WORKSPACE_EMAIL", http.StatusConflict)
+)
+
 // The codes of a person's Rewrite and Define (the api package's ask_rewrite.go, definitions.go and
 // reader_words.go) and of the test model hook (test_model.go). Each of their routes is a row served
 // at /api/v1 and /api/v2 by one declaration, so each code answers alike in both versions.

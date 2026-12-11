@@ -28,6 +28,140 @@ export interface AuthenticatedUser {
   readonly event_head: string;
 }
 
+/**
+ * The four unauthenticated, plain JSON passkey ceremonies under `/auth/passkey/`, outside the
+ * API route table and its keyed writes. Buffers use unpadded base64url, as WebAuthn's
+ * `PublicKeyCredential.toJSON()` writes them. Begins set a signed ceremony cookie; finishes
+ * consume it and answer the signed-in person with the ordinary session cookie.
+ */
+export interface PasskeyEnrollmentStart {
+  /** The single-use link's fragment: 32 random bytes in unpadded base64url. */
+  readonly token: string;
+}
+
+/** One credential an options list names, by its id. */
+export interface PasskeyCredentialDescriptor {
+  readonly type: "public-key";
+  readonly id: string;
+  readonly transports?: readonly string[];
+}
+
+/** go-webauthn's `protocol.CredentialCreation`, before the browser decodes its buffers. */
+export interface PasskeyCreationOptions {
+  readonly publicKey: {
+    readonly rp: { readonly id?: string; readonly name: string };
+    readonly user: { readonly id: string; readonly name: string; readonly displayName: string };
+    readonly challenge: string;
+    readonly pubKeyCredParams: readonly { readonly type: "public-key"; readonly alg: number }[];
+    readonly timeout?: number;
+    readonly excludeCredentials?: readonly PasskeyCredentialDescriptor[];
+    readonly authenticatorSelection?: {
+      readonly authenticatorAttachment?: string;
+      readonly requireResidentKey?: boolean;
+      readonly residentKey?: string;
+      readonly userVerification?: string;
+    };
+    readonly hints?: readonly string[];
+    readonly attestation?: string;
+    readonly extensions?: Readonly<Record<string, unknown>>;
+  };
+}
+
+/** `POST /auth/passkey/register/begin`: creation options and the invited email. */
+export interface PasskeyEnrollmentOptions extends PasskeyCreationOptions {
+  readonly email: string;
+}
+
+/** `POST /auth/passkey/login/begin`: discoverable request options, naming no credential. */
+export interface PasskeyRequestOptions {
+  readonly publicKey: {
+    readonly challenge: string;
+    readonly timeout?: number;
+    readonly rpId?: string;
+    readonly allowCredentials?: readonly PasskeyCredentialDescriptor[];
+    readonly userVerification?: string;
+    readonly hints?: readonly string[];
+    readonly extensions?: Readonly<Record<string, unknown>>;
+  };
+}
+
+/** The common fields of a browser's `PublicKeyCredential.toJSON()`. */
+interface PasskeyCredentialJSON {
+  readonly id: string;
+  readonly rawId: string;
+  readonly type: "public-key";
+  readonly authenticatorAttachment?: string;
+  readonly clientExtensionResults: Readonly<Record<string, unknown>>;
+}
+
+/** `POST /auth/passkey/register/finish`: what `navigator.credentials.create` made. */
+export interface PasskeyRegistration extends PasskeyCredentialJSON {
+  readonly response: {
+    readonly clientDataJSON: string;
+    readonly attestationObject: string;
+    readonly transports?: readonly string[];
+  };
+}
+
+/** `POST /auth/passkey/login/finish`: what `navigator.credentials.get` made. */
+export interface PasskeyAssertion extends PasskeyCredentialJSON {
+  readonly response: {
+    readonly clientDataJSON: string;
+    readonly authenticatorData: string;
+    readonly signature: string;
+    readonly userHandle?: string;
+  };
+}
+
+/** Either finish's answer, with the person's ordinary session cookie beside it. */
+export interface PasskeySignedIn {
+  readonly login: string;
+}
+
+/**
+ * The ceremonies' `{code, error}` refusals:
+ * - `SIGNIN_UNCONFIGURED` (503): this deployment's request identity is not CookieIdentity.
+ * - `ORIGIN_REFUSED` (403): the request did not come from a page of its own origin.
+ * - `INVITATION_UNKNOWN` (404): the token is malformed, unknown or ended by a newer link.
+ * - `INVITATION_USED` (410): the link already enrolled a passkey.
+ * - `INVITATION_EXPIRED` (410): seven days have passed since the link was made.
+ * - `INVITATION_NOT_LISTED` (403): nothing invites the enrollment's email any more.
+ * - `NOT_LISTED` (403): nothing invites the passkey's email; its passkey sign-in is ended.
+ * - `WORKSPACE_ADDRESS` (403): this address signs in through Workspace Google alone.
+ * - `MEMBERSHIP_UNREADABLE` (503): the invitation could not be read; nothing is ended.
+ * - `PASSKEY_UNKNOWN` (401): Dispatch holds no such credential, or an admin deleted it.
+ * - `PASSKEY_SIGN_COUNT` (401): the authenticator's nonzero counter did not advance.
+ * - `CEREMONY_EXPIRED` (400): the cookie is absent, invalid, lapsed or used, or another
+ *   enrollment established a different user handle first.
+ * - `PASSKEY_REFUSED` (400): the credential or its answer did not verify.
+ * - `SIGNIN_SUPERSEDED` (409): the finish's captured session no longer stands; no cookie is set.
+ * - `PASSKEY_RATE_LIMITED` (429): the caller's begins are past their per-process bound.
+ * - `FORWARDED_FOR_INVALID` (400): a trusted proxy's header names no trustworthy caller address.
+ * - `PASSKEY_ERROR` or `SESSION_FAILED` (500): the ceremony or its session could not be recorded.
+ */
+export const PASSKEY_REFUSALS = [
+  "SIGNIN_UNCONFIGURED",
+  "ORIGIN_REFUSED",
+  "INVITATION_UNKNOWN",
+  "INVITATION_USED",
+  "INVITATION_EXPIRED",
+  "INVITATION_NOT_LISTED",
+  "NOT_LISTED",
+  "WORKSPACE_ADDRESS",
+  "MEMBERSHIP_UNREADABLE",
+  "PASSKEY_UNKNOWN",
+  "PASSKEY_SIGN_COUNT",
+  "CEREMONY_EXPIRED",
+  "PASSKEY_REFUSED",
+  "SIGNIN_SUPERSEDED",
+  "PASSKEY_RATE_LIMITED",
+  "FORWARDED_FOR_INVALID",
+  "PASSKEY_ERROR",
+  "SESSION_FAILED",
+] as const;
+
+export type PasskeyRefusal = (typeof PASSKEY_REFUSALS)[number];
+
 /** GET /api/v1/whoami: a person by lowercase email (`login`), or an agent with its personal
  *  token's owner (a lowercase email) — null under the shared token or a verified service token —
  *  and that service token's subject (`service`), or for a broker-issued token naming no person the

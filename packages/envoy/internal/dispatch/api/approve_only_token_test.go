@@ -180,6 +180,7 @@ func TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer(t *testing.
 	accessManagement := []string{
 		"PUT /access-groups/{name}", "DELETE /access-groups/{name}",
 		"GET /members", "PUT /members/{email}", "DELETE /members/{email}",
+		"POST /members/{email}/passkey-link", "DELETE /members/{email}/passkeys",
 		"PATCH /projects/{key}/access", "PUT /projects/{key}/access",
 		"PUT /projects/{key}/access/groups/{name}", "DELETE /projects/{key}/access/groups/{name}",
 		"PUT /projects/{key}/access/people/{email}", "DELETE /projects/{key}/access/people/{email}",

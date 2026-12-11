@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // passkeyLimitOrigin is the canonical origin of the router the begin bound's rows send to.
@@ -23,9 +25,15 @@ const passkeyLimitOrigin = "http://dispatch.test"
 // the step that moves the clock a second.
 func TestPasskeyBeginsAnswer429PastTheirBound(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
+	passkeys, err := identity.NewPasskeys([]string{passkeyLimitOrigin}, store.NewPgPasskeys(database.Pool), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sessions := &memorySessionStore{generations: map[string]int64{}}
 	handler, ctx := newTestRouterWith(t, func(options *AppContextOptions) {
 		options.Sessions = sessions
+		options.Passkeys = passkeys
 		options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 		options.ServerURL = passkeyLimitOrigin
 		options.InsecureCookie = true
@@ -77,7 +85,10 @@ func TestPasskeyBeginsAnswer429PastTheirBound(t *testing.T) {
 	})
 
 	t.Run("another_address_is_served", func(t *testing.T) {
-		within(t, "a begin from another address", send(loginBegin, "198.51.100.8:40001"))
+		response := send(loginBegin, "198.51.100.8:40001")
+		if response.Code != http.StatusOK {
+			t.Fatalf("a begin from another address answered %d %s, want 200", response.Code, response.Body.String())
+		}
 	})
 
 	t.Run("one_IPv6_slash64_shares_a_bound", func(t *testing.T) {

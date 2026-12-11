@@ -233,14 +233,8 @@ func (p *PgPasskeys) EnrollTx(ctx context.Context, tx pgx.Tx, ceremony UsedCerem
 	if err != nil {
 		return 0, err
 	}
-	if !found {
-		if _, err := tx.Exec(ctx, `insert into passkey_accounts (email, user_handle) values ($1, $2)`,
-			login, credential.UserHandle); err != nil {
-			return 0, fmt.Errorf("record the person's passkey handle: %w", err)
-		}
-	} else if !bytes.Equal(account.UserHandle, credential.UserHandle) {
-		return 0, ErrEnrollmentSuperseded
-	}
+	// A consumed link stays used even when another tab proposed a different first handle.
+	// Judge it under lock before establishing the handle or refusing a superseded enrollment.
 	link, err := readPasskeyLink(ctx, tx, tokenHash, "for update")
 	if err != nil {
 		return 0, err
@@ -250,6 +244,14 @@ func (p *PgPasskeys) EnrollTx(ctx context.Context, tx pgx.Tx, ceremony UsedCerem
 	}
 	if err := link.Refusal(); err != nil {
 		return 0, err
+	}
+	if !found {
+		if _, err := tx.Exec(ctx, `insert into passkey_accounts (email, user_handle) values ($1, $2)`,
+			login, credential.UserHandle); err != nil {
+			return 0, fmt.Errorf("record the person's passkey handle: %w", err)
+		}
+	} else if !bytes.Equal(account.UserHandle, credential.UserHandle) {
+		return 0, ErrEnrollmentSuperseded
 	}
 	if _, err := tx.Exec(ctx, `insert into passkeys (credential_id, email, user_handle, public_key, sign_count, aaguid, transports, flags)
 		values ($1, $2, $3, $4, $5, $6, $7, $8)`, credential.ID, login, credential.UserHandle, credential.PublicKey,

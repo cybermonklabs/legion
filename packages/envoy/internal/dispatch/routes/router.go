@@ -84,6 +84,8 @@ type AppContext struct {
 	// server, whose /auth/start and /auth/callback answer 503.
 	SignIn     *oidc.CodeFlow
 	SignInRule identity.SignInRule
+	// Passkeys runs the ceremonies over the system store and the invited-member settlement.
+	Passkeys *identity.Passkeys
 	// InsecureCookie drops the Secure attribute from every cookie the router sets, for browsers
 	// reaching Dispatch over plain http (cmd/dispatch: DISPATCH_INSECURE_COOKIE).
 	InsecureCookie bool
@@ -155,6 +157,7 @@ type AppContextOptions struct {
 	Identity    identity.Identity
 	SignIn      *oidc.CodeFlow
 	SignInRule  identity.SignInRule
+	Passkeys    *identity.Passkeys
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
 	// Admins are the administrator emails from DISPATCH_ADMINS. See api.Deps.
@@ -440,6 +443,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Store:             opts.System,
 		SignIn:            opts.SignIn,
 		SignInRule:        opts.SignInRule,
+		Passkeys:          opts.Passkeys,
 		InsecureCookie:    opts.InsecureCookie,
 		devSignInHost:     devSignInHost,
 		devSignInOrigin:   devSignInOrigin,
@@ -542,16 +546,23 @@ type router struct {
 	// cspReportRate is the one limit of the reports POST /api/csp-reports takes from every caller
 	// of the process, cspReportsPerSecond with a burst of cspReportBurst (takeCSPReports).
 	cspReportRate *rate.Limiter
+	// cookieIdentity is decided from boot's concrete request identity, not from its issuer:
+	// dev sign-in serves ceremonies without an issuer; IAP and header identity never do.
+	cookieIdentity bool
+	passkeyBegins  *passkeyBeginLimiter
 }
 
 // newRouter is the router mount serves ctx with: its caches empty and its report limit full.
 func newRouter(ctx *AppContext) *router {
+	_, cookieIdentity := ctx.Identity.(identity.CookieIdentity)
 	return &router{
-		ctx:           ctx,
-		retainedHeld:  semaphore.NewWeighted(maxRetainedBytesHeld),
-		assets:        newAssetCache(maxCachedAssetBytes),
-		pagePolicies:  pagePolicies{byTag: make(map[string]string)},
-		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
+		ctx:            ctx,
+		retainedHeld:   semaphore.NewWeighted(maxRetainedBytesHeld),
+		assets:         newAssetCache(maxCachedAssetBytes),
+		pagePolicies:   pagePolicies{byTag: make(map[string]string)},
+		cspReportRate:  rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
+		cookieIdentity: cookieIdentity,
+		passkeyBegins:  newPasskeyBeginLimiter(),
 	}
 }
 
@@ -598,6 +609,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
 	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
+	r.mountPasskeys(mux)
 	mux.HandleFunc("POST "+cspReportsRoute, accesslog.HandlerFunc(cspReportsRoute, r.takeCSPReports))
 	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are. It is no row
@@ -786,6 +798,24 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 			writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
 			return false
 		}
+	}
+	w.Header().Add("Set-Cookie", auth.IssueSessionCookie(email, generation, r.ctx.SigningKey, !r.ctx.InsecureCookie))
+	return true
+}
+
+// issuePasskeySession signs only the generation the finish captured under its account lock.
+// A deletion or an end clears the confirmation and advances that generation atomically, so
+// even a later enrollment cannot give the old finish a live cookie.
+func (r *router) issuePasskeySession(w http.ResponseWriter, req *http.Request, email string, generation int64) bool {
+	stands, err := r.ctx.Passkeys.Store().SessionStands(req.Context(), email, generation)
+	if err != nil {
+		slog.Error("dispatch: read the passkey session's confirmation failed", "email", email, "error", err)
+		writeCodeError(w, http.StatusInternalServerError, "read the passkey session's confirmation", codeSessionFailed)
+		return false
+	}
+	if !stands {
+		writeCodeError(w, http.StatusConflict, "the passkey sign-in ended meanwhile; start again", "SIGNIN_SUPERSEDED")
+		return false
 	}
 	w.Header().Add("Set-Cookie", auth.IssueSessionCookie(email, generation, r.ctx.SigningKey, !r.ctx.InsecureCookie))
 	return true
@@ -1475,6 +1505,12 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // (takeCSPReports).
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// Ceremonies check their deployment mode before their own former-address and origin
+		// gates, even when a browser presents a cookie or an IAP assertion.
+		if isPasskeyCeremony(req) {
+			next.ServeHTTP(w, req)
+			return
+		}
 		// The method and the headers are read before any cookie is parsed, as most requests are
 		// safe ones that open no document socket.
 		docSocket := opensDocumentSocket(req)
