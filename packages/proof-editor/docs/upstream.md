@@ -90,11 +90,16 @@ The whole document is deleted first, and the text goes in at the caret in the em
 The browser still makes a one-line edit at a caret or inside one text block.
 `tests/whole-text-input.test.ts`'s `"Zed"` and `"**Zed**" inserted <selection> replaces it as the same keys typed one by one do, each inserted character typed` rows hold the text, live marks, authorship and caret, and its `one Undo after Zed inserted over the whole document gives the document back, with <kind> Undo` rows hold both undo managers.
 
-`src/authored-tracker.ts` follows the current text of a composition begun over a selection, from each `compositionupdate`, and marks exactly that text at the composition's mapped start where a read leaves it in one text block.
-So letters shared with the selected content still belong to the person composing, even where ProseMirror's diff reads only the middle as new text.
-`tests/whole-text-input.test.ts`'s `Alo over the whole document composed in one update leaves every composed character the typist's` and `pa over pha inside Alpha composed in one update leaves every composed character the typist's` fail where the tracker marks only the diff's new range.
+A composition that starts over the whole document while ProseMirror composes nothing starts at a caret too: `src/whole-text-input.ts` deletes the document at `compositionstart`, before ProseMirror's own handler, which deletes a selection across text blocks there but takes the page's reading of the whole document, a text selection, in its place and deletes nothing.
+The composition then goes on in the one empty paragraph the deletion leaves, and the deletion stands whatever the composition does next, so a composition cancelled after it leaves that paragraph empty.
+`tests/whole-text-input.test.ts`'s `a composition of Alo over the whole document starts at a caret in one empty paragraph and leaves one paragraph Alo, each composed character typed` and `Alo over the whole document composed one character more at each update leaves every composed character the typist's` rows fail without that deletion.
+
+`src/authored-tracker.ts` follows the current text of a composition begun over a selection that still stands once the composition starts, from each `compositionupdate`, and marks exactly that text at the composition's mapped start where a read leaves it in one text block.
+So letters shared with the selected content still belong to the person composing, even where ProseMirror's diff reads only part of the composition as new text.
+`tests/whole-text-input.test.ts`'s `pa over pha inside Alpha composed in one update leaves every composed character the typist's` fails where the tracker marks only the diff's new range.
+A composition over a selection across text blocks, or over the whole document, is not followed past its start: ProseMirror deletes the first, and `src/whole-text-input.ts` the second, at `compositionstart`, a change that is no read of the composition, and the composition goes on at a caret, where each read of one text node reaches `handleTextInput`.
 The tracker stops following a composition at a `compositionupdate` whose text holds a line break, at a restart (a `compositionstart` while ProseMirror still composes, or a `compositionupdate` while it does not), and at any change of the document that is not a read of the composition.
-`tests/whole-text-input.test.ts`'s `a composition over the whole document whose first update holds a line break, which the page <how>, marks no character` and `a composition over the whole document whose later update holds a line break, which the page <how>` rows hold the stop at a line break, and its `a composition of Zed over the whole document that a write of the page meets before its first read marks no character, as before` row holds the stop at a change that is not a read.
+`tests/whole-text-input.test.ts`'s `a composition over pha inside Alpha whose first update holds a line break, which the page <how>, marks no character` and `a composition over pha inside Alpha whose later update holds a line break, which the page <how>` rows hold the stop at a line break, and its `a composition of pa over pha inside Alpha that a write of the page meets before its first read marks only what handleTextInput reads, as before` row holds the stop at a change that is not a read; each starts over `pha` inside `Alpha`, a selection inside one text block, which the tracker follows.
 Its restart rows, which the patch table names, hold none of the tracker's stops: they start at a caret, where the tracker follows no composition, and read the marks other than authorship, so they hold the input-rule patch.
 
 The tracker also records the data of a one-line `beforeinput` of `insertText` over a non-empty selection inside one text block, without preventing the browser's edit.
@@ -103,7 +108,8 @@ It marks that full text where the DOM read leaves it at the selection's mapped s
 An insert at a caret, a paste and a composition never take this path.
 
 Firefox can deliver a one-piece browser insert as `compositionstart`, `compositionupdate`, `beforeinput` of `insertCompositionText`, `compositionend`, then `input`.
-That edit never takes the `insertText` takeover; the composition's full-text path supplies its authorship and the input rules run at its end.
+That edit never takes the `insertText` takeover, and the input rules run at its end.
+Over a cross-block selection or the whole document, the selection goes at `compositionstart`, so the edit is read at a caret and marked through `handleTextInput`; over a selection inside one block, the composition's full-text path supplies its authorship.
 `tests/whole-text-input.test.ts`'s `<words> inserted as Firefox's composition <selection> marks every inserted character` rows cover the cross-block and whole-document selections, and its `pa inserted as Firefox's composition over pha inside Alpha marks both characters` row covers a selection inside one block.
 
 `src/caret-on-focus.ts` is legion's own module, not a patch.

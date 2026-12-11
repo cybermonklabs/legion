@@ -44,6 +44,17 @@ import { lineFeedText } from "./line-feeds";
  * replace across blocks, which ProseMirror offers no `handleTextInput` (prosemirror-view's
  * `readDOMChange`), so neither the authorship tracker nor the input rules would see the text. A
  * text of one line at a caret, or over a selection inside one text block, it leaves to the browser.
+ *
+ * A composition that starts over the whole document while ProseMirror composes nothing starts at a
+ * caret too: the plugin deletes the document at `compositionstart`, before ProseMirror's own
+ * handler, which deletes a selection across text blocks there but takes the page's reading of the
+ * whole document, a text selection, in its place and deletes nothing. The composition then goes on
+ * in the one empty paragraph the deletion leaves, as it goes on at the caret ProseMirror's deletion
+ * leaves across text blocks, and the deletion stands whatever the composition does next: one
+ * cancelled after it leaves that paragraph empty. `./authored-tracker.ts` begins following the
+ * selection at the same `compositionstart`, and the deletion, no read of the composition, ends that
+ * record; each read after it that changes the text of one text node reaches `handleTextInput` and
+ * is marked as typed text.
  */
 
 /** A line break as a text holds it: CR LF, CR or LF. Each is one line break. */
@@ -255,6 +266,15 @@ export const wholeTextInputPlugin = $prose(
             if (!handled) view.dispatch(insert().scrollIntoView());
             event.preventDefault();
             return true;
+          },
+          // ProseMirror's own `compositionstart` handler, which runs after this one, deletes a
+          // selection across text blocks, so the composition goes on at a caret, but takes the
+          // page's reading of the whole document, a text selection, in place of deleting it.
+          // Deleting the whole document here first starts that composition at a caret too.
+          compositionstart(view) {
+            if (!view.composing && view.state.selection instanceof AllSelection)
+              view.dispatch(view.state.tr.deleteSelection());
+            return false;
           },
         },
       },

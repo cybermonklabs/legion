@@ -12,7 +12,9 @@
  *
  * A composition over a selection replaces the selected content, and each character it puts in
  * carries the authorship mark a typed character carries (`src/authored-tracker.ts`): the browser
- * edits the page, and ProseMirror's own DOM observer reads the edit back (`readDOMChange`).
+ * edits the page, and ProseMirror's own DOM observer reads the edit back (`readDOMChange`). Over
+ * the whole document the composition starts at a caret, in the one empty paragraph the editor
+ * leaves when it deletes the document at `compositionstart` (`src/whole-text-input.ts`).
  */
 import { expect, test } from "bun:test";
 import { customInputRulesKey } from "@milkdown/kit/prose";
@@ -817,9 +819,9 @@ function readAnUpdate(view: EditorView, edit: () => PagePlace): void {
   });
 }
 
-/** The page's edit of a composition's first update over a selection of every block, as the
- *  browser leaves the page: the first block's first text node holds `text` and nothing after it,
- *  and every other block is gone. Answers the place after `text`. */
+/** The page's edit of a text the browser inserts over a selection of every block: the first
+ *  block's first text node holds `text` and nothing after it, and every other block is gone.
+ *  Answers the place after `text`. */
 function overEveryBlock(view: EditorView, text: string): PagePlace {
   const [first, ...rest] = Array.from(view.dom.children);
   const node = first?.firstChild;
@@ -833,8 +835,9 @@ function overEveryBlock(view: EditorView, text: string): PagePlace {
 }
 
 /** The page's edit of an update that puts `text` in at the page's caret, which stands where the
- *  editor's selection does: `text` goes into the text node the caret stands in or after. Answers
- *  the place after `text`. */
+ *  editor's selection does: `text` goes into the text node the caret stands in or after, or, where
+ *  no text stands before the caret, as in the one empty paragraph a composition over the whole
+ *  document starts in, into a text node of its own at the caret. Answers the place after `text`. */
 function atTheCaret(view: EditorView, text: string): PagePlace {
   const at = view.domAtPos(view.state.selection.head, -1);
   let node: globalThis.Node | null = at.node;
@@ -842,7 +845,11 @@ function atTheCaret(view: EditorView, text: string): PagePlace {
   if (node.nodeType !== node.TEXT_NODE) {
     node = node.childNodes[offset - 1] ?? null;
     while (node !== null && node.nodeType !== node.TEXT_NODE) node = node.lastChild;
-    if (node === null) throw new Error("no text stands before the page's caret");
+    if (node === null) {
+      const opening = view.dom.ownerDocument.createTextNode(text);
+      at.node.insertBefore(opening, at.node.childNodes[at.offset] ?? null);
+      return [opening, text.length];
+    }
     offset = (node as Text).length;
   }
   (node as Text).insertData(offset, text);
@@ -885,34 +892,27 @@ function addedBy(updates: readonly string[]): string[] {
 }
 
 /** A selection a composition of `Zed` starts over in a document of the paragraphs `Alpha` and
- *  `Bravo`: how a row makes it, the text blocks the start of the composition leaves, the page's
- *  edit of its first update, the position the composed text starts at, the paragraph it leaves and
- *  that paragraph's characters, each marked as typed or not, and whether ProseMirror offers
- *  `handleTextInput` its first update. */
+ *  `Bravo`: how a row makes it, the text blocks the start of the composition leaves, the position
+ *  the composed text starts at, and the paragraph it leaves and that paragraph's characters, each
+ *  marked as typed or not. */
 const COMPOSED_SELECTIONS: {
   name: string;
   select: (doc: Node) => Selection;
   started: string[][];
-  first: (view: EditorView, text: string) => PagePlace;
   at: number;
   paragraph: string;
   characters: [string, boolean][];
-  firstOffered: boolean;
 }[] = [
   {
     name: "over the whole document",
     select: (doc) => new AllSelection(doc),
-    // The whole document reads back off the page as a text selection, which ProseMirror takes in
-    // its place, and the browser deletes the blocks with the composition's first update.
-    started: [
-      ["paragraph", "Alpha"],
-      ["paragraph", "Bravo"],
-    ],
-    first: overEveryBlock,
+    // The editor deletes the whole document itself, which reads back off the page as a text
+    // selection ProseMirror would take in its place, and the composition goes on at the caret in
+    // the one empty paragraph that leaves.
+    started: [["paragraph", ""]],
     at: 1,
     paragraph: "Zed",
     characters: [["Zed", true]],
-    firstOffered: false,
   },
   {
     name: "over a selection from Al|pha to Bra|vo",
@@ -920,7 +920,6 @@ const COMPOSED_SELECTIONS: {
     // A selection across blocks that reads back off the page as the editor's, ProseMirror
     // deletes itself, and the composition goes on at the caret it leaves.
     started: [["paragraph", "Alvo"]],
-    first: atTheCaret,
     at: 3,
     paragraph: "AlZedvo",
     characters: [
@@ -928,7 +927,6 @@ const COMPOSED_SELECTIONS: {
       ["Zed", true],
       ["vo", false],
     ],
-    firstOffered: true,
   },
 ];
 
@@ -982,23 +980,22 @@ async function composeOver(
 }
 
 /**
- * A composition of one line that starts over a selection replaces the selected content, whether
- * the input method sets `Zed` in one update or one character more at each: the blocks the
- * selection ran across become one paragraph that holds `Zed` where the selection was, and each
- * read of an update leaves the caret at the end of the text composed so far, as ProseMirror takes
- * it off the page. Each composed character carries the authorship mark a typed character carries,
- * in the editor and in the shared document, and the text outside the selection none. Over the
- * whole document, ProseMirror reads the browser's deletion of the blocks and the first update as
- * one replace across blocks, which it offers no `handleTextInput` (prosemirror-view's
- * `readDOMChange`), so the rows over the whole document fail where only `handleTextInput` marks a
- * composition's text. Over a selection from one paragraph into the next, ProseMirror deletes the
- * selection when the composition starts, and offers each update to `handleTextInput`. While it
- * composes, ProseMirror leaves the composition's text on the page as the browser drew it, without
- * the authorship mark the document gives it, so each read after one that marked text differs from
- * the document from the composition's first character, and ProseMirror offers `handleTextInput`
- * the composition's whole text: `Ze`, then `Zed`, as it did before over a selection from one
- * paragraph into the next, and as it now does over the whole document, where it offered `e`, then
- * `d`, while the first update's text took no mark.
+ * A composition of one line that starts over a selection across text blocks replaces the selected
+ * content, whether the input method sets `Zed` in one update or one character more at each: the
+ * selection goes when the composition starts, and the composition goes on at the caret that
+ * leaves, so the blocks the selection ran across become one paragraph that holds `Zed` where the
+ * selection was. Each read of an update leaves the caret at the end of the text composed so far, as
+ * ProseMirror takes it off the page. Each composed character carries the authorship mark a typed
+ * character carries, in the editor and in the shared document, and the text outside the selection
+ * none. Over a selection from one paragraph into the next, ProseMirror deletes the selection
+ * itself. Over the whole document, ProseMirror takes the page's reading of the selection, a text
+ * selection, and deletes nothing, so the editor deletes the document first
+ * (`src/whole-text-input.ts`), and the rows over the whole document fail at the blocks the
+ * composition starts on without that deletion. At the caret, ProseMirror offers each update to
+ * `handleTextInput`. While it composes, ProseMirror leaves the composition's text on the page as
+ * the browser drew it, without the authorship mark the document gives it, so each read after one
+ * that marked text differs from the document from the composition's first character, and
+ * ProseMirror offers `handleTextInput` the composition's whole text: `Z`, `Ze`, then `Zed`.
  */
 for (const selection of COMPOSED_SELECTIONS) {
   for (const [how, updates] of ZED_UPDATES) {
@@ -1008,7 +1005,7 @@ for (const selection of COMPOSED_SELECTIONS) {
           view,
           selection.select,
           updates,
-          { first: selection.first, next: atTheCaret },
+          { first: atTheCaret, next: atTheCaret },
           "Zed",
           (doc) =>
             expect(blocks(doc), "the blocks the composition starts on").toEqual(selection.started)
@@ -1023,98 +1020,196 @@ for (const selection of COMPOSED_SELECTIONS) {
         expect(blocks(view.state.doc)).toEqual([["paragraph", selection.paragraph]]);
         expect(markedCharacters(view.state.doc)).toEqual(expected);
         expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
-        expect(offered, "the texts ProseMirror offered handleTextInput").toEqual(
-          selection.firstOffered ? [...updates] : updates.slice(1)
-        );
+        expect(offered, "the texts ProseMirror offered handleTextInput").toEqual([...updates]);
       });
     });
   }
 }
 
 /**
- * A composition whose text holds a line break is not this module's to mark: from the update whose
- * text first holds one, every read of it is marked as before, through `handleTextInput` alone.
- * Over the whole document, the first read of an update `Zed` is typed, and the next update,
- * `Zed\nMore`, reads `Zed` off the page again, which ProseMirror drew without the mark. Where the
- * page splits the paragraph at the line break, that read replaces the blocks and puts `Zed` back
- * with no mark, so no character ends marked, as before. Where the page keeps the line break in the
- * paragraph's text, which ProseMirror reads as a space, that read is offered to `handleTextInput`
- * as `Zed More`, all of which the typing path marks: `Zed` keeps the typist's mark, where before
- * only ` More` took it. Both rows fail where only `handleTextInput` marks a composition's text.
+ * A composition over the whole document starts at a caret: at `compositionstart` the editor
+ * deletes the document (`src/whole-text-input.ts`), before ProseMirror's own handler, which takes
+ * the page's reading of the selection, a text selection, in place of the editor's and deletes
+ * nothing. So the composition starts in the one empty paragraph the deletion leaves, with the
+ * caret in it, and `Alo`, which shares `Al` with `Alpha` and `o` with `Bravo`, set one character
+ * more at each update, each letter put in at the page's caret as the browser composes there,
+ * leaves one paragraph `Alo`: the caret after each letter as it comes, and every composed
+ * character the typist's, in the editor and in the shared document. The row fails without that
+ * deletion.
  */
-for (const { how, next, ends } of [
+test("a composition of Alo over the whole document starts at a caret in one empty paragraph and leaves one paragraph Alo, each composed character typed", async () => {
+  await withMarksEditor("Alpha\n\nBravo", async ({ view, ydoc }) => {
+    const updates = ["A", "Al", "Alo"];
+    const { reads } = await composeOver(
+      view,
+      (doc) => new AllSelection(doc),
+      updates,
+      { first: atTheCaret, next: atTheCaret },
+      "Alo",
+      (doc) => {
+        expect(blocks(doc), "the blocks the composition starts on").toEqual([["paragraph", ""]]);
+        const { empty, head } = view.state.selection;
+        expect([empty, head], "the caret the composition starts at").toEqual([true, 1]);
+      }
+    );
+    expect(
+      reads.map((read) => read.selection),
+      "the selection after each update's read"
+    ).toEqual(updates.map((update) => [1 + update.length, 1 + update.length]));
+    const expected = charactersOf([["Alo", true]], [typedMark(view)]);
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alo"]]);
+    expect(markedCharacters(view.state.doc)).toEqual(expected);
+    expect(markedCharacters(sharedDocument(ydoc, view)), "the shared document").toEqual(expected);
+  });
+});
+
+/** `pha` inside `Alpha`: a selection inside one text block, which ProseMirror keeps when a
+ *  composition starts over it, and from whose `compositionstart` the authorship tracker follows
+ *  that composition. */
+function overPha(doc: Node): Selection {
+  return TextSelection.create(doc, before(doc, "pha"), before(doc, "pha") + "pha".length);
+}
+
+/** The page's edit of a composition's text `text` over `pha` inside the paragraph `Alpha`, as the
+ *  browser leaves the page: the paragraph holds `Al` and then `text`, in one text node. Answers
+ *  the place after `text`. */
+function inPlaceOfPha(view: EditorView, text: string): PagePlace {
+  return oneBlockHolding(view, `Al${text}`, `Al${text}`.length);
+}
+
+/** How the page edits the later update `pa\nMore` of a composition over `pha`, the update that
+ *  holds the line break: the row's words for it, the page's edit given the text the update adds,
+ *  and the text blocks the composition leaves and their characters, each marked as typed or not. */
+const LATER_LINE_BREAKS: {
+  how: string;
+  next: (view: EditorView, added: string) => PagePlace;
+  paragraphs: string[][];
+  characters: [string, boolean][];
+}[] = [
   {
     how: "splits the paragraph there ends with no character marked",
-    next: (view: EditorView, added: string) => splitAtTheCaret(view, added.slice(1)),
-    ends: [
-      ["paragraph", "Zed", false],
-      ["paragraph", "More", false],
+    next: (view, added) => splitAtTheCaret(view, added.slice(1)),
+    paragraphs: [
+      ["paragraph", "Alpa"],
+      ["paragraph", "More"],
     ],
+    characters: [["AlpaMore", false]],
   },
   {
     how: "keeps it in the paragraph's text keeps the typist's mark on the first read's text",
     next: atTheCaret,
-    ends: [["paragraph", "Zed More", true]],
+    paragraphs: [["paragraph", "Alpa More"]],
+    characters: [
+      ["Al", false],
+      ["pa More", true],
+    ],
   },
-] as const) {
-  test(`a composition over the whole document whose later update holds a line break, which the page ${how}`, async () => {
-    await withMarksEditor("Alpha\n\nBravo", async ({ view, ydoc }) => {
+];
+
+/**
+ * A composition whose text holds a line break is not the tracker's to mark: from the update whose
+ * text first holds one, the tracker follows it no further, and every read of it is marked as
+ * before, through `handleTextInput` alone. The tracker follows a composition only over a selection
+ * that still stands once the composition starts, so these rows, and the next three, start over
+ * `pha` inside `Alpha`, which ProseMirror keeps: a composition over the whole document starts at
+ * a caret, once the editor deletes the document, and the tracker follows none there. Here the
+ * first update, `pa`, which ProseMirror offers `handleTextInput` only as `p` over `ph`, leaves
+ * both composed characters the typist's, as the tracker marks a composition it follows. The next
+ * update, `pa\nMore`, reads `pa` off the page again, which ProseMirror drew without the mark.
+ * Where the page splits the paragraph at the line break, that read replaces the paragraph with two
+ * and puts `pa` back with no mark, so no character ends marked, as before. Where the page keeps
+ * the line break in the paragraph's text, which ProseMirror reads as a space, that read is offered
+ * to `handleTextInput` as `pa More`, all of which the typing path marks.
+ */
+for (const { how, next, paragraphs, characters } of LATER_LINE_BREAKS) {
+  test(`a composition over pha inside Alpha whose later update holds a line break, which the page ${how}`, async () => {
+    await withMarksEditor("Alpha", async ({ view, ydoc }) => {
       const { reads } = await composeOver(
         view,
-        (doc) => new AllSelection(doc),
-        ["Zed", "Zed\nMore"],
-        { first: overEveryBlock, next },
-        "Zed\nMore"
+        overPha,
+        ["pa", "pa\nMore"],
+        { first: inPlaceOfPha, next },
+        "pa\nMore"
       );
       const typed = [typedMark(view)];
       expect(reads[0].characters, "after the first update").toEqual(
-        charactersOf([["Zed", true]], typed)
+        charactersOf(
+          [
+            ["Al", false],
+            ["pa", true],
+          ],
+          typed
+        )
       );
-      const expected = charactersOf(
-        ends.map(([, words, authored]): [string, boolean] => [words, authored]),
-        typed
-      );
-      expect(blocks(view.state.doc)).toEqual(ends.map(([type, words]) => [type, words]));
+      const expected = charactersOf(characters, typed);
+      expect(blocks(view.state.doc)).toEqual(paragraphs);
       expect(markedCharacters(view.state.doc)).toEqual(expected);
       expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
     });
   });
 }
 
-/**
- * Where the first update over the whole document already holds the line break, no character
- * takes a mark, as before, whether the page keeps the line break in the block's text, which
- * ProseMirror reads as a space in one paragraph, or splits the block there. The first row fails
- * where the line break of an update does not end the record of the composition.
- */
-for (const [how, first, paragraphs] of [
-  [
-    "keeps it in the block's text",
-    (view: EditorView) => overEveryBlock(view, "Zed\nMore"),
-    [["paragraph", "Zed More"]],
-  ],
-  [
-    "splits the block there",
-    (view: EditorView) => {
-      const place = overEveryBlock(view, "Zed");
-      return splitAt(view, view.dom.children[0], place, "More");
+/** A composition over `pha` whose first update holds a line break: how the page edits it, the
+ *  updates the input method sets and their page edits (`composeOver`), the text it ends with, the
+ *  characters after the first update's read, each marked as typed or not, and the text blocks it
+ *  leaves. */
+const FIRST_LINE_BREAKS: {
+  how: string;
+  updates: string[];
+  edits: {
+    first: (view: EditorView, text: string) => PagePlace;
+    next: (view: EditorView, text: string) => PagePlace;
+  };
+  ended: string;
+  firstRead: [string, boolean][];
+  paragraphs: string[][];
+}[] = [
+  {
+    how: "keeps it in the block's text, before an update of one line",
+    updates: ["p\na", "pa"],
+    edits: { first: inPlaceOfPha, next: (view) => inPlaceOfPha(view, "pa") },
+    ended: "pa",
+    firstRead: [
+      ["Alp", false],
+      [" ", true],
+      ["a", false],
+    ],
+    paragraphs: [["paragraph", "Alpa"]],
+  },
+  {
+    how: "splits the block there",
+    updates: ["pa\nMore"],
+    edits: {
+      first: (view) => splitAt(view, view.dom.children[0], inPlaceOfPha(view, "pa"), "More"),
+      next: atTheCaret,
     },
-    [
-      ["paragraph", "Zed"],
+    ended: "pa\nMore",
+    firstRead: [["AlpaMore", false]],
+    paragraphs: [
+      ["paragraph", "Alpa"],
       ["paragraph", "More"],
     ],
-  ],
-] as const) {
-  test(`a composition over the whole document whose first update holds a line break, which the page ${how}, marks no character`, async () => {
-    await withMarksEditor("Alpha\n\nBravo", async ({ view, ydoc }) => {
-      await composeOver(
-        view,
-        (doc) => new AllSelection(doc),
-        ["Zed\nMore"],
-        { first, next: atTheCaret },
-        "Zed\nMore"
+  },
+];
+
+/**
+ * Where the first update already holds the line break, no character ends marked, as before. Where
+ * the page keeps the line break in the block's text, which ProseMirror reads as a space, the read
+ * of `p\na` is offered to `handleTextInput` as a space over `h`, which the typing path marks; the
+ * next update, `pa`, holds one line again, and its read deletes that space, a deletion offered to
+ * no `handleTextInput`, so `pa` ends with no mark, where a tracker that followed the composition
+ * past its line break would mark `pa` at the composition's start. Where the page splits the block
+ * at the line break, the read of `pa\nMore` replaces the paragraph with two, which reaches no
+ * `handleTextInput`.
+ */
+for (const { how, updates, edits, ended, firstRead, paragraphs } of FIRST_LINE_BREAKS) {
+  test(`a composition over pha inside Alpha whose first update holds a line break, which the page ${how}, marks no character`, async () => {
+    await withMarksEditor("Alpha", async ({ view, ydoc }) => {
+      const { reads } = await composeOver(view, overPha, updates, edits, ended);
+      expect(reads[0].characters, "after the first update").toEqual(
+        charactersOf(firstRead, [typedMark(view)])
       );
-      expect(blocks(view.state.doc)).toEqual(paragraphs.map(([type, words]) => [type, words]));
+      expect(blocks(view.state.doc)).toEqual(paragraphs);
       const expected = charactersOf(
         paragraphs.map(([, words]): [string, boolean] => [words, false]),
         []
@@ -1126,23 +1221,34 @@ for (const [how, first, paragraphs] of [
 }
 
 /**
- * A composition over the whole document that a write of the page meets before its first read, a
- * change of the document that is no read of the composition, is marked as before: that read,
- * which reaches no `handleTextInput`, puts `Zed` in with no mark. The row fails where such a write
- * does not end the record of the composition.
+ * A composition that a write of the page meets before its first read, a change of the document
+ * that is no read of the composition, is marked as before, through `handleTextInput` alone: here
+ * `Kilo ` goes in before `Alpha`, and the read of `pa` over `pha`, which ProseMirror offers
+ * `handleTextInput` as `p` over `ph`, leaves `p` the typist's and the old `a` no one's, where a
+ * tracker that followed the composition past the write would mark `pa`.
  */
-test("a composition of Zed over the whole document that a write of the page meets before its first read marks no character, as before", async () => {
-  await withMarksEditor("Alpha\n\nBravo", async ({ view, ydoc }) => {
+test("a composition of pa over pha inside Alpha that a write of the page meets before its first read marks only what handleTextInput reads, as before", async () => {
+  await withMarksEditor("Alpha", async ({ view, ydoc }) => {
     await composeOver(
       view,
-      (doc) => new AllSelection(doc),
-      ["Zed"],
-      { first: overEveryBlock, next: atTheCaret },
-      "Zed",
+      overPha,
+      ["pa"],
+      {
+        first: (view) => oneBlockHolding(view, "Kilo Alpa", "Kilo Alpa".length),
+        next: atTheCaret,
+      },
+      "pa",
       () => view.dispatch(view.state.tr.insertText("Kilo ", 1))
     );
-    expect(blocks(view.state.doc)).toEqual([["paragraph", "Zed"]]);
-    const expected = charactersOf([["Zed", false]], []);
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Kilo Alpa"]]);
+    const expected = charactersOf(
+      [
+        ["Kilo Al", false],
+        ["p", true],
+        ["a", false],
+      ],
+      [typedMark(view)]
+    );
     expect(markedCharacters(view.state.doc)).toEqual(expected);
     expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
   });
@@ -1281,9 +1387,10 @@ function overTheSelection(view: EditorView, text: string): PagePlace {
  * typed one by one leave it. Each case's `left` holds what each of those texts leaves, its runs
  * (`AuthoredRun`) and the caret after it, and `shared` holds the same for a text that shares
  * letters with the selected text: `phZ` the `ph` of `pha`, and `Alo` the `Al` of `Alpha` and the
- * `o` of `Bravo`. `edit` is the page's edit of an inserted text, and `composedEdit` the page's edit
- * of a text Firefox delivers as a composition (`insertAsAComposition`): across paragraphs,
- * ProseMirror deletes the selection when the composition starts, so the text goes in at the caret.
+ * `o` of `Bravo`. `edit` is the page's edit of an inserted text. A text Firefox delivers as a
+ * composition (`insertAsAComposition`) goes in at the caret: the selection goes when the
+ * composition starts, deleted by ProseMirror across paragraphs and by the editor over the whole
+ * document (`src/whole-text-input.ts`).
  */
 const INSERTED_SELECTIONS = [
   {
@@ -1291,7 +1398,6 @@ const INSERTED_SELECTIONS = [
     select: (doc: Node): Selection =>
       TextSelection.create(doc, before(doc, "pha"), before(doc, "vo")),
     edit: overTheSelection,
-    composedEdit: atTheCaret,
     left: [
       {
         words: "Zed",
@@ -1326,7 +1432,6 @@ const INSERTED_SELECTIONS = [
     name: "over the whole document",
     select: (doc: Node): Selection => new AllSelection(doc),
     edit: overEveryBlock,
-    composedEdit: overEveryBlock,
     left: [
       { words: "Zed", caret: 4, runs: [["Zed", [], TYPIST]] },
       { words: "**Zed**", caret: 4, runs: [["Zed", ["strong"], TYPIST]] },
@@ -1446,14 +1551,17 @@ for (const [name, select, runs] of [
 
 /** The page's edit of an update that leaves the first top-level block holding `text` alone, in
  *  one text node, and every block after it gone, as Chromium leaves the page once a composition
- *  whose text held a line break, which split the block, holds none again. Answers the place after
- *  the first `upTo` characters of `text`. */
+ *  whose text held a line break, which split the block, holds none again. A block that holds no
+ *  text, as the one empty paragraph a composition over the whole document starts in, takes a text
+ *  node of its own. Answers the place after the first `upTo` characters of `text`. */
 function oneBlockHolding(view: EditorView, text: string, upTo: number): PagePlace {
   const [first, ...rest] = Array.from(view.dom.children);
   if (first === undefined) throw new Error("the page holds no block");
   let node = first.firstChild;
   while (node !== null && node.nodeType !== node.TEXT_NODE) node = node.firstChild;
-  if (node === null) throw new Error("the page's first block holds no text");
+  if (node === null) {
+    node = first.insertBefore(view.dom.ownerDocument.createTextNode(""), first.firstChild);
+  }
   (node as Text).data = text;
   for (let part: globalThis.Node = node; part !== first; part = part.parentNode as globalThis.Node)
     while (part.nextSibling) part.nextSibling.remove();
@@ -1601,15 +1709,17 @@ for (const [words, ends] of [
 
 /**
  * A composition's text can share letters with the selection it replaces, and ProseMirror's diff
- * can read those letters as old text. `Alo` set once over `Alpha` and `Bravo` deletes only the
- * middle and keeps the old `Al` and `o`. `pa` set once over `pha` inside `Alpha` is re-anchored
- * at the selection's start, so it reads as `p` over `ph` and keeps the old `a`. Each surviving
+ * can read those letters as old text: `pa` set once over `pha` inside `Alpha` is re-anchored at
+ * the selection's start, so it reads as `p` over `ph` and keeps the old `a`. Each surviving
  * composed character is still the typist's. These rows read the browser's edits through
- * ProseMirror's DOM observer, and the `Alo` and `pa` rows set in one update fail where the tracker
- * marks only the read's new range. `pa` set one character more at each update reads as `p` over
- * `pha`, then `a` at the caret, and a composition across two paragraphs goes on at a caret after
- * ProseMirror deletes the selection: those reads already reach `handleTextInput`, so the stepped
- * `pa` row and both `phZ` rows are controls.
+ * ProseMirror's DOM observer, and the `pa` row set in one update fails where the tracker marks
+ * only the read's new range. `pa` set one character more at each update reads as `p` over `pha`,
+ * then `a` at the caret. A composition across two paragraphs, or over the whole document, goes on
+ * at a caret once its selection is deleted at its start, by ProseMirror across paragraphs and by
+ * the editor over the whole document (`src/whole-text-input.ts`), so each read of `phZ` and `Alo`
+ * reaches `handleTextInput`: the stepped `pa` row and the `phZ` and `Alo` rows set in one update
+ * are controls. The `Alo` row set one character more at each update fails without the editor's
+ * deletion.
  */
 const SHARED_LETTER_COMPOSITIONS = [
   {
@@ -1654,21 +1764,13 @@ const SHARED_LETTER_COMPOSITIONS = [
 ] as const;
 
 for (const selection of SHARED_LETTER_COMPOSITIONS) {
-  // There is no stepped `Alo` row, and not because of this page shape alone. Here ProseMirror reads
-  // the first update, `A`, through its Enter heuristic rather than as a composition read; native
-  // Chromium composing `A`, `Al`, `Alo` also leaves an extra empty paragraph. The `Alo` row here
-  // covers the read of the text set in one update.
-  const updatesToCheck =
-    selection.words === "Alo"
-      ? [["in one update", [selection.words]] as const]
-      : ([
-          ["in one update", [selection.words]],
-          [
-            "one character more at each update",
-            [...selection.words].map((_, end) => selection.words.slice(0, end + 1)),
-          ],
-        ] as const);
-  for (const [how, updates] of updatesToCheck) {
+  for (const [how, updates] of [
+    ["in one update", [selection.words]],
+    [
+      "one character more at each update",
+      [...selection.words].map((_, end) => selection.words.slice(0, end + 1)),
+    ],
+  ] as const) {
     test(`${selection.name} composed ${how} leaves every composed character the typist's`, async () => {
       await withMarksEditor(selection.seed, async ({ view, ydoc }) => {
         view.focus();
@@ -1832,7 +1934,7 @@ for (const selection of INSERTED_SELECTIONS) {
       await withMarksEditor("Alpha\n\nBravo", async ({ view, ydoc }) => {
         view.focus();
         view.dispatch(view.state.tr.setSelection(selection.select(view.state.doc)));
-        await insertAsAComposition(view, words, selection.composedEdit);
+        await insertAsAComposition(view, words, atTheCaret);
         expect(authoredRuns(view.state.doc)).toEqual([runs]);
         expect(authoredRuns(sharedDocument(ydoc, view))).toEqual([runs]);
         expect([view.state.selection.from, view.state.selection.to]).toEqual([caret, caret]);

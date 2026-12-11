@@ -1500,8 +1500,9 @@ for (const place of INSERTED_PLACES) {
 }
 
 // Shared letters belong to the input even where the browser's diff keeps them from the old text.
-// The native Chromium rows also cover A/Al/Alo, whose first update the unit DOM shape reads as Enter
-// rather than a composition, and phZ over a selection that becomes a caret at compositionstart.
+// The native Chromium rows also cover A/Al/Alo, which the editor's deletion of the whole document
+// at compositionstart starts at a caret, and phZ over a selection that ProseMirror's own deletion
+// makes a caret there.
 for (const [place, words] of [
   ...INSERTED_PLACES.map((place) => [place, place.left === "" ? "Alo" : "phZ"] as const),
   [INSIDE_ALPHA, "pa"],

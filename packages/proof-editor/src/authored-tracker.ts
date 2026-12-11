@@ -125,9 +125,11 @@ function selectedInputRange(
  * prosemirror-view makes of a change it reads off the page and gives the composition's
  * `"composition"` meta, or a transaction a plugin appended (`"appendedTransaction"`). Any other
  * change ends the composition's record (undefined): a write of the page, another reader's change,
- * a document load, a key typed after the composition, an input rule's run at its end, or
- * ProseMirror's own deletion of the selection at its start, after which the composition goes on at
- * a caret, where each read reaches `handleTextInput`. So does a read of another composition.
+ * a document load, a key typed after the composition, an input rule's run at its end, or the
+ * deletion of the selection at its start, ProseMirror's own across text blocks and
+ * `./whole-text-input.ts`'s over the whole document, after which the composition goes on at a
+ * caret, where each read of one text node reaches `handleTextInput`. So does a read of another
+ * composition.
  */
 function composingAfter(
   over: ComposingOver | undefined,
@@ -160,11 +162,11 @@ function composingAfter(
 /**
  * The run of the current text of the composition `over` that a read leaves at its mapped start,
  * in one text block, with no leaf or line break. ProseMirror's diff can line up letters shared
- * with the selected content and read only the middle as new text, or even read a pure deletion:
- * `Alo` over `Alpha` and `Bravo` keeps the old `Al` and `o`. Those letters still belong to the
- * composition. The run must hold exactly the composition's current text, and the read must still
- * replace a range inside the composition's range, in one step. Appended transactions are mapped
- * too, as for `typedRange`.
+ * with the selected content and read only part of the composition as new text, or even read a
+ * pure deletion: `pa` over `pha` inside `Alpha` reads as `p` over `ph` and keeps the old `a`.
+ * Those letters still belong to the composition. The run must hold exactly the composition's
+ * current text, and the read must still replace a range inside the composition's range, in one
+ * step. Appended transactions are mapped too, as for `typedRange`.
  */
 function composedRange(
   over: ComposingOver,
@@ -184,7 +186,8 @@ function composedRange(
   const mapping = new Mapping();
   for (const tr of transactions) mapping.appendMapping(tr.mapping);
   const start = newState.doc.resolve(mapping.map(over.from, -1));
-  // A whole-document selection starts before its first block, not inside its text.
+  // A selection of a whole block, such as a node selection of one, starts before the block, not
+  // inside its text.
   const $from = start.parent.inlineContent ? start : Selection.findFrom(start, 1, true)?.$from;
   if ($from === undefined || !$from.parent.inlineContent) return null;
   const from = $from.pos;
@@ -248,18 +251,22 @@ export function markAsTyped(state: EditorState, tr: Transaction, from: number, t
  * An insert at a caret, a paste and a composition never take this path.
  *
  * A composition is read back from the page as it goes (`readDOMChange`, prosemirror-view), and
- * ProseMirror offers `handleTextInput` only a read that changes the text of one text node. Where a
- * composition starts over a selection across blocks, ProseMirror deletes the selection itself, and
- * the composition goes on at a caret, but only where the page's selection reads back as the
- * editor's: the whole document (`AllSelection`) reads back as a text selection, which ProseMirror
- * takes and leaves to the browser. The browser's deletion of the blocks and the composition's first
- * text then come back as one read that replaces the selection across blocks, which reaches no
- * `handleTextInput`. So the plugin also follows a composition that begins over a selection from its
- * `compositionstart` (`ComposingOver`) and marks, as typed by the person composing, its current
- * text where a read leaves exactly that text in one text block at the composition's mapped start
- * (`composedRange`). The read's new range need not hold every composed character: ProseMirror's
- * diff can keep letters the composition shares with the selected text, and those letters belong
- * to the composition too, as in `Alo` over `Alpha` and `Bravo`, or `pa` over `pha` inside `Alpha`.
+ * ProseMirror offers `handleTextInput` only a read that changes the text of one text node. A
+ * composition that starts over a selection across text blocks, or over the whole document, goes on
+ * at a caret: at `compositionstart` ProseMirror deletes a selection across blocks itself, and
+ * `./whole-text-input.ts` deletes the whole document (`AllSelection`) first, since its page
+ * selection reads back as a text selection, which ProseMirror would take in its place and delete
+ * nothing. `./lib.ts` installs this plugin before that one, so this plugin begins following the
+ * selection at that `compositionstart`, the deletion, no read of the composition, ends the record
+ * (`composingAfter`), and the typing path marks each read after it that reaches `handleTextInput`.
+ * Over a selection ProseMirror keeps when the composition starts, such as one inside a text block,
+ * the browser replaces the selected text with the composition's, and ProseMirror's diff can keep
+ * letters the composition shares with the selected text and offer only the rest to
+ * `handleTextInput`: `pa` over `pha` inside `Alpha` reads as `p` over `ph` and keeps the old `a`.
+ * Those letters belong to the composition too. So the plugin also follows a composition that begins
+ * over a selection from its `compositionstart` (`ComposingOver`) and marks, as typed by the person
+ * composing, its current text where a read leaves exactly that text in one text block at the
+ * composition's mapped start (`composedRange`).
  * It stops following the composition at a `compositionupdate` whose text holds a line break, at a
  * `compositionstart` while ProseMirror still composes, as when Chromium starts a composition again,
  * at a `compositionupdate` ProseMirror is not composing at, which it starts composing again at after a
