@@ -275,7 +275,11 @@ for (const feature of [
         expect(record.features[feature].evidence).toContain(on ? "200" : "409");
         if (!on) {
           expect(record.features[feature].evidence).toContain("planted feature refusal");
-          expect(record.features[feature].evidence).toContain(REFUSALS[feature][0]?.reason);
+          const reason = REFUSALS[feature][0]?.reason;
+          expect(reason).toBeTruthy();
+          expect(record.features[feature].evidence).toContain(
+            JSON.stringify(reason ?? "").slice(1, -1)
+          );
         }
       }
       if (feature === "joinedSteps") {
@@ -339,7 +343,9 @@ test("joinedSteps records absence for grammar and Supported refusals when the un
     expect(feature.present).toBe(false);
     expect(feature.evidence).toContain(JSON.stringify(FEATURE_PLANS.joinedSteps));
     expect(feature.evidence).toContain(JSON.stringify(FEATURE_PLANS.unjoinedSteps));
-    expect(feature.evidence).toContain(reasons[0]?.reason);
+    const reason = reasons[0]?.reason;
+    expect(reason).toBeTruthy();
+    expect(feature.evidence).toContain(JSON.stringify(reason ?? "").slice(1, -1));
   }
 });
 

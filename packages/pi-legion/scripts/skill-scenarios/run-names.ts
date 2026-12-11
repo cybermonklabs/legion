@@ -15,7 +15,7 @@ import path from "node:path";
 import { OWNER_CASES_ARMS, type OwnerCase, OwnerCases } from "./owner-cases-contracts";
 import {
   FAMILIES,
-  FORWARD_SCENARIOS,
+  type FORWARD_SCENARIOS,
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
   SEPARATE_POD_KINDS,

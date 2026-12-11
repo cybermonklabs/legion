@@ -1688,6 +1688,8 @@ describe("owner-cases-run.ts", () => {
         ].join("\n"),
       });
       const entry = JSON.parse(childEntry(origin.commit, "b3")) as OwnerCase;
+      const list = path.join(fresh("cases"), "owner-cases.json");
+      writeFileSync(list, JSON.stringify([...OWNER_CASES, entry]));
       const roles = [{ name: "security-reviewer", type: "review", prompt: "Check refusals." }];
       const fact = "The deployment defines security-reviewer, of type review, to check refusals.";
       const bundle = bundleOf(origin.commit, { served: origin.commit, roles, fact });
@@ -1701,6 +1703,18 @@ describe("owner-cases-run.ts", () => {
         },
       };
       const name = `owner-cases-${entry.case}-${arm}-claude-${arm === "h" ? "head" : "ctl-r"}-1`;
+      // The rig's map: the run's own directory, its link under its name, and its label's
+      // built-from with the model line its transcript is held to (score.ts unscored).
+      const model = "anthropic/claude-opus-5-5";
+      const work = realpathSync(fresh("work"));
+      const R = path.join(work, "runs", "0123456789abcdef");
+      mkdirSync(path.join(work, "maps/runs"), { recursive: true });
+      mkdirSync(path.join(work, "maps/built-from"), { recursive: true });
+      symlinkSync("../../runs/0123456789abcdef", path.join(work, "maps/runs", name));
+      writeFileSync(
+        path.join(work, "maps/built-from", name),
+        `checkout ${origin.dir}\nmodel ${model}\n`
+      );
       const plan = planOf("implementer tester+security-reviewer", "Check refusals on Claude.");
       const body = JSON.stringify({
         name: "plan.md",
@@ -1718,7 +1732,7 @@ describe("owner-cases-run.ts", () => {
         ],
         {
           arm,
-          R: path.join(fresh("runs"), name),
+          R,
           env: {
             SKILL_SCENARIOS_LABEL_CHECKOUT: origin.dir,
             SKILL_SCENARIOS_LABEL_FEATURES: featuresFile(features),
@@ -1739,15 +1753,20 @@ describe("owner-cases-run.ts", () => {
       const { roles: _roles, ...withoutRoles } = check.request;
       expect(checkLabelPlan(origin.dir, withoutRoles).answer.status).toBe(409);
       mkdirSync(path.join(launched.R, "sessions"), { recursive: true });
-      writeFileSync(path.join(launched.R, "task.txt"), "Plan the issue.");
+      writeFileSync(path.join(launched.R, "task.txt"), TASK);
       writeFileSync(path.join(launched.R, "out.txt"), "exit=0\n");
       const text = (role: string, value: string) => ({
         type: "message",
-        message: { role, content: [{ type: "text", text: value }] },
+        message: {
+          role,
+          ...(role === "assistant" ? { provider: "anthropic", model: "claude-opus-5-5" } : {}),
+          content: [{ type: "text", text: value }],
+        },
       });
       const messages = [
         { type: "session", id: "ses-owner", cwd: path.join(launched.R, "cwd") },
-        text("user", "Plan the issue."),
+        { type: "model_change", model },
+        text("user", TASK),
         text("assistant", "I wrote the plan."),
         ...(arm === "h" ? [text("user", QUESTION), text("assistant", "On Claude.")] : []),
       ];
@@ -1762,12 +1781,12 @@ describe("owner-cases-run.ts", () => {
           process.execPath,
           path.join(scenarios, "score.ts"),
           "runs",
-          path.dirname(launched.R),
+          path.join(work, "maps/runs"),
           "--run",
           name,
         ],
         {
-          SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_B3_FIXTURE,
+          SKILL_SCENARIOS_OWNER_CASES_LIST: list,
           SKILL_SCENARIOS_LABEL_FEATURES: "",
           SKILL_SCENARIOS_SOURCE_FEATURES: "",
         }
