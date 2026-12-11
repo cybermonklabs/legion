@@ -1721,33 +1721,59 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
           hint.evaluate((overlay, prefix) => {
             const text = overlay.firstChild;
             if (text === null) throw new Error("the visible composer hint has no text");
+            const style = getComputedStyle(overlay);
+            // An unclipped copy in the overlay's own typography gives a text's natural width.
+            // WebKit can end an ellipsized element's Range at its painted glyphs, so the Range
+            // alone cannot show whether the ellipsis replaced part of the prefix.
+            const naturalWidth = (value: string) => {
+              const copy = document.createElement("span");
+              copy.textContent = value;
+              copy.style.cssText =
+                "position: fixed; left: 0; top: 0; visibility: hidden; white-space: pre;";
+              for (const property of [
+                "font-family",
+                "font-feature-settings",
+                "font-kerning",
+                "font-size",
+                "font-stretch",
+                "font-style",
+                "font-variant",
+                "font-variation-settings",
+                "font-weight",
+                "letter-spacing",
+                "text-rendering",
+                "text-transform",
+                "word-spacing",
+              ]) {
+                copy.style.setProperty(property, style.getPropertyValue(property));
+              }
+              document.body.append(copy);
+              const width = copy.getBoundingClientRect().width;
+              copy.remove();
+              return width;
+            };
+            const ellipsized = overlay.scrollWidth > overlay.clientWidth;
+            const ellipsisWidth = ellipsized ? naturalWidth("…") : 0;
+            const bounds = overlay.getBoundingClientRect();
+            const left = bounds.left + Number.parseFloat(style.paddingLeft);
+            const right = bounds.right - Number.parseFloat(style.paddingRight);
             const range = document.createRange();
             range.setStart(text, 0);
             range.setEnd(text, prefix.length);
             const shown = range.getBoundingClientRect();
-            const bounds = overlay.getBoundingClientRect();
-            const style = getComputedStyle(overlay);
-            // A Range includes text hidden by the ellipsis; reserve its painted width.
-            let ellipsisWidth = 0;
-            if (overlay.scrollWidth > overlay.clientWidth) {
-              if (style.textOverflow !== "ellipsis") return false;
-              const canvas = document.createElement("canvas").getContext("2d");
-              if (canvas === null)
-                throw new Error("could not measure the composer hint's ellipsis");
-              // The computed `font` shorthand can be empty; build it from the overlay's longhands.
-              canvas.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-              ellipsisWidth = canvas.measureText("…").width;
-            }
-            return (
-              shown.width > 0 &&
-              shown.left >= bounds.left + Number.parseFloat(style.paddingLeft) &&
-              shown.right <= bounds.right - Number.parseFloat(style.paddingRight) - ellipsisWidth &&
-              shown.top >= bounds.top + Number.parseFloat(style.paddingTop) &&
-              shown.bottom <= bounds.bottom - Number.parseFloat(style.paddingBottom)
-            );
+            return {
+              ellipsis: !ellipsized || style.textOverflow === "ellipsis",
+              naturalPrefixFits: naturalWidth(prefix) + ellipsisWidth <= right - left,
+              paintedPrefixInside:
+                shown.width > 0 &&
+                shown.left >= left &&
+                shown.right <= right - ellipsisWidth &&
+                shown.top >= bounds.top + Number.parseFloat(style.paddingTop) &&
+                shown.bottom <= bounds.bottom - Number.parseFloat(style.paddingBottom),
+            };
           }, "Delivered as Aside")
         )
-        .toBe(true);
+        .toEqual({ ellipsis: true, naturalPrefixFits: true, paintedPrefixInside: true });
       for (const control of controls) await expect(control).toBeVisible();
       await expect
         .poll(() =>
