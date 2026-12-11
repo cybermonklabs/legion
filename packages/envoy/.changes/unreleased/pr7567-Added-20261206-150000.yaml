@@ -11,4 +11,4 @@ body: |-
   web assets. Strict-reader enforcement is not part of this release.
 time: 2026-12-06T15:00:00Z
 custom:
-  Issue: INFRA-8209
+  Issue: pr7567

@@ -31,13 +31,9 @@ The native command's anchored `--skip` leaves the following rows to the existing
 
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
 
-- the two tests of `cmd/cipherd` that run the actual previous release's scalar introspection
-  client against this checkout's broker, `TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer`
-  and `TestThePreviousScalarProducerResponse`: each skips unless `BROKER_TEST_RELEASED_CLIENT`
-  names a built previous release, so here each would be a skip the count fails on.
-  No CI job runs them; dispatch://INFRA-8209's `c-old-client` check runs them against the actual
-  previous release on a build Job (`packages/envoy/scripts/README.md`,
-  [build-released-scalar-client.sh](../../packages/envoy/scripts/README.md#build-released-scalar-clientsh)).
+- the two tests of `cmd/cipherd` that run an actual released scalar introspection client against this checkout's broker, `TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` and `TestThePreviousScalarProducerResponse`.
+  Each skips unless `BROKER_TEST_RELEASED_CLIENT` names a built release, so here each would be a skip the count fails on.
+  No CI job runs them: they run against each release that production serves on a build Job, by the commands of [build-released-scalar-client.sh](../../packages/envoy/scripts/README.md#build-released-scalar-clientsh).
 
 ## How the native package assignments are validated
 
