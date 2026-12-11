@@ -374,6 +374,13 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				})
 			},
 		},
+		"GET /metrics": {
+			search: func(t *testing.T) {
+				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
+					return f.h.request(http.MethodGet, "/metrics", nil, nil)
+				})
+			},
+		},
 		"POST /legion/v1/claims/owed": {
 			search: func(t *testing.T) {
 				rec := readOnlySent.h.request(http.MethodPost, "/legion/v1/claims/owed", OwedRequest{

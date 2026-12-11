@@ -167,6 +167,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"GET /legion/v1/issues/{key}/record": noBody,
 		"GET /healthz":                       noBody,
 		"GET /readyz":                        noBody,
+		"GET /metrics":                       noBody,
 
 		"POST /legion/v1/claims/register":                        reads("bootToken"),
 		"POST /legion/v1/claims/ready":                           reads("sessionId"),

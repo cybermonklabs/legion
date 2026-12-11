@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -53,6 +54,8 @@ const stateReadBound = 60 * time.Second
 
 // Options are what the routes answer from.
 type Options struct {
+	// Metrics is the daemon's project-scoped metrics registry.
+	Metrics *metrics.Registry
 	// State answers GET /legion/v1/state.
 	State StateSource
 	// StateTransactions opens the repeatable-read, read-only snapshot the state projection uses:
@@ -398,6 +401,8 @@ type AcceptanceJudge interface {
 }
 
 type server struct {
+	metrics           *metrics.Registry
+	metricsHandler    http.Handler
 	state             StateSource
 	stateTransactions store.TxPool
 	// stateBound is Options.StateReadBound, resolved: stateReadBound where the caller set none.
@@ -538,6 +543,8 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		served = func(ghrepo.Repository) bool { return false }
 	}
 	s := &server{
+		metrics:             opts.Metrics,
+		metricsHandler:      opts.Metrics.Handler(),
 		state:               opts.State,
 		stateTransactions:   opts.StateTransactions,
 		stateBound:          opts.StateReadBound,
@@ -633,11 +640,12 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 
 	mux := http.NewServeMux()
 	for _, route := range s.routes() {
-		mux.HandleFunc(route.pattern, route.handler)
+		mux.HandleFunc(route.pattern, s.measured(route.pattern, route.handler))
 	}
 	return &http.Server{
 		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
 		Handler:           statingContract{handler: trackTransactions(noteRequesters(mux))},
+		BaseContext:       func(net.Listener) context.Context { return metrics.With(context.Background(), opts.Metrics) },
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 }
@@ -679,6 +687,7 @@ func (s *server) routes() []route {
 		{"GET /legion/v1/issues/{key}/record", s.issueRecordRoute},
 		{"GET /healthz", s.healthRoute},
 		{"GET /readyz", s.readyz},
+		{"GET /metrics", s.metricsRoute},
 
 		{"POST /legion/v1/claims/register", s.register},
 		{"POST /legion/v1/claims/ready", s.ready},

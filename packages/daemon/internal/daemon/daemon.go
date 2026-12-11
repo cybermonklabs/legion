@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -490,6 +491,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if log == nil {
 		log = slog.Default()
 	}
+	reg := newDaemonMetrics(cfg, o.release)
+	ctx = metrics.With(ctx, reg)
+	samplerCtx, stopSampler := context.WithCancel(ctx)
+	defer stopSampler()
+	sampler := &seriesSampler{log: log}
+	sampler.add("lock waits", 15*time.Second, func(context.Context) error { reg.SampleLockWaits(); return nil })
+	go sampler.run(samplerCtx)
+	_, stopProfiler := startProfiler(ctx, cfg.ProfilerPort, log)
+	defer stopProfiler()
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
 	// project's state events tells one run's events from another's. Only a daemon with a workflow
@@ -2787,8 +2797,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		p.fleetAlerts(alerts)
 	}
 
-	supervising, cancel := context.WithCancel(context.Background())
-	draining, endDrain := context.WithCancel(context.Background())
+	lifecycle := metrics.With(context.Background(), metrics.From(boot))
+	supervising, cancel := context.WithCancel(lifecycle)
+	draining, endDrain := context.WithCancel(lifecycle)
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
@@ -3962,6 +3973,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// boot is the server goroutine below.
 	ready := &servingLatch{}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
+		Metrics:            metrics.From(ctx),
 		State:              stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
 		ConsumerLag:        consumerLag,
 		Intake:             giveUps,

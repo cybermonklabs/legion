@@ -80,9 +80,11 @@ type Config struct {
 	// `legion start` sets it, and the daemon names it after its NATS connection's name
 	// (natsauth.ConnectionName).
 	Revision string
-	Project  string
-	Port     int
-	Bind     string
+	// Release is the build's release version, set by the command rather than the config file.
+	Release string
+	Project string
+	Port    int
+	Bind    string
 	// AdvertiseHost is `advertise_host`: the host every pod's shim dials the worker stream at in
 	// Bind's place, so Bind can be the unspecified address a daemon running as a pod listens on; ""
 	// (the default) has pods dial Bind. Only runtime: kubernetes accepts it, and readAdvertiseHost
@@ -150,6 +152,8 @@ type Config struct {
 	// WorkerStreamPort is the worker stream listener's TCP port under a runtime that dials it by
 	// TCP; Port + 1 unless the file names another.
 	WorkerStreamPort int
+	// ProfilerPort is the loopback profiler's TCP port, Port + 2 unless the file names another.
+	ProfilerPort int
 
 	WorkerBootTimeout time.Duration
 	// WorkerBootRegistrationDeadlineIntervals × WorkerBootTimeout is the registration deadline: a
@@ -517,6 +521,7 @@ type fileConfig struct {
 	Instructions     *string
 	PlanGuidance     *string
 	WorkerStreamPort *int
+	ProfilerPort     *int
 	// WorkerWakesPerMinute is `worker_wakes_per_minute`, read on its own rather than as a count
 	// key: 0 is a value an operator may set, and the count reader refuses it.
 	WorkerWakesPerMinute *int
@@ -1976,6 +1981,28 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	}
 	if cfg.WorkerStreamPort == cfg.Port {
 		return fmt.Errorf("worker_stream_port must differ from port (both %d)", cfg.Port)
+	}
+
+	switch {
+	case file.ProfilerPort != nil:
+		port := *file.ProfilerPort
+		if port <= 0 {
+			return errors.New("profiler_port must be a positive integer")
+		}
+		if port > 65535 {
+			return errors.New("profiler_port must be at most 65535")
+		}
+		cfg.ProfilerPort = port
+	case cfg.Port+2 > 65535:
+		return fmt.Errorf("profiler_port defaults to port + 2 (%d), which is not a valid TCP port; set profiler_port", cfg.Port+2)
+	default:
+		cfg.ProfilerPort = cfg.Port + 2
+	}
+	if cfg.ProfilerPort == cfg.Port {
+		return fmt.Errorf("profiler_port must differ from port (both %d)", cfg.Port)
+	}
+	if cfg.ProfilerPort == cfg.WorkerStreamPort {
+		return fmt.Errorf("profiler_port must differ from worker_stream_port (both %d)", cfg.WorkerStreamPort)
 	}
 
 	// Every positive-integer key, each onto the field its own row names (keytable.go's

@@ -227,6 +227,7 @@ func defaultsFor(port int) Config {
 		DaemonURL:                               fmt.Sprintf("http://127.0.0.1:%d", port),
 		OmpInvocation:                           "",
 		WorkerStreamPort:                        port + 1,
+		ProfilerPort:                            port + 2,
 		WorkerBootTimeout:                       120 * time.Second,
 		WorkerBootRegistrationDeadlineIntervals: 3,
 		WorkerRPCTimeout:                        5 * time.Second,
@@ -344,6 +345,7 @@ omp_launch_prefix: [env, OMP_PROFILE=legion, --, env, OMP_PROFILE=legion, --]
 provider_keys: {GEMINI_API_KEY: GEMINI_API_KEY_TESTS, ANTHROPIC_API_KEY: ANTHROPIC_API_KEY}
 instructions: rules/instructions.md
 worker_stream_port: 14100
+profiler_port: 14101
 worker_boot_timeout_seconds: 90
 worker_boot_registration_deadline_intervals: 4
 worker_rpc_timeout_seconds: 7
@@ -382,6 +384,7 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	}
 	want.InstructionsPath = filepath.Join(dir, "rules/instructions.md")
 	want.WorkerStreamPort = 14100
+	want.ProfilerPort = 14101
 	want.WorkerBootTimeout = 90 * time.Second
 	want.WorkerBootRegistrationDeadlineIntervals = 4
 	want.WorkerRPCTimeout = 7 * time.Second
@@ -1599,6 +1602,41 @@ func TestWorkerStreamPortDefaultsToOnePastPort(t *testing.T) {
 	}
 }
 
+func TestProfilerPortDefaultsToTwoPastPort(t *testing.T) {
+	cfg, err := Load(writeConfigFile(t, minimalFile+"port: 20000\n"), noEnv)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ProfilerPort != 20002 {
+		t.Errorf("ProfilerPort = %d, want 20002", cfg.ProfilerPort)
+	}
+}
+
+func TestProfilerPortValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, want string
+	}{
+		{"zero", "profiler_port: 0\n", "profiler_port must be a positive integer"},
+		{"negative", "profiler_port: -1\n", "profiler_port must be a positive integer"},
+		{"too high", "profiler_port: 65536\n", "profiler_port must be at most 65535"},
+		{"same as API", "profiler_port: 13370\n", "profiler_port must differ from port"},
+		{"same as stream", "profiler_port: 13371\n", "profiler_port must differ from worker_stream_port"},
+		{"default conflicts with stream", "worker_stream_port: 13372\n", "profiler_port must differ from worker_stream_port"},
+		{"default too high", "port: 65534\nworker_stream_port: 65533\n", "profiler_port defaults to port + 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(writeConfigFile(t, minimalFile+tc.config), noEnv)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	cfg, err := Load(writeConfigFile(t, minimalFile+"port: 65534\nworker_stream_port: 65533\nprofiler_port: 65535\n"), noEnv)
+	if err != nil || cfg.ProfilerPort != 65535 {
+		t.Fatalf("explicit maximum port: cfg = %+v, err = %v", cfg, err)
+	}
+}
+
 func TestEndpointURLKeepsAPath(t *testing.T) {
 	for _, tc := range []struct {
 		key, value string
@@ -2690,6 +2728,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "omp_invocation", line: "omp_invocation: mise x github:acme/omp@1 -- omp", class: modelled},
 		{key: "omp_launch_prefix", line: "omp_launch_prefix: [env, OMP_PROFILE=legion]", class: modelled},
 		{key: "worker_stream_port", line: "worker_stream_port: 13371", class: modelled},
+		{key: "profiler_port", line: "profiler_port: 13372", class: modelled},
 		{key: "worker_boot_timeout_seconds", line: "worker_boot_timeout_seconds: 120", class: modelled},
 		{key: "worker_boot_registration_deadline_intervals", line: "worker_boot_registration_deadline_intervals: 3", class: modelled},
 		{key: "worker_rpc_timeout_seconds", line: "worker_rpc_timeout_seconds: 5", class: modelled},

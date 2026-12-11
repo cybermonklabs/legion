@@ -2004,6 +2004,23 @@ The daemon's boot run of the command, in its probe Sandbox, does not make the ch
 The daemon's image probe passes only an OK line that carries its daemon API contract, and it reads neither state of the session-storage mark.
 The daemon never probes a host Oh My Pi for this: pods run the image's build, not the host's.
 
+## The daemon's series and profiler
+
+The daemon serves Prometheus series without credentials at `GET /metrics` on its API port.
+Limit access to that port using the deployment's network controls.
+
+The profiler listens only on `127.0.0.1`, on `profiler_port` (the API `port` plus 2 by default).
+The profiler port must be in the TCP port range and differ from the API and worker-stream ports.
+If it cannot bind, the daemon logs the failure and continues without the profiler.
+To reach it on a daemon pod, forward the configured port, then open `http://127.0.0.1:13372/debug/pprof/`:
+
+```sh
+kubectl -n <namespace> port-forward pod/<daemon-pod> 13372:13372
+```
+
+Replace both port numbers with `profiler_port` if it is not 13372.
+For example, run `go tool pprof http://127.0.0.1:13372/debug/pprof/heap` to inspect a heap profile.
+
 ## Kubernetes runtime: the Go daemon on Agent Sandbox
 
 Under the Go coordinator, `runtime: kubernetes` runs every issue as one Agent Sandbox:

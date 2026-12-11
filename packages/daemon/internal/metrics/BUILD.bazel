@@ -1,5 +1,11 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# keep
+exports_files(
+    ["testdata/catalogue.txt"],
+    visibility = ["//packages/daemon/internal/api:__pkg__"],
+)
+
 go_library(
     name = "metrics",
     srcs = [

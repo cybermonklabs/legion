@@ -125,6 +125,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"GET /legion/v1/issues/{key}/record":           {none: "a read of one issue's record; " + noFact},
 		"GET /healthz":                                 {none: "the liveness answer; " + noFact},
 		"GET /readyz":                                  {none: "the readiness answer; " + noFact},
+		"GET /metrics":                                 {none: "the metrics exposition; " + noFact},
 		"POST /legion/v1/claims/register":              {none: "a launch's registration of its session; " + noFact},
 		"POST /legion/v1/claims/ready":                 {none: "the claim's report to its own machine; " + noFact},
 		"POST /legion/v1/claims/ready-for-update":      {none: "the claim's report to its own machine; " + noFact},
