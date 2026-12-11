@@ -179,14 +179,20 @@ func (r *CIRevisions) RebindAfter(d time.Duration) *CIRevisions {
 // not let it read, is logged at ERROR with the durable's name and made again after the rebind wait
 // (ciRevisionsRebindAfter, or RebindAfter's). A pull that fails once bound, a durable deleted among
 // the causes, ends that binding, and Run binds again at once under the name the function then
-// gives. It returns once ctx has ended and the message in hand is done with.
+// gives. It returns once ctx has ended and the message in hand is done with. The hour's loop runs
+// on ctx's values without its end, and Run ends it only once its reads have returned, so the line
+// the loop logs at the stop counts the message that was still in hand when ctx ended.
 func (r *CIRevisions) Run(ctx context.Context) {
-	hours := make(chan struct{})
+	hourCtx, endHour := context.WithCancel(context.WithoutCancel(ctx))
+	hourDone := make(chan struct{})
 	go func() {
-		defer close(hours)
-		r.hour.Run(ctx, r.clock, func() *slog.Logger { return r.logger })
+		defer close(hourDone)
+		r.hour.Run(hourCtx, r.clock, func() *slog.Logger { return r.logger })
 	}()
-	defer func() { <-hours }()
+	defer func() {
+		endHour()
+		<-hourDone
+	}()
 	js, err := r.conn.JetStream(natsgo.MaxWait(ciRevisionsRequestWait))
 	if err != nil {
 		r.logger.Error("dispatch: CI revisions: open JetStream on the reader's connection; the reader reads nothing", "error", err)

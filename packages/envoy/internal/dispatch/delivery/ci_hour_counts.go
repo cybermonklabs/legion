@@ -38,7 +38,9 @@ func (h *CIHourCounts) Add(outcome int, count int64) {
 // count of each outcome, every outcome named, zeros included, at INFO, to the logger logger
 // answers at that line. The hours tick on a clock.Ticker, so the next hour's end is armed once the
 // line of the hour before it is logged. When ctx ends it logs the part of the hour since its last
-// line where that part counted any outcome, so a stop loses no count.
+// line where that part counted any outcome. Its owner ends ctx only once the producers of its
+// counts (Add) are done, so that line holds every count a stop leaves: a count added after Run has
+// returned is in no line.
 func (h *CIHourCounts) Run(ctx context.Context, c clock.Clock, logger func() *slog.Logger) {
 	ticks := clock.NewTicker(c, time.Hour, false)
 	defer ticks.Stop()

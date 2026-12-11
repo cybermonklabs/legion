@@ -61,10 +61,13 @@ var ciParityCompletedAt, _ = time.Parse(time.RFC3339, ciRunCompletedAt)
 // ciParityGitHub is GitHub to the parity tests: the App installed on every repository, which holds
 // every commit asked about; no commit names a pull request; a compare answers diverged; and a
 // commit's check runs are what runs lists for it in its repository (ciEachHeadGitHub), 422 where it
-// lists none. It counts every request it is sent.
+// lists none, answered once the hold a test set, if any, lets their read go (holdRuns). It counts
+// every request it is sent.
 type ciParityGitHub struct {
 	runs  *ciEachHeadGitHub
 	asked atomic.Int64
+	// held, where a test set it (holdRuns), holds each read of check runs before it is answered.
+	held atomic.Pointer[ciHeldRead]
 }
 
 func (g *ciParityGitHub) handler() http.HandlerFunc {
@@ -91,11 +94,29 @@ func (g *ciParityGitHub) handler() http.HandlerFunc {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprint(w, `{"status":"diverged"}`)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", g.runs.serve)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", g.checkRuns)
 	return func(w http.ResponseWriter, r *http.Request) {
 		g.asked.Add(1)
 		mux.ServeHTTP(w, r)
 	}
+}
+
+// checkRuns answers a read of check runs as runs lists them, once the hold a test set (holdRuns), if
+// any, has let the read go.
+func (g *ciParityGitHub) checkRuns(w http.ResponseWriter, r *http.Request) {
+	if held := g.held.Load(); held != nil {
+		held.wait(r)
+	}
+	g.runs.serve(w, r)
+}
+
+// holdRuns holds each read of check runs from now on until the hold it answers is let go
+// (ciHeldRead.letGo), or until t ends, and then answers the read as runs lists.
+func (g *ciParityGitHub) holdRuns(t *testing.T) *ciHeldRead {
+	t.Helper()
+	held := newCIHeldRead(t)
+	g.held.Store(held)
+	return held
 }
 
 // ciParityRig is a Dispatch holding an App key whose GitHub is a ciParityGitHub, with its metrics
@@ -1071,11 +1092,18 @@ func TestANewOrChangedMismatchLogsOneLine(t *testing.T) {
 // own. The first hour holds a match, a mismatch and a head the copy lacks: at its end the server logs
 // one line ci_parity_hour at INFO, from the hour's start to its end, naming every outcome, each with
 // its count, zeros included. The second hour holds no comparison, and its line counts zero of each.
+// Half an hour into the third, a read whose ask of GitHub for its check runs is held is still in
+// flight when the server's lifetime ends, and answers a match once let go: the line the server logs
+// once its background wait has run, from the third hour's start to the stop, counts that match.
 func TestEachHourLogsItsCountsByOutcome(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.December, 9, 10, 0, 0, 0, time.UTC)
 	hours := clocktest.New(start)
-	rig := newCIParityRigWith(t, func(options *testServerOptions) { options.ciParityHourClock = hours })
+	lifetime, stop := context.WithCancel(t.Context())
+	rig := newCIParityRigWith(t, func(options *testServerOptions) {
+		options.ciParityHourClock = hours
+		options.lifetime = lifetime
+	})
 	for index, outcome := range []string{"match", "mismatch", "head_absent"} {
 		issue := rig.issue(t, "The hour's "+outcome)
 		sha := fmt.Sprintf("%040x", 0x40e7000+index)
@@ -1090,27 +1118,54 @@ func TestEachHourLogsItsCountsByOutcome(t *testing.T) {
 		rig.wantOutcome(t, "the hour's "+outcome, issue, outcome)
 	}
 
+	// wantLine fails unless the server has logged n lines ci_parity_hour, the last at INFO from from
+	// to to, naming every outcome, each with its count in want, zeros included.
+	wantLine := func(n int, from, to time.Time, want map[string]int64) {
+		t.Helper()
+		lines := rig.lines("ci_parity_hour")
+		if len(lines) != n {
+			t.Fatalf("the server logged %d lines ci_parity_hour, want %d: %v", len(lines), n, lines)
+		}
+		line := lines[n-1]
+		if line["level"].String() != "INFO" || !line["from"].Time().Equal(from) || !line["to"].Time().Equal(to) {
+			t.Errorf("line %d %v, want one at INFO from %s to %s", n, line, from, to)
+		}
+		for _, outcome := range ciParityEveryOutcome {
+			count, named := line[outcome]
+			if !named || count.Int64() != want[outcome] {
+				t.Errorf("line %d counts %s %v (named %t), want %d: %v", n, outcome, count, named, want[outcome], line)
+			}
+		}
+	}
 	end := func(hour int, want map[string]int64) {
 		t.Helper()
 		from, to := start.Add(time.Duration(hour-1)*time.Hour), start.Add(time.Duration(hour)*time.Hour)
 		hours.AwaitArmedAt(t, fmt.Sprintf("the end of hour %d", hour), to)
 		hours.Set(to)
 		hours.AwaitArmedAt(t, fmt.Sprintf("the end of hour %d, armed once hour %d's line is logged", hour+1, hour), to.Add(time.Hour))
-		lines := rig.lines("ci_parity_hour")
-		if len(lines) != hour {
-			t.Fatalf("after hour %d the server logged %d lines ci_parity_hour, want %d: %v", hour, len(lines), hour, lines)
-		}
-		line := lines[hour-1]
-		if line["level"].String() != "INFO" || !line["from"].Time().Equal(from) || !line["to"].Time().Equal(to) {
-			t.Errorf("hour %d's line %v, want one at INFO from %s to %s", hour, line, from, to)
-		}
-		for _, outcome := range ciParityEveryOutcome {
-			count, named := line[outcome]
-			if !named || count.Int64() != want[outcome] {
-				t.Errorf("hour %d's line counts %s %v (named %t), want %d: %v", hour, outcome, count, named, want[outcome], line)
-			}
-		}
+		wantLine(hour, from, to, want)
 	}
 	end(1, map[string]int64{"match": 1, "mismatch": 1, "head_absent": 1})
 	end(2, map[string]int64{})
+
+	issue := rig.issue(t, "The read in flight at the stop")
+	sha := fmt.Sprintf("%040x", 0x40e7003)
+	rig.open(t, issue, 703, sha)
+	rig.lists(sha, completedRun(113, ciParityRunName, "success"))
+	rig.revise(t, ciParityRevision(sha, 1, ciCopiedRun(113, "success")))
+	held := rig.github.holdRuns(t)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	}()
+	ciAwait(t, "the read's ask of GitHub for its check runs", held.entered)
+	stopped := start.Add(2*time.Hour + 30*time.Minute)
+	hours.Set(stopped)
+	stop()
+	held.letGo()
+	if response := ciAwait(t, "the read in flight at the stop to answer", answered); response.Code != http.StatusOK {
+		t.Fatalf("the read in flight at the stop answered status=%d body=%s", response.Code, response.Body.String())
+	}
+	waitBackgroundOf(t, rig.served)
+	wantLine(3, start.Add(2*time.Hour), stopped, map[string]int64{"match": 1})
 }

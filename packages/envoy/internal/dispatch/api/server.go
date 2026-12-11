@@ -739,8 +739,10 @@ type RouteMux interface {
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Wait blocks until every keyed write's handler and every delivery a handler detached from its
 // request (a broadcast's recipients) has settled, and until the hub, every live socket (and every
-// subscription it ran), the relay and the test hooks' listener have ended. Call it only after
-// lifetime has been cancelled and before the database pool closes.
+// subscription it ran), the relay and the test hooks' listener have ended, and it ends the loop of
+// the results reads' hour line, whose last line counts every read that answered before it. Call it
+// only after lifetime has been cancelled and the wait for the HTTP drain is over, and before the
+// database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -793,12 +795,18 @@ type Background struct {
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
 // its client, then for every live socket and the subscriptions it ran, serving none that opens from
-// then on (liveSocketSet.wait), then for the hub's goroutines, the relay's, the mention sender's,
-// the loop of the results reads' hour line (ciParityState.startHours) and the test hooks'
-// listener. The detached work comes first because it is the only work lifetime does not stop: a
-// keyed handler is bounded by keyedHandlerLimit, and each delivery's listener calls have a
-// receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
-// deadline changes the database work this wait holds the pool open for.
+// then on (liveSocketSet.wait), then for the hub's goroutines, the relay's and the mention
+// sender's, then ends the loop of the results reads' hour line and waits for the line it logs as it
+// ends (ciParityState.wait), and then waits for the test hooks' listener. The detached work comes
+// first because it is the only work that neither lifetime nor this wait ends: a keyed handler is
+// bounded by keyedHandlerLimit, and each delivery's listener calls have a receipt timeout. Queued
+// publishes also have the NATS exit deadline, if supplied; no such deadline changes the database
+// work this wait holds the pool open for. The hour's loop runs past lifetime, which ends before
+// shutdown drains HTTP, and this wait ends it: shutdown calls this wait only after its wait for the
+// HTTP drain, so the loop's last line counts every results read that answered by then. A read
+// still in flight when shutdown stops waiting for the HTTP drain counts after that line once it
+// answers: its count is on the counter alone (envoy_dispatch_ci_parity_total), since this wait
+// holds for no request.
 func (s *server) waitBackground() {
 	s.detached.wait()
 	s.liveSockets.wait()
@@ -1030,7 +1038,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.ciParity.total = registerCIParity(deps.Metrics)
-	s.ciParity.startHours(lifetime, cmp.Or[clock.Clock](deps.CIParityHourClock, clock.Real()))
+	s.ciParity.startHours(cmp.Or[clock.Clock](deps.CIParityHourClock, clock.Real()))
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})

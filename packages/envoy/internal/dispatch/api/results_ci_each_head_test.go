@@ -259,21 +259,22 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 
 // ciHeldRead is a read of check runs a fixture holds until its caller gives up: entered closes
 // when the read reaches GitHub, and cancelled when the read's context ends. A read still held when
-// the test that held it ends is let go then, so the fixture's server can close.
+// the test that held it ends is let go then, so the fixture's server can close; a test lets it go
+// sooner with letGo.
 type ciHeldRead struct {
 	entered, cancelled, release chan struct{}
-	enter, cancel               sync.Once
+	enter, cancel, let          sync.Once
 }
 
 func newCIHeldRead(t *testing.T) *ciHeldRead {
 	t.Helper()
 	held := &ciHeldRead{entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{})}
-	t.Cleanup(func() { close(held.release) })
+	t.Cleanup(held.letGo)
 	return held
 }
 
 // wait is the held read r: it says it reached GitHub, then waits for r's context to end and says
-// so, or for its test to end.
+// so, or for the read to be let go (letGo), which its test's end does.
 func (h *ciHeldRead) wait(r *http.Request) {
 	h.enter.Do(func() { close(h.entered) })
 	select {
@@ -281,6 +282,11 @@ func (h *ciHeldRead) wait(r *http.Request) {
 		h.cancel.Do(func() { close(h.cancelled) })
 	case <-h.release:
 	}
+}
+
+// letGo lets every read the hold holds go, and every read it takes from then on pass at once.
+func (h *ciHeldRead) letGo() {
+	h.let.Do(func() { close(h.release) })
 }
 
 // ciReadBounds stands in for ciReadBound for one test, so no bound of a read of GitHub ends on a

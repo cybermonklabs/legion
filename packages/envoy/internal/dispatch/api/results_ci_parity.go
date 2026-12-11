@@ -318,11 +318,13 @@ func (s *server) recordCIParity(ctx context.Context, parity *ciParity) {
 // comparison by outcome on Dispatch's metrics registry (envoy_dispatch_ci_parity_total), nil, which
 // counts nothing, where Deps.Metrics is nil; the counts of the hour, which the hour's line logs
 // (startHours), nil, which counts nothing, on a server whose hour's line never runs; and the loop
-// of that line, which wait waits for.
+// of that line, which wait ends and waits for.
 type ciParityState struct {
 	total *metrics.Counter
 	hour  *delivery.CIHourCounts
-	hours sync.WaitGroup
+	// endHours ends the context the loop of the hour's line runs on (wait).
+	endHours context.CancelFunc
+	hours    sync.WaitGroup
 	// logs is the logger the comparison writes its lines to, and slog.Default() as it is at each
 	// line while it is nil, as production's is. Only a test sets it, before its first read.
 	logs *slog.Logger
@@ -363,16 +365,27 @@ func (c *ciParityState) count(counts [ciParityOutcomes]int64) {
 	}
 }
 
-// startHours makes the counts of the hour and starts the loop of their line on on, which runs
-// until lifetime ends: one line ci_parity_hour at the end of each hour, every outcome named, at
-// INFO, the level of the parity run's other lines, to the logger log answers at that line
-// (delivery.CIHourCounts.Run).
-func (c *ciParityState) startHours(lifetime context.Context, on clock.Clock) {
+// startHours makes the counts of the hour and starts the loop of their line on on: one line
+// ci_parity_hour at the end of each hour, every outcome named, at INFO, the level of the parity
+// run's other lines, to the logger log answers at that line (delivery.CIHourCounts.Run). The loop
+// runs on a context of its own, which wait ends, not on the server's lifetime: the lifetime ends
+// before shutdown drains HTTP, and a results read that drain waits for counts after it.
+func (c *ciParityState) startHours(on clock.Clock) {
 	c.hour = delivery.NewCIHourCounts(ciParityHourLine, ciParityOutcomeNames[:])
-	c.hours.Go(func() { c.hour.Run(lifetime, on, c.log) })
+	hours, end := context.WithCancel(context.Background())
+	c.endHours = end
+	c.hours.Go(func() { c.hour.Run(hours, on, c.log) })
 }
 
-// wait waits for the loop of the hour's line, once the lifetime it runs on has ended.
+// wait ends the loop of the hour's line and waits for it, which logs the part of the hour since its
+// last line as it ends (delivery.CIHourCounts.Run). The server's background wait calls it only
+// after shutdown's wait for the HTTP drain (waitBackground), so that line counts every results read
+// that answered by then. A read still in flight when shutdown stops waiting for the drain counts
+// after that line once it answers: its count is on the counter alone, since wait holds for no
+// request. A server built without register never started the loop, and wait does nothing.
 func (c *ciParityState) wait() {
+	if c.endHours != nil {
+		c.endHours()
+	}
 	c.hours.Wait()
 }

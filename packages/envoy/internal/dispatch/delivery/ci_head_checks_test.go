@@ -219,7 +219,9 @@ func (rig *ciRevisionsRig) awaitDurableSettled(t *testing.T, name string) {
 // inboxes are under the reader's prefix (natsgrant.DispatchCIRevisionsInbox), its fake clock, which
 // its hour's line and its waits run on and whose Now reads the wall clock (clocktest.Held), its
 // metrics registry, its log, one JSON object a line, and what it did with each message, in order
-// (handled), which outcomes is handed too while it has room, for a wait that takes a channel.
+// (handled), which outcomes is handed too while it has room, for a wait that takes a channel. stop
+// ends the context its Run runs on, as a process's shutdown does, and returned closes once Run has
+// returned.
 type ciReader struct {
 	reader   *CIRevisions
 	conn     *natsgo.Conn
@@ -228,10 +230,13 @@ type ciReader struct {
 	logs     *logtest.Buffer
 	handled  testwait.Stream[ciRevisionHandled]
 	outcomes chan ciRevisionHandled
+	stop     context.CancelFunc
+	returned chan struct{}
 }
 
 // startCIReader starts a reader on pool, binding the durable durable gives at each bind, or the
-// production name where durable is nil, and stops it when the test ends.
+// production name where durable is nil, and stops it when the test ends, if the test has not
+// stopped it already (ciReader.stop).
 func (rig *ciRevisionsRig) startCIReader(t *testing.T, pool *store.Pool, durable func() string) *ciReader {
 	t.Helper()
 	conn, err := natsgo.Connect(rig.url, natsgo.Name(t.Name()+"/ci-revisions"), natsgo.CustomInboxPrefix(natsgrant.DispatchCIRevisionsInbox))
@@ -250,15 +255,15 @@ func (rig *ciRevisionsRig) startCIReader(t *testing.T, pool *store.Pool, durable
 		default:
 		}
 	}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(rig.ctx))
-	done := make(chan struct{})
+	ctx, stop := context.WithCancel(context.WithoutCancel(rig.ctx))
+	r.stop, r.returned = stop, make(chan struct{})
 	go func() {
-		defer close(done)
+		defer close(r.returned)
 		r.reader.Run(ctx)
 	}()
 	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the reader's Run to return once its context ended", done)
+		stop()
+		testwait.Receive(t, "the reader's Run to return once its context ended", r.returned)
 		conn.Close()
 	})
 	return r
@@ -698,26 +703,37 @@ func (rig *ciRevisionsRig) rowVersions(t *testing.T, head cievidence.Head) strin
 	return versions
 }
 
-// holdBeforeCommit holds the transaction a statement of which runs on its pool just before that
-// transaction's commit is sent, until release is closed, and closes held as it holds it: the
-// transaction's rows are written and not yet committed.
-type holdBeforeCommit struct {
-	once    sync.Once
-	held    chan struct{}
-	release chan struct{}
+// holdAtCommit holds the transaction a statement of which runs on its pool at that transaction's
+// commit, until release is closed, and closes held as it holds it: just before the commit is sent,
+// the transaction's rows written and not yet committed, or, where afterCommit is set, once the
+// commit has gone through, before its caller has the commit's answer.
+type holdAtCommit struct {
+	afterCommit bool
+	once        sync.Once
+	held        chan struct{}
+	release     chan struct{}
 }
 
-func (h *holdBeforeCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL == "commit" {
-		h.once.Do(func() {
-			close(h.held)
-			<-h.release
-		})
+func (h *holdAtCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !h.afterCommit && data.SQL == "commit" {
+		h.hold()
 	}
 	return ctx
 }
 
-func (h *holdBeforeCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (h *holdAtCommit) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if h.afterCommit && data.Err == nil && data.CommandTag.String() == "COMMIT" {
+		h.hold()
+	}
+}
+
+// hold closes held and waits for release, the first time it is called.
+func (h *holdAtCommit) hold() {
+	h.once.Do(func() {
+		close(h.held)
+		<-h.release
+	})
+}
 
 // TestARevisionIsAcknowledgedOnlyAfterItsRowsCommit: R1. The reader's transaction of a revision is
 // held once its rows are written, just before its commit. Meanwhile no reader of the database sees
@@ -727,7 +743,7 @@ func (h *holdBeforeCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQu
 func TestARevisionIsAcknowledgedOnlyAfterItsRowsCommit(t *testing.T) {
 	t.Parallel()
 	rig := newCIRevisionsRig(t)
-	hold := &holdBeforeCommit{held: make(chan struct{}), release: make(chan struct{})}
+	hold := &holdAtCommit{held: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(hold.release) })
 	reader := rig.startCIReader(t, storetest.Traced(t, rig.pool, hold, nil), nil)
 	// Registered after the reader's stop, so it runs first: a reader held at its commit returns
@@ -1086,28 +1102,66 @@ func refuseCIHead(t *testing.T, ctx context.Context, pool *store.Pool, head CIHe
 	}
 }
 
-// TestEachHourLogsTheConsumersRevisionCounts: R1, R7. In one hour the reader applies a revision,
-// takes the same revision again, which is not newer and writes nothing, takes a message on a head's
+// TestEachHourLogsTheConsumersRevisionCounts: R1, R7. The reader logs one line ci_revisions_hour
+// for each span it counts over. At the hour's end: in one hour the reader applies a revision, takes
+// the same revision again, which is not newer and writes nothing, takes a message on a head's
 // subject that is no revision, and fails to write a revision of another head, which the database
-// refuses. At the hour's end it logs one line ci_revisions_hour that counts one of each.
+// refuses; at the hour's end it logs one line that counts one of each. At a stop: the reader's
+// context ends while a revision is still in its hand, its commit gone through and the write held
+// before it returns, so the revision is not yet acknowledged; once the write is let go, the reader
+// acknowledges the revision and Run returns, and the one line it logged, of the part of the hour
+// before the stop, counts the revision applied.
 func TestEachHourLogsTheConsumersRevisionCounts(t *testing.T) {
 	t.Parallel()
-	rig := newCIRevisionsRig(t)
-	refused := ciTestHead(92)
-	refuseCIHead(t, rig.ctx, rig.pool, ciKeyOf(refused))
-	reader := rig.startCIReader(t, rig.pool, nil)
-	head := ciTestHead(91)
-	rev := ciTestRevision(head, 1, []cievidence.CheckRun{ciTestRun(911, cievidence.RunCompleted, cievidence.ConclusionSuccess, 1)})
-	rig.publish(t, rev)
-	reader.took(t, "the revision")
-	rig.publish(t, rev)
-	reader.took(t, "the same revision again")
-	rig.publishOn(t, cievidence.HeadSubject(head), []byte(`{}`))
-	reader.took(t, "the message that is no revision")
-	rig.publish(t, ciTestRevision(refused, 1, nil))
-	reader.took(t, "the revision whose write the database refuses")
+	t.Run("at the hour's end", func(t *testing.T) {
+		t.Parallel()
+		rig := newCIRevisionsRig(t)
+		refused := ciTestHead(92)
+		refuseCIHead(t, rig.ctx, rig.pool, ciKeyOf(refused))
+		reader := rig.startCIReader(t, rig.pool, nil)
+		head := ciTestHead(91)
+		rev := ciTestRevision(head, 1, []cievidence.CheckRun{ciTestRun(911, cievidence.RunCompleted, cievidence.ConclusionSuccess, 1)})
+		rig.publish(t, rev)
+		reader.took(t, "the revision")
+		rig.publish(t, rev)
+		reader.took(t, "the same revision again")
+		rig.publishOn(t, cievidence.HeadSubject(head), []byte(`{}`))
+		reader.took(t, "the message that is no revision")
+		rig.publish(t, ciTestRevision(refused, 1, nil))
+		reader.took(t, "the revision whose write the database refuses")
 
-	wantHourCounts(t, reader.hour(t), [ciRevisionOutcomes]int{ciRevisionApplied: 1, ciRevisionNotNewer: 1, ciNotARevision: 1, ciRevisionFailed: 1})
+		wantHourCounts(t, reader.hour(t), [ciRevisionOutcomes]int{ciRevisionApplied: 1, ciRevisionNotNewer: 1, ciNotARevision: 1, ciRevisionFailed: 1})
+	})
+	t.Run("at a stop with a revision in hand", func(t *testing.T) {
+		t.Parallel()
+		rig := newCIRevisionsRig(t)
+		hold := &holdAtCommit{afterCommit: true, held: make(chan struct{}), release: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(hold.release) })
+		reader := rig.startCIReader(t, storetest.Traced(t, rig.pool, hold, nil), nil)
+		// Registered after the reader's stop, so it runs first: a reader held after its commit
+		// returns from Run only once the hold is let go.
+		t.Cleanup(release)
+		rig.publish(t, ciTestRevision(ciTestHead(93), 1, []cievidence.CheckRun{ciTestRun(931, cievidence.RunCompleted, cievidence.ConclusionSuccess, 1)}))
+		testwait.Receive(t, "the reader's commit of the revision to go through", hold.held)
+
+		reader.stop()
+		if err := reader.conn.Flush(); err != nil {
+			t.Fatalf("flush the reader's connection: %v", err)
+		}
+		if info := rig.durable(t, cievidence.DispatchDurable); info.NumAckPending != 1 || info.NumPending != 0 {
+			t.Fatalf("once the reader's context ended the durable holds %d messages awaiting acknowledgement and %d pending, want the revision delivered and unacknowledged, still in the reader's hand",
+				info.NumAckPending, info.NumPending)
+		}
+		release()
+		reader.next(t, ciRevisionApplied, "the revision in hand at the stop, once its write is let go")
+		testwait.Receive(t, "the reader's Run to return once the revision in hand is done with", reader.returned)
+
+		lines := reader.lines(t, ciRevisionsHourLine)
+		if len(lines) != 1 {
+			t.Fatalf("the stopped reader logged %d lines %s, want one, of the part of the hour before its stop: %v", len(lines), ciRevisionsHourLine, lines)
+		}
+		wantHourCounts(t, lines[0], [ciRevisionOutcomes]int{ciRevisionApplied: 1})
+	})
 }
 
 // TestTheRevisionsStreamKeepsARevisionUntilDispatchAcknowledgesIt: R1. The revisions stream, as the
