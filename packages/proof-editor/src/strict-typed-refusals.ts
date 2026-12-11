@@ -17,6 +17,11 @@
  * otherwise where it holds a block other than a paragraph: a list, a quote, a code block, a table,
  * a typed block or any other. A definition holding paragraphs alone, with no list item around it,
  * and every definition outside a typed block, read as they did.
+ *
+ * Go names the first refusal it meets in document order, a node before its children. So a
+ * document whose first refusal is such a definition is refused with the definition's reason: the
+ * strict reader judges the other refusals only over what comes before it (`treeBefore`), the
+ * typed blocks around it and the blocks before it, never over what it holds or what follows it.
  */
 
 import { TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
@@ -79,23 +84,63 @@ function refusalOf(definition: MdastNode, inItem: boolean): string | undefined {
     : undefined;
 }
 
+/** The first footnote definition the service refuses, as `firstRefusedTypedDefinition` finds it. */
+interface RefusedTypedDefinition {
+  /** Go's reason for it. */
+  readonly reason: string;
+  /** Where it stands: the index of each node on the way down to it, from a child of the tree's
+   *  root to the definition itself, among the children of the node above that node. */
+  readonly path: readonly number[];
+}
+
 /**
- * Throws Go's reason for the first footnote definition of `tree`, in document order, that stands
- * inside a typed block (a container directive) and that a list item stands around or that holds a
- * block other than a paragraph. The strict reader runs it after `remarkTypedBlocks`, whose
- * refusals come first, and before the content-rule step draws any typed block as its lines, so a
+ * The first footnote definition of `tree`, in document order, that stands inside a typed block (a
+ * container directive) and that a list item stands around or that holds a block other than a
+ * paragraph, with Go's reason for it, or undefined where the service refuses none. The strict
+ * reader looks for it before the content-rule step draws any typed block as its lines, so a
  * definition is judged inside the typed block it was written in, as Go judges the tree goldmark
  * read.
  */
-export function refuseTypedFootnoteDefinitions(tree: MdastNode): void {
-  const visit = (node: MdastNode, typed: boolean, inItem: boolean): void => {
+export function firstRefusedTypedDefinition(tree: MdastNode): RefusedTypedDefinition | undefined {
+  const path: number[] = [];
+  const visit = (node: MdastNode, typed: boolean, inItem: boolean): string | undefined => {
     if (typed && node.type === "footnoteDefinition") {
       const refusal = refusalOf(node, inItem);
-      if (refusal !== undefined) throw new Error(refusal);
+      if (refusal !== undefined) return refusal;
     }
     const innerTyped = typed || node.type === "containerDirective";
     const innerItem = inItem || node.type === "listItem";
-    for (const child of node.children ?? []) visit(child, innerTyped, innerItem);
+    for (const [index, child] of (node.children ?? []).entries()) {
+      path.push(index);
+      const refusal = visit(child, innerTyped, innerItem);
+      // Once a definition is refused nothing pops `path`, which then leads to that definition.
+      if (refusal !== undefined) return refusal;
+      path.pop();
+    }
+    return undefined;
   };
-  visit(tree, false, false);
+  const reason = visit(tree, false, false);
+  return reason === undefined ? undefined : { reason, path };
+}
+
+/**
+ * A copy of `tree` holding only what comes before the node at `path` (a path as
+ * `firstRefusedTypedDefinition` gives it) in document order: each node above that node, holding
+ * the children before the one the path goes through and that one cut the same way, and nothing of
+ * the node itself or of what follows it. Go names the first refusal it meets in document order, a
+ * node before its children, so before the strict reader gives a refused definition's reason it
+ * judges the other refusals over this copy: those of the typed blocks around the definition and of
+ * every block before it, and none of what the definition holds or what follows it. The tree is cut
+ * by each node's place among its parent's children, as micromark orders them, so a node a remark
+ * plugin made without a source position is cut where it stands.
+ */
+export function treeBefore(tree: MdastNode, path: readonly number[]): MdastNode {
+  const cut = (node: MdastNode, depth: number): MdastNode => {
+    const children = node.children ?? [];
+    const index = path[depth];
+    const kept = children.slice(0, index);
+    if (depth + 1 < path.length) kept.push(cut(children[index], depth + 1));
+    return { ...node, children: kept };
+  };
+  return cut(tree, 0);
 }

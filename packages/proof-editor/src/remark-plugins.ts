@@ -49,7 +49,11 @@ import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
 import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
 import { remarkLiveTypedBlocks, remarkReadOnlyDirectives } from "./read-only-directives.js";
-import { refuseTypedFootnoteDefinitions, unclosedTypedBlock } from "./strict-typed-refusals.js";
+import {
+  firstRefusedTypedDefinition,
+  treeBefore,
+  unclosedTypedBlock,
+} from "./strict-typed-refusals.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
 
@@ -76,10 +80,12 @@ type SoftBreakPolicy = SoftBreaks | "inline";
  *   throws, as do the paragraph-line refusals and the refusals of a typed block left unclosed
  *   directly in the document and of a footnote definition inside a typed block that the document
  *   service gives (./strict-typed-refusals.ts), and a typed block whose content breaks its content
- *   rule is drawn as its literal lines. `unclosedTypedBlock` runs first; `remarkTypedBlocks` and
- *   `refuseTypedFootnoteDefinitions` then judge the blocks before an unclosed typed block where
- *   there is one, which is then refused, and the whole tree otherwise; `remarkUnfitTypedBlocks`
- *   runs last.
+ *   rule is drawn as its literal lines. `unclosedTypedBlock` runs first, and
+ *   `firstRefusedTypedDefinition` then finds the first footnote definition the service refuses
+ *   among the blocks before an unclosed typed block where there is one, and in the whole tree
+ *   otherwise. `remarkTypedBlocks` judges those blocks, only as far as that definition where there
+ *   is one (`treeBefore`); then the definition is refused, or else the unclosed typed block, and
+ *   `remarkUnfitTypedBlocks` runs last.
  * - `'readOnly'`, the headless engine's read-only parse: a refused directive is drawn as its
  *   lines, and a typed block kept typed loses its `server` attributes
  *   (`remarkReadOnlyDirectives`); without a `blockSchema`, every directive is drawn as its lines.
@@ -199,15 +205,19 @@ function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
       const drawUnfit = remarkUnfitTypedBlocks(options.getSchema());
       return (tree: MdastNode, file: { toString(): string }): void => {
         const unclosed = unclosedTypedBlock(tree, file);
-        // Go names the first refusal it meets in document order, and it meets an unclosed typed
-        // block before anything inside it: the blocks before it are judged first, and then the
-        // block is refused whatever it holds.
+        // Go names the first refusal it meets in document order, a node before its children. It
+        // meets an unclosed typed block before anything inside it, so only the blocks before it
+        // are judged. It meets a refused footnote definition before what the definition holds and
+        // what follows it, so the other refusals are judged only over what comes before the first
+        // such definition: the typed blocks around it and the blocks before it. Then the
+        // definition is refused, or else the unclosed block, whatever either holds.
         const judged =
           unclosed === undefined
             ? tree
             : { ...tree, children: tree.children?.slice(0, unclosed.index) };
-        refuse(judged, file);
-        refuseTypedFootnoteDefinitions(judged);
+        const definition = firstRefusedTypedDefinition(judged);
+        refuse(definition === undefined ? judged : treeBefore(judged, definition.path), file);
+        if (definition !== undefined) throw new Error(definition.reason);
         if (unclosed !== undefined) throw new Error(unclosed.reason);
         drawUnfit(tree, file);
       };
