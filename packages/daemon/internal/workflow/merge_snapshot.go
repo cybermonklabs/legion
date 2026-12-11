@@ -41,7 +41,7 @@ func (e *Engine) snapshotNames(issue record.Issue, repo string, number int) bool
 // the store answers: the caller's copy carries changes of its own not written yet (closeMerged's
 // clear of a hold among them), which a whole copy read back would drop.
 func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *record.Issue, pr *record.PullRequest) error {
-	if !record.IssueMerged(pr) || issue.Merge.Complete() || (issue.Merge.Merged() && !e.snapshotNames(*issue, pr.Repo, pr.Number)) {
+	if _, eligible := e.snapshotCompletion(*issue, pr); !eligible {
 		return nil
 	}
 	merge, written, err := e.store.CompleteMergeSnapshot(ctx, tx, issue.Key, pr.MergeSnapshot())
@@ -52,6 +52,25 @@ func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *
 	e.logOnCommit(ctx, "workflow: an incomplete merge snapshot is completed from its merged pull request's row", "issue", issue.Key,
 		"pullRequest", merge.Number, "head", merge.Head, "mergeCommit", merge.SHA, "base", merge.Base, "repo", merge.Repo)
 	return nil
+}
+
+// snapshotCompletion is the read-only selection and field completion of completeSnapshotFromRow.
+// Existing fields take precedence, as CompleteMergeSnapshot keeps them in the store.
+func (e *Engine) snapshotCompletion(issue record.Issue, pr *record.PullRequest) (record.Merge, bool) {
+	merge := issue.Merge
+	if !record.IssueMerged(pr) || merge.Complete() || merge.Merged() && !e.snapshotNames(issue, pr.Repo, pr.Number) {
+		return merge, false
+	}
+	given := pr.MergeSnapshot()
+	if merge.Number == 0 {
+		merge.Number = given.Number
+	}
+	merge.Head, merge.SHA = cmp.Or(merge.Head, given.Head), cmp.Or(merge.SHA, given.SHA)
+	merge.Base, merge.Repo = cmp.Or(merge.Base, given.Base), cmp.Or(merge.Repo, given.Repo)
+	if merge.MergedAt.IsZero() {
+		merge.MergedAt = given.MergedAt
+	}
+	return merge, true
 }
 
 // mergeSnapshotRead applies GitHub's answer for the pull request an incomplete merge snapshot names

@@ -770,23 +770,43 @@ func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.
 func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan) (record.Issue, error) {
 	written := s.issue
 	written.ViewTask = ""
-	if s.plan == nil {
-		return written, e.store.PutIssue(ctx, tx, written)
-	}
-	written.Phase, written.Hold = at, hold
-	if written.Phase != s.issue.Phase {
-		if status := PhaseStatus(written.Phase); status != "" && status != written.Status {
-			if err := e.status(ctx, tx, written, status, ""); err != nil {
-				return record.Issue{}, err
+	if s.plan != nil {
+		written.Phase, written.Hold = at, hold
+		if written.Phase != s.issue.Phase {
+			if status := PhaseStatus(written.Phase); status != "" && status != written.Status {
+				if err := e.status(ctx, tx, written, status, ""); err != nil {
+					return record.Issue{}, err
+				}
+				written.Status = status
 			}
-			written.Status = status
+			if written.CarriesRun() {
+				written.TakenBack = true
+			}
 		}
-		if written.CarriesRun() {
-			written.TakenBack = true
+	}
+	closing := false
+	if written.Phase == phase.Done && written.Status == record.DoneStatus && written.HandedOverFrom == "" &&
+		!claim.IsTreeRoot(written.Key, written.Tree) {
+		before, err := e.store.Issue(ctx, tx, written.Key)
+		if err != nil {
+			return record.Issue{}, err
 		}
+		closing = before != nil && (before.Phase != phase.Done || before.Status != record.DoneStatus)
 	}
 	if err := e.store.PutIssue(ctx, tx, written); err != nil {
 		return record.Issue{}, err
+	}
+	// This is the committed member-done boundary for checks, lingering members and any table
+	// row genuinely selecting done. Consume before leave judges ancestors or Admission runs.
+	if closing {
+		var err error
+		if written, err = e.consumeClose(ctx, tx, written); err != nil {
+			return record.Issue{}, err
+		}
+		s.issue.Title, s.issue.Rank, s.issue.Priority, s.issue.Resolved, s.issue.Parent =
+			written.Title, written.Rank, written.Priority, written.Resolved, written.Parent
+		s.issue.LastDispatchSeq, s.issue.HandedOver, s.issue.DispatchStatus, s.issue.Ancestry =
+			written.LastDispatchSeq, written.HandedOver, written.DispatchStatus, written.Ancestry
 	}
 	s.issue.Status, s.issue.TakenBack, s.plan = written.Status, written.TakenBack, stored
 	return written, nil

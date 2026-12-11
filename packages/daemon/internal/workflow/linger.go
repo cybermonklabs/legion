@@ -391,11 +391,22 @@ func leaveState(w Walk, status string) record.TaskState {
 // which it writes with any field it set, and which stands as written after: the issue itself, read
 // for none of its tasks.
 func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.Issue, status string) error {
+	closing := issue.Phase != phase.Done && issue.Status == record.DoneStatus
 	if err := e.endTasks(ctx, tx, issue, phase.Done, status); err != nil {
 		return err
 	}
 	issue.Phase, issue.Hold, issue.Awaiting, issue.ChildrenWait = phase.Done, nil, nil, nil
-	return e.WriteIssue(ctx, tx, *issue)
+	if err := e.WriteIssue(ctx, tx, *issue); err != nil {
+		return err
+	}
+	if closing {
+		written, err := e.consumeClose(ctx, tx, *issue)
+		if err != nil {
+			return err
+		}
+		*issue = written
+	}
+	return nil
 }
 
 // endTasks ends each task of issue's run where it stands, in the state a leave at status gives it,

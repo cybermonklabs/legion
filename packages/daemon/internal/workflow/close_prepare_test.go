@@ -1,0 +1,337 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+)
+
+// closeHistory is source data decoded by the live event decoder, not authority attached to the
+// closing fact. The status changed at S=2, then a comment advanced the complete reading to V=3.
+func closeHistory(t *testing.T, key, status string, actor dispatch.Actor, links []intake.PullRequestLink) (intake.DispatchIssue, []json.RawMessage) {
+	t.Helper()
+	external := make([]map[string]string, 0, len(links))
+	detail := make([]dispatch.IssueLink, 0, len(links))
+	for _, link := range links {
+		url := fmt.Sprintf("https://github.com/%s/pull/%d", link.Repo, link.Number)
+		external = append(external, map[string]string{"url": url})
+		detail = append(detail, dispatch.IssueLink{URL: url})
+	}
+	payload := map[string]any{"key": key, "status": status, "title": "the complete reading", "parent": waitRoot,
+		"rank": "V", "labels": []string{}, "resolved_repo": waitRepo, "blocked_by": []string{},
+		"external_links": external, "changed": []string{"status"}}
+	var events []json.RawMessage
+	for _, event := range []map[string]any{
+		{"issue_key": key, "seq": 1, "type": "issue.created", "actor": dispatch.Actor{Kind: "user", ID: "the-author"}, "payload": payload},
+		{"issue_key": key, "seq": 2, "type": "issue.updated", "actor": actor, "payload": payload},
+		{"issue_key": key, "seq": 3, "type": "comment.created", "actor": dispatch.Actor{Kind: "user", ID: "the-author"}, "payload": map[string]any{"body": "the later comment"}},
+	} {
+		event["id"], event["notify"], event["project"] = event["seq"], true, "LEGION"
+		raw, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, raw)
+	}
+	decoded, unread, err := intake.DecodeDispatchEvent("LEGION", key, events[1])
+	if err != nil || len(unread) != 0 {
+		t.Fatalf("decode the status source: %v, unread %v", err, unread)
+	}
+	if fact, ok := decoded.(intake.DispatchIssue); !ok || fact.Status != status {
+		t.Fatalf("the decoded source is %#v, want the actual status change", decoded)
+	}
+	reading := intake.ObservedIssue(dispatch.Issue{Key: key, Project: "LEGION", Status: status, Title: "the complete reading",
+		Parent: record.ParentOf(waitRoot), Rank: "V", ResolvedRepo: waitRepo, LastSeq: 3, Links: detail, LinksKnown: true})
+	return reading, events
+}
+
+func closeSourceOf(t *testing.T, recorded record.Issue, reading intake.DispatchIssue, events []json.RawMessage) *intake.ReadingSource {
+	t.Helper()
+	change, err := intake.NewestStatusChange(events, reading.Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &intake.ReadingSource{Reading: reading, LinksAfter: recorded.LastDispatchSeq, Change: change}
+}
+
+func mirrorCloseReading(t *testing.T, rig *waitRig, reading intake.DispatchIssue) {
+	t.Helper()
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return rig.engine.store.PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: reading.Key, Project: "LEGION", Seq: reading.Seq,
+			Status: record.Carry(reading.Status), Parent: record.Carry(reading.Parent)})
+	})
+}
+
+func pendingCloseRig(t *testing.T, role claim.Role) *waitRig {
+	t.Helper()
+	rig := newWaitRig(t, role)
+	rig.seedRoot(phase.Implementing, "in_progress")
+	rig.seedChild(waitChild, phase.Merging, "retro")
+	rig.mergeChild()
+	rig.stands(waitChild, phase.Verifying, "testing")
+	return rig
+}
+
+func closeReadingOpen(t *testing.T, rig *waitRig, key string) bool {
+	t.Helper()
+	var rows []record.DispatchIssueRow
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		rows, err = rig.engine.store.DispatchIssuesOf(t.Context(), tx, []string{key})
+		return err
+	})
+	if len(rows) != 1 {
+		t.Fatalf("%s has %d mirror rows, want its one newer observation", key, len(rows))
+	}
+	issue := rig.issue(key)
+	return record.ChildOpen(rows[0], &issue)
+}
+
+func TestProspectiveCloseConsumesItsPhaseReading(t *testing.T) {
+	t.Parallel()
+	rig := pendingCloseRig(t, "")
+	reading, events := closeHistory(t, waitChild, "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, nil)
+	mirrorCloseReading(t, rig, reading)
+	reads := 0
+	rig.engine.cfg.ReadCloseSource = func(ctx context.Context, recorded record.Issue, original *intake.DispatchIssue) (*intake.ReadingSource, error) {
+		reads++
+		if recorded.Phase != phase.Verifying || rig.issue(waitChild).Phase != phase.Verifying {
+			t.Fatal("the source was not read before the committed close")
+		}
+		// A separate write can take the fact lock here: the source callback holds no read
+		// transaction or fact lock. This is the ordinary Reader route, with no ReadTotals.
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error { return intake.SerializeFacts(ctx, tx) })
+		return closeSourceOf(t, recorded, reading, events), nil
+	}
+	root := rig.issue(waitRoot)
+	rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+	closed := rig.issue(waitChild)
+	if reads != 1 || closed.Phase != phase.Done || closed.Status != record.DoneStatus || closed.LastDispatchSeq != reading.Seq ||
+		closed.DispatchStatus != reading.Status || closed.Title != reading.Title || closeReadingOpen(t, rig, waitChild) {
+		t.Fatalf("the checks close did not consume its phase source once: reads %d, child %+v", reads, closed)
+	}
+	rig.fact(intake.ControllerTick{})
+	if reads != 1 || closeReadingOpen(t, rig, waitChild) {
+		t.Fatalf("the consumed reading was read again or held the parent: reads %d", reads)
+	}
+	if after := rig.issue(waitRoot); after.Phase != root.Phase || after.Status != root.Status || after.Generation != root.Generation {
+		t.Fatalf("consuming a child's phase source moved the parent: before %+v, after %+v", root, after)
+	}
+}
+
+func TestProspectiveCloseLeavesAPersonsNewerReadingOpen(t *testing.T) {
+	t.Parallel()
+	rig := pendingCloseRig(t, "")
+	reading, events := closeHistory(t, waitChild, "in_progress", dispatch.Actor{Kind: "user", ID: "the-person"}, nil)
+	mirrorCloseReading(t, rig, reading)
+	rig.engine.cfg.ReadCloseSource = func(ctx context.Context, recorded record.Issue, original *intake.DispatchIssue) (*intake.ReadingSource, error) {
+		return closeSourceOf(t, recorded, reading, events), nil
+	}
+	rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+	closed := rig.issue(waitChild)
+	if closed.Phase != phase.Done || closed.Status != record.DoneStatus || closed.LastDispatchSeq >= reading.Seq || !closeReadingOpen(t, rig, waitChild) {
+		t.Fatalf("the person's source was consumed or the independent checks close was lost: %+v", closed)
+	}
+	decoded, _, err := intake.DecodeDispatchEvent("LEGION", waitChild, events[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.fact(decoded)
+	if !closeReadingOpen(t, rig, waitChild) {
+		t.Fatal("applying the person's actual status event stopped holding the parent")
+	}
+}
+
+func TestProspectiveCloseReadsNoSourceThroughAnotherHold(t *testing.T) {
+	t.Parallel()
+	for _, hold := range []string{"an open defect", "a running check look", "an unrelated linked pull request"} {
+		t.Run(hold, func(t *testing.T) {
+			role := claim.Role("")
+			if hold == "a running check look" {
+				role = claim.RoleTester
+			}
+			rig := pendingCloseRig(t, role)
+			reading, _ := closeHistory(t, waitChild, "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, nil)
+			mirrorCloseReading(t, rig, reading)
+			switch hold {
+			case "an open defect":
+				rig.seedDefect(waitChild, "the unrelated defect still holds")
+			case "a running check look":
+				rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
+			case "an unrelated linked pull request":
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					return rig.engine.store.ReplacePullRequestLinks(t.Context(), tx, waitChild,
+						[]record.PullRequestLink{{Issue: waitChild, Repo: deployLink.Repo, Number: deployLink.Number}})
+				})
+			}
+			reads := 0
+			rig.engine.cfg.ReadCloseSource = func(context.Context, record.Issue, *intake.DispatchIssue) (*intake.ReadingSource, error) {
+				reads++
+				t.Error("an unrelated hold did not prevent the source read")
+				return nil, nil
+			}
+			rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+			rig.fact(intake.ControllerTick{})
+			rig.fact(intake.DaemonBooted{})
+			if reads != 0 || rig.issue(waitChild).Status == record.DoneStatus {
+				t.Fatalf("the unrelated hold was cleared: reads %d, child %+v", reads, rig.issue(waitChild))
+			}
+		})
+	}
+}
+
+// closeRace applies a fact through its normal Reader and changes the competing state after all
+// preparation, before ApplyFact opens the write transaction. It has no handler shortcut.
+type closeRace struct {
+	*Engine
+	after func()
+}
+
+func (r closeRace) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	ctx = r.Engine.ReadFact(ctx, pool, fact)
+	r.after()
+	return ctx
+}
+
+func TestPreparedCloseRechecksGenerationMirrorAndLinkScope(t *testing.T) {
+	t.Parallel()
+	for _, race := range []string{"generation", "mirror", "link scope"} {
+		t.Run(race, func(t *testing.T) {
+			rig := pendingCloseRig(t, "")
+			var links []intake.PullRequestLink
+			if race == "link scope" {
+				links = []intake.PullRequestLink{deployLink}
+				rig.seedChild("LEGION-210", phase.Verifying, "testing")
+				// It is ready, but the closing fact does not judge it until taking a source's
+				// newly displaced link. A race must not use the original empty affected set.
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					answer, err := json.Marshal(answerOf("LEGION-210", nil))
+					if err != nil {
+						return err
+					}
+					_, err = rig.engine.store.PutCheckRead(t.Context(), tx, record.CheckRead{Issue: "LEGION-210", Generation: waitGeneration,
+						ReadAt: rig.now, RecordedAt: rig.now, Answer: answer})
+					return err
+				})
+			}
+			reading, events := closeHistory(t, waitChild, "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, links)
+			mirrorCloseReading(t, rig, reading)
+			rig.engine.cfg.ReadCloseSource = func(ctx context.Context, recorded record.Issue, original *intake.DispatchIssue) (*intake.ReadingSource, error) {
+				return closeSourceOf(t, recorded, reading, events), nil
+			}
+			reader := closeRace{Engine: rig.engine, after: func() {
+				switch race {
+				case "generation":
+					changed := rig.issue(waitChild)
+					changed.Generation++
+					seedRecord(t, rig.pool, func(tx pgx.Tx) error { return rig.engine.store.PutIssue(t.Context(), tx, changed) })
+				case "mirror":
+					newer := reading
+					newer.Seq++
+					mirrorCloseReading(t, rig, newer)
+				case "link scope":
+					seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+						return rig.engine.store.ReplacePullRequestLinks(t.Context(), tx, "LEGION-210",
+							[]record.PullRequestLink{{Issue: "LEGION-210", Repo: deployLink.Repo, Number: deployLink.Number}})
+					})
+				}
+			}}
+			answer := answerOf(waitChild, nil, passing("c-after", waitChildMerge))
+			fact := intake.CloseChecksRead{Issue: waitChild, Generation: waitGeneration, ReadAt: rig.now.AddDate(0, 0, 1), Answer: &answer}
+			if _, err := intake.ApplyFact(t.Context(), rig.pool, "api", "the-racing-close", fact, reader, admissionStub{}); err != nil {
+				t.Fatal(err)
+			}
+			closed := rig.issue(waitChild)
+			if closed.Phase != phase.Done || closed.Status != record.DoneStatus || closed.LastDispatchSeq >= reading.Seq || !closeReadingOpen(t, rig, waitChild) {
+				t.Fatalf("%s invalidation consumed the reading or undid the real close: %+v", race, closed)
+			}
+		})
+	}
+}
+
+func TestCloseSourceConsumptionClosesAnotherHolder(t *testing.T) {
+	t.Parallel()
+	rig := pendingCloseRig(t, "")
+	const holder = "LEGION-210"
+	rig.seedChild(holder, phase.Verifying, "testing")
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return rig.engine.store.ReplacePullRequestLinks(t.Context(), tx, holder,
+			[]record.PullRequestLink{{Issue: holder, Repo: deployLink.Repo, Number: deployLink.Number}})
+	})
+	rig.read(holder, answerOf(holder, nil))
+	readings := map[string]intake.DispatchIssue{}
+	histories := map[string][]json.RawMessage{}
+	for _, key := range []string{waitChild, holder} {
+		var links []intake.PullRequestLink
+		if key == waitChild {
+			links = []intake.PullRequestLink{deployLink}
+		}
+		readings[key], histories[key] = closeHistory(t, key, "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, links)
+		mirrorCloseReading(t, rig, readings[key])
+	}
+	var read []string
+	rig.engine.cfg.ReadCloseSource = func(ctx context.Context, recorded record.Issue, original *intake.DispatchIssue) (*intake.ReadingSource, error) {
+		read = append(read, recorded.Key)
+		return closeSourceOf(t, recorded, readings[recorded.Key], histories[recorded.Key]), nil
+	}
+	rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+	for _, key := range []string{waitChild, holder} {
+		issue := rig.issue(key)
+		if issue.Phase != phase.Done || issue.Status != record.DoneStatus || issue.LastDispatchSeq != readings[key].Seq || closeReadingOpen(t, rig, key) {
+			t.Fatalf("source consumption did not close and consume %s before the parent decision: %+v (reads %v)", key, issue, read)
+		}
+	}
+	slices.Sort(read)
+	if !slices.Equal(read, []string{waitChild, holder}) {
+		t.Fatalf("the source-induced close read %v, want each affected member once", read)
+	}
+	if links := storedLinks(t, rig.pool, holder); len(links) != 0 {
+		t.Fatalf("the closed holder still owns the transferred link: %+v", links)
+	}
+}
+
+func TestAnUnprovedCloseKeepsItsCloseAndRecoversOnTheTick(t *testing.T) {
+	t.Parallel()
+	rig := pendingCloseRig(t, "")
+	reading, events := closeHistory(t, waitChild, "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, nil)
+	mirrorCloseReading(t, rig, reading)
+	var logged testlog.Buffer
+	rig.engine.log = slog.New(slog.NewTextHandler(&logged, nil))
+	reads := 0
+	failure := errors.New("the from-zero history read failed")
+	rig.engine.cfg.ReadCloseSource = func(context.Context, record.Issue, *intake.DispatchIssue) (*intake.ReadingSource, error) {
+		reads++
+		return nil, failure
+	}
+	rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+	if issue := rig.issue(waitChild); issue.Phase != phase.Done || issue.Status != record.DoneStatus ||
+		issue.LastDispatchSeq >= reading.Seq || !closeReadingOpen(t, rig, waitChild) {
+		t.Fatalf("the outage hid the real close or bypassed the parent's hold: %+v", issue)
+	}
+	if line := logged.String(); !strings.Contains(line, "level=WARN") || !strings.Contains(line, "issue="+waitChild) ||
+		!strings.Contains(line, unpreparedCloseLine) {
+		t.Fatalf("the unproved close has no issue-named Warn: %s", line)
+	}
+	source := closeSourceOf(t, rig.issue(waitChild), reading, events)
+	rig.fact(intake.ControllerTick{Observed: []intake.IssueStatus{{Key: waitChild, Status: reading.Status, Seq: reading.Seq,
+		Parent: reading.Parent, Source: source}}})
+	if issue := rig.issue(waitChild); issue.Phase != phase.Done || issue.Status != record.DoneStatus ||
+		issue.LastDispatchSeq != reading.Seq || closeReadingOpen(t, rig, waitChild) || reads != 1 {
+		t.Fatalf("the tick did not consume its recovered source, or an ordinary fact re-read it: %+v, reads %d", issue, reads)
+	}
+}

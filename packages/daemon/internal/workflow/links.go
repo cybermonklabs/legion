@@ -34,27 +34,10 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 	if err != nil {
 		return false, err
 	}
-	given := make([]record.PullRequestLink, 0, len(links))
-	for _, link := range links {
-		written := record.PullRequestLink{Issue: issue.Key, Repo: link.Repo, Number: link.Number}
-		if own := e.issueNameOf(issue, link.Repo); own != "" {
-			written.Repo = own
-		}
-		if !slices.ContainsFunc(given, sameLink(written)) {
-			given = append(given, written)
-		}
-	}
-	var removed, added, moved []record.PullRequestLink
-	for _, link := range before {
-		if !slices.ContainsFunc(given, sameLink(link)) {
-			removed = append(removed, link)
-		}
-	}
-	for _, link := range given {
-		if slices.ContainsFunc(before, sameLink(link)) {
-			continue
-		}
-		added = append(added, link)
+	given := e.linksFor(issue, links)
+	removed, added := diffLinks(before, given)
+	var moved []record.PullRequestLink
+	for _, link := range added {
 		held, err := e.store.PullRequestLinkOf(ctx, tx, link.Repo, link.Number)
 		if err != nil {
 			return false, err
@@ -115,6 +98,36 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 	}
 	judged, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("%d of its links went and %d came", len(removed), len(added)))
 	return judged.moved, err
+}
+
+// linksFor normalizes Dispatch's links into the issue's repository spelling, once per link.
+// Both takeLinks and the read-only close projection use this selection.
+func (e *Engine) linksFor(issue record.Issue, links []intake.PullRequestLink) []record.PullRequestLink {
+	given := make([]record.PullRequestLink, 0, len(links))
+	for _, link := range links {
+		written := record.PullRequestLink{Issue: issue.Key, Repo: link.Repo, Number: link.Number}
+		if own := e.issueNameOf(issue, link.Repo); own != "" {
+			written.Repo = own
+		}
+		if !slices.ContainsFunc(given, sameLink(written)) {
+			given = append(given, written)
+		}
+	}
+	return given
+}
+
+func diffLinks(before, given []record.PullRequestLink) (removed, added []record.PullRequestLink) {
+	for _, link := range before {
+		if !slices.ContainsFunc(given, sameLink(link)) {
+			removed = append(removed, link)
+		}
+	}
+	for _, link := range given {
+		if !slices.ContainsFunc(before, sameLink(link)) {
+			added = append(added, link)
+		}
+	}
+	return removed, added
 }
 
 // linkOf is the link of pull request number of repo, whichever issue holds it, read under the name

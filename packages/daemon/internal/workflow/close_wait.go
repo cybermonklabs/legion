@@ -52,6 +52,16 @@ func (e *Engine) closeWait(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 // (dispatch://INFRA-5910 D4); a move into verifying reads none, since closeMerged makes it only
 // where none holds.
 func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, entered time.Time) (closeView, error) {
+	view, err := e.closeInputsOf(ctx, tx, issue, entered)
+	if err != nil {
+		return closeView{}, err
+	}
+	return view.judgeInputs(), nil
+}
+
+// closeInputsOf acquires the inputs without deciding the close. Preparation projects a fact's
+// changes onto these same inputs before judgeInputs calls the ordinary close predicate.
+func (e *Engine) closeInputsOf(ctx context.Context, tx pgx.Tx, issue record.Issue, entered time.Time) (closeView, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
 		return closeView{}, err
@@ -96,8 +106,13 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 			}
 		}
 	}
-	view.wait = record.CloseWaitOf(view.facts)
 	return view, nil
+}
+
+// judgeInputs is the pure half of closeWaitFrom.
+func (view closeView) judgeInputs() closeView {
+	view.wait = record.CloseWaitOf(view.facts)
+	return view
 }
 
 // openChildren is each child of the read's Dispatch issue that the children-first rule reads as
@@ -611,19 +626,10 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 // would open while that pull request holds the close. The boot's sweep asks a read of each issue in
 // verifying (judgeEachVerifying), and that read opens the checks (openCheckAtRead).
 func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue record.Issue, checks []record.ProductionCheck) error {
-	runs, _, err := e.mergesOfRun(ctx, tx, issue, "the opening in verifying")
+	merges, err := e.unopenedVerifyingMerges(ctx, tx, issue, checks)
 	if err != nil {
 		return err
 	}
-	merges := []record.Merge{issue.Merge}
-	for _, pr := range runs {
-		if !pr.MergedIntoIssueBase && (pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo)) {
-			merges = append(merges, e.mergeOf(issue, *pr))
-		}
-	}
-	merges = slices.DeleteFunc(merges, func(merge record.Merge) bool {
-		return slices.ContainsFunc(checks, func(check record.ProductionCheck) bool { return e.checkStands(issue, check, merge) })
-	})
 	if len(merges) == 0 {
 		return nil
 	}
@@ -646,6 +652,24 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 		}
 	}
 	return nil
+}
+
+// unopenedVerifyingMerges selects exactly the production checks openChecksInVerifying would
+// open. Preparation uses it without executing the opening or its outbox effects.
+func (e *Engine) unopenedVerifyingMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, checks []record.ProductionCheck) ([]record.Merge, error) {
+	runs, _, err := e.mergesOfRun(ctx, tx, issue, "the opening in verifying")
+	if err != nil {
+		return nil, err
+	}
+	merges := []record.Merge{issue.Merge}
+	for _, pr := range runs {
+		if !pr.MergedIntoIssueBase && (pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo)) {
+			merges = append(merges, e.mergeOf(issue, *pr))
+		}
+	}
+	return slices.DeleteFunc(merges, func(merge record.Merge) bool {
+		return slices.ContainsFunc(checks, func(check record.ProductionCheck) bool { return e.checkStands(issue, check, merge) })
+	}), nil
 }
 
 // checkHeldBack says whether wait, a reading of the close of an issue in verifying, holds back the

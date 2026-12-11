@@ -61,7 +61,8 @@ var _ intake.Reader = (*Engine)(nil)
 // (record.Store.StepAgentClaims). A fact of a pull request or a branch names the issue of its
 // pull request. A fact that names no issue reads nothing. The issue and its agents are read in one
 // read-only transaction on pool. That transaction ends before the totals are read, so a read that
-// waits holds no connection. Without Config.ReadTotals nothing is read.
+// waits holds no connection. Without Config.ReadTotals no launch totals are read. Close-source
+// preparation runs independently, for this fact's prospective closes only.
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
 	var reads FactReads
 	if e.cfg.ReadTotals != nil {
@@ -92,7 +93,8 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 			reads = e.cfg.ReadTotals(ctx, agents)
 		}
 	}
-	return withAppliedFact(ctx, fact, reads)
+	ctx = withAppliedFact(ctx, fact, reads)
+	return context.WithValue(ctx, factClosePreparationKey{}, e.prepareCloses(ctx, pool, []intake.Fact{fact}, closeReadingsOf(ctx, fact), false))
 }
 
 // factIssues is each issue fact names: its own, or the issue of each pull request it names by

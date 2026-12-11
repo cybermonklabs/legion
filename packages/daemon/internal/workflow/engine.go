@@ -229,6 +229,11 @@ type Config struct {
 	// and end use these reads (keepStartTotals, writeCounts). Nil reads nothing, and an end then
 	// writes neither a set model nor answers.
 	ReadTotals func(ctx context.Context, agents []claim.Token) FactReads
+	// ReadCloseSource prepares the source of a complete Dispatch reading only for a member this
+	// fact can close. ReadFact calls it outside transactions, independently of ReadTotals.
+	// Nil prepares no source; a genuine close still commits and its unproved newer mirror holds
+	// the parent until the normal controller read recovers it.
+	ReadCloseSource CloseSourceReader
 	// WorkspaceDir is the directory the runtime starts a role's process of the issue key in, when
 	// it works repo, that role's working copy: the reviewer's own clone of the issue for the
 	// reviewer, which no other role writes, and the issue's workspace for every other role. The
@@ -1155,19 +1160,9 @@ func (e *Engine) askAncestorsReadOnShownChange(ctx context.Context, tx pgx.Tx, i
 // records nothing on the child: the newer event's title, sequence and Dispatch status stand, and
 // the sequence they hold already fences admission from it.
 func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !fact.DaemonActor || !fact.HandedOver || fact.Status != "todo" {
-		return false, nil
-	}
-	handover, err := e.store.Handover(ctx, tx, issue.Key)
+	handover, err := e.staleHandoverOf(ctx, tx, issue, fact)
 	if err != nil || handover == nil {
 		return false, err
-	}
-	root, err := e.store.Issue(ctx, tx, handover.Tree)
-	if err != nil {
-		return false, err
-	}
-	if !handover.Cancelled && issue.Tree == handover.Tree && root != nil && root.LingersAt(handover.Generation) {
-		return false, nil
 	}
 	if err := e.store.DeleteHandover(ctx, tx, issue.Key); err != nil {
 		return false, err
@@ -1184,6 +1179,25 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	e.logOnCommit(ctx, "workflow: rejected stale hand-over event", "issue", issue.Key, "tree", handover.Tree, "linger", handover.Generation)
 	return true, nil
+}
+
+// staleHandoverOf is the read-only selection of rejectStaleHandover, shared with preparation.
+func (e *Engine) staleHandoverOf(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (*record.Handover, error) {
+	if !fact.DaemonActor || !fact.HandedOver || fact.Status != "todo" {
+		return nil, nil
+	}
+	handover, err := e.store.Handover(ctx, tx, issue.Key)
+	if err != nil || handover == nil {
+		return nil, err
+	}
+	root, err := e.store.Issue(ctx, tx, handover.Tree)
+	if err != nil {
+		return nil, err
+	}
+	if !handover.Cancelled && issue.Tree == handover.Tree && root != nil && root.LingersAt(handover.Generation) {
+		return nil, nil
+	}
+	return handover, nil
 }
 
 // recordChildUnderLiveTree owns the otherwise unrecorded-child edge from decision 13. Admission

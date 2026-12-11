@@ -105,7 +105,7 @@ func (e *Engine) keepClosedReading(ctx context.Context, tx pgx.Tx, key string, s
 		return nil
 	}
 	if consumedSource(*issue, *change) {
-		if err := e.recordOwnWrite(ctx, tx, *issue, reading); err != nil {
+		if kept, err := e.recordClosedSource(ctx, tx, *issue, source); err != nil || !kept {
 			return err
 		}
 		line := consumedReadingKeptLine
@@ -118,7 +118,7 @@ func (e *Engine) keepClosedReading(ctx context.Context, tx pgx.Tx, key string, s
 	if reading.Status != "todo" {
 		// The source identifies the author of the status, not a movement proof for the reading.
 		if echoUnderClose(issue, intake.DispatchIssue{Status: reading.Status, DaemonActor: change.DaemonActor}) {
-			if err := e.recordOwnWrite(ctx, tx, *issue, reading); err != nil {
+			if kept, err := e.recordClosedSource(ctx, tx, *issue, source); err != nil || !kept {
 				return err
 			}
 			e.logOnCommit(ctx, phaseEchoReadingKeptLine, "issue", key, "seq", reading.Seq, "source_seq", change.Seq)
@@ -132,11 +132,11 @@ func (e *Engine) keepClosedReading(ctx context.Context, tx pgx.Tx, key string, s
 		return err
 	}
 	if id == nil {
-		e.logOnCommit(ctx, unprovenTodoLine, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq,
+		e.warnOnCommit(ctx, unprovenTodoLine, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq,
 			"source_seq", change.Seq, "write", change.WriteID, "reason", "no kept identity of the issue's own next change proves the change")
 		return nil
 	}
-	if err := e.recordOwnWrite(ctx, tx, *issue, reading); err != nil {
+	if kept, err := e.recordClosedSource(ctx, tx, *issue, source); err != nil || !kept {
 		return err
 	}
 	if id.MatchedSeq == 0 {
