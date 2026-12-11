@@ -1,5 +1,5 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Actor, Suggestion } from "../../api/types";
@@ -124,6 +124,9 @@ const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
 export interface ThreadCardProps {
   actionFailure: CommentActionFailure | undefined;
   artifactSlug: string | undefined;
+  /** The canonical placement supplied by the outline, including its stored parent. */
+  anchorNodeId?: string;
+  anchorParentId?: string | null;
   className?: string;
   /** The reply a deep link named, which only the Conversation passes: that reply's row carries
    *  `aria-current`, as the card itself does when the link names its root. */
@@ -133,6 +136,10 @@ export interface ThreadCardProps {
    *  thread's own - so the card's reply composer stays mounted, hidden, keeping an unsent draft
    *  for when that reply ends. */
   hideReplyComposer?: boolean;
+  /** A host's quote preview; the stored anchor and suggestion diff stay whole. */
+  displayQuote?: (quote: string) => string;
+  /** Omitted by existing hosts. Text threads can answer messages or quoted replies. */
+  rootKind?: "comment" | "message" | "reply";
   expanded: boolean;
   hovered: boolean;
   isClosed: boolean;
@@ -218,19 +225,34 @@ function CommentBody({
   artifactSlug,
   comment,
   owner,
+  displayQuote,
+  rootKind,
   showOrphan,
   showReference,
 }: {
   artifactSlug: string | undefined;
   comment: ThreadComment;
   owner: MarginOwner;
+  displayQuote?: (quote: string) => string;
+  rootKind?: "comment" | "message" | "reply";
   showOrphan: boolean;
   showReference: boolean;
 }): ReactNode {
   const anchor = comment.anchor;
   const deleted = postDeletion(comment);
   const suggestion = comment.suggestion;
-  const reference = itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
+  const replyBlock = comment.reply_block;
+  const replyQuote =
+    displayQuote !== undefined &&
+    replyBlock != null &&
+    "quote" in replyBlock &&
+    typeof replyBlock.quote === "string"
+      ? replyBlock.quote
+      : undefined;
+  const reference =
+    rootKind === "message" && comment.issue_key !== null
+      ? { id: comment.id, key: comment.issue_key, kind: "message" as const }
+      : itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
   let orphanNotice: ReactNode = null;
   if (showOrphan && anchor?.orphaned) {
     const item = { id: comment.id, kind: "comment" } as const;
@@ -249,12 +271,14 @@ function CommentBody({
           ? undefined
           : issueArtifactItemPath(comment.issue_key, artifactSlug, anchor.version, item);
     orphanNotice =
-      originalPath === undefined ? null : (
+      originalPath === undefined && rootKind === undefined ? null : (
         <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>
-          Text changed.{" "}
-          <Link className="underline" to={originalPath}>
-            View original text
-          </Link>
+          {rootKind === undefined ? "Text changed." : "The quoted text is no longer present."}{" "}
+          {originalPath === undefined ? null : (
+            <Link className="underline" to={originalPath}>
+              View original text
+            </Link>
+          )}
         </p>
       );
   }
@@ -263,15 +287,24 @@ function CommentBody({
       {anchor === null ? null : (
         <blockquote className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}>
           {/* The document's own words, as they are: the reading list's `anchor-quote`. */}
-          {anchor.quote}
+          {displayQuote?.(anchor.quote) ?? anchor.quote}
         </blockquote>
       )}
+      {anchor === null && replyQuote !== undefined ? (
+        <blockquote className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}>
+          {displayQuote?.(replyQuote)}
+        </blockquote>
+      ) : null}
       {orphanNotice}
       {suggestion === null ? (
         <PostBody
           deleted={deleted}
           markdown={comment.body}
-          source={textSourceOf("comment", comment.id, comment.issue_key)}
+          source={textSourceOf(
+            rootKind === "message" ? "message" : "comment",
+            comment.id,
+            comment.issue_key
+          )}
           surface="margin-comment-body"
           tree={comment.body_tree}
         />
@@ -293,7 +326,7 @@ function CommentBody({
         </div>
       ) : null}
       <p className={`mt-2 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
-        <span>
+        <span data-comment-author={comment.author.id}>
           <AgentName actor={comment.author} inline /> · <Timestamp at={comment.created_at} />
           <EditedMark at={comment.edited_at} deleted={deleted} />
         </span>
@@ -402,10 +435,14 @@ function KeptReplyToDecided({
 export function ThreadCard({
   actionFailure,
   artifactSlug,
+  anchorNodeId,
+  anchorParentId,
   className,
   currentReplyId,
   composerClassName,
   hideReplyComposer = false,
+  displayQuote,
+  rootKind,
   expanded,
   hovered,
   isClosed,
@@ -430,11 +467,20 @@ export function ThreadCard({
   onEditingChange: setEditingId,
 }: ThreadCardProps): ReactNode {
   const { focusBlock } = useMargin();
+  const [replyOpen, setReplyOpen] = useState(false);
+  const replyRegion = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (rootKind !== undefined && replyOpen) {
+      replyRegion.current?.querySelector("textarea")?.focus();
+    }
+  }, [replyOpen, rootKind]);
   const active = expanded || selected;
   const root = thread.root.comment;
   const rootDeleted = postDeletion(root);
   const rootSuggestion = root.suggestion;
+  const canResolve = rootKind !== "message" && rootKind !== "reply";
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
+  const canReopen = thread.resolved && !terminalSuggestion;
   // The server refuses accept and reject on an orphaned anchor (409 ANCHOR_ORPHANED), so the
   // card offers neither; the thread is closed with Resolve like a comment. It refuses accept on a
   // suggestion tied to no text ("accept requires an anchored suggestion"), and takes its reject,
@@ -511,6 +557,11 @@ export function ThreadCard({
     replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
   );
   const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
+  const showReply = rootKind === undefined || replyOpen || heldReply !== undefined;
+  const closeReply = () => {
+    if (rootKind === undefined) onToggle();
+    else setReplyOpen(false);
+  };
   /* Mounted while the card is expanded, under the thread's reply send name, so a reply still
      out or refused - which the held-send store keeps for the thread - is there each time the
      card expands. A closed issue takes a reply as it takes any comment, so the composer shows
@@ -530,21 +581,37 @@ export function ThreadCard({
      handed no `listed`. */
   const replyComposer =
     expanded && rootDeleted === null && !decidedWithNoSend ? (
-      <div className="contents" hidden={hideReplyComposer}>
+      <div
+        className="contents"
+        hidden={hideReplyComposer || !showReply}
+        ref={replyRegion}
+        style={
+          rootKind === undefined
+            ? undefined
+            : { display: hideReplyComposer || !showReply ? "none" : "contents" }
+        }
+      >
         <MentionComposer
           box="margin-thread-reply"
           closed={isClosed}
           finishing={terminalSuggestion}
           frame={composerClassName}
-          inline
+          inline={rootKind === undefined}
           kind="comment"
           mutationKey={replyMutationKey}
-          onCancelReply={onToggle}
-          onClose={onToggle}
-          onSent={() => {}}
+          onCancelReply={closeReply}
+          onClose={closeReply}
+          onSent={() => {
+            if (rootKind !== undefined) setReplyOpen(false);
+          }}
           owner={composerOwner(owner)}
           replyParent={root}
-          replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
+          replyTo={{
+            actor: root.author,
+            excerpt: "",
+            id: root.id,
+            parentKind: rootKind === "message" ? "message" : "comment",
+          }}
         />
       </div>
     ) : null;
@@ -559,7 +626,7 @@ export function ThreadCard({
   // drawn instead, open or closed, with Discard my draft (`KeptReplyToDecided`).
   const keptReply =
     rootDeleted === null &&
-    !expanded &&
+    (!expanded || (rootKind !== undefined && !showReply)) &&
     !decidedWithNoSend &&
     (heldReply?.status === "refused" || unsentReply) ? (
       <div className="mt-2 flex flex-wrap items-center gap-3">
@@ -569,7 +636,7 @@ export function ThreadCard({
         {reopenControl === undefined ? (
           <button
             className={`font-medium ${linkText} ${linkHoverText}`}
-            onClick={onToggle}
+            onClick={rootKind === undefined ? onToggle : () => setReplyOpen(true)}
             type="button"
           >
             Reply
@@ -605,6 +672,7 @@ export function ThreadCard({
           : {
               quote: (blocks) => {
                 if (!expanded) onToggle();
+                if (rootKind !== undefined) setReplyOpen(true);
                 quoteInto(replyMutationKey, blocks);
               },
             }
@@ -622,6 +690,11 @@ export function ThreadCard({
         } ${className ?? ""}`}
         data-hovered={hovered ? "true" : undefined}
         data-anchor-block={thread.anchor?.block_id ?? undefined}
+        data-anchor-node-id={anchorNodeId}
+        data-anchor-parent-id={anchorParentId ?? undefined}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a text thread is an addressable focus target containing its own controls.
+        tabIndex={rootKind === undefined ? undefined : 0}
+        onFocus={rootKind === undefined ? undefined : onSelect}
         ref={articleRef}
         onClickCapture={() => {
           if (
@@ -695,21 +768,23 @@ export function ThreadCard({
             {editing(root) ? (
               renderEditor(root)
             ) : (
-              <>
+              <div data-thread-entry={root.id}>
                 <CommentBody
                   artifactSlug={artifactSlug}
                   comment={root}
+                  displayQuote={displayQuote}
                   owner={owner}
+                  rootKind={rootKind}
                   showOrphan
                   showReference={showReference}
                 />
                 {rootDeleted === null ? null : <DeletedCommentEdit commentId={root.id} />}
                 {renderDeliveries?.(root)}
-              </>
+              </div>
             )}
             {isClosed ? null : (
               <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
-                {actionableSuggestion ? null : thread.resolved && !terminalSuggestion ? (
+                {!canResolve || actionableSuggestion ? null : canReopen ? (
                   <button
                     className={`font-medium ${linkText} ${linkHoverText}`}
                     onClick={() => onAction(root.id, "reopen")}
@@ -734,6 +809,20 @@ export function ThreadCard({
                 ) : null}
               </div>
             )}
+            {rootKind !== undefined &&
+            !showReply &&
+            !hideReplyComposer &&
+            rootDeleted === null &&
+            keptReply === null &&
+            !decidedWithNoSend ? (
+              <button
+                className={`mt-2 text-sm font-medium ${linkText} ${linkHoverText}`}
+                onClick={() => setReplyOpen(true)}
+                type="button"
+              >
+                Reply
+              </button>
+            ) : null}
             {thread.resolved && root.resolved_by !== null && root.resolved_at !== null ? (
               <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
                 {resolutionLabel} by <AgentName actor={root.resolved_by} inline /> ·{" "}
@@ -757,6 +846,7 @@ export function ThreadCard({
                       className={`rounded-lg p-2 ${card}`}
                       data-reply=""
                       data-issue-comment-result={reply.issue_key === null ? undefined : reply.id}
+                      data-thread-entry={reply.id}
                       key={reply.id}
                       ref={reply === newestReply ? markRead : undefined}
                       style={{ marginLeft: "0px" }}
@@ -780,6 +870,8 @@ export function ThreadCard({
                             artifactSlug={artifactSlug}
                             comment={reply}
                             owner={owner}
+                            displayQuote={displayQuote}
+                            rootKind={rootKind}
                             showOrphan={false}
                             showReference={showReference}
                           />
@@ -846,7 +938,7 @@ export function ThreadCard({
                       className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}
                     >
                       {/* The document's own words: the reading list's `anchor-quote`. */}
-                      {root.anchor.quote}
+                      {displayQuote?.(root.anchor.quote) ?? root.anchor.quote}
                     </blockquote>
                   )}
                   <CollapsedRootPreview comment={root} deleted={rootDeleted} lines={2} />
