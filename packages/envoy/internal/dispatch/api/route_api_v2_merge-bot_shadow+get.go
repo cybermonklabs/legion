@@ -40,7 +40,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"Only lands, leaves, splits or runs_again counts as a compared outcome. Unknown facts and a recorded day never imply agreement. " +
 			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
 			"Missing merge bot records return 404 FEATURE_OFF. Otherwise a repository outside the configured merge window returns 404 NOT_FOUND. " +
-			"Missing App configuration returns 503 GITHUB_APP_UNCONFIGURED. A failed or incomplete GitHub listing returns 502 GITHUB_UNREADABLE.",
+			"Missing App configuration returns 503 GITHUB_APP_UNCONFIGURED. A failed or incomplete GitHub listing returns 502 GITHUB_UNREADABLE. " +
+			"This route reads GitHub but creates no branch, starts no CI run, and enqueues or merges no pull request.",
 		Handler: s.getMergeBotShadow,
 		Query:   mergeBotDayQuery{},
 		Shape:   routeShape{Status: http.StatusOK, Response: mergeBotShadowV2{}, Also: mergeBotShadowAnswers},

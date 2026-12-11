@@ -37,6 +37,7 @@ go_library(
         "merge_bot_reads.go",
         "merges.go",
         "model.go",
+        "operating_limits.go",
         "parent_agent.go",
         "population.go",
         "pull_request_heads.go",
@@ -77,11 +78,13 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specreport",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/nettimeout",
+        "//packages/envoy/oplimit",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -119,7 +122,6 @@ go_test(
         "conclusion_readers_test.go",
         "consumer_replicas_test.go",
         "containment_test.go",
-        "counts_in_documents_test.go",
         "day_reads_test.go",
         "day_runs_bound_test.go",
         "day_runs_refused_test.go",
@@ -147,6 +149,7 @@ go_test(
         "github_prs_test.go",
         "github_runs_test.go",
         "groups_test.go",
+        "held_durable_backoff_test.go",
         "intake_burst_test.go",
         "intake_ci_results_test.go",
         "intake_consumer_test.go",
@@ -184,6 +187,7 @@ go_test(
         "measure_rows_test.go",
         "merges_read_only_test.go",
         "merges_test.go",
+        "operating_limits_test.go",
         "parallel_rule_test.go",
         "parent_agent_test.go",
         "population_test.go",
@@ -236,7 +240,6 @@ go_test(
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/dispatch:README.md",  # keep
         # GitHub's captured compare answers, which the deploy attribution tests serve.
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-ahead.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-behind.json",  # keep
@@ -246,6 +249,9 @@ go_test(
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":delivery"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
@@ -275,7 +281,6 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/docnumbers",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
@@ -286,6 +291,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/oplimit",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -307,7 +313,13 @@ go_test_part(
         "^TestXidWindow",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = ["exclusive"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused. These
+    # tags replace the ones it would take from delivery_test, so they name external again.
+    tags = [
+        "exclusive",
+        "external",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

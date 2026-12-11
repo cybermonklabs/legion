@@ -29,12 +29,13 @@
  * keeps `D` over its column.
  *
  * The editor writes the repair it appends to a change from the Yjs document, such as a shared
- * Undo, to the Yjs document a microtask later (`src/table-repair.ts`). So the shared Undo rows
- * come in pairs: one presses the Redo in the Undo's own task, before that write, and the other
- * pauses between the two, which lets the write run and reach the other editor. Local Undo has no
- * paused row: prosemirror-history keeps its Redo only while no other editor writes, and the other
- * editor here writes back the cells' `alignment`, which it reads as `null` where the Yjs document
- * stores none and this editor reads Milkdown's default, `"left"`.
+ * Undo, to the Yjs document a microtask later (`src/table-repair.ts`). So the Undo rows come in
+ * pairs: one presses the Redo in the Undo's own task, before that write, and the other pauses
+ * between the two, which lets the write run and reach the other editor. With local Undo, the
+ * other editor takes the Undo from the Yjs document, and prosemirror-history keeps the Redo only
+ * while no other editor writes: the paused row holds that the other editor writes nothing back,
+ * since both editors hold each cell of a column that aligns nowhere as `"none"`
+ * (`src/table-cell-alignment.ts`).
  *
  * One more paused row puts a heading above the table, and its one Undo step holds words typed
  * into the heading as well as the paste. The heading's id is written apart from that step, so the
@@ -51,7 +52,6 @@
 import { expect, setSystemTime, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
-import { cellAround } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { yUndoPluginKey, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import type * as Y from "yjs";
@@ -59,17 +59,18 @@ import type { CodeHighlighter, CodeToken } from "../src/code-highlighting";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { pressKey, typeText, withMarksEditor } from "./marks-editor";
+import { clipboardOfCells, pressKey, typeText, withMarksEditor } from "./marks-editor";
 import {
   type Clipboard,
+  DOM_GLOBALS,
+  endOfText,
   pasteHtml,
   pastePlainText,
   placeCaret,
-  selectCells,
   tableRows,
   withDomGlobals,
 } from "./paste";
-import { SHARED_UNDO, withTwoEditors } from "./two-editors";
+import { LOCAL_UNDO, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 /** A table a test loads with `setMarkdown`, which keeps its short rows as written, and what the
  *  editor's repair makes of it. */
@@ -132,11 +133,6 @@ const TARGETS: Target[] = [
   { inTheShortTable: false, name: "with the caret after the tables", text: PARAGRAPH },
 ];
 
-/** The names a copy and a paste of a table reach: `HTMLElement` for the DOM round trip of a
- *  table, and `CSSStyleRule` for prosemirror-view's walk of `document.styleSheets` as it reads
- *  clipboard HTML (tests/paste-matrix.test.ts). */
-const DOM_GLOBALS = ["HTMLElement", "CSSStyleRule"] as const;
-
 const EDITING = { access: "edit", blockSchema: serverBlockSchema } as const;
 
 type NodeJson = {
@@ -159,8 +155,7 @@ function textOf(node: NodeJson): string {
 }
 
 /** The blocks the editor holds and those the Yjs document holds, which y-prosemirror reads into
- *  a tree as its binding does. Each is compared with its own in the other run: an attribute the
- *  editor holds as null is no attribute in the Yjs document. */
+ *  a tree as its binding does. Each is compared with its own in the other run. */
 interface Blocks {
   editor: NodeJson[];
   yjsDocument: NodeJson[];
@@ -206,56 +201,12 @@ function tablesOf(doc: ProseMirrorNode): string[][][] {
   return tables;
 }
 
-/** The position at the end of the one text node of `doc` that reads `text` whole. */
-function endOfText(doc: ProseMirrorNode, text: string): number {
-  const ends: number[] = [];
-  doc.descendants((node, pos) => {
-    if (node.isText && node.text === text) ends.push(pos + text.length);
-    return true;
-  });
-  if (ends.length !== 1) {
-    throw new Error(`the document holds ${ends.length} text nodes reading ${JSON.stringify(text)}`);
-  }
-  return ends[0];
-}
-
-function cellHolding(doc: ProseMirrorNode, text: string) {
-  const $cell = cellAround(doc.resolve(endOfText(doc, text)));
-  if ($cell === null) throw new Error(`"${text}" stands in no cell`);
-  return $cell;
-}
-
-/** The clipboard a reader's copy of the cells `1` to `6` of the second table writes, made once:
- *  the cell selection a drag from `1` to `6` makes, copied through a real `copy` event, which
- *  prosemirror-view's copy handler answers by writing its clipboard serialization. */
+/** The clipboard a reader's copy of the cells `1` to `6` of the second table writes
+ *  (`clipboardOfCells`), made once. */
 let copied: Required<Clipboard> | undefined;
 async function theClipboard(): Promise<Required<Clipboard>> {
-  if (copied !== undefined) return copied;
-  let made: Required<Clipboard> | undefined;
-  await withMarksEditor(
-    "",
-    ({ handle, view }) => {
-      handle.setMarkdown(SECOND_TABLE);
-      const doc = view.state.doc;
-      selectCells(view, cellHolding(doc, "1").pos, cellHolding(doc, "6").pos);
-      const clipboardData = new window.DataTransfer();
-      withDomGlobals(DOM_GLOBALS, () =>
-        view.dom.dispatchEvent(
-          new window.ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData })
-        )
-      );
-      made = {
-        html: clipboardData.getData("text/html"),
-        text: clipboardData.getData("text/plain"),
-      };
-    },
-    EDITING
-  );
-  if (made === undefined || !made.html.includes(">6<")) {
-    throw new Error("the copy of the second table's cells wrote no clipboard HTML holding them");
-  }
-  copied = made;
-  return made;
+  copied ??= await clipboardOfCells(SECOND_TABLE, "1", "6");
+  return copied;
 }
 
 /** Makes the editor repair the document's first table as it does at the reader's first edit of
@@ -537,7 +488,12 @@ const PASTED_TABLES: PastedFixture[] = [
 ];
 
 const UNDO_MODES = [
-  { name: "local Undo", options: { awareness: true, undo: "local" }, pause: false },
+  { name: "local Undo", options: LOCAL_UNDO, pause: false },
+  {
+    name: "local Undo and a pause between the Undo and the Redo",
+    options: LOCAL_UNDO,
+    pause: true,
+  },
   { name: "shared Undo", options: SHARED_UNDO, pause: false },
   {
     name: "shared Undo and a pause between the Undo and the Redo",
