@@ -1012,7 +1012,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     // A written or confirmed row owes its Stop outcome apart from the write receipt. The owned
     // thread check below settles it (`refuseWithdrawal`); native-write recovery alone cannot.
     stopAnswerDue: (key) =>
-      state.nativeWritten(key) || state.receiptConfirmed(key) ? undefined : state.stopAnswerDue(key),
+      state.nativeWritten(key) || state.receiptConfirmed(key)
+        ? undefined
+        : state.stopAnswerDue(key),
     answer: (target) => errorReplyRecorded(target, STOP_WITHDREW_SEND, recordStopReply),
     async answered(key) {
       // The post may have observed a native write after the due check. Its queued settlement,

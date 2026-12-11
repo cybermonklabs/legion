@@ -2552,7 +2552,7 @@ async function terminalSession(
   } = {},
 ) {
   const logs: string[] = []
-  const replies: { id: string; error?: string }[] = []
+  const replies: { id: string; error?: string; followUp?: boolean }[] = []
   const replyAttempts: string[] = []
   const receipts: string[] = []
   const unread: string[] = []
