@@ -13,8 +13,10 @@ import { plainWrite, type Write, type WritePick, type Writes, writesOf } from ".
 // runs (`Writes.picked`, as `useWriteSelection` calls it on each change it hears of), so a lookup
 // that reads a write it does not hand back is seen, however the store finds a pick's writes. The
 // store's own work on a change (moving its queue on, telling its listeners) is no reader's read and
-// is not counted. The rows of `hooks/write-state-cost.test.ts` count only what each pick hands back,
-// so they cannot see such a lookup.
+// is not counted. The store-change rows of `hooks/write-state-cost.test.ts` count these reads too,
+// and hold their total at N = 1,000 to 2.5 times that at N = 500. This file holds the records read
+// outside each pick to none: a lookup that scans every write breaks that even where only one
+// reader hears of a change, so that its cost grows linearly and the rows' ratio is met.
 
 /** Dispatch's verdict on a write, which it is not tried again after: it stays, refused. */
 const verdict = new ApiError(400, { code: "INVALID_INPUT", error: "refused" });
