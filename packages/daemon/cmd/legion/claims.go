@@ -747,11 +747,8 @@ func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legi
 	}
 }
 
-// claimsList prints every claim the daemon supervises, one line each, in token order, from the list
-// read page by page to its end (everyClaim). Under --json it writes the daemon's answer as served
-// where one page held every claim, and else one answer holding every page's claims as served
-// (everyClaimAsServed), the shape a request with no parameter gets, so `legion sessions import
-// --claims` reads that file as before.
+// claimsList prints the claims the daemon's operator list shows, in token order.
+// Under --json it joins the pages into one answer for `legion sessions import --claims`.
 func claimsList(c *claimsCall) action {
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check(); !ok {
