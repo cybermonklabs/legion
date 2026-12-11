@@ -126,8 +126,9 @@ and any test target, each lean_exe and lean_lib of a lakefile in its data.
 Jobs in ci-ok's always_run class and native fallbacks from ci_ok_classes.native_fallbacks
 also hold the tests their native steps run.
 Only native execution units count here, not modelled siblings in the same reusable workflow.
-Native Go-leg commands run their real go_legs.py lister for every static leg, with the command's
-build flags; this includes packages the lister assigns to the last leg at run time.
+Native Go-leg commands run their real go_legs.py lister for every full-inventory leg, with the
+command's build flags; a projected matrix uses the command's explicit full manifest count.
+This includes packages the lister assigns to the last leg at run time.
 Native Bun commands use their package.json script and path filters.
 A native Playwright script runs `bun run <script> --list --reporter=json` to read its files and
 projects from Playwright itself, listed as `browser` tests.
@@ -1105,7 +1106,14 @@ def native_step_tests(checkout, step, *, list_live=True):
         if "go_legs.py" in line:
             legs = (step.get("_matrix") or {}).get("leg") or []
             if not isinstance(legs, list) or not legs:
-                raise Failed(f"native go_legs.py command has no static leg matrix: {line}")
+                # A PR projection is not the complete native inventory. The lister still takes
+                # its full manifest count, which it validates against the manifest at run time.
+                command = shlex.split(re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", "1", line))
+                at = next((at for at, word in enumerate(command) if os.path.basename(word) == "go_legs.py"), None)
+                count = command[at + 4] if at is not None and len(command) > at + 4 else ""
+                if not count.isdigit() or int(count) < 1:
+                    raise Failed(f"native go_legs.py command has no static full leg count: {line}")
+                legs = range(1, int(count) + 1)
             for leg in legs:
                 expanded = re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", str(leg), line)
                 expanded = re.sub(r"\$\{\{\s*strategy\.job-total\s*\}\}", str(len(legs)), expanded)
