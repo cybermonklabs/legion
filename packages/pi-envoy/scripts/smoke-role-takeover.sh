@@ -8,7 +8,8 @@
 #
 # It builds natsd, fixturebuckets and the listener from this checkout, or uses binaries from the
 # directory LEGION_ENVOY_STACK_BIN names. --base-rev and --listener-bin still choose the listener.
-# It starts natsd on loopback, provisions its buckets with fixturebuckets, then starts the listener
+# It starts natsd on a loopback address it claims for itself (127.0.0.1 off Linux), which the
+# smoke reads from its log, provisions its buckets with fixturebuckets, then starts the listener
 # on loopback, as packages/envoy-client/test/envoy-stack.ts does. Real client processes drive each row:
 #
 #   - one Bun process per Oh My Pi Envoy extension instance (scripts/role-takeover/omp-client.ts),
@@ -450,14 +451,13 @@ set_natsd_argv "$natsd_exe" "${work}/nats-store" monitor
 service_pids+=($!)
 wait_for 60 natsd_serving "${work}/logs/natsd.log" ||
   refuse "natsd did not start: $(tail -n 5 "${work}/logs/natsd.log")"
-nats_port="" monitor_port=""
-if ! natsd_port "${work}/logs/natsd.log" client nats_port ||
-  ! natsd_port "${work}/logs/natsd.log" monitor monitor_port; then
-  refuse "natsd is serving but reported no client or monitoring port: $(tail -n 5 "${work}/logs/natsd.log")"
-fi
-readonly nats_port monitor_port
-readonly nats_url="nats://127.0.0.1:${nats_port}"
-note "natsd serves ${nats_url} (monitoring 127.0.0.1:${monitor_port})"
+natsd_address "${work}/logs/natsd.log" client nats_address ||
+  refuse "natsd named no client address: $(tail -n 5 "${work}/logs/natsd.log")"
+natsd_address "${work}/logs/natsd.log" monitor monitor_address ||
+  refuse "natsd named no monitor address: $(tail -n 5 "${work}/logs/natsd.log")"
+readonly nats_address monitor_address
+readonly nats_url="nats://${nats_address}"
+note "natsd serves ${nats_url} (monitoring ${monitor_address})"
 provision_natsd "$fixturebuckets_exe" "$nats_url" "${work}/logs/fixturebuckets.log" ||
   refuse "fixturebuckets could not provision natsd: $(tail -n 5 "${work}/logs/fixturebuckets.log")"
 

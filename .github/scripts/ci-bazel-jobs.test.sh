@@ -769,7 +769,6 @@ def pin_inputs():
 # the file or target its step names. Those steps bypass bazel-reached selection.
 ALWAYS_RUN_STEPS = {
     "//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test": ("envoy-infra-go", "//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test"),
-    "//scripts/e2e/lib:bun_test_nats_image": ("lint", "scripts/e2e/lib/nats-image.test.ts"),
     "//scripts/e2e/lib:bun_test_worker_tar": ("lint", "scripts/e2e/lib/worker-tar.test.ts"),
 }
 

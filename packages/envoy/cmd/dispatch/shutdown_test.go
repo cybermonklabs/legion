@@ -2222,11 +2222,24 @@ func (a httpAnswer) String() string {
 // call sends body as the test's login and requires status, returning the response body.
 func (p *dispatchProcess) call(t *testing.T, method, path, body string, status int) []byte {
 	t.Helper()
-	answer := p.send(t, method, path, body, asUser(dispatchTestLogin))
-	if answer.status != status {
-		t.Fatalf("%s %s: status %d, want %d: %s", method, path, answer.status, status, answer.body)
+	answer, err := p.tryCall(method, path, body, status)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return answer.body
+	return answer
+}
+
+// tryCall is call for a goroutine other than the test's: it answers a transport error, or a status
+// other than status with the body, as its error, and never fails the test.
+func (p *dispatchProcess) tryCall(method, path, body string, status int) ([]byte, error) {
+	answer, err := p.trySend(method, path, body, asUser(dispatchTestLogin))
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", method, path, err)
+	}
+	if answer.status != status {
+		return nil, fmt.Errorf("%s %s: status %d, want %d: %s", method, path, answer.status, status, answer.body)
+	}
+	return answer.body, nil
 }
 
 // send is trySend on the test's goroutine: a process it cannot reach fails the test.
