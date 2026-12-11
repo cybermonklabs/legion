@@ -189,12 +189,19 @@ func TestMeasureProjectOutboxStatements(t *testing.T) {
 							if scan.Index == "outbox_project_kind" && strings.Contains(scan.IndexCond, "project") {
 								scopedIndex = true
 							}
-							if (tc.name == "DueRows/issue" || tc.name == "HolderClaimsOfIssue" || tc.name == "ControllerNoticesPending") && scan.Index == "outbox_issue" && strings.Contains(scan.IndexCond, "issue") {
+							if (tc.name == "DueRows/issue" || tc.name == "HolderClaimsOfIssue" || tc.name == "ControllerNoticesPending" || (tc.name == "HolderClaims" && measured.Form == pgplan.Generic)) && scan.Index == "outbox_issue" && strings.Contains(scan.IndexCond, "issue") {
 								scopedIndex = true
 							}
 						}
 						if !scopedIndex {
 							t.Errorf("%s: %s did not use the project or issue index", measured.Form, tc.name)
+						}
+						if tc.name == "HolderClaims" && measured.Form == pgplan.Generic {
+							for _, node := range pgplan.Nodes(t, measured.Plan) {
+								if node.Relation == "outbox" && node.Type == "Bitmap Heap Scan" {
+									t.Errorf("generic HolderClaims uses a bitmap heap scan of outbox")
+								}
+							}
 						}
 					}
 				}

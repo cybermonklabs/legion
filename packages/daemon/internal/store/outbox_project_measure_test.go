@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,8 +116,25 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 					if scans := pgplan.SeqScans(t, measured.Plan, "outbox"); len(scans) != 0 {
 						t.Errorf("%s: outbox sequential scans: %v", measured.Form, scans)
 					}
-					if len(pgplan.IndexScans(t, measured.Plan, "outbox")) == 0 {
-						t.Errorf("%s: no outbox index scan", measured.Form)
+					var scoped bool
+					for _, node := range pgplan.Nodes(t, measured.Plan) {
+						if node.Relation != "outbox" {
+							continue
+						}
+						if node.Index == "outbox_project_kind" && strings.Contains(node.IndexCond, "project") {
+							scoped = true
+						}
+						if tc.name == "ExpeditePauseStopRowsTx" && measured.Form == pgplan.Custom {
+							if node.Type == "Bitmap Heap Scan" {
+								t.Errorf("custom ExpeditePauseStopRowsTx uses a bitmap heap scan of outbox")
+							}
+							if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == "outbox_due" && strings.Contains(node.IndexCond, "next_at >") {
+								scoped = true
+							}
+						}
+					}
+					if !scoped {
+						t.Errorf("%s: no permitted scoped index for %s", measured.Form, tc.name)
 					}
 				}
 				if len(statement.Measured) != 2 || !forms[pgplan.Generic] || !forms[pgplan.Custom] {
@@ -124,5 +142,78 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExpediteDueIndexReadsStayFlatAsProjectGrows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	var reads []int64
+	for _, count := range []int{5000, 50000} {
+		template := migratedStoreTemplate.Clone(t, "outbox_due_flat")
+		seed, err := pgxpool.New(ctx, template)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			select 'supervise', 'LEGION-' || (i + 1), '{"op":"pause_stop","role":"implementer"}'::jsonb, 0,
+			$1::timestamptz - interval '1 hour', '' from generate_series(1, $2::int) i`, now, count)
+		if err == nil {
+			_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				values ('supervise', 'LEGION-1', '{"op":"pause_stop","role":"implementer"}', 0, $1::timestamptz + interval '1 hour', '')`, now)
+		}
+		if err == nil {
+			_, err = seed.Exec(ctx, `analyze outbox`)
+		}
+		seed.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		meter := pgplan.New(t, "outbox", writesOnCopiesOf(template))
+		st := meteredStore(t, pgplan.Copy(t, template), meter)
+		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+			keys, err := ExpeditePauseStopRowsTx(ctx, tx, "LEGION", "LEGION-1", claim.RoleImplementer, now)
+			if err == nil && (len(keys) != 1 || keys[0] != "LEGION-1") {
+				return fmt.Errorf("expedited keys = %v, want LEGION-1", keys)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		statements := meter.Statements()
+		if len(statements) != 1 {
+			t.Fatalf("captured %d statements, want one", len(statements))
+		}
+		found := false
+		for _, measured := range statements[0].Measured {
+			if measured.Form != pgplan.Custom {
+				continue
+			}
+			found = true
+			var dueIndex bool
+			for _, node := range pgplan.Nodes(t, measured.Plan) {
+				if node.Relation != "outbox" {
+					continue
+				}
+				if node.Type == "Seq Scan" || node.Type == "Parallel Seq Scan" || node.Type == "Bitmap Heap Scan" {
+					t.Errorf("custom plan scans outbox with %s", node.Type)
+				}
+				if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == "outbox_due" && strings.Contains(node.IndexCond, "next_at >") {
+					dueIndex = true
+				}
+			}
+			if !dueIndex || measured.RowsRead == 0 {
+				t.Fatalf("custom plan did not read the due-time index: rows=%d\n%s", measured.RowsRead, pgplan.Outline(t, measured.Plan))
+			}
+			reads = append(reads, measured.RowsRead)
+			t.Logf("project_outbox_rows=%d custom_outbox_rows_read=%d", count+1, measured.RowsRead)
+		}
+		if !found {
+			t.Fatal("custom plan missing")
+		}
+	}
+	if len(reads) != 2 || reads[0] != reads[1] {
+		t.Fatalf("custom outbox rows read at 5,001 and 50,001 rows = %v, want the same positive count", reads)
 	}
 }

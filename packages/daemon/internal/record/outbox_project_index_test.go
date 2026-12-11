@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -143,4 +144,71 @@ func TestHolderClaimsReadsTheStartsOfItsOwnProjectByTheIndex(t *testing.T) {
 		{Index: "outbox_project_kind", Key: []string{"project"}, Rows: 1000000},
 		{Index: "outbox_issue", Key: []string{"issue"}, Rows: 1000000},
 	}})
+}
+
+func TestHolderClaimsIssueIndexReadsStayFlatAsProjectGrows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	_, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-1', 'LEGION-1', 'LEGION', 'fixture', 'implementing', 1, 'in_progress', 'a', 0);
+		insert into slots (issue, index, admitted_at) values ('LEGION-1', 1, now());
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', 'LEGION-1', '{"op":"start","role":"architect"}', 0, now(), '')`)
+	must(t, err)
+	var reads []int64
+	for _, count := range []int{5000, 50000} {
+		from := 1
+		if count == 50000 {
+			from = 5001
+		}
+		_, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			select 'supervise', 'LEGION-' || (i + 1), '{"op":"start","role":"architect"}'::jsonb, 0, now(), ''
+			from generate_series($1::int, $2::int) i`, from, count)
+		must(t, err)
+		_, err = st.Pool().Exec(ctx, `analyze outbox; analyze slots`)
+		must(t, err)
+		meter := pgplan.New(t, "outbox")
+		inTx(t, st, func(tx pgx.Tx) {
+			claims, err := NewStore().HolderClaims(ctx, meter.Tx(tx), "legion", "LEGION")
+			must(t, err)
+			if len(claims) != 1 || claims[0].Issue != "LEGION-1" {
+				t.Fatalf("holder claims = %+v, want LEGION-1 alone", claims)
+			}
+		})
+		statements := meter.Statements()
+		if len(statements) != 1 {
+			t.Fatalf("captured %d statements, want one", len(statements))
+		}
+		found := false
+		for _, measured := range statements[0].Measured {
+			if measured.Form != pgplan.Generic {
+				continue
+			}
+			found = true
+			var issueIndex bool
+			for _, node := range pgplan.Nodes(t, measured.Plan) {
+				if node.Relation != "outbox" {
+					continue
+				}
+				if node.Type == "Seq Scan" || node.Type == "Parallel Seq Scan" || node.Type == "Bitmap Heap Scan" {
+					t.Errorf("generic plan scans outbox with %s", node.Type)
+				}
+				if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == "outbox_issue" && strings.Contains(node.IndexCond, "issue =") {
+					issueIndex = true
+				}
+			}
+			if !issueIndex || measured.RowsRead == 0 {
+				t.Fatalf("generic plan did not read the issue index: rows=%d\n%s", measured.RowsRead, pgplan.Outline(t, measured.Plan))
+			}
+			reads = append(reads, measured.RowsRead)
+			t.Logf("project_outbox_rows=%d generic_outbox_rows_read=%d", count+1, measured.RowsRead)
+		}
+		if !found {
+			t.Fatal("generic plan missing")
+		}
+	}
+	if len(reads) != 2 || reads[0] != reads[1] {
+		t.Fatalf("generic outbox rows read at 5,001 and 50,001 rows = %v, want the same positive count", reads)
+	}
 }
