@@ -6,9 +6,10 @@ import { type Scenario, type ScenarioCase, VIEWS, type View } from "./scenario-t
 type FrameWordsTarget = { applicable: true; id: string } | { applicable: false; reason: string };
 
 async function frameReading(page: Parameters<Scenario>[0], view: View, target: FrameWordsTarget) {
-  const nodeWords = target.applicable ? words(row(page, target.id)) : null;
-  if (target.applicable && nodeWords !== null) {
-    await expect(nodeWords, `${view} node ${target.id} draws its own words`).toBeVisible();
+  const id = target.applicable ? target.id : null;
+  const nodeWords = id === null ? null : words(row(page, id));
+  if (nodeWords !== null) {
+    await expect(nodeWords, `${view} node ${id} draws its own words`).toBeVisible();
   }
   return settledValue("allocated body frame", async () => {
     const geometry = await page.evaluate(() => {
@@ -60,14 +61,12 @@ export const bf01: Scenario = async (page, source) => {
     const target = targets[view];
     await page.setViewportSize({ width: 1280, height: 900 });
     await openView(page, fixture, view);
-    if (view === "documents") {
+    if (!target.applicable) {
       await expect(
         root(page)
           .locator("[data-documents-view]")
           .getByRole("link", { name: fixture.resource.name, exact: true })
       ).toBeVisible();
-    }
-    if (!target.applicable) {
       await expect(root(page).getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
     }
     const wide = await frameReading(page, view, target);

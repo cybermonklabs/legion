@@ -1,4 +1,5 @@
 import { expect, type Page, type Route } from "@playwright/test";
+import { CONTROL_LABELS, GRAPH_WORDS } from "../../web/src/features/issue-page/page-words";
 import { DWELL_MS } from "../../web/src/features/shell/useDwell";
 import { settledValue } from "../settled";
 import {
@@ -13,6 +14,7 @@ import {
   press,
   readOutline,
   readOutlineWalk,
+  readOutlineWindows,
   recordInput,
   requireCapability,
   root,
@@ -25,6 +27,7 @@ import {
   words,
 } from "./page";
 import type {
+  OutlineNode,
   OutlineRead,
   Scenario,
   ScenarioCase,
@@ -215,16 +218,179 @@ export const or04: Scenario = async (page, source) => {
   }
 };
 
+// Wire artifacts use supertag "document"; both names describe data, not rows.
+const GRAPH_DATA_ONLY_KINDS: Readonly<Record<string, string>> = {
+  artifact: "artifact metadata has no outline row",
+  document: "artifact metadata has wire supertag document and no outline row",
+  lens_kind: "lens-kind catalogue data has no outline row",
+  person: "author context has no outline row",
+  plan_role: "plan-role data has no outline row",
+  session: "agent-session context has no outline row",
+};
+
+// Captures use both "block" and "finding" for lens_block supertags.
+// Criterion is recognized by outline-source.ts and still awaits its native capture.
+const GRAPH_ROW_KINDS: Readonly<Record<string, true>> = {
+  ask: true,
+  block: true,
+  callout: true,
+  check: true,
+  comment: true,
+  constraint: true,
+  criterion: true,
+  decision: true,
+  finding: true,
+  issue: true,
+  lens: true,
+  lens_block: true,
+  message: true,
+  plan_task: true,
+  reading: true,
+  requirement: true,
+  result: true,
+  risk: true,
+};
+
+function graphMembership(fixture: ScenarioFixture, nodes: readonly OutlineNode[]) {
+  const canonical = canonicalFixture(fixture);
+  const universe = new Set(nodes.map((node) => node.id));
+  const directChildren = new Set(
+    canonical.members.filter((node) => node.kind === "issue").map((node) => node.id)
+  );
+  const knownExcluded = new Map([
+    [fixture.key, "owner issue has no outline row"],
+    [canonical.memo.id, "fixture memo is hosted on the memo surface"],
+    [fixture.anchored.id, "comment on text is hosted in the margin"],
+  ]);
+  const surfaces = new Set([canonical.memo.id, fixture.anchored.id]);
+  const margin = fixture.margin;
+  if (margin !== undefined) {
+    const threads = [
+      margin.deep,
+      ...margin.records,
+      ...Object.values(margin.views),
+      margin.agent,
+      margin.suggestion,
+    ];
+    const marginNodes = [
+      ...threads.flatMap((thread) => [thread.root, ...thread.replies]),
+      margin.reply.root,
+      margin.reply.quoted,
+      margin.message.reply,
+    ];
+    for (const node of marginNodes) {
+      knownExcluded.set(node.id, "margin-thread root or reply has no outline row");
+      surfaces.add(node.id);
+    }
+  }
+  for (const node of canonical.members) {
+    if (node.variant === "restating-block") {
+      knownExcluded.set(node.id, "decision restates an answered ask");
+    }
+  }
+  if (fixture.decisionNodes !== undefined) {
+    knownExcluded.set(fixture.decisionNodes.restating.id, "decision restates an answered ask");
+  }
+  const childrenByParent = new Map<string, Set<string>>();
+  for (const node of nodes) {
+    if (node.memo === true) {
+      knownExcluded.set(node.id, "wire-marked memo is hosted on the memo surface");
+      surfaces.add(node.id);
+    }
+    if (node.parent !== null) {
+      const children = childrenByParent.get(node.parent.id) ?? new Set<string>();
+      children.add(node.id);
+      childrenByParent.set(node.parent.id, children);
+    }
+  }
+  const exempt = new Set<string>();
+  // Set iteration visits added descendants even when their pages precede their parents.
+  for (const parent of surfaces) {
+    for (const id of childrenByParent.get(parent) ?? []) {
+      surfaces.add(id);
+      exempt.add(id);
+      if (!knownExcluded.has(id)) {
+        knownExcluded.set(id, `parent closure reaches a memo or margin thread via ${parent}`);
+      }
+    }
+  }
+  const excluded = new Map<string, string>();
+  for (const node of nodes) {
+    const kind = node.supertag || node.kind;
+    if (
+      (node.kind === "issue" || kind === "issue") &&
+      node.id !== fixture.key &&
+      !directChildren.has(node.id)
+    ) {
+      throw new Error(
+        `unclassified outline node ${node.id}: supertag=${node.supertag}, kind=${node.kind}; ` +
+          "issue is neither the owner nor a seeded direct child"
+      );
+    }
+    const reason =
+      knownExcluded.get(node.id) ??
+      (Object.hasOwn(GRAPH_DATA_ONLY_KINDS, kind) ? GRAPH_DATA_ONLY_KINDS[kind] : undefined);
+    if (reason !== undefined) {
+      excluded.set(node.id, reason);
+    } else if (!Object.hasOwn(GRAPH_ROW_KINDS, kind)) {
+      throw new Error(
+        `unclassified outline node ${node.id}: supertag=${node.supertag}, kind=${node.kind}`
+      );
+    }
+  }
+  const expected = new Set([...universe].filter((id) => !excluded.has(id)));
+  return { universe, expected, excluded, exempt };
+}
+
 export const or05: Scenario = async (page, source) => {
   await requireCapability(page, source, 1);
   const fixture = await source.load("native");
-  const expected = new Map<string, Set<View>>();
-  const remember = (id: string, view: View) => {
-    const views = expected.get(id) ?? new Set<View>();
-    views.add(view);
-    expected.set(id, views);
+  const canonical = canonicalFixture(fixture);
+  const earlierWalks: { view: View; pages: OutlineRead[] }[] = [];
+  for (const view of ["conversation", "spec", "verification", "decisions"] as const) {
+    earlierWalks.push({ view, pages: await readOutlineWindows(source, fixture.key, view) });
+  }
+  const { universe, expected, excluded, exempt } = graphMembership(
+    fixture,
+    earlierWalks.flatMap(({ pages }) => pages.flatMap((answer) => answer.nodes))
+  );
+  const witnesses = {
+    readings: canonical.readings.map((node) => node.id),
+    childChecks: canonical.childChecks.map((check) => ({
+      id: check.id,
+      results: check.results.map((result) => result.id),
+    })),
+    callout: canonical.callout.id,
+    daemonMessage: canonical.daemonMessage.id,
   };
-  const pattern = outlinePattern(fixture.key, true);
+  await source.record("graph-membership-oracle", {
+    U: [...universe],
+    E: [...expected],
+    X: [...excluded].map(([id, reason]) => ({ id, reason })),
+    exemptIds: [...exempt],
+    witnesses,
+  });
+  expect(expected.size).toBeGreaterThan(0);
+  expect(witnesses.readings.length, "native manifest names at least one reading").toBeGreaterThan(
+    0
+  );
+  expect(
+    witnesses.childChecks.length,
+    "native manifest names at least one child check"
+  ).toBeGreaterThan(0);
+  expect(
+    witnesses.childChecks.flatMap((check) => check.results).length,
+    "native manifest names at least one child-check result"
+  ).toBeGreaterThan(0);
+  for (const id of [
+    ...witnesses.readings,
+    ...witnesses.childChecks.flatMap((check) => [check.id, ...check.results]),
+    witnesses.callout,
+    witnesses.daemonMessage,
+  ]) {
+    expect(expected.has(id), `required witness ${id} belongs to E`).toBe(true);
+  }
+  const pattern = outlinePattern(fixture.key);
   const loadPages = async (view: View, walk: readonly OutlineRead[]) => {
     const scope =
       view === "conversation"
@@ -234,29 +400,81 @@ export const or05: Scenario = async (page, source) => {
       view === "graph"
         ? root(page).locator("[data-graph-next-page]")
         : scope.getByRole("button", { name: /^Show more(?: · [\d,]+ left)?$/ });
+    const older = scope.getByRole("button", {
+      exact: true,
+      name: CONTROL_LABELS.canonical_load_older,
+    });
     const cursors: string[] = [];
-    for (let index = 1; index < walk.length; index += 1) {
-      await expect(canonicalMore, `${view} offers canonical page ${index + 1}`).toBeVisible();
-      await expect(canonicalMore).toBeEnabled();
+    const windows: string[] = [];
+    let currentWindow: string | null = null;
+    for (const [index, answer] of walk.entries()) {
+      if (answer.cursor === null && answer.comments_before === null) break;
+      const olderWindow = answer.cursor === null;
+      const more =
+        view === "graph"
+          ? canonicalMore
+          : scope.getByRole("button", {
+              exact: true,
+              name:
+                answer.remaining === null
+                  ? CONTROL_LABELS.show_more
+                  : `${CONTROL_LABELS.show_more} · ${answer.remaining} ${CONTROL_LABELS.show_more_left}`,
+            });
+      const control = olderWindow ? older : more;
+      if (olderWindow) {
+        await expect(
+          canonicalMore,
+          `${view} drains a window before loading older comments`
+        ).toHaveCount(0);
+      } else if (view === "graph") {
+        await expect(control).toHaveText(
+          answer.remaining === null
+            ? GRAPH_WORDS.more
+            : `${GRAPH_WORDS.more} · ${answer.remaining.toLocaleString()} ${GRAPH_WORDS.left}`
+        );
+      }
+      await expect(control, `${view} offers canonical page ${index + 2}`).toBeVisible();
+      await expect(control).toBeEnabled();
       const answered = page.waitForResponse((response) => {
         const url = new URL(response.url());
         return (
           response.request().method() === "GET" &&
           pattern.test(url.href) &&
-          url.searchParams.get("view") === view
+          url.searchParams.get("view") === view &&
+          (olderWindow
+            ? url.searchParams.has("comments_before") && !url.searchParams.has("cursor")
+            : url.searchParams.has("cursor"))
         );
       });
-      await press(source, canonicalMore);
+      await press(source, control);
       const response = await answered;
-      expect(response.ok(), `${view} canonical page ${index + 1} succeeds`).toBe(true);
+      expect(response.ok(), `${view} canonical page ${index + 2} succeeds`).toBe(true);
       expect(await response.finished()).toBeNull();
-      const cursor = new URL(response.url()).searchParams.get("cursor");
-      if (cursor === null) throw new Error(`${view} later page has no cursor`);
-      expect(cursors, `${view} canonical pages advance their cursors`).not.toContain(cursor);
-      cursors.push(cursor);
-      await settledValue(`${view} canonical page ${index + 1} rows`, () => drawnIds(page));
+      const query = new URL(response.url()).searchParams;
+      const cursor = query.get("cursor");
+      const commentsBefore = query.get("comments_before");
+      expect(query.get("frame"), `${view} canonical paging requests the browser's frame`).toBe("1");
+      expect(cursor, `${view} requests the independent continuation cursor`).toBe(answer.cursor);
+      expect(commentsBefore, `${view} requests the independent comment window`).toBe(
+        olderWindow ? answer.comments_before : currentWindow
+      );
+      if (olderWindow) {
+        if (commentsBefore === null) throw new Error(`${view} older window has no comments_before`);
+        expect(windows, `${view} older-comment windows make progress`).not.toContain(
+          commentsBefore
+        );
+        windows.push(commentsBefore);
+        currentWindow = commentsBefore;
+      } else {
+        if (cursor === null) throw new Error(`${view} later page has no cursor`);
+        expect(cursors, `${view} canonical pages advance their cursors`).not.toContain(cursor);
+        expect(commentsBefore, `${view} cursor stays in its comment window`).toBe(currentWindow);
+        cursors.push(cursor);
+      }
+      await settledValue(`${view} canonical page ${index + 2} rows`, () => drawnIds(page));
     }
-    await expect(canonicalMore, `${view} has loaded its complete canonical walk`).toHaveCount(0);
+    await expect(canonicalMore, `${view} has loaded every canonical page`).toHaveCount(0);
+    await expect(older, `${view} has loaded every older-comment window`).toHaveCount(0);
     const localMore = root(page)
       .locator("[data-graph-more], [data-verification-more-checks], [data-verification-earlier]")
       .or(
@@ -265,74 +483,80 @@ export const or05: Scenario = async (page, source) => {
           .getByRole("button", { name: /^Show the next 20 · [\d,]+ left$/ })
       );
     let localPagesLoaded = 0;
-    while ((await settledValue(`${view} local page controls`, () => localMore.count())) > 0) {
-      const before = await settledValue(`${view} rows before local paging`, () =>
-        rows(page).count()
-      );
+    for (;;) {
+      const before = await settledValue(`${view} local paging state`, async () => ({
+        controls: await localMore.count(),
+        rows: await rows(page).count(),
+      }));
+      if (before.controls === 0) break;
       await press(source, localMore.first());
       await expect
         .poll(() => rows(page).count(), { message: `${view} local paging adds rows` })
-        .toBeGreaterThan(before);
+        .toBeGreaterThan(before.rows);
       localPagesLoaded += 1;
     }
-    return { canonicalPagesLoaded: cursors.length + 1, cursors, localPagesLoaded };
+    return {
+      canonicalPagesLoaded: cursors.length + windows.length + 1,
+      cursors,
+      commentWindowsLoaded: windows.length + 1,
+      commentsBefore: windows,
+      localPagesLoaded,
+    };
   };
-  for (const view of ["conversation", "spec", "verification", "decisions"] as const) {
-    const walk = await readOutlineWalk(source, fixture.key, view);
-    const independent = new Set(
-      walk
-        .flatMap((answer) =>
-          view === "conversation"
-            ? members(answer)
-            : answer.nodes.filter(
-                (node) =>
-                  node.role === "query" && FILTER_KINDS[view].includes(node.supertag) && !node.memo
-              )
-        )
-        .map((node) => node.id)
-    );
-    for (const id of independent) remember(id, view);
+  for (const { view, pages: walk } of earlierWalks) {
     await openView(page, fixture, view);
     const paging = await loadPages(view, walk);
-    for (const id of independent) {
-      await expect(row(page, id).first(), `${view} draws independent member ${id}`).toBeAttached();
-    }
-    const dom = await settledValue(`${view} fully loaded row identities`, () => drawnIds(page));
-    const domIdsAdded = [...new Set(dom)].filter(
-      (id): id is string => id !== null && !independent.has(id)
+    const dom = new Set(
+      (await settledValue(`${view} fully loaded row identities`, () => drawnIds(page))).filter(
+        (id): id is string => id !== null
+      )
     );
-    for (const id of domIdsAdded) remember(id, view);
     await source.record(`graph-earlier-${view}`, {
-      independentIds: [...independent],
-      domIdsAdded,
+      drawnIds: [...dom],
       serverPagesWalked: walk.length,
-      serverPages: walk.map(({ cursor, remaining }) => ({ cursor, remaining })),
+      serverPages: walk.map(({ cursor, comments_before, remaining }) => ({
+        cursor,
+        comments_before,
+        remaining,
+      })),
       ...paging,
     });
+    expect(
+      [...dom].filter((id) => !expected.has(id) && id !== fixture.key),
+      `${view} draws only expected rows or the owner`
+    ).toEqual([]);
   }
-  expect(expected.size).toBeGreaterThan(0);
-  const graphWalk = await readOutlineWalk(source, fixture.key, "graph");
+  const graphWalk = await readOutlineWindows(source, fixture.key, "graph");
   const graphIds = new Set(graphWalk.flatMap((answer) => answer.nodes.map((node) => node.id)));
   await source.record("graph-retained-server", {
     ids: [...graphIds],
     serverPagesWalked: graphWalk.length,
-    serverPages: graphWalk.map(({ cursor, remaining }) => ({ cursor, remaining })),
+    serverPages: graphWalk.map(({ cursor, comments_before, remaining }) => ({
+      cursor,
+      comments_before,
+      remaining,
+    })),
   });
-  for (const [id, views] of expected) {
-    expect(
-      graphIds.has(id),
-      `Graph's server walk retains ${id} drawn by ${[...views].join(", ")}`
-    ).toBe(true);
-  }
+  expect(
+    [...expected].filter((id) => !graphIds.has(id)),
+    "Graph's server walk retains every expected row"
+  ).toEqual([]);
+  expect(
+    [...exempt].filter((id) => !graphIds.has(id)),
+    "Graph's server walk retains every surface-hosted node"
+  ).toEqual([]);
   await openView(page, fixture, "graph");
   const paging = await loadPages("graph", graphWalk);
   await source.record("graph-retained-pages", paging);
-  for (const [id, views] of expected) {
-    await expect(
-      row(page, id).first(),
-      `Graph draws ${id} previously drawn by ${[...views].join(", ")}`
-    ).toBeAttached();
-  }
+  await expect
+    .poll(
+      async () => {
+        const drawn = new Set(await drawnIds(page));
+        return [...expected].filter((id) => !drawn.has(id));
+      },
+      { message: "Graph's loaded rows retain every expected identity outside the hosted surfaces" }
+    )
+    .toEqual([]);
 };
 
 export const or06: Scenario = async (page, source) => {

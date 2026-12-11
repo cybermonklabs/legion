@@ -125,10 +125,7 @@ export const vt05: Scenario = async (page, source) => {
     if (expected === undefined) {
       throw new Error(`coverage has no requirement for stored block ${statement.block}`);
     }
-    const card = root(page).locator(
-      "[data-verification-card][data-node-row]" +
-        `[data-node-id=${JSON.stringify(rendererNodeId(statement))}]`
-    );
+    const card = nodeRow(page, statement).and(page.locator("[data-verification-card]"));
     await expect(card).toHaveCount(1);
     const checks = card.locator("[data-verification-check]");
     await expect(checks).toHaveCount(expected.checks);

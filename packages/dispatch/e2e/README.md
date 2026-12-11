@@ -515,9 +515,15 @@ Each fixture name gets its own project within a scenario, and repeated loads of 
 It waits for that fixture node's words before each frame measurement and requires both rectangles.
 Documents records the words comparison as inapplicable because it draws resource entries, while retaining the other frame assertions.
 
-`OR-05` derives expected membership from complete canonical API walks before inspecting the page.
-It loads canonical and local pages, requires the independent members, and then includes settled DOM identities.
-Graph must retain every expected identity in both its server answers and its loaded rows.
+`OR-05` derives expected membership from complete canonical walks, including every cursor page and older-comment window.
+A closed, view-independent classification excludes named non-row identities, wire-marked memos, data-only kinds, and every descendant whose parent closure reaches a memo or margin thread; unknown kinds throw.
+Each earlier view loads its canonical and local pages, then checks its settled drawn ids against the expected set without adding to it.
+Graph must retain every expected identity in its complete server walk and loaded rows; surface-hosted descendants remain required in the server walk but are exempt from row checks.
+
+`DISPATCH_E2E_LEGACY_BASE_FRONTEND` selects the frozen base renderer.
+Only `33c09deb8c61b701d1a26b5cb90338e34dd2e05b` enables stored slug/block row mapping and the base DecisionCell locator.
+Unset or empty values keep canonical-only identities and locators.
+Any other nonempty value throws when the helper module is imported.
 
 `DISPATCH_E2E_CAPABILITY_EVIDENCE` names a JSON file of capability evidence for the serving provider.
 When unset, the source supplies no capability evidence, so guarded cases remain pending.

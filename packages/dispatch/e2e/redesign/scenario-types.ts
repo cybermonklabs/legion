@@ -285,6 +285,7 @@ export interface OutlineRead {
   }[];
   counts?: Readonly<Record<string, number | null>>;
   cursor: string | null;
+  comments_before: string | null;
   remaining: number | null;
 }
 export interface ExpectedAsk extends ExpectedNode {

@@ -10,6 +10,8 @@ import {
   type View,
 } from "./scenario-types";
 
+type RendererNode = Pick<ExpectedNode, "id" | "slug" | "block">;
+
 /** The run manifest selects this frozen frontend; canonical runs never try legacy locators. */
 const legacyBaseFrontend = process.env.DISPATCH_E2E_LEGACY_BASE_FRONTEND;
 const legacyBaseRenderer = legacyBaseFrontend === "33c09deb8c61b701d1a26b5cb90338e34dd2e05b";
@@ -25,7 +27,7 @@ export function row(page: Page, id: string): Locator {
   return rows(page).and(page.locator(`[data-node-id=${JSON.stringify(id)}]`));
 }
 
-export function rendererNodeId(node: Pick<ExpectedNode, "id" | "slug" | "block">): string {
+export function rendererNodeId(node: RendererNode): string {
   if (!legacyBaseRenderer) return node.id;
   if (node.slug !== undefined || node.block !== undefined) {
     if (!node.slug || !node.block) {
@@ -38,9 +40,7 @@ export function rendererNodeId(node: Pick<ExpectedNode, "id" | "slug" | "block">
   return node.id;
 }
 
-export function assertUniqueRendererIds(
-  nodes: readonly Pick<ExpectedNode, "id" | "slug" | "block">[]
-): void {
+export function assertUniqueRendererIds(nodes: readonly RendererNode[]): void {
   const canonicalIds = new Map<string, string>();
   for (const node of nodes) {
     const rendererId = rendererNodeId(node);
@@ -55,14 +55,11 @@ export function assertUniqueRendererIds(
   }
 }
 
-export function nodeRow(page: Page, node: Pick<ExpectedNode, "id" | "slug" | "block">): Locator {
+export function nodeRow(page: Page, node: RendererNode): Locator {
   return row(page, rendererNodeId(node));
 }
 
-export function specDecisionRow(
-  page: Page,
-  decision: Pick<ExpectedNode, "id" | "slug" | "block">
-): Locator {
+export function specDecisionRow(page: Page, decision: RendererNode): Locator {
   if (!legacyBaseRenderer) return row(page, decision.id);
   return root(page).locator(
     `[data-spec-cell][role="treeitem"][data-node-id=${JSON.stringify(rendererNodeId(decision))}]`
@@ -348,6 +345,42 @@ export async function readOutlineWalk(
       cursors.add(cursor);
     }
   } while (cursor !== null);
+  return pages;
+}
+
+/** Drain each cursor walk before opening its next older-comment window. */
+export async function readOutlineWindows(
+  source: ScenarioSource,
+  key: string,
+  view: View
+): Promise<OutlineRead[]> {
+  const pages: OutlineRead[] = [];
+  const cursors = new Set<string>();
+  const windows = new Set<string | null>();
+  let commentsBefore: string | null = null;
+  do {
+    expect(windows.has(commentsBefore), "canonical comment windows make progress").toBe(false);
+    windows.add(commentsBefore);
+    let cursor: string | null = null;
+    do {
+      const query: Record<string, string> = { frame: "1" };
+      if (commentsBefore !== null) query.comments_before = commentsBefore;
+      if (cursor !== null) query.cursor = cursor;
+      const answer = await readOutline(source, key, view, query);
+      expect(
+        answer.remaining === null,
+        `${view} canonical remaining is null exactly when its cursor is null`
+      ).toBe(answer.cursor === null);
+      pages.push(answer);
+      cursor = answer.cursor;
+      if (cursor !== null) {
+        expect(cursors.has(cursor), "canonical window pages make progress").toBe(false);
+        cursors.add(cursor);
+      } else {
+        commentsBefore = answer.comments_before;
+      }
+    } while (cursor !== null);
+  } while (commentsBefore !== null);
   return pages;
 }
 
