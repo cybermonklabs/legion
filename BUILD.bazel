@@ -1,4 +1,5 @@
 load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
+load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 
 # Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
 # `bazel run //:gazelle -- -mode=diff`: a Go change whose BUILD.bazel change is missing fails the
@@ -100,6 +101,34 @@ filegroup(
 exports_files(
     [".bun-version"],
     visibility = ["//visibility:public"],
+)
+
+# Job lint: "Check bun.lock agrees with the workspace manifests". The step's two commands, in the
+# target's copy of what decides the lock (:bun_install_inputs, the files bazel/bun/repositories.bzl
+# installs from): `bun install --lockfile-only --ignore-scripts` (before), which writes the lock the
+# manifests imply and installs nothing, then `git diff --exit-code bun.lock`. git_index fills the
+# copy's index from the declared bun.lock before the install runs, so the diff compares the
+# rewritten lock with the committed one, and every write stays in the test's own directory. The
+# step's Actions annotation is not repeated: the diff names each line, and CONTRIBUTING.md says how
+# to repair the lock. A manifest change the lock lacks is resolved from npm's registry, as in the
+# step, so the target takes requires-network.
+# keep
+bun_script_test(
+    name = "bun_lockfile_check",
+    before = "bun install --lockfile-only --ignore-scripts",
+    command = [
+        "git",
+        "diff",
+        "--exit-code",
+        "bun.lock",
+    ],
+    data = [":bun_install_inputs"],
+    git_index = True,
+    install = False,
+    tags = [
+        "quality",
+        "requires-network",
+    ],
 )
 
 # The workspace and module files a host go reads: a Bun or shell test that runs `go build` or
@@ -1275,9 +1304,11 @@ exports_files(
     ],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
-# actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
+# The paths the model manifest names, for its test (tools/models/internal/manifest) and the models
+# command's validate target (//tools/models/cmd/models:validate_manifest), which finds the
+# repository's root by it, the tool list the harnesses of .github/scripts read, the steps of
+# //.github/ci/jobs, whose install actions read it, and fixturegit's pin of jj, which every test
+# that runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1286,6 +1317,7 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
+        "//tools/models/cmd/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
