@@ -8,11 +8,12 @@
 // one behind it, waits for `codex queue` at the turn's end. A person's message takes the same
 // durable native-host admission claim as UserPromptSubmit (`../src/codex/codex-admission`) before
 // any context is returned. With nothing waiting it prints nothing. It runs after every tool call,
-// so it is a bundle of its own; besides the inbox and the admission claim it imports only the take
-// markers (`../src/taken-messages`) and `pluginDataDirectory` (`../src/claude-session`), which
-// need nothing but the filesystem. Errors warn and return no context, and it exits 0 whatever
-// happens, because a failure here must never fail the tool call it follows; a missing native row
-// remains recoverable from its Dispatch reservation.
+// so it is a bundle of its own; besides the inbox and the admission claim it imports only zod,
+// which reads the hook's input, and the take markers (`../src/taken-messages`) and
+// `pluginDataDirectory` (`../src/claude-session`), which need nothing but the filesystem. Errors
+// warn and return no context, and it exits 0 whatever happens, because a failure here must never
+// fail the tool call it follows; a missing native row remains recoverable from its Dispatch
+// reservation.
 
 import { z } from "zod"
 import { pluginDataDirectory } from "../src/claude-session"

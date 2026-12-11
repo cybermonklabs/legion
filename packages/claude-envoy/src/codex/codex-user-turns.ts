@@ -339,8 +339,12 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             checkActor(actorId)
             await state.settleCommand(key, async () => {
               checkActor(actorId)
-              // As on the frame, only the session that accepted the line reports its outcome.
-              await options.reply(delivery, codexCommandRefusal(), actorId)
+              // As on the frame, only the session that accepted the line reports its outcome, and
+              // its take is recorded under that session once the refusal posted or landed.
+              await postThenRecordTake(
+                () => options.reply(delivery, codexCommandRefusal(), actorId),
+                () => options.taken({ sessionId: actorId, messageId: delivery.id }),
+              )
               return true
             })
           } else {

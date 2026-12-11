@@ -60,9 +60,12 @@ export const BUNDLE_ENTRYPOINTS = {
   "session-hook": "hooks/session-hook.ts",
   "session-title-hook": "hooks/session-title-hook.ts",
   // Codex's prompt admission and post-tool inbox hooks run at different native boundaries, and
-  // each ships as its own synchronous entrypoint. `codex-tool-hook` runs after every tool call and
-  // reads only the filesystem (the inbox, the take markers and the session record), as
-  // `session-title-hook` is for each prompt.
+  // each ships as its own synchronous entrypoint. `codex-tool-hook` runs after every tool call, so
+  // it is a bundle of its own, as `session-title-hook` is for each prompt. It loads zod and
+  // bun:sqlite, takes the session's inbox, claims the native-host admission of each person's
+  // message (`src/codex/codex-admission.ts`: a claim in an SQLite file, a read of Codex's native
+  // transcript, and the host process's identity and start from /proc, or from a `ps` run where
+  // there is no /proc), and writes the take markers.
   "codex-hook": "hooks/codex-hook.ts",
   "codex-tool-hook": "hooks/codex-tool-hook.ts",
   "codex-admission-hook": "hooks/codex-admission-hook.ts",

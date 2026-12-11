@@ -1487,9 +1487,10 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
 })
 
 // A `/` Send's frame answers it with Codex's refusal once the channel has started the command
-// (`startCommand`), and the refusal's post fails, so Dispatch stores no reply. The next recovery
-// pass finds the attempt accepted with no reply stored and posts the refusal, once; Dispatch holds
-// the attempt's outcome from then on, and no later pass asks Dispatch to recover the attempt.
+// (`startCommand`), and the refusal's post fails, so Dispatch stores no reply and the frame records
+// no take. The next recovery pass finds the attempt accepted with no reply stored and posts the
+// refusal, once, and records the take of the message under the session that accepted it; Dispatch
+// holds the attempt's outcome from then on, and no later pass asks Dispatch to recover the attempt.
 for (const [failure, error] of [
   ["a network error", new TypeError("fetch failed")],
   ["a 503", new DispatchServiceError("HANDLER_FAILED", 503, "the reply could not be stored")],
@@ -1505,6 +1506,7 @@ for (const [failure, error] of [
     // outcome only as that session (`postDispatchReply`, `../src/envoy-channel-server`).
     const accepting: (string | undefined)[] = []
     const warnings: string[] = []
+    const takes: TakenMessage[] = []
     let stored = 0
     let recoveries = 0
     // Dispatch settles the attempt from the first reply it stores.
@@ -1516,7 +1518,9 @@ for (const [failure, error] of [
       ...(stored > 0 ? { answered: true } : {}),
     })
     const router = createCodexUserTurnRouter({
-      taken: () => undefined,
+      taken: (take) => {
+        takes.push(take)
+      },
       sessionId: () => "s1",
       state,
       nativeAdmission: { ready: () => true, held: () => false },
@@ -1564,17 +1568,88 @@ for (const [failure, error] of [
     expect(state.command(key)).toBe("queued")
     await until("the frame's refusal to fail", () => warnings.length > 0)
     expect(posted).toEqual([refusal])
+    expect(takes).toEqual([])
 
     await router.recover()
     expect(recoveries).toBe(1)
     expect(posted).toEqual([refusal, refusal])
     expect(accepting).toEqual(["s1", "s1"])
+    expect(takes).toEqual([{ sessionId: "s1", messageId: MESSAGE }])
     await router.recover()
     await router.recover()
     expect(recoveries).toBe(1)
     expect(posted).toHaveLength(2)
+    expect(takes).toEqual([{ sessionId: "s1", messageId: MESSAGE }])
   })
 }
+
+// A process saved the reservation of a `/` Send and died before its frame queued the command. The
+// restarted process's recovery pass recovers the attempt accepted with no reply stored, and answers
+// it with Codex's refusal under the session that accepted it, as the frame does. The take of the
+// message is recorded under that session once the refusal posted: not when the post fails without
+// landing, and once when a later pass posts it.
+test("a Codex / Send a dead process reserved and never queued is refused by the restarted recovery pass, which records its take once the refusal posts", async () => {
+  const file = userTurnStateFile(directory, "slash-reserved-at-death")
+  const key = `${MESSAGE}#1`
+  const died = userTurnState(file, await readUserTurnState(file))
+  await died.handle(key)
+  const state = userTurnState(file, await readUserTurnState(file))
+  const refusal = codexCommandRefusal()
+  const posted: DeliveryReplyArgs[] = []
+  const accepting: (string | undefined)[] = []
+  const takes: TakenMessage[] = []
+  const warnings: string[] = []
+  let stored = 0
+  const router = createCodexUserTurnRouter({
+    taken: (take) => {
+      takes.push(take)
+    },
+    sessionId: () => "s1",
+    state,
+    nativeAdmission: { ready: () => true, held: () => false },
+    dispatch: async () =>
+      ({
+        recoverMessageDelivery: async () => ({
+          body: "/unknown-command",
+          delivery: "steer",
+          message_id: MESSAGE,
+          write_receipt: "pending",
+          ...(stored > 0 ? { answered: true } : {}),
+        }),
+      }) as unknown as DispatchClient,
+    reply: async (_delivery, result, acceptingSessionId) => {
+      posted.push(result)
+      accepting.push(acceptingSessionId)
+      if (posted.length === 1) throw new TypeError("fetch failed")
+      stored++
+    },
+    deliver: async () => {
+      throw new Error("a / Send was queued as a turn")
+    },
+    expect: () => {
+      throw new Error("a / Send expects no native row")
+    },
+    ask: async () => {
+      throw new Error("a / Send has no side question")
+    },
+    warn: (text) => {
+      warnings.push(text)
+    },
+  })
+  await router.recover()
+  expect(posted).toEqual([refusal])
+  expect(takes).toEqual([])
+  expect(state.command(key)).toBe("queued")
+  await router.recover()
+  expect(posted).toEqual([refusal, refusal])
+  expect(accepting).toEqual(["s1", "s1"])
+  expect(takes).toEqual([{ sessionId: "s1", messageId: MESSAGE }])
+  expect(state.command(key)).toBe("answered")
+  await router.recover()
+  expect(posted).toHaveLength(2)
+  expect(takes).toEqual([{ sessionId: "s1", messageId: MESSAGE }])
+  expect(warnings).toHaveLength(1)
+})
 
 // A `/` Send whose command the channel recorded `queued`, or `started`, when the process died comes
 // back to the restarted process through the recovery of command replies, which a saved command
