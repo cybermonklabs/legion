@@ -93,6 +93,121 @@ Exit codes: 0 means all required observations passed and causal controls were ca
 `audit-check.test.sh` tests the shared parsers against the original real test2json captures
 without a broker, database or build.
 
+## hot-reads-check.sh
+
+Runs the retained actual-process drivers and validates captured production observations.
+It does not build, install or fetch missing inputs.
+Bash and Python 3.11 or later are required.
+The standalone `hot-reads-check.test.sh` uses synthetic exports and child executables to test the interface and refusals, without a database, broker, Go build or network.
+Those synthetic cases prove neither a production observation nor a process driver's broker behavior.
+
+```bash
+bash packages/envoy/scripts/hot-reads-check.sh pending \
+  --baseline "$BASELINE_SHA" --capture-dir "$OUT/pending" \
+  --binaries "$BIN_DIR" --mutants-dir "$MUTANT_BIN_DIR"
+bash packages/envoy/scripts/hot-reads-check.sh page-accounting \
+  --baseline "$BASELINE_SHA" --capture-dir "$OUT/page-accounting" \
+  --binaries "$BIN_DIR" --mutants-dir "$MUTANT_BIN_DIR"
+bash packages/envoy/scripts/hot-reads-check.sh index-readiness \
+  --capture-dir "$READINESS_EXPORTS"
+bash packages/envoy/scripts/hot-reads-check.sh production \
+  --capture-dir "$PRODUCTION_EXPORTS" --merge "$MERGE_SHA"
+```
+
+All path arguments are absolute.
+Every mode requires `--capture-dir`; production also requires a 40-hex `--merge`.
+The other options are `--baseline`, `--binaries`, `--mutants-dir` and `--deployment-input`.
+`--help` and `-h` print the interface.
+The report is `CAPTURE_DIR/report.json`, including command/options, source and executable identities, assertions, controls and final verdict.
+Usage errors also print JSON; without a valid capture path they cannot write a report file.
+Exit 0 means every required assertion and control passed, 1 means a measured failure, 2 means usage error, and 3 means UNKNOWN or incomplete evidence.
+Missing evidence takes precedence over a measured failure, and a skip or smoke-only run never passes.
+
+### Retained process inputs
+
+Run process modes on an external disposable proof worker, not an issue pod.
+`pending`, `skew`, `held`, `reread`, `page-accounting` and `membership-migrate` invoke their named `TestCipherd…Process` drivers with `ACTION=run`.
+The wrapper sets each driver's exact prefixed `SOURCE_ROOT`, `INPUTS`, `CAPTURE` and `LABEL` variables.
+Head runs before the declared controls.
+Each control must retain its driver's `control=CAUGHT` summary, not just a nonzero exit.
+The wrapper requires both the native named terminal test event and the driver's single final `evidence.jsonl` summary.
+It records `test-exit-code` for the held/reread controls' passing-head checks.
+Raw test output stays in private temporary storage; only safe structured driver records and native terminal events enter the report.
+
+For head, `--binaries` names either the retained input directory, its parent containing `head`, or a collection containing `MODE/head`.
+For controls, `--mutants-dir` contains `LABEL` directories, optionally under `MODE`.
+Skew uses the pending build's inputs.
+Each retained input directory holds `manifest.json` and `bin/driver`, plus every executable its existing driver requires.
+The pending, page-accounting and membership builders already retain `bin/driver`.
+For held and reread, retain the exact external test executable used for the build at `bin/driver` as well.
+Reread verifies that executable against the builder's `driver_sha256`.
+The wrapper checks retained executable digests; the actual drivers check source, overlay and baseline identity again.
+No supplied executable has a build fallback.
+
+`--baseline` sets `BASELINE_SHA`.
+Otherwise the retained manifest's baseline, then the explicitly supplied `BASELINE_SHA`, is used.
+`--deployment-input` passes the existing producer adapter to membership as `MEMBERSHIP_DEPLOYMENT_INPUT`.
+Page accounting passes `PAGE_ACCOUNTING_SCALE` (default `full`) and the explicitly supplied `PAGE_ACCOUNTING_MEMBERSHIP_MIGRATE_REF`.
+A smoke run remains UNKNOWN.
+The full M3 run requires that reference to same-head M4 evidence.
+`all` runs all seven non-readiness modes in separate subdirectories, placing membership before page accounting to supply that reference.
+Its report keeps separate `c-hot-process`, `c-page-accounting` and `c-membership-migrate` verdicts and report paths.
+
+`plans` consumes `requests.test` and `store.test` in `--binaries` or its `plans` subdirectory.
+It runs `TestReuseReadsFewerThanFiftyBlocks`, `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase`, `TestTheNewQueriesAnswerWhatTodaysAnswer` and `TestThePlanSampleRecordsEachPageVariantBatchAndTheLegacyShapes` separately.
+An absent sampler executable or named test explicitly reports the missing S1 revised R13a producer as UNKNOWN.
+A package pass with no named test cannot replace it.
+
+Children start through `lib/exec-env.sh`, with a private home and an allowlisted environment.
+No inherited Dispatch/Envoy token, broker configuration, Go overlay or Python startup setting crosses that boundary.
+Only explicitly set disposable-server URLs are preserved: `PENDING_POSTGRES_URL`, `HELD_POSTGRES_URL`, `DEV_BROKER_POSTGRES_URL`, `MEMBERSHIP_POSTGRES_URL`, `PAGE_ACCOUNTING_POSTGRES_URL`, `LEGION_TEST_PG_DSN`, `BROKER_TEST_DATABASE_URL` and `HOT_READS_COMPARISON_DATABASE_URL`.
+The last is the plan comparison's dedicated disposable server.
+Existing driver restrictions on loopback, PostgreSQL version and database-creation rights still apply.
+Pass these private URLs through environment variables, never command arguments or a production DSN.
+The wrapper also preserves explicit Go scratch/cache locations, `GOTOOLCHAIN`, `GOMAXPROCS` and `PLAYWRIGHT_BROWSERS_PATH`.
+
+### Authorized rollout export
+
+`index-readiness` reads `CAPTURE_DIR/readiness.json`, or the absolute `--deployment-input` file.
+This is the existing producer's validator adapter, not another rollout-order implementation.
+It has `source_root`, `source_commit`, `validator_command` (an argv array whose first item is an absolute executable), `declaration` and `readback`.
+Both capture files must be nonempty absolute files.
+The source checkout's HEAD must equal the recorded 40-hex commit and be an ancestor of its locally recorded `origin/main`.
+The wrapper invokes that exact validator in that checkout, retaining its argv, source version, executable digest and exit code.
+Validator exit 0 passes, 1 fails the witness, and any other exit is UNKNOWN.
+The producer must require merged/applied wiring, the first compatible pin-changing apply, changed image/ReplicaSet, exact released runner image, serving database target and versions-success → migrate-success → serving-mutation order.
+It must refuse pre-wiring, no-change and out-of-order exports.
+No missing producer, validator or authorized export is replaced with synthetic evidence.
+
+### Production observation export
+
+`production` reads the nonempty authorized export at `CAPTURE_DIR/production.json`.
+The export retains:
+
+- `collection_commands`: the actual authorized collection argv arrays.
+- `deployment`: the producer validator adapter above.
+- `build_commit` and `sql_commit`: the merge being checked.
+- `indexes`: catalog rows with `name`, boolean `indisvalid` and boolean `indisready`.
+  The exact required names are `grants_enrollment_live_expiry`, `grants_request`, `grants_live_expiry`, `pending_memberships_stored_pending`, `pending_memberships_pending`, `pending_memberships_expired_stored`, `pending_memberships_expired_due` and `pending_memberships_uncomputed`.
+- `statements`: the producer's merge-SQL statement-name to fingerprint map.
+- `observations`: nonempty records for `reuse`, `legacy` and `pending`.
+
+Each observation has `kind`, `statement`, `statement_fingerprint`, `build_commit`, `sql_commit`, `period_seconds`, timezone-qualified `published_at` and the complete raw `explain` array.
+Every sampled SQL/build identity must match the merge and the producer's statement inventory.
+The age must be nonnegative and strictly below two actual sampling periods.
+Reuse charges the root Plan's `Shared Hit Blocks` plus `Shared Read Blocks` and refuses 50.
+Legacy samples remain separate and do not gain an explicit-page allowance.
+
+Each pending observation also has `replica`, `sample_id`, `variant`, `batch`, `phase` (`selection` or `loading`), `candidate_ids` and `candidate_count`.
+These identities correlate a phase pair.
+Selection is required for every batch, and loading is required whenever the selection is nonempty.
+Both phases must name the same distinct candidate IDs, in the same order, and the count must equal their length.
+Duplicate phases, duplicate IDs and multiplied counts are refused.
+Loading's complete EXPLAIN envelope must include `Serialization` with its outside-root shared hit/read counters, which are added once to its Plan root.
+The bounds are `C <= 101`, `S < 457`, `H <= 41*C`, `C == 0 => H == 0`, and `T = S + H <= 4597`.
+Missing raw plans, producer inputs or observations are UNKNOWN; measured bound or provenance violations fail.
+The wrapper neither collects production data nor supplies an unimplemented sampler/export producer.
+
 ## Pending-reader developer cases
 
 The judge helper reads every explicit pending page before reporting absence.
