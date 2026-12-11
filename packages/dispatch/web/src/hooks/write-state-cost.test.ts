@@ -15,7 +15,7 @@ import { ApiError } from "../api/client";
 import { heldSends, useHeldSendsUnder } from "../features/conversation/held-sends";
 import { useBoardMoves } from "../features/project/board-moves";
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
-import { plainWrite, type Writes, writesOf } from "../features/writes/write-store";
+import { plainWrite, type Write, type Writes, writesOf } from "../features/writes/write-store";
 import { useSending } from "./useSending";
 
 // What holding writes and reading pending writes cost the mutation cache, and what one change of
@@ -30,7 +30,8 @@ import { useSending } from "./useSending";
 // readers read through instead (`api/pending-writes.ts`) is loaded where the build has one
 // (`loadPendingWrites`). So too a build whose store hands each of its readers every write it
 // holds: its readers are counted through that list alone, where a store that hands each reader
-// only the writes it picks is counted through its picks too (`countStoreReads`).
+// only the writes it picks is counted through its picks too, and through each write its lookup
+// for a pick reads (`countStoreReads`).
 
 /** The `useKeyedWrite` holders and the `useBoardMoves` holders the first row draws again. */
 const KEYED_HOLDERS = 500;
@@ -375,12 +376,15 @@ test("one mutation-cache event with N write holders, N readers of pending writes
   }
 });
 
-/** What the readers of a write store were handed while it told them of one change. */
+/** What the readers of a write store read while it told them of one change. */
 interface StoreReads {
-  /** The writes of each whole list a `rows()` call handed out: every write the store holds. */
+  /** The writes of each whole list a `rows()` call handed a reader: every write the store holds. */
   every: number;
   /** The writes each pick handed out (`Writes.picked`). */
   picked: number;
+  /** The writes each pick's lookup read (`Writes.picked`): each write a field of which was read
+   *  while the store found the pick's writes, once for each lookup. */
+  lookedUp: number;
 }
 
 /** The store's read of the writes one pick picks (`Writes.picked`), or `undefined` in a build
@@ -388,32 +392,76 @@ interface StoreReads {
 type PickedRead = Writes["picked"] | undefined;
 
 /**
- * Counts the write records `writes` hands its readers from now on, until `stop`: the whole list
- * each `rows()` call hands back, which a reader of every write runs its selection over, and the
- * writes each pick hands back (`Writes.picked`), where the build has picks, which a reader of one
- * key, one subject or one prefix runs its selection over. The store finds a pick's writes in a
- * group it keeps them in by that pick, so the lookup reads no record it does not hand back. Each
- * hand-out counts whole, for each reader it is handed to, even where the reader runs no selection
- * over it, as one whose writes did not change does with the array it read before. No selection is
- * shared among readers, so no record counts once for several of them.
+ * Counts the write records `writes`'s readers read from now on, until `stop`. A read is a write
+ * record read for a reader, by its selection or by the store's lookup for it.
+ *
+ * A reader runs its selection over what the store hands it, so each hand-out counts whole, for
+ * each call that makes it, even where the reader runs no selection over it, as one whose writes
+ * did not change does with the array it read before: the whole list each `rows()` call hands
+ * back, which a reader of every write reads, as each reader does in a build whose store has no
+ * picks, and the writes each pick hands back (`Writes.picked`), where the build has picks.
+ *
+ * The lookup that finds a pick's writes may read writes it does not hand back, so it is counted
+ * from outside the store, however it finds them, as
+ * `features/writes/write-store-lookup-reads.test.ts` counts it. Before each lookup, each write the
+ * store holds (`rows()`, not counted) that has no counting getter yet gets one on each of its
+ * fields, and a record counts once for each lookup that reads any of its fields while `picked`
+ * runs. So a lookup that runs the pick over every write costs every write for each reader it runs
+ * for. That `rows()` call leaves the store's list of every write made, so a lookup of every write
+ * reads nothing to make it; what it hands back counts whole. A `rows()` call inside a lookup hands
+ * no reader anything: the getters count what the lookup reads of it. The store's own work on a
+ * change, as it moves its queue on and tells its listeners, runs no lookup and is not counted.
+ *
+ * Each hand-out and each lookup counts for the call that makes it, so a record read once for
+ * several readers counts once: a lookup whose array the store keeps reads nothing for the next
+ * reader of the same pick. No two readers of these rows share a selection: each runs its own
+ * (`useWriteSelection`) over what it is handed.
  */
 function countStoreReads(writes: Writes) {
-  const reads: StoreReads = { every: 0, picked: 0 };
+  const reads: StoreReads = { every: 0, lookedUp: 0, picked: 0 };
+  /** The records read inside the lookup that runs now, or `undefined` outside every lookup. */
+  let lookup: Set<Write> | undefined;
+  /** Each record given counting getters, with what each of its fields held, for `stop`. */
+  const instrumented = new Map<Write, Record<string, unknown>>();
+  const instrument = (record: Write) => {
+    if (instrumented.has(record)) return;
+    const fields: Record<string, unknown> = { ...record };
+    instrumented.set(record, fields);
+    for (const [field, value] of Object.entries(fields)) {
+      Object.defineProperty(record, field, {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          lookup?.add(record);
+          return value;
+        },
+      });
+    }
+  };
   const rows = writes.rows;
   Object.defineProperty(writes, "rows", {
     configurable: true,
     value: () => {
       const every = rows();
-      reads.every += every.length;
+      if (lookup === undefined) reads.every += every.length;
       return every;
     },
   });
   const picked = writes.picked as PickedRead;
   if (picked !== undefined) {
     writes.picked = (pick) => {
-      const some = picked.call(writes, pick);
-      reads.picked += some.length;
-      return some;
+      if (lookup !== undefined) return picked.call(writes, pick);
+      for (const record of rows()) instrument(record);
+      const read = new Set<Write>();
+      lookup = read;
+      try {
+        const some = picked.call(writes, pick);
+        reads.picked += some.length;
+        reads.lookedUp += read.size;
+        return some;
+      } finally {
+        lookup = undefined;
+      }
     };
   }
   return {
@@ -421,11 +469,21 @@ function countStoreReads(writes: Writes) {
     stop: () => {
       Object.defineProperty(writes, "rows", { configurable: true, value: rows });
       if (picked !== undefined) Reflect.deleteProperty(writes, "picked");
+      for (const [record, fields] of instrumented) {
+        for (const [field, value] of Object.entries(fields)) {
+          Object.defineProperty(record, field, {
+            configurable: true,
+            enumerable: true,
+            value,
+            writable: true,
+          });
+        }
+      }
     },
   };
 }
 
-const storeTotal = ({ every, picked }: StoreReads): number => every + picked;
+const storeTotal = ({ every, lookedUp, picked }: StoreReads): number => every + picked + lookedUp;
 
 /** What one change of the write store cost its readers, with `count` readers and `count` writes. */
 interface ChangeCost {
@@ -439,7 +497,8 @@ function expectCostGrowsWithN(readers: string, small: ChangeCost, large: ChangeC
   for (const { count, reads } of [small, large]) {
     console.log(
       `N = ${count} ${readers}: write records read: ${reads.every} in whole lists (rows) + ` +
-        `${reads.picked} through picks = ${storeTotal(reads)}`
+        `${reads.picked} through picks + ${reads.lookedUp} by the store's lookups for picks = ` +
+        `${storeTotal(reads)}`
     );
   }
   const ratio = storeTotal(large.reads) / storeTotal(small.reads);
