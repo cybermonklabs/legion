@@ -1,0 +1,1 @@
+not found: mvdan.cc/sh@v3.14.1: invalid version: go.mod has post-v3 module path "mvdan.cc/sh/v3" at revision v3.14.1

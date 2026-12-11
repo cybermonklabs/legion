@@ -115,6 +115,7 @@ packages/daemon/docker/gopls/go.mod                quality-class=go-tool-module
 packages/daemon/docker/gopls/go.sum                quality-class=go-tool-module
 scripts/e2e/lib/shfmt/go.mod                       quality-class=go-tool-module
 scripts/e2e/lib/shfmt/go.sum                       quality-class=go-tool-module
+scripts/e2e/lib/shfmt/responses/**                 quality-class=test-data
 .github/changelog-packages                         quality-class=config
 docs/site/media/broker/agent/bashrc                quality-class=shell
 packages/envoy/scripts/airlock/credential-helper   quality-class=shell

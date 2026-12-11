@@ -26,6 +26,15 @@ Go checks the module against its checksum database, and the build runs with `GOT
 Where it cannot build `shfmt`, the scan throws, naming the `go install` command and why it failed, and every row that scans fails by that name.
 In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox with the host's Go, and holds the shell libraries of other packages that the e2e scripts source: `packages/envoy/scripts/lib/exec-env.sh`, which `lib/rig.sh` sources at its first start with settings, and `packages/pi-envoy/scripts/role-takeover/clients.sh`.
 
+`lib/shfmt/proxy.lock.json` and `lib/shfmt/sumdb.lock.json` record every response that this `go install` reads, captured from `https://proxy.golang.org` and `https://sum.golang.org` with a fresh `GOPATH`, `GOMODCACHE`, `GOCACHE` and `HOME`, `GOTOOLCHAIN=local` and `GOENV=off`.
+Each row holds `path`, `status`, `content_type`, `sha256` and `file`.
+A row with an empty `file` is a version-fixed `.info`, `.mod` or `.zip` response, which is fetched again from the upstream by its path and checked against its `sha256`.
+Every other row's body is committed in `lib/shfmt/responses/`, named by its SHA-256: the 404 answers to the longer module paths that `go install` tries first, the `@v/list` answer, and every checksum-database lookup and tile.
+A pinned download cannot fetch a 404 body, and the `@v/list` and checksum-database answers change with each new upstream release or database entry, so these bodies are committed rather than fetched.
+Go's own checksum verifier stays on: a replay serves the checksum database to `GOSUMDB="sum.golang.org <loopback URL>"`, so Go still checks each signed response with the database's own key.
+`tools/proxyreplay/cmd/proxy-record` captures such a record again, and `tools/proxyreplay/cmd/proxy-replay` serves one, checking every body against its row before it opens its port and failing the run on any path the record does not hold.
+The test does not read these records yet: `//scripts/e2e/lib:bun_test` still builds `shfmt` from the live proxy until its target declares them.
+
 ## The start scan
 
 `lib/start-settings.test.ts` checks that a start does not put a secret-named `NAME=value` setting in a process's arguments, which every user of the machine can read while that process runs.
