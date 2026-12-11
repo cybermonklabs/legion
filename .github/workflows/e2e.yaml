@@ -226,10 +226,10 @@ jobs:
             packages/daemon/internal/ompsessions/searchpath_test.go PoolImage
             packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
       - name: Install PostgreSQL 18 tools for the launcher audit
-        if: matrix.proof == 'infra-8409-shard-failures'
+        if: matrix.proof == 'infra-8409-shard-failures' || matrix.proof == 'infra-8409-shard-launcher-race'
         run: bash scripts/e2e/lib/infra-8409-ci-postgres.sh
       - name: Enable user namespaces for the launcher audit
-        if: matrix.proof == 'infra-8409-shard-failures'
+        if: matrix.proof == 'infra-8409-shard-failures' || matrix.proof == 'infra-8409-shard-launcher-race'
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           unshare --user --map-root-user true

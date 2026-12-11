@@ -388,6 +388,7 @@
     },
     {"script":"infra-8409-diagnose-daemon.sh","go_version_file":"packages/daemon/go.mod","apt":["tmux"],"bun":true,"omp":true,"evidence_variable":"","timeout_minutes":35,"why_hosted":"Scratch base comparison of five daemon test failures.","dispatch_only":true,"jj":true},
     {"script":"infra-8409-shard-failures.sh","go_version_file":"packages/daemon/go.mod","apt":["tmux"],"bun":true,"omp":true,"evidence_variable":"","timeout_minutes":45,"why_hosted":"Scratch base comparison for four audit suites.","dispatch_only":true,"jj":true},
+    {"script":"infra-8409-shard-launcher-race.sh","go_version_file":"packages/daemon/go.mod","apt":["tmux"],"bun":true,"omp":true,"evidence_variable":"","timeout_minutes":45,"why_hosted":"Scratch base comparison of launcher race tests.","dispatch_only":true,"jj":true},
     {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
