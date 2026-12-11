@@ -1,0 +1,198 @@
+# dispatch-github-verified.sh
+
+- `dispatch-github-verified.sh`
+
+  repeats five before-merge checks against local builds of the two commits production serves, Dispatch's and the GitHub webhook listener's:
+  `c-snippet`, `c-github-account`, `c-snippet-events` and `c-snippet-lifetimes` (GitHub line snippets, the GitHub account link and the snippet cache) and `c-sublist-editor` (a sublist kept under its item in the Proof editor).
+  An after-merge check runs it from a checkout of the `main` commit that merged it, with the serving commits as its inputs.
+  It builds each commit as CI builds it, starts a PostgreSQL and a file store of the run's own, runs each check's Go tests and each check's specs alone in Chromium, and exits 0 only when every step met its wanted exit and the driver itself is at a merged commit of `main`
+
+```sh
+bash scripts/e2e/dispatch-github-verified.sh --dispatch-commit <commit> --listener-commit <commit>
+# → a table of every step, then "dispatch github verified e2e: PASS in <n>s (evidence: <dir>)", exit 0
+```
+
+Run it in a container of the CI browser image, the image `.github/workflows/dispatch-browser.yaml` pins for its `shard` job (`ghcr.io/cybermonklabs/legion/ci@sha256:<digest>`, built from `.github/docker/browser.Dockerfile`).
+That image holds PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, Playwright's Chromium under `PLAYWRIGHT_BROWSERS_PATH`, `weed`, `jq` and `wget`, and no Go and no Bun.
+Run it from a clone of this repository whose `origin` is `https://github.com/cybermonklabs/legion`, at a commit of `main` that holds the driver; a clone made with `--filter=blob:none` is enough.
+
+Needs:
+
+- a user other than root, such as the image's `pwuser` (uid 1001), which CI's container jobs run as:
+  `initdb` refuses root, and the run and the browser harness both run it
+
+- `go` on `PATH`, a binary and not a shim that reads the caller's `HOME`; the version `packages/envoy/go.mod` names at the Dispatch commit, or a `go` whose `GOTOOLCHAIN` fetches it
+
+- `bun` on `PATH`, a binary too, at the version `.bun-version` pins at the Dispatch commit: the `toolchain` step fails on any other
+
+- the network to GitHub and to the Go and npm registries
+
+- ports 18333, 9333, 8888 and 8080 of `127.0.0.1` free, which the file store binds as CI starts it, and the Go tests' PostgreSQL port
+
+- what the runs these checks' results came from had: 8 CPUs, 24 GiB of memory, 45 GiB of disk under `TMPDIR` and a 2 GiB `/dev/shm` (or `--ipc=host`, as CI's container jobs run).
+  CI makes these builds and runs its browser suite on GitHub-hosted `ubuntu-24.04` runners of 4 CPUs and 16 GB, split over several jobs.
+  Bound the run at an hour: each step is bounded at 30 minutes, and those runs, which also made every check's negative controls, took 34 minutes.
+  Keep `TMPDIR` short: the browser harness puts each stack's PostgreSQL socket under it
+
+Each item below names an input and its default, then what it means.
+
+- `--dispatch-commit` — required
+
+  the commit production's Dispatch serves, by its 40 lowercase hex characters.
+  The run builds Dispatch, its dashboard and the harness's binaries from it, and runs every Go test and spec at it.
+
+- `--listener-commit` — required
+
+  the commit production's GitHub webhook listener serves, by its 40 lowercase hex characters.
+  It may be the Dispatch commit.
+  The run builds only the listener from it, which the cache profile runs.
+
+- `DISPATCH_GITHUB_VERIFIED_EVIDENCE_DIR` — a fresh directory under `TMPDIR`
+
+  where the run keeps its evidence, printed at its start and kept whatever the run did:
+  `provenance.txt` (the merged-commit rule's reads), `logs/<step>.log` (each step's whole output, and `postgres-server.log`), `playwright/<name>.json` and `playwright/<name>/` (the JSON report and the traces of the spec `ui`, `account`, `cache`, `places` or `sublist` runs), `file-store/weed.log`, `steps.tsv` and `summary.md`.
+  A directory given here must be empty, so the summary is the run's alone.
+
+- `DISPATCH_GITHUB_VERIFIED_PG_PORT` — `19091`
+
+  the loopback port of the PostgreSQL the Go tests run on, refused when something already answers on it.
+
+## What it builds
+
+The run fetches each commit from `origin` into the repository it runs from (`git fetch origin <commit>`) and checks it out in a worktree of its own under `TMPDIR`, so the checkout's own files are never touched.
+At the Dispatch commit it builds what CI's jobs build, with their commands:
+
+- `bun install --frozen-lockfile --ignore-scripts` at the root, as CI's browser jobs install
+
+- the contracts, `bun run build:dispatch` in `packages/contracts`
+
+- the dashboard, `bun run build:web` in `packages/dispatch`, as the `dashboard` job builds it, into the `web/dist` the harness serves
+
+- the verified profile's binaries into `packages/envoy/out/dispatch-verified-github`:
+  `dispatch`, `listener`, `dev-oidc-issuer` and `natsd` with `go build`, and `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c ./cmd/dispatch`.
+  Where the commit holds `.github/scripts/dispatch-browser-verified-github-binaries.sh`, the script that builds them for the verified GitHub rows' CI job, the run builds them with it; where it does not, with that script's two lines
+
+- the ordinary profile's binaries, the `binaries` job's two `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch`, `dev-oidc-issuer`, `requestseed` and `natsd`, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, where the `shard` job places them and the only directory `e2e/run-broker.sh` serves its broker from
+
+- the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, as the `binaries` job reads it, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
+
+At the listener commit it builds `packages/envoy/cmd/listener` with `go build`, the cache profile's `DISPATCH_E2E_LISTENER_BIN`, so the listener the snippet cache's rows run against is the one production serves even where the two commits differ.
+Each build prints the SHA-256 of what it made.
+
+## Everything the run takes is its own
+
+The run reaches no production database, bus, listener or secret, and uses no credential:
+
+- the worktrees, the builds, the Go tests' PostgreSQL and the file store's data are under a work directory of the run's own in `TMPDIR`, which the teardown removes with the worktrees, whatever the run did
+
+- the Go tests run on a PostgreSQL 18 the run starts with the image's `initdb` in its work directory, on `127.0.0.1` at `DISPATCH_GITHUB_VERIFIED_PG_PORT`, as `DISPATCH_TEST_DATABASE_URL`.
+  The image holds no `en_US.utf8` locale, and `TestTheMigrationRefusesADatabaseItCannotRead` creates databases in it, as production's database uses it.
+  So the run compiles that locale with `localedef` into its work directory, names it to the server with `LOCPATH` beside the image's own `C.utf8`, and creates and drops a database in it before any test runs
+
+- each browser spec's stacks are the harness's own: their PostgreSQL from `DISPATCH_E2E_PG_BIN` (`/usr/lib/postgresql/18/bin`), their NATS bus, their fake GitHub and their issuer, all on loopback ports the harness picks
+
+- the file store is `weed server` with the `shard` job's command on `127.0.0.1:18333`, waited for with `.github/scripts/dispatch-browser-wait-for-store.sh` from the Dispatch commit
+
+- every step runs in the run's own environment: every variable the shell inherited is dropped but `PATH`, the locale, `TMPDIR`, `GOROOT`, `GOTOOLCHAIN`, the Go module proxy's settings and the HTTP proxies, and `HOME` is a directory of the run's own.
+  The Go build and module caches, Bun's package cache and Playwright's browsers are the caller's, named by path, so no step reads a configuration file or a credential under the caller's `HOME` (an `.npmrc`, a `.netrc`, a `.config`).
+  Only `git`, on the checkout the run starts from, keeps the caller's `HOME`, for its own configuration of that checkout, and it never prompts for a credential
+
+## What each check runs
+
+Every Go test runs in `packages/envoy` with the selection its check names, and its step fails unless `go test` exits 0, prints at least one top-level `--- PASS` line and no `--- FAIL` line, and runs a test in every package it names:
+`go test` exits 0 for a `-run` that matches nothing.
+A skipped Go test is printed and allowed, since a package run whole holds the opt-in tests that skip without their own setting.
+
+Every spec runs alone, from `packages/dispatch`, as `bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0`, first with `--list` and then run with the `list` and `json` reporters.
+The list's step fails when the list selects no row.
+The run's step fails unless Playwright exits 0 and its report counts as many expected rows as the list did, with no unexpected, flaky or skipped row.
+Each spec runs under its check's profile:
+
+- verified, the two-process OIDC profile: `DISPATCH_E2E_PROCESSES=2`, `DISPATCH_E2E_SIGNIN=oidc` and the verified binaries as `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_IAP_SERVER_BIN`, `DISPATCH_E2E_ISSUER_BIN` and `DISPATCH_E2E_BROKER_BIN_DIR` (for `natsd`), with the listener as `DISPATCH_E2E_LISTENER_BIN`
+
+- cache, the verified profile with `DISPATCH_E2E_GITHUB_EVENTS=1`, under which the harness gives both Dispatch processes the stack's own JetStream and starts the listener on it
+
+- ordinary, the `shard` job's profile: the static `dispatch` and `dev-oidc-issuer`, `DISPATCH_E2E_BROKER_BIN_DIR` naming `packages/envoy/out/dispatch-e2e-broker`, and the file store as `DISPATCH_E2E_FILE_STORE_ENDPOINT` (`http://127.0.0.1:18333`) and `DISPATCH_E2E_FILE_STORE_BUCKET` (`dispatch-e2e-files`)
+
+Every browser spec also gets `DISPATCH_E2E_PG_BIN` and `DISPATCH_E2E_PG_CONNECTIONS`.
+The steps, by check:
+
+- `c-snippet`
+
+  `go-store`, `go test -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' ./internal/dispatch/store/`;
+  `go-store-locale`, `go test -count=1 -v -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`;
+  `go-api-github`, `go test -count=1 -v -run GitHub ./internal/dispatch/api/`;
+  `go-api-read-class`, `go test -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/`;
+  `ui-list` and `ui`, `e2e/github-line-snippets.e2e.ts` under the verified profile;
+  `cache-list` and `cache`, `e2e/github-snippet-cache.multiprocess.e2e.ts` under the cache profile;
+  `places-list` and `places`, `e2e/github-snippet-places.e2e.ts` under the ordinary profile
+
+- `c-github-account`
+
+  `go-store` and `go-store-locale`, as above;
+  `go-githuboauth`, `go test -count=1 -v ./internal/dispatch/githuboauth/`;
+  `go-routes`, `go test -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/`;
+  `go-cmd-dispatch`, `go test -count=1 -v -run 'Settings|README|GitHub' ./cmd/dispatch/`;
+  `account-list` and `account`, `e2e/github-account-link.multiprocess.e2e.ts` under the verified profile, whose identity rows also run against the signed-IAP pair `DISPATCH_E2E_IAP_SERVER_BIN` names
+
+- `c-snippet-events`
+
+  `cache-list` and `cache`, the snippet cache's spec under the cache profile, whose repository-invalidation rows send signed webhooks through the listener built from the listener commit
+
+- `c-snippet-lifetimes`
+
+  `go-github-lifetimes`, `go test -count=1 -v ./internal/dispatch/githubapp/ ./internal/dispatch/githubauthority/`, both packages whole with their exact-boundary deadline tests;
+  `cache-list` and `cache`, whose lifetime rows run under both API versions
+
+- `c-sublist-editor`
+
+  `sublist-list` and `sublist`, `e2e/sublist-kept.e2e.ts` under the ordinary profile
+
+Before them the steps `fetch`, `dispatch-tree` and `listener-tree` (when the listener commit is another commit), `toolchain`, `install`, `contracts`, `dashboard`, `verified-binaries`, `listener`, `static-binaries`, `connections`, `postgres`, `file-store`, `file-store-ready` and `chromium` (a launch of Playwright's Chromium) make what the checks run on.
+A step that fails does not keep the next one from running, except `fetch` and the worktrees, which every later step needs: when one of them fails, the run reports and ends there.
+
+The run ends with a table of every step, also kept as `summary.md`:
+its name, the checks it serves, its exit, the exit it wanted, which is 0 for every step, and its seconds.
+
+## The merged-commit rule
+
+A driver that exists only in someone's evidence cannot pass.
+Before anything is built, the run prints the driver's own commit, the checkout's `HEAD`, and each fact this rule reads, kept as `provenance.txt`.
+The driver is at a merged commit of `main` when all four hold:
+
+- `origin` is `https://github.com/cybermonklabs/legion` (with or without `.git`), so its `main` is this repository's; the run does not print the URL, which can carry a token
+
+- `git fetch origin +refs/heads/main:refs/remotes/origin/main` succeeds
+
+- `HEAD` is an ancestor of `origin/main`
+
+- the running file is `HEAD`'s `scripts/e2e/dispatch-github-verified.sh`, and the `scripts/e2e/lib/run-verdict.sh` it sources is `HEAD`'s, each compared by its blob
+
+A run whose driver is not at a merged commit of `main` (an unmerged branch, a local edit, a copy from elsewhere) still makes every step and prints its table.
+It then prints `this run is no evidence: the driver is not at a merged commit of main (<reason>)` and exits 3, whatever its steps did.
+
+## How it fails
+
+- exit 0: every step met its wanted exit and the driver is at a merged commit of `main`; the last line is `dispatch github verified e2e: PASS in <n>s (evidence: <dir>)`
+
+- exit 1: the driver is at a merged commit of `main` and a step missed its wanted exit, or the run stopped before its end; the table names each step, and its log under `logs/` holds the whole output
+
+- exit 2: the run refused to start, before it fetched or built anything: an argument that is not a 40-hex commit, a tool not on `PATH`, `go` or `bun` that does not run without the caller's `HOME`, no PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, root, a port something already answers on, a directory that is no clone with an `origin`, or an evidence directory that holds files
+
+- exit 3: the driver is not at a merged commit of `main`, so the run is no evidence, whatever its steps did
+
+A run a signal ends exits with that signal's status, and its last line says FAIL.
+The `EXIT` trap stops the file store and the Go tests' PostgreSQL, removes the worktrees from the repository and the work directory, and prints the last line through [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh), so a run that did not reach its end never reads as a pass.
+
+## The negative control
+
+A run of the same driver, from the same merged checkout, with commits of `main` from before the change as both inputs (the parent of the commit by which the change merged into `main`) is `c-production`'s negative control.
+There each spec the change added selects no row, so its list's step and its run's step fail, and `go-githuboauth` and `go-github-lifetimes` fail, since the packages they name are not there; the run exits 1.
+A Go selection that matches tests `main` already had can pass there, and so can the sublist spec's rows when the sublist repair merged before the change: `c-sublist-editor`'s own control is a run at a commit of `main` from before that repair.
+The control's exit is 1 and not 3, since its driver is at a merged commit; a run of an unmerged driver, the rule's own control, exits 3 even when every step met its wanted exit.
+
+## In CI
+
+No CI job runs it.
+Its inputs are the commits production serves, which only the after-merge check that reads production gives it, and [`.github/e2e-scripts.json`](../../../.github/e2e-scripts.json) lists it among the scripts no GitHub-hosted runner runs, with what it needs.
+CI builds the same binaries and runs the browser suite in `.github/workflows/dispatch-browser.yaml`, and Dispatch's Go tests in its Go jobs, on every change that reaches them.
