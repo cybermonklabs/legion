@@ -242,9 +242,10 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
 //     claim that holds one unconfirmed and has served no run serves none either.
 //   - The claim's role works the phase the issue stands on (a running step of the role there,
-//     record.Issue.RunningAt), the tree does not linger,
-//     where a completion moves nothing, and the phase is not merging with its pull request
-//     merged (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished)
+//     record.Issue.RunningAt, or the open run of a step of its task that runs again beside the
+//     task's merge, which its completion stands at: completionPosition.besideMerge), the tree
+//     does not linger, where a completion moves nothing, and the phase is not merging with its
+//     pull request merged (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished)
 //     until the merge moves the issue on to verifying (closeMerged), or for good where the merge
 //     went into another issue's branch, which moves nothing (record.PullRequest.MergedIntoIssueBase). So a role whose
 //     phase has ended owes nothing, whatever it was handed: the issue moved to another role's
@@ -263,20 +264,26 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //   - The row does not record the claim's completion of that entry (record.PhaseRow.Completed). A
 //     reviewer whose round waits for a review, or a merger whose completion the workflow recorded
 //     without moving the issue, owes nothing, and the daemon sends a level claim no entry's work.
-//   - No merge forward holds the claim's role (record.MergeForwardHolds): the daemon asked
-//     another role to merge the base forward onto the head the pull request stands at, the pull
-//     request is open, the merge has not landed, the role asked still owes it where the issue
-//     stands, and the ask's hold told this role to stop and to wait for the new head: the
-//     planner, the tester, the reviewer or the merger of the phase the issue stands in, or at step
-//     the role of the open run of the pull request's task (record.MergeForwardWorker), for an ask
-//     of the implementer made after implementing, in that phase or carried into it, one that
-//     records no asked role included, and not once the implementer was told the ask is withdrawn.
-//     The completion fence of a merge forward (workflow's mergedForwardRefusal) reads that rule
-//     too, and so does every start of the phase's worker, which holds that worker by it rather
-//     than asking it (workflow's holdStartedWorker, mergeForwardOnEntry). The hold never reaches
-//     the role the daemon asked to make the merge (record.MergeForward.Asked): the implementer, in
-//     implementing or in retro, and the merger in merging (cybermonklabs/legion#4979), whose merge
-//     forward is its own open work, which is what a reminder is for.
+//   - No hold of the pull request holds the claim's role (record.PullRequestHolds), which is one
+//     of two. A merge forward (record.MergeForwardHolds): the daemon asked another role to merge
+//     the base forward onto the head the pull request stands at, the pull request is open, the
+//     merge has not landed, the role asked still owes it where the issue stands, and the ask's
+//     hold told this role to stop and to wait for the new head: the planner, the tester, the
+//     reviewer or the merger of the phase the issue stands in, or at step the role of the open run
+//     of the pull request's task (record.MergeForwardWorker), for an ask of the implementer made
+//     after implementing, in that phase or carried into it, one that records no asked role
+//     included, and not once the implementer was told the ask is withdrawn. The completion fence
+//     of a merge forward (workflow's mergedForwardRefusal) reads that rule too, and so does every
+//     start of the phase's worker, which holds that worker by it rather than asking it
+//     (workflow's holdStartedWorker, mergeForwardOnEntry). The hold never reaches the role the
+//     daemon asked to make the merge (record.MergeForward.Asked): the implementer, in
+//     implementing or in retro, and the merger in merging (cybermonklabs/legion#4979), whose
+//     merge forward is its own open work, which is what a reminder is for. Or the merger's hold
+//     while steps of its task run again beside its merge (record.MergeRerunHolds): the hold stands
+//     at the head the open pull request stands at, the issue stands in merging, and the role is
+//     the merger, which the hold told not to merge until each such step passed again there, and
+//     whose completion the workflow refuses MERGE_RERUN_HELD while it stands; the hold's release
+//     tells it it may merge.
 //
 // A prompt of the task Oh My Pi acknowledged and has not answered (supervise's
 // Machine.outstanding) makes a late turn the task's, so the confirmation it gives is what
@@ -317,10 +324,8 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	entered := position.roleEntry(role).Entry.Entry
 	serving, entry, _ := claimServes(c, *issue, at, role, entered)
 	row := position.roleRow(role)
-	// A merger held while steps of its task run again beside its merge (record.MergeRerunHolds) owes
-	// no completion, as one a merge forward holds owes none: the hold's release tells it it may merge.
 	if !record.PhaseOwed(serving, issue.Generation, entry, entered, row.Completed(),
-		record.MergeForwardHolds(position.pullRequest, *issue, position.runs, at, role) || record.MergeRerunHolds(position.pullRequest, at, role),
+		record.PullRequestHolds(position.pullRequest, *issue, position.runs, at, role),
 		record.MergedInMerging(position.pullRequest, at)) {
 		return nothing
 	}

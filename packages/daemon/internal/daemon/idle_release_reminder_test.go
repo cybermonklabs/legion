@@ -203,8 +203,8 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) 
 			r.putPhaseRow(claim.RoleMerger, 1, false)
 			r.putPullRequest(record.PullRequestOpen, c.ask)
 			got, read := r.idleDecisionWithPastDueReminder(merger)
-			if read.MergeForwardHeld != c.held {
-				t.Errorf("the idle view read the merger held by the merge forward = %t, want %t", read.MergeForwardHeld, c.held)
+			if read.PullRequestHeld != c.held {
+				t.Errorf("the idle view read the merger held by the merge forward = %t, want %t", read.PullRequestHeld, c.held)
 			}
 			if c.held {
 				if !got.Release || got.Hold != workflow.IdleHoldNone {
@@ -218,6 +218,45 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) 
 					pauseIssue, got, workflow.IdleHoldReminder)
 			}
 		})
+	}
+}
+
+// A merger held while a step of its task runs again beside its merge owes nothing, as a merger a
+// merge forward holds owes nothing, by the one rule the owed answer, the reminder hold and the
+// backstop read (record.PullRequestHolds, record.PhaseOwed): LEGION-208 stands in merging with its
+// pull request open at head c0de, which records the merger's hold beside a run again at that head
+// (record.MergeRerunHeld), and its live merger, level with its row's entry, reported a reminder
+// wake a minute past due. The idle view reads the merger held (record.FillIdleClaims), so no
+// reminder holds its pod, and quiet past the idle bound it is released.
+//
+// Fault: an idle view that reads the merge forward's hold alone, so a merger told not to merge is
+// reminded of the merge. Control, in record/outbox.go's PullRequestHolds:
+// old: return MergeForwardHolds(pr, issue, runs, at, role) || MergeRerunHolds(pr, at, role)
+// new: return MergeForwardHolds(pr, issue, runs, at, role)
+// The check fails with "the idle view read the merger held beside a run again = false, want true",
+// and the pod is held reminder_due.
+func TestIdleOfAMergerHeldBesideARunAgainHoldsNoPodForAPastDueReminder(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t)
+	r.standAt(phase.Merging)
+	merger := r.claim(claim.RoleMerger, supervise.StateIdle)
+	merger.ServedEntry, merger.GivenEntry = 1, 1
+	r.putClaim(merger)
+	r.putPhaseRow(claim.RoleMerger, 1, false)
+	pr := record.PullRequest{State: record.PullRequestOpen, Issue: pauseIssue, Repo: "acme/widgets", Number: 42, Branch: "legion/" + pauseIssue,
+		HeadSHA: "c0de", Failing: []string{}, MergeRerun: &record.MergeRerun{Head: "c0de", Cause: record.RerunOwnHead, Stage: record.MergeRerunHeld}}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.pauses.records.PutPullRequest(ctx, tx, pr)
+	}); err != nil {
+		t.Fatalf("record the pull request of %s with its merger held beside a run again: %v", pauseIssue, err)
+	}
+	got, read := r.idleDecisionWithPastDueReminder(merger)
+	if !read.PullRequestHeld {
+		t.Errorf("the idle view read the merger held beside a run again = %t, want true", read.PullRequestHeld)
+	}
+	if !got.Release || got.Hold != workflow.IdleHoldNone {
+		t.Errorf("the pod of %s decided %+v, want it released: the hold beside a run again holds the merger, so it owes nothing and its past-due reminder holds no pod",
+			pauseIssue, got)
 	}
 }
 

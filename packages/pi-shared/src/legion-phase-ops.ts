@@ -542,7 +542,13 @@ export function legionToolDescription(host: {
     "change), RERUN_ENDED (a return of its task ended this run of an own step that ran again after a failure or for a stale pass: nothing was recorded, " +
     "the handoff record it names counts as used, and the step runs again in your session, with a handoff of its own, in its place once the " +
     "rework passes the implementation step before it where the return landed before the step, or once the task's last step has passed " +
-    "again where it landed after it). " +
+    "again where it landed after it; or a new head of the task's work, or the merge of its pull request, ended this run of a step that ran " +
+    "again beside its task's merge: nothing was recorded, the handoff record it names counts as used, and where the step's pass is stale at " +
+    "the head the task's work stands at now, it runs again there in your session), MERGE_RERUN_HELD (the merger's completion of merging " +
+    "while steps of its task run again beside the merge " +
+    "at the pull request's new head, which a commit of the task's work moved after its last step passed: nothing was recorded; do not merge, " +
+    "keep your session and your run, and end this turn; Legion tells you once each of those steps passed again at that head, and only then " +
+    "do you merge and complete). " +
     "For repository work with no own open or eligible merged pull request, open a new one and complete there. " +
     "For a next change after a retained predecessor merge, with no own pull request and only an external record corrected, " +
     "send the architect the exact changed record, its version and evidence. Stop without an empty commit, empty pull request or completion claim. " +

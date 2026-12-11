@@ -380,7 +380,7 @@ func TestAnAuthorOfTheJudgedWorkIsReplacedByAFreshAgent(t *testing.T) {
 // readAuthorship takes it), compares that head with main's commit too, finds the candidate's commit
 // in it, and applies the author verdict.
 // One-site control in record/authorship.go (AuthorshipSnapshot):
-// old: 	if row, ok := p.TaskOf(task); ok && row.State == TaskRunning && row.Place.Kind == PlaceMerge {
+// old: 	if row, ok := p.TaskOf(task); ok && row.RunsAtMerge() {
 // new: 	if row, ok := p.TaskOf(task); ok && false {
 // The check fails with "the read beside c's merge applied [...]: want one author verdict ...".
 func TestAReadBesideTheMergeJudgesTheHeadTheTasksWorkStandsAt(t *testing.T) {

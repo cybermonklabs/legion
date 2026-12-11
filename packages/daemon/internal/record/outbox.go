@@ -3377,17 +3377,30 @@ func MergeForwardHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase,
 }
 
 // MergeRerunHolds says whether the hold pr records beside a run again (PullRequest.MergeRerun)
-// holds role while its issue stands at at: the hold stands (MergeRerunHeld) on a pull request that
-// is open, the issue stands in merging, and role is the merger. The hold told the merger not to
-// merge until each step of the task whose pass the head's change made stale passed again at that
-// head, and its release tells it that it may (workflow's settleMergeRerun). It is the one rule of
-// that hold, beside MergeForwardHolds in each reader where the merger's completion and owed work
-// are judged: the merger's completion fence (workflow's handoff, MERGE_RERUN_HELD) and the owed
-// route (api's owedBy), which tells a held merger that it owes no completion. A nil pr, one that
-// records no hold, a hold released or ended by the merge, and every other role, hold nothing.
+// holds role while its issue stands at at: the hold stands (MergeRerun.Held) at the head the pull
+// request stands at (pr.MergeRerun.Head == pr.HeadSHA) on a pull request that is open, the issue
+// stands in merging, and role is the merger. The hold told the merger not to merge until each step
+// of the task whose pass the head's change made stale passed again at that head, and its release
+// tells it that it may (workflow's settleMergeRerun). It is the one rule of that hold, read in each
+// reader where the merger's completion and owed work are judged: the merger's completion fence
+// (workflow's handoff, MERGE_RERUN_HELD), and, beside MergeForwardHolds (PullRequestHolds), the
+// owed route (api's owedBy), which tells a held merger that it owes no completion, and the idle
+// release's reminder hold and the backstop of a released or pause-stopped worker, through the idle
+// view (FillIdleClaimsAt, PhaseOwed). A nil pr, one that records no hold, a hold of another head, a
+// hold released or ended by the merge, and every other role, hold nothing.
 func MergeRerunHolds(pr *PullRequest, at phase.Phase, role claim.Role) bool {
-	return pr != nil && pr.State == PullRequestOpen && pr.MergeRerun != nil && pr.MergeRerun.Stage == MergeRerunHeld &&
+	return pr != nil && pr.State == PullRequestOpen && pr.MergeRerun.Held() &&
 		pr.MergeRerun.Head == pr.HeadSHA && at == phase.Merging && role == claim.RoleMerger
+}
+
+// PullRequestHolds says whether a hold pr records holds role while issue stands at at, so role owes
+// no completion there: a merge forward (MergeForwardHolds, over runs, the issue's open runs) or the
+// hold of the merger while steps of its task run again beside its merge (MergeRerunHolds). It is the
+// one term of PhaseOwed that a hold of the pull request decides, which every reader that judges
+// whether a claim owes its phase reads: the owed route (api's owedBy) and the idle view
+// (FillIdleClaimsAt), which the idle release's reminder hold and the backstop read.
+func PullRequestHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase, role claim.Role) bool {
+	return MergeForwardHolds(pr, issue, runs, at, role) || MergeRerunHolds(pr, at, role)
 }
 
 // ConflictNotice is the informational message for a confirmed conflict that has no merge request.

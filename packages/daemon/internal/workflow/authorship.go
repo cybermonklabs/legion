@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -69,9 +70,8 @@ func (e *Engine) waitForAuthor(ctx context.Context, tx pgx.Tx, s *TaskScope, beg
 		decision.Candidate != read.Candidate || decision.Fence != read.Fence {
 		// The screen reads the candidate's runs first: a candidate that ran no implementation step of
 		// the tasks the judged change takes in authored none of it, whatever the heads, and no commit
-		// is read (dispatch://INFRA-6539/comment/ad93994d-39ae-4fab-9b52-e4e47ba5f1ee: "No GitHub read
-		// happens at all while the claim ran no such run"). Unavailable heads are not a known empty
-		// change, so only a screen that needs a read of them is undecidable, with no read.
+		// is read. Unavailable heads are not a known empty change, so only a screen that needs a read
+		// of them is undecidable, with no read.
 		result, _ := record.ScreenAuthorship(s.plan, read.Task, read.Position, read.Candidate, at.runs, at.heads)
 		if !at.ready && result.Verdict == record.AuthorshipReadNeeded {
 			result = record.AuthorshipResult{Verdict: record.AuthorshipUndecidable, Reason: "judged heads are unavailable"}
@@ -147,7 +147,7 @@ func (e *Engine) stepAuthorRead(ctx context.Context, tx pgx.Tx, fact intake.Step
 		return intake.Result{}, err
 	}
 	task, ok := stored.TaskOf(fact.Task)
-	if ok && task.State == record.TaskRunning && task.Place.Kind == record.PlaceMerge {
+	if ok && task.RunsAtMerge() {
 		return intake.Result{}, e.besideMergeAuthorRead(ctx, tx, *issue, stored, task, fact)
 	}
 	if !ok || task.State != record.TaskRunning || task.StepWait != record.StepWaitAuthor || task.JoinAttempt != fact.Attempt ||
@@ -167,8 +167,7 @@ func (e *Engine) stepAuthorRead(ctx context.Context, tx pgx.Tx, fact intake.Step
 	if !at.ready || fact.Candidate != at.read.Candidate || fact.Fence != at.read.Fence {
 		return intake.Result{}, e.start(ctx, tx, before, role, task.WaitedStart, taskPull{})
 	}
-	decision := &record.AuthorDecision{Position: fact.Position, Starts: at.starts, Candidate: fact.Candidate,
-		Fence: fact.Fence, Verdict: fact.Verdict, Reason: fact.Reason, DefaultCommit: fact.DefaultCommit, DecidedAt: e.now()}
+	decision := authorDecisionOf(fact, at.starts, e.now())
 	if err := e.store.SetAuthorDecision(ctx, tx, issue.Key, issue.Generation, fact.Task, decision); err != nil {
 		return intake.Result{}, err
 	}
@@ -182,29 +181,32 @@ func (e *Engine) stepAuthorRead(ctx context.Context, tx pgx.Tx, fact intake.Step
 	return intake.Result{}, e.start(ctx, tx, s, role, task.WaitedStart, taskPull{})
 }
 
+// authorDecisionOf is the decision fact, an authorship read, keeps for the start it judged, whose
+// place counted starts runs before it, decided at decidedAt: the read's position, candidate, fence,
+// verdict, reason and the commit of the default branch it read from (record.AuthorDecision).
+func authorDecisionOf(fact intake.StepAuthorRead, starts int64, decidedAt time.Time) *record.AuthorDecision {
+	return &record.AuthorDecision{Position: fact.Position, Starts: starts, Candidate: fact.Candidate,
+		Fence: fact.Fence, Verdict: fact.Verdict, Reason: fact.Reason, DefaultCommit: fact.DefaultCommit, DecidedAt: decidedAt}
+}
+
 // besideMergeAuthorRead is the authorship read of a start of a step of task, which stands at its
 // merge, that runs again beside the merge (startMergeRerun): it keeps its decision where it is the
-// read of the start the derive would make now — the merger held at the head the task's work stands
-// at, no run again open, the earliest stale step at the fact's position, the task's join attempt and
-// the same candidate and fence (readAuthorship) — and then the derive starts that step
-// (settleMergeRerunOf). Any other read decides nothing, and the derive reads the authorship again.
-// It writes no wait: the task waited for none.
+// read of the start the derive would make now — the task's join attempt, the merger held at the
+// head the task's work stands at (heldBesideMerge), no run again open, the earliest stale step at
+// the fact's position and the same candidate and fence (readAuthorship) — and then the derive
+// starts that step (settleMergeRerunOf). Any other read decides nothing, and the derive reads the
+// authorship again. It writes no wait: the task waited for none.
 func (e *Engine) besideMergeAuthorRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask,
 	fact intake.StepAuthorRead) error {
-	s, ok := scopeOn(issue, stored, task.Task)
-	if !ok || !standsAtMerge(s) || task.JoinAttempt != fact.Attempt {
+	if task.JoinAttempt != fact.Attempt {
 		return nil
 	}
-	s, err := scopeWithRun(ctx, e.store, tx, s)
-	if err != nil {
+	s, pr, open, held, err := e.heldBesideMerge(ctx, tx, issue, stored, task)
+	if err != nil || !held {
 		return err
 	}
-	pr, err := e.scopePullRequest(ctx, tx, s)
-	if err != nil || pr == nil || pr.MergeRerun == nil || pr.MergeRerun.Stage != record.MergeRerunHeld || pr.MergeRerun.Head != task.JoinedHead {
-		return err
-	}
-	if _, open, err := e.openBesideMerge(ctx, tx, s); err != nil || open {
-		return err
+	if _, running := openBesideMerge(s, open); running {
+		return nil
 	}
 	evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -224,9 +226,7 @@ func (e *Engine) besideMergeAuthorRead(ctx context.Context, tx pgx.Tx, issue rec
 		return err
 	}
 	if at.ready && fact.Candidate == at.read.Candidate && fact.Fence == at.read.Fence {
-		decision := &record.AuthorDecision{Position: fact.Position, Starts: at.starts, Candidate: fact.Candidate,
-			Fence: fact.Fence, Verdict: fact.Verdict, Reason: fact.Reason, DefaultCommit: fact.DefaultCommit, DecidedAt: e.now()}
-		if err := e.store.SetAuthorDecision(ctx, tx, issue.Key, issue.Generation, task.Task, decision); err != nil {
+		if err := e.store.SetAuthorDecision(ctx, tx, issue.Key, issue.Generation, task.Task, authorDecisionOf(fact, at.starts, e.now())); err != nil {
 			return err
 		}
 	}

@@ -79,6 +79,7 @@ go_library(
         "contract_20261210161507_returns-together.go",
         "contract_20261210172632_acceptance-only-refusal.go",
         "contract_20261211215111_completion-step.go",
+        "contract_20261211234112_merge-rerun.go",
         "contracts.go",
         "controller.go",
         "credentials.go",

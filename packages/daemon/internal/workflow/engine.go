@@ -1648,12 +1648,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// A late report of a run again beside the merge that a new head or the merge ended
 	// (endStaleBesideMerge) is refused RERUN_ENDED below, whatever entry its role stands on since:
 	// the next run of its step, which a new head starts at once, raised a later one.
-	endedBeside, err := e.store.Processed(ctx, tx, rerunEndedSource, besideMergeEndedKey(rerunEndedKey(ref)))
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if refusal := intake.EntryFence(*issue, at, fact.Role, fact.Entry, entry.Entry.Entry, entry.Entry.MovedBack, fact.Commit, pr, nil); refusal != nil && !endedBeside {
-		return intake.Result{Refusal: refusal, Unspent: true}, nil
+	if refusal := intake.EntryFence(*issue, at, fact.Role, fact.Entry, entry.Entry.Entry, entry.Entry.MovedBack, fact.Commit, pr, nil); refusal != nil {
+		endedBeside, err := e.endedBesideMerge(ctx, tx, ref)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if !endedBeside {
+			return intake.Result{Refusal: refusal, Unspent: true}, nil
+		}
 	}
 	// A role can still be mid-turn in a phase the issue has left: the review event moves reviewing
 	// on, so a reviewer's own request for changes starts the implementer before the reviewer's

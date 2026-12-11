@@ -748,7 +748,7 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 	case backstopNotOwed:
 		r.log.Info("wake: the release of an issue's pod arms no backstop for an open step's role, which owes that step nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",
 			"issue", issue.Key, "role", c.Role, "claim", c.Token, "serving", facts.ServingGeneration, "generation", issue.Generation,
-			"completed", facts.RowCompleted, "merge_forward_held", facts.MergeForwardHeld,
+			"completed", facts.RowCompleted, "pull_request_held", facts.PullRequestHeld,
 			"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
 		return nil
 	}
@@ -826,10 +826,11 @@ const (
 // and entry and owes its phase, and a claim kept across a new run of its issue whose first task of
 // that run is not yet delivered still serves the earlier run. It reads, through tx as the idle
 // view reads them (record.FillIdleClaimsAt), the worker's run entry or the architect's own
-// phases-row entry, whether the role's row records its completion, whether a merge forward holds
-// its role (at step, read of issue's running steps, the worker the hold reaches:
-// record.MergeForwardHolds), and whether that pull request is merged while the issue stands in
-// merging. It answers those facts beside the verdict, for the line of a caller that arms nothing.
+// phases-row entry, whether the role's row records its completion, whether a hold of the pull
+// request holds its role (a merge forward, at step read of issue's running steps, the worker the
+// hold reaches, or the merger's hold beside a run again: record.PullRequestHolds), and whether that
+// pull request is merged while the issue stands in merging. It answers those facts beside the
+// verdict, for the line of a caller that arms nothing.
 // c is the whole claim (store.ClaimTx), since the run and the entry it serves are read from its
 // pending delivery, the run and the entry it last served and its update round, and the task it
 // holds, of either kind, is that pending delivery.
@@ -866,7 +867,7 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue re
 	}
 	f := facts[0]
 	owes := record.PhaseOwed(f.ServingGeneration, generation, f.ServingEntry, f.RowEntry, f.RowCompleted,
-		f.MergeForwardHeld, f.MergedInMerging)
+		f.PullRequestHeld, f.MergedInMerging)
 	if !f.WaitStanding && (owes || holdsUndeliveredEntryTask(c, f, at, generation) || holdsUndeliveredNewsTask(c, at, generation)) {
 		return f, backstopArmed, nil
 	}
@@ -915,10 +916,11 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue re
 // names no bound on that entry, since no task stands above its row's entry: entries only rise
 // (record.PhaseRow.Entry). Every other term of the owed answer's rule still holds such a claim to
 // it, read at the issue's run and the row's entry (record.PhaseOwed): the row records no
-// completion, no merge forward holds its role and no merged pull request is finishing its merge.
-// So a claim whose completion of the row's entry is recorded, or that a merge forward holds, gets
-// no backstop for the task it holds either, whatever entry that task is of and whatever run the
-// claim serves. A turn that takes a task of the row's entry levels the claim with its row, and
+// completion, no hold of the pull request (a merge forward, or the merger's hold beside a run
+// again) holds its role and no merged pull request is finishing its merge. So a claim whose
+// completion of the row's entry is recorded, or that such a hold holds, gets no backstop for the
+// task it holds either, whatever entry that task is of and whatever run the claim serves. A turn
+// that takes a task of the row's entry levels the claim with its row, and
 // with the issue's run, and from then on it owes its phase by that rule; once a turn has taken a
 // task of an earlier entry or of no entry, the claim is behind its row and holds no such task, and
 // admission's repair sends it the row's entry's task.
@@ -927,7 +929,7 @@ func holdsUndeliveredEntryTask(c supervise.Claim, f pods.IdleClaim, at phase.Pha
 	behind := record.EntriesDiffer(f.ServingEntry, f.RowEntry) && f.ServingEntry < f.RowEntry
 	earlierRun := f.ServingGeneration != 0 && f.ServingGeneration < generation
 	return p != nil && p.StillWorked(generation, at, c.State) && (behind || earlierRun) &&
-		record.PhaseOwed(generation, generation, f.RowEntry, f.RowEntry, f.RowCompleted, f.MergeForwardHeld,
+		record.PhaseOwed(generation, generation, f.RowEntry, f.RowEntry, f.RowCompleted, f.PullRequestHeld,
 			f.MergedInMerging)
 }
 

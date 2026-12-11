@@ -394,6 +394,12 @@ func (t PlanTask) ReadsRun(run Run, position int, entry int64) bool {
 		run.Ref.Place() == t.Place.StepPlace(t.Task) && t.Place.Position == position && run.Entry.Entry == entry
 }
 
+// RunsAtMerge says whether t stands running at its merge (TaskRunning at PlaceMerge), where a step
+// of it whose pass a change of its work made stale runs again beside that merge (MergeRerunRun).
+func (t PlanTask) RunsAtMerge() bool {
+	return t.State == TaskRunning && t.Place.Kind == PlaceMerge
+}
+
 // PlanStep is one step of a task, at its place from 1: the role that runs it, the type of its
 // role's work (plan.Type), its effective agent key ("" for none) and its agent's stored name.
 // DeclaredKey keeps the plan's key only where SetStepAgent replaced that effective identity.

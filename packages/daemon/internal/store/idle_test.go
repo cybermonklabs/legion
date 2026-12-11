@@ -191,7 +191,7 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 		t.Fatal(err)
 	}
 	if got := idleViewOf(t, st, rootIssue).Claims[0]; got.ServingEntry != 0 || got.RowEntry != 0 || got.RowCompleted ||
-		got.MergeForwardHeld || got.MergedInMerging {
+		got.PullRequestHeld || got.MergedInMerging {
 		t.Fatalf("claim = %+v, want no entry served, no phases row, no merge forward and no merged pull request", got)
 	}
 
@@ -224,7 +224,7 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 		t.Fatalf("record the tester's row, its entry and the pull request of %s: %v", rootIssue, err)
 	}
 	if got := idleViewOf(t, st, rootIssue).Claims[0]; got.ServingEntry != 3 || got.RowEntry != 4 || !got.RowCompleted ||
-		!got.MergeForwardHeld || got.MergedInMerging {
+		!got.PullRequestHeld || got.MergedInMerging {
 		t.Fatalf("claim = %+v, want entry 3 served, its row on entry 4 with its completion, the merge forward holding it and the pull request open", got)
 	}
 
@@ -241,7 +241,7 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 	}); err != nil {
 		t.Fatalf("move %s into merging on its merged pull request: %v", rootIssue, err)
 	}
-	if got := idleViewOf(t, st, rootIssue).Claims[0]; !got.MergedInMerging || got.MergeForwardHeld {
+	if got := idleViewOf(t, st, rootIssue).Claims[0]; !got.MergedInMerging || got.PullRequestHeld {
 		t.Fatalf("claim = %+v, want the merging finished by the merged pull request and no merge forward holding it", got)
 	}
 

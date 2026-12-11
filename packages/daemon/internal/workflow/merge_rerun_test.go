@@ -265,7 +265,7 @@ func TestStaleStepsRunAgainBesideTheMergeInOrderAndThenReleaseTheMergerOnce(t *t
 //
 // Faults and controls. A late report of the ended run refused for its entry alone, with no word
 // that the run ended; in engine.go's handoff:
-// old: endedBeside, err := e.store.Processed(ctx, tx, rerunEndedSource, besideMergeEndedKey(rerunEndedKey(ref)))
+// old: endedBeside, err := e.endedBesideMerge(ctx, tx, ref)
 // new: endedBeside, err := false, error(nil)
 // The check fails with "the late report of the run a new head ended = ...: want it refused RERUN_ENDED".
 // And the end named for the ended run, which is of its step's place, read as the end of the run
@@ -419,7 +419,7 @@ func TestAStopEndsARunBesideTheMergeAndAnOpenChildHoldsItsStart(t *testing.T) {
 //
 // Fault: a run beside the merge that the end rule answers before it reads the tree's linger, so it
 // outlives the tree's run. Controls, each alone, in run_end.go's runOverByStanding:
-// add, after the block `if _, named := runs.ends[run]; !besides || named { return true, nil }`:
+// add, after the block `if !besides { return true, nil }` in the standingStep branch:
 //
 //	return false, nil
 //

@@ -157,9 +157,9 @@ func TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask(t *testing.T) {
 		if err := FillIdleClaimsAt(context.Background(), records, nil, twoTasksAtStep(), phase.Step, claims); err != nil {
 			t.Fatalf("FillIdleClaims (b merges %t): %v", merges, err)
 		}
-		if claims[0].MergeForwardHeld || !claims[1].MergeForwardHeld {
+		if claims[0].PullRequestHeld || !claims[1].PullRequestHeld {
 			t.Errorf("b merges %t: check-a held %t and crit-b held %t, want only b's critic crit-b held by the ask on b's #45",
-				merges, claims[0].MergeForwardHeld, claims[1].MergeForwardHeld)
+				merges, claims[0].PullRequestHeld, claims[1].PullRequestHeld)
 		}
 
 		landed := b
@@ -170,9 +170,9 @@ func TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask(t *testing.T) {
 		if err := FillIdleClaimsAt(context.Background(), taskRowsStore{phaseRowsStore: records.phaseRowsStore, prs: []PullRequest{a, landed}}, nil, twoTasksAtStep(), phase.Step, claims); err != nil {
 			t.Fatalf("FillIdleClaims after the landing (b merges %t): %v", merges, err)
 		}
-		if claims[0].MergeForwardHeld || claims[1].MergeForwardHeld {
+		if claims[0].PullRequestHeld || claims[1].PullRequestHeld {
 			t.Errorf("b merges %t: after the landing check-a held %t and crit-b held %t, want neither held",
-				merges, claims[0].MergeForwardHeld, claims[1].MergeForwardHeld)
+				merges, claims[0].PullRequestHeld, claims[1].PullRequestHeld)
 		}
 	}
 }

@@ -870,17 +870,25 @@ func standsHeld(s TaskScope) bool {
 // the copy of the next was read from, and for one whose own write moved the issue s was read from
 // (taskJoined, whose end of the step's wait puts that step among the issue's running steps).
 func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskScope, error) {
-	issue, err := e.store.Issue(ctx, tx, s.issue.Key)
+	if err := besideMergeRefusal(s, "a read again"); err != nil {
+		return TaskScope{}, err
+	}
+	return e.scopeAgainOf(ctx, tx, s.issue.Key, s.walk.Task)
+}
+
+// scopeAgainOf is the scope of task on the issue keyed key as it stands now, read again from the
+// record in tx (scopeOf), with its open run: the one read again of scopeAgain and of mergeScopeOf,
+// the scope at its merge of a task a step of which runs again beside that merge. An issue the record
+// no longer holds is an error.
+func (e *Engine) scopeAgainOf(ctx context.Context, tx pgx.Tx, key, task string) (TaskScope, error) {
+	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil {
 		return TaskScope{}, err
 	}
 	if issue == nil {
-		return TaskScope{}, fmt.Errorf("read %s again for task %s: the record holds no such issue", s.issue.Key, s.walk.Task)
+		return TaskScope{}, fmt.Errorf("read %s again for task %s: the record holds no such issue", key, task)
 	}
-	if err := besideMergeRefusal(s, "a read again"); err != nil {
-		return TaskScope{}, err
-	}
-	return e.scopeOf(ctx, tx, *issue, s.walk.Task)
+	return e.scopeOf(ctx, tx, *issue, task)
 }
 
 // scopePullRequest reads whole the own pull request of s's task: the one its applicable run names,

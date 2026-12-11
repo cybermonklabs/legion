@@ -469,7 +469,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	open := IdleOpenSteps(view)
 	for _, c := range view.Claims {
 		if !c.Live() || c.WaitStanding || !idlePhaseOpen(view, open, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
-			c.ServingEntry, c.RowEntry, c.RowCompleted, c.MergeForwardHeld, c.MergedInMerging) {
+			c.ServingEntry, c.RowEntry, c.RowCompleted, c.PullRequestHeld, c.MergedInMerging) {
 			continue
 		}
 		if due := c.ActivityNextReminderAt; !due.IsZero() && !due.After(now) {

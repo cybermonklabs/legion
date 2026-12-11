@@ -747,7 +747,7 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 			name: "a reminder of a worker a merge forward holds",
 			view: func() pods.IdleView {
 				v := idleChild()
-				v.Claims[0].MergeForwardHeld = true
+				v.Claims[0].PullRequestHeld = true
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
 				return v
 			}(),

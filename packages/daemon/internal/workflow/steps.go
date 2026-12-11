@@ -207,16 +207,14 @@ func placeOnWalk(w Walk, site stepSite) (standing, bool) {
 	return standing{place: stands.StepPlace(w.Task), role: role, typ: typ, agent: agent}, true
 }
 
-// stepAgent is the identity of the agent of the step w's task stands in, which a start of that
-// step's work names (record.SuperviseRequest.Agent): the agent the step at the phase of the walk's
-// own place carries (stepAt where the task stands in Walk.placePhase, standingIn, so a held task's
-// is the step of the phase its hold is from, a task of a plan of several tasks is read at its own
-// place whatever phase the issue's copy names, and a step that runs again beside its task's merge,
-// whose walk stands at that step, at that step, stepOfWalk). It is "" for an issue whose key
-// records no steps (recordsSteps), for a walk with no plan rows, for the merge and for a step of
-// the key owner, so such a start names no agent and takes the session its claim holds.
+// stepAgent is the identity of the agent of the step issue stands in on w, which a start of that
+// step's work names (record.SuperviseRequest.Agent): the agent the step the issue stands in carries
+// (stepAt where the task stands in record.StandsAt, standingIn, so a held issue's is the step of
+// the phase its hold is from, stepOfWalk). It is "" for an issue whose key records no steps
+// (recordsSteps), for a walk with no plan rows, for the merge and for a step of the key owner, so
+// such a start names no agent and takes the session its claim holds.
 func stepAgent(w Walk, issue record.Issue) plan.AgentID {
-	step, ok := stepAt(w, issue, standingIn(w.placePhase()))
+	step, ok := stepAt(w, issue, standingIn(record.StandsAt(issue)))
 	if !ok {
 		return ""
 	}

@@ -94,8 +94,8 @@ func authorReadFact(t *testing.T, f *attestationFixture, verdict record.Authorsh
 }
 
 // One-site control in steps.go:
-// old: Entry: entry, Author: author, Record: func(ref record.StepRef) record.StepRecord {
-// new: Entry: entry, Author: nil, Record: func(ref record.StepRef) record.StepRecord {
+// old: Entry: entry, Author: author, Rerun: s.rerun, Record: func(ref record.StepRef) record.StepRecord {
+// new: Entry: entry, Author: nil, Rerun: s.rerun, Record: func(ref record.StepRef) record.StepRecord {
 // The run assertion fails with "the candidate's run did not keep its not_author decision".
 func TestAnAttesterWithNoImplementationRunKeepsItsCandidateAndDecision(t *testing.T) {
 	t.Parallel()
@@ -264,9 +264,8 @@ func TestUnavailableJudgedHeadsStartFreshWithoutAnotherAuthorshipRead(t *testing
 // A candidate that ran no implementation step of the tasks the judged change takes in is no author
 // whatever the heads: the screen of its runs decides before the heads are read, so with the judged
 // heads unavailable the candidate still starts, no read is queued, and its run keeps the not_author
-// decision (dispatch://INFRA-6539/comment/ad93994d-39ae-4fab-9b52-e4e47ba5f1ee: "It reads nothing
-// from GitHub when the step's claim ran no implementation step of the tasks the judged change takes
-// in"). An implemented candidate with unavailable heads is TestUnavailableJudgedHeadsStartFreshWithoutAnotherAuthorshipRead's.
+// decision: no commit is read for a claim that ran no implementation step of the tasks the judged
+// change takes in. An implemented candidate with unavailable heads is TestUnavailableJudgedHeadsStartFreshWithoutAnotherAuthorshipRead's.
 // One-site control in authorship.go (waitForAuthor):
 // old: if !at.ready && result.Verdict == record.AuthorshipReadNeeded {
 // new: if !at.ready {

@@ -1160,13 +1160,13 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 // IdleRecords is the record's half of the idle view: through tx, the view's own transaction, it
 // gives each of claims, the claims of issue's pod while issue stands where standing says (the
 // issue's phase and its running steps, pods.IdleView's StepStanding), what the workflow's record
-// holds of its role (pods.IdleClaim's RowEntry, RowCompleted, MergeForwardHeld and
+// holds of its role (pods.IdleClaim's RowEntry, RowCompleted, PullRequestHeld and
 // MergedInMerging), in a fixed number of statements per issue and never one per claim. Its one
 // implementation is record.FillIdleClaims. The running steps name the worker a merge forward holds
 // at step (record.MergeForwardHolds), which the phase alone cannot.
 //
 // The store reads none of it itself. The rules those four fields are written by are record's
-// (record.PhaseRow.Completed, record.MergeForwardHolds, record.MergedInMerging), as are the reads
+// (record.PhaseRow.Completed, record.PullRequestHolds, record.MergedInMerging), as are the reads
 // of the phases rows and the pull request they are read from, and this package cannot import
 // record: record's own tests import this package. So the daemon hands the reader in
 // (ReadIdleRecordsWith), as it hands UnownedPods and CancelIssueRelease the workflow's rule for a

@@ -61,40 +61,26 @@ func (e *Engine) besideMergeScopeAgain(ctx context.Context, tx pgx.Tx, rs TaskSc
 	return mergeRerunScope(s, rs.walk.Place, *rs.rerun, rs.run), nil
 }
 
-// mergeScopeOf is the scope of rs's task at its merge, read again from the record in tx, with its
-// open run, the merger's.
+// mergeScopeOf is the scope of rs's task at its merge, read again from the record in tx
+// (scopeAgainOf), with its open run, the merger's.
 func (e *Engine) mergeScopeOf(ctx context.Context, tx pgx.Tx, rs TaskScope) (TaskScope, error) {
-	issue, err := e.store.Issue(ctx, tx, rs.issue.Key)
-	if err != nil {
-		return TaskScope{}, err
-	}
-	if issue == nil {
-		return TaskScope{}, fmt.Errorf("read %s again for task %s at its merge: the record holds no such issue", rs.issue.Key, rs.walk.Task)
-	}
-	s, err := e.scopeOf(ctx, tx, *issue, rs.walk.Task)
-	if err != nil {
-		return TaskScope{}, err
-	}
-	return scopeWithRun(ctx, e.store, tx, s)
+	return e.scopeAgainOf(ctx, tx, rs.issue.Key, rs.walk.Task)
 }
 
 // openBesideMerge is the open run of a step of s's task that runs again beside the task's merge
-// (record.MergeRerunRun), and true; false where none is open.
-func (e *Engine) openBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScope) (record.Run, bool, error) {
+// (record.MergeRerunRun) among runs, the issue's open runs as the caller read them, and true; false
+// where none is open.
+func openBesideMerge(s TaskScope, runs []record.Run) (record.Run, bool) {
 	task, ok := s.plan.TaskOf(s.walk.Task)
 	if !ok {
-		return record.Run{}, false, nil
-	}
-	runs, err := e.store.OpenRuns(ctx, tx, []string{s.issue.Key})
-	if err != nil {
-		return record.Run{}, false, err
+		return record.Run{}, false
 	}
 	for _, run := range runs {
 		if record.MergeRerunRun(run, s.issue, task) {
-			return run, true, nil
+			return run, true
 		}
 	}
-	return record.Run{}, false, nil
+	return record.Run{}, false
 }
 
 // besideMergeRunStands says whether run, an open run at a step place of s's task that does not
@@ -137,6 +123,14 @@ func (e *Engine) endBesideMergeRun(ctx context.Context, tx pgx.Tx, issue record.
 // told why (rerunEndedRefusal).
 func besideMergeEndedKey(key string) string {
 	return key + ":beside-merge"
+}
+
+// endedBesideMerge says whether ref is a run again beside a merge that a new head of its task's work
+// or the merge itself ended (endStaleBesideMerge): the mark besideMergeEndedKey names. handoff reads
+// it where the entry fence refuses the run's late report, which is refused RERUN_ENDED instead, and
+// rerunEndedRefusal reads it to say why the run ended.
+func (e *Engine) endedBesideMerge(ctx context.Context, tx pgx.Tx, ref record.StepRef) (bool, error) {
+	return e.store.Processed(ctx, tx, rerunEndedSource, besideMergeEndedKey(rerunEndedKey(ref)))
 }
 
 // endStaleBesideMerge ends run, the open run of a step of s's task that runs again beside the
@@ -194,9 +188,11 @@ func (e *Engine) rerunBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 	if err := e.store.SetJoinedHeads(ctx, tx, s.issue.Key, s.issue.Generation, task.Task, head, task.JoinedInputs); err != nil {
 		return err
 	}
-	if run, open, err := e.openBesideMerge(ctx, tx, s); err != nil {
+	runs, err := e.store.OpenRuns(ctx, tx, []string{s.issue.Key})
+	if err != nil {
 		return err
-	} else if open && run.Rerun.Head != head {
+	}
+	if run, open := openBesideMerge(s, runs); open && run.Rerun.Head != head {
 		if err := e.endStaleBesideMerge(ctx, tx, s, run, rerunCauseWords(cause, task.Task, head)); err != nil {
 			return err
 		}
@@ -212,7 +208,7 @@ func (e *Engine) rerunBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 	moved, _ := stored.TaskOf(task.Task)
 	stale, found := staleStepPass(stored, moved, evidence)
 	if !found {
-		if pr.MergeRerun == nil || pr.MergeRerun.Stage != record.MergeRerunHeld {
+		if !pr.MergeRerun.Held() {
 			return nil
 		}
 		pr.MergeRerun.Head, pr.MergeRerun.Cause = head, cause
@@ -287,8 +283,8 @@ func mergeRerunHeldRefusal(issue record.Issue, task string, hold record.MergeRer
 }
 
 // settleMergeRerunOf is settleMergeRerun on task of the issue keyed key, each read again in tx: the
-// derive after the authorship read of a start of a run again (besideMergeAuthorRead), and of each
-// task settleMergeRerunsOf reads.
+// derive after the authorship read of a start of a run again (besideMergeAuthorRead), which wrote
+// the task's decision.
 func (e *Engine) settleMergeRerunOf(ctx context.Context, tx pgx.Tx, key, task string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -310,12 +306,13 @@ func (e *Engine) settleMergeRerunOf(ctx context.Context, tx pgx.Tx, key, task st
 }
 
 // settleMergeRerunsOf is the derive of each task of the issue keyed key that stands at its merge
-// (settleMergeRerunOf), read in tx, for a fact that ends what held such a start and writes no
-// record of the issue, so the settle of the fact would not read it (settleAttestations): the close
-// or the move of one of its Dispatch children (dispatchIssue, childrenHoldingTaskStart) and a
-// role's agent taking a start the daemon gave it (intake.TaskConfirmed, mergerStartQueued). A key
-// of no recorded issue, an issue out of the workflow, a tree that lingers and a run that selects no
-// task attestation derive nothing.
+// (settleMergeRerun), read in tx, for a fact that ends what held such a start and writes no record
+// of the issue, so the settle of the fact would not read it (settleAttestations): the close or the
+// move of one of its Dispatch children (dispatchIssue, childrenHoldingTaskStart) and a role's agent
+// taking a start the daemon gave it (intake.TaskConfirmed, mergerStartQueued). A key of no recorded
+// issue, an issue out of the workflow, a run that selects no task attestation, a plan with no task
+// at its merge and a tree that lingers derive nothing. The issue, its plan and its evidence are each
+// read once, the evidence only where a task stands at its merge, as settleAttestations reads them.
 func (e *Engine) settleMergeRerunsOf(ctx context.Context, tx pgx.Tx, key string) error {
 	if key == "" {
 		return nil
@@ -324,16 +321,20 @@ func (e *Engine) settleMergeRerunsOf(ctx context.Context, tx pgx.Tx, key string)
 	if err != nil || issue == nil || !record.InWorkflow(*issue) {
 		return err
 	}
+	stored, err := e.store.Plan(ctx, tx, key, issue.Generation)
+	if err != nil || stored == nil || !stored.TaskAttestations || !slices.ContainsFunc(stored.Tasks, record.PlanTask.RunsAtMerge) {
+		return err
+	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	stored, err := e.store.Plan(ctx, tx, key, issue.Generation)
-	if err != nil || stored == nil || !stored.TaskAttestations {
+	evidence, err := e.store.Attestations(ctx, tx, key, issue.Generation)
+	if err != nil {
 		return err
 	}
 	for _, task := range stored.Tasks {
-		if task.State == record.TaskRunning && task.Place.Kind == record.PlaceMerge {
-			if err := e.settleMergeRerunOf(ctx, tx, key, task.Task); err != nil {
+		if task.RunsAtMerge() {
+			if err := e.settleMergeRerun(ctx, tx, *issue, stored, task, evidence); err != nil {
 				return err
 			}
 		}
@@ -341,35 +342,47 @@ func (e *Engine) settleMergeRerunsOf(ctx context.Context, tx pgx.Tx, key string)
 	return nil
 }
 
+// heldBesideMerge reads task, a task of stored, the plan of issue's run, as the derive beside its
+// merge reads it: the scope of the task with its open run, the merger's (scopeOn, attachRun); the
+// own pull request of the task (scopePullRequest); the issue's open runs, read once, which the
+// caller reads the open run again beside the merge from (openBesideMerge); and whether the hold of
+// the merger beside a run again stands on that pull request (record.MergeRerun.Held) at the head
+// the task's work stands at (record.PlanTask.JoinedHead). A task that does not stand at its merge
+// (standsAtMerge) reads nothing and holds nothing. settleMergeRerun and besideMergeAuthorRead read
+// it.
+func (e *Engine) heldBesideMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan,
+	task record.PlanTask) (s TaskScope, pr *record.PullRequest, open []record.Run, held bool, err error) {
+	s, ok := scopeOn(issue, stored, task.Task)
+	if !ok || !standsAtMerge(s) {
+		return s, nil, nil, false, nil
+	}
+	if open, err = e.store.OpenRuns(ctx, tx, []string{issue.Key}); err != nil {
+		return s, nil, nil, false, err
+	}
+	s.attachRun(open)
+	if pr, err = e.scopePullRequest(ctx, tx, s); err != nil || pr == nil {
+		return s, pr, open, false, err
+	}
+	return s, pr, open, pr.MergeRerun.Held() && pr.MergeRerun.Head == task.JoinedHead, nil
+}
+
 // settleMergeRerun is the derive of task, a task of stored, the plan of issue's run, while it
 // stands at its merge with its merger held (record.MergeRerunHeld) at the head the task's work
-// stands at: a run again of that head that is open waits for its report; one of an earlier head
-// ends (endStaleBesideMerge); else the earliest step whose pass is stale at that head
-// (staleStepPass, over evidence) starts (startMergeRerun), and with none stale the merger is
+// stands at (heldBesideMerge): a run again of that head that is open waits for its report; one of
+// an earlier head ends (endStaleBesideMerge); else the earliest step whose pass is stale at that
+// head (staleStepPass, over evidence) starts (startMergeRerun), and with none stale the merger is
 // released (releaseMerger). It writes nothing of a task's wait (plan_tasks.step_wait): every
 // condition that holds the start — an open Dispatch child, the authorship read, the step's agent
 // at another step — is read again at each settle of the issue (settleAttestations), so the settle
 // after the fact that ends it starts the run, once, since the run it opens is open at the next.
 func (e *Engine) settleMergeRerun(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask,
 	evidence []record.Attestation) error {
-	s, ok := scopeOn(issue, stored, task.Task)
-	if !ok || !standsAtMerge(s) {
-		return nil
-	}
-	s, err := scopeWithRun(ctx, e.store, tx, s)
-	if err != nil {
-		return err
-	}
-	pr, err := e.scopePullRequest(ctx, tx, s)
-	if err != nil || pr == nil || pr.MergeRerun == nil || pr.MergeRerun.Stage != record.MergeRerunHeld || pr.MergeRerun.Head != task.JoinedHead {
+	s, pr, open, held, err := e.heldBesideMerge(ctx, tx, issue, stored, task)
+	if err != nil || !held {
 		return err
 	}
 	hold := *pr.MergeRerun
-	run, open, err := e.openBesideMerge(ctx, tx, s)
-	if err != nil {
-		return err
-	}
-	if open {
+	if run, ok := openBesideMerge(s, open); ok {
 		if run.Rerun.Head == hold.Head {
 			return nil
 		}
@@ -433,8 +446,7 @@ func (e *Engine) startMergeRerun(ctx context.Context, tx pgx.Tx, s TaskScope, st
 	if err != nil {
 		return err
 	}
-	task, _ := rs.plan.TaskOf(rs.walk.Task)
-	entry, sent, err := e.enter(ctx, tx, &rs, role, taskReported(rs.issue, standing, "", mergeRerunReason(task, stale, rerun)), "", false, nil, pull)
+	entry, sent, err := e.enter(ctx, tx, &rs, role, taskReported(rs.issue, standing, "", mergeRerunReason(rs.walk.Task, stale, rerun)), "", false, nil, pull)
 	if err != nil {
 		return err
 	}
@@ -461,19 +473,19 @@ func (e *Engine) mergerStartQueued(ctx context.Context, tx pgx.Tx, s TaskScope) 
 
 // mergeRerunReason tells a step of task that runs again beside its merge, whose pass stale read
 // another head, why it runs again, what to read, where it reports and what a failure does.
-func mergeRerunReason(task record.PlanTask, stale record.Attestation, rerun record.RunRerun) string {
+func mergeRerunReason(task string, stale record.Attestation, rerun record.RunRerun) string {
 	return fmt.Sprintf("Step %d of task %s runs again beside its merge: its pass read head %s, and %s, "+
 		"so read what changed from %s to %s, the head the task's work stands at now. The task stays at its merge, and its merger waits for this run. "+
 		"A run that only reads what changed pushes no commit, and Legion refuses a pass of this run at any head but %s; "+
 		"where what changed needs a change of the work, report a failure, which sends the task back from its merge",
-		stale.Position, task.Task, stale.ReadHead, rerunCauseWords(rerun.Cause, task.Task, rerun.Head), stale.ReadHead, rerun.Head, rerun.Head)
+		stale.Position, task, stale.ReadHead, rerunCauseWords(rerun.Cause, task, rerun.Head), stale.ReadHead, rerun.Head, rerun.Head)
 }
 
 // besideMergeAgentBusy says whether the agent of rs's step, a step that runs again beside its
 // task's merge, works a step of another task (agentBusyIn over the issue's running steps, each run
-// again among them) or is the agent a step of the issue waited for first (AgentWaiters, as
-// waitForAgent reads them), so the start waits. It writes no wait: the derive asks again at the
-// settle of the fact that frees the agent.
+// again among them) or is the agent a step of the issue waited for first (firstAgentWaiter over
+// AgentWaiters, as waitForAgent reads them), so the start waits. It writes no wait: the derive asks
+// again at the settle of the fact that frees the agent.
 func (e *Engine) besideMergeAgentBusy(ctx context.Context, tx pgx.Tx, rs TaskScope) (bool, error) {
 	agents, ok := stepAgentsAt(rs.walk)
 	if !ok {
@@ -489,12 +501,7 @@ func (e *Engine) besideMergeAgentBusy(ctx context.Context, tx pgx.Tx, rs TaskSco
 		if err != nil {
 			return false, err
 		}
-		for _, waiter := range waiters {
-			if agents.holds(waiter) && !record.StartHeldByChildren(rs.issue, rs.plan, waiter.Task, waiter.Phase) {
-				holder, busy = waiter, true
-				break
-			}
-		}
+		holder, busy = firstAgentWaiter(waiters, rs.issue, rs.plan, agents)
 	}
 	if busy {
 		e.logOnCommit(ctx, "workflow: a step that runs again beside its merge waits for its agent", "issue", rs.issue.Key, "task", rs.walk.Task,
@@ -581,7 +588,7 @@ func (e *Engine) stopFailedBesideMerge(ctx context.Context, tx pgx.Tx, s, rerun 
 // the open run again ends stopped (endStaleBesideMerge), and the issue's architect is told once
 // which step never passed again at which head. A merge with no hold standing does nothing here.
 func (e *Engine) mergedWhileRerunHeld(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-	if pr.MergeRerun == nil || pr.MergeRerun.Stage != record.MergeRerunHeld {
+	if !pr.MergeRerun.Held() {
 		return nil
 	}
 	hold := *pr.MergeRerun
@@ -591,11 +598,11 @@ func (e *Engine) mergedWhileRerunHeld(ctx context.Context, tx pgx.Tx, s TaskScop
 	}
 	position := 0
 	if standsAtMerge(s) {
-		run, open, err := e.openBesideMerge(ctx, tx, s)
+		runs, err := e.store.OpenRuns(ctx, tx, []string{s.issue.Key})
 		if err != nil {
 			return err
 		}
-		if open {
+		if run, open := openBesideMerge(s, runs); open {
 			position = run.Ref.Position()
 			if err := e.endStaleBesideMerge(ctx, tx, s, run, fmt.Sprintf("its pull request %s merged", prName(pr.Repo, pr.Number))); err != nil {
 				return err
@@ -621,18 +628,19 @@ func (e *Engine) mergedWhileRerunHeld(ctx context.Context, tx pgx.Tx, s TaskScop
 }
 
 // besideMergeScopeOfRole is the scope of the open run of role's step of s's task that runs again
-// beside the task's merge (besideMergeScopeOf), and s itself where none is: a fact of that role's
+// beside the task's merge (mergeRerunScope), and s itself where none is: a fact of that role's
 // step, a review of a reviewer's run again among them, is read on the run's own scope.
 func (e *Engine) besideMergeScopeOfRole(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (TaskScope, error) {
 	if !standsAtMerge(s) {
 		return s, nil
 	}
-	run, open, err := e.openBesideMerge(ctx, tx, s)
-	if err != nil || !open || run.Role != role {
+	runs, err := e.store.OpenRuns(ctx, tx, []string{s.issue.Key})
+	if err != nil {
 		return s, err
 	}
-	if rs, besides := besideMergeScopeOf(s, run); besides {
-		return rs, nil
+	run, open := openBesideMerge(s, runs)
+	if !open || run.Role != role {
+		return s, nil
 	}
-	return s, nil
+	return mergeRerunScope(s, run.Ref.Place().TaskPlace(), *run.Rerun, run.Ref), nil
 }

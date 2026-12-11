@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The `legion` tool's description names `MERGE_RERUN_HELD` (contract entry
+  `20261211234112_merge-rerun`), the daemon's refusal of the merger's completion of merging
+  while steps of its task run again beside the merge at the pull request's new head. It tells the
+  merger that nothing was recorded, not to merge, to keep its session and its run and end the turn,
+  and that Legion tells it once each of those steps passed again at that head, after which it
+  merges and completes. Its `RERUN_ENDED` entry also covers a run of a step beside its task's merge
+  that a new head of the task's work, or the merge of its pull request, ended: nothing was recorded,
+  and the step runs again in the agent's session where its pass is stale at the task's new head.
+  The change is in pi-shared, which has no changelog of its own.
+time: 2026-12-11T23:41:12Z
+custom:
+  Issue: INFRA-6539

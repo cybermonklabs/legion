@@ -812,14 +812,8 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 		if err != nil {
 			return false, err
 		}
-		for _, waiter := range waiters {
-			if !agents.holds(waiter) || record.StartHeldByChildren(on, s.plan, waiter.Task, waiter.Phase) {
-				continue
-			}
-			if waiter.Task != w.Task {
-				behind = waiter.Task
-			}
-			break
+		if waiter, found := firstAgentWaiter(waiters, on, s.plan, agents); found && waiter.Task != w.Task {
+			behind = waiter.Task
 		}
 	}
 	if !busy && behind == "" {
@@ -889,6 +883,21 @@ func agentBusyIn(running []record.RunningStep, issue record.Issue, plan *record.
 		return record.RunningStep{}, false
 	}
 	return running[at], true
+}
+
+// firstAgentWaiter is the first of waiters, the steps of the issue that wait for their agent, the
+// longest wait first (record.Store.AgentWaiters), that waits for either of agents
+// (stepAgents.holds) and whose own start issue's wait on its open children does not hold
+// (record.StartHeldByChildren, on issue and plan), and whether there is one: the step a start of
+// another step of those agents waits behind (waitForAgent, besideMergeAgentBusy).
+func firstAgentWaiter(waiters []record.RunningStep, issue record.Issue, plan *record.StoredPlan, agents stepAgents) (record.RunningStep, bool) {
+	at := slices.IndexFunc(waiters, func(waiter record.RunningStep) bool {
+		return agents.holds(waiter) && !record.StartHeldByChildren(issue, plan, waiter.Task, waiter.Phase)
+	})
+	if at < 0 {
+		return record.RunningStep{}, false
+	}
+	return waiters[at], true
 }
 
 // placeWords is place as a log line names it: `step <i>`, `retro` or `merge`.

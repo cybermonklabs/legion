@@ -237,8 +237,7 @@ type RunRerun struct {
 // stop, a return or the merge itself, runs no such run any more.
 func MergeRerunRun(run Run, issue Issue, task PlanTask) bool {
 	return run.Rerun != nil && run.Mark == RunOpen && run.Ref.Issue() == issue.Key && run.Ref.Generation() == issue.Generation &&
-		run.Ref.Kind() == PlaceStep && run.Ref.Task().String() == task.Task &&
-		task.State == TaskRunning && task.Place.Kind == PlaceMerge
+		run.Ref.Kind() == PlaceStep && run.Ref.Task().String() == task.Task && task.RunsAtMerge()
 }
 
 // MergeRerunSteps is the running step of each of runs that runs a step of its task again beside
@@ -360,7 +359,7 @@ func (i Issue) RunWorkerAt(runs []Run, task string, p phase.Phase) claim.Role {
 	}
 	running := i.Running
 	if reruns := MergeRerunSteps(i, i.Running, runs); len(reruns) > 0 {
-		running = append(slices.Clone(i.Running), reruns...)
+		running = slices.Concat(i.Running, reruns)
 	}
 	for _, step := range running {
 		if step.Phase != p || task != "" && step.Task != task {

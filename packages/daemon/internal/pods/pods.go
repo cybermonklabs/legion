@@ -87,7 +87,7 @@ func RetroWakeHoldsSQL(root, now string) string {
 
 // IdleClaim is one claim of an issue's pod as the idle rule reads it. Every field comes from the
 // store and none from a live machine: the claims table, but for the four of its role's record
-// (RowEntry, RowCompleted, MergeForwardHeld, MergedInMerging). The activity columns are written
+// (RowEntry, RowCompleted, PullRequestHeld, MergedInMerging). The activity columns are written
 // by the session's activity route alone and are deliberately absent from the claim insert's
 // conflict update, so a machine's in-memory claim shows their zero values until the claim is
 // read again.
@@ -134,14 +134,16 @@ type IdleClaim struct {
 	RowCompleted bool
 	// WaitStanding is read from this claim's stored run, never written on the claim.
 	WaitStanding bool
-	// MergeForwardHeld is whether a merge forward of the issue's pull request holds the claim's
-	// role at the phase the issue stands in (record.MergeForwardHolds).
-	MergeForwardHeld bool
+	// PullRequestHeld is whether a hold the issue's pull request records holds the claim's role at
+	// the phase the issue stands in (record.PullRequestHolds): a merge forward
+	// (record.MergeForwardHolds), or the merger's hold while steps of its task run again beside its
+	// merge (record.MergeRerunHolds).
+	PullRequestHeld bool
 	// MergedInMerging is whether the issue stands in merging with its pull request merged
 	// (record.MergedInMerging), which finishes merging. It is the issue's and the same on every
 	// claim of the pod.
 	//
-	// It, MergeForwardHeld, RowEntry and RowCompleted are the record's, read in the view's own
+	// It, PullRequestHeld, RowEntry and RowCompleted are the record's, read in the view's own
 	// transaction (record.FillIdleClaims). With ServingGeneration and ServingEntry they are what the
 	// reminder hold asks of a claim that works the open phase: whether it owes that phase
 	// (record.PhaseOwed, workflow's IdleRelease).

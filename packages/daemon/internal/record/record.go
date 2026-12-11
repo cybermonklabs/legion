@@ -2291,14 +2291,23 @@ type PullRequest struct {
 	// (MergeRerun.Stage). One record stands for one head, and a new head replaces it.
 	//
 	// Who writes it: workflow's rerunBesideMerge, held, in the transaction that records the new
-	// head and tells the merger not to merge; workflow's settleMergeRerun, released, once no pass is
-	// stale at that head and no run again of it is open, telling the merger it may merge; and
-	// workflow's mergedWhileRerunHeld, merged_unproven, where GitHub merged the pull request while
-	// it was held. A new generation clears it (Store.ClearGeneration).
+	// head and tells the merger not to merge (holdMerger), and released, where no pass is stale at
+	// the new head while the hold of an earlier head stands (releaseMerger); workflow's
+	// settleMergeRerun, released, once no pass is stale at that head and no run again of it is
+	// open, telling the merger it may merge; workflow's mergedWhileRerunHeld, merged_unproven,
+	// where GitHub merged the pull request while it was held; and workflow's returnBesideMerge,
+	// which clears it (nil) where a failure beside the merge takes the task from its merge. A new
+	// generation clears it (Store.ClearGeneration).
 	//
-	// Who reads it: MergeRerunHolds, which the merger's completion fence (workflow's handoff) and
-	// the owed route (api's owedBy) read; and workflow's settleMergeRerun, which starts each run
-	// again at that head while the hold stands.
+	// Who reads it: MergeRerunHolds, which the merger's completion fence (workflow's handoff,
+	// which names the hold's head and cause in its refusal) reads, and, through PullRequestHolds,
+	// the owed route (api's owedBy) and the idle view (FillIdleClaimsAt); workflow's
+	// heldBesideMerge, whether the hold stands at the head the task's work stands at, which
+	// settleMergeRerun reads to start each run again at that head while the hold stands, and
+	// besideMergeAuthorRead to keep an authorship read of such a start; workflow's
+	// rerunBesideMerge, whether a hold stands to release, and holdMerger, which writes a hold of
+	// the same head and cause once; workflow's mergedWhileRerunHeld, whether a hold stands that the
+	// merge ends; and workflow's returnBesideMerge, whether there is one to clear.
 	MergeRerun *MergeRerun
 	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
 	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It
@@ -2476,6 +2485,12 @@ type MergeRerun struct {
 	Head  string          `json:"head"`
 	Cause RerunCause      `json:"cause"`
 	Stage MergeRerunStage `json:"stage"`
+}
+
+// Held says whether m is a hold that stands (MergeRerunHeld); a nil m, a pull request that records
+// no hold, holds nothing.
+func (m *MergeRerun) Held() bool {
+	return m != nil && m.Stage == MergeRerunHeld
 }
 
 // LandedMergeForward is a merge forward that landed before the ask the record holds
@@ -5614,12 +5629,13 @@ func EntriesDiffer(entry, rowEntry int64) bool {
 // issue's; entry, the phase entry the claim serves (serving and entry as
 // supervise.Claim.ServingAt reads them), and rowEntry, the one its role stands on (the entry of
 // the role's run, RunEntry.Entry); completed, whether the row of that run's step records the role's
-// completion (PhaseRow.Completed); mergeForwardHeld, whether a merge forward holds the role
-// (MergeForwardHolds, which the caller reads of the issue's pull request at the phase the issue
+// completion (PhaseRow.Completed); pullRequestHeld, whether a hold the issue's pull request records
+// holds the role (PullRequestHolds: a merge forward, or the merger's hold while steps of its task
+// run again beside its merge, which the caller reads of that pull request at the phase the issue
 // stands in); and merged, whether the issue stands in merging with its pull request merged
 // (MergedInMerging). It answers false for a claim that serves no run or a run the issue has left,
 // for one behind or above its row's entry (EntriesDiffer), for one whose completion the row
-// records, for one a merge forward holds and for one whose merging its merged pull request has
+// records, for one such a hold holds and for one whose merging its merged pull request has
 // finished, and true otherwise. Whether the claim's role works the phase the issue stands in is
 // its caller's to ask first.
 //
@@ -5638,8 +5654,8 @@ func EntriesDiffer(entry, rowEntry int64) bool {
 // a task of the issue's run and phase that no turn has confirmed and that nothing else would bring
 // the pod back for; getsBackstop is their one statement (with internal/daemon's
 // holdsUndeliveredEntryTask and holdsUndeliveredNewsTask).
-func PhaseOwed(serving, generation uint64, entry, rowEntry int64, completed, mergeForwardHeld, merged bool) bool {
-	return serving != 0 && serving == generation && !EntriesDiffer(entry, rowEntry) && !completed && !mergeForwardHeld && !merged
+func PhaseOwed(serving, generation uint64, entry, rowEntry int64, completed, pullRequestHeld, merged bool) bool {
+	return serving != 0 && serving == generation && !EntriesDiffer(entry, rowEntry) && !completed && !pullRequestHeld && !merged
 }
 
 // MergedInMerging is whether the issue stands in merging (at) with pr, its pull request, merged:
@@ -5660,13 +5676,14 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // on and whether the row of that entry's step records a completion, for a phase worker the entry
 // of its run now and that run's step's row (RoleEntryRun, RoleRowNow, over Store.EntryRuns) and
 // for the architect its own row (ArchitectRow), zero and false where the role holds none; whether
-// a merge forward of the pull request of the claim's task holds the role, the one the claim's run
-// names, an ended run's too (PullRequestOfRunIn), and for a claim that runs none, the pull request
-// of the issue's task that merges (MergeForwardHolds, whose worker at step is the role of the open
-// run of the pull request's task there); and whether the pull request of the task that merges is
-// merged while the issue stands in merging (MergedInMerging): the merge of an issue is the work of
-// the task that merges, and a merged pull request of another of its tasks finishes no merging,
-// nor does a pull request of that task's branch the merger's run does not name. Those are the
+// a hold of the pull request of the claim's task holds the role, the one the claim's run names, an
+// ended run's too (PullRequestOfRunIn), and for a claim that runs none, the pull request of the
+// issue's task that merges (PullRequestHolds: a merge forward, whose worker at step is the role of
+// the open run of the pull request's task there, or the merger's hold beside a run again); and
+// whether the pull request of the task that merges is merged while the issue stands in merging
+// (MergedInMerging): the merge of an issue is the work of the task that merges, and a merged pull
+// request of another of its tasks finishes no merging, nor does a pull request of that task's
+// branch the merger's run does not name. Those are the
 // facts the idle release's reminder hold reads beside each claim (workflow's IdleRelease, through
 // PhaseOwed), and the ones a backstop's writer reads of the one claim it would arm a backstop for
 // (internal/daemon's getsBackstop). It reads them through tx, the caller's own transaction: the
@@ -5686,7 +5703,7 @@ func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, key string, gen
 }
 
 // FillIdleClaimsAt is FillIdleClaims for a caller that holds the issue's running steps already
-// (issue's Key and Running, which MergeForwardHolds reads) and the phase at it stands at, the copy
+// (issue's Key and Running, which PullRequestHolds reads) and the phase at it stands at, the copy
 // the workflow's one writer keeps, rather than a read of its pod: a backstop's writer
 // (internal/daemon's getsBackstop). It reads nothing of issue's Phase or Hold. Declared waits are
 // judged on the issue's own record, read through tx, not on a partial issue built from its pod.
@@ -5766,7 +5783,7 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 			// the same branch is no run's own.
 			pr = PullRequestOfRunIn(prs, run.PullRequest)
 		}
-		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, entries, heldAt, claims[i].Role)
+		claims[i].PullRequestHeld = PullRequestHolds(pr, issue, entries, heldAt, claims[i].Role)
 		claims[i].MergedInMerging = merged
 	}
 	return nil

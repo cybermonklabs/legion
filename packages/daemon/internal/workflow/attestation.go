@@ -67,7 +67,7 @@ func completionAttestations(s TaskScope, row record.PhaseRow, rows []record.Phas
 		return completionRead{}, refused("ATTESTATION_WAITING", "This step waits for its inputs or its gate. Nothing was recorded.").Refusal
 	}
 	task, _ := s.plan.TaskOf(w.Task)
-	if refusal := rerunPushRefusal(w, task, run, fact, fails); refusal != nil {
+	if refusal := rerunPushRefusal(w, task, run.Rerun, fact, fails); refusal != nil {
 		return completionRead{}, refusal
 	}
 	expected, ready := s.plan.CompletionInputs(w.Task, w.Place.Position, rows)
@@ -108,15 +108,15 @@ func completionAttestations(s TaskScope, row record.PhaseRow, rows []record.Phas
 // rerunPushRefusal refuses the report of the step at w, a step of task that runs again for a stale
 // pass, where the report fails nothing and names a head other than the one it reads up to: before
 // the merge, a run of a step the task stands at again (record.PlanTask.RerunsStale, rerunStale),
-// which reads up to the head task's last step passed at (JoinedHead); beside the merge, run, a run
-// that runs its step again there (record.Run.Rerun, startMergeRerun), which reads up to the head it
-// names. Such a run only reads what changed up to that head and pushes no commit (R24), so Legion
-// refuses its pass at a head it pushed, and the refusal records nothing. A report that fails goes
-// back as any failure does.
-func rerunPushRefusal(w Walk, task record.PlanTask, run record.Run, fact intake.HandoffComplete, fails bool) *intake.Refusal {
+// which reads up to the head task's last step passed at (JoinedHead); beside the merge, a run that
+// keeps rerun, why it runs its step again there (record.Run.Rerun, startMergeRerun), which reads up
+// to the head rerun names. Such a run only reads what changed up to that head and pushes no commit
+// (R24), so Legion refuses its pass at a head it pushed, and the refusal records nothing. A report
+// that fails goes back as any failure does.
+func rerunPushRefusal(w Walk, task record.PlanTask, rerun *record.RunRerun, fact intake.HandoffComplete, fails bool) *intake.Refusal {
 	reruns, head := task.RerunsStale, task.JoinedHead
-	if run.Rerun != nil {
-		reruns, head = true, run.Rerun.Head
+	if rerun != nil {
+		reruns, head = true, rerun.Head
 	}
 	if !reruns || fails || fact.Commit == head {
 		return nil
@@ -790,29 +790,31 @@ func (e *Engine) rerunEndedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	if err != nil || !ended {
 		return nil, err
 	}
-	noPass, err := e.store.Processed(ctx, tx, rerunEndedSource, rerunEndedNoPassKey(key))
-	if err != nil {
-		return nil, err
-	}
-	besides, err := e.store.Processed(ctx, tx, rerunEndedSource, besideMergeEndedKey(key))
+	besides, err := e.endedBesideMerge(ctx, tx, ref)
 	if err != nil {
 		return nil, err
 	}
 	task := ref.Place().Task
-	target := ref.Position()
-	if last, ok := record.StepOfPlace(s.plan.Steps[task], record.TaskPlace{Kind: record.PlaceRetro}); ok {
-		target = last.Position
-	}
-	cause, kept := rerunVerdictWords(noPass)
-	message := fmt.Sprintf("Step %d of task %s of %s ran again %s, and a return of task %s ended that run: Legion takes no report of it. "+
-		"This report moved nothing. The step %s, and runs again in this session %s.",
-		ref.Position(), task, s.issue.Key, cause, task, kept, rerunAgainWhen(ref.Position(), target))
+	var message string
 	if besides {
 		// A run again beside the merge that a new head of the task's work, or the merge itself,
 		// ended (endStaleBesideMerge).
 		message = fmt.Sprintf("Step %d of task %s of %s ran again beside its merge, and a new head of the task's work or the merge of its pull request ended that run: "+
 			"Legion takes no report of it. This report moved nothing. Where the step's pass is stale at the head the task's work stands at now, "+
 			"it runs again there in this session.", ref.Position(), task, s.issue.Key)
+	} else {
+		noPass, err := e.store.Processed(ctx, tx, rerunEndedSource, rerunEndedNoPassKey(key))
+		if err != nil {
+			return nil, err
+		}
+		target := ref.Position()
+		if last, ok := record.StepOfPlace(s.plan.Steps[task], record.TaskPlace{Kind: record.PlaceRetro}); ok {
+			target = last.Position
+		}
+		cause, kept := rerunVerdictWords(noPass)
+		message = fmt.Sprintf("Step %d of task %s of %s ran again %s, and a return of task %s ended that run: Legion takes no report of it. "+
+			"This report moved nothing. The step %s, and runs again in this session %s.",
+			ref.Position(), task, s.issue.Key, cause, task, kept, rerunAgainWhen(ref.Position(), target))
 	}
 	if fact.HandoffRecord != "" {
 		message += " Its handoff record counts as used, so the next run of this step writes a handoff of its own."
@@ -1524,7 +1526,7 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 			// A task that stands at its merge while its merger is held runs again each step whose
 			// pass the change of its work made stale, beside the merge, and releases its merger once
 			// none is (settleMergeRerun): every condition that holds such a start is read again here.
-			if task.State == record.TaskRunning && task.Place.Kind == record.PlaceMerge {
+			if task.RunsAtMerge() {
 				if err := e.settleMergeRerun(ctx, tx, *issue, stored, task, evidence); err != nil {
 					return err
 				}

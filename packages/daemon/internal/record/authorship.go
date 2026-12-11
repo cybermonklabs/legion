@@ -323,7 +323,7 @@ func AuthorshipSnapshot(p *StoredPlan, rows []PhaseRow, runs []Run, starts int64
 	for _, head := range inputs {
 		heads = append(heads, head)
 	}
-	if row, ok := p.TaskOf(task); ok && row.State == TaskRunning && row.Place.Kind == PlaceMerge {
+	if row, ok := p.TaskOf(task); ok && row.RunsAtMerge() {
 		ready = ready && row.JoinedHead != ""
 		if row.JoinedHead != "" && !slices.Contains(heads, row.JoinedHead) {
 			heads = append(heads, row.JoinedHead)
