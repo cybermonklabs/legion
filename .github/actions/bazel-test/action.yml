@@ -281,11 +281,22 @@ runs:
           mkdir -p "$cpu"
           extra+=("--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel" "--test_env=GO_CPU_DIR=$cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION "--sandbox_writable_path=$cpu")
         fi
-        # The steps below read each test.log the BEP file names from the runner's disk. With the
-        # remote cache, Bazel's default names it by a bytestream:// URI, not a file:// path.
-        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
-          --build_event_json_file="$out/bep.json" --nobuild_event_json_file_path_conversion \
-          --target_pattern_file="$out/targets.txt"
+        extra+=(--nocache_test_results --noremote_accept_cached --noremote_upload_local_results \
+          --remote_download_outputs=all "--execution_log_compact_file=$out/execution-log.binpb.zst" \
+          "--build_event_json_file=$out/bep.json" --nobuild_event_json_file_path_conversion \
+          "--target_pattern_file=$out/targets.txt")
+        # Scratch-only, same-shell prebuild, canaries, restriction and restoration.
+        # shellcheck source=.github/scripts/pi-ownership-pilot.sh
+        source .github/scripts/pi-ownership-pilot.sh
+        pilot_prepare
+        pilot_enter
+        # The shared identity bootstrap records this child's start ticks before exec.
+        # The native Bazel invocation and its argv still run exactly once.
+        pilot_test_starting=true
+        sh -c "$record_pid_sh" record-pid "$pilot_proof/test-client.identity" \
+          bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" &
+        pilot_test_pid=$!
+        pilot_wait
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
     # path holds whatever configuration the unit's flags chose.

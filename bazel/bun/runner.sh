@@ -143,13 +143,27 @@ fi
 
 command=("$@")
 [ "${command[0]}" = bun ] && command[0]=$bun
-if [ "$junit" = true ]; then
-  command+=(--reporter=junit "--reporter-outfile=$XML_OUTPUT_FILE")
-fi
 
 cd "$ws/$directory"
 status=0
-"${command[@]}" || status=$?
+if [ "$junit" = true ]; then
+  if [ "$directory" = "." ]; then
+    receipt="$TEST_UNDECLARED_OUTPUTS_DIR/bun/test.xml"
+  else
+    receipt="$TEST_UNDECLARED_OUTPUTS_DIR/bun/$directory/test.xml"
+  fi
+  PYTHONDONTWRITEBYTECODE=1 python3 "$TEST_SRCDIR/_main/.github/scripts/bun_test_run.py" \
+    --bazel-report "$receipt" native "${command[@]}" || status=$?
+  # Keep the native status, not the wrapper's stricter report-completeness verdict.
+  # Missing or broken receipts stay missing/broken for the independent evidence reader.
+  if [ -f "$receipt.exit" ]; then
+    status=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$receipt.exit")
+  fi
+  # Ordinary BEP/XML consumers still receive the actual Bun report at the same path.
+  [ ! -f "$receipt" ] || cp -- "$receipt" "$XML_OUTPUT_FILE"
+else
+  "${command[@]}" || status=$?
+fi
 
 if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$TMPDIR/")" ]; then
   echo "runner.sh: the command left these in its TMPDIR ($TMPDIR):" >&2

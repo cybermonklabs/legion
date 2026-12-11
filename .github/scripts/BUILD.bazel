@@ -1386,3 +1386,27 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+
+# Scratch capture uses the existing recorder in the declared Bun runfiles.
+filegroup(
+    name = "own_servers_bun_receipts",
+    srcs = [
+        "bun_test_record.py",
+        "bun_test_run.py",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    [
+        "own-servers-capture.py",
+        "own-servers-targets.json",
+        "pi-ownership-pilot.py",
+        "pi-ownership-pilot.sh",
+        "pi-ownership-canary.py",
+        "pi-ownership-receipts.py",
+        "pi-runtime-fixtures.py",
+        "pi-runtime-fixtures-emitter.go.txt",
+    ],
+    visibility = ["//visibility:public"],
+)
