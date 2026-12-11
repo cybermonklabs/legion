@@ -32,7 +32,7 @@ interface Mark {
 
 /** Whether CommonMark strips a space from each end of a code span's code `code`: it has a space
  *  or a line ending at both ends and is not all of them. */
-function stripsSpace(code: string): boolean {
+export function stripsSpace(code: string): boolean {
   return /^[ \r\n]/.test(code) && /[ \r\n]$/.test(code) && /[^ \r\n]/.test(code);
 }
 

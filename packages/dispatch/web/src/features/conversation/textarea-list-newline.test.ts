@@ -1,15 +1,23 @@
 /**
  * The newline key on a list item's line, as the Proof editor's Enter acts there: at the end of
  * the line, inside its words and at their start; the block syntax it escapes in the words it puts
- * first in the new item; the backslash it keeps at a paragraph's end; where it stays the
- * browser's; after item 999999999; a list written with it and Tab; its one native command; and a
- * box that takes no typing. The key's other cases are in the `textarea-list-newline-*.test.ts`
- * suites.
+ * first in the new item, and the blocks the line it leaves keeps; the backslash it keeps at a
+ * paragraph's end; where it stays the browser's, a table's row among those places; after item
+ * 999999999; a list written with it and Tab; its one native command; and a box that takes no
+ * typing. The key's other cases are in the `textarea-list-newline-*.test.ts` suites.
  */
 
 import { expect, test } from "bun:test";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
+import { gfmTable } from "micromark-extension-gfm-table";
 
-import { gfmItems, markdownItems } from "../../__tests__/markdown-list-items";
+import {
+  blockWords,
+  gfmItems,
+  markdownItems,
+  paragraphWords,
+} from "../../__tests__/markdown-list-items";
 import {
   applyListKey,
   COMMAND_ENGINES,
@@ -341,6 +349,36 @@ function expectWordsKept(before: string, after: string): void {
   expect(code(held[index])).toEqual(parts);
 }
 
+/** GFM's tables, which `itemBlocks` reads and `itemRuns` does not. */
+const TABLES = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
+
+/** A node of GFM's tree as far as `itemBlocks` reads it: a heading's depth too. */
+interface BlockNode {
+  readonly type: string;
+  readonly value?: string;
+  readonly depth?: number;
+  readonly children?: readonly BlockNode[];
+}
+
+/** The blocks GFM reads in each list item of `markdown`, its tables included, in document order:
+ *  a paragraph as its words, a heading as its depth and its words, a quote as the words of its
+ *  paragraphs, and any other block as its type. */
+function itemBlocks(markdown: string): readonly (readonly string[])[] {
+  const items: string[][] = [];
+  const block = (node: BlockNode) => {
+    if (node.type === "paragraph") return paragraphWords(node);
+    if (node.type === "heading") return `heading ${node.depth}: ${paragraphWords(node)}`;
+    if (node.type === "blockquote") return `quote: ${blockWords(node).join(" / ")}`;
+    return node.type;
+  };
+  const walk = (node: BlockNode) => {
+    if (node.type === "listItem") items.push((node.children ?? []).map(block));
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(fromMarkdown(markdown, TABLES));
+  return items;
+}
+
 // The words the newline key puts first in the new item's content were words where they stood, and
 // stay words there, as the editor holds them: where GFM would read block syntax at that place, a
 // backslash escapes their first character, or a number's `.` or `)`, as the editor's writer
@@ -365,7 +403,10 @@ function expectWordsKept(before: string, after: string): void {
 // keeps its fence and goes on the new item's first line as GFM reads its code, each line ending in
 // it written as one space and each column of a later line past its containers', the quotes and the
 // item's content column, kept as the code it is, from a caret before the span and from one on any
-// of its lines; a line after the span still moves with a wider number. A line after
+// of its lines; a line after the span still moves with a wider number. A line after the marker
+// line, four or more columns past the item's content column, that opens with such a span, which
+// closes on a later line, goes at the new item's content column with the span written so too, with
+// words after it, in a quote and after a hard break the key takes out. A line after
 // the marker line that opens with such a span and closes it there goes on with the paragraph and
 // opens no fence, and one that opens with three backticks and nothing after them on that line is
 // fenced code already, which the new item takes as it is. The line the key leaves before the caret
@@ -1292,6 +1333,85 @@ for (const [before, after, runs, typed] of [
     plainItems("#", "Bravo"),
     plainItems("#", "Zed\nBravo"),
   ],
+  [
+    "- a|\n      ```x\n      y```",
+    "- a\n- |\n  `x\n      y`",
+    [
+      [null, [["a", ""]]],
+      [null, [["x\n    y", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed\n", ""],
+          ["x\n    y", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a|\n      ```x\n      y``` z",
+    "- a\n- |\n  `x\n      y` z",
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["x\n    y", "inlineCode"],
+          [" z", ""],
+        ],
+      ],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed\n", ""],
+          ["x\n    y", "inlineCode"],
+          [" z", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "> - a|\n>       ```x\n>       y```",
+    "> - a\n> - |\n>   `x\n>       y`",
+    [
+      [null, [["a", ""]]],
+      [null, [["x\n    y", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed\n", ""],
+          ["x\n    y", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a\\|\n      ```x\n      y```",
+    "- a\n- |\n  `x\n      y`",
+    [
+      [null, [["a", ""]]],
+      [null, [["x\n    y", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed\n", ""],
+          ["x\n    y", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
 ] as const) {
   test(`the newline key leaves no block syntax in the words it splits: ${JSON.stringify(before)}`, () => {
     const caret = after.indexOf("|");
@@ -1301,6 +1421,73 @@ for (const [before, after, runs, typed] of [
     expect(itemRuns(text)).toEqual(runs);
     expect(itemRuns(typeZed(text, caret))).toEqual(typed);
     expectWordsKept(source, text);
+  });
+}
+
+// A line the key leaves keeps the block it read as before the key, a heading or a quote on the
+// marker line, with no backslash: the editor's Enter keeps a heading a heading and a quote a quote,
+// and keeps the syntax typed there as syntax. GFM reads the item left with that block and the words
+// before the caret, and the new item with the words after it (`blocks`). The editor's Enter there
+// keeps one item where the box splits it: it splits a heading into two headings and a quote's words
+// into two paragraphs inside the quote, and before a heading's words it puts an empty paragraph
+// before the heading. `|` marks the caret, before the key and after it.
+for (const [before, after, blocks] of [
+  ["- # Title| more", "- # Title\n- | more", [["heading 1: Title"], ["more"]]],
+  ["- ## Plan |today", "- ## Plan \n- |today", [["heading 2: Plan"], ["today"]]],
+  ["1. # Heading |words", "1. # Heading \n2. |words", [["heading 1: Heading"], ["words"]]],
+  ["- # |Title", "- # \n- |Title", [["heading 1: "], ["Title"]]],
+  ["- > a |b", "- > a \n- |b", [["quote: a"], ["b"]]],
+] as const) {
+  test(`the newline key keeps the block the line it leaves read as: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(itemBlocks(text)).toEqual(blocks);
+  });
+}
+
+// The line the key leaves can read as a table's delimiter row under a line that holds a `|`, which
+// GFM would read with it as a table, where both were words of one paragraph: `-|-`, `:-|-:` and
+// `|-|-|`, at the caret, and where a hard break ended the line, for a caret at its end and at the
+// start of the next line. A backslash escapes its first character, as the editor's writer escapes a
+// line that would read so, and GFM reads both lines as the item's words, in no table (`blocks`), as
+// the editor's items hold them. `^` marks the caret, before the key and after it, since `|` is a
+// table's.
+for (const [before, after, blocks] of [
+  ["- a | b\n  -|-^x", "- a | b\n  \\-|-\n- ^x", [["a | b\n-|-"], ["x"]]],
+  ["- a | b\n  :-|-:^x", "- a | b\n  \\:-|-:\n- ^x", [["a | b\n:-|-:"], ["x"]]],
+  ["- a | b\n  |-|-|^x", "- a | b\n  \\|-|-|\n- ^x", [["a | b\n|-|-|"], ["x"]]],
+  ["- a | b\n  -|-\\^\n  x", "- a | b\n  \\-|-\n- ^\n  x", [["a | b\n-|-"], ["x"]]],
+  ["- a | b\n  -|-\\\n  ^x", "- a | b\n  \\-|-\n- ^x", [["a | b\n-|-"], ["x"]]],
+] as const) {
+  test(`the newline key leaves no table delimiter row: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("^");
+    const text = after.replace("^", "");
+    const source = before.replace("^", "");
+    expect(pressNewline(source, before.indexOf("^"))).toEqual({ caret, text });
+    expect(itemBlocks(text)).toEqual(blocks);
+    expectWordsKept(source, text);
+  });
+}
+
+// A row of a GFM table, its header row, its delimiter row or a body row, is no line of an item's
+// words, though the keys' own tree reads the table as the item's paragraph: there the newline is
+// the browser's own, as in a table outside a list. So it is on an item's marker line where the
+// table starts there, at the first level and in a nested item, after a paragraph of the item, in a
+// numbered item, in a table written with no outer `|` and in a quote. `^` marks the caret, since
+// `|` is a table's.
+for (const marked of [
+  "- Alpha\n\n  | a | b |\n  | - | - |\n  | 1^ | 2 |\n- Bravo",
+  "- | a^ | b |\n  | - | - |\n  | 1 | 2 |\n- Bravo",
+  "- Alpha\n  - | a^ | b |\n    | - | - |\n- Bravo",
+  "1. Alpha\n\n   | a^ | b |\n   | - | - |\n2. Bravo",
+  "- alpha | be^ta\n  --- | ---\n  gamma | delta",
+  "- alpha | beta\n  --^- | ---\n  gamma | delta",
+  "- alpha | beta\n  --- | ---\n  ga^mma | delta",
+  "> - a | b\n>   -|-\n>   c^ | d",
+]) {
+  test(`the newline key in a table's row is the browser's: ${JSON.stringify(marked)}`, () => {
+    expect(listNewlineEdit(marked.replace("^", ""), marked.indexOf("^"))).toBeUndefined();
   });
 }
 
@@ -2260,14 +2447,14 @@ for (const [before, after, items, typed] of [
   ],
   [
     "- [ ]\n  |more\n- [ ] Bravo",
-    "- [ ]\n- [ ] |more\n- [ ] Bravo",
+    "- \n- [ ] |more\n- [ ] Bravo",
     [
-      ["[ ]", null, 1, null],
+      ["", null, 1, null],
       ["more", null, 1, false],
       ["Bravo", null, 1, false],
     ],
     [
-      ["[ ]", null, 1, null],
+      ["", null, 1, null],
       ["Zedmore", null, 1, false],
       ["Bravo", null, 1, false],
     ],

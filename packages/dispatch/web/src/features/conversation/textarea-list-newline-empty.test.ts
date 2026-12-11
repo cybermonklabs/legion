@@ -1097,9 +1097,10 @@ for (const [before, after, caret, items] of [
 }
 
 // A task's box alone on such a line goes to the new item with everything the item holds, and the
-// line keeps an empty item with the empty box, wherever the caret stands on the line, as the
+// line left is a plain empty item, with no box, wherever the caret stands on the line, as the
 // editor's Enter in the task's empty first paragraph leaves them: the editor's new item takes the
-// box and the later paragraph, keeps an empty first paragraph before it and gets the caret there.
+// box and the later paragraph, keeps an empty first paragraph before it and gets the caret there,
+// and the item it leaves is an empty item, where GFM would read a box alone as the item's words.
 // So the new item's box stands alone on its marker line before the blank line and the paragraph,
 // as the box writes an empty task, and the caret ends after the box, where `Zed` typed is the
 // checked task's words before that paragraph, as in the editor (`typed`, `blocks`). The server
@@ -1108,14 +1109,14 @@ for (const [before, after, caret, items] of [
 for (const at of [25, 28, 30, 33]) {
   test(`the newline key on a task's box alone on its marker line moves the box and the later paragraph to the new item: at ${at}`, () => {
     const before = "- [ ] Zero\n  - [ ] Alpha\n  - [x] \n\n    more\n- [x] Bravo";
-    const after = "- [ ] Zero\n  - [ ] Alpha\n  - [ ] \n  - [x] |\n\n    more\n- [x] Bravo";
+    const after = "- [ ] Zero\n  - [ ] Alpha\n  - \n  - [x] |\n\n    more\n- [x] Bravo";
     const caret = after.indexOf("|");
     const text = after.replace("|", "");
     expect(pressNewline(before, at)).toEqual({ caret, text });
     const items = [
       ["Zero", null, 1, false],
       ["Alpha", "Zero", 2, false],
-      ["[ ]", "Zero", 2, null],
+      ["", "Zero", 2, null],
       ["[x]", "Zero", 2, null],
       ["Bravo", null, 1, true],
     ] as const;
@@ -1125,13 +1126,13 @@ for (const at of [25, 28, 30, 33]) {
     const typed = [
       ["Zero", null, 1, false],
       ["Alpha", "Zero", 2, false],
-      ["[ ]", "Zero", 2, null],
+      ["", "Zero", 2, null],
       ["Zed", "Zero", 2, true],
       ["Bravo", null, 1, true],
     ] as const;
     expect(gfmItems(zed)).toEqual(typed);
     expect(itemRuns(zed)).toEqual(plainRuns(typed));
-    expect(listBlocks(zed, "Zed")).toEqual([["Alpha"], ["[ ]"], ["Zed", "more"]]);
+    expect(listBlocks(zed, "Zed")).toEqual([["Alpha"], [], ["Zed", "more"]]);
   });
 }
 
@@ -1142,9 +1143,11 @@ for (const at of [25, 28, 30, 33]) {
 // item, the next of its list, takes the words on its own marker line with the caret before them,
 // so the words typed there join the first word, as the editor's do. A number counts on, and a
 // wider one moves the item's later lines right with it. A task's box alone on the marker line goes
-// to the new item with the words, at the start of those words too, and the item left gets the
-// empty box. GFM reads the editor's items and words after the key (`items`) and once `Zed` is
-// typed at the caret (`typed`). `|` marks the caret after the key.
+// to the new item with the words, at the start of those words too, and the item left is a plain
+// empty item, as the editor stores it: one that opens right after a paragraph, which an empty item
+// cannot interrupt, gets a blank line before it, and a line of markers it ends, which would read as
+// a thematic break, takes the other bullet. GFM reads the editor's items and words after the key
+// (`items`) and once `Zed` is typed at the caret (`typed`). `|` marks the caret after the key.
 for (const [before, carets, after, items, typed] of [
   [
     "- Zero\n  - Alpha\n  - \n    more\n    even\n- Bravo",
@@ -1236,18 +1239,18 @@ for (const [before, carets, after, items, typed] of [
   [
     "- [ ] Zero\n  - [ ] Alpha\n  - [x] \n    more\n    even\n- [x] Bravo",
     [25, 28, 30, 33, 38],
-    "- [ ] Zero\n  - [ ] Alpha\n  - [ ] \n  - [x] |more\n    even\n- [x] Bravo",
+    "- [ ] Zero\n  - [ ] Alpha\n  - \n  - [x] |more\n    even\n- [x] Bravo",
     [
       ["Zero", null, 1, false],
       ["Alpha", "Zero", 2, false],
-      ["[ ]", "Zero", 2, null],
+      ["", "Zero", 2, null],
       ["more\neven", "Zero", 2, true],
       ["Bravo", null, 1, true],
     ],
     [
       ["Zero", null, 1, false],
       ["Alpha", "Zero", 2, false],
-      ["[ ]", "Zero", 2, null],
+      ["", "Zero", 2, null],
       ["Zedmore\neven", "Zero", 2, true],
       ["Bravo", null, 1, true],
     ],
@@ -1255,27 +1258,57 @@ for (const [before, carets, after, items, typed] of [
   [
     "- [x]\n  words",
     [0, 5, 8],
-    "- [ ]\n- [x] |words",
+    "- \n- [x] |words",
     [
-      ["[ ]", null, 1, null],
+      ["", null, 1, null],
       ["words", null, 1, true],
     ],
     [
-      ["[ ]", null, 1, null],
+      ["", null, 1, null],
       ["Zedwords", null, 1, true],
     ],
   ],
   [
     "- [ ]\n  words",
     [0, 5],
-    "- [ ]\n- [ ] |words",
+    "- \n- [ ] |words",
     [
-      ["[ ]", null, 1, null],
+      ["", null, 1, null],
       ["words", null, 1, false],
     ],
     [
-      ["[ ]", null, 1, null],
+      ["", null, 1, null],
       ["Zedwords", null, 1, false],
+    ],
+  ],
+  [
+    "Para\n- [ ]\n  words",
+    [5, 10, 13],
+    "Para\n\n- \n- [ ] |words",
+    [
+      ["", null, 1, null],
+      ["words", null, 1, false],
+    ],
+    [
+      ["", null, 1, null],
+      ["Zedwords", null, 1, false],
+    ],
+  ],
+  [
+    "- - - [ ]\n      words",
+    [9, 16],
+    "- - * \n    * [ ] |words",
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["words", "", 3, false],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["Zedwords", "", 3, false],
     ],
   ],
 ] as const) {
