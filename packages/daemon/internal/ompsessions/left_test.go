@@ -32,19 +32,17 @@ const noDockerForLeftSettings = "no docker on PATH, so the test cannot start the
 	"LEGION_TEST_* variable: CI's daemon-go job runs it in a step of its own, and elsewhere it runs where docker is on PATH, " +
 	"starting both servers itself."
 
-// The test's two waits, which give a left timeout of 50 ms time to act inside a transaction of the
-// client, whose own statements end before one would. The admin holds the row of the case's session
-// FOR UPDATE for leftRowHold while the client's Append waits for it, which a left
-// statement_timeout or lock_timeout of 50 ms cancels; and the tracer waits leftPause, sending
-// nothing, before the second statement of the case's first Read transaction, in which a left
-// idle_in_transaction_session_timeout of 50 ms ends the connection.
+// The admin holds the row for at least leftRowHold while the client's Append waits, giving a left
+// statement_timeout or lock_timeout of 50 ms time to act. The tracer waits leftPause, sending
+// nothing, before the second statement of the case's first Read transaction, giving a left
+// idle_in_transaction_session_timeout of 50 ms time to end the connection.
 const (
 	leftRowHold = 150 * time.Millisecond
 	leftPause   = 150 * time.Millisecond
 )
 
-// leftBound bounds each of the test's waits for a backend to leave pg_stat_activity once its
-// client's Terminate went, and for the server's log to hold a line the test's own statement wrote.
+// leftBound bounds the wait to see Append's backend waiting, the waits for a backend to leave
+// pg_stat_activity once its client's Terminate went, and for a statement to appear in the server's log.
 const leftBound = 10 * time.Second
 
 // leftServerPort is PostgreSQL 16's port, which names its unix socket in its directory:
@@ -74,8 +72,7 @@ fi
 initdb --pgdata=/tmp/data --username=postgres --auth=trust --encoding=UTF8 --no-sync >/dev/null
 exec postgres -D /tmp/data -c listen_addresses= -c unix_socket_directories=/server \
 	-c log_destination=jsonlog -c logging_collector=on -c log_directory=/server/log -c log_filename=server.log \
-	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error \
-	-c pg_textsearch.compress_segments=off`
+	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error`
 
 // The PgBouncer entries of the pooled run (startLeftServers), each to the server as its superuser,
 // postgres, so that a client of a pool may leave every entry and send SET SESSION AUTHORIZATION:
@@ -949,9 +946,9 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 }
 
 // heldAppend runs the client's Append to the session at path while the admin holds its row FOR
-// UPDATE for leftRowHold, and answers the application_name the watcher read in pg_stat_activity for
-// backend while it waited for that row, "" where it never saw it wait, or why the admin could not
-// hold the row.
+// UPDATE. It waits up to leftBound to see the backend wait and then holds the row for leftRowHold,
+// giving left timeouts time to act. It answers the application_name the watcher read while the
+// backend waited, "" where it never saw it wait, or why the admin could not hold the row.
 func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string, backend uint32, o *leftOutcome) (string, error) {
 	lock, err := r.admin.Begin(ctx)
 	if err != nil {
@@ -965,11 +962,11 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 		}
 		return "", fmt.Errorf("hold the session's row: %w", err)
 	}
-	held := time.Now()
 	done := make(chan error, 1)
 	go func() { done <- client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
 	shown := ""
-	for shown == "" && time.Since(held) < leftRowHold {
+	deadline := time.Now().Add(leftBound)
+	for shown == "" && time.Now().Before(deadline) {
 		var name string
 		var waiting bool
 		if err := r.watcher.QueryRow(ctx, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
@@ -979,7 +976,7 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	time.Sleep(time.Until(held.Add(leftRowHold)))
+	time.Sleep(leftRowHold)
 	if err := lock.Commit(ctx); err != nil {
 		_ = lock.Rollback(ctx)
 		return shown, fmt.Errorf("release the session's row: %w", err)
@@ -990,7 +987,7 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 		err = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
 	}
 	if o.ran("Append", err) != nil {
-		o.fail(condOperations, "Append while the admin held the row for %s = %v", leftRowHold, err)
+		o.fail(condOperations, "Append while the admin held the row for at least %s = %v", leftRowHold, err)
 	}
 	return shown, nil
 }
