@@ -3563,6 +3563,14 @@ func (m *Machine) settle(ctx context.Context) error {
 			}
 		}
 	}
+	// A refused leftEdits rewrite can leave the adoption's old id beside its carried commits.
+	// A completed rewrite rotates that id, so no prompt of this id carried the new sentence.
+	// Once the turn is over and no send or prompt is outstanding, take the task back under a
+	// new id: a result of its older text cannot tell the record the rewrite still owes.
+	if (m.claim.State == StateReady || m.claim.State == StateIdle) && m.send == nil && !m.awaitsResult() &&
+		m.restoredDoubtStands() && m.claim.LeftEdits.Tells() && m.claim.LeftEdits.Delivery == p.ID {
+		return m.takeBackPending(ctx, taskRead)
+	}
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending()
 	suspended := m.claim.State == StateSuspended && p.Phase != "" && m.claim.SuspendedBy.RetiresPhaseTask()
 	if !turnOver && !suspended {

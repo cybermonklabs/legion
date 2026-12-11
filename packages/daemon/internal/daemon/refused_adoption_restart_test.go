@@ -125,15 +125,12 @@ func storedClaimOf(t *testing.T, r *newsPathRig, token claim.Token) supervise.Cl
 	if !ok {
 		t.Fatalf("the rig's claim store is %T, want the daemon's", r.sup.deps.Store)
 	}
-	claims, err := st.Claims(r.ctx)
+	c, found, err := st.ReadClaim(r.ctx, token)
 	if err != nil {
-		t.Fatalf("read the stored claims: %v", err)
+		t.Fatalf("read the stored claim %s: %v", token, err)
 	}
-	for _, c := range claims {
-		if c.Token == token {
-			return c
-		}
+	if !found {
+		t.Fatalf("the store holds no claim %s", token)
 	}
-	t.Fatalf("the store holds no claim %s", token)
-	return supervise.Claim{}
+	return c
 }
