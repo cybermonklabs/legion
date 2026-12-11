@@ -8,7 +8,7 @@ body: |-
   with its real preview, missing-value handling, secret marking and only its existing
   credential-preview skips, and no publication stack or broader producer-state or key access
   replaces it; a future or unlisted read keeps that boundary, and a common store or a plain output
-  grants nothing. The read checks the resource's actual property: preview still performs it, and
+  grants nothing. Outside those skips, preview reads the resource's actual property, and
   only the update refuses a stale value until the producer applies. A separately reviewed stack
   reference is permitted within that boundary, with a required getter, and the section says how
   the dependent of a new producer previews and that a missing empty stack is a defect of the

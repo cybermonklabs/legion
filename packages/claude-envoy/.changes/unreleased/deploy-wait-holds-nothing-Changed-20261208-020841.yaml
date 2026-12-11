@@ -8,8 +8,8 @@ body: |-
   boundary, with its real preview, missing-value handling, secret marking and only its existing
   credential-preview skips, and add no publication stack or broader producer-state or key access;
   a future or unlisted read keeps that boundary, a common store or a plain output grants nothing,
-  and a separately reviewed stack reference is permitted within it. The read checks the actual
-  property: preview still performs it, and only the update refuses a stale value until the other
+  and a separately reviewed stack reference is permitted within it. Outside those skips, preview
+  reads the actual property, and only the update refuses a stale value until the other
   change applies. A real scoped read that fails preview on an absent resource keeps its red
   preview: the defect is recorded and investigated, with no link, hold or defect-closure gate;
   ordinary CI and merge rules apply, a preview that turns green once the other change deploys
