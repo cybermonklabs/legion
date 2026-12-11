@@ -246,6 +246,10 @@ type Store struct {
 	// KeyValueConfig allows the one only beside the other (the jetstream package's LimitMarkerTTL),
 	// and no row sets a marker TTL, so the row states it here and Config renders it.
 	AllowMsgTTL bool
+	// NoRollup makes a bucket refuse Nats-Rollup headers (allow_rollup_hdrs false). Its stream
+	// is created from Config rather than CreateKeyValue, which always allows roll-ups. A copied
+	// bucket cannot set it: envoy-infra buckets create uses CreateKeyValue.
+	NoRollup bool
 	// AllowAtomic is whether the row's stream, a bucket's or an object store's among them, takes
 	// atomic batch publishes (allow_atomic). nats.go v1.55.0's StreamConfig has no such field, so
 	// the row states it here and Config does not render it: each create of the store sends it
@@ -508,7 +512,7 @@ func (s Store) Config() nats.StreamConfig {
 	var config nats.StreamConfig
 	switch {
 	case s.Bucket != nil:
-		config = bucketStream(s.Bucket)
+		config = bucketStream(s.Bucket, s.NoRollup)
 	case s.ObjectStore != nil:
 		config = objectStoreStream(s.ObjectStore)
 	default:
@@ -556,8 +560,9 @@ type WireConfig struct {
 // (kv.go:422-534): one subject, $KV.<bucket>.>; its history, 1 when unset, as the per-subject
 // limit; its TTL as the age; its byte and value-size limits, -1 when unset; roll-ups and direct
 // gets allowed and deletes refused; a duplicate window of 2 minutes, or the TTL where that is
-// shorter; no message or consumer limit; and discard new.
-func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
+// shorter; no message or consumer limit; and discard new. noRollup instead refuses roll-up headers,
+// which requires creating the rendered stream rather than calling CreateKeyValue.
+func bucketStream(kv *nats.KeyValueConfig, noRollup bool) nats.StreamConfig {
 	history := int64(1)
 	if kv.History > 0 {
 		history = int64(kv.History)
@@ -587,7 +592,7 @@ func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
 		MaxMsgSize:        maxMsgSize,
 		Storage:           kv.Storage,
 		Replicas:          replicas,
-		AllowRollup:       true,
+		AllowRollup:       !noRollup,
 		DenyDelete:        true,
 		Duplicates:        duplicates,
 		MaxMsgs:           -1,

@@ -309,18 +309,76 @@ func TestEveryStoreDiscardsNewAndOnlyIntakesQueueStreamsHaveACountLimit(t *testi
 // interestStreams are the three streams the table declares with interest retention.
 var interestStreams = []string{topology.CIRevisionsStream, topology.IntakeDeliveriesStream, topology.IntakeCIPendingStream}
 
-// Only the three declared interest streams have interest retention; every other store keeps
-// limits retention.
-func TestOnlyTheDeclaredInterestStreamsHaveInterestRetention(t *testing.T) {
-	t.Parallel()
-	for _, store := range topology.Declared() {
+// workQueueStreams are the streams the table declares with work-queue retention. None are declared.
+var workQueueStreams = []string{}
+
+// retentionFaults names each row whose retention differs from its declared list: interest for
+// interestStreams, work-queue for workQueues, limits for every other row. A work-queue row declares
+// exactly one durable; its owner chooses its age.
+func retentionFaults(stores []topology.Store, workQueues []string) []string {
+	var found []string
+	for _, store := range stores {
 		want := nats.LimitsPolicy
 		if slices.Contains(interestStreams, store.Name()) {
 			want = nats.InterestPolicy
+		} else if slices.Contains(workQueues, store.Name()) {
+			want = nats.WorkQueuePolicy
 		}
 		if got := store.Config().Retention; got != want {
-			t.Errorf("%s has %s retention, want %s", store.Name(), got, want)
+			found = append(found, fmt.Sprintf("%s has %s retention, want %s", store.Name(), got, want))
 		}
+		if want == nats.WorkQueuePolicy {
+			if len(store.Consumers) != 1 {
+				found = append(found, fmt.Sprintf("%s declares %d consumers, want exactly one durable", store.Name(), len(store.Consumers)))
+			} else if store.Consumers[0].Config.Durable == "" {
+				found = append(found, store.Name()+" declares no durable name")
+			}
+		}
+	}
+	return found
+}
+
+// The table's retention follows its declared lists. Test profiles exercise a listed work-queue
+// row, an unlisted one, a listed limits row and a work-queue row with zero or two consumers.
+func TestOnlyTheDeclaredInterestStreamsHaveInterestRetention(t *testing.T) {
+	t.Parallel()
+	if found := retentionFaults(topology.Declared(), workQueueStreams); len(found) > 0 {
+		t.Fatalf("the rows break the retention rule: %v", found)
+	}
+	row := topology.Store{
+		Stream:    &nats.StreamConfig{Name: "WORK_QUEUE_PROFILE", Retention: nats.WorkQueuePolicy, MaxAge: time.Hour},
+		Consumers: []topology.Consumer{{Config: nats.ConsumerConfig{Durable: "work-queue-profile"}}},
+	}
+	listed := append(slices.Clone(workQueueStreams), row.Name())
+	for _, control := range []struct {
+		name      string
+		retention nats.RetentionPolicy
+		list      []string
+		consumers []topology.Consumer
+		wantFault bool
+	}{
+		{"listed work queue", nats.WorkQueuePolicy, listed, row.Consumers, false},
+		{"unlisted work queue", nats.WorkQueuePolicy, workQueueStreams, row.Consumers, true},
+		{"listed limits", nats.LimitsPolicy, listed, row.Consumers, true},
+		{"no consumer", nats.WorkQueuePolicy, listed, nil, true},
+		{"two consumers", nats.WorkQueuePolicy, listed, []topology.Consumer{
+			row.Consumers[0], {Config: nats.ConsumerConfig{Durable: "second"}},
+		}, true},
+		{"unnamed consumer", nats.WorkQueuePolicy, listed, []topology.Consumer{{}}, true},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			profile := row
+			stream := *row.Stream
+			stream.Retention = control.retention
+			profile.Stream, profile.Consumers = &stream, control.consumers
+			found := retentionFaults([]topology.Store{profile}, control.list)
+			if !control.wantFault && len(found) != 0 {
+				t.Fatalf("the valid work-queue profile failed: %v", found)
+			}
+			if control.wantFault && (len(found) != 1 || !strings.Contains(found[0], row.Name())) {
+				t.Fatalf("fault control: the rule names %v, want only %s", found, row.Name())
+			}
+		})
 	}
 }
 
@@ -1041,5 +1099,78 @@ func TestEveryDeclaredBucketKeepsOneRecordPerKey(t *testing.T) {
 	faulted[bucket].Bucket = &kept
 	if got, want := historyRows(faulted), []string{faulted[bucket].Name()}; !slices.Equal(got, want) {
 		t.Fatalf("fault control: with history 2 on %s the check names %v, want %v", faulted[bucket].Name(), got, want)
+	}
+}
+
+// copiedBucketFaults names a copied bucket whose row asks for settings CreateKeyValue cannot
+// express. The copied-bucket operator creates those buckets through that API.
+func copiedBucketFaults(stores []topology.Store) []string {
+	var found []string
+	for _, store := range stores {
+		if store.Bucket == nil || !slices.Contains(bus.CopiedBuckets(), store.Bucket.Bucket) {
+			continue
+		}
+		if store.AllowAtomic {
+			found = append(found, store.Name()+" declares allow_atomic")
+		}
+		if store.NoRollup {
+			found = append(found, store.Name()+" refuses allow_rollup_hdrs")
+		}
+	}
+	return found
+}
+
+// No copied bucket declares atomic publishes or refuses roll-ups: its create cannot send either.
+// Each setting on a copied test row fails alone; both on a non-copied test row are allowed.
+func TestCopiedBucketsDeclareOnlySettingsTheirCreateCanSend(t *testing.T) {
+	t.Parallel()
+	if found := copiedBucketFaults(topology.Declared()); len(found) > 0 {
+		t.Fatalf("copied buckets declare settings their create cannot send: %v", found)
+	}
+	copied := bus.CopiedBuckets()
+	if len(copied) == 0 {
+		t.Fatal("no copied bucket, so the controls would check nothing")
+	}
+	for _, control := range []struct {
+		field string
+		set   func(*topology.Store)
+	}{
+		{"allow_atomic", func(row *topology.Store) { row.AllowAtomic = true }},
+		{"allow_rollup_hdrs", func(row *topology.Store) { row.NoRollup = true }},
+	} {
+		rows := topology.Declared()
+		for i := range rows {
+			if rows[i].Bucket != nil && rows[i].Bucket.Bucket == copied[0] {
+				control.set(&rows[i])
+			}
+		}
+		if found := copiedBucketFaults(rows); len(found) != 1 ||
+			!strings.Contains(found[0], "KV_"+copied[0]) || !strings.Contains(found[0], control.field) {
+			t.Errorf("fault control: %s names %v, want the copied bucket alone", control.field, found)
+		}
+	}
+	profile := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: "not_copied_profile"}, AllowAtomic: true, NoRollup: true}
+	if found := copiedBucketFaults([]topology.Store{profile}); len(found) > 0 {
+		t.Fatalf("a non-copied test profile failed: %v", found)
+	}
+}
+
+// A bucket test profile allows roll-ups by default and refuses them when its row says NoRollup.
+// Its rendered create carries that choice, with every other stream setting unchanged.
+func TestABucketRowCanRefuseRollups(t *testing.T) {
+	t.Parallel()
+	row := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: "no_rollup_profile", MaxBytes: mib}}
+	plain := row.Config()
+	if !plain.AllowRollup {
+		t.Fatal("the default bucket refuses roll-ups")
+	}
+	row.NoRollup = true
+	rendered := row.Config()
+	if rendered.AllowRollup || row.CreateConfig().AllowRollup {
+		t.Fatal("a no-rollup bucket renders with allow_rollup_hdrs")
+	}
+	plain.AllowRollup = false
+	if !reflect.DeepEqual(plain, rendered) {
+		t.Fatalf("NoRollup changes another bucket setting: got %+v, want %+v", rendered, plain)
 	}
 }

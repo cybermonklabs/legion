@@ -206,6 +206,19 @@ This hub is one standalone server, so the apply makes every store at one copy.
 The programs read existing stores and never create them or raise their copies.
 They log `ENVOY_NATS_REPLICAS` as retired and ignore it.
 
+The topology table chooses retention by declared lists: interest retention for the interest list,
+work-queue retention for the work-queue list, and limits retention for every other store.
+A work-queue row declares exactly one durable and its owner states its age; no production row
+currently declares work-queue retention.
+A bucket's `bucketStream` rendering normally allows roll-ups (`allow_rollup_hdrs: true`).
+`topology.Store.NoRollup` instead declares `allow_rollup_hdrs: false`, which `topology apply`,
+`streams update` and `streamset.Ensure` create with one `STREAM.CREATE` of the rendered stream
+configuration rather than `CreateKeyValue`, which always enables roll-ups.
+Such a bucket still supports KV puts and gets but refuses `Nats-Rollup` publishes.
+No production row currently sets `NoRollup`, and copied buckets (`bus.CopiedBuckets()`) declare
+neither it nor `AllowAtomic`: their `envoy-infra buckets create` route uses `CreateKeyValue`,
+which cannot express either setting.
+
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and
 `envoy_dpop_proofs`, with `envoy_webhook_redelivery` for `DispatchPermissions` alone.

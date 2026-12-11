@@ -4972,6 +4972,21 @@ It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
 when no consumer wants it.
 
+The retention rule names the interest-retention streams and the work-queue streams separately;
+every other row uses limits retention.
+A work-queue row declares exactly one durable, and its owner states its age.
+The table currently declares no work-queue row.
+
+A bucket's rendered stream (`topology.Store.Config`, `bucketStream`) follows nats.go's
+`CreateKeyValue` defaults, including `allow_rollup_hdrs: true`.
+A bucket row with `NoRollup` instead renders `allow_rollup_hdrs: false`.
+Both `topology apply` and `streams update` create it with one `STREAM.CREATE` of that rendered
+configuration; `streamset.Ensure` does the same because `CreateKeyValue` always enables roll-ups.
+KV puts and gets still work, but a publish carrying `Nats-Rollup` is refused.
+Copied buckets (`bus.CopiedBuckets()`) declare neither `NoRollup` nor `AllowAtomic`:
+`envoy-infra buckets create` uses `CreateKeyValue`, which cannot express either setting.
+No production bucket row currently sets `NoRollup`.
+
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
   --token-file /var/run/secrets/topology/token --admit-wait 15m

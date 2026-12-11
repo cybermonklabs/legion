@@ -201,3 +201,39 @@ func TestEnsureMakesAndRaisesARowThatTakesAtomicPublishes(t *testing.T) {
 		})
 	}
 }
+
+// A no-rollup bucket test profile is made by one create of its rendered stream, not by
+// CreateKeyValue, which would enable roll-ups. A second ensure sends nothing; a raise keeps
+// roll-ups disabled. A deployed bucket allowing roll-ups still reports that mismatch as a stop.
+func TestEnsureMakesABucketThatRefusesRollups(t *testing.T) {
+	t.Parallel()
+	h := startEnsureHub(t)
+	store := topology.Store{
+		Bucket:   &nats.KeyValueConfig{Bucket: "no_rollup_profile", Storage: nats.FileStorage, MaxBytes: 1 << 20},
+		NoRollup: true,
+	}
+	row := streamset.Row(store, streamset.Settings{})
+	require.NoError(t, streamset.Ensure(testwait.Context(t), h.conn, h.js, row))
+	made := h.info(t, row.Name)
+	require.False(t, made.Config.AllowRollup, "Ensure enabled allow_rollup_hdrs")
+	sent := h.sent(t, row.Name)
+	require.Len(t, sent["CREATE"], 1, "the bucket was made other than by one create")
+	require.Empty(t, sent["UPDATE"], "the create needed an update to turn roll-ups off")
+	require.NoError(t, streamset.Ensure(testwait.Context(t), h.conn, h.js, row))
+	require.Empty(t, h.sent(t, row.Name), "a second ensure sent a create or update")
+
+	halved := made.Config
+	halved.MaxBytes /= 2
+	h.update(t, made.UpdateConfig(halved))
+	require.NoError(t, streamset.Ensure(testwait.Context(t), h.conn, h.js, row))
+	raised := h.info(t, row.Name)
+	require.Equal(t, row.Config.MaxBytes, raised.Config.MaxBytes)
+	require.False(t, raised.Config.AllowRollup, "the raise enabled allow_rollup_hdrs")
+
+	wrong := raised
+	wrong.Config.AllowRollup = true
+	drift := streamset.Drift(row, wrong)
+	require.Len(t, drift, 1)
+	require.Equal(t, "allow_rollup_hdrs", drift[0].Setting)
+	require.False(t, drift[0].Raise, "roll-up drift must remain a stop")
+}

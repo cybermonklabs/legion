@@ -614,13 +614,14 @@ func sourceNames(sources []*nats.StreamSource) []string {
 // declares among it, when the server has none, or raises the one it has: make and raise, nothing
 // else. Each create carries the row's allow_atomic (CreateConfig). The notification stream is made
 // under a fresh stream id (bus.StreamIDMetadataKey); a bucket no listener copies is made by
-// CreateBucket, or, when its row takes atomic batch publishes, which nats.go's bucket create cannot
-// send, by one create of its stream configuration, waited on as CreateBucket waits (makeBucket);
-// and any other stream by a create. For a store it found, or a bucket it has just made, it sends
-// one update of the deployed configuration, every other setting and its metadata kept, its
-// allow_msg_schedules and allow_atomic among them (Info.UpdateConfig), with each raise Drift finds
-// in its copies, its allow_atomic and its age, byte, message and per-subject message limits set to
-// the build's value, on every kind of store, and on the notification stream each raise
+// CreateBucket, or, when its row takes atomic batch publishes or refuses roll-ups, neither of which
+// nats.go's bucket create can express, by one create of its stream configuration, waited on as
+// CreateBucket waits (makeBucket); and any other stream by a create. For a store it found, or a
+// bucket it has just made, it sends one update of the deployed configuration, every other setting
+// and its metadata kept, its allow_msg_schedules and allow_atomic among them (Info.UpdateConfig),
+// with each raise Drift finds in its copies, its allow_atomic and its age, byte, message and
+// per-subject message limits set to the build's value, on every kind of store, and on the
+// notification stream each raise
 // notificationDrift finds as well: each subject the row declares that the stream lacks added, its
 // duplicate window and discard, its consumer cap and a stream id where it has none (raise). It
 // lowers no limit, and removes and replaces no subject: a caller that must not lower a store
@@ -774,11 +775,11 @@ func CreateBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 }
 
 // makeBucket makes stream, a declared bucket no listener copies, as Ensure does: by CreateBucket,
-// or, for a row that takes atomic batch publishes, by one create of its stream configuration
-// (CreateConfig) in place of nats.go's bucket create, which cannot send allow_atomic, sent and
-// waited on as CreateBucket sends and waits on its create.
+// or, for a row that takes atomic batch publishes or refuses roll-ups, by one create of its stream
+// configuration (CreateConfig) in place of nats.go's bucket create, which cannot express either,
+// sent and waited on as CreateBucket sends and waits on its create.
 func makeBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stream Stream) error {
-	if !stream.AllowAtomicPublish {
+	if !stream.AllowAtomicPublish && stream.Config.AllowRollup {
 		return CreateBucket(ctx, conn, js, *stream.Bucket)
 	}
 	return createBucket(ctx, conn, js, stream.Bucket.Bucket, func() error {
