@@ -25,12 +25,15 @@ import (
 // deletes Dispatch's durable and makes it again on one hub (remakeConsumer); forcedCycle is the one
 // cycle in which no member answers AddConsumer's read of the durable; remakeDecoy is the consumer
 // whose assignment that cycle holds on the meta leader; stepDownWait bounds each step-down request
-// that moves the durable's leadership off the meta leader, as testnats' readWait bounds a read.
+// that moves the durable's leadership off the meta leader, as testnats' readWait bounds a read;
+// unansweredWait is the longest the forced cycle's unanswered send may take: testnats' readWait
+// (10 s), which remakeConsumer gives each send, and 5 s for the scheduler.
 const (
-	remakeCycles = 200
-	forcedCycle  = 1
-	remakeDecoy  = "remake-decoy"
-	stepDownWait = 10 * time.Second
+	remakeCycles   = 200
+	forcedCycle    = 1
+	remakeDecoy    = "remake-decoy"
+	stepDownWait   = 10 * time.Second
+	unansweredWait = 15 * time.Second
 )
 
 // Dispatch's durable, deleted and made again 200 times on one three-member hub (remakeConsumer), is
@@ -52,10 +55,13 @@ const (
 // wait, it releases the hold, waits until every member has applied the meta group
 // (testnats.Cluster.AwaitMetaApplied) and gives remakeConsumer that send's error, naming the request
 // that drew no answer. The cycle then requires that request to be AddConsumer's read of the durable,
-// the one request with no answer, and the remake to have made the durable all the same.
+// the one request with no answer, its send to have ended within unansweredWait, and the remake to
+// have made the durable all the same.
 //
-// The control is testnats.AwaitReply without its second send: the forced cycle then fails once the
-// read's wait (testnats' readWait, 10 s) ends, naming the read of the durable that drew no answer.
+// The controls are testnats.AwaitReply without its second send, and remakeConsumer's AddConsumer
+// without its bound: the forced cycle then fails, the first once the read's wait (testnats'
+// readWait, 10 s) ends, the second once the read has waited past unansweredWait for the test's
+// deadline, each naming the read of the durable that drew no answer.
 func TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers(t *testing.T) {
 	// Not parallel: testnats.Hook installs the linked server's process-wide hook.
 	h := startHub(t)
@@ -182,7 +188,13 @@ func (a *unansweredRelease) AddConsumer(stream string, config *nats.ConsumerConf
 	}
 	subject := a.trace.pending()
 	a.unanswered = append(a.unanswered, subject)
-	a.t.Logf("AddConsumer's request %s drew no answer; its bounded wait ended after %s (%v); releasing the meta leader's apply", subject, time.Since(sent).Round(time.Millisecond), err)
+	waited := time.Since(sent)
+	if waited > unansweredWait {
+		a.hold.Release()
+		a.t.Fatalf("AddConsumer's request %s drew no answer and its send ended after %s, past %s: each send of the remake must wait testnats' readWait at most, not the test's deadline",
+			subject, waited.Round(time.Millisecond), unansweredWait)
+	}
+	a.t.Logf("AddConsumer's request %s drew no answer; its bounded wait ended after %s (%v); releasing the meta leader's apply", subject, waited.Round(time.Millisecond), err)
 	a.hold.Release()
 	a.cluster.AwaitMetaApplied(a.t)
 	return info, fmt.Errorf("%s drew no answer: %w", subject, err)
