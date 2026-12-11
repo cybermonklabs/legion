@@ -1,0 +1,57 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //bazel/postgres:server_test
+-----------------------------------------------------------------------------
+09:16:06.400756 Assigning port 37837 to @@//bazel/postgres:server
+09:16:06.400769 Assigning port 37837 to @@//bazel/postgres:server
+09:16:06.400781 Assigning port 37951 to @@//bazel/postgres:server_pg_stat
+09:16:06.400782 Assigning port 37951 to @@//bazel/postgres:server_pg_stat
+09:16:06.411183 Starting [38;5;99;1m@@//bazel/postgres:server[0m []
+09:16:06.411222 Starting [38;5;205;1m@@//bazel/postgres:server_pg_stat[0m [-c shared_preload_libraries=pg_stat_statements -c max_connections=200]
+09:16:06.411644 CMD Healthchecking [38;5;205;1m@@//bazel/postgres:server_pg_stat[0m (pid 28) : [38;5;205;1m@@//bazel/postgres:pg_ready[0m 37951 +postgres+postgresql_aarch64/bin/pg_isready
+09:16:06.411713 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 27) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 37837 +postgres+postgresql_aarch64/bin/pg_isready
+09:16:06.414713 [38;5;205;1m@@//bazel/postgres:server_pg_stat? [0m127.0.0.1:37951 - no response
+09:16:06.415145 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:37837 - no response
+09:16:06.615768 CMD Healthchecking [38;5;205;1m@@//bazel/postgres:server_pg_stat[0m (pid 28) : [38;5;205;1m@@//bazel/postgres:pg_ready[0m 37951 +postgres+postgresql_aarch64/bin/pg_isready
+09:16:06.615897 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 27) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 37837 +postgres+postgresql_aarch64/bin/pg_isready
+09:16:06.618839 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:37837 - no response
+09:16:06.618909 [38;5;205;1m@@//bazel/postgres:server_pg_stat? [0m127.0.0.1:37951 - no response
+09:16:06.820058 CMD Healthchecking [38;5;205;1m@@//bazel/postgres:server_pg_stat[0m (pid 28) : [38;5;205;1m@@//bazel/postgres:pg_ready[0m 37951 +postgres+postgresql_aarch64/bin/pg_isready
+09:16:06.820068 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 27) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 37837 +postgres+postgresql_aarch64/bin/pg_isready
+09:16:06.824836 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:37837 - accepting connections
+09:16:06.824855 [38;5;205;1m@@//bazel/postgres:server_pg_stat? [0m127.0.0.1:37951 - accepting connections
+09:16:06.826037 [38;5;205;1m@@//bazel/postgres:server_pg_stat[0m healthy!
+09:16:06.826085 [38;5;99;1m@@//bazel/postgres:server[0m healthy!
+
+Target                           Critical Path Contribution
+@@//bazel/postgres:server        414.886074ms
+
+09:16:06.826237 Executing test: /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/66/execroot/_main/bazel-out/aarch64-fastbuild/bin/bazel/postgres/server_test.runfiles/_main/bazel/postgres/server_test_run, 
+
+=== RUN   TestTheServerAcceptsBeforeTheTestStarts
+--- PASS: TestTheServerAcceptsBeforeTheTestStarts (0.01s)
+=== NAME  
+=== RUN   TestTheURLNamesTheAssignedPort
+--- PASS: TestTheURLNamesTheAssignedPort (0.00s)
+=== NAME  
+=== RUN   TestTheServerHasItsExtensions
+--- PASS: TestTheServerHasItsExtensions (0.02s)
+=== NAME  
+=== RUN   TestTheServerHasTheJobServicesSettings
+--- PASS: TestTheServerHasTheJobServicesSettings (0.02s)
+=== NAME  
+=== RUN   TestThePgStatServerPreloadsPgStatStatements
+--- PASS: TestThePgStatServerPreloadsPgStatStatements (0.01s)
+=== NAME  
+PASS
+09:16:06.893107 Test duration: 66.865515ms
+09:16:06.893153 Stopping [38;5;99;1m@@//bazel/postgres:server[0m
+09:16:06.893162 Sent SIGTERM to [38;5;99;1m@@//bazel/postgres:server[0m
+09:16:06.893164 Sent SIGTERM to [38;5;99;1m@@//bazel/postgres:server[0m, waiting for 10s to stop gracefully
+09:16:06.893176 Stopping [38;5;205;1m@@//bazel/postgres:server_pg_stat[0m
+09:16:06.893182 Sent SIGTERM to [38;5;205;1m@@//bazel/postgres:server_pg_stat[0m
+09:16:06.893184 Sent SIGTERM to [38;5;205;1m@@//bazel/postgres:server_pg_stat[0m, waiting for 10s to stop gracefully
+Target                                   User Time        System Time
+@@//bazel/postgres:server_pg_stat        213.421ms        111.132ms
+@@//bazel/postgres:server                235.448ms        131.451ms
+//bazel/postgres:server_test             11.974ms         2.545ms
+

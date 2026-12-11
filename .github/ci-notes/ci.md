@@ -222,7 +222,8 @@ The first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, ha
 `lint` and `priority-conflicts` run on every change.
 `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast jobs Bazel reaches, and the merge queue runs each reached job against the queue's base.
-The jobs only a pull request runs (`dispatch-browser-pr`, `changelog-fragments` and `bazel-disk-superseded`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
+The jobs that run on pull requests but never in the merge queue are `dispatch-browser-pr`, `changelog-fragments` and `bazel-disk-superseded` (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+`dispatch-browser-pr` also runs on scheduled main for its daily target pairs; `worker-image` runs in the queue alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 `ci-ok` fails when `changes` failed or reported `selector_failed=true`, or when a job `changes` selected did not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
@@ -483,6 +484,28 @@ before it skipped points at a missing dependency or `data` input in that target'
 What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
 while a scheduled run replaces none, and worker-image, which runs on a merge group's first attempt
 alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
+
+The API race suite also compares cache-enabled and fresh results inside those same scheduled jobs.
+Its normal `bazel-test` invocation reads the shared caches through the ordinary setup.
+At the same checkout, a second invocation runs each registered API target with `--nocache_test_results --noremote_accept_cached --noremote_upload_local_results`.
+The registration is the race step's `daily-suite: envoy-go-race-api` and explicit `daily-targets` list: `api_test`, `api_group1_test` and `api_group2_test`.
+The action intersects that registration with each leg's requested labels; it does not invent a changed-test selector.
+`daily-compare` is enabled only for a scheduled run on `refs/heads/main`.
+Another suite uses the same three action inputs to register its own targets; no new workflow or full-workflow rerun is required.
+
+`bazel-cache daily --cached-bep FILE --fresh-bep FILE --suite NAME --target LABEL --artifacts DIR` reads only those two BEP files, with `--target` repeatable.
+It reads no upload index, execution log, bucket or referenced test output.
+It compares target statuses and complete run/shard/attempt identities, fails on a mismatch naming the target, and refuses a fresh result reused locally or remotely.
+Missing, duplicate, incomplete or malformed evidence also fails the comparison.
+Each pair is retained as `DIR/NAME/<package>/<target>/{cached.json,fresh.json,comparison.json}`, including failures.
+The enclosing `bazel-bep-envoy-go-race-api-legs-<leg>` artifact holds those pairs under `daily/pairs`, the normal `bep.json`, and `daily/fresh-bep.json`.
+The upload runs even when either invocation or the comparison fails.
+The existing database-skip report continues to read the normal invocation's logs.
+
+The scheduled legs allow 180 minutes for the two existing 70-minute test bounds plus setup, comparison and artifacts.
+Pull requests and merge groups retain the 90-minute bound, race configuration and 1 GiB Bazel JVM.
+This adds one fresh invocation per API-bearing leg per day and no extra job.
+The comparison does not remove any target's `external` protection or change service lifecycle.
 
 Its hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
 one week before this trigger was added (`gh api
@@ -1236,8 +1259,8 @@ In that case, use `dispatch-browser / <job>` for those rows and keep `lane:dispa
 
 A pull request's run is a fast filter: the builds, the vets, the format, typecheck and lint
 checks, and the fast tests. The merge queue runs each job Bazel reaches from the queue's base, on
-the tree the change lands as, except dispatch-browser-pr, which runs on a pull request alone
-(below), so a slow test runs once, in the queue, and main stays green. The rule that sorts a job,
+the tree the change lands as, except dispatch-browser-pr, which runs on pull requests and scheduled main, never in the queue
+(below), so an ordinary change's slow test runs once, in the queue, and main stays green. The rule that sorts a job,
 read off its
 pull-request runs (attempt 1, every leg of the job that ran succeeded, a job's time from its first
 leg's start to its last leg's end; the numbers below are one day's):
@@ -1275,10 +1298,10 @@ dispatch-browser-pr is the one exception the rule names: at 14.2 minutes it is a
 and it stays on the pull request, since its rows tagged `@pr` are the ones a change to the
 dashboard is held to (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane).
 A job whose numbers cross the line moves class by the same rule. dispatch-browser-pr, the one job
-ci-ok reads as pull request only, runs on a pull request alone, and ci-ok accepts its skip in the
+ci-ok reads as pull request only, runs on pull requests and scheduled main, and ci-ok accepts its skip in the
 queue (.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if). worker-image runs in the
 queue alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only). The reference rows run in
-dispatch-browser-pr's legs and so on a pull request alone too, never in the queue, whose full lane
+dispatch-browser-pr's legs on pull requests and scheduled main, never in the queue, whose full lane
 already runs every row of them
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs).
 
@@ -2735,18 +2758,18 @@ They run in the shard legs of dispatch-browser-pr, after that lane's own rows, o
 one binaries job, one dashboard job and six runners serve both selections. The second selection is a Playwright run of its
 own, so its rows, its row lists and its blob report stay apart from the lane's. Its Bazel unit is
 `dispatch-browser-pr/references`, whose leg `<n>` runs `e2e_references_shard_<n>` in a step that
-follows the lane's own uploads, and the script clears what the lane's run left before it writes; its
-artifacts carry `references` after the caller's id
+follows the lane's own uploads.
+Each target owns a fresh runtime directory, file-store process and four stacks, so the reference target reads none of the primary target's live store or logs.
+Its artifacts carry `references` after the caller's id
 (`dispatch-browser-pr-references-blob-shard-<n>-<attempt>` and the like), which the lane's merge job's
-pattern `dispatch-browser-pr-blob-*` matches none of; and its stacks make their buckets under their
-own prefix (`dispatch-e2e-files-references-worker-<n>`), since each stack PUTs its bucket
-(packages/dispatch/e2e/harness-pool.ts) and the lane's four are in the store already. The run starts
-its own four stacks, which took 13 to 17 s on a leg.
+pattern `dispatch-browser-pr-blob-*` matches none of.
+The reference stacks keep their existing bucket names, `dispatch-e2e-files-references-worker-<n>`, in their own store (packages/dispatch/e2e/harness-pool.ts).
+The four-stack startup measurement was 13 to 17 s on a leg.
 
 What it costs: as a step of the pull-request legs, 64 to 92 s a leg over 18 legs (p90 90 s; 502 s
 in all in one run), with the merge job of their own below.
 
-Outside ci-ok on purpose. A red reference row fails its step, which carries `continue-on-error`, so
+Outside ci-ok on ordinary pull requests. A red reference row fails its step, which carries `continue-on-error`, so
 the leg, the shard job and the lane's merge job read nothing of it. `merge-references`, a job of
 dispatch-browser.yaml beside the lane's merge job, merges these rows' blob reports alone and reads
 them as the lane's merge job reads its own (without the reading of the legs that did not succeed,
@@ -2759,6 +2782,8 @@ rows to no check that gates. A red here does not block a merge: it is a reading 
 the reviewer of the pull request. What gates these rows is the merge queue: every merge group whose
 change reaches them runs the dispatch-browser job on the full lane, whose shard targets read the
 same `:e2e_data` and which holds every one of them, and ci-ok needs that job.
+Scheduled main also runs `dispatch-browser-pr`, alongside the full caller, to give all eighteen shard targets their own matching daily pairs.
+Reference execution and output-restoration failures are not ignored on that scheduled guard.
 
 Which changes start them. The unit's targets read what the lane's own do: every lane's shard
 targets name `:e2e_data` (packages/dispatch/BUILD.bazel), and `bazel query 'deps(//packages/dispatch:e2e_references_shard_1)
@@ -2770,17 +2795,20 @@ which would be a selector the router does not have. A list of the files they rea
 which Bazel holds to the sources (`packages/dispatch/web/src/features/refs/surface-lists.test.ts`
 holds each covered writing box's file to it, and the spec files the arm names to files that exist).
 
-Pull requests alone, and not beside the full lane: dispatch-browser-pr runs on a pull request alone,
-the merge queue's full lane holds these rows already, and a pull request that selects the full lane
+Ordinary changes run the pull-request lane apart from the full lane: the merge queue's full lane holds these rows already, and a pull request that selects the full lane
 (`lane:dispatch_browser`) runs it in place of the pull-request lane
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane), whose `chromium` project
 holds every one of them.
+Scheduled main runs both callers for the daily comparison.
 
-Budget. Both lanes share the shard job's 56-minute ceiling: the full lane's browser step carries 34, and
+Budget. On ordinary runs both lanes share the shard job's 56-minute ceiling: the full lane's browser step carries 34, and
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
 (.github/ci-notes/dispatch-browser.md#bazel-budgets has the sum).
-The full lane's documented sum is 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's sum is 39 minutes 26 seconds.
+The historical full-lane sum was 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's was 39 minutes 26 seconds.
+Those figures predate target-owned store preparation and cleanup inside the browser step and the full lane's separate historical-artifact download, which has a 120 s bound.
+Scheduled main doubles the browser step guards to 68, 28 and 6 minutes; the full shard job allows 90 minutes and the pull-request shard job keeps 56.
+These guards are not new runtime measurements.
 `merge-references` carries `timeout-minutes: 5`.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
@@ -3353,8 +3381,8 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-Of this lane's jobs, envoy-go-race-api alone installs Bun: the API's
-TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
+Of this lane's jobs, envoy-go-race-api alone runs Bun: `api_test` declares `tools = ["bun", "bun_checkout", "go"]`
+so TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
 Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
 browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
 in the test process (internal/testnats), so no job here needs a container runtime of its own.

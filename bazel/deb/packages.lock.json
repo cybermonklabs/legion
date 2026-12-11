@@ -1,0 +1,47 @@
+{
+  "comment": "PostgreSQL 18 clients and their matching libpq, for Ubuntu 24.04 on both CI architectures. Each fallback must serve the same SHA-256. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
+  "packages": {
+    "postgresql": {
+      "amd64": [
+        {
+          "name": "postgresql-client-18",
+          "version": "18.7-1.pgdg24.04+5",
+          "urls": [
+            "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-client-18_18.7-1.pgdg24.04+5_amd64.deb",
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-client-18_18.7-1.pgdg24.04+5_amd64.deb"
+          ],
+          "sha256": "15d01aed36b9faf84765e113cc658e24aa5b8ec47ec7d012b49d0564f1993679"
+        },
+        {
+          "name": "libpq5",
+          "version": "18.7-1.pgdg24.04+2",
+          "urls": [
+            "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/libpq5_18.7-1.pgdg24.04+2_amd64.deb",
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/libpq5_18.7-1.pgdg24.04+2_amd64.deb"
+          ],
+          "sha256": "c982d16d81c3dacba5b85797af37c5e6b34a73e20ddbbf41a61098276db53a3d"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "postgresql-client-18",
+          "version": "18.7-1.pgdg24.04+5",
+          "urls": [
+            "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-client-18_18.7-1.pgdg24.04+5_arm64.deb",
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-client-18_18.7-1.pgdg24.04+5_arm64.deb"
+          ],
+          "sha256": "ccf3562f4dcee98b6d162286801446927d93cb230303310499570f6f9f5fc22b"
+        },
+        {
+          "name": "libpq5",
+          "version": "18.7-1.pgdg24.04+2",
+          "urls": [
+            "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/libpq5_18.7-1.pgdg24.04+2_arm64.deb",
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/libpq5_18.7-1.pgdg24.04+2_arm64.deb"
+          ],
+          "sha256": "e353458aa40b7c3dfa70b907941213555b5956f4af0e2d043a6a7213f218729d"
+        }
+      ]
+    }
+  }
+}

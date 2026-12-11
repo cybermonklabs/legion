@@ -21,6 +21,11 @@ description: >-
   request, and ci.yaml's bazel-disk-superseded deletes the entries its newer saves supersede.
   Forks and merge groups restore only. Bazel still runs on every invocation and decides which
   builds and sandboxed test results have matching inputs; external tests always execute.
+  It also exports versioned input identities: LEGION_RUNNER_TOOLS hashes the actual
+  runner executables, their loader-resolved libraries, Git helpers and templates,
+  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS start empty and
+  bazel-test replaces them with the effective services of its caller. Connection
+  addresses never identify a service, and these keys grant no cache eligibility.
 inputs:
   job:
     description: >-
@@ -134,6 +139,7 @@ runs:
           chmod +x "$bin/bazel-diff"
         fi
         echo "$bin" >> "$GITHUB_PATH"
+        python3 "$GITHUB_ACTION_PATH/runtime_inputs.py" runner >> "$GITHUB_ENV"
         # The caches every Bazel command of this job reads: `common` applies an option to each
         # command that takes it (Bazel 8), so a query uses the repository cache and a test the disk
         # cache as well. Under /tmp, not $RUNNER_TEMP: the runner gives a container job's steps

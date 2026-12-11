@@ -1,0 +1,20 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load(":defs.bzl", "go_sdk_tool")
+
+# Selected only by a suite's own --run_under flag.
+sh_binary(
+    name = "with_tools",
+    srcs = ["with-tools.sh"],
+    visibility = ["//visibility:public"],
+)
+
+go_sdk_tool(
+    name = "go",
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

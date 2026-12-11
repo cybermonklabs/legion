@@ -23,6 +23,7 @@ go_library(
         "sent.go",
         "server_template.go",
         "storetest.go",
+        "timing.go",
         "traced.go",
         "xidwindow.go",
         "xidwindow_gaps.go",

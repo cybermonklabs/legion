@@ -52,14 +52,11 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['legs'] }}
-    # The step's --test_timeout=4200, 70 minutes, must fire before the runner cancels the job, so
-    # a hung test prints the dump that names it: about 1 minute of setup, up to 5 minutes to
-    # compile the race binaries, then the step's own 70 minutes and the connections report's own
-    # 1, which is 77, and 82 in the leg that runs api_group2_test, with its PostgreSQL client
-    # install's own 5, under the job's 90. 70 minutes is twice the longest measured run: the
-    # package took 32.6 minutes under the race detector on a dev box, and this job took 32
-    # minutes 48 seconds, past the 30 minutes it had.
-    timeout-minutes: 90
+    # Each invocation keeps its 70-minute test bound and the 1 GiB Bazel JVM.
+    # Scheduled main runs both invocations at this checkout: 140 minutes of tests,
+    # plus setup, compilation, comparison and artifact retention within 180.
+    # Ordinary pull requests and merge groups keep their existing 90-minute bound.
+    timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 180 || 90 }}
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -78,7 +75,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 90 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 180 || 90 }} # the job's timeout-minutes, for gh-read.sh
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The broker's store, which the package's contract tests open (brokerstoretest.Open in
       # internal/dispatch/api/contract_test.go) and skip without; a skip is a pass, so without this
@@ -111,10 +108,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
-      # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun
-      # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go), and fails without it.
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -130,64 +123,6 @@ jobs:
         with:
           job: envoy-go-race-api
           export-go-env: 'true'
-      - name: List the leg's targets
-        id: leg
-        uses: ./.github/actions/bazel-test
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: envoy-go-race-api
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: legs
-          leg: ${{ matrix.leg }}
-          list-only: 'true'
-      # internal/dispatch/api's TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce dumps a
-      # database of the service with pg_dump -Fc and restores it with pg_restore, and fails where
-      # neither PATH nor a /usr/lib/postgresql/<major>/bin directory gives both of the service's
-      # major or later, since pg_dump N dumps servers up to N
-      # (packages/envoy/deploy/scripts/autodeploy.sh). The service is PostgreSQL 18 (the pgvector
-      # row of .github/ci-images.yaml), and the runner image's own client is older: PATH gives
-      # pg_dump 16 after postgresql-client-18 installs, since postgresql-common's pg_wrapper,
-      # which /usr/bin/pg_dump is, runs the image's own client 16. So this installs
-      # postgresql-client-18 from apt.postgresql.org as daemon-go-race-rest's step for its unit
-      # daemon-go/race installs postgresql-18 (.github/workflows/ci-job-daemon-go.yaml): it holds
-      # apt.postgresql.org's signing key to the SHA-256 the worker image pins, read from
-      # `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, before apt reads one index
-      # that key signs, and writes the source list itself. The test takes the two from
-      # /usr/lib/postgresql/18/bin where PATH's are older (requireR3RestoreTools), so the check
-      # that the pg_dump and pg_restore there each print 18 is the step's verdict that the test
-      # runs those; the step sets nothing a later step inherits. The test is api_group2_test's,
-      # whose group of packages/envoy/internal/dispatch/api/test_groups.bzl (GROUPS[1]) holds it
-      # beside the comment that names this step there. The first job deals the reached targets
-      # out to the legs, so which leg runs that target depends on the change: the step runs where
-      # the list above holds it, the one leg whose tests need the client. Its 5-minute bound holds
-      # the key's fetch, the update and the install.
-      - name: Install the PostgreSQL 18 client (the API's restore test)
-        if: contains(fromJSON(steps.leg.outputs.labels), '//packages/envoy/internal/dispatch/api:api_group2_test')
-        timeout-minutes: 5
-        run: |
-          dockerfile=packages/daemon/docker/worker.Dockerfile
-          sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
-          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error file=$dockerfile::$dockerfile holds no ARG PGDG_KEY_SHA256=<64 hex>, the SHA-256 of apt.postgresql.org's signing key (it read '$sha256')" >&2
-            exit 1
-          fi
-          sudo install -d -m 0755 /etc/apt/keyrings
-          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
-            echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
-            exit 1
-          fi
-          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-client-18
-          for tool in pg_dump pg_restore; do
-            version=$("/usr/lib/postgresql/18/bin/$tool" --version)
-            echo "$version"
-            if ! [[ $version =~ \(PostgreSQL\)\ 18\. ]]; then
-              echo "::error::/usr/lib/postgresql/18/bin/$tool is '$version', not 18, the major of the service the API's restore test dumps" >&2
-              exit 1
-            fi
-          done
       # The package's tests run 8 at once (apiTestParallelism, server_test.go), each with a
       # database and pools of its own, so this samples the service's connections every 2 s while
       # the next step runs and the step after it prints the peak against max_connections: a change
@@ -211,7 +146,13 @@ jobs:
           unit: legs
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=4200
+          flags: --config=race --test_timeout=4200 --run_under=//bazel/tools:with_tools
+          daily-compare: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+          daily-suite: envoy-go-race-api
+          daily-targets: >-
+            //packages/envoy/internal/dispatch/api:api_test
+            //packages/envoy/internal/dispatch/api:api_group1_test
+            //packages/envoy/internal/dispatch/api:api_group2_test
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
