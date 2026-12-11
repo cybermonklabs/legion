@@ -338,7 +338,7 @@ func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 // that ran no prompt of the daemon's is judged from its report, as a prompt's turn is from its
 // result (supervise's turnOutcome): a refusal whose status cannot clear fails the claim at once,
 // and so does one the producer classed as OpenAI's cyber-policy refusal (`code`), whatever its
-// status. The answer says what the run now is and whether this report failed the claim.
+// status. The answer is {refusedRun, failed}: the run now and whether this report failed the claim.
 //
 // The caller is the claim's, proved one of two ways. An Oh My Pi session's pi-legion holds the
 // registration's secret and names the claim with it, as the ready and the exit do. The Claude
@@ -397,7 +397,12 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 		HTTPStatus: status, Unprompted: req.Unprompted, Code: code,
 	})
 	if err != nil {
-		s.claimFailure(w, r, "turn outcome", token, err)
+		var refused *supervise.RefusedError
+		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
+			s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim is retired; the report was not recorded")
+		} else {
+			s.claimFailure(w, r, "turn outcome", token, err)
+		}
 		return
 	}
 	s.writeAnswer(w, r, AnswerTurnOutcome, http.StatusOK, claim.TurnOutcomeResponse{RefusedRun: answer.RefusedRun, Failed: answer.Failed})
