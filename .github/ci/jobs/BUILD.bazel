@@ -938,9 +938,10 @@ job_steps_test(
     ],
 )
 
-# envoy-infra-go: .github/workflows/ci-job-envoy-infra-go.yaml. The live and writer-hold units
-# run through bazel-test. The three forced-order steps use the host go under the root workspace;
-# their Go sources are held by //packages/envoy:writer_hold_proof_go_srcs.
+# envoy-infra-go: .github/workflows/ci-job-envoy-infra-go.yaml. The live unit runs through
+# bazel-test; the writer-hold and runtime-exclusion proof steps run their targets directly and
+# whole. The three forced-order steps use the host go under the root workspace; their Go sources
+# are held by //packages/envoy:writer_hold_proof_go_srcs.
 job_steps_test(
     name = "envoy-infra-go_steps",
     data = [
