@@ -116,7 +116,10 @@ func (p *releasedDaemon) writeGateDocuments() {
 }
 
 // startBase runs the archived executable with the same daemon database the new build can open
-// after it stops. An isolated tmux server runs the repository's OMP stand-in, not a model.
+// after it stops. An isolated tmux server runs the repository's OMP stand-in, not a model. The
+// stand-in's wrapper answers `--help` with a flags table that defines --resume-in-cwd, which the
+// boot gate of an executable that resumes with it reads (checkPaneResumeInCWD): the stand-in
+// takes the flag on every resume and ignores it. An executable that predates the gate never asks.
 func (p *releasedDaemon) startBase(r *personHandoverRig) func() {
 	t := p.t
 	home := shortTempDir(t)
@@ -143,6 +146,10 @@ func (p *releasedDaemon) startBase(r *personHandoverRig) func() {
 	if err := execfile.Write(wrapper, []byte(`#!/bin/sh
 if [ "$1" = models ]; then
   printf '%s\n' LEGION_PLUGIN_LOADED=yes "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" LEGION_PLUGIN_ENVOY_INTERFACE=1 LEGION_ENVOY_INTERFACE=1 "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" LEGION_PROMPT_AGENTS=resolved LEGION_AGENT_MODELS=resolved LEGION_PROMPT_SKILLS=resolved >&2
+  exit 0
+fi
+if [ "$1" = --help ]; then
+  printf '%s\n' '      --resume-in-cwd  Resume in the current working directory'
   exit 0
 fi
 export LEGION_STANDIN_PLUGIN_CONTRACT=`+p.baseContract+`
