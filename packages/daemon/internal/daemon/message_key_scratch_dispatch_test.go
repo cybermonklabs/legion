@@ -30,17 +30,30 @@ import (
 // messageKeyTransport hides the message event until a retry reaches Dispatch. It drops the first
 // committed post's reply when drop is set, while retaining the real server's replay header.
 type messageKeyTransport struct {
-	base     http.RoundTripper
-	mu       sync.Mutex
-	keys     []string
-	bodies   []string
-	statuses []int
-	codes    []string
-	replayed []string
-	drop     bool
+	base            http.RoundTripper
+	mu              sync.Mutex
+	keys            []string
+	bodies          []string
+	statuses        []int
+	codes           []string
+	replayed        []string
+	drop            bool
+	refuseArtifact  bool
+	artifactRefused bool
 }
 
 func (p *messageKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/artifacts") {
+		p.mu.Lock()
+		refuse := p.refuseArtifact && len(p.keys) == 1
+		if refuse {
+			p.artifactRefused = true
+		}
+		p.mu.Unlock()
+		if refuse {
+			return &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"code":"CAP_EXCEEDED","error":"test refusal"}`)), Request: req}, nil
+		}
+	}
 	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/events") && req.URL.Query().Get("order") == "desc" {
 		p.mu.Lock()
 		hide := len(p.keys) < 2
@@ -341,13 +354,12 @@ func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
 	issue := createScratchDispatchIssue(t, base)
 	now := time.Now().UTC()
 	row := record.OutboxRow{ID: 42, Issue: issue, Kind: record.OutboxKindDispatchMessage, CreatedAt: now}
-	transport := &messageKeyTransport{base: dispatch.BearerTransport(token, nil), drop: true}
-	runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(base, transport)}
-	payload := record.MessagePost{Body: "Original message."}
+	transport := &messageKeyTransport{base: dispatch.BearerTransport(token, nil), drop: true, refuseArtifact: true}
+	runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(base, transport), log: quietLogger()}
+	payload := record.MessagePost{Body: "Original message.", Artifact: &record.MessageArtifact{Name: "full-list", Content: "A full list."}}
 	if err := runner.message(context.Background(), row, payload); err == nil {
 		t.Fatal("the first reply was not dropped")
 	}
-	payload.Body += "\n\nDispatch refused the linked document."
 	err := runner.message(context.Background(), row, payload)
 	if err == nil || !strings.Contains(err.Error(), "KEY_REUSED") || permanentRefusal(row, err) {
 		t.Fatalf("KEY_REUSED must leave the row retryable, got %v", err)
@@ -357,6 +369,9 @@ func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
 	}
 	transport.mu.Lock()
 	defer transport.mu.Unlock()
+	if !transport.artifactRefused {
+		t.Fatal("the retry did not meet the artifact read refusal")
+	}
 	if len(transport.keys) != 2 || transport.keys[0] != transport.keys[1] || transport.keys[0] != "legion-LEGION-outbox-42" || transport.bodies[0] == transport.bodies[1] {
 		t.Fatalf("posts: keys=%q bodies=%q; want two different bodies under the same key", transport.keys, transport.bodies)
 	}
