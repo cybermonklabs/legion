@@ -3610,10 +3610,11 @@ func envelopeSize(msg *nats.Msg) int {
 }
 
 // TooLargeToPublish returns ErrTooLarge when the message a publish of item on its own topic sends
-// is past the server's max payload, and nil when it fits or that limit cannot be read. That
-// message is the envelope as the publish encodes it, with the Nats-Msg-Id header a stored publish
-// carries where the envelope earns one (publishJetStream), measured as envelopeSize measures a
-// send, so the refusal names the size the send's own check names. It sends nothing.
+// is past both the cached limit and the server's max payload, and nil when it fits either or the
+// server's limit cannot be read. That message is the envelope as the publish encodes it, with the
+// Nats-Msg-Id header a stored publish carries where the envelope earns one (publishJetStream),
+// measured as envelopeSize measures a send, so the refusal names the size the send's own check
+// names. It sends nothing.
 //
 // The last limit the client observed (maxPayload) is a prefilter read with no lock: while no limit
 // is known, or when the message fits that limit, the check reads nothing more and returns nil.

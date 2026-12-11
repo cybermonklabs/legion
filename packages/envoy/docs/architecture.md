@@ -223,9 +223,9 @@ attempt:
 
 After local validation and authorization, both routes measure the route-built envelope's encoded JSON, with the `Nats-Msg-Id` header a stored publish carries where the envelope earns one, against the server's max payload (`bus.Client.TooLargeToPublish`).
 The last limit their bus client observed is only a prefilter: an envelope within it, or any envelope while no limit is known yet, is not refused there.
-An envelope past that cached limit is refused only when a read of the advertised limit of the connection the client is connected over answers within the route's deadline and finds it past that limit, which the `413` names.
-That read waits for nats.go's connection lock, and once the deadline has passed it still waits up to `ConnLockWait` (100 ms), so a free lock answers even a request whose deadline has expired.
-A cache left too low by a reconnect or an INFO update, a read that does not answer because a reconnect or a write holds the lock, and a client with no connected connection refuse nothing there; the route goes on to its usual answers.
+An envelope past that cached limit is refused only when a read of the advertised limit of the connection the client is connected over answers and finds it past that limit, which the `413` names.
+That read waits for nats.go's connection lock until the route's deadline, or until `ConnLockWait` (100 ms) after it starts when that comes later, so a free lock answers even a request whose deadline has expired.
+A cached limit refuses nothing by itself; a cache left too low by a reconnect or an INFO update, a read that does not answer because a reconnect or a write holds the lock, and a client with no connected connection give no `413` there, and the route goes on to its usual answers.
 The check sends nothing, and an envelope it refuses is refused before the sender limit or any bus request.
 On the publish route, it follows arming the bus-work budget, whose deadline bounds its read, and precedes reading the deployed stream's subjects.
 It measures only the envelope built so far, not the sender stamp or a keep's headers added later; the size check before each send (`checkEnvelopePayload`) still refuses what crosses the limit with them, and what the early check let through.

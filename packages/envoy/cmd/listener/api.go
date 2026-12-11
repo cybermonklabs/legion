@@ -1819,7 +1819,8 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// stamp's read and the publish take this deadline from the caller's own context, so this
 		// route too answers a bus it cannot reach rather than spend the caller's attempt; a role
 		// send takes its own. It is armed before the size check, so that check's read of the
-		// connection's limit waits on nats.go's lock no longer than the route's deadline.
+		// connection's limit waits on nats.go's lock until the route's deadline, or until
+		// bus.ConnLockWait after the read starts when that comes later.
 		budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)

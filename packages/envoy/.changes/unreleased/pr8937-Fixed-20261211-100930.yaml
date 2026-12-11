@@ -1,5 +1,5 @@
 kind: Fixed
-body: Listener send and publish requests whose encoded envelope exceeds the payload limit their NATS connection advertises receive 413 before bus requests or sender charging, including when the request deadline has expired. A stale cached limit, or a limit read that does not answer, gives no early 413. The final publish still checks bytes added by sender enrichment and headers.
+body: Listener send and publish requests whose encoded envelope is past both the cached NATS payload limit and the limit their connection advertises receive 413 before bus requests or sender charging, including when the request deadline has expired. The cached limit alone refuses nothing, an envelope within it is checked only before its send, and a limit read that does not answer gives no early 413. The final publish still checks bytes added by sender enrichment and headers.
 time: 2026-12-11T10:09:30Z
 custom:
     Issue: pr8937
