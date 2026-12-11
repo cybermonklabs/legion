@@ -1838,7 +1838,7 @@ func (a *Attributor) oweWindowReads(ctx context.Context, db refs.Execer, repo st
 }
 
 // leaveUnreadIfOvertaken judges a refresh's pull request again once its write is in, from the
-// facts its read of GitHub had and the database as it stands now (headAttribution, the rule the
+// facts its read of GitHub had and the database at the recheck (headAttribution, the rule the
 // read's own attribution ran), and leaves the row unread where that answer differs from the one
 // the write stored: something the attribution reads from Dispatch, an issue's links most often,
 // changed between the read's attribution and its write. That change's own mark can find the row
@@ -1851,8 +1851,15 @@ func (a *Attributor) oweWindowReads(ctx context.Context, db refs.Execer, repo st
 // the next read, which reads every source again, the commit messages included where the new
 // answer wants them. A check that fails leaves the row unread too, since what it would have found
 // is unknown. The check logs nothing: the read's own attribution logged what it passed over.
+//
+// A refused commit read is also applied to the recheck while commits could still decide, so a
+// provisional title or body mention alone does not overtake the write. A source above commit
+// trailers that names an issue can still overtake that refused read.
 func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Pool, read *headRead) error {
 	again, err := a.headAttribution(ctx, silentLog, pool, read.facts, read.headRepo)
+	if read.commitReadRefused && again.commitMessagesCanDecide() {
+		again.refuseCommitRead()
+	}
 	if err == nil && sameText(again.issueKey, read.head.IssueKey) && again.source == read.head.AttributionSource {
 		return nil
 	}
@@ -1939,16 +1946,29 @@ func headInOwnRepository(repoFull, headRepo string) bool {
 // is a branch of the pull request's own repository. complete says the attempt read enough to
 // decide, and is the write's leave to replace a stored attribution: a missing head repository or
 // a refused commit read makes the attempt incomplete, which adds no issue and deletes none
-// (UpsertPullRequestHead).
+// (UpsertPullRequestHead). commitReadRefused says the commit read was wanted and GitHub refused
+// it, which a successful read of a pull request with no commits does not say.
 type headAttributionResult struct {
-	issueKey *string
-	source   string
-	reason   string
-	rank     int
-	named    bool
-	messages []string
-	ownHead  bool
-	complete bool
+	issueKey          *string
+	source            string
+	reason            string
+	rank              int
+	named             bool
+	messages          []string
+	ownHead           bool
+	complete          bool
+	commitReadRefused bool
+}
+
+// commitMessagesCanDecide reports whether reading commit trailers could change the answer.
+func (r *headAttributionResult) commitMessagesCanDecide() bool {
+	return r.ownHead && !(r.named && r.rank < rankCommitTrailer)
+}
+
+// refuseCommitRead keeps an unread commit trailer from being replaced by a weaker mention.
+func (r *headAttributionResult) refuseCommitRead() {
+	r.issueKey, r.source, r.complete = nil, string(sourceNone), false
+	r.commitReadRefused = true
 }
 
 // headAttribution resolves the issue a pull request belongs to from what GitHub said about it,
@@ -2038,12 +2058,13 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // head is not this repository's is not read at all: it attributes nobody whatever its commits
 // say, which is headAttribution's own ownHead and not a second test here.
 //
-// A read the App refuses leaves the attribution weaker than it could be, so the answer is not
-// complete: the caller's write adds no issue, deletes none (UpsertPullRequestHead), and leaves
-// the row unread where the caller carries no read time, for the reconcile to read again. A rate
-// limit is returned rather than swallowed: the reconcile's refresh stops its batch on it, and the
-// intake writes the envelope's row incomplete (recordPullRequestHead), so no caller persists a
-// weaker attribution and then stamps the row read. The read given up is noted on the attempt ctx
+// A commit read the App refuses answers nobody with source "none", incomplete and marked as
+// refused so leaveUnreadIfOvertaken applies the same rule. The caller's write adds no issue,
+// deletes none (UpsertPullRequestHead), and leaves the row unread where the caller carries no
+// read time, for the reconcile to read again. A rate limit is returned rather than swallowed:
+// the reconcile's refresh stops its batch on it, and the intake writes the envelope's row
+// incomplete (recordPullRequestHead), so no caller persists a weaker attribution and then stamps
+// the row read. The read given up is noted on the attempt ctx
 // carries (githubreads), which only the reconcile's leased pass carries: the intakes and the
 // results routes call this too, and their contexts carry none, so the note changes nothing there.
 //
@@ -2053,7 +2074,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // tries on waits, the caller's clock (readGitHubPage).
 func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), facts attributionFacts, headRepo string, number int) (headAttributionResult, error) {
 	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
-	if err != nil || attributed.named && attributed.rank < rankCommitTrailer || !attributed.ownHead {
+	if err != nil || !attributed.commitMessagesCanDecide() {
 		return attributed, err
 	}
 	owner, repo, err := refs.SplitGitHubRepo(facts.Repo)
@@ -2068,7 +2089,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		logger.Debug("dispatch delivery: a pull request head is attributed without its commit messages",
 			"repo", facts.Repo, "number", number, "error", readErr)
 		githubreads.NoteFailuref(ctx, "attribute the head of %s PR #%d without its commit messages: %w", facts.Repo, number, readErr)
-		attributed.issueKey, attributed.source, attributed.complete = nil, string(sourceNone), false
+		attributed.refuseCommitRead()
 		return attributed, nil
 	}
 	facts.CommitMessages = read
@@ -2157,10 +2178,11 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 //
 // Once the row is written, the pull request is judged again from the same read
 // (leaveUnreadIfOvertaken), and the row is left unread where a change in Dispatch, such as a
-// link, overtook the read's attribution, so the next read applies it. Its reads wait between
-// their tries on the real clock (readGitHubPage), as the results route that calls it needs; the
-// reconcile's own refresh and the merge window reconcile's head reads wait on that reconcile's
-// clock (refreshPullRequestHead).
+// link, overtook the read's attribution, so the next read applies it. A refused commit read stays
+// refused in this check while commits could still decide, so a provisional title or body mention
+// does not force another read. Its reads wait between their tries on the real clock
+// (readGitHubPage), as the results route that calls it needs; the reconcile's own refresh and the
+// merge window reconcile's head reads wait on that reconcile's clock (refreshPullRequestHead).
 func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
@@ -2250,9 +2272,10 @@ func (a *Attributor) freshPullRequestHead(
 // headRead holds the row from one GitHub read and the inputs for the writer's
 // attribution recheck (leaveUnreadIfOvertaken).
 type headRead struct {
-	head     PullRequestHead
-	facts    attributionFacts
-	headRepo string
+	head              PullRequestHead
+	facts             attributionFacts
+	headRepo          string
+	commitReadRefused bool
 	// locked is the conversation lock from the fresh GitHub answer.
 	locked bool
 	// baseArchived is the base repository's archive flag from the fresh GitHub answer.
@@ -2292,11 +2315,12 @@ func (a *Attributor) readPullRequestHead(
 	facts := payloadFacts(canonical, payload)
 	facts.CommitMessages = attributed.messages
 	return headRead{
-		head:         headRow(canonical, payload, attributed, &now),
-		facts:        facts,
-		headRepo:     headRepositoryOf(payload),
-		locked:       payload.Locked,
-		baseArchived: payload.Base.Repo.Archived,
+		head:              headRow(canonical, payload, attributed, &now),
+		facts:             facts,
+		headRepo:          headRepositoryOf(payload),
+		locked:            payload.Locked,
+		baseArchived:      payload.Base.Repo.Archived,
+		commitReadRefused: attributed.commitReadRefused,
 	}, false, nil
 }
 

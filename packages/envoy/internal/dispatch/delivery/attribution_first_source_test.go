@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -694,5 +695,65 @@ func TestACommitReadFailureDoesNotCreditAProvisionalMention(t *testing.T) {
 	}
 	if found := attributionEvents(t, ctx, pool, issues.own); len(found) != 0 {
 		t.Errorf("an incomplete read recorded %d attribution events, want none", len(found))
+	}
+}
+
+// TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass keeps the head stamped and the
+// merge window's retry delayed after a refused commit read, unless a link overtakes the read.
+func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		number         int
+		linkDuringRead bool
+		wantChecked    bool
+	}{
+		{name: "nothing else changes", number: 5821, wantChecked: true},
+		{name: "overtaken by a link", number: 5822, linkDuringRead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issues := seedFirstSourceIssues(t, ctx, pool)
+			pull := firstSourcePull{title: issues.own + ": the work", branch: "topic"}
+			fake := newFakeGitHub(t)
+			reads := serveFirstSourcePullWith(t, fake, tc.number, &pull, func(w http.ResponseWriter) bool {
+				if tc.linkDuringRead {
+					if _, err := pool.Exec(ctx, `
+						insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')
+					`, issues.own, firstSourceURL(tc.number)); err != nil {
+						t.Errorf("link %s to pull request #%d: %v", issues.own, tc.number, err)
+					}
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				return true
+			})
+			attributor := NewAttributor(refs.Renames{}).WithMergeWindow([]string{"acme/gadgets"})
+			if err := attributor.RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), "acme/gadgets", tc.number, time.Now()); err != nil {
+				t.Fatalf("refresh #%d: %v", tc.number, err)
+			}
+			got := readHead(t, ctx, pool, "acme/gadgets", tc.number)
+			if creditedTo(got.IssueKey) != "" || got.AttributionSource != string(sourceNone) {
+				t.Errorf("head credits %q with source %q, want nobody with source none", creditedTo(got.IssueKey), got.AttributionSource)
+			}
+			if checked := got.CheckedAt != nil; checked != tc.wantChecked {
+				t.Errorf("head is checked = %t, want %t", checked, tc.wantChecked)
+			}
+			if got := reads.Load(); got != 1 {
+				t.Errorf("commit reads = %d, want 1", got)
+			}
+			if tc.wantChecked {
+				var dueInFuture bool
+				if err := pool.QueryRow(ctx, `
+					select due_at > clock_timestamp() from pull_request_link_reads
+					where repo = 'acme/gadgets' and number = $1
+				`, tc.number).Scan(&dueInFuture); err != nil {
+					t.Fatalf("read the link read's due time for #%d: %v", tc.number, err)
+				}
+				if !dueInFuture {
+					t.Error("the merge window's link read is due immediately, want a future retry")
+				}
+			}
+		})
 	}
 }
