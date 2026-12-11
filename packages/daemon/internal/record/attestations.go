@@ -44,6 +44,32 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 	return result
 }
 
+// buildsOnImplementations follows R24's builds-on rule through every need, in plan order.
+// Stored plans hold no parts: the validator refuses them.
+func (p *StoredPlan) buildsOnImplementations(task string) []string {
+	if p == nil {
+		return nil
+	}
+	visited := map[string]bool{task: true}
+	stack := slices.Clone(p.NeedsOf(task))
+	for len(stack) > 0 {
+		id := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if visited[id] {
+			continue
+		}
+		visited[id] = true
+		stack = append(stack, p.NeedsOf(id)...)
+	}
+	var result []string
+	for _, row := range p.Tasks {
+		if row.Task != task && visited[row.Task] && p.Implements(row.Task) {
+			result = append(result, row.Task)
+		}
+	}
+	return result
+}
+
 // AttestedInputs is the work this step reads: its own implementation, or the resolved needs
 // of a task with no implementation, as the plan's one rule of what a step attests gives them
 // (plan.Attested). The immutable run flag is the only mode selector. A task with no implementation
@@ -301,16 +327,17 @@ type Attestation struct {
 }
 
 // NeededAttestationHeads is the second ancestry fence: the needing task's own head must hold
-// the heads at which its inputs were attested, not merely their implementation SHAs. Only an
-// attester that does not read task counts: task's own step, and a task that needs task directly or
-// through another task, read task's head itself, so task's head can never hold theirs.
+// the heads at which every implementing task it builds on was attested, not merely their
+// implementation SHAs. Only an attester that does not read task counts: task's own step, and a
+// task that needs task directly or through another task, read task's head itself, so task's head
+// can never hold theirs.
 // Two tasks that implement nothing and independently attest the same input do not take each
 // other's read heads: that would create reciprocal ancestry obligations. Such a task takes
 // another attesting task's head only when it needs that task, directly or through other tasks.
 // An implementing dependent still takes every required attestation head beside its own work.
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
-	inputs := p.ImplementationInputs(task)
+	inputs := p.buildsOnImplementations(task)
 	for _, a := range evidence {
 		if !slices.Contains(inputs, a.Task) || a.Verdict != "pass" || p.reads(a.Attester, task) {
 			continue

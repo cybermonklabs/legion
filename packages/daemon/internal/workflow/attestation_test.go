@@ -299,6 +299,52 @@ func TestEveryAttesterAndEveryCoReadInputMustPassBeforeDone(t *testing.T) {
 	}
 }
 
+// R24 keeps passed f from done until its join holds a's attestation head, even though f builds
+// on a only through implementing d. The other gates hold: d is done, g passed f, and f's join
+// holds d's review and its own head proof. The one-site control makes NeededAttestationHeads
+// read p.ImplementationInputs(task) again and fails at the assertion that f stays TaskPassed
+// while its join lacks attestation:a:t:1.
+func TestAPassedTaskWaitsForAttestedHeadsBeyondItsImplementingNeed(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-d", "rev-d"}, needs: []string{"a", "t"}, state: record.TaskDone, place: stepPlace(2)},
+		planTask{id: "f", steps: []string{"implementer"}, agents: []claim.Agent{"impl-f"}, needs: []string{"d"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "g", steps: []string{"tester"}, agents: []claim.Agent{"test-g"}, needs: []string{"f"}, state: record.TaskRunning, place: stepPlace(1)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		for _, a := range []record.Attestation{
+			{Issue: f.issue.Key, Generation: 1, Task: "a", Attester: "t", Position: 1, SourceHead: f.heads["a"], ReadHead: f.heads["t"], Verdict: "pass"},
+			{Issue: f.issue.Key, Generation: 1, Task: "d", Attester: "d", Position: 2, SourceHead: f.heads["d"], ReadHead: f.heads["d"], Verdict: "pass"},
+		} {
+			if err := records.PutAttestation(ctx, tx, a); err != nil {
+				return err
+			}
+		}
+		return records.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "f", f.heads["f"], map[string]string{
+			"d": f.heads["d"], "attestation:d:d:2": f.heads["d"], "head:f": f.heads["f"],
+		})
+	})
+	deliverStart(t, f.pool, f.issue.Key, "g", claim.RoleTester)
+	mustTake(t, "G's pass of F", f.complete("g", claim.RoleTester, "test-g", "pass", "g-passes-f"))
+	task := tasksOf(t, f.pool, f.engine, f.issue.Key)["f"]
+	if task.State != record.TaskPassed {
+		t.Fatalf("f's state = %s, want passed until its join holds a's attestation through implementing d", task.State)
+	}
+	if _, held := task.JoinedInputs["attestation:a:t:1"]; held {
+		t.Fatal("f's join already holds a's attestation before its ancestry read")
+	}
+	proveTaskHead(t, f.pool, f.engine, f.issue.Key, "f")
+	task = tasksOf(t, f.pool, f.engine, f.issue.Key)["f"]
+	if task.JoinedInputs["attestation:a:t:1"] != f.heads["t"] {
+		t.Fatalf("f's join holds a's attestation at %q, want %q", task.JoinedInputs["attestation:a:t:1"], f.heads["t"])
+	}
+	if task.State != record.TaskDone {
+		t.Fatalf("f's state = %s, want done once its join holds a's attestation through implementing d", task.State)
+	}
+}
+
 func taskRoleRow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	var row record.PhaseRow

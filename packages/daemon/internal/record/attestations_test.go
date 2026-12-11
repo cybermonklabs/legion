@@ -224,6 +224,37 @@ func TestParallelAttestersRequireTheirSourcesNotEachOthersReadHeads(t *testing.T
 	}
 }
 
+// R24's ancestry fence holds the attested heads of every implementing task a task builds on,
+// including a reached through implementing d, but never a head of g, which reads f.
+// The one-site control makes NeededAttestationHeads read p.ImplementationInputs(task) again:
+// f's fence then lacks attestation:a:t:1 and fails at the f's fence assertion.
+func TestTheAncestryFenceIncludesAttestedHeadsBeyondImplementingNeeds(t *testing.T) {
+	t.Parallel()
+	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
+		{Task: "a", PassedHead: "a2"}, {Task: "d", Needs: []string{"a"}, PassedHead: "d1"},
+		{Task: "f", Needs: []string{"d"}, PassedHead: "f1"}, {Task: "t", Needs: []string{"a"}},
+		{Task: "g", Needs: []string{"f"}},
+	}, Steps: map[string][]PlanStep{
+		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"d": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}},
+		"f": {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"t": {{Position: 1, Role: "tester", Type: "testing"}},
+		"g": {{Position: 1, Role: "tester", Type: "testing"}},
+	}}
+	evidence := []Attestation{
+		{Task: "a", Attester: "t", Position: 1, SourceHead: "a2", ReadHead: "t2", Verdict: "pass"},
+		{Task: "d", Attester: "d", Position: 2, SourceHead: "d1", ReadHead: "d1", Verdict: "pass"},
+		{Task: "f", Attester: "g", Position: 1, SourceHead: "f1", ReadHead: "g2", Verdict: "pass"},
+	}
+	want := map[string]string{"attestation:a:t:1": "t2", "attestation:d:d:2": "d1"}
+	if got := p.NeededAttestationHeads("f", evidence); !reflect.DeepEqual(got, want) {
+		t.Fatalf("f's fence = %v, want %v: every implementing task f builds on", got, want)
+	}
+	if got, want := p.NeededAttestationHeads("d", evidence), map[string]string{"attestation:a:t:1": "t2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("d's fence = %v, want %v: t's pass of a alone", got, want)
+	}
+}
+
 func TestPlanTaskReadsRunRequiresItsStoredIdentityPlaceAndEntry(t *testing.T) {
 	t.Parallel()
 	st, records := migratedStore(t), NewStore()
