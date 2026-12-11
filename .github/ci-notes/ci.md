@@ -2383,6 +2383,11 @@ Shared workflow, input-coverage, label and verdict behavior remains proved by th
 The plugin build, changelog check, guides' layout, lints and typechecks remain in the modelled
 `tooling-checks` job in the same file.
 
+`bash scripts/apt-lock.test.sh` checks parsed package identities from native amd64 and arm64 APT captures, including escaped epochs and malformed-row refusals.
+A `--print-uris` package row has a quoted URL, cache filename and byte count, with an optional checksum field.
+The resolver takes the required SHA256 from the authenticated index record for the exact package, version and architecture, never from that optional field.
+These parser fixtures do not prove signed-index resolution or installation.
+
 ## Shared source packages
 
 The shared test-fixtures package has no build: nothing imports it at run time, and its consumers read its sources through the workspace.

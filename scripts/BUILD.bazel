@@ -94,6 +94,24 @@ harness_test(
     tags = ["requires-network"],
 )
 
+# Job test (unit test/test): the APT URI parser reads real native captures from both
+# architectures, including rows without an incidental checksum and escaped epochs.
+harness_test(
+    name = "apt_lock_test",
+    src = "apt-lock.test.sh",
+    data = [
+        "apt-lock-lib.sh",
+        ":apt_lock_fixtures",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+filegroup(
+    name = "apt_lock_fixtures",
+    srcs = glob(["testdata/apt-lock/*.txt"]),
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 
@@ -219,8 +237,8 @@ filegroup(
     name = "apt_locked",
     srcs = [
         "apt-install-locked.sh",
-        "apt-lock-lib.sh",
         "apt-lock.sh",
+        "apt-lock-lib.sh",
     ],
     visibility = [
         "//.github/scripts:__pkg__",
@@ -257,6 +275,7 @@ filegroup(
 # keep
 exports_files(
     [
+        "apt-lock.test.sh",
         "assemble-third-party-notices.sh",
         "daemon-contract-order.sh",
         "e2e/burstable-kind.sh",

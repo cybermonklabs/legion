@@ -34,8 +34,8 @@ mkdir "$evidence" || apt_die "capture directory already exists: $evidence"
 work=$(mktemp -d "$evidence/work.XXXXXXXX")
 chmod 0755 "$work"
 mkdir "$work/tmp"
-export TMPDIR=$work/tmp
-export APT_LOCK_CAPTURE_DIR=$evidence
+export TMPDIR="$work/tmp"
+export APT_LOCK_CAPTURE_DIR="$evidence"
 
 cleanup() {
   status=$?

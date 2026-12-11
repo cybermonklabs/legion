@@ -262,6 +262,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-go-work-sum.test.sh .github/scripts/check-go-work-sum.test.sh
       - name: Test the locked Go notices tool and offline checksum verification
         run: .github/scripts/harness-pool.sh start scripts/go-third-party-notices.test.sh scripts/go-third-party-notices.test.sh
+      - name: Test real native APT URI captures
+        run: .github/scripts/harness-pool.sh start scripts/apt-lock.test.sh bash scripts/apt-lock.test.sh
       - name: Test the Go CPU record's wrapper and runner
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cpu.test.sh .github/scripts/go-cpu.test.sh
       - name: Test the legion release path check and the legion build it asks

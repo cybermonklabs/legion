@@ -159,13 +159,14 @@ apt_lock_rows() {
 
 # APT prints its cache filename with the full version, including an escaped epoch.
 # The subsequent authenticated apt-cache record must confirm all three fields.
+# The print-uris checksum is optional; package identity uses the authenticated SHA256.
 apt_uri_rows() {
   APT_URIS_FILE=$1 awk '
     function bad(message) { print ENVIRON["APT_URIS_FILE"] ":" NR ": " message > "/dev/stderr"; failed=1 }
     BEGIN { quote=sprintf("%c",39) }
     /^#/ { next }
     substr($0,1,1) == quote {
-      if (NF != 4 || substr($1,length($1),1) != quote || $3 !~ /^[0-9]+$/) { bad("malformed print-uris row"); next }
+      if ((NF != 3 && NF != 4) || substr($1,length($1),1) != quote || $3 !~ /^[0-9]+$/) { bad("malformed print-uris row"); next }
       uri=substr($1,2,length($1)-2)
       if (uri !~ /^https?:\/\//) { bad("unexpected package URI"); next }
       file=$2

@@ -1,0 +1,70 @@
+# command: 'apt-get' '-o' 'Dir::State::lists=/out/merge-window-runtime.arm64.capture/work.TbPPeeBF/lists' '-o' 'Dir::Cache::archives=/out/merge-window-runtime.arm64.capture/work.TbPPeeBF/archives' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' '-o' 'APT::Get::AllowUnauthenticated=false' '-o' 'Acquire::AllowInsecureRepositories=false' '-o' 'Acquire::AllowDowngradeToInsecureRepositories=false' 'install' '--print-uris' '--no-install-recommends' '-y' 'ca-certificates' 'git'
+Reading package lists...
+Building dependency tree...
+Reading state information...
+The following additional packages will be installed:
+  git-man libbrotli1 libcom-err2 libcurl3t64-gnutls liberror-perl libexpat1
+  libffi8 libgdbm-compat4t64 libgdbm6t64 libgnutls30t64 libgssapi-krb5-2
+  libidn2-0 libk5crypto3 libkeyutils1 libkrb5-3 libkrb5support0 libldap2
+  libnghttp2-14 libnghttp3-9 libngtcp2-16 libngtcp2-crypto-gnutls8 libp11-kit0
+  libperl5.40 libpsl5t64 librtmp1 libsasl2-2 libsasl2-modules-db libssh2-1t64
+  libssl3t64 libtasn1-6 libunistring5 openssl openssl-provider-legacy perl
+  perl-modules-5.40
+Suggested packages:
+  gettext-base git-doc git-email git-gui gitk gitweb git-cvs git-mediawiki
+  git-svn gdbm-l10n gnutls-bin krb5-doc krb5-user sensible-utils perl-doc
+  libterm-readline-gnu-perl | libterm-readline-perl-perl make
+  libtap-harness-archive-perl
+Recommended packages:
+  patch less ssh-client krb5-locales libldap-common publicsuffix
+  libsasl2-modules netbase
+The following NEW packages will be installed:
+  ca-certificates git git-man libbrotli1 libcom-err2 libcurl3t64-gnutls
+  liberror-perl libexpat1 libffi8 libgdbm-compat4t64 libgdbm6t64
+  libgnutls30t64 libgssapi-krb5-2 libidn2-0 libk5crypto3 libkeyutils1
+  libkrb5-3 libkrb5support0 libldap2 libnghttp2-14 libnghttp3-9 libngtcp2-16
+  libngtcp2-crypto-gnutls8 libp11-kit0 libperl5.40 libpsl5t64 librtmp1
+  libsasl2-2 libsasl2-modules-db libssh2-1t64 libtasn1-6 libunistring5 openssl
+  perl perl-modules-5.40
+The following packages will be upgraded:
+  libssl3t64 openssl-provider-legacy
+2 upgraded, 35 newly installed, 0 to remove and 10 not upgraded.
+Need to get 27.9 MB of archives.
+After this operation, 126 MB of additional disk space will be used.
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/e/expat/libexpat1_2.9.0-1%7edeb13u1_arm64.deb' libexpat1_2.9.0-1~deb13u1_arm64.deb 113920 MD5Sum:21768dadca238d144d2f8705be660586
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/o/openssl/openssl-provider-legacy_3.5.10-1%7edeb13u1_arm64.deb' openssl-provider-legacy_3.5.10-1~deb13u1_arm64.deb 323256 
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/o/openssl/libssl3t64_3.5.10-1%7edeb13u1_arm64.deb' libssl3t64_3.5.10-1~deb13u1_arm64.deb 2781672 
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/o/openssl/openssl_3.5.10-1%7edeb13u1_arm64.deb' openssl_3.5.10-1~deb13u1_arm64.deb 1488836 
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/c/ca-certificates/ca-certificates_20250419%2bdeb13u1_all.deb' ca-certificates_20250419+deb13u1_all.deb 160720 MD5Sum:64c344227d517970312b6817549c8db2
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/p/perl/perl-modules-5.40_5.40.1-6%2bdeb13u1_all.deb' perl-modules-5.40_5.40.1-6+deb13u1_all.deb 3013728 MD5Sum:8898e8a6ac5bd932c35e473dcc36c0a0
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/g/gdbm/libgdbm6t64_1.24-2_arm64.deb' libgdbm6t64_1.24-2_arm64.deb 74028 MD5Sum:e56de47bb1f185f41a1894cb53085aae
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/g/gdbm/libgdbm-compat4t64_1.24-2_arm64.deb' libgdbm-compat4t64_1.24-2_arm64.deb 50320 MD5Sum:fe7bfb01f23565b679a60eb42bedbe40
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/p/perl/libperl5.40_5.40.1-6%2bdeb13u1_arm64.deb' libperl5.40_5.40.1-6+deb13u1_arm64.deb 4137968 MD5Sum:e7e7d1d6415c3ef36e0ac94f73654935
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/p/perl/perl_5.40.1-6%2bdeb13u1_arm64.deb' perl_5.40.1-6+deb13u1_arm64.deb 267732 MD5Sum:c711b0e21d61aad215e3e7eb7dc091bd
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/b/brotli/libbrotli1_1.1.0-2%2bdeb13u1_arm64.deb' libbrotli1_1.1.0-2+deb13u1_arm64.deb 293896 MD5Sum:28eb4350b600cf91ccbbb7dafc4bd72c
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/libu/libunistring/libunistring5_1.3-2_arm64.deb' libunistring5_1.3-2_arm64.deb 452856 MD5Sum:faf73e535b17f172564a34c8971e3522
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/libi/libidn2/libidn2-0_2.3.8-2_arm64.deb' libidn2-0_2.3.8-2_arm64.deb 107232 MD5Sum:47086d7eaf7481bfca77080316019e66
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/libf/libffi/libffi8_3.4.8-2_arm64.deb' libffi8_3.4.8-2_arm64.deb 21260 MD5Sum:0fac770fbf58db8b83f301e6aa4c1bd6
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/p/p11-kit/libp11-kit0_0.25.5-3_arm64.deb' libp11-kit0_0.25.5-3_arm64.deb 409108 MD5Sum:dbdc6253bb9c19bfbebfe3a6ec145153
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/libt/libtasn1-6/libtasn1-6_4.20.0-2%2bdeb13u1_arm64.deb' libtasn1-6_4.20.0-2+deb13u1_arm64.deb 47304 MD5Sum:99cc6b244eddd1b10a0c5ad1843da6c1
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/g/gnutls28/libgnutls30t64_3.8.9-3%2bdeb13u4_arm64.deb' libgnutls30t64_3.8.9-3+deb13u4_arm64.deb 1378804 MD5Sum:8ba3742c66fdabbd9344082735b31bab
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/k/krb5/libkrb5support0_1.21.3-5%2bdeb13u2_arm64.deb' libkrb5support0_1.21.3-5+deb13u2_arm64.deb 33236 
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/e/e2fsprogs/libcom-err2_1.47.2-3%2bb12_arm64.deb' libcom-err2_1.47.2-3+b12_arm64.deb 24932 MD5Sum:9ee9202e225020b3dda755eb3c01bd05
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/k/krb5/libk5crypto3_1.21.3-5%2bdeb13u2_arm64.deb' libk5crypto3_1.21.3-5+deb13u2_arm64.deb 82180 
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/k/keyutils/libkeyutils1_1.6.3-6_arm64.deb' libkeyutils1_1.6.3-6_arm64.deb 9716 MD5Sum:99c1055d83f9c4aeb81adf8007bcdf04
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/k/krb5/libkrb5-3_1.21.3-5%2bdeb13u2_arm64.deb' libkrb5-3_1.21.3-5+deb13u2_arm64.deb 309152 
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/k/krb5/libgssapi-krb5-2_1.21.3-5%2bdeb13u2_arm64.deb' libgssapi-krb5-2_1.21.3-5+deb13u2_arm64.deb 127872 
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/c/cyrus-sasl2/libsasl2-modules-db_2.1.28%2bdfsg1-9_arm64.deb' libsasl2-modules-db_2.1.28+dfsg1-9_arm64.deb 20144 MD5Sum:e6efb0e483f0783e75a13f3a0a85b370
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/c/cyrus-sasl2/libsasl2-2_2.1.28%2bdfsg1-9_arm64.deb' libsasl2-2_2.1.28+dfsg1-9_arm64.deb 55628 MD5Sum:40968331034e5b1e1e95d4afa8c034f9
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/o/openldap/libldap2_2.6.10%2bdfsg-1_arm64.deb' libldap2_2.6.10+dfsg-1_arm64.deb 179312 MD5Sum:8fcb960d6a5b1ac19a6c27417f814a47
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/n/nghttp2/libnghttp2-14_1.64.0-1.1%2bdeb13u2_arm64.deb' libnghttp2-14_1.64.0-1.1+deb13u2_arm64.deb 71608 MD5Sum:20da26308cd2cd9f86e29c1b685a7ab8
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/n/nghttp3/libnghttp3-9_1.8.0-1_arm64.deb' libnghttp3-9_1.8.0-1_arm64.deb 63232 MD5Sum:ee778e22addaf498d648a1b647370ebd
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/n/ngtcp2/libngtcp2-16_1.11.0-1%2bdeb13u1_arm64.deb' libngtcp2-16_1.11.0-1+deb13u1_arm64.deb 121080 MD5Sum:60f866276eac1567e5bf14c0052a9655
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/n/ngtcp2/libngtcp2-crypto-gnutls8_1.11.0-1%2bdeb13u1_arm64.deb' libngtcp2-crypto-gnutls8_1.11.0-1+deb13u1_arm64.deb 28404 MD5Sum:eebc61326d91d51f2095f77059f897e0
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/libp/libpsl/libpsl5t64_0.21.2-1.1%2bb1_arm64.deb' libpsl5t64_0.21.2-1.1+b1_arm64.deb 57076 MD5Sum:b37c2d37e8e47ce7be994d38a9c8df24
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/r/rtmpdump/librtmp1_2.4%2b20151223.gitfa8646d.1-2%2bb5_arm64.deb' librtmp1_2.4+20151223.gitfa8646d.1-2+b5_arm64.deb 56840 MD5Sum:e08922801c67c6789664085c60d2b41a
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/libs/libssh2/libssh2-1t64_1.11.1-1%2bdeb13u2_arm64.deb' libssh2-1t64_1.11.1-1+deb13u2_arm64.deb 236268 MD5Sum:e1d181ad548ec38b55e7cd00077bf438
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/c/curl/libcurl3t64-gnutls_8.14.1-2%2bdeb13u7_arm64.deb' libcurl3t64-gnutls_8.14.1-2+deb13u7_arm64.deb 354256 MD5Sum:cef3a3ce05258a2b4d8d20c9dc3b71ed
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/libe/liberror-perl/liberror-perl_0.17030-1_all.deb' liberror-perl_0.17030-1_all.deb 26872 MD5Sum:e599394d36d69ce1ec7717eb9d32a1a3
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/g/git/git-man_2.47.3-0%2bdeb13u1_all.deb' git-man_1%3a2.47.3-0+deb13u1_all.deb 2204692 MD5Sum:f41414429e2df83fd81b105642abe7ba
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/g/git/git_2.47.3-0%2bdeb13u1_arm64.deb' git_1%3a2.47.3-0+deb13u1_arm64.deb 8665568 MD5Sum:32448034e5535d3571213e4248b798ed
