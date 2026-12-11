@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // rankReads exchanges asks and committed decisions with the daemon's reader and consumer.
@@ -121,17 +122,57 @@ func holderKeys(slots []record.Slot) []string {
 	return keys
 }
 
-func (a *Admission) putRankUnread(ctx context.Context, tx pgx.Tx, state record.RankState, reason string) error {
-	since := a.now()
+// putRankUnread writes state unread for reason, keeping the moment the wait began where an unread
+// state already stands, and writes nothing where the same reason already stands. Each write logs
+// RankUnreadLine once its fact commits, naming askID, the ask the line concerns (0 for none), and
+// setAside, whether the write is for an answer applyRankRead sets aside. An answer set aside whose
+// reason already stands logs the state that stands, written false, so every answer set aside has
+// a line.
+func (a *Admission) putRankUnread(ctx context.Context, tx pgx.Tx, state record.RankState, reason string, askID uint64, setAside bool) error {
+	at := a.now()
+	since := at
 	if state.Unread != nil {
 		if state.Unread.Reason == reason {
+			if setAside {
+				a.logRankOnCommit(ctx, RankUnreadLine, rankUnreadAttrs(a.project, askID, at, *state.Unread, true, false))
+			}
 			return nil
 		}
 		since = state.Unread.Since
 	}
 	state.Unread = &record.RankUnread{Reason: reason, Since: since}
-	return a.putRankState(ctx, tx, state)
+	if err := a.putRankState(ctx, tx, state); err != nil {
+		return err
+	}
+	a.logRankOnCommit(ctx, RankUnreadLine, rankUnreadAttrs(a.project, askID, at, *state.Unread, setAside, true))
+	return nil
 }
+
+// closedRankAsk is the ask whose decision a write of state unread in ctx's transaction closes, for
+// RankUnreadLine, where state holds a current decision, and 0 where it holds none. That decision
+// is the one this transaction took, where it took one (takenRankKey): the pass that follows a take
+// in its transaction can write the line unread at once, as a slot it grants changes the holders,
+// and rankReads takes the ask only once the transaction commits. Otherwise it is the last decision
+// this daemon took (rankReads.accepted), and none where this daemon took none, since a decision an
+// earlier daemon took answered no ask of this one.
+func (a *Admission) closedRankAsk(ctx context.Context, state record.RankState) uint64 {
+	if state.Decision == nil || state.Unread != nil {
+		return 0
+	}
+	if taken, ok := store.Kept(ctx, takenRankKey{a.project}).(uint64); ok {
+		return taken
+	}
+	a.rank.mu.Lock()
+	defer a.rank.mu.Unlock()
+	if a.rank.decision == nil {
+		return 0
+	}
+	return a.rank.accepted
+}
+
+// takenRankKey is the key the ask of the decision applyRankRead takes is kept under on its
+// transaction (store.Keep), for closedRankAsk.
+type takenRankKey struct{ project string }
 
 // putRankState writes the project's rank state. record.Store.JudgedWrites counts the write, since a
 // judgement reads the rank (blockers.JudgeLine), but the pass's read does not (passRead). So where
@@ -159,7 +200,8 @@ func (a *Admission) putRankState(ctx context.Context, tx pgx.Tx, state record.Ra
 // needRank marks the line of j unread and asks for a read of it. j is the judgement the caller
 // holds, which the unread write may no longer keep as the pass's last (putRankState).
 func (a *Admission) needRank(ctx context.Context, tx pgx.Tx, j *passJudgement) error {
-	if err := a.putRankUnread(ctx, tx, j.judgedFacts.RankState, j.judgedFacts.RankReason); err != nil {
+	state := j.judgedFacts.RankState
+	if err := a.putRankUnread(ctx, tx, state, j.judgedFacts.RankReason, a.closedRankAsk(ctx, state), false); err != nil {
 		return err
 	}
 	a.askRank(ctx, rankAskOf(a.project, j))
@@ -232,7 +274,7 @@ func (a *Admission) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.
 			return err
 		}
 		if d := state.Decision; state.Unread == nil && d != nil && d.Expired(f.At) {
-			return a.putRankUnread(ctx, tx, state, record.RankReasonExpired)
+			return a.putRankUnread(ctx, tx, state, record.RankReasonExpired, a.closedRankAsk(ctx, state), false)
 		}
 	}
 	return nil
@@ -254,11 +296,15 @@ func (a *Admission) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankIn
 	}
 	for _, input := range inputs {
 		if input.isBoot() {
-			return a.putRankUnread(ctx, tx, state, record.RankReasonBoot)
+			// The start line names the rank state as an earlier daemon left it, before the boot
+			// writes it unread. Any decision it keeps was taken by that daemon, so the boot's
+			// unread line concerns no ask of this one.
+			a.logRankOnCommit(ctx, RankStartLine, rankStartAttrs(a.project, a.now(), state))
+			return a.putRankUnread(ctx, tx, state, record.RankReasonBoot, 0, false)
 		}
 		if state.Decision != nil && state.Unread == nil {
 			if reason := input.change(state.Decision.ReadSet); reason != "" {
-				return a.putRankUnread(ctx, tx, state, reason)
+				return a.putRankUnread(ctx, tx, state, reason, a.closedRankAsk(ctx, state), false)
 			}
 		}
 	}
@@ -266,7 +312,9 @@ func (a *Admission) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankIn
 }
 
 // applyRankRead validates the answer against the transaction's line and the facts seen
-// since the request went out. A false result means this fact no longer owns the read.
+// since the request went out. A false result means this fact no longer owns the read. An answer
+// it stores logs RankTakenLine, with the moment the daemon took it, and one it sets aside logs
+// RankUnreadLine (putRankUnread), each once the fact commits.
 func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.RankDecisionRead) (bool, error) {
 	r := &a.rank
 	r.mu.Lock()
@@ -314,12 +362,17 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 		}
 	}
 	if reason != "" {
-		if err := a.putRankUnread(ctx, tx, state, reason); err != nil {
+		if err := a.putRankUnread(ctx, tx, state, reason, ask.ID, true); err != nil {
 			return false, err
 		}
 		answer = nil
-	} else if err := a.putRankState(ctx, tx, record.RankState{Decision: answer}); err != nil {
-		return false, err
+	} else {
+		takenAt := a.now()
+		if err := a.putRankState(ctx, tx, record.RankState{Decision: answer}); err != nil {
+			return false, err
+		}
+		store.Keep(ctx, takenRankKey{a.project}, ask.ID)
+		a.logRankOnCommit(ctx, RankTakenLine, rankTakenAttrs(a.project, ask.ID, takenAt, *answer))
 	}
 	// A taken decision supersedes pending asks up to this point. Any ask the ensuing pass
 	// generates for a changed line has a higher serial and survives this hook.
