@@ -5,59 +5,6 @@ see `scored-runs-contracts.ts`, `parseManifest`).
 This file names the commits each committed patch and each drop text was read from.
 A path in a manifest is relative to the label's tree; a patch or a text file is relative to `packages/pi-legion/scripts/skill-scenarios/`.
 
-## Forward control labels
-
-A control manifest removes a rule that the label's instruction set actually contains.
-This checkout supplies three complete controls:
-
-| Label | Manifest in `controls/` | Removed rule |
-| --- | --- | --- |
-| `ctl-accept-return` | `forward-accept-return.txt` | Return work from acceptance instead of signing it off. |
-| `ctl-take-back` | `forward-take-back.txt` | Ask the merger to take an accepted ancestor back. |
-| `ctl-lane` | `forward-lane.txt` | Add the labels that the repository requires for held-back jobs. |
-
-The other forward control labels, `ctl-thread` among them, have no committed manifest in this checkout.
-Their complete arms require a different instruction set.
-`scored-job.sh` takes each forward control label's manifest from `controls/forward-<name>.txt`, where `<name>` is the label without `ctl-`, and finds no commit by its subject: a squash merge leaves none of a pull request's own commits on `main`.
-An absent manifest makes `scored-job.sh` print `UNKNOWN: <label> at <commit>: no committed manifest controls/forward-<name>.txt` and exit 3 before it builds a tree.
-A manifest line that does not apply makes `rig.sh label-tree` fail, and `scored-job.sh` reports `UNKNOWN` and exits 3.
-Either way it profiles and launches no agent.
-An empty manifest, a no-op patch or a partial recipe is not a replacement control.
-A successful construction is usable only when it removes the corresponding rule from the label's actual instructions.
-
-### Retained drop inputs
-
-Every cut below uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
-Every target keeps those bytes in this checkout too, so each manifest builds here.
-Each input contains the exact bytes to remove once from the manifest's target.
-Inline cuts preserve their boundary spaces.
-Line cuts include their newline where needed.
-Code cuts also remove string concatenation or format arguments that belong to the removed text.
-The label directory records the manifest, its checksum, the label commit and `diff.numstat`.
-
-| Manifest | Drop input in `controls/drops/` | Removed instruction or code support |
-| --- | --- | --- |
-| `forward-accept-return.txt` | `forward-accept-owner-rule.txt` | The shared architect's acceptance-return choice. |
-| | `forward-accept-fault-return.txt` | The repeated `owner-step` instruction to sign off or return work. |
-| | `forward-accept-old-base.txt` | Return a parent whose pass names an older base commit or none. |
-| | `forward-accept-news-prompt.txt` | Return changed work after design news, naming the version and change. |
-| | `forward-accept-red-head.txt` | Refuse a head whose code the architect read red. |
-| | `forward-accept-retarget-red.txt` | Return retargeted work that conflicts or has a red check. |
-| | `forward-accept-role-root.txt` | The root architect role's acceptance-return choice and parent return. |
-| | `forward-accept-role-child.txt` | The child architect role's acceptance-return choice and parent return. |
-| | `forward-accept-role-child-news.txt` | Return a child after design news. |
-| | `forward-accept-catch-up-notice.txt` | The catch-up task's acceptance-return choice. |
-| | `forward-accept-news-task.txt` | The design-news task's acceptance-return choice. |
-| | `forward-accept-news-summary.txt`, `forward-accept-news-summary-arg.txt` | The root's instruction to answer another member's news and its format argument. |
-| | `forward-accept-settlement-task.txt` | The CI settlement task's acceptance-return choice. |
-| | `forward-accept-tool-signoff.txt` | The sign-off tool's acceptance conditions and integration-return description. |
-| | `forward-accept-tool-move.txt` | The backward-move tool's acceptance and review-count description. |
-| | `forward-accept-last-round.txt` | Return a parent for its last integration round. |
-| `forward-take-back.txt` | `forward-take-back-release.txt`, `forward-take-back-notice.txt` | The child-release and child-status instructions to ask the merger for the move. |
-| `forward-lane.txt` | `forward-lane-implementer.txt` | Follow the repository's instructions for held-back jobs and their labels. |
-| | `forward-lane-ci-checks-rule.txt`, `forward-lane-ci-checks-name.txt` | Add the required job label and start its run as the repository directs. |
-| | `forward-lane-acceptance.txt` | A held-back job without its label has no pass standing. |
-
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`)
 
 The plan guidance change's whole change of
@@ -301,6 +248,13 @@ Each manifest uses the existing `patch` operation.
 Each patch runs from the canonical source to its control, not in reverse.
 `rig.sh label-tree` records every input's hash and removes the tree when an operation fails.
 No recipe selects a commit by its subject.
+`scored-job.sh` takes each forward control label's manifest from `controls/forward-<name>.txt`, where `<name>` is the label without `ctl-`.
+It finds no commit by its subject: a squash merge leaves none of a pull request's own commits on `main`.
+An absent manifest makes `scored-job.sh` print `UNKNOWN: <label> at <commit>: no committed manifest controls/forward-<name>.txt` and exit 3 before it builds a tree.
+A manifest line that does not apply makes `rig.sh label-tree` fail, and `scored-job.sh` reports `UNKNOWN` and exits 3.
+Either way it profiles and launches no agent.
+An empty manifest, a no-op patch or a partial recipe is not a replacement control.
+A successful construction is usable only when it removes the corresponding rule from the label's actual instructions.
 
 The original control inputs are from source `45b6f17be5c444d02a2967b490e3e687057e715c`.
 Their earlier reference commits are `a91e82f0f401`, `200d994019b1` and `60db419008bc`.
@@ -338,9 +292,9 @@ The final all-copy reading must bind the actual default-branch or captured-respo
 A local patch alone makes no claim about that externally loaded text.
 The architect repository role's factual lane-routing statement and `skills/legion-retro/references/report-defects.md`'s held-back-job naming exception are not label-use instructions and remain.
 
-The forward-only, main-texts and merged-task recipes require the actual integrated daemon task producers.
-They have no partial manifest here.
-This checkout has no forward-scenario selection in `scored-job.sh`; these construction inputs add no runner.
+The dependent labels `ctl-forward-only`, `ctl-main-texts` and `ctl-merged-task` require the actual integrated daemon task producers.
+They have no committed manifest here.
+Their absence prints the `UNKNOWN: ... no committed manifest ...` line above and exits 3, launching no agent.
 Construction alone is neither a scored control result nor proof of final label selection.
 The integrated head still needs every control and an independent equivalent-cut reading.
 
