@@ -455,7 +455,7 @@ func requireAgentStreamRelayed(t *testing.T, session *natsgo.Conn, port int) {
 	jar := signInDispatchPerson(t, port)
 
 	dialer := websocket.Dialer{Jar: jar, HandshakeTimeout: 10 * time.Second}
-	socket, _, err := dialer.DialContext(t.Context(), "ws://127.0.0.1:"+strconv.Itoa(port)+"/ws/live", nil)
+	socket, _, err := dialer.DialContext(t.Context(), "ws://127.0.0.1:"+strconv.Itoa(port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = socket.Close() })
 	require.NoError(t, socket.SetReadDeadline(time.Now().Add(10*time.Second)))

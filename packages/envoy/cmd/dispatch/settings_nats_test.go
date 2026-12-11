@@ -84,7 +84,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 		for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `invalid ENVOY_NATS_REPLICAS "6"`} {
-			var stdout, stderr bytes.Buffer
+			var stdout logtest.Buffer
+			var stderr bytes.Buffer
 			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
 				"NATS_URLS":                url,
 				"DATABASE_URL":             database.Pool.Config().ConnString(),
