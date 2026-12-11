@@ -309,6 +309,9 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	defer stop()
 	topic := contracts.LegacyDispatchIssueSubject("T-1", first.Type)
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
+	// A first event left owing the project subject holds the later events behind it on the topic
+	// family (reportTopicAck), so the wait below would read stream snapshots until the binary's
+	// give-up moment and fail inside a snapshot read; this check names that state at once.
 	if destinations, _ := publishedDestinations(t, rig.database, first.ID); !slices.Equal(destinations, []string{topic, projectTopic}) {
 		t.Fatalf("the first event reached %v, want both issue subjects acknowledged before its forward timed out: %s, %s",
 			destinations, topic, projectTopic)

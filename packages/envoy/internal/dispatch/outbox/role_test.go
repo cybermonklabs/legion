@@ -1037,6 +1037,9 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 // a role forward. Both issue subjects share the owner's chain: the legacy copy is acknowledged
 // before this last copy is sent, so its answer means neither ordinary send still waits. The same
 // clock drives both topic acknowledgements and the forward, but only the forward should time out.
+// Expired with the forward, the project copy fails as not acknowledged ("timeout waiting for
+// ack"), and its event keeps the owner's topic family unreached while it backs off, which holds
+// every later event of that owner behind it (planChains).
 type reportTopicAck struct {
 	Publisher
 	result chan<- error
