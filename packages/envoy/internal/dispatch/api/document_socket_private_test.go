@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -286,7 +287,7 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	var beats atomic.Int64
 	held := make(chan struct{})
 	letThrough := sync.OnceFunc(func() { close(held) })
-	t.Cleanup(letThrough)
+	testcleanup.Add(t, letThrough)
 	check := w.served.brokerTokenHeartbeat
 	w.served.brokerTokenHeartbeat = func(r *http.Request) error {
 		beats.Add(1)

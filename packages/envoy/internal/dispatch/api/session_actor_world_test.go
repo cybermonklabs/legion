@@ -70,7 +70,7 @@ func newActorAnswerWorld(t *testing.T) *actorAnswerWorld {
 		sockets:         &servedSockets{finished: make(map[string]chan struct{})},
 	}
 	w.socketServer = httptest.NewServer(w.sockets.serve(w.handler.ServeHTTP))
-	t.Cleanup(w.socketServer.Close)
+	testcleanup.Add(t, w.socketServer.Close)
 	// The visible recipient's conversation is read through bob, who sees OPEN.
 	w.exec(t, `insert into session_owners (session_id, login) values ($1, $2)`, sightSeen, rlsMember)
 	issue := createdIssue(t, "T's covered issue", w.writeT(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -261,7 +261,7 @@ func (w *actorAnswerWorld) openDocumentAs(t *testing.T, room, token string) *syn
 		headers: presentingAt(t, w.caller, room, token), artifactID: room, doc: crdt.New(),
 	}
 	peer.connect(t)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	return peer
 }
 

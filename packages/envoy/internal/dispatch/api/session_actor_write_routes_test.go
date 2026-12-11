@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -812,7 +813,7 @@ func actorWriteLostEdit(t *testing.T, w *actorAnswerWorld, login string, site se
 		t.Fatalf("arm the pause after the first append of %s: %v", what, err)
 	}
 	// Released below once T's change is in the room; a run that fails first leaves no write held.
-	t.Cleanup(func() { _, _ = hooks.ReleaseLiveWritePause(room, docs.PauseAfterFirstAppend) })
+	testcleanup.Add(t, func() { _, _ = hooks.ReleaseLiveWritePause(room, docs.PauseAfterFirstAppend) })
 	awaiting, stopAwaiting := context.WithCancel(testwait.Context(t))
 	defer stopAwaiting()
 	written := make(chan *httptest.ResponseRecorder, 1)
