@@ -303,8 +303,17 @@ func (l *liveBroker) scalarAnswer(t *testing.T, token, bearer string) (int, oaut
 	return status, answer, body
 }
 
+// requireInactiveScalar requires the exact inactive body, with no identity or validity members.
+func (l *liveBroker) requireInactiveScalar(t *testing.T, token, bearer, because string) {
+	t.Helper()
+	status, _, body := l.scalarAnswer(t, token, bearer)
+	if status != http.StatusOK || len(body) != 1 || body["active"] != false {
+		t.Fatalf("introspection = %d %v, want 200 with exactly {\"active\": false}: %s", status, body, because)
+	}
+}
+
 // TestTheBinaryBoundsScalarValidity drives the real scalar route on an isolated database.
-// Token lifetimes stay unchanged. Only the expiry row is shortened through endAccessTokens.
+// Token lifetimes stay unchanged. Only the expiry rows are shortened through endAccessTokens.
 // A fresh process reads changed hold decisions instead of sleeping out Dispatch's cache.
 func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	t.Parallel()
@@ -359,12 +368,29 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	if status != http.StatusOK || !answer.Active || answer.ExpiresAt != expires.Unix() || answer.ValidFor == nil || *answer.ValidFor > 5 {
 		t.Fatalf("the short-expiry token = %d %+v, want active, its stored exp and valid_for at most 5", status, answer)
 	}
+
+	// A live token with less than a second left after the skew margin has explicit zero validity.
+	zero := live.exchanged(t, machineTrade(machine, "validity-zero", ""))
+	_, zeroSignature, _ := strings.Cut(zero, ".")
+	zeroExpires := time.Now().Add(1900 * time.Millisecond)
+	if n := endAccessTokens(t, conn, "signature = $1", zeroSignature, zeroExpires); n != 1 {
+		t.Fatalf("shortening the zero-validity token's expiry changed %d rows, want one", n)
+	}
+	zeroStatus, zeroAnswer, zeroBody := live.scalarAnswer(t, zero, apiToken)
+	if received := time.Now(); !received.Before(zeroExpires) {
+		t.Fatalf("the zero-validity observation did not happen: setup or request was late; response arrived at %s, at or after the stored expiry %s", received.Format(time.RFC3339Nano), zeroExpires.Format(time.RFC3339Nano))
+	}
+	if zeroStatus != http.StatusOK || !zeroAnswer.Active || zeroAnswer.ExpiresAt != zeroExpires.Unix() ||
+		zeroAnswer.ValidFor == nil || *zeroAnswer.ValidFor != 0 || zeroBody["valid_for"] != float64(0) {
+		t.Fatalf("the zero-validity token = %d %v, want active, its stored exp and explicit valid_for 0", zeroStatus, zeroBody)
+	}
+
 	// Expired and revoked tokens remain inactive, not active answers with zero validity.
 	endAccessTokens(t, conn, "signature = $1", signature, time.Now().Add(-time.Hour))
-	live.requireActive(t, short, apiToken, false, "its stored expiry is past")
+	live.requireInactiveScalar(t, short, apiToken, "its stored expiry is past")
 	revoked := live.exchanged(t, machineTrade(machine, "validity-revoked", ""))
 	live.revoked(t, revoked, oauthwire.ExchangeClientID, apiToken)
-	live.requireActive(t, revoked, apiToken, false, "the real revocation route committed")
+	live.requireInactiveScalar(t, revoked, apiToken, "the real revocation route committed")
 	live.requireActive(t, token, apiToken, true, "neither control ended the original token")
 
 	broker.Terminate(t)
@@ -379,9 +405,12 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	deadline := time.Now().Add(6 * time.Second)
 	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
 	status, answer, _ = live.scalarAnswer(t, deadlineToken, apiToken)
+	if received := time.Now(); !received.Before(time.Unix(deadline.Unix(), 0)) {
+		t.Fatalf("the short-deadline observation did not happen: setup or request was late; response arrived at %s, at or after not_held_until %d", received.Format(time.RFC3339Nano), deadline.Unix())
+	}
 	if status != http.StatusOK || !answer.Active || answer.Held || answer.ValidFor == nil ||
-		(answer.NotHeldUntil != deadline.Unix() && answer.NotHeldUntil != oauthwire.NotHeldUntilPassed) || *answer.ValidFor > 5 {
-		t.Fatalf("the earlier hold deadline = %d %+v, want active, not held and at most five whole seconds", status, answer)
+		answer.NotHeldUntil != deadline.Unix() || *answer.ValidFor > 5 {
+		t.Fatalf("the earlier hold deadline = %d %+v, want active, not held, not_held_until %d and at most five whole seconds", status, answer, deadline.Unix())
 	}
 	for name, held := range map[string]string{"session": token, "machine": machine} {
 		t.Run("held "+name, func(t *testing.T) {
