@@ -33,7 +33,8 @@ type typedBlockParityFixture struct {
 	} `json:"rows"`
 }
 
-// typedBlockParityOpening is the id of the typed block each R1 row opens.
+// typedBlockParityOpening is the id of the typed block each row with sameAs (an R1 or mixed row)
+// opens.
 const typedBlockParityOpening = "extra"
 
 // A typed block's opening line that two spaces or a tab end reads, at every depth from the top
@@ -132,8 +133,8 @@ func treeDigest(t *testing.T, doc *Node) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// assertParityOpening checks that doc holds the typed block an R1 row opens, a callout with its id
-// and both attributes.
+// assertParityOpening checks that doc holds the typed block a row with sameAs (an R1 or mixed row)
+// opens, a callout with its id and both attributes.
 func assertParityOpening(t *testing.T, name string, doc *Node) {
 	t.Helper()
 	var opened *Node

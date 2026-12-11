@@ -76,8 +76,10 @@ type SoftBreakPolicy = SoftBreaks | "inline";
  *   throws, as do the paragraph-line refusals and the refusals of a typed block left unclosed
  *   directly in the document and of a footnote definition inside a typed block that the document
  *   service gives (./strict-typed-refusals.ts), and a typed block whose content breaks its content
- *   rule is drawn as its literal lines (`remarkTypedBlocks`, `refuseTypedFootnoteDefinitions`,
- *   then `remarkUnfitTypedBlocks`).
+ *   rule is drawn as its literal lines. `unclosedTypedBlock` runs first; `remarkTypedBlocks` and
+ *   `refuseTypedFootnoteDefinitions` then judge the blocks before an unclosed typed block where
+ *   there is one, which is then refused, and the whole tree otherwise; `remarkUnfitTypedBlocks`
+ *   runs last.
  * - `'readOnly'`, the headless engine's read-only parse: a refused directive is drawn as its
  *   lines, and a typed block kept typed loses its `server` attributes
  *   (`remarkReadOnlyDirectives`); without a `blockSchema`, every directive is drawn as its lines.
@@ -197,17 +199,16 @@ function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
       const drawUnfit = remarkUnfitTypedBlocks(options.getSchema());
       return (tree: MdastNode, file: { toString(): string }): void => {
         const unclosed = unclosedTypedBlock(tree, file);
-        if (unclosed !== undefined) {
-          // Go names the first refusal it meets in document order, and it meets an unclosed typed
-          // block before anything inside it: the blocks before it are judged first, and then the
-          // block is refused whatever it holds.
-          const before = { ...tree, children: tree.children?.slice(0, unclosed.index) };
-          refuse(before, file);
-          refuseTypedFootnoteDefinitions(before);
-          throw new Error(unclosed.reason);
-        }
-        refuse(tree, file);
-        refuseTypedFootnoteDefinitions(tree);
+        // Go names the first refusal it meets in document order, and it meets an unclosed typed
+        // block before anything inside it: the blocks before it are judged first, and then the
+        // block is refused whatever it holds.
+        const judged =
+          unclosed === undefined
+            ? tree
+            : { ...tree, children: tree.children?.slice(0, unclosed.index) };
+        refuse(judged, file);
+        refuseTypedFootnoteDefinitions(judged);
+        if (unclosed !== undefined) throw new Error(unclosed.reason);
         drawUnfit(tree, file);
       };
     }

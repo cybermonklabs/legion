@@ -110,33 +110,33 @@ function directiveSpan(node: MdastNode): { readonly start: number; readonly end:
   return { start, end };
 }
 
-/** The line of `source` that starts at `start`, up to its "\r" or "\n", as micromark ends lines,
- *  or to the end of the source. */
-function lineFrom(source: string, start: number): string {
+/** The container directive `node`'s opening line as written in `source`, from its first colon,
+ *  where micromark starts the directive past any indentation, to the line's "\r" or "\n", as
+ *  micromark ends lines, or to the end of the source. */
+export function openingLineOf(node: MdastNode, source: string): string {
+  const { start } = directiveSpan(node);
   let end = start;
   while (end < source.length && source[end] !== "\n" && source[end] !== "\r") end++;
   return source.slice(start, end);
 }
 
-/** The container directive `node`'s opening line as written in `source`, from its first colon,
- *  where micromark starts the directive past any indentation, to the line's end. */
-export function openingLineOf(node: MdastNode, source: string): string {
-  return lineFrom(source, directiveSpan(node).start);
-}
-
 /**
  * The colon run of the container directive `node`'s closing fence in `source`, or undefined where
- * the source leaves the directive unclosed. Lines end at a "\r" or a "\n", as micromark ends
- * them. The closing fence is the directive's last source line when that line holds only container
- * prefixes and a colon run at least as long as the opening one, and only counts when it lies past
- * the end of the last kept child: an unclosed directive ends where its content ends, and that
- * content may itself end in a nested directive's own closing fence. A drawn directive shows its
- * fence by this rule (`drawDirective`), and the strict reader refuses a typed block standing
- * directly in the document that it finds unclosed (./strict-typed-refusals.ts).
+ * the source leaves the directive unclosed; `opening` is the directive's opening line
+ * (`openingLineOf`). Lines end at a "\r" or a "\n", as micromark ends them. The closing fence is
+ * the directive's last source line when that line holds only container prefixes and a colon run
+ * at least as long as the opening one, and only counts when it lies past the end of the last kept
+ * child: an unclosed directive ends where its content ends, and that content may itself end in a
+ * nested directive's own closing fence. A drawn directive shows its fence by this rule
+ * (`drawDirective`), and the strict reader refuses a typed block standing directly in the
+ * document that it finds unclosed (./strict-typed-refusals.ts).
  */
-export function closingFenceOf(node: MdastNode, source: string): string | undefined {
+export function closingFenceOf(
+  node: MdastNode,
+  source: string,
+  opening: string
+): string | undefined {
   const { start, end } = directiveSpan(node);
-  const opening = lineFrom(source, start);
   let openingRun = 0;
   while (opening[openingRun] === ":") openingRun++;
   let lastLineStart = end;
@@ -164,9 +164,10 @@ export function closingFenceOf(node: MdastNode, source: string): string | undefi
  * fence (`closingFenceOf`).
  */
 function drawDirective(node: MdastNode, children: MdastNode[], source: string): MdastNode[] {
-  const fence = closingFenceOf(node, source);
+  const opening = openingLineOf(node, source);
+  const fence = closingFenceOf(node, source, opening);
   const drawn: MdastNode[] = [
-    { type: "paragraph", children: [{ type: "text", value: openingLineOf(node, source) }] },
+    { type: "paragraph", children: [{ type: "text", value: opening }] },
     ...children.filter((child) => !isLabel(child)),
   ];
   if (fence !== undefined) {

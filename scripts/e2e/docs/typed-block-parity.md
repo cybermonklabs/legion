@@ -12,7 +12,7 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/typed-block-parity.sh     # → "typed block parity e2e: PASS in <n>s", exit 0
 ```
 
-Runs on any Linux host with `bun` after `bun install`, `curl`, `psql`, `openssl`, `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) and [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)), and `go` unless `DISPATCH_BIN` names a binary — no Docker.
+Runs on any Linux host with `bun` after `bun install`, `curl`, `psql`, `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) and [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)), and `go` unless `DISPATCH_BIN` names a binary — no Docker.
 The table is `packages/envoy/internal/dispatch/pmdoc/testdata/typed-block-parity.json`, which the Go reader's own table test and the strict reader's (`packages/proof-editor/tests/typed-block-parity.test.ts`) read too.
 Those two tests hold each reader to the table apart;
 this proof holds the server's answer to an upload and the strict reader's answer to each other, on the wire.
@@ -39,8 +39,9 @@ Each item below names an input and its default, then what it means.
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 It starts the server through [`lib/rig.sh`](./lib/rig.md#librigsh)'s `start_held`, on a port the kernel chose and held from that choice until the server serves on it, so no other process can take the port in between.
-Each setting is given as a `--setting`, so the database password and the agent token are in no process's arguments, and the server's environment holds them and nothing else:
-an agent token minted for the run, cookie identity with dev sign-in and an insecure cookie (`DISPATCH_IDENTITY=cookie`, `DISPATCH_DEV_SIGNIN=1`, `DISPATCH_INSECURE_COOKIE=1`), no NATS, an empty web build, the work directory as `TMPDIR`, and `/nonexistent` as `HOME` and as each XDG directory.
+Each setting is given as a `--setting`, so the database password is in no process's arguments, and the server's environment holds the settings and nothing else:
+cookie identity with dev sign-in and an insecure cookie (`DISPATCH_IDENTITY=cookie`, `DISPATCH_DEV_SIGNIN=1`, `DISPATCH_INSECURE_COOKIE=1`), no NATS, an empty web build, the work directory as `TMPDIR`, and `/nonexistent` as `HOME` and as each XDG directory.
+The driver sends a session cookie and never a bearer, so the server is given no agent token (`DISPATCH_AGENT_TOKEN` is optional).
 The one value on a command line is the dashboard origin, `DISPATCH_SERVER_URL=http://127.0.0.1:{port}`, an `--env` of `start_held` that `held-port.py` completes with the port it holds, and it names no secret.
 With dev sign-in the server's boot reads `DATABASE_URL` again with pgx and refuses a host that is not loopback (`loopbackDatabase` in `packages/envoy/cmd/dispatch/boot_config_features.go`), so the guard's libpq reading and the server's pgx reading both hold the run to this machine.
 The run waits up to 300 s for `/healthz`, since a fresh database migrates before the server answers.
@@ -73,8 +74,10 @@ removed when the run passes or an evidence directory is named, kept (without the
 The server is stopped on any exit.
 
 **Negative control.**
-Built from the pull request's base commit, `8d2eb38266121b187acf5710b430b5fb2e18a838`, the server refuses the `R1:` rows, each a typed block's opening line that two spaces or a tab end, as a malformed directive.
-This checkout's strict reader reads those rows, so each prints `DISAGREE`, and the run exits 1:
+Built from the pull request's base commit, `8d2eb38266121b187acf5710b430b5fb2e18a838`, and run against this checkout's strict reader, the server answers otherwise on all 132 `R1:` rows and on the one `Mixed:` row, and on no other row, as measured from the base record.
+The base server refuses each of those rows as a malformed directive (`typed block directives use :::name{...}; ...`).
+This checkout's strict reader reads the `R1:` rows within the nesting bound, refuses the four `R1:` rows inside 32 typed blocks at that bound, and refuses the `Mixed:` row with the footnote definition's reason.
+So each of those rows prints `DISAGREE`, and the run exits 1:
 
 ```sh
 mkdir -p "$TMPDIR/base-src"
@@ -84,6 +87,6 @@ go -C "$TMPDIR/base-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" .
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" bash scripts/e2e/typed-block-parity.sh
 # → DISAGREE | R1: a typed opening then two spaces, as the document's first line, inside 0 typed
 #   blocks | server refuses (…): … | strict reader reads …
-#   and a DISAGREE line for each other R1 row the strict reader reads, then
+#   and a DISAGREE line for each other R1 row and for the Mixed row, 133 in all, then
 #   FAIL rows: a row disagrees, exit 1
 ```

@@ -61,10 +61,8 @@ export function unclosedTypedBlock(
   for (const [index, child] of (tree.children ?? []).entries()) {
     if (child.type !== "containerDirective") continue;
     source ??= markdownSource(file);
-    if (
-      TYPED_BLOCK_OPENING.test(openingLineOf(child, source)) &&
-      closingFenceOf(child, source) === undefined
-    ) {
+    const opening = openingLineOf(child, source);
+    if (TYPED_BLOCK_OPENING.test(opening) && closingFenceOf(child, source, opening) === undefined) {
       const name = JSON.stringify(child.name ?? "");
       return { index, reason: `typed block ${name} is unclosed at document level` };
     }

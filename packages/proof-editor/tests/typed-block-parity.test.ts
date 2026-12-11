@@ -44,13 +44,13 @@ const { rows }: { readonly rows: Row[] } = JSON.parse(
 /** The rows that give a reading of the read-only engine and of the live editor at the base. */
 const baseReadingRows = rows.filter((row) => row.readOnly !== undefined || row.live !== undefined);
 
-/** Each row by its case, where an R1 row finds its control. */
+/** Each row by its case, where a row with `sameAs` (an R1 or mixed row) finds its control. */
 const rowsByCase = new Map(rows.map((row) => [row.case, row]));
 
 /** The strict reader's answer to each row it has read, by the row's case. */
 const strictAnswers = new Map<string, string>();
 
-/** The id of the typed block each R1 row opens. */
+/** The id of the typed block each row with `sameAs` (an R1 or mixed row) opens. */
 const OPENING_ID = "extra";
 
 /** `read`'s reading as its digest, or `refused: ` and the message it throws. */

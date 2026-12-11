@@ -28,9 +28,12 @@
 # the run's work directory keeps them.
 #
 # The negative control is DISPATCH_BIN built from the commit this change starts from
-# (8d2eb38266121b187acf5710b430b5fb2e18a838): its reader refuses, as a malformed directive, a typed
-# block's opening line that spaces or a tab end, where this checkout's strict reader reads one, so
-# those `R1:` rows of the table print DISAGREE and the run exits 1
+# (8d2eb38266121b187acf5710b430b5fb2e18a838), against this checkout's strict reader. Measured
+# from the base record, all 132 `R1:` rows and the one `Mixed:` row print DISAGREE, and no other
+# row does: the base server refuses each of them as a malformed directive ("typed block
+# directives use :::name{...}; ..."), while this checkout's strict reader reads the R1 rows within
+# the nesting bound, refuses the four R1 rows inside 32 typed blocks at that bound, and refuses
+# the Mixed row with the footnote definition's reason. The run then exits 1
 # (scripts/e2e/docs/typed-block-parity.md gives the commands).
 #
 # The server serves on a port the kernel chose, held from that choice until it serves on it
@@ -112,7 +115,7 @@ trap 'cleanup 143' TERM
 begin prerequisites
 [ -n "$database_url" ] ||
   fail "DATABASE_URL is required: it names a loopback PostgreSQL database this run resets (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
-for tool in bun curl psql openssl python3; do
+for tool in bun curl psql python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 case "$database_url" in
@@ -151,17 +154,17 @@ pass
 
 begin dispatch
 # The server gets these settings and nothing else (start_held's --setting), so the database
-# password and the agent token are in no process's arguments, which every user of the machine
-# reads while it runs. Identity is the production cookie, minted at the dev sign-in route
-# (DISPATCH_DEV_SIGNIN=1) with a signing key the process generates for itself; with that flag the
-# server's boot reads DATABASE_URL again with pgx and refuses a host that is not loopback
-# (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go). The dashboard origin,
-# DISPATCH_SERVER_URL, holds the port held-port.py chose, which it puts in for {port}: the one
-# --env, which names no secret, since an --env is on held-port.py's command line. The server runs
-# with no NATS. HOME and the XDG directories name nothing, so no envoy.json, data directory or AWS
-# profile of the caller's is read. A fresh database migrates before the server answers, which
-# takes a few minutes on a loaded host.
-agent_token=$(openssl rand -hex 24)
+# password is in no process's arguments, which every user of the machine reads while it runs.
+# Identity is the production cookie, minted at the dev sign-in route (DISPATCH_DEV_SIGNIN=1) with a
+# signing key the process generates for itself; the driver sends that cookie and no bearer, so the
+# server is given no agent token. With dev sign-in the server's boot reads DATABASE_URL again with
+# pgx and refuses a host that is not loopback (loopbackDatabase,
+# packages/envoy/cmd/dispatch/boot_config_features.go). The dashboard origin, DISPATCH_SERVER_URL,
+# holds the port held-port.py chose, which it puts in for {port}: the one --env, which names no
+# secret, since an --env is on held-port.py's command line. The server runs with no NATS. HOME and
+# the XDG directories name nothing, so no envoy.json, data directory or AWS profile of the
+# caller's is read. A fresh database migrates before the server answers, which takes a few
+# minutes on a loaded host.
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD \
   --setting PATH="$PATH" \
   --setting TMPDIR="$work" \
@@ -170,7 +173,6 @@ start_held dispatch dispatch_port DISPATCH_LISTEN_FD \
   --setting XDG_CONFIG_HOME=/nonexistent \
   --setting XDG_DATA_HOME=/nonexistent \
   --setting DATABASE_URL="$database_url" \
-  --setting DISPATCH_AGENT_TOKEN="$agent_token" \
   --setting DISPATCH_DEV_SIGNIN=1 \
   --setting DISPATCH_IDENTITY=cookie \
   --setting DISPATCH_INSECURE_COOKIE=1 \

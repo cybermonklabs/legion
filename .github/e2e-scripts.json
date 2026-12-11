@@ -438,7 +438,7 @@
       "omp": false,
       "evidence_variable": "TYPED_BLOCK_PARITY_EVIDENCE_DIR",
       "timeout_minutes": 20,
-      "why_hosted": "DATABASE_URL is required and must name a loopback host, which CI's service satisfies; the script builds envoy-dispatch with go, runs its driver under bun after bun install, takes psql, curl, openssl and python3, and starts no container",
+      "why_hosted": "DATABASE_URL is required and must name a loopback host, which CI's service satisfies; the script builds envoy-dispatch with go, runs its driver under bun after bun install, takes psql, curl and python3, and starts no container",
       "jj": false
     },
     {
