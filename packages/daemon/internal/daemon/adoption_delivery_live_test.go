@@ -58,21 +58,22 @@
 //     ends, and its prompt reaches its stand-in. The hold was far shorter than ten minutes, so 3 s
 //     after that prompt the daemon has written no Warn line of a long hold for the issue and told
 //     its architect no `worker-stalled` notice of one.
-//   - adopt-owner-only: the implementer and the reviewer of one issue in implementing share one
+//   - adopt-owner-only: the implementer and the planner of one issue in implementing share one
 //     workspace, since the local runtime gives every role of an issue one directory
-//     (localRuntime.workDir), so the check proves the author and gating rule for a shared working
-//     copy, not the production topology, in which a reviewer works a clone of its own. Before the
-//     daemon boots, @ there is undescribed and authored by the driver. The implementer's phase
-//     task, which its seed left pending, adopts the working copy, and @ then carries the implement
-//     App's identity; the reviewer answers a warm-up task of no phase. Three inputs of the
-//     reviewer's follow, each read on its own, and after each @ is still that change, undescribed
-//     and the implementer's, and the reviewer's claim has adopted nothing: a task of reviewing,
-//     written to the store while the daemon is stopped and restored by its next boot, which drops
-//     it as a task of a phase its issue has left; an ask an older daemon queued for an update
-//     round, under an `update:` delivery id and of the phase the issue is in, written and restored
-//     the same way, which the daemon drops and never sends; and the operator's task of no phase,
-//     which reaches the reviewer's stand-in. Every read of @ is jj's own, which takes no snapshot
-//     of the workspace (--ignore-working-copy).
+//     (localRuntime.workDir), as a pod gives every role of an issue the issue's own workspace.
+//     Before the daemon boots, @ there is undescribed and authored by the driver. The
+//     implementer's phase task, which its seed left pending, adopts the working copy, and @ then
+//     carries the implement App's identity; the planner answers a warm-up task of no phase. Three
+//     inputs of the planner's follow, each read on its own, and after each @ is still that change,
+//     undescribed and the implementer's, and the planner's claim has adopted nothing: a task of
+//     planning, written to the store while the daemon is stopped and restored by its next boot,
+//     which drops it as a task of a phase its issue has left; an ask an older daemon queued for an
+//     update round, under an `update:` delivery id and of the phase the issue is in, written and
+//     restored the same way, which the daemon drops and never sends; and the operator's task of no
+//     phase, which reaches the planner's stand-in. The planner commits as the review App
+//     (appauth.AppRoleFor), so a send of either restored task, which adopts the working copy for a
+//     task of a phase, would make the review App @'s author. Every read of @ is jj's own, which
+//     takes no snapshot of the workspace (--ignore-working-copy).
 //
 // What stands in is each pane's model endpoint, one HTTP stand-in per claim (adoptionStandin),
 // over the live-proof base this proof shares with the other agent proofs (live_agent_proof_test.go),
@@ -90,7 +91,7 @@
 // mid-launch, which this boot relaunches, and a task pending on each claim, which keeps admission's
 // repair of a slotted worker off it (internal/admit's resumeSlottedWorkers). The implementers of
 // the first, second and fourth checks and the tester of the third hold their phase's task, the one
-// this proof watches go; the third check's implementer and the fourth's reviewer work no phase of
+// this proof watches go; the third check's implementer and the fourth's planner work no phase of
 // their issue and hold a warm-up task of no phase, which adopts nothing.
 package daemon
 
@@ -135,7 +136,7 @@ const (
 	// adoptOwnerProvider is the adopt-owner-only implementer's, the role whose phase its issue is
 	// in.
 	adoptOwnerProvider = "owner"
-	// adoptOffPhaseProvider is the adopt-owner-only reviewer's, every input of which is off its
+	// adoptOffPhaseProvider is the adopt-owner-only planner's, every input of which is off its
 	// issue's phase.
 	adoptOffPhaseProvider = "offphase"
 )
@@ -251,7 +252,7 @@ func newAdoptionDeliveryLive(t *testing.T) *adoptionDeliveryLive {
 		{issue: r.shared, role: claim.RoleImplementer, provider: adoptEndingProvider, marker: "WARM-IMPLEMENTER-" + randomSuffix(t)},
 		{issue: r.shared, role: claim.RoleTester, phase: phase.Testing, provider: adoptWaitingProvider, marker: "TESTED-" + randomSuffix(t)},
 		{issue: r.owner, role: claim.RoleImplementer, phase: phase.Implementing, provider: adoptOwnerProvider, marker: "OWNER-" + randomSuffix(t)},
-		{issue: r.owner, role: claim.RoleReviewer, provider: adoptOffPhaseProvider, marker: "WARM-REVIEWER-" + randomSuffix(t)},
+		{issue: r.owner, role: claim.RolePlanner, provider: adoptOffPhaseProvider, marker: "WARM-PLANNER-" + randomSuffix(t)},
 	}
 	for i, seeded := range r.claims {
 		r.claims[i].task = "Say the word " + seeded.marker + " and nothing else."
@@ -400,7 +401,7 @@ func (r *adoptionDeliveryLive) ownerAt() workingCopyAt {
 // claim's start left pending on it. The phase task of a phase worker is of the issue's own
 // generation and phase, which is what admission's repair of a slotted worker passes over
 // (workflow.StartFor, the delivery's StillWorked); the warm-up tasks of the implementer of the
-// issue in testing and of the reviewer of the owner-only issue name no phase and no run, as an
+// issue in testing and of the planner of the owner-only issue name no phase and no run, as an
 // operator's task does. No pull request is recorded for any issue.
 func (r *adoptionDeliveryLive) seed() {
 	r.t.Helper()
@@ -408,11 +409,11 @@ func (r *adoptionDeliveryLive) seed() {
 		{Key: r.stale, Title: "the issue whose implementer's workspace another workspace made stale", Phase: phase.Implementing},
 		{Key: r.locked, Title: "the issue whose implementer's workspace holds a stale git index.lock", Phase: phase.Implementing},
 		{Key: r.shared, Title: "the issue whose tester's phase task waits for the implementer's turn", Phase: phase.Testing},
-		{Key: r.owner, Title: "the issue whose reviewer's inputs off its phase leave the implementer's author on the working copy the two share", Phase: phase.Implementing},
+		{Key: r.owner, Title: "the issue whose planner's inputs off its phase leave the implementer's author on the working copy the two share", Phase: phase.Implementing},
 	})
 	r.note("seeded %s and %s in %s, each with its implementer mid-launch holding that phase's task, %s in %s with its tester mid-launch "+
 		"holding that phase's task, its launch held at its start, and its implementer mid-launch holding a warm-up task of no phase, "+
-		"and %s in %s with its implementer mid-launch holding that phase's task and its reviewer mid-launch holding a warm-up task of no phase",
+		"and %s in %s with its implementer mid-launch holding that phase's task and its planner mid-launch holding a warm-up task of no phase",
 		r.stale, r.locked, phase.Implementing, r.shared, phase.Testing, r.owner, phase.Implementing)
 }
 
@@ -653,26 +654,25 @@ func (r *adoptionDeliveryLive) endedTurnHoldsNothing() {
 }
 
 // adoptOwnerOnly is R5 on the working copy an issue's roles share: only the task of the role whose
-// phase the issue is in takes the working copy's author. The implementer and the reviewer of the
+// phase the issue is in takes the working copy's author. The implementer and the planner of the
 // issue in implementing work one jj workspace here, because the local runtime gives every role of
-// an issue one directory (localRuntime.workDir), so the check proves the author and gating rule
-// for a shared working copy, not the production review-clone topology, in which a reviewer works a
-// clone of its own at the head its launch gives it. The issue has no pull request head on record,
-// so the reviewer-head gate holds nothing (supervise's reviewHeadHolds).
+// an issue one directory (localRuntime.workDir), as a pod gives every role of an issue the issue's
+// own workspace. The planner works no phase the issue is in, and it commits as the review App
+// (appauth.AppRoleFor), so an adoption made for it would put that App's identity on @.
 //
 // The control comes first: the implementer's own phase task adopts the working copy, and @ takes
 // the implement App's identity in place of the driver's, without which no read after it would
-// judge anything. Then three inputs of the reviewer's, each read on its own: a task of reviewing
-// and an older daemon's ask of an update round, each written to the store while the daemon is
-// stopped and restored by its next boot, which drops it before any adoption or send
-// (offPhaseInput), and the operator's task of no phase, which is sent and adopts nothing
-// (supervise's adopts). After each, @ is still the change the driver read before the boot,
-// undescribed and the implementer's, and the reviewer's claim has adopted nothing.
+// judge anything. Then three inputs of the planner's, each read on its own: a task of planning and
+// an older daemon's ask of an update round, each written to the store while the daemon is stopped
+// and restored by its next boot, which drops it before any adoption or send (offPhaseInput), and
+// the operator's task of no phase, which is sent and adopts nothing (supervise's adopts). After
+// each, @ is still the change the driver read before the boot, undescribed and the implementer's,
+// and the planner's claim has adopted nothing.
 func (r *adoptionDeliveryLive) adoptOwnerOnly() {
 	t := r.t
-	owned, warm := r.seededFor(r.owner, claim.RoleImplementer), r.seededFor(r.owner, claim.RoleReviewer)
-	implementer, reviewer := r.token(r.owner, claim.RoleImplementer), r.token(r.owner, claim.RoleReviewer)
-	owning, offPhase := r.stands[implementer], r.stands[reviewer]
+	owned, warm := r.seededFor(r.owner, claim.RoleImplementer), r.seededFor(r.owner, claim.RolePlanner)
+	implementer, planner := r.token(r.owner, claim.RoleImplementer), r.token(r.owner, claim.RolePlanner)
+	owning, offPhase := r.stands[implementer], r.stands[planner]
 	implementerApp := r.appIdentity(claim.RoleImplementer)
 
 	r.awaitReady(implementer)
@@ -691,72 +691,73 @@ func (r *adoptionDeliveryLive) adoptOwnerOnly() {
 	}
 	r.note("%s's phase task reached its stand-in, the daemon adopted the working copy once for it, as %s, and @ is now %s", implementer, adopted[0].Attrs["identity"], controlled)
 
-	r.awaitReady(reviewer)
+	r.awaitReady(planner)
 	var held api.OperatorClaim
-	r.await(string(reviewer)+" to answer its warm-up task", paneReady, func() bool {
-		held = r.claim(reviewer)
+	r.await(string(planner)+" to answer its warm-up task", paneReady, func() bool {
+		held = r.claim(planner)
 		return held.Pending == nil && held.State != string(supervise.StateWorking)
 	})
-	if held.PluginContract != api.DaemonAPIVersion() || offPhase.requestsHolding(warm.marker) == 0 || r.adoptionsOf(reviewer) != 0 {
-		r.fails("reviewer-warm", "%s registered plugin contract %d, its stand-in answered %d requests carrying its warm-up task and the daemon adopted for it %d times, "+
-			"want contract %d, the task answered and no adoption", reviewer, held.PluginContract, offPhase.requestsHolding(warm.marker), r.adoptionsOf(reviewer), api.DaemonAPIVersion())
+	if held.PluginContract != api.DaemonAPIVersion() || offPhase.requestsHolding(warm.marker) == 0 || r.adoptionsOf(planner) != 0 {
+		r.fails("planner-warm", "%s registered plugin contract %d, its stand-in answered %d requests carrying its warm-up task and the daemon adopted for it %d times, "+
+			"want contract %d, the task answered and no adoption", planner, held.PluginContract, offPhase.requestsHolding(warm.marker), r.adoptionsOf(planner), api.DaemonAPIVersion())
 	}
-	r.note("%s registered on this daemon's contract %d, answered its warm-up task of no phase and is %s, holding nothing; it has adopted nothing", reviewer, held.PluginContract, held.State)
+	r.note("%s registered on this daemon's contract %d, answered its warm-up task of no phase and is %s, holding nothing; it has adopted nothing", planner, held.PluginContract, held.State)
 
 	issue := r.issue(r.owner)
 	if issue.Phase != phase.Implementing {
 		t.Fatalf("%s is in %s, want %s, the implementer's phase", r.owner, issue.Phase, phase.Implementing)
 	}
-	marker := "REVIEWING-" + randomSuffix(t)
-	reviewing := supervise.Delivery{ID: "restored-reviewing-" + randomSuffix(t), Task: "Say the word " + marker + " and nothing else.",
-		Generation: issue.Generation, Phase: phase.Reviewing, QueuedAt: time.Now()}
-	dropped := r.offPhaseInput("off-phase", reviewer, reviewing, marker, adoptionPhaseLeftMessage, implementerApp)
+	marker := "PLANNING-" + randomSuffix(t)
+	planning := supervise.Delivery{ID: "restored-planning-" + randomSuffix(t), Task: "Say the word " + marker + " and nothing else.",
+		Generation: issue.Generation, Phase: phase.Planning, QueuedAt: time.Now()}
+	dropped := r.offPhaseInput("off-phase", planner, planning, marker, adoptionPhaseLeftMessage, implementerApp)
 	r.note("the daemon dropped %s as a task of %v, a phase %s has left, and %s later %s had started no turn, its stand-in had no request carrying %s, "+
-		"its claim had adopted nothing and @ was still the implementer's", reviewing.ID, dropped.Attrs["queuedFor"], r.owner, adoptionNextSweep, reviewer, marker)
+		"its claim had adopted nothing and @ was still the implementer's", planning.ID, dropped.Attrs["queuedFor"], r.owner, adoptionNextSweep, planner, marker)
 
 	issue = r.issue(r.owner)
 	marker = "UPDATE-" + randomSuffix(t)
 	round := supervise.PodRound("owner-only-" + strings.ToLower(randomSuffix(t)))
 	update := supervise.Delivery{ID: adoptionUpdateTaskPrefix + round + ":" + randomSuffix(t), Task: "Say the word " + marker + " and nothing else.",
 		Generation: issue.Generation, Phase: phase.Implementing, QueuedAt: time.Now()}
-	dropped = r.offPhaseInput("update", reviewer, update, marker, adoptionUpdateAskMessage, implementerApp)
+	dropped = r.offPhaseInput("update", planner, update, marker, adoptionUpdateAskMessage, implementerApp)
 	if dropped.Attrs["asked"] != round {
 		r.fails("update-drop", "the daemon's drop of %s names the round %v, want %s, the round its id carries", update.ID, dropped.Attrs["asked"], round)
 	}
 	r.note("the daemon dropped %s, of %s, as an ask of the update round %s, and %s later %s had started no turn, its stand-in had no request carrying %s, "+
-		"its claim had adopted nothing and @ was still the implementer's", update.ID, update.Phase, round, adoptionNextSweep, reviewer, marker)
+		"its claim had adopted nothing and @ was still the implementer's", update.ID, update.Phase, round, adoptionNextSweep, planner, marker)
 
 	from := r.daemon.count()
 	marker = "MESSAGE-" + randomSuffix(t)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(reviewer)+"/deliver",
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(planner)+"/deliver",
 		api.DeliverRequest{Task: "Say the word " + marker + " and nothing else."}, true)
 	if status != http.StatusOK {
-		t.Fatalf("deliver %s's message = %d %s, want 200", reviewer, status, body)
+		t.Fatalf("deliver %s's message = %d %s, want 200", planner, status, body)
 	}
 	r.await("the "+adoptOffPhaseProvider+" stand-in to receive the operator's message", paneReady, func() bool {
 		return offPhase.requestsHolding(marker) > 0
 	})
-	r.awaitLogFrom(string(reviewer)+"'s turn of the message to end", from, 2*time.Minute, func(record loggedRecord) bool {
-		return record.Message == adoptionTurnEndedMessage && record.Attrs["claim"] == string(reviewer)
+	r.awaitLogFrom(string(planner)+"'s turn of the message to end", from, 2*time.Minute, func(record loggedRecord) bool {
+		return record.Message == adoptionTurnEndedMessage && record.Attrs["claim"] == string(planner)
 	})
-	r.await(string(reviewer)+" to hold nothing once its turn has ended", 2*time.Minute, func() bool {
-		held = r.claim(reviewer)
+	r.await(string(planner)+" to hold nothing once its turn has ended", 2*time.Minute, func() bool {
+		held = r.claim(planner)
 		return held.Pending == nil && held.State != string(supervise.StateWorking)
 	})
-	if got := r.adoptionsOf(reviewer); got != 0 {
-		r.fails("message-adoption", "the daemon adopted the working copy %d times for %s, want none: a message names no phase", got, reviewer)
+	if got := r.adoptionsOf(planner); got != 0 {
+		r.fails("message-adoption", "the daemon adopted the working copy %d times for %s, want none: a message names no phase", got, planner)
 	}
-	at := r.wantImplementersAt("message-author", "the operator's message to "+string(reviewer), implementerApp)
-	r.note("the operator's message of no phase reached %s's stand-in and its turn ended, its claim adopted nothing, and @ is still %s", reviewer, at)
+	at := r.wantImplementersAt("message-author", "the operator's message to "+string(planner), implementerApp)
+	r.note("the operator's message of no phase reached %s's stand-in and its turn ended, its claim adopted nothing, and @ is still %s", planner, at)
 }
 
-// offPhaseInput is one input of the reviewer's that the daemon restores from the store: it writes
+// offPhaseInput is one input of the planner's that the daemon restores from the store: it writes
 // d as token's pending task while the daemon is stopped and boots the daemon again (restartWith),
 // then waits for whichever comes first of what the daemon can do with the task: drop it, with the
 // line drop naming d's id, or send it, which adopts the working copy for a task of a phase before
 // the prompt goes (an adoption of token's claim, then marker at its stand-in). @ is read first, at
-// <name>-author, since a send would have made the review App its author. Then the drop is read,
-// at <name>-drop, and adoptionNextSweep after it what the drop leaves, at <name>-absent: no turn of
+// <name>-author, since a send would have adopted the working copy as the planner's App, the
+// review App (appauth.AppRoleFor), and made that App its author. Then the drop is read, at
+// <name>-drop, and adoptionNextSweep after it what the drop leaves, at <name>-absent: no turn of
 // token's since the boot, which a prompt of the task would have started, no request carrying
 // marker at its stand-in and no adoption of its claim, and @ at <name>-author again. The wait
 // outlasts the grace that holds an adoption for a turn's report (turnEndReportGrace), so a send

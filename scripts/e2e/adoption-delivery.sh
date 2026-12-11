@@ -20,12 +20,12 @@
 # and the daemon has written no `supervise: a phase task has waited more than 10 minutes behind
 # another claim of its issue in a turn; the issue's architect is told` for the issue and told its
 # architect no `worker-stalled` notice of that hold;
-# and `adopt-owner-only`, on a workspace an issue's implementer and reviewer share, the
-# implementer's phase task makes the implement App the author of the undescribed working-copy
-# change the driver authored, and then a reviewing task and an older daemon's update-round ask,
-# each written to the store while the daemon is stopped and restored by its next boot, are dropped
-# unsent, and the operator's message of no phase reaches the reviewer, each leaving that change
-# undescribed and the implementer's with no adoption for the reviewer
+# and `adopt-owner-only`, on a workspace an issue's implementer and planner share (the planner
+# commits as the review App), the implementer's phase task makes the implement App the author of
+# the undescribed working-copy change the driver authored, and then a planning task and an older
+# daemon's update-round ask, each written to the store while the daemon is stopped and restored by
+# its next boot, are dropped unsent, and the operator's message of no phase reaches the planner,
+# each leaving that change undescribed and the implementer's with no adoption for the planner
 # (packages/daemon/internal/daemon/adoption_delivery_live_test.go, which this script builds with
 # `-tags e2e`, and packages/daemon/internal/daemon/localruntime_live_test.go, the runtime that
 # starts a pane with no tmux). Each check prints `== <name>`, what it observed and `ok <name>`; a
