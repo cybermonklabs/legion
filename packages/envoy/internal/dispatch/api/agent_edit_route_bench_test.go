@@ -33,6 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -308,20 +309,27 @@ func (f *agentEditRouteFixture) checkEdit(b *testing.B, row agentEditRouteRow, a
 	f.refuseResidentRoom(b, artifactID, "after the cold edit")
 }
 
-// newDocument stores one more document of the fixture's prose, on an issue of its own, as
-// artifact creation does: the seed and version 1 in one transaction. With anchors above zero it
-// then opens that many anchored comments over it, each on a phrase of a text block of its own and
-// none on the edited paragraph (anchorSites), each written as the comment route writes one:
-// MarkQuote, then the comment row carrying the anchor it returned. The rows are written here
-// rather than through the API because the prose is longer than a JSON request body may be
-// (contracts.JSONRequestMaxBytes), and because these are the document service benchmark's own
-// fixtures, built as it builds them (docs/agent_edit_bench_test.go's newDocument).
+// newDocument stores one more document of the fixture's prose, on an issue of its own, as artifact
+// creation does: docs.CreateDocument, which writes the document's row and its node
+// (docs.QueueNewArtifact), seeds its text and writes and indexes its version 1
+// (docs.WriteDocumentText), in one transaction. The fixture records no creation event, so what the
+// node write and the index stated is appended at none (graphstore.NoEvent). A version past the
+// write's bound leaves its blocks owed to the block-index reconciliation, which a deployment runs
+// every BlockIndexReconcileInterval; it runs here once the create has committed, so every document
+// a row edits holds the index of its version 1, as a document an agent edits has by then. With
+// anchors above zero it then opens that many anchored comments over it, each on a phrase of a text
+// block of its own and none on the edited paragraph (anchorSites), each written as the comment
+// route writes one: MarkQuote, then the comment row carrying the anchor it returned. The rows are
+// written here rather than through the API because the prose is longer than a JSON request body
+// may be (contracts.JSONRequestMaxBytes), and because these are the document service benchmark's
+// own fixtures, built as it builds them (docs/agent_edit_bench_test.go's newDocument).
 func (f *agentEditRouteFixture) newDocument(b *testing.B, anchors int) string {
 	b.Helper()
 	number := int(f.made.Add(1))
 	issueKey := fmt.Sprintf("BENCH-%d", number)
+	project := "BENCH"
 	var artifactID string
-	f.commit(b, func(ctx context.Context, tx pgx.Tx) error {
+	f.commit(b, func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger) error {
 		if _, err := tx.Exec(ctx, `
 			insert into projects (key, name, default_assignee) values ('BENCH', 'Benchmark', 'alice')
 			on conflict (key) do nothing
@@ -334,25 +342,34 @@ func (f *agentEditRouteFixture) newDocument(b *testing.B, anchors int) string {
 		`, issueKey, number); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ($1, 'BENCH', $2, 'benchmark.md', 'doc', false, '{"kind":"user","id":"alice"}')
-			returning id::text
-		`, issueKey, fmt.Sprintf("benchmark-%d", number)).Scan(&artifactID); err != nil {
-			return err
-		}
-		_, err := f.documents.SeedText(ctx, artifactID, f.markdown, agentEditRouteCommenter)
+		artifact, written, err := docs.CreateDocument(ctx, f.documents, docs.NewArtifact{
+			IssueKey: &issueKey, Project: &project, RefPrefix: issueKey,
+			Slug: fmt.Sprintf("benchmark-%d", number), Name: "benchmark.md", CreatedBy: agentEditRouteCommenter,
+		}, f.markdown)
 		if err != nil {
 			return err
 		}
-		_, err = f.documents.SnapshotVersion(ctx, artifactID, agentEditRouteCommenter)
-		return err
+		artifactID = artifact.ID
+		return ledger.Queue(func(batch *store.WriteBatch) error {
+			graphstore.QueueCaused(batch, written.Node, graphstore.NoEvent)
+			graphstore.QueueCaused(batch, written.Blocks, graphstore.NoEvent)
+			return nil
+		})
 	})
+	for range 4 {
+		tick, err := f.documents.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
+		if err != nil {
+			b.Fatalf("index the fixture's document: %v", err)
+		}
+		if tick.Documents == 0 {
+			break
+		}
+	}
 	if anchors == 0 {
 		return artifactID
 	}
 	sites := f.anchorSites(b, anchors)
-	f.commit(b, func(ctx context.Context, tx pgx.Tx) error {
+	f.commit(b, func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger) error {
 		for _, site := range sites {
 			id := fmt.Sprintf("00000000-0000-4000-8000-%012d", f.comments.Add(1))
 			anchored, err := f.documents.MarkQuote(ctx, artifactID, docs.MarkSpec{
@@ -428,8 +445,9 @@ func (f *agentEditRouteFixture) anchorSites(b *testing.B, anchors int) []agentEd
 }
 
 // commit runs write inside a transaction joined with Docs.Join and commits it, as every document
-// write runs.
-func (f *agentEditRouteFixture) commit(b *testing.B, write func(ctx context.Context, tx pgx.Tx) error) {
+// write runs. write is handed the ledger the join made, which a create queues its rows on
+// (docs.QueueNewArtifact).
+func (f *agentEditRouteFixture) commit(b *testing.B, write func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger) error) {
 	b.Helper()
 	ctx := context.Background()
 	tx, err := f.database.Pool.Begin(ctx)
@@ -439,7 +457,7 @@ func (f *agentEditRouteFixture) commit(b *testing.B, write func(ctx context.Cont
 	defer func() { _ = tx.Rollback(ctx) }() // After the commit the rollback does nothing.
 	joined, ledger := f.documents.Join(ctx, tx)
 	defer ledger.Discard()
-	if err := write(joined, tx); err != nil {
+	if err := write(joined, tx, ledger); err != nil {
 		b.Fatalf("write the fixture's document: %v", err)
 	}
 	if err := ledger.Commit(ctx); err != nil {

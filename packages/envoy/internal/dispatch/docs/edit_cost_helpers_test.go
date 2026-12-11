@@ -9,6 +9,9 @@ import (
 	"unsafe"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // The helpers the edit-cost tests of this package share: the marker a
@@ -56,6 +59,7 @@ func baseForkOf(write *liveWrite) *crdt.Doc {
 //		  "read":     {"<block id>": 1},
 //		  "copied":   {"<block id>": 1},
 //		  "rendered": [{"block": "<block id>", "tag": "index"}],
+//		  "read_back_rendered": {"<block id>": 2},
 //		  "whole":    [{"site": "treeOf", "cause": "refused content"}],
 //		  "streamed": [{"site": "token"}],
 //		  "loaded":   [{"tag": "cold load"}]
@@ -64,9 +68,10 @@ func baseForkOf(write *liveWrite) *crdt.Doc {
 //	  - read: each top-level block read into a *pmdoc.Node, inside a speculation or from the
 //	    write's stored state.
 //	  - copied: each block an operation copied.
-//	  - rendered: one row per render of a block, by the splice, the touched-block read-back, the
-//	    read-back answer or the index (tag `index`), and the room's commit note's splice of a
-//	    published commit (tag `note`); the tag is empty for the splice and the read-back.
+//	  - rendered: one row per splice render of a block, the read-back answer or the index (tag
+//	    `index`), and the room's commit note's splice of a published commit (tag `note`).
+//	  - read_back_rendered: the renders inside ReadBackBlock, attributed to the block it reads
+//	    back rather than the synthetic lead paragraph readAlone adds. Each read-back is counted.
 //	  - whole: one row per whole read of a document (treeOf, treeOfUnshared, ReadInTransaction,
 //	    ReadUnshared) and per whole render, each tagged with the site that made it and the cause it
 //	    took the whole path for, the cause empty where there is none.
@@ -75,12 +80,13 @@ func baseForkOf(write *liveWrite) *crdt.Doc {
 //	  - loaded: one row per decode of a stored history, tagged `cold load`, `write's stored state`
 //	    or `shadow`.
 type blockWork struct {
-	Read     map[string]int    `json:"read"`
-	Copied   map[string]int    `json:"copied"`
-	Rendered []blockWorkRender `json:"rendered"`
-	Whole    []blockWorkWhole  `json:"whole"`
-	Streamed []blockWorkPass   `json:"streamed"`
-	Loaded   []blockWorkLoad   `json:"loaded"`
+	Read             map[string]int    `json:"read"`
+	Copied           map[string]int    `json:"copied"`
+	Rendered         []blockWorkRender `json:"rendered"`
+	ReadBackRendered map[string]int    `json:"read_back_rendered"`
+	Whole            []blockWorkWhole  `json:"whole"`
+	Streamed         []blockWorkPass   `json:"streamed"`
+	Loaded           []blockWorkLoad   `json:"loaded"`
 }
 
 // blockWorkRender is one render of one top-level block, with the tag of the site that made it:
@@ -226,5 +232,54 @@ func stampLatestVersionRenderer(t *testing.T, service *Service, artifactID strin
 		update artifact_versions set renderer_version = $2 where artifact_id = $1
 	`, artifactID, renderer); err != nil {
 		t.Fatalf("stamp the stored versions with renderer version %d: %v", renderer, err)
+	}
+}
+
+// indexSeededVersion versions and indexes the document a helper seeded over createDocument's
+// placeholder version 1 (seedServiceText: SeedText, which writes no version), before a row
+// measures an edit of it, through the production writers a create's seed is versioned and indexed
+// by: the part of WriteDocumentText that follows its seed (Ledger.QueueVersion,
+// Ledger.WroteVersion, RecordWrittenTaskProgress and Service.IndexDocumentReferences, which
+// indexes the version in the same transaction), then the block-index reconciliation that pays
+// what a version's write leaves owed (Service.ReconcileBlockIndex). The fixture records no version
+// event, so what the index stated is appended at none (graphstore.NoEvent). A stored document's
+// next edit then indexes the blocks it changed against the rows that version left. Unversioned,
+// the seed would make the row's own edit the document's first indexing, which covers the
+// unindexed placeholder too: refs.textSince reconstructs that version with a whole render of it to
+// date the texts it holds, which is the work of the first indexing, not of the edit a row
+// measures. A document whose version 1 already is its text, or that holds a later version, is left
+// as it stands.
+func indexSeededVersion(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	if latestVersionNumber(t, service, artifactID) != 1 {
+		return
+	}
+	markdown := documentText(t, service, artifactID)
+	if markdown == versionMarkdown(t, service.store, artifactID, 1) {
+		return
+	}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		ledger := ledgerFrom(ctx)
+		tx, _ := txFromContext(ctx)
+		version, err := ledger.QueueVersion(ctx, artifactID, markdown, []model.Actor{{Kind: "user", ID: "seed"}}, nil)
+		if err != nil {
+			return err
+		}
+		ledger.WroteVersion(artifactID, version, markdown)
+		if err := RecordWrittenTaskProgress(ctx, tx, artifactID, ledger.ReadBackOf(artifactID, markdown), markdown); err != nil {
+			return err
+		}
+		_, stated, err := service.IndexDocumentReferences(ctx, artifactID, version.Number, markdown)
+		if err != nil {
+			return err
+		}
+		return causeInWritePhase(ctx, tx, stated, graphstore.NoEvent)
+	}); err != nil {
+		t.Fatalf("version the seeded document: %v", err)
+	}
+	for range 4 {
+		if tick := reconcileBlockIndex(t, service, ""); tick.Documents == 0 {
+			break
+		}
 	}
 }

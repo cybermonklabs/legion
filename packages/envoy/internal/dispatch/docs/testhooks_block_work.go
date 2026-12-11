@@ -74,18 +74,18 @@ var recordsBlockWork = sync.OnceValue(func() bool {
 // methods take a nil receiver, which is a process that records nothing, so a counting point is
 // one call and no condition of its own.
 type blockWorkRecorder struct {
-	mu       sync.Mutex
-	read     map[string]int
-	copied   map[string]int
-	rendered []blockWorkRenderRow
-	whole    []blockWorkWholeRow
-	streamed []blockWorkPassRow
-	loaded   []blockWorkLoadRow
+	mu               sync.Mutex
+	read             map[string]int
+	copied           map[string]int
+	rendered         []blockWorkRenderRow
+	readBackRendered map[string]int
+	whole            []blockWorkWholeRow
+	streamed         []blockWorkPassRow
+	loaded           []blockWorkLoadRow
 }
 
 // blockWorkRenderRow is one render of one top-level block, with the tag of the site that made it:
-// empty for a splice or a touched-block read-back, `index` for the version's index, `note` for
-// the room's commit note.
+// empty for a splice, `index` for the version's index, `note` for the room's commit note.
 type blockWorkRenderRow struct {
 	Block string `json:"block"`
 	Tag   string `json:"tag,omitempty"`
@@ -116,12 +116,13 @@ const blockWorkColdLoad = "cold load"
 // blockWorkJSON is the recorder's answer, the shape the tests decode (the doc comment of
 // blockWork in edit_cost_helpers_test.go).
 type blockWorkJSON struct {
-	Read     map[string]int       `json:"read"`
-	Copied   map[string]int       `json:"copied"`
-	Rendered []blockWorkRenderRow `json:"rendered"`
-	Whole    []blockWorkWholeRow  `json:"whole"`
-	Streamed []blockWorkPassRow   `json:"streamed"`
-	Loaded   []blockWorkLoadRow   `json:"loaded"`
+	Read             map[string]int       `json:"read"`
+	Copied           map[string]int       `json:"copied"`
+	Rendered         []blockWorkRenderRow `json:"rendered"`
+	ReadBackRendered map[string]int       `json:"read_back_rendered"`
+	Whole            []blockWorkWholeRow  `json:"whole"`
+	Streamed         []blockWorkPassRow   `json:"streamed"`
+	Loaded           []blockWorkLoadRow   `json:"loaded"`
 }
 
 // readBlock records one top-level block read into a *pmdoc.Node, inside a speculation or from the
@@ -151,8 +152,7 @@ func (r *blockWorkRecorder) copiedBlock(id string) {
 	r.copied[id]++
 }
 
-// renderedBlock records one render of one top-level block: tag is empty for the splice and the
-// touched-block read-back, `index` for the version's index and `note` for the room's commit note.
+// renderedBlock records a splice or index render of a top-level block, tagged by its site.
 func (r *blockWorkRecorder) renderedBlock(id, tag string) {
 	if r == nil {
 		return
@@ -160,6 +160,20 @@ func (r *blockWorkRecorder) renderedBlock(id, tag string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.rendered = append(r.rendered, blockWorkRenderRow{Block: id, Tag: tag})
+}
+
+// renderedReadBack attributes the render inside ReadBackBlock to its document-level block.
+// It is separate from renderedBlock so existing splice-render counts keep their meaning.
+func (r *blockWorkRecorder) renderedReadBack(id string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.readBackRendered == nil {
+		r.readBackRendered = map[string]int{}
+	}
+	r.readBackRendered[id]++
 }
 
 // wholeDocument records one whole read or whole render of the document, with the site that made
@@ -201,12 +215,13 @@ func (r *blockWorkRecorder) encode() []byte {
 	if r != nil {
 		r.mu.Lock()
 		answer = blockWorkJSON{
-			Read:     maps.Clone(r.read),
-			Copied:   maps.Clone(r.copied),
-			Rendered: slices.Clone(r.rendered),
-			Whole:    slices.Clone(r.whole),
-			Streamed: slices.Clone(r.streamed),
-			Loaded:   slices.Clone(r.loaded),
+			Read:             maps.Clone(r.read),
+			Copied:           maps.Clone(r.copied),
+			Rendered:         slices.Clone(r.rendered),
+			ReadBackRendered: maps.Clone(r.readBackRendered),
+			Whole:            slices.Clone(r.whole),
+			Streamed:         slices.Clone(r.streamed),
+			Loaded:           slices.Clone(r.loaded),
 		}
 		r.mu.Unlock()
 	}

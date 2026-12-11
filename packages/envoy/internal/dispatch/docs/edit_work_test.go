@@ -83,23 +83,9 @@ func (row editWorkRow) run(t *testing.T) {
 	t.Helper()
 	service, artifactID := row.room(t)
 	if !row.rereads {
-		// These helpers seed the live history over createDocument's placeholder version 1.
-		// Make that initial version describe the seed, then index it before measuring an edit.
-		// Otherwise refs.textSince reconstructs the unindexed placeholder with a whole render.
-		if latestVersionNumber(t, service, artifactID) == 1 {
-			markdown := documentText(t, service, artifactID)
-			if markdown != versionMarkdown(t, service.store, artifactID, 1) {
-				if _, err := service.store.Pool.Exec(context.Background(),
-					`update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, artifactID, markdown); err != nil {
-					t.Fatalf("record the seed's version 1: %v", err)
-				}
-				for range 4 {
-					if tick := reconcileBlockIndex(t, service, ""); tick.Documents == 0 {
-						break
-					}
-				}
-			}
-		}
+		// These helpers seed the live history over createDocument's placeholder version 1, which
+		// is indexed as the seed before an edit is measured (indexSeededVersion).
+		indexSeededVersion(t, service, artifactID)
 		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 	}
 	ops := row.ops(t, service, artifactID)

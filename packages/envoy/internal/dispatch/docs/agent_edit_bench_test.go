@@ -28,6 +28,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -403,17 +404,24 @@ func (f *agentEditFixture) commitAgentEdit(b *testing.B, artifactID, find, with 
 	}
 }
 
-// newDocument stores one more document of the fixture's prose, on an issue of its own, as
-// artifact creation does: the seed and version 1 in one transaction. With anchors above zero it
-// then opens that many anchored comments over it, each on a phrase of a text block of its own and
-// none on the edited paragraph (anchorSites), each written as the comment route writes one:
-// MarkQuote, then the comment row carrying the anchor it returned. The marks of one document are
-// written in one transaction, which each iteration of an anchored row pays before its timer
-// starts; the comment route's one transaction each leaves the same document behind.
+// newDocument stores one more document of the fixture's prose, on an issue of its own, as artifact
+// creation does: CreateDocument, which writes the document's row and its node (QueueNewArtifact),
+// seeds its text and writes and indexes its version 1 (WriteDocumentText), in one transaction.
+// The fixture records no creation event, so what the node write and the index stated is appended at
+// none (graphstore.NoEvent). A version past the write's bound (deferBlockIndexBlocks) leaves its
+// blocks owed to the block-index reconciliation, which a deployment runs every
+// BlockIndexReconcileInterval; it runs here once the create has committed, so every document a row
+// edits holds the index of its version 1, as a document an agent edits has by then. With anchors
+// above zero it then opens that many anchored comments over it, each on a phrase of a text block
+// of its own and none on the edited paragraph (anchorSites), each written as the comment route
+// writes one: MarkQuote, then the comment row carrying the anchor it returned. The marks of one
+// document are written in one transaction, which each iteration of an anchored row pays before its
+// timer starts; the comment route's one transaction each leaves the same document behind.
 func (f *agentEditFixture) newDocument(b *testing.B, anchors int) string {
 	b.Helper()
 	number := int(f.documents.Add(1))
 	issueKey := fmt.Sprintf("BENCH-%d", number)
+	project := "BENCH"
 	var artifactID string
 	f.commit(b, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
@@ -428,20 +436,28 @@ func (f *agentEditFixture) newDocument(b *testing.B, anchors int) string {
 		`, issueKey, number); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ($1, 'BENCH', $2, 'benchmark.md', 'doc', false, '{"kind":"user","id":"alice"}')
-			returning id::text
-		`, issueKey, fmt.Sprintf("benchmark-%d", number)).Scan(&artifactID); err != nil {
-			return err
-		}
-		_, err := f.service.SeedText(ctx, artifactID, f.markdown, agentEditCommenter)
+		artifact, written, err := CreateDocument(ctx, f.service, NewArtifact{
+			IssueKey: &issueKey, Project: &project, RefPrefix: issueKey,
+			Slug: fmt.Sprintf("benchmark-%d", number), Name: "benchmark.md", CreatedBy: agentEditCommenter,
+		}, f.markdown)
 		if err != nil {
 			return err
 		}
-		_, err = f.service.SnapshotVersion(ctx, artifactID, agentEditCommenter)
-		return err
+		artifactID = artifact.ID
+		if err := causeInWritePhase(ctx, tx, written.Node, graphstore.NoEvent); err != nil {
+			return err
+		}
+		return causeInWritePhase(ctx, tx, written.Blocks, graphstore.NoEvent)
 	})
+	for range 4 {
+		tick, err := f.service.ReconcileBlockIndex(context.Background(), BlockIndexCursors{}, nil)
+		if err != nil {
+			b.Fatalf("index the fixture's document: %v", err)
+		}
+		if tick.Documents == 0 {
+			break
+		}
+	}
 	if anchors == 0 {
 		return artifactID
 	}

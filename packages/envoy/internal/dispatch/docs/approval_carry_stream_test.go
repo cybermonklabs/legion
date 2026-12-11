@@ -246,9 +246,8 @@ func TestACarryReadsNoUntouchedBlock(t *testing.T) {
 
 // TestACarryRendersNoUntouchedComplexBlock proves that unrelated prose edits over complex
 // untouched blocks (nested decisions with readings, nested asks in blockquotes/list items,
-// dropped footnote definitions with escaped references, flip-opaque lists, and nested check
-// marks) drive previously unseen answer keys with zero renders of untouched blocks and at most
-// one whole render of approved version A.
+// flip-opaque lists and nested check marks) drive previously unseen answer keys with zero renders
+// of untouched blocks and at most one whole render of approved version A.
 func TestACarryRendersNoUntouchedComplexBlock(t *testing.T) {
 	// Not parallel: countRenders records every document render in this process.
 	const prose = "Complex context v0."
@@ -266,14 +265,22 @@ func TestACarryRendersNoUntouchedComplexBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Append an ask whose option defines [^fn1] so dropping it toggles the escape in the untouched paragraph.
-	fnTree, err := pmdoc.Parse(":::ask{#q4 urgency=\"low\"}\nDrop footnote?\n\n- Yes: Define.\n- No: Omit.\n:::\n\n[^fn1]: Defined inside ask.\n")
+	// Keep q4 valid. An ask holding a footnote definition is flagged invalid at settlement and
+	// cannot reach a carry verdict (askAgreesWithItsNode, approval_carry.go:685-687).
+	// CarryAnswer can drop only asks; their question admits paragraphs and an optional list,
+	// not definitions (pmdoc/schema/blocks.json:57-60), and definitions in their options are
+	// refused (pmdoc/refusals.go:173-174). CarryReading drops trailing readings, whose content
+	// is paragraphs alone (schema/blocks.json:267-271; node.go's typedContentError). The other
+	// carry actions change attributes, not nodes; DropIDs records descendants of these same
+	// removals (pmdoc/block_carry.go's carryActions and CarryUnit.vector).
+	// No valid droppable node can hold a definition. The primitive-only counterexample and its
+	// zero-render/parse proof are TestCarryDroppingDefinitionPatchesUntouchedReferenceWithoutRendering
+	// in pmdoc/block_carry_test.go.
+	askTree, err := pmdoc.Parse(":::ask{#q4 urgency=\"low\"}\nDrop this ask?\n\n- Yes: Drop.\n- No: Keep.\n:::\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fnAsk := fnTree.Children[0]
-	fnAsk.Children[1].Children[0].Children = append(fnAsk.Children[1].Children[0].Children, fnTree.Children[1])
-	tree.Children = append(tree.Children, fnAsk)
+	tree.Children = append(tree.Children, askTree.Children[0])
 	fullMarkdown, err := pmdoc.Render(tree)
 	if err != nil {
 		t.Fatal(err)
@@ -309,6 +316,9 @@ func TestACarryRendersNoUntouchedComplexBlock(t *testing.T) {
 			t.Fatalf("answer %s as %s: %v", blockID, person, err)
 		}
 	}
+	if ask := blockAskOn(t, service, artifactID, "q4"); ask.Question != "Drop this ask?" {
+		t.Fatalf("q4's ask row asks %q, want the valid question %q", ask.Question, "Drop this ask?")
+	}
 	answer("q1", "bob")
 	answer("q2", "bob")
 	answer("q3", "bob")
@@ -329,7 +339,7 @@ func TestACarryRendersNoUntouchedComplexBlock(t *testing.T) {
 		before, after := fmt.Sprintf("Complex context v%d.", index), fmt.Sprintf("Complex context v%d.", index+1)
 		var outcome EditOutcome
 		var editErr error
-		wholeRenders, blockRenders, parses := pmdoc.RenderActivityForTest(func() {
+		wholeRenders, _, parses := pmdoc.RenderActivityForTest(func() {
 			outcome, editErr = editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: before, With: after}}, nil)
 		})
 		if editErr != nil || !outcome.Changed {
@@ -353,15 +363,25 @@ func TestACarryRendersNoUntouchedComplexBlock(t *testing.T) {
 		if count := rendersOf(renders(), approvedText); count > 1 {
 			t.Fatalf("approved version A rendered %d times across %d steps, want at most once", count, index+1)
 		}
-		// After step 1 fills A's re-read entry once, every subsequent unseen answer key must
-		// perform zero whole renders, zero whole parses, and render only the edited paragraph.
+		// An unseen key must render no untouched block. Compare identities, not renderer.block
+		// call counts: a touched block's read-back also renders readAlone's synthetic lead.
+		// Any untouched id fails, however often the edited block itself was rendered.
 		if index > 0 {
+			rendered := map[string]bool{}
+			for _, render := range work.Rendered {
+				rendered[render.Block] = true
+			}
+			for block := range work.ReadBackRendered {
+				rendered[block] = true
+			}
+			if len(rendered) != 1 || !rendered[edited] {
+				t.Fatalf("step %d: unseen key rendered blocks %v, want the edited block %s alone", index+1, rendered, edited)
+			}
+			if work.ReadBackRendered[edited] == 0 {
+				t.Fatalf("step %d: the recorder attributed no read-back render to the edited block %s", index+1, edited)
+			}
 			if wholeRenders != 0 || parses != 0 {
 				t.Fatalf("step %d: unseen key triggered wholeRenders=%d parses=%d, want 0", index+1, wholeRenders, parses)
-			}
-			// Splice + before/after single-block readback render only the single edited paragraph.
-			if blockRenders > 4 {
-				t.Fatalf("step %d: unseen key invoked renderer.block %d times, want <= 4 (edited paragraph only)", index+1, blockRenders)
 			}
 		}
 	}

@@ -93,6 +93,12 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 	// Not parallel: its last row measures allocation, which the tests beside it would add to.
 	markdown := proseFixture1MiB(t)
 	service, artifactID := editCostRoom(t, markdown)
+	// editCostRoom seeds the fixture over createDocument's placeholder version 1, which no pass
+	// indexed: the first edit would be the document's first indexing, which reads that version
+	// back with a whole render (refs.textSince). A stored document's version is indexed by the
+	// write that wrote it, so the seed is versioned and indexed as a create's seed is first
+	// (indexSeededVersion).
+	indexSeededVersion(t, service, artifactID)
 	// The version createDocument wrote stamps no renderer version, and the first edit after such
 	// a version reads and renders it whole (the plan's section 6, the cause `other renderer`).
 	// These rows measure the edit's own work, so the latest version is this build's before them.
@@ -463,15 +469,13 @@ func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
 func editCostAdvanceClocks(t *testing.T, service *Service, artifactID string, length int) {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		return service.applyLive(ctx, artifactID, editCostBrowser, func(doc *crdt.Doc, _ pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-			text := openingText(doc, "Paragraph 0 holds")
+		return service.applyLive(ctx, artifactID, editCostBrowser, func(txn *crdt.Transaction, _ pmdoc.ValidDocument) error {
+			text := openingTextInTransaction(txn, "Paragraph 0 holds")
 			if text == nil {
 				return fmt.Errorf("the document holds no first paragraph")
 			}
-			transact(func(txn *crdt.Transaction) {
-				text.Insert(txn, 0, strings.Repeat("x", length), nil)
-				text.Delete(txn, 0, length)
-			})
+			text.Insert(txn, 0, strings.Repeat("x", length), nil)
+			text.Delete(txn, 0, length)
 			return nil
 		})
 	}); err != nil {
@@ -485,16 +489,14 @@ func editCostAdvanceClocks(t *testing.T, service *Service, artifactID string, le
 func editCostUndecodableState(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		return service.applyLive(ctx, artifactID, editCostBrowser, func(doc *crdt.Doc, _ pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-			text := openingText(doc, "Alpha paragraph")
+		return service.applyLive(ctx, artifactID, editCostBrowser, func(txn *crdt.Transaction, _ pmdoc.ValidDocument) error {
+			text := openingTextInTransaction(txn, "Alpha paragraph")
 			if text == nil {
 				return fmt.Errorf("the document holds no first paragraph")
 			}
-			transact(func(txn *crdt.Transaction) {
-				for range maxUpdateItems + 16 {
-					text.Insert(txn, 0, "x", nil)
-				}
-			})
+			for range maxUpdateItems + 16 {
+				text.Insert(txn, 0, "x", nil)
+			}
 			return nil
 		})
 	}); err != nil && !IsTooLarge(err) {

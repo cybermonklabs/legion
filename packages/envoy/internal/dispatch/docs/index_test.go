@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -152,15 +153,33 @@ func (f *editIndexFixture) document(t *testing.T, markdown string) string {
 	if err != nil {
 		t.Fatalf("encode the row's document: %v", err)
 	}
+	// The document's row and its node are written as this build's create writes them, through
+	// QueueNewArtifact, the store function CreateDocument calls: a row with no node is a row
+	// another build wrote, whose node the block-index reconciliation's object pass writes, with its
+	// base attributes, on the tick that owes that pass (writeObjectNodesAnotherBuildWrote). That
+	// tick is the service's first with a proven horizon, so it would state the node of whichever
+	// copy stood nodeless then and of no copy made after it, and the two copies' tuples would
+	// differ by when each was made. The fixture records no creation event, so what the node write
+	// stated is appended at none (graphstore.NoEvent).
+	ctx := context.Background()
+	issue, project := "CORE-1", "CORE"
 	var artifactID string
-	if err := f.database.Pool.QueryRow(context.Background(), `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('CORE-1', 'CORE', $1, 'index.md', 'doc', false, '{"kind":"user","id":"alice"}')
-		returning id::text
-	`, fmt.Sprintf("index-%d", f.documents)).Scan(&artifactID); err != nil {
+	if err := joinedWrite(f.service, func(ctx context.Context) error {
+		tx, _ := txFromContext(ctx)
+		artifact, node, err := QueueNewArtifact(ctx, ledgerFrom(ctx), NewArtifact{
+			IssueKey: &issue, Project: &project, RefPrefix: issue,
+			Slug: fmt.Sprintf("index-%d", f.documents), Name: "index.md", Kind: "doc",
+			CreatedBy: model.Actor{Kind: "user", ID: "alice"},
+		})
+		if err != nil {
+			return err
+		}
+		artifactID = artifact.ID
+		return causeInWritePhase(ctx, tx, node, graphstore.NoEvent)
+	}); err != nil {
 		t.Fatalf("create the row's document: %v", err)
 	}
-	if _, err := NewPgVersioned(f.database).AppendUpdate(context.Background(), artifactID, update); err != nil {
+	if _, err := NewPgVersioned(f.database).AppendUpdate(ctx, artifactID, update); err != nil {
 		t.Fatalf("store the row's document: %v", err)
 	}
 	// Version 1 is written as a build with no block index writes it (createOwedDocument), which
