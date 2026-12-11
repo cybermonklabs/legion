@@ -33,12 +33,14 @@ go_test(
     srcs = [
         "parallel_rule_test.go",
         "probe_state_test.go",
+        "role_control_test.go",
     ],
     embed = [":probe"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/metrics/metricstest",

@@ -136,7 +136,7 @@ func newCopiesRig(t *testing.T) *copiesRig {
 	// The configuration's own bounds hold on a clock nothing moves, in the routes' copy and the
 	// harness's, set once every other seam is and before the relays take their copy.
 	holdRigDeliveryBounds(t, consumers)
-	relays, err := startSessionRelays(consumers.deps.consumers, *consumers.deps.delivery)
+	relays, err := startSessionRelays(consumers.deps.consumers, *consumers.deps.delivery, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}

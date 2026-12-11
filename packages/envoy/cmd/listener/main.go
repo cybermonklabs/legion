@@ -2183,17 +2183,14 @@ func main() {
 	// machine's durable binding (below). An edge listener's relay takes its receipts under its
 	// machine's receipt family (natsgrant.EdgeRelayReplyPrefix), on which the replica serving the
 	// session's relay socket publishes them.
-	relays, err := startSessionRelays(delivery, deliveryConfig)
+	relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
 	if err != nil {
 		logger.Error("session relay reply subscription failed: no relayed frame could be answered", slog.String("error", err.Error()))
 		delivery.close()
 		client.Conn.Close()
 		os.Exit(1)
 	}
-	// Each gain of the binding copies the evidence of the bind it came with into the relays it
-	// starts, which judge their binding moves by it; set before the first setOwned(true) below,
-	// with the relay log the relays write their records through.
-	relays.bindings = bindings
+	// The relays write their log records through this writer, set before the first setOwned(true).
 	relays.setLog(relayLog)
 	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
 	// own, as the main client's but for its name, whose slow consumers stay off the main
