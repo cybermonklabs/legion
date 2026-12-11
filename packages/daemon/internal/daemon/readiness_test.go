@@ -68,12 +68,11 @@ func TestReadinessAttempt(t *testing.T) {
 // Only catch-up opts into retrying its attempt's own bound; the shared adapter still refuses it.
 func TestReadinessAttemptRefusesItsOwnDeadline(t *testing.T) {
 	t.Parallel()
-	parent := context.Background()
 	got := readinessAttempt(func(ctx context.Context) error {
 		<-ctx.Done()
 		return fmt.Errorf("the probe's own work ended: %w", ctx.Err())
-	}, time.Millisecond, dispatch.Unreachable)(parent)
-	if parent.Err() != nil || got.Passed || got.Detail != "" || !errors.Is(got.Refusal, context.DeadlineExceeded) {
-		t.Fatalf("Outcome = %+v with parent error %v, want a deadline refusal while the parent runs", got, parent.Err())
+	}, time.Millisecond, dispatch.Unreachable)(context.Background())
+	if got.Passed || got.Detail != "" || !errors.Is(got.Refusal, context.DeadlineExceeded) {
+		t.Fatalf("Outcome = %+v, want a deadline refusal while the parent runs", got)
 	}
 }

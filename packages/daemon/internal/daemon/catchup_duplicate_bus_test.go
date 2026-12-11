@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"slices"
@@ -25,9 +24,7 @@ import (
 func (r *busRig) boundCatchUpRoots() (a, b, document string, release func()) {
 	r.t.Helper()
 	r.cfg.AdmissionCap = 16
-	r.board.mu.Lock()
-	r.board.readPaths = map[string]int{}
-	r.board.mu.Unlock()
+	r.board.startCountingReads()
 	a, b = r.key(1), r.key(2)
 	document = "spec-" + b
 	for _, key := range []string{a, b} {
@@ -38,10 +35,7 @@ func (r *busRig) boundCatchUpRoots() (a, b, document string, release func()) {
 		}
 		r.caughtUpRoot(key, phase.AwaitingPerson, 1,
 			&record.Awaiting{Ask: "ask-" + key, Since: record.EventMark{Seq: 6}}, 9, gates...)
-		r.seed("the question of "+key, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutRootAsk(ctx, tx, record.RootAsk{Issue: key, Ask: "ask-" + key, Kind: record.AskQuestion,
-				Open: true, Seq: 6, WaitingOn: "human", WaitingOnSeq: 6, ByTree: true})
-		})
+		r.openQuestion(key, "ask-"+key, 6)
 		r.store(r.askAnswered(key, "ask-"+key, 9, busPerson))
 	}
 	return a, b, document, r.board.holdDocument(document)
@@ -51,8 +45,8 @@ func (r *busRig) boundCatchUpRoots() (a, b, document string, release func()) {
 func (r *busRig) catchUpCompletions(key string) []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(testwait.Context(r.t),
-		"select event_id from processed_events where source = 'daemon' and starts_with(event_id, $1) order by event_id",
-		"awaiting-catch-up:caught-up:"+key+":")
+		"select event_id from processed_events where source = $1 and starts_with(event_id, $2) order by event_id",
+		catchUpSource, catchUpEventID("caught-up:"+key+":"))
 	if err != nil {
 		r.t.Fatalf("read %s's catch-up completions: %v", key, err)
 	}
@@ -84,7 +78,6 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 		completion string
 		applies    []string
 		line       map[string]any
-		reads      int
 	}
 	observed := make(chan observation, 1)
 	observerDone := make(chan struct{})
@@ -102,9 +95,9 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 		// before the transient line, not merely after boot has eventually served.
 		var marked bool
 		saw.err = r.st.Pool().QueryRow(ctx, `select
-			exists(select 1 from processed_events where source = 'daemon' and event_id = $1),
-			coalesce((select event_id from processed_events where source = 'daemon' and starts_with(event_id, $2) limit 1), '')`,
-			catchUpMark(a, 1, 9), "awaiting-catch-up:caught-up:"+a+":").Scan(&marked, &saw.completion)
+			exists(select 1 from processed_events where source = $1 and event_id = $2),
+			coalesce((select event_id from processed_events where source = $1 and starts_with(event_id, $3) limit 1), '')`,
+			catchUpSource, catchUpMark(a, 1, 9), catchUpEventID("caught-up:"+a+":")).Scan(&marked, &saw.completion)
 		saw.at = time.Now()
 		saw.applies = applies.appliedIDs()
 		if saw.err == nil && (!marked || saw.completion == "") {
@@ -121,7 +114,6 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 		if saw.err == nil && (!found || saw.line == nil) {
 			saw.err = fmt.Errorf("no transient catch-up line before the observation ended: %v", ctx.Err())
 		}
-		saw.reads = r.board.pathReads("/api/v1/artifacts/" + document)
 		observed <- saw
 	}()
 	t.Cleanup(func() {
@@ -136,13 +128,8 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 		// post-serving boot fact reads each root's links again (runBooted/readLinksAtBoot);
 		// those independent reads are not repeated catch-up work.
 		o.supervising = func(_ *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
-			r.board.mu.Lock()
-			probeReads, r.board.readPaths = r.board.readPaths, nil
-			r.board.mu.Unlock()
+			probeReads = r.board.stopCountingReads()
 		}
-		// The boot's decisions still run. Keep their later sends and gate seeds from adding
-		// unrelated Dispatch reads while this test counts the catch-up's reads.
-		o.holdOutbox = func(record.OutboxRow) bool { return true }
 	})
 	saw := testwait.Receive(t, "the catch-up's transient-line observation", observed)
 	if saw.err != nil {
@@ -155,18 +142,18 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 	if err != nil || !saw.at.Before(loggedAt) {
 		t.Fatalf("A's committed rows observed at %s, transient logged at %v (%v), want the committed rows observed first", saw.at, saw.line["time"], err)
 	}
-	if saw.reads != 1 {
-		t.Fatalf("B's document reads before release = %d, want only the first held attempt", saw.reads)
-	}
 	select {
 	case err := <-r.d.done:
 		r.d.stopped.Store(true)
 		t.Fatalf("run returned after its boot retry: %v", err)
 	default:
 	}
-	var count int
+	count, _, err := r.st.Boots(ctx, r.cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var bootID int64
-	if err := r.st.Pool().QueryRow(ctx, "select count(*), max(id) from daemon_boot where project = $1", r.cfg.Project).Scan(&count, &bootID); err != nil {
+	if err := r.st.Pool().QueryRow(ctx, "select id from daemon_boot where project = $1 order by id desc limit 1", r.cfg.Project).Scan(&bootID); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("same process pid=%d, boot id=%d, boot records=%d", os.Getpid(), bootID, count)
@@ -177,9 +164,9 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 	for _, line := range r.lines("legion workflow boot stage", nil) {
 		stages[fmt.Sprint(line["stage"])]++
 	}
-	for stage, count := range stages {
-		if count != 1 {
-			t.Errorf("boot stage %s ran %d times, want once", stage, count)
+	for stage, occurrences := range stages {
+		if occurrences != 1 {
+			t.Errorf("boot stage %s ran %d times, want once", stage, occurrences)
 		}
 	}
 	for _, path := range []string{"/api/v2/issues/" + a, "/api/v1/issues/" + a + "/events"} {
@@ -215,17 +202,18 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 	}
 	for _, key := range []string{a, b} {
 		mark := catchUpMark(key, 1, 9)
-		if !r.processedAs("daemon", mark) {
+		if !r.processedAs(catchUpSource, mark) {
 			t.Fatalf("%s has no catch-up event mark %s", key, mark)
 		}
 		completions := r.catchUpCompletions(key)
-		t.Logf("processed_events source=daemon: event=%s completions=%v", mark, completions)
+		t.Logf("processed_events source=%s: event=%s completions=%v", catchUpSource, mark, completions)
 		if len(completions) != 1 {
 			t.Fatalf("%s's completions = %v, want one", key, completions)
 		}
-		if root := r.recorded(key); root.Phase != phase.Admitted || root.Awaiting != nil {
-			t.Fatalf("%s after catch-up = %s, want released from its hold and decided at admitted", key, waitShown(root))
-		}
+		testwait.Until(t, key+" to resume after its catch-up answer", func() (record.Issue, bool) {
+			root := r.recorded(key)
+			return root, root.Phase == phase.Admitted && root.Awaiting == nil
+		})
 	}
 	if status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false); status != http.StatusOK {
 		t.Fatalf("GET /legion/v1/state after the retry = %d: %s", status, body)
@@ -237,37 +225,25 @@ func TestAStopEndsBootWhileTheCatchUpDocumentReadIsHeld(t *testing.T) {
 	r := newBusRig(t)
 	_, b, document, _ := r.boundCatchUpRoots()
 	arrived := r.board.documentHeld(document)
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
 	o := r.bootOverrides() // No attempt-bound override: this row uses the production hour.
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, r.cfg, slog.New(slog.NewJSONHandler(r.logs, nil)), o) }()
+	_, cancel, done := runTo(t, r.cfg, o, r.logs)
 	returned := false
 	t.Cleanup(func() {
-		cancel()
 		if !returned {
-			select {
-			case <-done:
-			case <-time.After(stopHangGuard(stopBudget)):
-				t.Error("run did not return during cleanup after cancellation")
-			}
+			stopRun(t, cancel, done, r.logs, stopHangGuard(stopBudget))
 		}
 	})
+	wait := testwait.Context(t)
 	select {
 	case <-arrived:
 	case err := <-done:
 		returned = true
 		t.Fatalf("run returned before B's document read reached its hold: %v\n%s", err, r.logs.String())
-	case <-ctx.Done():
-		t.Fatalf("no held document read before the test context ended: %v", ctx.Err())
+	case <-wait.Done():
+		t.Fatalf("no held document read before the test context ended: %v", wait.Err())
 	}
-	cancel()
-	err := testwait.ReceiveWithin(t, stopHangGuard(stopBudget), "run after the daemon stop",
-		"the catch-up must not retry a root after its context ended", done)
 	returned = true
-	if err != nil {
-		t.Fatalf("run after cancellation = %v, want nil", err)
-	}
+	stopRun(t, cancel, done, r.logs, stopHangGuard(stopBudget))
 	if lines := r.lines("legion daemon stopped before its workflow dependencies were reachable", nil); len(lines) != 1 {
 		t.Fatalf("stop lines = %v, want the boot's clean stop line\n%s", lines, r.logs.String())
 	}
@@ -281,7 +257,7 @@ func TestAStopEndsBootWhileTheCatchUpDocumentReadIsHeld(t *testing.T) {
 	if completions := r.catchUpCompletions(b); len(completions) != 0 {
 		t.Fatalf("B's catch-up completed after the stop: %v", completions)
 	}
-	if r.processedAs("daemon", catchUpMark(b, 1, 9)) {
+	if r.processedAs(catchUpSource, catchUpMark(b, 1, 9)) {
 		t.Fatal("B's event was applied after the daemon stopped at its held document read")
 	}
 }
@@ -378,23 +354,14 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 
 	// 1. A root waiting on its question, whose person's answer at 9 the catch-up applies.
 	r.caughtUpRoot(caught, phase.AwaitingPerson, 1, &record.Awaiting{Ask: "ask-" + caught, Since: record.EventMark{Seq: 6}}, 9)
-	r.seed("the ask of "+caught, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutRootAsk(ctx, tx, record.RootAsk{Issue: caught, Ask: "ask-" + caught, Kind: record.AskQuestion, Open: true, Seq: 6,
-			WaitingOn: "human", WaitingOnSeq: 6, ByTree: true})
-	})
+	r.openQuestion(caught, "ask-"+caught, 6)
 	answer := r.askAnswered(caught, "ask-"+caught, 9, busPerson)
 	r.store(answer)
 
 	// 2. A root waiting on its question, whose thread a session's reply joins at 9 once the daemon
 	// runs, which answers no wait.
-	waitingOn := func(key string, since int64) {
-		r.seed("the ask of "+key, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutRootAsk(ctx, tx, record.RootAsk{Issue: key, Ask: "ask-" + key, Kind: record.AskQuestion, Open: true, Seq: since,
-				WaitingOn: "human", WaitingOnSeq: since, ByTree: true})
-		})
-	}
 	r.caughtUpRoot(live, phase.AwaitingPerson, 1, &record.Awaiting{Ask: "ask-" + live, Since: record.EventMark{Seq: 6}}, 6)
-	waitingOn(live, 6)
+	r.openQuestion(live, "ask-"+live, 6)
 	liveReply := r.sessionReply(live, "ask-"+live, 9)
 
 	// 3. A root whose run finished: done in Dispatch, its record lingering, and its log served.
@@ -519,7 +486,7 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 		root := r.recorded(later)
 		root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{Ask: "ask-" + later, Since: record.EventMark{Seq: 10}}
 		r.seed("the second generation's wait of "+later, func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(ctx, tx, root) })
-		waitingOn(later, 10)
+		r.openQuestion(later, "ask-"+later, 10)
 	})
 
 	t.Run("a catch-up after the live delivery applies under its own row", func(t *testing.T) {

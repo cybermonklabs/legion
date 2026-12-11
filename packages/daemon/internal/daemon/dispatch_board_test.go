@@ -1106,7 +1106,6 @@ func (b *liveDispatch) holdDocument(artifact string) (release func()) {
 		once.Do(func() {
 			b.mu.Lock()
 			delete(b.held, artifact)
-			delete(b.heldArrivals, artifact)
 			b.mu.Unlock()
 			close(hold)
 		})
@@ -1127,6 +1126,22 @@ func (b *liveDispatch) pathReads(path string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.readPaths[path]
+}
+
+// startCountingReads records subsequent GET requests until stopCountingReads.
+func (b *liveDispatch) startCountingReads() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.readPaths = map[string]int{}
+}
+
+// stopCountingReads ends counting and returns the recorded counts without later updates.
+func (b *liveDispatch) stopCountingReads() map[string]int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	reads := b.readPaths
+	b.readPaths = nil
+	return reads
 }
 
 // holdWrites holds every status write (PATCH /api/v1/issues/<key>) from now until the returned
@@ -1162,8 +1177,8 @@ func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
 	return release
 }
 
-// waitHeld waits for held document reads, status writes and delivery-rank reads. It returns
-// false if the daemon hangs up first, answering that request with 503.
+// waitHeld counts GETs while counting is on and waits for held document reads, status writes and
+// delivery-rank reads. It returns false if the daemon hangs up first, answering that request 503.
 func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	var hold chan struct{}
 	b.mu.Lock()
@@ -1173,8 +1188,11 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	if document, ok := strings.CutPrefix(req.URL.Path, "/api/v1/artifacts/"); ok && req.Method == http.MethodGet && !strings.Contains(document, "/") {
 		hold = b.held[document]
 		if arrived := b.heldArrivals[document]; hold != nil && arrived != nil {
-			close(arrived)
-			b.heldArrivals[document] = nil
+			select {
+			case <-arrived:
+			default:
+				close(arrived)
+			}
 		}
 	}
 	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {

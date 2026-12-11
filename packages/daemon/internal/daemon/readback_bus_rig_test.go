@@ -628,9 +628,15 @@ func (r *busRig) waitingOnAsk(key, ask string) {
 	root := r.rootAt(key, phase.AwaitingPerson)
 	root.Awaiting = &record.Awaiting{Ask: ask, Since: record.EventMark{Seq: 1}}
 	r.seedRoot(root)
+	r.openQuestion(key, ask, 1)
+}
+
+// openQuestion mirrors an open question of key's tree, with the person since seq.
+func (r *busRig) openQuestion(key, ask string, seq int64) {
+	r.t.Helper()
 	r.seed("the ask "+ask+" of "+key, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutRootAsk(ctx, tx, record.RootAsk{Issue: key, Ask: ask, Kind: record.AskQuestion, Open: true, Seq: 1,
-			WaitingOn: "human", WaitingOnSeq: 1, ByTree: true})
+		return r.records.PutRootAsk(ctx, tx, record.RootAsk{Issue: key, Ask: ask, Kind: record.AskQuestion, Open: true, Seq: seq,
+			WaitingOn: "human", WaitingOnSeq: seq, ByTree: true})
 	})
 }
 

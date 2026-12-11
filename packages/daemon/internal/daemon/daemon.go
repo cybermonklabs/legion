@@ -83,7 +83,8 @@ const (
 	storeOpenAttempt = 10 * time.Second
 	// catchUpAttemptBound bounds one attempt of the boot's catch-up of the roots that run or wait on
 	// a person. Each root has bootTimeout of its own and the roots finished survive a retry.
-	// Reaching this bound is transient while the daemon runs; a stop or TLS refusal still ends boot.
+	// This bound is no budget for the work, only the end of an attempt that would otherwise never
+	// return; catchUpAttempt classifies that end.
 	catchUpAttemptBound = time.Hour
 	// stopBudget bounds how long the daemon's stop waits for its own work, from the moment the stop
 	// begins (supervision.halt: at the signal, at serve's end, or when supervision fails to start,
@@ -956,9 +957,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// issue's latest sequence, its event log after the root's cursor, and the approval of a
 		// gate whose document the asks' mirror holds no request of), so it bounds each root by
 		// bootTimeout and keeps across retries the roots it finished (catchUpAwaiting).
-		// Reaching the attempt's own bound is transient while the daemon runs; a stop or TLS
-		// refusal, even joined with that deadline, still ends boot. The durable consumers start
-		// only after it, so no live fact meets a root still held.
+		// catchUpAttempt classifies the attempt's own bound. The durable consumers start only
+		// after it, so no live fact meets a root held for catch-up.
 		if err == nil {
 			bound := o.catchUpAttemptBound
 			if bound == 0 {
