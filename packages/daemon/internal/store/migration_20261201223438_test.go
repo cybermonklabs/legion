@@ -145,10 +145,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // leaves neither version row, rather than failing on the defects table block B dropped and
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
-// unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through treeRunVersion. The generic rollback chain includes both join migrations.
-// It runs each recorded migration's way back above this one before the done-by-checks blocks.
-// The resulting store must equal the database of every migration below doneByChecksVersion.
+// unconditional deletes, the column drop and the version-row delete still run.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.

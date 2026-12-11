@@ -93,11 +93,6 @@ var (
 	writeStageRoles  = []string{"tester", "implementer"}
 )
 
-// Each review role provisions and refreshes its own clone, even as the volume's first role.
-// A missing head refuses the start and keeps the existing clone.
-// Each agent can read and write only its own clone, including its configuration.
-// Write roles cannot see any review clone.
-// The uncovered control uses the same peer probe and must read and write the peer clone.
 func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 	requireRoleNamespaces(t)
 	plan := newReviewStagePlan(t)
