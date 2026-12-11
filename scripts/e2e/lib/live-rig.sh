@@ -41,6 +41,7 @@
 #                   Any grants.json an earlier run left in the evidence is removed before the
 #                   build, so the driver reads this run's own or none.
 #   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver).
+#                   LEGION_E2E_RACE=1 builds it with -race and records its build information.
 #   proof           the driver with PATTERN as -test.run and LIVE_RIG_TEST_TIMEOUT (90m when unset)
 #                   as -test.timeout, its environment holding none of the caller's own Envoy,
 #                   Dispatch, NATS or Oh My Pi session variables, since this may run inside an
@@ -362,7 +363,14 @@ EOF
 
   begin driver
   build_daemon_driver "$driver" || fail "the driver did not build"
-  note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
+  if [ "${LEGION_E2E_RACE:-}" = 1 ]; then
+    go version -m "$driver" >"$evidence/driver-buildinfo.txt" || fail "could not read the driver's build information"
+    build_info=$(<"$evidence/driver-buildinfo.txt")
+    [[ $build_info == *'-race=true'* ]] || fail "the requested race detector is absent from the driver's build information"
+    note "built $(basename "$driver") from $root/packages/daemon with -tags e2e -race"
+  else
+    note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
+  fi
   pass
 
   begin proof
