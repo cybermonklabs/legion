@@ -1,12 +1,13 @@
 /**
  * A strong, emphasis or strikethrough mark whose words start or end with Unicode whitespace other
- * than a space or a tab - a no-break space (U+00A0), an ideographic space (U+3000), a byte-order
- * mark (U+FEFF) - puts its delimiter run beside that whitespace, where CommonMark's flanking rules
- * open or close no run. Written as it is, the run reads back as literal delimiters and the mark is
- * lost; written as a character reference, which the flanking rules read as punctuation, with the
- * letter outside the run a reference too where the run needs one, it reads back as the mark.
+ * than a space - a tab (U+0009), a no-break space (U+00A0), an ideographic space (U+3000), a
+ * byte-order mark (U+FEFF) - puts its delimiter run beside that whitespace, where CommonMark's
+ * flanking rules open or close no run. Written as it is, the run reads back as literal delimiters
+ * and the mark is lost; written as a character reference, which the flanking rules read as
+ * punctuation, with the letter outside the run a reference too where the run needs one, it reads
+ * back as the mark.
  *
- * `tests/fixtures/inline-unicode-boundaries.json` is the inventory: each mark, each of the three
+ * `tests/fixtures/inline-unicode-boundaries.json` is the inventory: each mark, each of the four
  * characters, at the marked words' start, end or both, or alone as the marked text, beside letters
  * (`Alpha`, `Omega`) or at the paragraph's edges. The row holds it to the rule that prescribes it,
  * reads each fixture's seed - every character a numeric character reference - with the engine,
@@ -60,7 +61,7 @@ const MARKS: Record<
   emphasis: { mark: { type: "emphasis", attrs: { marker: "*" } }, leftWord: "em", delimiter: "*" },
   strikethrough: { mark: { type: "strike_through" }, leftWord: "del", delimiter: "~~" },
 };
-const CHARACTERS = [0xa0, 0x3000, 0xfeff];
+const CHARACTERS = [0x9, 0xa0, 0x3000, 0xfeff];
 /** The marked text of each edge, from the character and the mark's word. */
 const MARKED: Record<Edge, (space: string, leftWord: string) => string> = {
   leading: (space) => `${space}text`,

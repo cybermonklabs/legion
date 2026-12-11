@@ -3,7 +3,7 @@
  *  beside such a character, so a writer that puts a run there writes literal delimiters and loses
  *  the mark, or moves the character into or out of the run. The shapes are the inventory
  *  `packages/proof-editor/tests/fixtures/inline-unicode-boundaries.json` (a strong, emphasis or
- *  strikethrough mark whose words start or end with U+00A0, U+3000 or U+FEFF, or are that
+ *  strikethrough mark whose words start or end with U+0009, U+00A0, U+3000 or U+FEFF, or are that
  *  character alone, beside letters or at the paragraph's edges), the corpus files
  *  `punctuation-led-strong-after-a-letter.md`,
  *  `strong-beside-words.md`, `strikethrough-on-punctuation-after-a-letter.md` and
@@ -69,11 +69,11 @@ const { fixtures: BOUNDARIES }: { readonly fixtures: readonly BoundaryFixture[] 
   )
 );
 
-/** How many members the inventory holds: each of the three marks with each of the three
+/** How many members the inventory holds: each of the three marks with each of the four
  *  characters at the marked words' start, end or both, or alone as the marked text, beside letters
  *  or at the paragraph's edges. A row over a shorter inventory would hold fewer members and still
  *  pass. */
-const MEMBERS = 72;
+const MEMBERS = 96;
 
 /** The word each description's last paragraph ends in, and the letter the person types after
  *  it. */
@@ -400,7 +400,7 @@ async function expectReloaded(
 
 // The live writer, with nothing saved, writes each member so that the browser's engine and Go each
 // read it back as declared, and the report holds each member's Markdown and both readings.
-// SLOW(>=2s): a priority of 73 paragraphs written and drawn, a Go rendering and two bun parses.
+// SLOW(>=2s): a priority of 97 paragraphs written and drawn, a Go rendering and two bun parses.
 test("inline Unicode boundary fixtures preserve live text and marks", async ({ browser }) => {
   expect(BOUNDARIES, "the shared inventory's members").toHaveLength(MEMBERS);
   const paragraphs = [...DECLARED, LAST_PARAGRAPH];
@@ -455,7 +455,7 @@ test("inline Unicode boundary fixtures preserve live text and marks", async ({ b
 // A person's save of the same description, one letter typed in its last paragraph, keeps every
 // member's text and mark as the engine reads the stored text and Go's rendering of it, as Go reads
 // its own rendering again, and as the page draws it after a reload.
-// SLOW(>=2s): 73 paragraphs drawn twice, a write awaited, three Go renderings and two bun parses.
+// SLOW(>=2s): 97 paragraphs drawn twice, a write awaited, three Go renderings and two bun parses.
 test("priority descriptions save inline Unicode boundary fixtures", async ({ browser }) => {
   expect(BOUNDARIES, "the shared inventory's members").toHaveLength(MEMBERS);
   const typed = [...DECLARED, ...typedAfter([LAST_PARAGRAPH])];

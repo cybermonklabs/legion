@@ -5,12 +5,12 @@
  * A delimiter run opens or closes a mark only where CommonMark's flanking rules let it, and that
  * turns on the characters on either side of it: `see a**!Zed** here` opens no strong, because
  * its `**` stands between a letter and punctuation, and `** text**` opens none where the words
- * start with a no-break space (U+00A0), an ideographic space (U+3000) or a byte-order mark
- * (U+FEFF), which the readers take for whitespace. mdast-util-to-markdown's own strong and
- * emphasis handlers allow for that: a character beside a run that would keep it from opening or
- * closing is written as a character reference, which the flanking rules read as punctuation
- * (`see &#x61;**!Zed** here`, `**&#xA0;text**`). Its text handler writes a space a reader trims,
- * at the start of a paragraph or the end of one, as `&#x20;`.
+ * start with a tab (U+0009), a no-break space (U+00A0), an ideographic space (U+3000) or a
+ * byte-order mark (U+FEFF), which the readers take for whitespace. mdast-util-to-markdown's own
+ * strong and emphasis handlers allow for that: a character beside a run that would keep it from
+ * opening or closing is written as a character reference, which the flanking rules read as
+ * punctuation (`see &#x61;**!Zed** here`, `**&#xA0;text**`). Its text handler writes a space a
+ * reader trims, at the start of a paragraph or the end of one, as `&#x20;`.
  *
  * `@milkdown/core` registers text, strong and emphasis handlers of its own in the live editor's
  * `remarkStringifyOptionsCtx`, which do none of this: its text handler writes a text that ends in

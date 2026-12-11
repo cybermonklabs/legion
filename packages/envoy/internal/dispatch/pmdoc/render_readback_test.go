@@ -888,16 +888,17 @@ func TestAnImageAddressEndingInABackslashRendersAndReadsBack(t *testing.T) {
 const inlineUnicodeBoundariesPath = "../../../../proof-editor/tests/fixtures/inline-unicode-boundaries.json"
 
 // A word under strong, emphasis or strikethrough that starts or ends with Unicode whitespace other
-// than a space or a tab (U+00A0, U+3000, U+FEFF) puts its delimiter run beside that whitespace,
-// where CommonMark's flanking rules open or close no run: written as it is, the run reads back as
-// literal delimiters and the mark is lost. Each fixture of the shared inventory is one paragraph of
-// plain text, a marked text and plain text, whose marked text holds such a character at its start,
-// its end or both, or is that character alone, beside letters or at the paragraph's edges. Its
-// seed, every character written as a numeric character reference, must first read in Go and in the
-// engine as the fixture's tree, so the inventory is one both readers can hold. Then each of this
-// repository's three writers - Go's Render, the live Proof editor (the engine's `serialize` answer)
-// and its headless writer (`serialize-headless`) - must write the tree as Markdown both read back
-// as it: the same text, every whitespace character in place and inside the mark.
+// than a space - a tab (U+0009), U+00A0, U+3000 or U+FEFF - puts its delimiter run beside that
+// whitespace, where CommonMark's flanking rules open or close no run: written as it is, the run
+// reads back as literal delimiters and the mark is lost. Each fixture of the shared inventory is
+// one paragraph of plain text, a marked text and plain text, whose marked text holds such a
+// character at its start, its end or both, or is that character alone, beside letters or at the
+// paragraph's edges. Its seed, every character written as a numeric character reference, must
+// first read in Go and in the engine as the fixture's tree, so the inventory is one both readers
+// can hold. Then each of this repository's three writers - Go's Render, the live Proof editor (the
+// engine's `serialize` answer) and its headless writer (`serialize-headless`) - must write the tree
+// as Markdown both read back as it: the same text, every whitespace character in place and inside
+// the mark.
 func TestRenderInlineUnicodeBoundaryFixtures(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(inlineUnicodeBoundariesPath)
