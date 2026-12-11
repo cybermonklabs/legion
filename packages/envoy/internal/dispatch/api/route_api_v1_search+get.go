@@ -24,10 +24,13 @@ var _ = declareRoute(routeDecl{
 		"with its search-time state. For open it gives {state: \"open\"}. For answered it gives {state: " +
 		"\"answered\", answer} with the latest answer. For resolved it gives {state: \"resolved\", resolution, " +
 		"answer?}. The last answer is absent if nobody answered. The excerpt comes from the ask's indexed " +
-		"text. A meaning hit can name block_id for the highest-ranking matching block or ask part. It can " +
-		"identify a message block or an ask question, option, or answer part, and at a past time a document " +
-		"or comment block. Issue hits and keyword-only hits omit block_id. A query with only stop words " +
-		"returns 200 with no results. " +
+		"text. A meaning hit can name block_id for the highest-ranking matching block or ask part: a message " +
+		"block, an ask question, option, or answer part, or a document or comment block. A document or comment " +
+		"hit names its block at a past time, and at the present time when its own nearest window ranks it within " +
+		"its kind's window budget, as described above. Issue hits omit block_id. So does a hit with no meaning " +
+		"score: each hit of a keywords_only search, and a hit that only its words matched and that no window " +
+		"ranks, such as a present-time comment or document hit beyond its kind's budget. A query with only stop " +
+		"words returns 200 with no results. " +
 		routeDescriptionNumbers.Sprintf("The server measures q after trimming. It returns 400 CAP_EXCEEDED over %d UTF-16 code units ",
 			contracts.SearchQueryMax) +
 		"because q travels in the URL. A malformed project key returns 400 INVALID_PROJECT. If no project is " +
