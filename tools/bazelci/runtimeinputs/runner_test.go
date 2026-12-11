@@ -28,7 +28,7 @@ const fixtureGit = "#!/bin/sh\nprintf '%s\\n' \"$FAKE_GIT_EXEC_PATH\"\n"
 const fixtureLDD = "#!/bin/sh\nprintf '%s' \"$FAKE_LDD_OUTPUT\"\n"
 const fixtureLDDOutput = "\tlinux-vdso.so.1 (0x00007ffc00000000)\n\tlibfake.so.1 => $ROOT/lib/libfake.so.1 (0x00007f0000000000)\n\t$ROOT/lib/ld-fake.so (0x00007f0000001000)\n"
 
-// fixtureRunner makes the exact layout the Python encoder read for pythonRunner. It covers
+// fixtureRunner makes the layout whose runner value is fixtureRunnerValue. It covers
 // executable lookup, the compiler's absolute, PATH and absent paths, symlinks followed before
 // "..", shared libraries and their symlinks, recursive and hidden tree files, a symlinked file
 // versus a symlinked directory, broken links, and hard links within and between the Git trees.
@@ -106,7 +106,7 @@ func writeFixture(t *testing.T, path, contents string, mode os.FileMode) {
 	}
 }
 
-func TestRunnerMatchesPython(t *testing.T) {
+func TestRunnerReadsTheFixture(t *testing.T) {
 	root, host := fixtureRunner(t)
 	value, err := Runner(host)
 	if err != nil {
@@ -116,12 +116,12 @@ func TestRunnerMatchesPython(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if normalized := strings.ReplaceAll(string(got), root, "$ROOT"); normalized != pythonRunner {
-		t.Errorf("runner value:\n got %s\nwant %s", normalized, pythonRunner)
+	if normalized := strings.ReplaceAll(string(got), root, "$ROOT"); normalized != fixtureRunnerValue {
+		t.Errorf("runner value:\n got %s\nwant %s", normalized, fixtureRunnerValue)
 	}
 }
 
-func TestRunnerWithNoToolsMatchesPython(t *testing.T) {
+func TestRunnerWithNoTools(t *testing.T) {
 	root, host := fixtureRunner(t)
 	host.Path = root + "/empty-path"
 	value, err := Runner(host)
@@ -132,9 +132,9 @@ func TestRunnerWithNoToolsMatchesPython(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "v1:sha256:17f9de5638d4eb9135805da5268780ed2e0c39f60a6862ceaa3499afe3e229d8"
+	const want = "v1:sha256:89327f1bbc00a0300d35763e2e8a020f992d61b98d97a5c990eb156e468a5560"
 	if got != want {
-		t.Errorf("runner identity %s, want Python's %s", got, want)
+		t.Errorf("runner identity %s, want %s", got, want)
 	}
 }
 
@@ -251,6 +251,8 @@ func TestLookupAndKernelMachine(t *testing.T) {
 	}
 }
 
-// Python's canonical value after reading fixtureRunner's layout; only its temporary absolute
-// root has been replaced. No digest or projection is computed by the code under test here.
-const pythonRunner = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"machine":"x86_64","schema":1,"tools":{"ar":null,"as":null,"bash":null,"cc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"chmod":null,"cp":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"dirname":null,"docker":null,"find":null,"flock":null,"gcc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"grep":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"ld":null,"ln":null,"mkdir":null,"mktemp":null,"mv":null,"pgrep":null,"pkg-config":null,"python3":null,"readlink":null,"rm":null,"sed":null,"seq":null,"sh":null,"sha256sum":null,"sort":null,"strace":null,"tar":null,"uname":null,"unzip":null,"xargs":null}}`
+// The canonical value of fixtureRunner's layout, as the Python encoder this package replaced
+// read it, with a null for each runner tool added since, none of which the layout holds; only its
+// temporary absolute root has been replaced. No digest or projection is computed by the code
+// under test here.
+const fixtureRunnerValue = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"machine":"x86_64","schema":1,"tools":{"ar":null,"as":null,"awk":null,"base64":null,"bash":null,"blkid":null,"cat":null,"cc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"chmod":null,"cmp":null,"cp":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"cut":null,"date":null,"diff":null,"dirname":null,"docker":null,"env":null,"find":null,"flock":null,"gcc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"grep":null,"gzip":null,"head":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"ld":null,"ln":null,"mkdir":null,"mkfs.ext4":null,"mktemp":null,"mv":null,"od":null,"openssl":null,"paste":null,"pgrep":null,"pkg-config":null,"python3":null,"readlink":null,"rm":null,"sed":null,"seq":null,"setsid":null,"sh":null,"sha256sum":null,"sleep":null,"sort":null,"split":null,"stat":null,"strace":null,"tail":null,"tar":null,"timeout":null,"touch":null,"tr":null,"uname":null,"unzip":null,"wc":null,"xargs":null}}`

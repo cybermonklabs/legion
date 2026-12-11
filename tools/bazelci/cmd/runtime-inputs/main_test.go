@@ -82,8 +82,11 @@ func TestRunnerCommandAssignments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if host.Machine == "x86_64" && identity != "v1:sha256:e6945b88ac5cd9f906487eb511df29e942a8a37be24101aebdd6fec5040bb555" {
-		t.Errorf("bare runner identity %s differs from Python's", identity)
+	// Every runner tool absent and the one template: the Python CLI's bare value, with each runner
+	// tool added since as one more null.
+	const bare = "v1:sha256:3ce0b14e0b6313de64a882a4e86d13dcb83c6c99ee50e90a2f527e361bbf173e"
+	if host.Machine == "x86_64" && identity != bare {
+		t.Errorf("bare runner identity %s, want %s", identity, bare)
 	}
 	var stdout, stderr bytes.Buffer
 	// runner, like the Python CLI, does not parse JSON options it does not use.

@@ -23,12 +23,16 @@ import (
 	"syscall"
 )
 
-// runnerTools are the programs whose bytes the runner's value holds, by the name each is run by.
+// runnerTools are the programs whose bytes the runner's value holds, by the name each is run by:
+// every program of the runner image a declared test runs, so a test never pins a second copy of
+// one (docs/testing/running-tests-with-bazel.md, "Declared tools and service inputs").
 var runnerTools = [...]string{
-	"ar", "as", "bash", "cc", "chmod", "cp", "curl", "dirname", "docker",
-	"find", "flock", "gcc", "git", "grep", "jq", "ld", "ln", "mkdir", "mktemp", "mv",
-	"pgrep", "pkg-config", "python3", "readlink", "rm", "sed", "seq", "sh",
-	"sha256sum", "sort", "strace", "tar", "uname", "unzip", "xargs",
+	"ar", "as", "awk", "base64", "bash", "blkid", "cat", "cc", "chmod", "cmp", "cp", "curl",
+	"cut", "date", "diff", "dirname", "docker", "env", "find", "flock", "gcc", "git", "grep",
+	"gzip", "head", "jq", "ld", "ln", "mkdir", "mkfs.ext4", "mktemp", "mv", "od", "openssl",
+	"paste", "pgrep", "pkg-config", "python3", "readlink", "rm", "sed", "seq", "setsid", "sh",
+	"sha256sum", "sleep", "sort", "split", "stat", "strace", "tail", "tar", "timeout", "touch",
+	"tr", "uname", "unzip", "wc", "xargs",
 }
 
 // compilerFiles are the files GCC names for each option: its helper programs, then its support
