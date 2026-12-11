@@ -24,7 +24,7 @@ const REASONS = {
   7: "7. A card draws its thread under its record while the ask is settled, and under its form while the ask is open or the reader is changing their recorded answer (`completed`). An open ask's thread holds no composer (5), so a thread holding one moves between the two only at the reader's own Change answer and its end, which draws the thread afresh, its composer with it, for the same ask: the composer holds the ask's draft, as the composer of a card ended and drawn again does.",
   8: "8. Which replies the reader has not read (`unread`) decides only which replies the thread folds away (`threadLayout`): it never draws, ends, moves or keys a composer, whose place is the order's alone (`composerFirst(order)`, (1)).",
   9: "9. `AskThread` draws no composer where it is passed `showComposer={false}`, which only the collapsed thread passes, drawing `AskThread` for its replies alone: the collapsed thread's composer is the disclosure's own, the `Ask reply, collapsed` rows', and every other `AskThread` takes the default, `true`. So nothing that draws, ends or moves the collapsed thread's `AskThread` (its replies being there, its read, its order, its ask) draws, ends or moves a composer.",
-  10: "10. The card hands its thread the box the reader answers in and the controls that send it (`threadWithBox`, `answerBox`, `answerControls`), and the thread places them: which end of the card they stand at is the reader's thread order (1), the controls stand under the whole thread, and the box is the one mount, with the ask's one draft (`useAnswerDraft(ask.id)`), wherever it stands - in the slot the order gives the newest message, and where the thread itself would stand where there are no replies to show or fold. A thread handed no box draws its own reply composer in its place (5), which is what the card hands a settled ask's thread (`completed === null`): the record stands where the box would, and the draft stays the ask's (4).",
+  10: "10. The card hands its thread the box the reader answers in and the controls that send it (`threadWithBox`, `answerBox`, `answerControls`), and the thread places them: which end of the card they stand at is the reader's thread order (1), the controls move with the box in the chosen order, and the box is the one mount, with the ask's one draft (`useAnswerDraft(ask.id)`), wherever it stands - in the slot the order gives the newest message, and where the thread itself would stand where there are no replies to show or fold. A thread handed no box draws its own reply composer in its place (5), which is what the card hands a settled ask's thread (`completed === null`): the record stands where the box would, and the draft stays the ask's (4).",
   11: "11. The card draws the body's words in its own frame (`framed`), which decides where the bullet hangs and where the options and the thread stand, never which field is mounted: the answer field is the one mount, with the ask's one draft, inside the frame and outside it. Each host draws its card in one frame, a literal of its own (3).",
   12: "12. What the card hands its thread beside the box - the controls that send it, the write that sends a reply, the reply a deep link named, the card's own flow, the thread's read mark and the order control - names no draft and keys no field: the box and the reply composer are each one mount, with the ask's one draft (`useAnswerDraft(ask.id)`, `useReplyDraft(ask.id)`), and each of these only says what stands around them. The one that moves a field is the order (1), and the one that moves it between the thread and the card's pinned foot is (13).",
   13: "13. The card that holds a document pins what answers it at the foot of its column (`pinAnswer`, the design's Part 4, 9.6 row 4): with no reply the box and the controls stand in that pinned block rather than in the thread, and with replies the jump to them stands there while the discussion is off screen. Which card pins is a literal of its host (the Inbox's reading column hands a document; no other host does, and a card with no document pins nothing), and having replies moves the box between the thread's slot and the pinned block as the order moves it between the thread's ends (1): it is the one mount with the ask's one draft wherever it stands (10), and the jump itself draws no field.",
@@ -76,6 +76,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers(`${INLINE_COMPOSER} | conditional | !(!showComposer) ? …`, { reason: REASONS[9] }),
   ...answers(`${INLINE_COMPOSER} | conditional | (composerFirst) ? …`, { reason: REASONS[1] }),
   ...answers(`${INLINE_COMPOSER} | conditional | !(composerFirst) ? …`, { reason: REASONS[1] }),
+  ...answers(`${INLINE_COMPOSER} | key | <Fragment key="composer">`, { reason: REASONS[1] }),
   ...answers(
     `${INLINE_COMPOSER} | lifetime | <AskReplyComposer>`,
     cells(`${REPLY} · the page reloaded, then back`, TYPED)
@@ -225,6 +226,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers(`${BOX_IN_THREAD} | conditional | !(answerBox === undefined) ? …`, {
     reason: REASONS[10],
   }),
+  ...answers(`${BOX_IN_THREAD} | key | <Fragment key="composer">`, { reason: REASONS[10] }),
   ...answers(`${BOX_IN_COLLAPSED} | conditional | (composerFirst(order)) ? …`, {
     reason: REASONS[1],
   }),
@@ -237,6 +239,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers(`${BOX_IN_COLLAPSED} | conditional | !(replyCount === 0) ? …`, {
     reason: REASONS[10],
   }),
+  ...answers(`${BOX_IN_COLLAPSED} | key | <AskThread key="thread">`, { reason: REASONS[10] }),
   ...answers(
     `${BOX_IN_COLLAPSED} | conditional | if (replyCount === 0 && !takesReply(ask) && unsentReply === "")`,
     { reason: REASONS[10] }

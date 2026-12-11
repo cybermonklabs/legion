@@ -19,6 +19,7 @@ Compact Inbox rows keep the start of a writer's name and omit its complete issue
 The full name remains available to assistive technology and as a pointer tooltip.
 The desktop list starts at 520 px and narrows when needed to leave the reading pane at least 480 px.
 Avatar initials and their kind badge stay separate inside the row's lead.
+A row shows its issue's priority unless the band heading drawn over it names that priority: a row under an omitted first-band heading or under Later shows its own.
 An issue in an ungated project shows its primary document's approval state without a step name; project-document asks and Agent rows show no approval mark.
 Compact-row keys and Medium/Low urgency words use the stronger muted shade on both resting and selected rows.
 Gated documents keep the order the project publishes.

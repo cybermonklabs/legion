@@ -232,7 +232,6 @@ import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext, openPagePath } from "./ReadingPaneHead";
 import {
-  InboxGroupedByContext,
   RowApprovalMark,
   RowAvatar,
   RowPriorityTag,
@@ -358,6 +357,14 @@ const GROUP_LABELS: Record<InboxGroupBy, string> = {
   "waiting-on": "Waiting on",
 };
 
+/** A band as the list draws it, which each of its rows reads (`renderRow`): its key, and the
+ *  words of its heading, undefined where the list draws no heading over it. */
+type DrawnBand = Pick<InboxGroup, "key" | "label">;
+
+/** The one band of a list with none, the Dismissed view's: no heading stands over its rows, so
+ *  each of them wears every mark of its own. */
+const UNBANDED: DrawnBand = { key: ALL_GROUP_KEY, label: undefined };
+
 /** The choices of one display-menu section, in the order the menu lists them. */
 function menuOptions<T extends string>(
   values: readonly T[],
@@ -474,6 +481,7 @@ function ShortRowFrame({
   check,
   children,
   group: groupKey,
+  groupedBy,
   handled,
   keyPart,
   onRelease,
@@ -495,6 +503,8 @@ function ShortRowFrame({
   check: ReactNode;
   children?: ReactNode;
   group: string;
+  /** What the heading over the row's band says of it (`InboxRowProps`). */
+  groupedBy: InboxGroupBy | undefined;
   /** How the row got to Done, where it stands in Done. */
   handled?: Handled;
   /** The key, or the project document's name in its place; null for an item on neither. */
@@ -535,6 +545,7 @@ function ShortRowFrame({
   return (
     <InboxRowShell
       group={groupKey}
+      groupedBy={groupedBy}
       onRelease={onRelease}
       onSelect={onSelect}
       row={row}
@@ -746,6 +757,7 @@ function AskRowWriteNotes({
 function AskShortRow({
   ask,
   group: groupKey,
+  groupedBy,
   marked,
   onMark,
   onRelease,
@@ -768,6 +780,7 @@ function AskShortRow({
       age={formatAskAge(rowLastActivityAt(row))}
       check={<AskMarkCheckbox ask={ask} marked={marked} onMark={onMark} ordinal={ordinal} />}
       group={groupKey}
+      groupedBy={groupedBy}
       keyPart={
         <RowKey
           owner
@@ -858,6 +871,7 @@ function ThreadRowWriteNote({
  *  gives it. The phone layout's row is `PhoneThreadRow`. */
 function ThreadShortRow({
   group: groupKey,
+  groupedBy,
   handled,
   marked,
   onMark,
@@ -887,6 +901,7 @@ function ThreadShortRow({
         <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
       }
       group={groupKey}
+      groupedBy={groupedBy}
       handled={handled}
       keyPart={<RowKey owner={false} place={ownerPlace(threadOwner(thread), thread.ref)} />}
       onRelease={onRelease}
@@ -922,6 +937,7 @@ function ThreadShortRow({
 function AnsweredShortRow({
   answered,
   group: groupKey,
+  groupedBy,
   handled,
   marked,
   onMark,
@@ -943,6 +959,7 @@ function AnsweredShortRow({
       age={<Timestamp at={handled?.at ?? newest.at} />}
       check={<AnsweredMarkCheckbox answered={answered} marked={marked} onMark={onMark} />}
       group={groupKey}
+      groupedBy={groupedBy}
       handled={handled}
       keyPart={
         <RowKey owner place={ownerPlace(newest.owner, askOwnerPath(newest.owner, answered.id))} />
@@ -982,17 +999,19 @@ function AnsweredShortRow({
 function OpenCardRow({
   children,
   group: groupKey,
+  groupedBy,
   onRelease,
   onSelect,
   row,
   section,
-}: Pick<InboxRowProps, "group" | "onRelease" | "row" | "section"> & {
+}: Pick<InboxRowProps, "group" | "groupedBy" | "onRelease" | "row" | "section"> & {
   children: ReactNode;
   onSelect: (id: string) => void;
 }): ReactNode {
   return (
     <InboxRowShell
       group={groupKey}
+      groupedBy={groupedBy}
       onRelease={onRelease}
       onSelect={onSelect}
       row={row}
@@ -1010,6 +1029,7 @@ function OpenCardRow({
 function AnsweredCardRow({
   answered,
   group: groupKey,
+  groupedBy,
   onRelease,
   onSelect,
   row,
@@ -1021,6 +1041,7 @@ function AnsweredCardRow({
   return (
     <OpenCardRow
       group={groupKey}
+      groupedBy={groupedBy}
       onRelease={onRelease}
       onSelect={onSelect}
       row={row}
@@ -1048,6 +1069,7 @@ function AnsweredCardRow({
 function InboxCardRow({
   ask,
   group: groupKey,
+  groupedBy,
   onAnswered,
   onRelease,
   onSelect,
@@ -1070,6 +1092,7 @@ function InboxCardRow({
   return (
     <OpenCardRow
       group={groupKey}
+      groupedBy={groupedBy}
       onRelease={onRelease}
       onSelect={onSelect}
       row={row}
@@ -1101,6 +1124,7 @@ function InboxCardRow({
  *  draws the checkbox again. */
 function ThreadCardRow({
   group: groupKey,
+  groupedBy,
   onRelease,
   onSelect,
   row,
@@ -1114,6 +1138,7 @@ function ThreadCardRow({
   return (
     <OpenCardRow
       group={groupKey}
+      groupedBy={groupedBy}
       onRelease={onRelease}
       onSelect={onSelect}
       row={row}
@@ -4868,8 +4893,14 @@ function InboxBody({
   const selectedRow = paneSelection.showing(listedRows);
 
   const closeDrawerRow = () => setOpenInDrawer(undefined);
-  const renderRow = (bandKey: string, row: InboxListRow): ReactNode => {
+  /** One row of the list, drawn in `band`. A heading that names the band's value of the list's
+   *  grouping says that value for every row under it. Where the band's heading names none -
+   *  **Later**, which holds every snoozed ask whatever its value - or the list draws no heading
+   *  over the band - the first band on a phone and at the middle widths, and a list with no
+   *  bands - the row wears every mark of its own (`InboxRowShell`'s `groupedBy`). */
+  const renderRow = (band: DrawnBand, row: InboxListRow): ReactNode => {
     const id = rowId(row);
+    const groupedBy = band.label === undefined || band.key === LATER_GROUP_KEY ? "none" : groupBy;
     const section = sectionDrawn(row);
     const onRelease = handHeld !== undefined && rowId(handHeld.row) === id ? release : undefined;
     const rowMarked = marked.has(id);
@@ -4883,7 +4914,8 @@ function InboxBody({
         return (
           <AnsweredCardRow
             answered={row.answered}
-            group={bandKey}
+            group={band.key}
+            groupedBy={groupedBy}
             key={id}
             marked={rowMarked}
             onMark={markRow}
@@ -4899,7 +4931,8 @@ function InboxBody({
         return (
           <InboxCardRow
             ask={row.ask}
-            group={bandKey}
+            group={band.key}
+            groupedBy={groupedBy}
             key={id}
             marked={rowMarked}
             onAnswered={recordAnswered}
@@ -4916,7 +4949,8 @@ function InboxBody({
       }
       return (
         <ThreadCardRow
-          group={bandKey}
+          group={band.key}
+          groupedBy={groupedBy}
           key={id}
           marked={rowMarked}
           onMark={markRow}
@@ -4932,7 +4966,8 @@ function InboxBody({
     // The props every short row takes, at either width and of every kind; each row adds its own
     // item and what else it draws, and React's `key` stays on the element the list keys.
     const shortRowProps: InboxRowProps & ShortRowProps = {
-      group: bandKey,
+      group: band.key,
+      groupedBy,
       marked: rowMarked,
       onMark: markRow,
       onRelease,
@@ -5096,110 +5131,111 @@ function InboxBody({
     // in itself, and the end of the page's where the window scrolls it, so with either scrolled to
     // its end the last row stands wholly above the bar. The room is at the end alone, so nothing
     // above the list moves when the bar comes, and it goes with the bar.
-    <InboxGroupedByContext.Provider value={groupBy}>
-      <section
-        aria-label="Inbox list"
-        className={
-          mode === "columns"
-            ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
-            : phonePage
-              ? undefined
-              : "pb-[var(--inbox-selection-bar-top,0px)]"
+    <section
+      aria-label="Inbox list"
+      className={
+        mode === "columns"
+          ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
+          : phonePage
+            ? undefined
+            : "pb-[var(--inbox-selection-bar-top,0px)]"
+      }
+      {...{ [LIST_ATTRIBUTE]: "" }}
+      data-inbox-marking={marked.size > 0 ? "" : undefined}
+      data-testid="inbox-list"
+      ref={listScroller}
+      style={mode === "columns" ? { overflowAnchor: "none" } : undefined}
+    >
+      <ViewportAnchor
+        arriving={unfolded === null ? undefined : (id) => unfolded.has(id)}
+        className="space-y-4"
+        group="data-inbox-section"
+        item={ROW_ATTRIBUTE}
+        leaving={(id) =>
+          leavingNow(id) ||
+          askWriteOut(id) ||
+          ownSend.leaving(id) ||
+          reviewedHere.current.has(id) ||
+          replying.has(id) ||
+          folding.current?.has(id) === true
         }
-        {...{ [LIST_ATTRIBUTE]: "" }}
-        data-inbox-marking={marked.size > 0 ? "" : undefined}
-        data-testid="inbox-list"
-        ref={listScroller}
-        style={mode === "columns" ? { overflowAnchor: "none" } : undefined}
+        ref={viewport}
+        rootRef={listRef}
+        scroller={mode === "columns" ? listScroller : scroller}
       >
-        <ViewportAnchor
-          arriving={unfolded === null ? undefined : (id) => unfolded.has(id)}
-          className="space-y-4"
-          group="data-inbox-section"
-          item={ROW_ATTRIBUTE}
-          leaving={(id) =>
-            leavingNow(id) ||
-            askWriteOut(id) ||
-            ownSend.leaving(id) ||
-            reviewedHere.current.has(id) ||
-            replying.has(id) ||
-            folding.current?.has(id) === true
-          }
-          ref={viewport}
-          rootRef={listRef}
-          scroller={mode === "columns" ? listScroller : scroller}
-        >
-          {threads.refused ? <ThreadsRefused /> : null}
-          {showDismissed ? (
-            <DismissedWindow
-              box={mode === "columns" ? listScroller : scroller}
-              handle={dismissedWindow}
-              nextCursor={threads.nextCursor}
-              onNearEnd={threads.showMore}
-              renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}
-              rowHeight={DISMISSED_SHORT_ROW_PX}
-              rows={drawn[0]?.rows ?? []}
-            />
-          ) : (
-            <ul>
-              {drawn.flatMap(({ band, rows: visible }, index) =>
-                groupItems({
-                  folded: folded.has(band.key),
-                  // On a phone the first band draws no heading over the first row, which shows its
-                  // own band's marks; a folded first band keeps its heading, the way to open it.
-                  // At the middle widths the same holds, and for the head's own reason: that
-                  // heading is one 44 px control under a finger, and with it the list's first row
-                  // started 161 px below the window's top, past the 128 px spec R2 v12 holds it to
-                  // (c-fixes row 27). The bands below it keep their headings at every width.
-                  group:
-                    (phonePage || tightPage) && index === 0 && !folded.has(band.key)
-                      ? { ...band, label: undefined }
-                      : band,
-                  held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
-                  onShowMore: showMore,
-                  // Folding a band shut takes the rows it draws off the list, and opening it brings
-                  // back the rows its fold held, as the reader asked: they are named to the anchor as
-                  // leaving, or as arriving, for the commit that folds or opens it, and its **Show
-                  // more** goes or comes with them.
-                  onToggleFold: (key) => {
-                    if (folded.has(key)) {
-                      const drawnNow = new Set(visible.map((row) => rowId(row)));
-                      unfolding.current = new Set(
-                        band.rows.map((row) => rowId(row)).filter((id) => !drawnNow.has(id))
-                      );
-                    } else {
-                      folding.current = new Set(visible.map((row) => rowId(row)));
-                    }
-                    toggleFold(key);
-                  },
-                  renderRow: (row) => renderRow(band.key, row),
-                  rows: visible,
-                })
-              )}
-            </ul>
-          )}
-          {showDismissed && threads.showMore !== undefined
-            ? dismissedShowMore(threads.showMore)
-            : null}
-          {/* Done's own **Show more** (the panels design, 6.7): the next page of whichever read
-            is behind - the dismissed threads, read from the cursor the last page named, or the
-            answers - rather than rows this page is holding back, held while that page loads
-            (`heldPress`). It names the read's own page. */}
-          {done?.behind === "dismissed" && threads.showMore !== undefined ? (
-            dismissedShowMore(threads.showMore)
-          ) : done?.behind === "answers" ? (
-            <button
-              className={SHOW_MORE_BUTTON}
-              data-inbox-show-more="answers"
-              {...heldPress(answersRead.isFetchingNextPage, () => void answersRead.fetchNextPage())}
-              type="button"
-            >
-              {answersRead.isFetchingNextPage ? "Loading…" : `Show ${MY_ANSWERS_PAGE} more`}
-            </button>
-          ) : null}
-        </ViewportAnchor>
-      </section>
-    </InboxGroupedByContext.Provider>
+        {threads.refused ? <ThreadsRefused /> : null}
+        {showDismissed ? (
+          <DismissedWindow
+            box={mode === "columns" ? listScroller : scroller}
+            handle={dismissedWindow}
+            nextCursor={threads.nextCursor}
+            onNearEnd={threads.showMore}
+            renderRow={(row) => renderRow(UNBANDED, row)}
+            rowHeight={DISMISSED_SHORT_ROW_PX}
+            rows={drawn[0]?.rows ?? []}
+          />
+        ) : (
+          <ul>
+            {drawn.flatMap(({ band, rows: visible }, index) => {
+              // On a phone the first band draws no heading over the first row, which shows its
+              // own band's marks; a folded first band keeps its heading, the way to open it.
+              // At the middle widths the same holds, and for the head's own reason: that
+              // heading is one 44 px control under a finger, and with it the list's first row
+              // started 161 px below the window's top, past the 128 px spec R2 v12 holds it to
+              // (c-fixes row 27). The bands below it keep their headings at every width. Each row
+              // reads its band as the list draws it (`renderRow`), so the rows of a band drawn
+              // without its heading wear the marks that heading would have said.
+              const shownBand =
+                (phonePage || tightPage) && index === 0 && !folded.has(band.key)
+                  ? { ...band, label: undefined }
+                  : band;
+              return groupItems({
+                folded: folded.has(band.key),
+                group: shownBand,
+                held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
+                onShowMore: showMore,
+                // Folding a band shut takes the rows it draws off the list, and opening it brings
+                // back the rows its fold held, as the reader asked: they are named to the anchor as
+                // leaving, or as arriving, for the commit that folds or opens it, and its **Show
+                // more** goes or comes with them.
+                onToggleFold: (key) => {
+                  if (folded.has(key)) {
+                    const drawnNow = new Set(visible.map((row) => rowId(row)));
+                    unfolding.current = new Set(
+                      band.rows.map((row) => rowId(row)).filter((id) => !drawnNow.has(id))
+                    );
+                  } else {
+                    folding.current = new Set(visible.map((row) => rowId(row)));
+                  }
+                  toggleFold(key);
+                },
+                renderRow: (row) => renderRow(shownBand, row),
+                rows: visible,
+              });
+            })}
+          </ul>
+        )}
+        {showDismissed && threads.showMore !== undefined
+          ? dismissedShowMore(threads.showMore)
+          : null}
+        {/* Done's own **Show more** (the panels design, 6.7): the next page of whichever read
+          is behind - the dismissed threads, read from the cursor the last page named, or the
+          answers - rather than rows this page is holding back, held while that page loads
+          (`heldPress`). It names the read's own page. */}
+        {done?.behind === "dismissed" && threads.showMore !== undefined ? (
+          dismissedShowMore(threads.showMore)
+        ) : done?.behind === "answers" ? (
+          <button
+            className={SHOW_MORE_BUTTON}
+            data-inbox-show-more="answers"
+            {...heldPress(answersRead.isFetchingNextPage, () => void answersRead.fetchNextPage())}
+            type="button"
+          >
+            {answersRead.isFetchingNextPage ? "Loading…" : `Show ${MY_ANSWERS_PAGE} more`}
+          </button>
+        ) : null}
+      </ViewportAnchor>
+    </section>
   );
 
   // Nothing to read is nothing to select, so an empty list is the whole Inbox above, as it is

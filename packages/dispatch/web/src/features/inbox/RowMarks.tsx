@@ -36,10 +36,13 @@ import type { InboxGroupBy } from "../refs/routes";
 import { TYPE_LABELS } from "./grouping";
 import type { InboxRowType } from "./list-row";
 
-/** What the list a row stands in is grouped by, for the marks that the band above the row
- *  already says (`RowPriorityTag`; the design's Part 2, 10.1 row 2). The Inbox's list hands its
- *  own grouping; a host that draws rows outside a grouped list leaves it at `none`, where every
- *  mark is the row's own to wear. */
+/** What the heading over a row's band says of every row under it, for the marks the row then
+ *  leaves to that heading (`RowPriorityTag`; the design's Part 2, 10.1 row 2). Each row of the
+ *  Inbox's list hands it inside its own element (`InboxRowShell`'s `groupedBy`): the list's
+ *  grouping where the row's band draws a heading that names the band's value of it, and `none`
+ *  where nothing over the row says it - under **Later**, whose heading names no value of any
+ *  grouping, and where the list draws no heading over the row. A host that draws rows outside a
+ *  grouped list leaves it at `none`, where every mark is the row's own to wear. */
 export const InboxGroupedByContext = createContext<InboxGroupBy>("none");
 
 /** One character per kind, in place of the word the row used to spend a badge on. The ask
@@ -242,8 +245,11 @@ export function ThreadKindLabel({ type }: { type: InboxRowType }): ReactNode {
  *  board and the issue page draw beside an inherited one, so the tag says where it comes from in
  *  its name and its tooltip instead: "P0, from ACME-1" (`inheritedPriorityWords`).
  *
- *  A list grouped by priority says it in the band over the rows, so no row of it repeats the
- *  tag (`InboxGroupedByContext`; the design's Part 2, 10.1 row 2; step 9's review, fix 16).
+ *  A band of a list grouped by priority says it in the heading over its rows, so no row under a
+ *  priority's heading the list draws repeats the tag. A band whose heading names no priority -
+ *  **Later**, which holds every snoozed ask whatever its priority - and a band drawn without its
+ *  heading - the first band on a phone and at the middle widths - leave the tag to each of their
+ *  rows (`InboxGroupedByContext`; the design's Part 2, 10.1 row 2; step 9's review, fix 16).
  *
  *  Each face keeps the place it is drawn in:
  *

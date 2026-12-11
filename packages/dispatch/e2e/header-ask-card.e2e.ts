@@ -1839,9 +1839,9 @@ async function readInOrder(card: Locator, order: "newest" | "oldest", named: str
   );
 }
 
-/** How far the box may stand from the newest reply beside it: one spacing step of the design
- *  language (24 px, Part 3), which is the room the thread leaves between its own parts. Nothing
- *  of the card stands in it. */
+/** The maximum gap beside the newest reply is 24 px. In Newest first it starts at the whole
+ *  box-and-controls group's bottom; in Oldest first it ends at the writing field's top.
+ *  Nothing unrelated may stand in that gap. */
 const BESIDE = 24;
 
 /** The box the reader writes in, as it stands in the card: the answer box of an open question
@@ -1859,25 +1859,45 @@ function replyBoxOf(card: Locator, words: string): Locator {
   return card.locator("[data-reply]").filter({ hasText: words }).first();
 }
 
-/** Checks that the box `box` stands next to the newest reply `reply` in the thread order
- *  `order`, with nothing of the card's between them, and gives the box's own box. */
+/** Checks the box and its complete controls footer beside the newest reply. Geometry failures
+ *  are soft so a source reversion is read on every host; missing parts still stop the row. */
 async function expectBoxBesideNewest(
+  card: Locator,
   box: readonly [string, Locator],
   reply: Locator,
   order: "oldest" | "newest",
   named: string
 ) {
+  const foot = card.locator("[data-ask-composer-foot]");
+  await expect(foot, `${named}: the box's one controls footer`).toHaveCount(1);
   const boxBox = await boxOf(box[1], `${named}: ${box[0]}`);
+  const footBox = await boxOf(foot, `${named}: the box's complete controls footer`);
   const replyBox = await boxOf(reply, `${named}: the newest reply`);
+  expect
+    .soft(footBox.y, `${named}: the controls footer stands below the writing field`)
+    .toBeGreaterThanOrEqual(boxBox.y + boxBox.height);
   const gap =
     order === "oldest"
       ? boxBox.y - (replyBox.y + replyBox.height)
-      : replyBox.y - (boxBox.y + boxBox.height);
-  expect(
-    gap,
-    `${named}: ${box[0]} stands ${Math.round(gap)} px from the newest reply`
-  ).toBeLessThanOrEqual(BESIDE);
-  return boxBox;
+      : replyBox.y - (footBox.y + footBox.height);
+  const edge = order === "oldest" ? box[0] : "the box-and-controls group";
+  expect
+    .soft(gap, `${named}: ${edge} and the newest reply do not overlap or reverse order`)
+    .toBeGreaterThanOrEqual(0);
+  expect
+    .soft(gap, `${named}: ${edge} stands ${Math.round(gap)} px from the newest reply`)
+    .toBeLessThanOrEqual(BESIDE);
+  const bands: readonly (readonly [string, Locator])[] =
+    order === "oldest"
+      ? [["the newest reply", reply], box]
+      : [
+          ["the box's controls footer", foot],
+          ["the newest reply", reply],
+        ];
+  expect
+    .soft(await drawnBetween(card, bands), `${named}: nothing unrelated stands beside the group`)
+    .toEqual([]);
+  return { boxBox, replyBox };
 }
 
 /** What the card draws between each part of `parts` and the next, other than the parts
@@ -1954,6 +1974,15 @@ async function expectDisclosureBesideNewest(
   if (composerId === null) throw new Error(`${named}: Write a reply names no composer it opens`);
   const composer = card.locator(`[id="${composerId}"]`);
   await expect(composer, `${named}: the composer Write a reply opens`).toBeVisible();
+  const send = composer.getByRole("button", { exact: true, name: "Reply" });
+  await expect(send, `${named}: the disclosed composer's one Reply send`).toHaveCount(1);
+  await expectStacked(
+    [
+      ["the reply box", writingBoxOf(composer, true)],
+      ["Reply", send],
+    ],
+    named
+  );
   const region = card.getByRole("region", { exact: true, name: "Replies" });
   const thread = region.and(card.locator("[data-ask-thread]"));
   await expect(thread, `${named}: the Replies section`).toHaveCount(1);
@@ -2007,6 +2036,10 @@ async function expectDisclosureBesideNewest(
     const gap = disclosureBox.y - (replyBox.y + replyBox.height);
     expect(
       gap,
+      `${named}: the newest reply ends before the disclosure group starts`
+    ).toBeGreaterThanOrEqual(0);
+    expect(
+      gap,
       `${named}: the reply box, Write a reply and its composer, stands ${Math.round(gap)} px from the newest reply`
     ).toBeLessThanOrEqual(BESIDE);
     return;
@@ -2021,6 +2054,10 @@ async function expectDisclosureBesideNewest(
   );
   const threadBox = await boxOf(thread, `${named}: the Replies section`);
   const gap = threadBox.y - (composerBox.y + composerBox.height);
+  expect(
+    gap,
+    `${named}: the disclosure group ends before the Replies section starts`
+  ).toBeGreaterThanOrEqual(0);
   expect(
     gap,
     `${named}: the Replies section's top border stands ${Math.round(gap)} px under the composer`
@@ -2075,11 +2112,9 @@ test("row 12: the card draws the question, its options, the thread and then the 
         "its options",
         card.locator("[data-ask-options]").first(),
       ];
-      // Whose turn it is stands after the options and over the thread, in both orders, where
-      // the card draws a line for it (`AskTurnLine`, as the card accepted at `d49eae81` draws
-      // it; Verification v94's row 12): nothing of the card's own stands between the box and the
-      // reply beside it, so the turn is above the whole thread and not between them. The
-      // reader's own turn with no hand-on stored draws no line.
+      // Whose turn it is stays after the options and above the thread in both orders.
+      // It never separates the composer group from the newest reply. The reader's own turn
+      // with no stored hand-on draws no line.
       const line = turnLineOf(card, askId, turn);
       const turnParts: (readonly [string, Locator])[] =
         line === null ? [] : [["whose turn it is", line]];
@@ -2088,34 +2123,50 @@ test("row 12: the card draws the question, its options, the thread and then the 
         settledHere ? [first, ...thread] : [first, options, ...turnParts, ...thread],
         named
       );
-      // The box stands next to the newest reply, with nothing of the card's between them: the
-      // reply is read as the box it is drawn in (`replyBoxOf`), since its byline and its own
-      // padding belong to the reply.
+      // The writing field and its controls form one group beside the newest reply. The reply's
+      // byline and padding belong to the reply, so measure its whole box (`replyBoxOf`).
       if (settledHere && disclosure) {
         await expectDisclosureBesideNewest(card, newestReply, order, named);
         continue;
       }
-      const boxBox = await expectBoxBesideNewest(box, replyBoxOf(card, newestReply), order, named);
-      if (settledHere) continue;
-      // Answer, Ask back and Decline stand under the box, in the thread's slot with it.
-      for (const [what, control] of [
-        [
-          ASK_FORM_WORDS.answer,
-          card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }),
-        ],
-        [
-          ASK_FORM_WORDS.ask_back,
-          card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.ask_back }),
-        ],
-        [
-          ASK_DECLINE_WORDS.decline,
-          card.getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline }),
-        ],
-      ] as const) {
+      const { boxBox, replyBox } = await expectBoxBesideNewest(
+        card,
+        box,
+        replyBoxOf(card, newestReply),
+        order,
+        named
+      );
+      // Every send stays under its field, and in Newest first every control ends before replies.
+      const controls: readonly (readonly [string, Locator])[] = settledHere
+        ? [["Reply", card.getByRole("button", { exact: true, name: "Reply" })]]
+        : [
+            [
+              ASK_FORM_WORDS.answer,
+              card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }),
+            ],
+            [
+              ASK_FORM_WORDS.ask_back,
+              card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.ask_back }),
+            ],
+            [
+              ASK_DECLINE_WORDS.decline,
+              card.getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline }),
+            ],
+          ];
+      for (const [what, control] of controls) {
+        await expect(control, `${named}: one ${what} control`).toHaveCount(1);
         await expect(control.first(), `${named}: ${what} under the box`).toBeVisible();
         const own = await boxOf(control.first(), `${named}: ${what}`);
-        expect(own.y, `${named}: ${what} stands under the box`).toBeGreaterThanOrEqual(boxBox.y);
+        expect
+          .soft(own.y, `${named}: ${what} stands under the box`)
+          .toBeGreaterThanOrEqual(boxBox.y + boxBox.height);
+        if (order === "newest") {
+          expect
+            .soft(own.y + own.height, `${named}: ${what} ends before the newest reply`)
+            .toBeLessThanOrEqual(replyBox.y);
+        }
       }
+      if (settledHere) continue;
       // Decline stands in the answer line with Ask back and Answer, as the card accepted at
       // `d49eae81` draws it (`AskBody`'s `answerControls`, `[data-ask-box-controls]`). At 390 px
       // the line may wrap, with Ask back and Answer keeping its right end (Verification v85's
@@ -2217,6 +2268,7 @@ test("row 12: the card draws the question, its options, the thread and then the 
         `${named}: the Inbox-sent reply is newest`
       ).toContainText(sent);
       await expectBoxBesideNewest(
+        threadCard,
         ["the reply box", writingBoxOf(threadCard, true)],
         drawn,
         order,
@@ -2253,10 +2305,9 @@ test("row 12: the card draws the question, its options, the thread and then the 
     openInboxItem(page, seed.askId)
   );
   await readSettledInInbox("the Inbox's reading view at 390 px");
-  // The approval request, in the same places and orders: the request, then its document in the
-  // Inbox only, then under Oldest first the replies with Approve, the request for changes and
-  // the note box under them, and under Newest first those controls over the replies. At 390 px
-  // they stand in the item's own flow, not behind the reading view's More.
+  // The approval request is read in the same places and orders: request, then its document in
+  // the Inbox only, then the thread. The note box and its controls follow the replies in Oldest
+  // first and precede them in Newest first. At 390 px they stay in the item's flow, not More.
   const approval = await seedApprovalWithReplies(3);
   // The words `seedApprovalWithReplies` writes under the request, which are not the question
   // thread's: a reply of this seed reads "Reply 3 on the request."
@@ -2295,7 +2346,8 @@ test("row 12: the card draws the question, its options, the thread and then the 
       // reader writes in, and a second, empty reply box stood beside it (the accepted root
       // R37; step 9's review, fix 6).
       await expect(card.locator("textarea"), `${named}: the card's one box`).toHaveCount(1);
-      const boxBox = await expectBoxBesideNewest(
+      const { boxBox, replyBox } = await expectBoxBesideNewest(
+        card,
         box,
         replyBoxOf(card, approvalReply),
         order,
@@ -2307,7 +2359,14 @@ test("row 12: the card draws the question, its options, the thread and then the 
         const control = card.getByRole("button", { exact: true, name }).first();
         await expect(control, `${named}: ${name} in the card`).toBeVisible();
         const own = await boxOf(control, `${named}: ${name}`);
-        expect(own.y, `${named}: ${name} stands under the box`).toBeGreaterThanOrEqual(boxBox.y);
+        expect
+          .soft(own.y, `${named}: ${name} stands under the box`)
+          .toBeGreaterThanOrEqual(boxBox.y + boxBox.height);
+        if (order === "newest") {
+          expect
+            .soft(own.y + own.height, `${named}: ${name} ends before the newest reply`)
+            .toBeLessThanOrEqual(replyBox.y);
+        }
         await expect(
           page.locator(
             `:is([data-testid="inbox-pane"] > header, [data-inbox-more-menu]) >> text="${name}"`
@@ -11582,13 +11641,23 @@ test("row 55: in a thread an agent's name and a person's start on one column @ph
 // (`inbox-question-pane-1440x900.png`, read: keys at x≈473, 490, 523 and 403). The design's
 // 10.1 row 2 gives the list one rule: the band says the priority where the list is grouped by
 // it, and "the priority, the urgency and the issue stand on the same columns in every row".
+// A band says it only where the list draws its heading: on a phone and at the middle widths the
+// first band draws none, so that the list's first row starts within 128 px of the window's top
+// (row 27), and its rows say their priority themselves, beside their urgency, while the band
+// under it draws its heading at every width and its rows still repeat nothing.
 test("row 56: grouped by priority, the band says it and every row's issue starts on one column @phone", async ({
   page,
 }) => {
   // Three open questions on one issue, which carries P1: the band says the priority and the
   // three rows wear urgencies of different widths, so a row whose marks keep no column would
-  // start its issue somewhere else.
+  // start its issue somewhere else. One more question, on an issue at P2, stands in a second
+  // band under the first.
   await seedThreeOpenQuestions();
+  await seedOpenAsk({
+    priority: 2,
+    title: "Move the mirror's window an hour later after the cutover",
+    urgency: "low",
+  });
   // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `the Inbox at ${width} px`;
@@ -11597,42 +11666,136 @@ test("row 56: grouped by priority, the band says it and every row's issue starts
     await expectInboxRead(page, `${named}: the Inbox's own read answers`);
     const rows = page.locator("[data-inbox-row]").filter({ visible: true });
     await expect(rows.first(), `${named}: the list's rows`).toBeVisible();
+    await expect(
+      page.locator('[data-inbox-row][data-inbox-group="P2"]').filter({ visible: true }),
+      `${named}: the P2 question's row`
+    ).toHaveCount(1);
     await page.waitForLoadState("networkidle");
     await nextFrames(page);
 
-    // No row repeats the priority the band above it says. The band's own words are read by the
-    // unit file instead (`web/src/features/inbox/Inbox.test.tsx`, "Grouped by priority, the
-    // band says it and no row repeats it"), which reads them without a layout: the band is a
-    // divider of the list, and which widths draw it is the list's own business.
+    // Each band heading of the list, by its words ("P1 (4)"), and each row: its band, its box,
+    // where its key, its priority's column and its urgency's column start, and each priority tag
+    // it wears.
+    const read = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="inbox-list"]');
+      if (list === null) throw new Error("the page draws no Inbox list");
+      const headings = Array.from(list.querySelectorAll("h2"), (heading) => ({
+        drawn: heading.getClientRects().length > 0,
+        words: (heading.textContent ?? "").trim(),
+      }));
+      const rows = Array.from(list.querySelectorAll("[data-inbox-row]"), (row) => {
+        const leftOf = (selector: string) => {
+          const part = row.querySelector(selector);
+          return part === null ? null : Math.round(part.getBoundingClientRect().left);
+        };
+        const tags = Array.from(row.querySelectorAll("[data-inbox-priority]"), (tag) => {
+          // Beside the urgency: in the priority's column, which the urgency's column follows, and
+          // ending where that column starts.
+          const next = tag.closest("[data-inbox-priority-column]")?.nextElementSibling ?? null;
+          const box = tag.getBoundingClientRect();
+          return {
+            besideUrgency:
+              next !== null &&
+              next.hasAttribute("data-inbox-urgency-column") &&
+              box.width > 0 &&
+              box.right <= next.getBoundingClientRect().left + 1,
+            level: tag.getAttribute("data-inbox-priority"),
+            words: (tag.textContent ?? "").trim(),
+          };
+        });
+        const key = row.querySelector("[data-inbox-key]");
+        const keyBox = key?.getBoundingClientRect();
+        const box = row.getBoundingClientRect();
+        return {
+          band: row.getAttribute("data-inbox-group") ?? "",
+          drawn: row.getClientRects().length > 0,
+          height: Math.round(box.height),
+          id: row.getAttribute("data-inbox-row") ?? "",
+          key:
+            key === null || keyBox === undefined || keyBox.width === 0
+              ? null
+              : Math.round(keyBox.left),
+          priority: leftOf("[data-inbox-priority-column]"),
+          tags,
+          top: Math.round(box.top),
+          urgency: leftOf("[data-inbox-urgency-column]"),
+        };
+      });
+      return { headings, rows };
+    });
+    const listed = read.rows.filter((row) => row.drawn);
+    // The bands whose heading the list draws, by the heading's words: "P1 (4)" heads P1.
+    const headed = new Set<string>();
+    for (const heading of read.headings) {
+      const band = /^(P\d) \(\d+\)$/.exec(heading.words)?.[1];
+      if (heading.drawn && band !== undefined) headed.add(band);
+    }
+
+    // The seed's two bands: the three questions' P1 first, and the one question's P2 under it.
+    expect(listed[0]?.band, `${named}: the band of the list's first row`).toBe("P1");
     expect(
-      await page.locator("[data-inbox-row] [data-inbox-priority]").count(),
-      `${named}: rows that repeat the band's priority`
-    ).toBe(0);
+      listed.filter((row) => row.band === "P1").length,
+      `${named}: the rows the P1 band draws`
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      listed.filter((row) => row.band === "P2").length,
+      `${named}: the rows the P2 band draws`
+    ).toBe(1);
+    // From 1280 px every band draws its heading. Below it, on a phone and at the middle widths
+    // (`INBOX_TIGHT_HEAD_QUERY`), the first band draws none, and the band under it still does.
+    const firstHeaded = width >= 1280;
+    expect(headed.has("P1"), `${named}: the P1 band's heading`).toBe(firstHeaded);
+    expect(headed.has("P2"), `${named}: the P2 band's heading`).toBe(true);
+    // A row under its band's heading repeats none of the priority the heading says; a row under
+    // no heading says its own, beside its urgency.
+    for (const row of listed) {
+      const where = `${named}: the ${row.band} row ${row.id}`;
+      if (headed.has(row.band)) {
+        expect(row.tags, `${where}, under its band's heading`).toEqual([]);
+      } else {
+        expect(row.tags, `${where}, under no heading`).toEqual([
+          { besideUrgency: true, level: row.band, words: row.band },
+        ]);
+      }
+    }
+
+    // Every row is one 56 px row, with a tag or without, and on a phone and at the middle widths
+    // the list's first row starts within 128 px of the window's top, which is why the first band
+    // draws no heading there.
+    expect(
+      listed.filter((row) => row.height !== 56).map((row) => `${row.id} at ${row.height} px`),
+      `${named}: the rows that are not 56 px tall`
+    ).toEqual([]);
+    if (!firstHeaded) {
+      const top = listed[0]?.top ?? Number.NaN;
+      expect(
+        top,
+        `${named}: the list's first row starts ${top} px below the window's top`
+      ).toBeLessThanOrEqual(MIDDLE_HEAD_FLOOR);
+    }
 
     // Every row's issue starts on one column, whatever marks the row before it wore: each mark
     // keeps its column's width whether or not the row carries it, at every width (the compact
-    // rows of spec R9 and R15). The key, and the urgency's column after the priority's, are read
-    // in each drawn row.
-    const starts = await page.evaluate(() => {
-      const found: { key: number[]; urgency: number[] } = { key: [], urgency: [] };
-      for (const row of document.querySelectorAll<HTMLElement>("[data-inbox-row]")) {
-        const key = row.querySelector("[data-inbox-key]")?.getBoundingClientRect();
-        const urgency = row.querySelector("[data-inbox-urgency-column]")?.getBoundingClientRect();
-        if (key === undefined || key.width === 0 || urgency === undefined) continue;
-        found.key.push(Math.round(key.left));
-        found.urgency.push(Math.round(urgency.left));
-      }
-      return found;
-    });
+    // rows of spec R9 and R15). The key, the priority's column and the urgency's column after it
+    // are read in each drawn row.
+    const starts = {
+      key: listed.flatMap((row) => (row.key === null ? [] : [row.key])),
+      priority: listed.map((row) => row.priority),
+      urgency: listed.map((row) => row.urgency),
+    };
     expect(starts.key.length, `${named}: how many rows the list drew`).toBeGreaterThanOrEqual(2);
     expect(
       [...new Set(starts.key)],
       `${named}: the x each row's issue starts at, ${starts.key.join(", ")}`
     ).toHaveLength(1);
-    expect(
-      [...new Set(starts.urgency)],
-      `${named}: the x each row's urgency starts at, ${starts.urgency.join(", ")}`
-    ).toHaveLength(1);
+    for (const part of ["priority", "urgency"] as const) {
+      const columns = starts[part];
+      expect(columns, `${named}: a row that draws no ${part} column`).not.toContain(null);
+      expect(
+        [...new Set(columns)],
+        `${named}: the x each row's ${part} column starts at, ${columns.join(", ")}`
+      ).toHaveLength(1);
+    }
   }
 });
 

@@ -8466,6 +8466,128 @@ test("the Inbox ask and Reply tags show P0 and give the source in their name and
   }
 });
 
+const ownP2 = { priority: 2, resolved_priority: 2, priority_from: null } as const;
+
+// Grouped by priority, a band says the priority only where the list draws its heading over it.
+// On a phone and at the middle widths the first band draws none over the list's first row (spec
+// R2 v12, c-fixes row 27), so each of its rows says its own priority beside its urgency, an
+// inherited one with its source in its name and tooltip, while the band under it still draws its
+// heading and its rows repeat nothing. From 1280 px every band draws its heading and no row
+// repeats it.
+test("a priority band drawn without its heading leaves the priority to its rows, and one drawn with it keeps it", async () => {
+  const rows = [
+    inboxIssue("own-p0", "ACME-1", "Root question", ownP0),
+    inboxIssue("child", "ACME-2", "Child question", childPriority),
+    inboxIssue("own-p2", "ACME-3", "Later question", ownP2),
+  ];
+  const inheritedReply = replyRow("child-thread", {
+    ...inheritedP0,
+    issue: { key: "ACME-2", title: "Child issue" },
+    project: "ACME",
+    ref: "/issues/ACME-2/comments/child-thread",
+  });
+  const firstBand = ["child", "own-p0", "reply:child-thread"];
+  const ids = [...firstBand, "own-p2"].sort();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  // From the split width the reading column opens a row itself, the Reply among them, whose card
+  // reads its issue's comments.
+  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const threads = holdThreadsRead();
+  /** The priorities a row's tags say, by the tag each draws. */
+  const tagsOf = (id: string) => {
+    const tags = shortRow(id).querySelectorAll("[data-inbox-priority]");
+    return [...tags].map((tag) => tag.getAttribute("data-inbox-priority"));
+  };
+  try {
+    // 1440 px draws every band's heading; at the split width, 1024 px, a middle width, and at a
+    // phone's 390 px the first band draws none.
+    for (const width of [1440, 1024, 390]) {
+      const named = `Inbox at ${width} px`;
+      const firstHeaded = width >= 1280;
+      const restoreWidth = setWindowWidth(width);
+      const { unmount } = renderInbox("/?group=priority");
+      try {
+        await threads.land([inheritedReply]);
+        await waitFor(() => expect([...rowIds()].sort()).toEqual(ids));
+        expect(headings(), `${named}: the P2 band's heading`).toContain("P2 (1)");
+        expect(tagsOf("own-p2"), `${named}: own-p2 under its band's heading`).toEqual([]);
+        if (firstHeaded) {
+          expect(headings(), `${named}: the P0 band's heading`).toContain("P0 (3)");
+          for (const id of firstBand) {
+            expect(tagsOf(id), `${named}: ${id} under its band's heading`).toEqual([]);
+          }
+        } else {
+          expect(headings(), `${named}: the P0 band draws no heading`).not.toContain("P0 (3)");
+          for (const id of firstBand) {
+            expect(tagsOf(id), `${named}: ${id} under no heading`).toEqual(["P0"]);
+            const tag = shortRow(id).querySelector("[data-inbox-priority]");
+            const column = tag?.closest("[data-inbox-priority-column]");
+            expect(
+              column?.nextElementSibling?.hasAttribute("data-inbox-urgency-column"),
+              `${named}: ${id}'s priority beside its urgency`
+            ).toBe(true);
+          }
+          for (const id of ["child", "reply:child-thread"]) {
+            const tag = within(shortRow(id)).getByTitle("P0, from ACME-1");
+            expect(tag, `${named}: ${id}'s tag's words`).toHaveTextContent(/^P0$/);
+            expect(tag, `${named}: ${id}'s tag's name`).toHaveAccessibleName("P0, from ACME-1");
+          }
+        }
+      } finally {
+        unmount();
+        restoreWidth();
+      }
+    }
+  } finally {
+    threads.restore();
+    listComments.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// **Later** holds every snoozed ask whatever its priority, so its heading names none: grouped by
+// priority, a snoozed row the reader opens the band to read says its own priority, while the rows
+// under the priorities' headings say theirs only there.
+test("a snoozed ask under Later wears its own priority, and rows under priority headings wear none", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const rows = [
+    inboxIssue("own-p0", "ACME-1", "Root question", ownP0),
+    inboxIssue("own-p2", "ACME-3", "Second question", ownP2),
+    inboxIssue("later-p0", "ACME-4", "Deferred question", { ...ownP0, snoozed_until: soon() }),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  /** The priorities a row's tags say, by the tag each draws. */
+  const tagsOf = (id: string) => {
+    const tags = shortRow(id).querySelectorAll("[data-inbox-priority]");
+    return [...tags].map((tag) => tag.getAttribute("data-inbox-priority"));
+  };
+  const { unmount } = renderInbox("/?group=priority");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["own-p0", "own-p2"]));
+    expect(headings(), "the priorities' headings").toContain("P0 (1)");
+    expect(headings(), "the priorities' headings").toContain("P2 (1)");
+    // Later is folded until the reader opens it with its own heading.
+    await user.click(screen.getByRole("button", { name: /^Later \(1\)/ }));
+    await waitFor(() => expect(rowIds()).toEqual(["own-p0", "own-p2", "later-p0"]));
+    expect(tagsOf("later-p0"), "the snoozed P0 row under Later").toEqual(["P0"]);
+    expect(tagsOf("own-p0"), "the P0 row under its band's heading").toEqual([]);
+    expect(tagsOf("own-p2"), "the P2 row under its band's heading").toEqual([]);
+  } finally {
+    unmount();
+    narrow();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("a resolved-priority issue event moves an Inbox ask to its new priority band", async () => {
   const narrow = widenToReadingPane();
   const child = inboxIssue("child", "ACME-2", "Child question", childPriority);
