@@ -464,11 +464,11 @@ function keptRequestOf({ edit, ...request }: SentRequest): KeptSentRequest {
  *  takes this one up in its editor, whose Save and Retry would make it a save over the old route.
  *  The save is kept as a write Pending changes shows (`composerSend.keptInIndicator`), so that
  *  build's Pending changes lists it as not saved after a reload of the same tab, with Retry and
- *  Discard. That build's API client sends no `If-Match` with any write, so its Retry sends the
- *  kept `PUT` with no `If-Match`, whatever its record keeps. A server of this build refuses that
- *  `PUT` (`400 PRECONDITION_REQUIRED`) and that build's own server answers `404` no route:
- *  nothing is stored, and the save stays listed with Discard. This build reads the name back as
- *  its composer's (`composerSend.restore`), and finds a record of that build's under the
+ *  Discard. That build's API client sends no `If-Match` with any write, so that build's Retry
+ *  sends the kept `PUT` with no `If-Match`, whatever the record keeps. A server of this build
+ *  refuses that `PUT` (`400 PRECONDITION_REQUIRED`) and that build's own server answers `404` no
+ *  route: nothing is stored, and the save stays listed with Discard. This build reads the name
+ *  back as its composer's (`composerSend.restore`), and finds a record of that build's under the
  *  composer's name itself, as it was kept. */
 const HELD_EDIT_NAME = "comment-body-save";
 
@@ -597,7 +597,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   // A server of this build refuses a save of a comment's body that sends no `If-Match`
   // (`400 PRECONDITION_REQUIRED`), and this build sends one with every save of an edit held to the
   // body its editor read: that refusal answered the request a build before this one made of the
-  // record, with no headers (`HELD_EDIT_NAME`), and stored nothing.
+  // record, with no `If-Match` (`HELD_EDIT_NAME`), and stored nothing.
   refusalOfAnotherBuild: (send, refusal) =>
     savesHeldEdit(send) &&
     refusal.kind === "api" &&
