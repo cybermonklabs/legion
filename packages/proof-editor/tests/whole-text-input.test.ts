@@ -10,7 +10,8 @@
  * browser would insert, offered here as the `beforeinput` the browser sends first, and one an input
  * method's composition commits, offered as the composition's events and the reads ProseMirror
  * makes of the page between them, or, as Chromium commits a composition it lost, as the plain
- * insert the browser sends in place of its `compositionend`. Another person's change that comes in
+ * insert the browser sends in place of its `compositionend`, and, as Chromium cancels one it lost,
+ * as the Escape key the page sends with no composition event. Another person's change that comes in
  * among a composition's reads is applied as y-prosemirror applies it: as one change over the whole
  * document in one editor (`theirChange`), or relayed between two editors' replicas.
  */
@@ -22,8 +23,8 @@ import { canSplit, ReplaceStep } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 import { endOfTask } from "../src/progressive-build";
-import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
-import { placeCaret } from "./paste";
+import { type MarksEditor, pressKey, typeText, withMarksEditor } from "./marks-editor";
+import { placeCaret, withDomGlobals } from "./paste";
 import { withTwoEditors } from "./two-editors";
 
 /** The position before the first occurrence of `quote` in the document's text. */
@@ -208,7 +209,11 @@ function insertText(view: EditorView, data: string): InputEvent {
 /** Offers a composition event carrying `data` to every `handleDOMEvents` handler of its type, as
  *  ProseMirror's listener does before its own handler. happy-dom's `CompositionEvent` is its plain
  *  `Event`, which takes no `data`, so the event carries `data` as a property of its own. */
-function compose(view: EditorView, type: "compositionend" | "compositionstart", data = ""): void {
+function compose(
+  view: EditorView,
+  type: "compositionend" | "compositionstart" | "compositionupdate",
+  data = ""
+): void {
   const event = Object.assign(new window.CompositionEvent(type), { data });
   view.someProp("handleDOMEvents", (handlers) => handlers[type]?.(view, event));
 }
@@ -372,6 +377,202 @@ for (const block of OTHER_BLOCKS) {
       expect(blocks(view.state.doc)).toEqual(block.put);
     });
   });
+}
+
+/** Each character under its full marks, with a hard break read as a newline. Block boundaries
+ *  contribute no character, and leaves are read even where they should carry no mark. */
+function markedCharacters(doc: Node): [string, unknown[]][] {
+  const read: [string, unknown[]][] = [];
+  doc.descendants((node) => {
+    const marks = node.marks.map((mark) => mark.toJSON());
+    if (node.isText) {
+      for (const character of node.text ?? "") read.push([character, marks]);
+    } else if (node.isInline) {
+      read.push([node.type.name === "hardbreak" ? "\n" : "\uFFFC", marks]);
+    }
+    return true;
+  });
+  return read;
+}
+
+/** Seed characters and the characters the input leaves, including a space for a cell's line
+ *  break but not block boundaries. True means the character takes the marks of typed text. */
+const MARKS_AT_BREAKS: {
+  name: string;
+  seed: string;
+  caret: (doc: Node) => number;
+  words: string;
+  characters: [string, boolean][];
+}[] = [
+  {
+    name: "at a paragraph's end",
+    seed: "Alpha\n\nOther",
+    caret: afterAlpha,
+    words: "Zed\n",
+    characters: [
+      ["Alpha", false],
+      ["Zed", true],
+      ["Other", false],
+    ],
+  },
+  {
+    name: "at a list item's end",
+    seed: "- Alpha\n- Other",
+    caret: afterAlpha,
+    words: "Zed\n",
+    characters: [
+      ["Alpha", false],
+      ["Zed", true],
+      ["Other", false],
+    ],
+  },
+  {
+    name: "in the outer item of - - Bravo",
+    seed: "- - Bravo",
+    caret: firstEmptyTextblock,
+    words: "Zed\n",
+    characters: [
+      ["Zed", true],
+      ["Bravo", false],
+    ],
+  },
+  {
+    name: "ending a list with the second line break",
+    seed: "- Alpha",
+    caret: afterAlpha,
+    words: "Zed\n\n",
+    characters: [
+      ["Alpha", false],
+      ["Zed", true],
+    ],
+  },
+  {
+    name: "ending a quote with the second line break",
+    seed: "> Alpha",
+    caret: afterAlpha,
+    words: "Zed\n\n",
+    characters: [
+      ["Alpha", false],
+      ["Zed", true],
+    ],
+  },
+  {
+    name: "at a heading's end",
+    seed: "# Alpha",
+    caret: afterAlpha,
+    words: "Zed\nMore",
+    characters: [
+      ["Alpha", false],
+      ["ZedMore", true],
+    ],
+  },
+  {
+    name: "in the middle of a heading",
+    seed: "# AlphaBravo",
+    caret: afterAlpha,
+    words: "Zed\nMore",
+    characters: [
+      ["Alpha", false],
+      ["ZedMore", true],
+      ["Bravo", false],
+    ],
+  },
+  {
+    name: "with literal strong delimiters at a paragraph's end",
+    seed: "Alpha",
+    caret: afterAlpha,
+    words: "**Zed**\n",
+    characters: [
+      ["Alpha", false],
+      ["**Zed**", true],
+    ],
+  },
+  {
+    name: "beside an unmarked hard break",
+    seed: "Alpha Bravo",
+    caret: (doc) => before(doc, "Bravo"),
+    words: "Zed\nMore",
+    characters: [
+      ["Alpha ", false],
+      ["Zed", true],
+      ["\n", false],
+      ["More", true],
+      ["Bravo", false],
+    ],
+  },
+  {
+    name: "in a table cell",
+    seed: "| Head |\n| --- |\n| Alpha |",
+    caret: afterAlpha,
+    words: "Zed\nMore",
+    characters: [
+      ["HeadAlpha", false],
+      ["Zed More", true],
+    ],
+  },
+  {
+    name: "in a code block",
+    seed: "```\nAlpha\n```",
+    caret: afterAlpha,
+    words: "Zed\nMore",
+    characters: [
+      ["Alpha", false],
+      ["Zed\nMore", true],
+    ],
+  },
+];
+
+for (const place of MARKS_AT_BREAKS) {
+  for (const proofMarks of [true, false]) {
+    test(`${JSON.stringify(place.words)} inserted or composed ${place.name} has typed-character marks with proofMarks:${proofMarks}`, async () => {
+      let typed: unknown[] = [];
+      await withMarksEditor(
+        place.seed,
+        ({ view }) => {
+          const caret = place.caret(view.state.doc);
+          placeCaret(view, caret);
+          typeText(view, "Zed");
+          typed = view.state.doc.nodeAt(caret)?.marks.map((mark) => mark.toJSON()) ?? [];
+          const authored = view.state.schema.marks.proofAuthored;
+          const allowed = view.state.doc.resolve(caret).parent.type.allowsMarkType(authored);
+          expect(typed).toEqual(
+            proofMarks && allowed ? [authored.create({ by: "human:alice" }).toJSON()] : []
+          );
+        },
+        { proofMarks }
+      );
+      for (const input of ["inserted", "composed"] as const) {
+        await withMarksEditor(
+          place.seed,
+          async ({ view }) => {
+            const caret = place.caret(view.state.doc);
+            placeCaret(view, caret);
+            if (input === "inserted") {
+              expect(insertText(view, place.words).defaultPrevented).toBe(true);
+            } else {
+              compose(view, "compositionstart");
+              if (place.name === "in a table cell") readTwice(view, caret);
+              else readOver(view, caret, caret, place.words);
+              compose(view, "compositionend", place.words);
+              // Authorship is read after the composition's scheduled repair, not its raw read.
+              await endOfTask();
+            }
+            const expected = place.characters.flatMap(([words, authored]) =>
+              [...words].map((character): [string, unknown[]] => [character, authored ? typed : []])
+            );
+            expect(markedCharacters(view.state.doc), input).toEqual(expected);
+            if (place.words === "**Zed**\n") {
+              expect(blocks(view.state.doc)).toEqual([
+                ["paragraph", "Alpha**Zed**"],
+                ["paragraph", ""],
+              ]);
+            }
+          },
+          { proofMarks }
+        );
+      }
+    });
+  }
 }
 
 /**
@@ -634,8 +835,9 @@ test("a composition of Zed\\nMore whose blocks another person deletes meanwhile 
 
 /** One read of a composition that puts `words` over `from`-`to` of a text block as one step,
  *  carrying ProseMirror's `"composition"` meta: in a code block each line break of `words` is a line
- *  feed of its text, and elsewhere a split of the block. */
-function readOver(view: EditorView, from: number, to: number, words: string): void {
+ *  feed of its text, and elsewhere a split of the block. `time`, where given, is the transaction's
+ *  time (`Transaction.setTime`), by which prosemirror-history groups undo events. */
+function readOver(view: EditorView, from: number, to: number, words: string, time?: number): void {
   const scratch = view.state.tr.delete(from, to);
   const code = scratch.doc.resolve(from).parent.type.spec.code === true;
   let at = from;
@@ -648,7 +850,20 @@ function readOver(view: EditorView, from: number, to: number, words: string): vo
     at += line.length;
   }
   const read = new ReplaceStep(from, to, scratch.doc.slice(from, at));
-  view.dispatch(view.state.tr.step(read).setMeta("composition", 1));
+  const tr = view.state.tr.step(read).setMeta("composition", 1);
+  if (time !== undefined) tr.setTime(time);
+  view.dispatch(tr);
+}
+
+/** A composition that grows from Zed to Zed\nM over `from`-`to`, with the updates the input
+ *  method sends before ProseMirror reads the page, each read at `time` where it is given. Its empty
+ *  end will carry no line break. */
+function growToLineBreak(view: EditorView, from: number, to = from, time?: number): void {
+  compose(view, "compositionstart");
+  compose(view, "compositionupdate", "Zed");
+  readOver(view, from, to, "Zed", time);
+  compose(view, "compositionupdate", "Zed\nM");
+  readOver(view, from, from + 3, "Zed\nM", time);
 }
 
 /** Another person's `words` put in at `at`, under `mark` where one is given, as y-prosemirror
@@ -920,6 +1135,440 @@ test("a composition of Zed\\nMore over the whole document while another person p
     ]);
   });
 });
+
+// An empty compositionend does not repeat the newline that earlier compositionupdates held.
+// Some browser reads remove the composed words but leave their split; others leave the words too.
+for (const { block, seed } of COMPOSED_IN) {
+  for (const removesWords of [false, true]) {
+    test(`cancelling a multiline composition in a ${block}, with its words ${removesWords ? "removed" : "left"} by the browser, restores the document and Undo and Redo never restore its fragments`, async () => {
+      await withMarksEditor(seed, async ({ press, view }) => {
+        const caret = before(view.state.doc, "Bravo");
+        placeCaret(view, caret);
+        const original = view.state;
+        growToLineBreak(view, caret);
+        compose(view, "compositionupdate", "");
+        if (removesWords) {
+          const tr = view.state.tr;
+          if (block === "code_block") tr.delete(caret, caret + "Zed\nM".length);
+          else tr.delete(caret + 5, caret + 6).delete(caret, caret + 3);
+          view.dispatch(tr.setMeta("composition", 1));
+        }
+        compose(view, "compositionend");
+        // The repair runs in the task compositionend schedules, after the browser's final read.
+        await endOfTask();
+        expect(view.state.doc.toJSON()).toEqual(original.doc.toJSON());
+        expect(view.state.selection.toJSON()).toEqual(original.selection.toJSON());
+        press("Mod-z");
+        expect(view.state.doc.toJSON()).toEqual(original.doc.toJSON());
+        press("Mod-Shift-z");
+        expect(view.state.doc.toJSON()).toEqual(original.doc.toJSON());
+      });
+    });
+  }
+}
+
+for (const marked of [false, true]) {
+  test(`cancelling a multiline composition at ${marked ? "marked" : "plain"} literal delimiters preserves every original character and mark`, async () => {
+    await withMarksEditor("Alpha \\*\\*Zed\\*\\*", async ({ view }) => {
+      const start = before(view.state.doc, "**Zed**");
+      const caret = start + "**Zed**".length;
+      if (marked) {
+        const { emphasis, proofAuthored } = view.state.schema.marks;
+        view.dispatch(
+          view.state.tr
+            .addMark(start, caret, emphasis.create())
+            .addMark(start, caret, proofAuthored.create({ by: "human:bob" }))
+        );
+      }
+      placeCaret(view, caret);
+      const original = view.state.doc;
+      expect(original.textContent).toBe("Alpha **Zed**");
+      expect(
+        original
+          .nodeAt(start)
+          ?.marks.map((mark) => mark.type.name)
+          .sort()
+      ).toEqual(marked ? ["emphasis", "proofAuthored"] : []);
+      growToLineBreak(view, caret);
+      compose(view, "compositionupdate", "");
+      compose(view, "compositionend");
+      // Both the cancellation repair and any input-rule callback scheduled at the end have run.
+      await endOfTask();
+      expect(view.state.doc.toJSON()).toEqual(original.toJSON());
+      expect(marksBetween(view.state.doc, start, caret)).toEqual(
+        marksBetween(original, start, caret)
+      );
+    });
+  });
+}
+
+// Isolates the input-rule callback from the repair's transaction ordering: an empty end contains
+// no new syntax, even when the restored caret follows delimiters that a mark rule could consume.
+test("an empty compositionend runs no input rule on existing literal delimiters", async () => {
+  await withMarksEditor("Alpha \\*\\*Zed\\*\\*", async ({ view }) => {
+    placeCaret(view, before(view.state.doc, "**Zed**") + "**Zed**".length);
+    const original = view.state.doc;
+    compose(view, "compositionend");
+    // Gives an erroneously scheduled input-rule callback the task in which it would run.
+    await endOfTask();
+    expect(view.state.doc.toJSON()).toEqual(original.toJSON());
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha **Zed**"]]);
+  });
+});
+
+for (const [name, select] of [
+  [
+    "inside one paragraph",
+    (doc: Node) => TextSelection.create(doc, before(doc, "pha"), afterAlpha(doc)),
+  ],
+  [
+    "across paragraphs",
+    (doc: Node) => TextSelection.create(doc, before(doc, "pha"), before(doc, "vo")),
+  ],
+  ["over select-all", (doc: Node) => new AllSelection(doc)],
+] as const) {
+  test(`cancelling a multiline composition ${name} restores the selected content instead of deleting it`, async () => {
+    await withMarksEditor("Alpha\n\nBravo", async ({ press, view }) => {
+      view.dispatch(view.state.tr.setSelection(select(view.state.doc)));
+      const original = view.state;
+      const { from, to } = original.selection;
+      growToLineBreak(view, Math.max(1, from), Math.min(original.doc.content.size - 1, to));
+      compose(view, "compositionupdate", "");
+      compose(view, "compositionend");
+      // The cancellation repair is scheduled after compositionend.
+      await endOfTask();
+      expect(view.state.doc.toJSON()).toEqual(original.doc.toJSON());
+      expect(view.state.selection.toJSON()).toEqual(original.selection.toJSON());
+      press("Mod-z");
+      expect(view.state.doc.toJSON()).toEqual(original.doc.toJSON());
+      press("Mod-Shift-z");
+      expect(view.state.doc.toJSON()).toEqual(original.doc.toJSON());
+    });
+  });
+}
+
+test("a cancelled multiline composition does not make a later single-line composition a cancellation to repair, and a later multiline commit still works", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+    const caret = insideAParagraph.caret(view.state.doc);
+    placeCaret(view, caret);
+    const original = view.state.doc;
+    growToLineBreak(view, caret);
+    compose(view, "compositionend");
+    // Completes the first composition's scheduled cancellation repair.
+    await endOfTask();
+    expect(view.state.doc.toJSON()).toEqual(original.toJSON());
+    compose(view, "compositionstart");
+    compose(view, "compositionupdate", "Two");
+    readOver(view, caret, caret, "Two");
+    compose(view, "compositionend");
+    // Gives a leaked cancellation flag the task in which it would wrongly repair this read.
+    await endOfTask();
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha TwoBravo"]]);
+    placeCaret(view, before(view.state.doc, "Bravo"));
+    compose(view, "compositionstart");
+    readOver(view, caret + 3, caret + 3, "Zed\nMore");
+    compose(view, "compositionend", "Zed\nMore");
+    // Completes the third composition's scheduled commit repair.
+    await endOfTask();
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha TwoZed⏎MoreBravo"]]);
+  });
+});
+
+test("cancelling a growing multiline composition that Chromium restarted takes back every read under its original token", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ press, view }) => {
+    const caret = insideAParagraph.caret(view.state.doc);
+    placeCaret(view, caret);
+    const original = view.state.doc;
+    view.dom.dispatchEvent(new window.CompositionEvent("compositionstart"));
+    compose(view, "compositionupdate", "Zed\nM");
+    readOver(view, caret, caret, "Zed\nM");
+    view.dom.dispatchEvent(new window.CompositionEvent("compositionstart"));
+    expect(view.composing).toBe(true);
+    readOver(view, caret + 6, caret + 6, "Zed\nMo");
+    view.dom.dispatchEvent(
+      Object.assign(new window.CompositionEvent("compositionend"), { data: "" })
+    );
+    // ProseMirror ends composing before the plugin's scheduled repair runs.
+    await endOfTask();
+    expect(blocks(view.state.doc)).toEqual(blocks(original));
+    press("Mod-z");
+    expect(view.state.doc.toJSON()).toEqual(original.toJSON());
+  });
+});
+
+for (const { block, seed } of COMPOSED_IN) {
+  for (const where of ["inside", "outside"] as const) {
+    test(`cancelling a multiline composition in a ${block} keeps a peer's text and marks ${where} the composition, both editors converge, and Undo and Redo bring back no fragments`, async () => {
+      await withTwoEditors(`${seed}\n\nCharlie`, async ({ alice, bob, sync }) => {
+        const caret = before(alice.state.doc, "Bravo");
+        placeCaret(alice, caret);
+        growToLineBreak(alice, caret);
+        sync();
+        placeCaret(
+          bob,
+          where === "inside"
+            ? before(bob.state.doc, "Zed") + "Zed".length
+            : before(bob.state.doc, "Charlie") + "Charlie".length
+        );
+        typeText(bob, "Peer");
+        const peerMarks = bob.state.doc
+          .nodeAt(before(bob.state.doc, "Peer"))
+          ?.marks.map((mark) => mark.toJSON());
+        const authored = bob.state.schema.marks.proofAuthored;
+        const peerBlock = bob.state.doc.resolve(before(bob.state.doc, "Peer")).parent;
+        expect(peerMarks).toEqual(
+          peerBlock.type.allowsMarkType(authored)
+            ? [authored.create({ by: "human:bob" }).toJSON()]
+            : []
+        );
+        sync();
+        compose(alice, "compositionupdate", "");
+        compose(alice, "compositionend");
+        // Repairs all of the composing editor's reads, mapped over Bob's relayed change.
+        await endOfTask();
+        sync();
+        const expected = [
+          [block, where === "inside" ? "Alpha PeerBravo" : "Alpha Bravo"],
+          ["paragraph", where === "outside" ? "CharliePeer" : "Charlie"],
+        ];
+        for (const view of [alice, bob]) {
+          expect(blocks(view.state.doc)).toEqual(expected);
+          expect(
+            view.state.doc
+              .nodeAt(before(view.state.doc, "Peer"))
+              ?.marks.map((mark) => mark.toJSON())
+          ).toEqual(peerMarks);
+        }
+        expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+        for (const key of ["Mod-z", "Mod-Shift-z"] as const) {
+          pressKey(alice, key);
+          sync();
+          expect(blocks(alice.state.doc)).toEqual(expected);
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+        }
+      });
+    });
+  }
+}
+
+test("cancelling a multiline composition over select-all restores the selection's content with a peer's insertion kept, in both replicas", async () => {
+  await withTwoEditors("Alpha\n\nBravo", async ({ alice, bob, sync }) => {
+    alice.dispatch(alice.state.tr.setSelection(new AllSelection(alice.state.doc)));
+    growToLineBreak(alice, 1, alice.state.doc.content.size - 1);
+    sync();
+    placeCaret(bob, before(bob.state.doc, "Zed") + "Zed".length);
+    typeText(bob, "Peer");
+    sync();
+    compose(alice, "compositionend");
+    // The repair restores the selected content and does not putOver that restored selection.
+    await endOfTask();
+    sync();
+    const expected = [
+      ["paragraph", "PeerAlpha"],
+      ["paragraph", "Bravo"],
+    ];
+    for (const view of [alice, bob]) expect(blocks(view.state.doc)).toEqual(expected);
+    expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+    pressKey(alice, "Mod-z");
+    sync();
+    expect(blocks(alice.state.doc)).toEqual(expected);
+    expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+  });
+});
+
+// The cancel leaves nothing for Undo to take back, and Kilo, typed before the composition, stays
+// one Undo from gone: typed after Bravo, with the composition before Bravo, Kilo has an undo
+// event of its own; typed right before the composition, Kilo's event holds the composition's reads
+// too, and stays whole rather than coming off the history with them.
+for (const [where, at, joined] of [
+  ["after Bravo", (doc: Node) => before(doc, "Bravo") + "Bravo".length, false],
+  ["right before the composition", (doc: Node) => before(doc, "Bravo"), true],
+] as const) {
+  test(`one Undo after a cancelled multiline composition takes back Kilo, typed ${where}`, async () => {
+    await withMarksEditor(insideAParagraph.seed, async ({ depths, press, view }) => {
+      const seed = view.state.doc;
+      // prosemirror-history opens a new undo event for a change more than 500 ms after the last
+      // one. The composition's reads carry the time from before Kilo was typed, so that, however
+      // long the run takes, whether they touch Kilo alone decides whether they join Kilo's event.
+      const typedAt = Date.now();
+      placeCaret(view, at(seed));
+      typeText(view, "Kilo");
+      const typed = view.state.doc;
+      const kilo = depths().history;
+      const caret = before(typed, "Bravo");
+      placeCaret(view, caret);
+      growToLineBreak(view, caret, caret, typedAt);
+      expect(depths().history, "the reads join Kilo's or open one").toBe(joined ? kilo : kilo + 1);
+      compose(view, "compositionend");
+      // The cancellation repair runs in the task compositionend schedules.
+      await endOfTask();
+      expect(view.state.doc.toJSON()).toEqual(typed.toJSON());
+      expect(depths().history, "Kilo's undo event stays, and the cancel leaves none").toBe(kilo);
+      press("Mod-z");
+      expect(view.state.doc.toJSON()).toEqual(seed.toJSON());
+    });
+  });
+}
+
+/** Sends a composition event carrying `data` through ProseMirror's own listener on the editable,
+ *  as the page does, so that ProseMirror composes from a `compositionstart` until a
+ *  `compositionend` reaches that listener; `compose` offers the event to the handlers alone. */
+function composeOnThePage(
+  view: EditorView,
+  type: "compositionend" | "compositionstart" | "compositionupdate",
+  data = ""
+): void {
+  view.dom.dispatchEvent(Object.assign(new window.CompositionEvent(type), { data }));
+}
+
+/** `growToLineBreak` at `caret`, its events sent through ProseMirror's own listener. Chromium then
+ *  loses the composition as ProseMirror draws the split blocks again, and sends no event of it
+ *  after these, not even for a cancel. */
+function growOnThePage(view: EditorView, caret: number): void {
+  composeOnThePage(view, "compositionstart");
+  composeOnThePage(view, "compositionupdate", "Zed");
+  readOver(view, caret, caret, "Zed");
+  composeOnThePage(view, "compositionupdate", "Zed\nM");
+  readOver(view, caret, caret + 3, "Zed\nM");
+}
+
+/** A keydown of Escape on the editable, through ProseMirror's own listener and on to the page, as
+ *  Chromium sends it: with key code 27, and `isComposing` true where the browser still holds the
+ *  composition. The task checkboxes' keydown handler asks whether the event is a `KeyboardEvent`,
+ *  so for the press that global is the window's, as for `pressKey`. */
+function pressEscape(view: EditorView, isComposing = false): KeyboardEvent {
+  const event = new window.KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    isComposing,
+    key: "Escape",
+    keyCode: 27,
+  });
+  withDomGlobals(["KeyboardEvent"], () => view.dom.dispatchEvent(event));
+  return event;
+}
+
+/** Counts each keydown that reaches the page past the editable, where a host's own handlers of
+ *  keys hear it. */
+function keysOnThePage(view: EditorView): () => number {
+  let heard = 0;
+  view.dom.ownerDocument.addEventListener("keydown", () => {
+    heard += 1;
+  });
+  return () => heard;
+}
+
+// Chromium loses a composition whose text holds a line break as ProseMirror draws the split blocks
+// again: a Chromium trace of Zed and then Zed\nM showed the input method's cancel send no update,
+// input or compositionend, and the Escape the person then pressed reach the editable marked as no
+// part of a composition while ProseMirror still composed.
+test("Escape on a multiline composition that Chromium lost cancels it: the document and its selection come back, ProseMirror composes no more, and the key goes no further", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ press, view }) => {
+    const caret = insideAParagraph.caret(view.state.doc);
+    placeCaret(view, caret);
+    const original = view.state;
+    growOnThePage(view, caret);
+    expect(blocks(view.state.doc)).toEqual([
+      ["paragraph", "Alpha Zed"],
+      ["paragraph", "MBravo"],
+    ]);
+    expect(view.composing).toBe(true);
+    const page = keysOnThePage(view);
+    const escapeKey = pressEscape(view);
+    expect(escapeKey.defaultPrevented, "the key's default is prevented").toBe(true);
+    expect(page(), "the key does not reach the page").toBe(0);
+    expect(view.composing, "ProseMirror's composition has ended").toBe(false);
+    // The cancellation repair runs in the task the cancel schedules, as at a compositionend.
+    await endOfTask();
+    expect(view.state.doc.toJSON()).toEqual(original.doc.toJSON());
+    expect(view.state.selection.toJSON()).toEqual(original.selection.toJSON());
+    pressEscape(view);
+    expect(page(), "a later Escape is the editor's own, and reaches the page").toBe(1);
+    expect(view.state.doc.toJSON()).toEqual(original.doc.toJSON());
+    press("Mod-z");
+    expect(view.state.doc.toJSON()).toEqual(original.doc.toJSON());
+  });
+});
+
+test("Escape on a multiline composition that Chromium lost while another person typed in it keeps their text and marks, and both editors converge", async () => {
+  await withTwoEditors(TWO_PARAGRAPHS, async ({ alice, bob, sync }) => {
+    const caret = before(alice.state.doc, "Bravo");
+    placeCaret(alice, caret);
+    growOnThePage(alice, caret);
+    sync();
+    placeCaret(bob, before(bob.state.doc, "Zed") + "Zed".length);
+    typeText(bob, "Peer");
+    const peerMarks = bob.state.doc
+      .nodeAt(before(bob.state.doc, "Peer"))
+      ?.marks.map((mark) => mark.toJSON());
+    expect(peerMarks).toEqual([
+      bob.state.schema.marks.proofAuthored.create({ by: "human:bob" }).toJSON(),
+    ]);
+    sync();
+    expect(pressEscape(alice).defaultPrevented, "the key's default is prevented").toBe(true);
+    // Repairs all of the composing editor's reads, mapped over Bob's relayed change.
+    await endOfTask();
+    sync();
+    for (const view of [alice, bob]) {
+      expect(blocks(view.state.doc)).toEqual([
+        ["paragraph", "Alpha PeerBravo"],
+        ["paragraph", "Charlie"],
+      ]);
+      expect(
+        view.state.doc.nodeAt(before(view.state.doc, "Peer"))?.marks.map((mark) => mark.toJSON())
+      ).toEqual(peerMarks);
+    }
+    expect(alice.composing, "ProseMirror's composition has ended").toBe(false);
+    expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+  });
+});
+
+// A Chromium trace of Zed\nMore composed in a code block, where the line break is a line feed of
+// the text, showed the browser holding the composition on: Escape came marked as part of it, and
+// the composition stayed, with no compositionend, as at main.
+test("Escape that Chromium marks as part of a multiline composition it still holds in a code block is left to the browser", async () => {
+  await withMarksEditor("```\nAlpha Bravo\n```", async ({ view }) => {
+    const caret = before(view.state.doc, "Bravo");
+    placeCaret(view, caret);
+    composeOnThePage(view, "compositionstart");
+    composeOnThePage(view, "compositionupdate", "Zed\nMore");
+    readOver(view, caret, caret, "Zed\nMore");
+    const composed = view.state.doc;
+    expect(blocks(composed)).toEqual([["code_block", "Alpha Zed\nMoreBravo"]]);
+    const page = keysOnThePage(view);
+    const escapeKey = pressEscape(view, true);
+    expect(escapeKey.defaultPrevented, "the browser's own Escape goes ahead").toBe(false);
+    expect(page(), "the key reaches the page").toBe(1);
+    expect(view.composing, "ProseMirror still composes").toBe(true);
+    // Gives a cancellation repair the task in which it would run.
+    await endOfTask();
+    expect(view.state.doc.toJSON()).toEqual(composed.toJSON());
+  });
+});
+
+// Escape takes nothing back where no composition the plugin records held a line break: with no
+// composition it is the editor's own key, and on a composition of Zed it stays the browser's.
+for (const composed of [false, true]) {
+  test(`Escape ${composed ? "on a composition of Zed" : "with no composition"} changes nothing and reaches the page`, async () => {
+    await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+      const caret = insideAParagraph.caret(view.state.doc);
+      placeCaret(view, caret);
+      if (composed) {
+        composeOnThePage(view, "compositionstart");
+        composeOnThePage(view, "compositionupdate", "Zed");
+        readOver(view, caret, caret, "Zed");
+      }
+      const { doc } = view.state;
+      const page = keysOnThePage(view);
+      pressEscape(view);
+      expect(page(), "the key reaches the page").toBe(1);
+      expect(view.composing).toBe(composed);
+      // Gives a cancellation repair the task in which it would run.
+      await endOfTask();
+      expect(view.state.doc.toJSON()).toEqual(doc.toJSON());
+    });
+  });
+}
 
 test("a composition whose text holds no line break is left as it stands", async () => {
   await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
