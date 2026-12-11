@@ -16,7 +16,7 @@ import { mayHaveReachedServer, retryAfterMs } from "@legion/contracts/http-statu
 import { errorClass, requestForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
-import { BROKER_TOKEN_NOT_ACTIVE, credentialDeadline, type RequestCredential } from "./bearer";
+import { brokerTokenNotActive, credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID } from "./machine";
@@ -1479,14 +1479,14 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           outcome.presented !== undefined &&
           credential?.stale !== undefined
         ) {
-          let parsedCode: string | undefined;
+          let inactive = false;
           try {
             const parsed = ErrorWireSchema.safeParse(JSON.parse(body));
-            if (parsed.success) parsedCode = parsed.data.code;
+            if (parsed.success) inactive = brokerTokenNotActive(parsed.data);
           } catch {
             // Non-JSON 401 is never a coded inactive-token refusal.
           }
-          if (parsedCode === BROKER_TOKEN_NOT_ACTIVE) {
+          if (inactive) {
             try {
               tokenInvalidated =
                 credential.stale(options.actingSession, outcome.presented) === true;

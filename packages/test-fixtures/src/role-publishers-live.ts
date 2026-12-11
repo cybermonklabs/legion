@@ -104,6 +104,19 @@ export interface LiveRun {
   readonly observed: () => Promise<Observation>;
 }
 
+/** The worker claim each live publisher acts for, under the source session the case began. */
+export function publisherClaim({ active }: LiveRun) {
+  return {
+    sessionID: active.sourceSessionId,
+    tree: "LEGION-9001",
+    issue: "LEGION-9001",
+    role: "implementer" as const,
+    claimToken: "legion-legion-legion-9001-implementer",
+    generation: 1,
+    secret: randomUUID(),
+  };
+}
+
 /** What a driver gives each case. `run` is its checks, once the case is begun, and answers the
  * case's last observation, which the service's snapshot at the case's end must repeat. `evidence`
  * is what the case's evidence line names beside that snapshot, in its order. `cleanup` ends what
@@ -341,6 +354,35 @@ export const AUTH_VARIANTS = {
   brokerFinal403: "broker-403-final",
 } as const;
 
+/** Whether the auth case must recover on a later product-owned attempt. */
+export function authRecovers({ scenario }: LiveRun): boolean {
+  return (
+    scenario.variant === AUTH_VARIANTS.brokerRecovers401 ||
+    scenario.variant === AUTH_VARIANTS.brokerRecovers429
+  );
+}
+
+/** Trades through the host-loaded credential without presenting it to the listener, then ends
+ * that token. The first product-owned HTTP attempt must expose the listener's coded refusal. */
+export async function prepareBroker401(
+  live: LiveRun,
+  settings: {
+    readonly url: string;
+    readonly credential:
+      | { headers(method: string, url: string, session?: string): unknown }
+      | undefined;
+  }
+): Promise<void> {
+  if (live.scenario.variant !== AUTH_VARIANTS.brokerRecovers401) return;
+  if (settings.credential === undefined) throw new Error("the broker case has no credential");
+  await settings.credential.headers(
+    "POST",
+    `${settings.url}/v1/messages/publish`,
+    live.active.sourceSessionId
+  );
+  expect(await endBrokerTokens(live, live.active.sourceSessionId)).toBe(1);
+}
+
 /** Token lifecycle facts in trade order. Credentials and their fingerprints never leave the broker. */
 export interface Trade {
   readonly ended: boolean;
@@ -462,4 +504,26 @@ export function expectPlainFinal401(final: Observation, trades: readonly Trade[]
   expect(final.stored).toHaveLength(0);
   expect(final.kept).toHaveLength(0);
   expect(final.delivered).toHaveLength(0);
+}
+
+/** Checks the auth case's credential lifecycle and listener outcome for either host. */
+export async function expectAuthResult(live: LiveRun, view: Observation): Promise<void> {
+  const trades = await brokerTrades(live, live.active.sourceSessionId);
+  switch (live.scenario.variant) {
+    case AUTH_VARIANTS.brokerRecovers401:
+      expectBrokerRecovered401(view, trades);
+      break;
+    case AUTH_VARIANTS.brokerRecovers429:
+      expectBrokerWaited429(view, trades);
+      break;
+    case AUTH_VARIANTS.brokerFinal403:
+      expect(view.sends.map((send) => send.status)).toEqual([403]);
+      expect(view.sends[0]?.code).toBe("capability");
+      expect(trades.map((trade) => trade.ended)).toEqual([false]);
+      expect(view.stored).toEqual([]);
+      expect(view.delivered).toEqual([]);
+      break;
+    default:
+      expectPlainFinal401(view, trades);
+  }
 }

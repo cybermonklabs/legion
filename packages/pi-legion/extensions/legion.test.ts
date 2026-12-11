@@ -262,6 +262,7 @@ const environmentKeys = [
   "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
   "DISPATCH_URL",
   "DISPATCH_TOKEN",
+  "DISPATCH_TOKEN_BROKER",
   "LEGION_BOOT_TOKEN_FILE",
   "LEGION_CONTROLLER_SECRET_FILE",
   "DISPATCH_TOKEN_FILE",
@@ -1632,6 +1633,14 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
     expect(fixture.title.set).toEqual([]);
   });
+  test("registers no legion tool until a session's claim boots", async () => {
+    const fixture = await createPi();
+
+    legionExtension(fixture.pi);
+
+    expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
+  });
+
   for (const [kind, role, issue] of [
     ["root-architect", "architect", "REPO-42"],
     ["phase-worker", "implementer", "REPO-43"],
@@ -3065,6 +3074,19 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         { state: "active", count: 2, reported: false, lastMessage: "Nearly there." },
         { state: "active", count: 3, reported: false, lastMessage: "Nearly there." },
       ]);
+    });
+
+    test("a turn that ends on a tool call written as text is told the call did not run", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+
+      // A completion written as text never ran as a tool call.
+      const result = await worker.settles(
+        'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n<parameter name="summary">Round 2 done.</parameter>\n</invoke>'
+      );
+
+      expect(result).toEqual(followUp("written as text"));
+      expect(result).toEqual(followUp("handoff_complete"));
     });
 
     // The sentence a reminder leads with is the settling message's own: the call that message
@@ -6408,6 +6430,66 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     ]);
     expect(controller.sentUserMessageOptions).toEqual([{ deliverAs: "followUp" }]);
     expect(envoyPluginInterface().startupTurn).toBeUndefined();
+  });
+
+  // A session switch waits for the running registration before it registers or writes its widget.
+  test("a session switch behind a start claim held at its registration says at once that it waits for that claim", async () => {
+    const before = "ses_controller_before_hung";
+    const after = "ses_controller_after_hung";
+    let current = before;
+    const firstRegistration = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    let registrations = 0;
+    const controller = await launchedController({
+      sessionId: before,
+      register: async () => {
+        registrations += 1;
+        if (registrations === 1) {
+          firstRegistration.resolve();
+          await held.promise;
+        }
+        return undefined;
+      },
+    });
+    const base = controller.context(before);
+    const context: SessionContext = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getSessionId: () => current },
+    };
+    await controller.handlers.get("session_start")?.({}, context);
+    const started = loggedErrors(() => runStartCommand(controller, context));
+    await firstRegistration.promise;
+
+    current = after;
+    const switchNotices: CommandNotice[] = [];
+    const waited = Promise.withResolvers<void>();
+    const switchContext: SessionContext = {
+      ...controller.context(after),
+      ui: {
+        notify: (message, level) => {
+          switchNotices.push({ message, level });
+          waited.resolve();
+        },
+        setWidget: recordWidget,
+      },
+    };
+    const switched = controller.handlers.get("session_switch")?.({}, switchContext);
+    await waited.promise;
+
+    expect(switchNotices).toEqual([
+      {
+        message: "legion: waiting for the controller claim already running to finish.",
+        level: "info",
+      },
+    ]);
+    expect(registrations).toBe(1);
+    expect(scheduledTimeouts).toEqual([]);
+    expect(widgetCalls).toEqual([]);
+
+    held.resolve();
+    await started;
+    await switched;
+    expect(registrations).toBe(2);
   });
 
   // A `/new` while the command's claim runs: the claim registered the replaced session, and the
@@ -9786,6 +9868,27 @@ describe("the stall watch the plugin's entry arms", () => {
       pane.context
     );
     for (const tick of pane.intervals) tick();
+    expect(records(pane.entries)).toEqual([]);
+    expect(ended).toEqual([]);
+  });
+
+  test("the turn's end closes every call it held open, so a later sweep judges none of them", async () => {
+    shortLimits();
+    const ended: StallCall[] = [];
+    setLegionStallProcessesForTests(() => fakeProcesses(ended));
+    const pane = await bootPane({
+      role: "implementer",
+      sessionId: "ses_stall_turn_end",
+    });
+    await callStarts(pane);
+
+    await hook(pane.handlers, "turn_end")(
+      { message: { role: "assistant", stopReason: "aborted" } },
+      pane.context
+    );
+    // As above, a sweep with no open call left decides that before its first await.
+    for (const tick of pane.intervals) tick();
+
     expect(records(pane.entries)).toEqual([]);
     expect(ended).toEqual([]);
   });

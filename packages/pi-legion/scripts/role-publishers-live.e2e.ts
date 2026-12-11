@@ -1,12 +1,10 @@
 import { expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { sessionEnvoySettings } from "@legion/envoy-client/session-settings";
 import type { EnvoyFetch, PublishInput } from "@legion/envoy-client/transport";
 import { STREAM_REFUSED_CODE } from "@legion/pi-shared/legion-claim-core";
-import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import { createPhaseReminder } from "@legion/pi-shared/phase-reminder";
 import type { PhaseStallEntry } from "@legion/pi-shared/phase-stall";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
@@ -14,22 +12,20 @@ import {
   AUTH_ROW,
   AUTH_VARIANTS,
   authEnvironment,
+  authRecovers,
   awaitDelivered,
-  brokerTrades,
-  endBrokerTokens,
   expectAuthFirstSend,
-  expectBrokerRecovered401,
-  expectBrokerWaited429,
+  expectAuthResult,
   expectFinalRefusal,
   expectFirstSendAnswered,
   expectKeptFirstSend,
   expectOneCopyDelivered,
   expectOneKey,
-  expectPlainFinal401,
   holderOf,
   type LiveRun,
   type LogLine,
-  type Observation,
+  prepareBroker401,
+  publisherClaim,
   releaseCase,
   releaseStalledPublish,
   runRolePublisherRow,
@@ -49,18 +45,6 @@ const keptLine = "legion: the listener kept the stall notice; no owner has taken
 const reminderRefused =
   "legion: the listener refused the architect notice; it is not published again";
 
-function claimFor(live: LiveRun): ClaimCapability {
-  return {
-    sessionID: live.active.sourceSessionId,
-    tree: "LEGION-9001",
-    issue: "LEGION-9001",
-    role: "implementer",
-    claimToken: "legion-legion-legion-9001-implementer",
-    generation: 1,
-    secret: randomUUID(),
-  };
-}
-
 async function settingsFor(live: LiveRun) {
   const directory = makeDir();
   const env =
@@ -75,44 +59,9 @@ async function settingsFor(live: LiveRun) {
     { cwd: directory, nats: false, session: () => live.active.sourceSessionId }
   );
   if (!settings.enabled) throw new Error("the live publisher's Envoy settings are disabled");
-  if (live.scenario.variant === AUTH_VARIANTS.brokerRecovers401) {
-    if (settings.credential === undefined) throw new Error("the broker case has no credential");
-    // Trade using the actual credential without presenting it to the listener, then end it.
-    // Its first product-owned HTTP attempt must expose the listener's coded refusal to the teller.
-    await settings.credential.headers(
-      "POST",
-      `${settings.url}/v1/messages/publish`,
-      live.active.sourceSessionId
-    );
-    expect(await endBrokerTokens(live, live.active.sourceSessionId)).toBe(1);
-  }
+  await prepareBroker401(live, settings);
   return settings;
 }
-
-async function expectAuthResult(live: LiveRun, view: Observation) {
-  const trades = await brokerTrades(live, live.active.sourceSessionId);
-  switch (live.scenario.variant) {
-    case AUTH_VARIANTS.brokerRecovers401:
-      expectBrokerRecovered401(view, trades);
-      break;
-    case AUTH_VARIANTS.brokerRecovers429:
-      expectBrokerWaited429(view, trades);
-      break;
-    case AUTH_VARIANTS.brokerFinal403:
-      expect(view.sends.map((send) => send.status)).toEqual([403]);
-      expect(view.sends[0]?.code).toBe("capability");
-      expect(trades.map((trade) => trade.ended)).toEqual([false]);
-      expect(view.stored).toEqual([]);
-      expect(view.delivered).toEqual([]);
-      break;
-    default:
-      expectPlainFinal401(view, trades);
-  }
-}
-
-const recovers = (live: LiveRun) =>
-  live.scenario.variant === AUTH_VARIANTS.brokerRecovers401 ||
-  live.scenario.variant === AUTH_VARIANTS.brokerRecovers429;
 
 test("the real listener decides each role publisher live row", () =>
   runRolePublisherRow("stall-teller", () => {
@@ -142,7 +91,7 @@ test("the real listener decides each role publisher live row", () =>
             return response;
           },
         });
-        const claim = claimFor(live);
+        const claim = publisherClaim(live);
         const call = callOf({
           toolCallId: `role-publish-${active.id}`,
           input: { command: "the live publisher proof keeps this call open" },
@@ -198,7 +147,7 @@ test("the real listener decides each role publisher live row", () =>
         const initial = await observed();
         expect(initial.sends).toHaveLength(1);
         expectFirstSendAnswered(live, initial);
-        const stored = row === "a" || row === "d" || (row === AUTH_ROW && recovers(live));
+        const stored = row === "a" || row === "d" || (row === AUTH_ROW && authRecovers(live));
         if (row === "a") await releaseStalledPublish(live, initial);
         if (row === "e") {
           expectKeptFirstSend(live, initial);
@@ -299,7 +248,7 @@ test("the real listener decides the Oh My Pi reminder auth row", () =>
           loadSettings: async () => settings,
           fetch: recordingFetch,
         });
-        const claim = claimFor(live);
+        const claim = publisherClaim(live);
         const reminder = createPhaseReminder({
           claim: () => claim,
           project: "legion",
@@ -351,7 +300,7 @@ test("the real listener decides the Oh My Pi reminder auth row", () =>
         const initial = await live.observed();
         expect(initial.sends).toHaveLength(1);
         expectAuthFirstSend(live, initial);
-        if (recovers(live)) {
+        if (authRecovers(live)) {
           expect(logs.filter((line) => line.level === "error")).toHaveLength(0);
           expect(entries.at(-1)?.reported).toBe(false);
           await until("a permitted reminder stores its notice", async () => {

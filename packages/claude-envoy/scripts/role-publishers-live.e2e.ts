@@ -1,28 +1,24 @@
 import { expect, test } from "bun:test"
-import { randomUUID } from "node:crypto"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { sessionEnvoySettings } from "@legion/envoy-client/session-settings"
 import type { PublishInput } from "@legion/envoy-client/transport"
-import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import type { PhaseStallEntry } from "@legion/pi-shared/phase-stall"
 import {
   AUTH_ROW,
-  AUTH_VARIANTS,
   authEnvironment,
+  authRecovers,
   awaitDelivered,
-  brokerTrades,
-  endBrokerTokens,
   expectAuthFirstSend,
-  expectBrokerRecovered401,
-  expectBrokerWaited429,
+  expectAuthResult,
   expectOneCopyDelivered,
   expectOneKey,
-  expectPlainFinal401,
   holderOf,
   type LogLine,
+  prepareBroker401,
+  publisherClaim,
   runRolePublisherRow,
 } from "@legion/test-fixtures/role-publishers-live"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -60,16 +56,7 @@ test("the real listener decides the Claude channel reminder auth row", () =>
           { cwd: directory, nats: false, session: () => live.active.sourceSessionId },
         )
         if (!settings.enabled) throw new Error("the channel server's Envoy settings are disabled")
-        if (live.scenario.variant === AUTH_VARIANTS.brokerRecovers401) {
-          if (settings.credential === undefined)
-            throw new Error("the broker case has no credential")
-          await settings.credential.headers(
-            "POST",
-            `${settings.url}/v1/messages/publish`,
-            live.active.sourceSessionId,
-          )
-          expect(await endBrokerTokens(live, live.active.sourceSessionId)).toBe(1)
-        }
+        await prepareBroker401(live, settings)
         // This is the factory runEnvoyChannelServer uses for the client passed into its endpoint.
         const client = createChannelEnvoyClient({
           url: settings.url,
@@ -81,15 +68,7 @@ test("the real listener decides the Claude channel reminder auth row", () =>
             return response
           },
         })
-        const claim: ClaimCapability = {
-          sessionID: live.active.sourceSessionId,
-          tree: "LEGION-9001",
-          issue: "LEGION-9001",
-          role: "implementer",
-          claimToken: "legion-legion-legion-9001-implementer",
-          generation: 1,
-          secret: randomUUID(),
-        }
+        const claim = publisherClaim(live)
         const stateFile = join(directory, "phase-stall.json")
         writeFileSync(stateFile, JSON.stringify({ state: "active", count: 1, reported: false }))
         const record = () => JSON.parse(readFileSync(stateFile, "utf8")) as PhaseStallEntry
@@ -140,9 +119,7 @@ test("the real listener decides the Claude channel reminder auth row", () =>
         const initial = await live.observed()
         expect(initial.sends).toHaveLength(1)
         expectAuthFirstSend(live, initial)
-        const recovery =
-          live.scenario.variant === AUTH_VARIANTS.brokerRecovers401 ||
-          live.scenario.variant === AUTH_VARIANTS.brokerRecovers429
+        const recovery = authRecovers(live)
         const nextReminder = async () => {
           const before = workerReminders.length
           const prompt = workerReminders.at(-1)?.text
@@ -187,18 +164,7 @@ test("the real listener decides the Claude channel reminder auth row", () =>
         ).toEqual([])
         const final = await live.observed()
         expectOneKey(live, final, notices, attempts)
-        const trades = await brokerTrades(live, live.active.sourceSessionId)
-        if (live.scenario.variant === AUTH_VARIANTS.brokerRecovers401)
-          expectBrokerRecovered401(final, trades)
-        else if (live.scenario.variant === AUTH_VARIANTS.brokerRecovers429)
-          expectBrokerWaited429(final, trades)
-        else if (live.scenario.variant === AUTH_VARIANTS.brokerFinal403) {
-          expect(final.sends.map((send) => send.status)).toEqual([403])
-          expect(final.sends[0]?.code).toBe("capability")
-          expect(trades.map((trade) => trade.ended)).toEqual([false])
-          expect(final.stored).toEqual([])
-          expect(final.delivered).toEqual([])
-        } else expectPlainFinal401(final, trades)
+        await expectAuthResult(live, final)
         return final
       },
     }

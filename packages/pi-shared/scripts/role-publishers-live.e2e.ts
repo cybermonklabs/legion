@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createEnvoyClient, type PublishInput } from "@legion/envoy-client/transport";
 import {
@@ -11,13 +10,13 @@ import {
   expectOneKey,
   holderOf,
   type LogLine,
+  publisherClaim,
   releaseCase,
   releaseStalledPublish,
   runRolePublisherRow,
 } from "@legion/test-fixtures/role-publishers-live";
 import { until } from "@legion/test-fixtures/wait";
 import { STREAM_REFUSED_CODE } from "../src/legion-claim-core";
-import type { ClaimCapability } from "../src/legion-phase-ops";
 import { createPhaseReminder } from "../src/phase-reminder";
 import type { PhaseStallEntry } from "../src/phase-stall";
 import { DEFAULT_STALL_LIMITS } from "../src/stall-limits";
@@ -52,15 +51,7 @@ test("the real listener decides each role publisher live row", () =>
       }),
       run: async (live) => {
         const { row, scenario, active, observed } = live;
-        const claim: ClaimCapability = {
-          sessionID: active.sourceSessionId,
-          tree: "LEGION-9001",
-          issue: "LEGION-9001",
-          role: "implementer",
-          claimToken: "legion-legion-legion-9001-implementer",
-          generation: 1,
-          secret: randomUUID(),
-        };
+        const claim = publisherClaim(live);
         const client = createEnvoyClient({
           baseUrl: active.listenerUrl,
           retry: false,

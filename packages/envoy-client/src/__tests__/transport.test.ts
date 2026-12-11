@@ -3731,6 +3731,60 @@ test("an inactive token is dropped only by its own refreshable credential", asyn
   }
 });
 
+test("a schema-valid inactive token response without a JSON content type invalidates only its presented credential", async () => {
+  for (const contentType of [undefined, "text/plain"]) {
+    const broker = authStandIns.stubBroker(600);
+    let session = "ses_sender";
+    const credential = brokerCredential(
+      authStandIns.podEnvironment(broker.url, "http://listener.test"),
+      () => session
+    );
+    const url = "http://listener.test/v1/messages/publish";
+    const presented = await credential.headers("POST", url);
+    let other: Readonly<Record<string, string>> | undefined;
+    const requests: string[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener.test",
+      credential,
+      fetch: async (_input, init) => {
+        requests.push(new Headers(init?.headers).get("Authorization") ?? "");
+        session = "ses_other";
+        other = await credential.headers("POST", url);
+        const response = new Response(
+          JSON.stringify({ code: "BROKER_TOKEN_NOT_ACTIVE", error: "not live" }),
+          { status: 401 }
+        );
+        if (contentType === undefined) response.headers.delete("Content-Type");
+        else response.headers.set("Content-Type", contentType);
+        return response;
+      },
+    });
+
+    await expect(
+      client.publish({
+        sourceSessionID: "ses_sender",
+        topic: "notifications.role.architect",
+        message: "hello",
+      })
+    ).rejects.toMatchObject({
+      details: { status: 401 },
+      code: "BROKER_TOKEN_NOT_ACTIVE",
+      bodyReadFailed: false,
+      tokenInvalidated: true,
+    });
+    expect(requests).toEqual([presented.Authorization]);
+    expect(broker.trades).toHaveLength(2);
+    expect<string | undefined>((await credential.headers("POST", url)).Authorization).toBe(
+      other?.Authorization
+    );
+    expect(broker.trades).toHaveLength(2);
+    const renewed = await credential.headers("POST", url, "ses_sender");
+    expect(renewed.Authorization).not.toBe(presented.Authorization);
+    expect(renewed.Authorization).toBe(`DPoP ${broker.trades[2]?.token}`);
+    expect(broker.trades).toHaveLength(3);
+  }
+});
+
 test("an HTTP rate limit keeps Retry-After even when its body is unread", async () => {
   const httpDate = "Wed, 09 Dec 2026 12:34:56 GMT";
   for (const tc of [

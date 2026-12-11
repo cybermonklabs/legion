@@ -11,6 +11,17 @@ import { readSecretFile, sendable } from "./secret-file";
 /** The resource server's complete coded 401 for a broker presentation it no longer holds live. */
 export const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
 
+/** Whether a decoded body names the broker's inactive-token code. Each transport owns the
+ * status, complete-read, media-type and schema checks that make its body eligible. */
+export function brokerTokenNotActive(body: unknown): boolean {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "code" in body &&
+    body.code === BROKER_TOKEN_NOT_ACTIVE
+  );
+}
+
 /** A bearer written in an envoy.json, and the server written beside it: the only server it may go
  * to. */
 export interface FileBearer {
@@ -97,13 +108,12 @@ export interface RequestCredential {
    * live, so that token is never presented again: Dispatch and the Envoy listener answer
    * `401 BROKER_TOKEN_NOT_ACTIVE` for a broker token the broker no longer holds live, such as one
    * a person's revoke ended before it lapsed.
-   * `presented` is the very object of `headers`' answer the dead token went out in: where given,
-   * the credential drops that token alone, from the session it was presented for, and keeps a
-   * token it traded since and the token of a session its caller moved to in between. Returns
-   * `true` only when this refreshable credential actually invalidated (or already superseded)
-   * that exact presentation so a subsequent `headers` call will not reuse it; `false` when the
-   * presentation is unrecognized or this credential cannot drop and trade a fresh token. A bearer
-   * has no hook: it holds no other token to present.
+   * `presented` is the very object of `headers`' answer the dead token went out in. The credential
+   * keeps a token it traded since and the token of a session its caller moved to in between.
+   * Returns `true` only when that recognized presentation was invalidated or already superseded;
+   * the next request uses the current token and trades only when it must. Returns `false` when
+   * the presentation is unrecognized or this credential cannot invalidate it. A bearer has no
+   * hook: it holds no other token to present.
    */
   stale?(session?: string, presented?: Readonly<Record<string, string>>): boolean;
   /**

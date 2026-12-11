@@ -623,6 +623,24 @@ test("a role woken by a role-topic message after its accepted completion is remi
   expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
 });
 
+// An inbound update moves the rhythm's count, not the daemon's answer that the phase is closed.
+test("an update message sent to a role whose phase is closed produces no reminder", async () => {
+  const { reminder, timers, sent } = rig({ owed: async () => OWES_NOTHING });
+
+  // The role finished its phase: its last tool call was the completion, and its turn settled.
+  reminder.apply({ kind: "tool-call" });
+  expect(await reminder.settle(said("Handed off."))).toBeUndefined();
+
+  // The daemon's update message, and the turn it starts.
+  reminder.turnStarted();
+  reminder.apply({ kind: "inbound" });
+  expect(await reminder.settle(said("Nothing of mine to push."))).toBeUndefined();
+  expect(await reminder.settle(said("Still nothing."))).toBeUndefined();
+  for (const timer of timers) await timer.callback();
+
+  expect(sent).toEqual([]);
+});
+
 // A daemon that answers the owed read later than the bound has the worker reminded of nothing and
 // its architect told nothing: the answer that comes after the bound, naming the work, is never
 // read.
@@ -833,6 +851,24 @@ async function settlePastTheThreshold({ reminder, timers }: Rig): Promise<void> 
   }
 }
 
+// A tester whose issue is in another role's phase owes nothing at its settle or either timer.
+test("a record of another role phase sends no reminder", async () => {
+  const daemon = standInDaemon(OWES_NOTHING);
+  const { reminder, timers, sent, asked } = rig({ claim: () => tester, owed: daemon.owed });
+
+  expect(await reminder.settle(said("Tested the change."))).toBeUndefined();
+  // A WAITING reply buys a quiet wait, whose timer asks again and sends nothing; so does the
+  // resume timer.
+  expect(await reminder.settle(said("WAITING on CI."))).toBeUndefined();
+  await fireLast(timers);
+  reminder.armResumeReminder();
+  await fireLast(timers);
+
+  expect(sent).toEqual([]);
+  expect(asked()).toBe(3);
+  expect(daemon.stateReads()).toBe(0);
+});
+
 // R5: the notice follows the daemon's answer. A role whose claim does not work the issue's current
 // phase is answered that it owes nothing, so it is reminded of nothing, and no run of reminders
 // reaches its architect. The reminder reads that one answer and never the whole state, which the
@@ -934,6 +970,21 @@ test("a reviewer moved out of its phase by its own request_backward_move is remi
   expect(run.published).toEqual([]);
   expect(run.asked()).toBe(5);
   expect(run.timers).toHaveLength(2);
+  expect(daemon.stateReads()).toBe(0);
+});
+
+// The same tester owes its own open phase at the settle and the timer after it.
+test("the role own open phase is reminded", async () => {
+  const daemon = standInDaemon({ owes: true, work: TESTING });
+  const { reminder, timers, sent } = rig({ claim: () => tester, owed: daemon.owed });
+
+  const continuation = await reminder.settle(said("Tested the change."));
+  expect(continuation).toBe(reminderText("Tested the change.", TESTING));
+  expect(continuation).toContain(`Your turn ended with ${TESTING} still owed`);
+  expect(await reminder.settle(said("Still testing."))).toBeUndefined();
+  await fireLast(timers);
+
+  expect(sent).toEqual([reminderText("Still testing.", TESTING)]);
   expect(daemon.stateReads()).toBe(0);
 });
 

@@ -839,9 +839,8 @@ test("watched workflows: a stream-refused subscription reports 409 until it is a
     await run.controller.handleSessionStart(run.context);
     for (const [index, wait] of [1_000, 2_000].entries()) {
       await turnsUntil(
-        () => run.lines.length > index,
         `the stream refusal's wait ${index + 1}`,
-        ROW_TURNS
+        () => run.lines.length > index
       );
       const waiting = toldWatched(run);
       expect(waiting).toHaveLength(1);
@@ -857,9 +856,8 @@ test("watched workflows: a stream-refused subscription reports 409 until it is a
       jest.advanceTimersByTime(1);
     }
     await turnsUntil(
-      () => asked(run, NIGHTLY_DISPATCH) === 1,
       "the next topic after the subscription was accepted",
-      ROW_TURNS
+      () => asked(run, NIGHTLY_DISPATCH) === 1
     );
     const told = toldWatched(run);
     expect(told).toHaveLength(2);

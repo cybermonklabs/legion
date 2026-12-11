@@ -3132,6 +3132,28 @@ describe("a broker token Dispatch says is not live", () => {
     expect(requests).toHaveLength(1);
   });
 
+  test("an inactive-token body with a non-JSON content type is not retried", async () => {
+    for (const call of [
+      (client: DispatchClient) => client.listAllIssues({}),
+      (client: DispatchClient) => client.message("DSP-1", { body: "Shipped.", actor }),
+    ]) {
+      const { fetchImpl, requests } = fakeFetch([
+        new Response(JSON.stringify({ code: "BROKER_TOKEN_NOT_ACTIVE", error: "not live" }), {
+          status: 401,
+          headers: { "Content-Type": "text/plain" },
+        }),
+      ]);
+      const { credential, stales, told } = brokered(["dead", "unused"]);
+      const client = new DispatchClient("http://dispatch.test", credential, fetchImpl);
+
+      await expect(call(client)).rejects.toMatchObject({ status: 401 });
+      expect(stales).toEqual([]);
+      expect(told).toEqual([]);
+      expect(requests).toHaveLength(1);
+      expect(presented(requests)).toEqual(["DPoP dead"]);
+    }
+  });
+
   test("a bearer, which has no other token to present, is not sent again", async () => {
     const { fetchImpl, requests } = fakeFetch([notLive()]);
     const client = new DispatchClient(

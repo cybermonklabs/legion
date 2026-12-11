@@ -234,17 +234,18 @@ function roleUnheld(error: unknown): boolean {
 /**
  * The listener's answer that refuses the notice however often it is sent, with the status and the
  * code its body names (its `code`, else its `reason`), or undefined for every other failure.
- * It is every 4xx but three: a 408 and every 429, which say "later" rather than "no", and the 404
- * of a role no live session holds (`roleUnheld`), which keeps this reminder's own answer and which
- * its one caller, `tellArchitect`, reads first. A 401 `BROKER_TOKEN_NOT_ACTIVE` whose exact
- * presentation a refreshable credential actually dropped (`EnvoyApiError.tokenInvalidated`,
- * local metadata the client sets, never read from the answer) is "later" too. A 409
- * `stream_refused` is final: the stream refuses the notice itself however often it is sent. So is
- * a 400, any other 401, a 403, any other 404 or 409, a 413, a 421, a 422, and a complete 4xx whose
- * body is not the listener's JSON. A body-read failure decides no refusal. The status is read from
- * the Envoy client's `EnvoyApiError`, never from an error's words.
+ * It is every 4xx but a 408 and every 429, which say "later" rather than "no".
+ * The reminder reads the 404 of a role no live session holds (`roleUnheld`) first; the teller
+ * leaves that answer final. A recognized old presentation is invalidated or already superseded;
+ * the next request uses the current token and trades only when it must
+ * (`EnvoyApiError.tokenInvalidated`, local metadata the client sets, never read from the answer).
+ * That failure is "later" too. A 409 `stream_refused` is final: the stream refuses the notice
+ * itself however often it is sent. So is a 400, any other 401, a 403, any other 404 or 409, a 413,
+ * a 421, a 422, and a complete 4xx whose body is not the listener's JSON. A body-read failure
+ * decides no refusal. The status is read from the Envoy client's `EnvoyApiError`, never from an
+ * error's words.
  */
-function finalRefusal(
+export function finalRefusal(
   error: unknown
 ): { readonly status: number; readonly code: string | undefined } | undefined {
   if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return undefined;
@@ -320,13 +321,19 @@ export function ompReminderSender(pi: Pick<PiApi, "sendMessage">): (reminder: st
   };
 }
 
+/** One run's architect notice. A settled legacy record may have no key; a deadline belongs only
+ * to the key it was observed for. Persistence keeps the flat PhaseStallEntry fields. */
+interface ReminderReport {
+  readonly settled: boolean;
+  readonly key?: string;
+  readonly notBefore?: number;
+}
+
 export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   const boundMs = deps.owedBoundMs ?? OWED_READ_BOUND_MS;
   const now = deps.now ?? Date.now;
   let stall: PhaseStallState = { state: "active", count: 0 };
-  let reported = false;
-  let reportKey: string | undefined;
-  let reportNotBefore: number | undefined;
+  let report: ReminderReport = { settled: false };
   /** Bumped by everything that makes an armed timer stale. */
   let generation = 0;
   let turnRunning = false;
@@ -368,9 +375,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     // restores a record only after a relaunch, which is the round that wait belonged to ending.
     state: recordedPhaseStall(stall.state),
     count: stall.count,
-    reported,
-    ...(reportKey === undefined ? {} : { reportKey }),
-    ...(reportKey !== undefined && reportNotBefore !== undefined ? { reportNotBefore } : {}),
+    reported: report.settled,
+    ...(report.key === undefined ? {} : { reportKey: report.key }),
+    ...(report.key !== undefined && report.notBefore !== undefined
+      ? { reportNotBefore: report.notBefore }
+      : {}),
     ...(lastMessage === "" ? {} : { lastMessage }),
   });
 
@@ -389,9 +398,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     // A count back at zero is a worker that has done something: the next run of reminders reports
     // afresh, under a key of its own.
     if (stall.count === 0) {
-      reported = false;
-      reportKey = undefined;
-      reportNotBefore = undefined;
+      report = { settled: false };
     }
     writeEntry();
     return step.remind === true;
@@ -458,11 +465,12 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
 
   /** Whether the run has reached the threshold and its notice is not settled yet: its architect
    * has not been told, and the listener has not refused the notice for good (`finalRefusal`). */
-  const architectDue = (): boolean => !reported && stall.count >= deps.limits.architectAfter;
+  const architectDue = (): boolean => !report.settled && stall.count >= deps.limits.architectAfter;
 
   /** Whether the run's report key is waiting out a 429 `Retry-After`: its saved not-before time
    * has not come. Worker reminders go on meanwhile; only the architect notice waits. */
-  const reportWaitActive = (): boolean => reportNotBefore !== undefined && now() < reportNotBefore;
+  const reportWaitActive = (): boolean =>
+    report.notBefore !== undefined && now() < report.notBefore;
 
   /**
    * D6: one Envoy message to the architect that owns this worker, when a delivered reminder
@@ -486,11 +494,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     // A run whose claim has ended or whose report key is waiting out a 429 Retry-After builds no
     // publisher and sends nothing, without delaying worker reminders.
     if (deps.claim() === undefined || reportWaitActive()) return;
-    const buildingFor = reportKey;
+    const buildingFor = report.key;
     // The worker's own turn may end the run, its claim may end, or a deadline may be restored
     // while the publisher is built. Recheck immediately before publishing.
     const publish = await deps.publisher();
-    if (reportKey !== buildingFor || !architectDue() || reportWaitActive()) return;
+    if (report.key !== buildingFor || !architectDue() || reportWaitActive()) return;
     const claim = deps.claim();
     if (claim === undefined) return;
     if (publish === undefined) {
@@ -500,8 +508,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       });
       return;
     }
-    reportKey ??= randomUUID();
-    const key = reportKey;
+    const key = report.key ?? randomUUID();
+    if (report.key === undefined) report = { settled: false, key };
     writeEntry();
     const reminders = stall.count;
     try {
@@ -530,12 +538,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // The publish has no deadline of its own, so the worker's own turn may have reset the count
       // while it was in flight, and a later run may have begun. That run has a key of its own, or
       // none yet: this acceptance is not its notice.
-      if (reportKey !== key || reported) return;
+      if (report.key !== key || report.settled) return;
       // Another sender's message already holds the key, so the listener stored nothing and told
       // no architect: the key is cleared, so the next attempt mints a new one.
       if ("keyTaken" in answer) {
-        reportKey = undefined;
-        reportNotBefore = undefined;
+        report = { settled: false };
         writeEntry();
         deps.log.warn(
           "legion: another sender's message holds the architect notice's key; telling it again later",
@@ -558,8 +565,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // it may have dropped already: the key is cleared, so the next attempt mints a new one.
       if (answer.kept === true) {
         if (answer.keptUntil === undefined) {
-          reportKey = undefined;
-          reportNotBefore = undefined;
+          report = { settled: false };
         }
         writeEntry();
         deps.log.debug("legion: the listener kept the architect notice; telling it again later", {
@@ -568,11 +574,10 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         });
         return;
       }
-      reported = true;
-      reportNotBefore = undefined;
+      report = { settled: true, key };
       writeEntry();
     } catch (error) {
-      if (reportKey !== key || reported) return;
+      if (report.key !== key || report.settled) return;
       const repliedAt = now();
       if (roleUnheld(error)) {
         deps.log.debug("legion: no session holds the architect role; telling it again later", {
@@ -598,8 +603,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
             error: messageFor(error),
           }
         );
-        reported = true;
-        reportNotBefore = undefined;
+        report = { settled: true, key };
         writeEntry();
         return;
       }
@@ -609,10 +613,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         // and the record's JSON writes Infinity as null, which the restore drops: a relaunched host
         // would tell the architect before the wait. The largest finite floor keeps the whole wait.
         const until = repliedAt + waitMs;
-        reportNotBefore = Math.max(
-          reportNotBefore ?? 0,
-          Number.isFinite(until) ? until : Number.MAX_VALUE
-        );
+        report = {
+          settled: false,
+          key,
+          notBefore: Math.max(
+            report.notBefore ?? 0,
+            Number.isFinite(until) ? until : Number.MAX_VALUE
+          ),
+        };
         writeEntry();
       }
       // Any other failure — a 5xx, a 504, a 408, any 429, a broker-invalidated 401, a timeout, a
@@ -786,9 +794,15 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // record holds `awaiting-update` (`recordedPhaseStall`): the relaunch this session resumed
       // on is the update round ending, so a restored `waiting` is a WAITING reply's, which the
       // reminder times out as it always did.
-      reported = entry?.reported ?? false;
-      reportKey = entry?.reportKey;
-      reportNotBefore = entry?.reportKey === undefined ? undefined : entry.reportNotBefore;
+      report = {
+        settled: entry?.reported ?? false,
+        ...(entry?.reportKey === undefined
+          ? {}
+          : {
+              key: entry.reportKey,
+              ...(entry.reportNotBefore === undefined ? {} : { notBefore: entry.reportNotBefore }),
+            }),
+      };
       lastMessage = entry?.lastMessage ?? "";
       recorded = JSON.stringify(entryOf());
     },
