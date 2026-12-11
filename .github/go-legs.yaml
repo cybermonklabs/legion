@@ -351,6 +351,7 @@ packages/envoy:
       - internal/dispatch/legion/legionbench
       - internal/dispatch/legion/legionbench/cmd
       - modelreplay
+      - modelreplay/cifold
   # Original envoy race partition, retained for validation of the native plain partition.
   envoy-go-race:
     # The listener, in two legs, a group of its tests each (modelled 442 s a group):

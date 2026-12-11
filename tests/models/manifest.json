@@ -52,28 +52,97 @@
       "quint": { "main": "ci_fold.qnt", "module": "ci_fold", "tests": ["ci_fold.qnt"] },
       "properties": [
         { "name": "neverBackward", "kind": "hold" },
+        { "name": "sourceNeverAhead", "kind": "hold" },
+        { "name": "settlementsNeverBackward", "kind": "hold" },
+        { "name": "revisionsNeverBackward", "kind": "hold" },
+        { "name": "settlementGroupsSafe", "kind": "hold" },
         { "name": "expiredAndMadeAgain", "kind": "witness" },
         { "name": "readAnswered", "kind": "witness" },
         { "name": "crashBetweenPublishAndMark", "kind": "witness" },
         { "name": "rerunOnOneSHA", "kind": "witness" },
-        { "name": "oneSHAOnTwoPullRequests", "kind": "witness" }
+        { "name": "oneSHAOnTwoPullRequests", "kind": "witness" },
+        { "name": "foldAgrees", "kind": "hold", "go_test": "replay" }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./modelreplay/cifold",
+          "run": "^TestTheFoldAgreesWithTheCIFoldModel$"
+        }
       ],
       "faults": [
         {
           "name": "lower-id-replaces-completed",
           "patch": "tests/models/ci-fold/faults/lower-id-replaces-completed.patch",
-          "violates": "neverBackward"
+          "violates": "neverBackward",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "authorization-restore-removed",
+          "patch": "tests/models/ci-fold/faults/authorization-restore-removed.patch",
+          "violates": "neverBackward",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "display-counted-as-source",
+          "patch": "tests/models/ci-fold/faults/display-counted-as-source.patch",
+          "violates": "sourceNeverAhead",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "live-legacy-restore-removed",
+          "patch": "tests/models/ci-fold/faults/live-legacy-restore-removed.patch",
+          "violates": "settlementGroupsSafe",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "legacy-only-restore",
+          "patch": "tests/models/ci-fold/faults/legacy-only-restore.patch",
+          "violates": "settlementGroupsSafe",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "go-lower-id-replaces-completed",
+          "patch": "tests/models/ci-fold/faults/go-lower-id-replaces-completed.patch",
+          "violates": "foldAgrees"
+        },
+        {
+          "name": "go-live-legacy-restore-removed",
+          "patch": "tests/models/ci-fold/faults/go-live-legacy-restore-removed.patch",
+          "violates": "foldAgrees"
+        },
+        {
+          "name": "go-legacy-only-restore",
+          "patch": "tests/models/ci-fold/faults/go-legacy-only-restore.patch",
+          "violates": "foldAgrees"
+        },
+        {
+          "name": "go-equal-source-metadata-clears-held",
+          "patch": "tests/models/ci-fold/faults/go-equal-source-metadata-clears-held.patch",
+          "violates": "foldAgrees"
+        },
+        {
+          "name": "go-display-confirmation-noop",
+          "patch": "tests/models/ci-fold/faults/go-display-confirmation-noop.patch",
+          "violates": "foldAgrees"
         }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 20 },
-          "exhaustive": { "workers": 4, "heap": "4G" }
+          "exhaustive": { "main": "ci_fold.qnt", "module": "ci_fold_finite", "workers": 2, "heap": "4G" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
-          "exhaustive": { "workers": 4, "heap": "8G" }
+          "exhaustive": {
+            "main": "ci_fold.qnt",
+            "module": "ci_fold_finite",
+            "workers": 4,
+            "heap": "8G",
+            "timeouts": { "hold": "1800s", "witness": "600s", "fault": "1200s", "transpile": "300s" }
+          }
         }
       },
       "inputs": []
