@@ -18,7 +18,9 @@ var _ = declareRoute(routeDecl{
 		"state=dismissed, an issue thread also carries approval_gate in the same shape as an Inbox ask: " +
 		"configured steps in order, or one primary-document line when no steps apply, with step when " +
 		"configured, artifact_id and approval, the latter two null for a missing document. state=unread, " +
-		"Agent rows and project-document rows do not carry the gate.",
+		"Agent rows and project-document rows do not carry the gate. An ask's thread row carries ask_type: " +
+		"decision for a document ask block, approval for an approval request, otherwise question. The " +
+		"Inbox Type filter draws the thread by that type.",
 	Handler:     (*server).listMyReplies,
 	Successor:   successorIs(http.MethodGet, "/me/threads"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},
