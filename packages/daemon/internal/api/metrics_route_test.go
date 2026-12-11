@@ -64,7 +64,8 @@ func TestOnlyStatePagesEnterTheStatePageSeries(t *testing.T) {
 	r.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 	for _, sample := range []string{
 		`legion_state_page_seconds_count{project="TEST"} 0`,
-		`legion_http_request_seconds_count{code="2xx",project="TEST",route="GET /legion/v1/state"} 2`,
+		`legion_http_request_seconds_count{project="TEST",route="GET /legion/v1/state"} 2`,
+		`legion_http_requests_total{code="2xx",project="TEST",route="GET /legion/v1/state"} 2`,
 		`legion_http_response_bytes_count{project="TEST",route="GET /legion/v1/state"} 2`,
 	} {
 		if !strings.Contains(w.Body.String(), "\n"+sample+"\n") {
@@ -83,8 +84,11 @@ func TestOnlyStatePagesEnterTheStatePageSeries(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "\n"+`legion_state_page_seconds_count{project="TEST"} 1`+"\n") {
 		t.Error("marked page was not counted")
 	}
-	if !strings.Contains(w.Body.String(), "\n"+`legion_http_request_seconds_count{code="2xx",project="TEST",route="GET /legion/v1/state"} 2`+"\n") {
+	if !strings.Contains(w.Body.String(), "\n"+`legion_http_request_seconds_count{project="TEST",route="GET /legion/v1/state"} 2`+"\n") {
 		t.Error("page entered the HTTP series")
+	}
+	if !strings.Contains(w.Body.String(), "\n"+`legion_http_requests_total{code="2xx",project="TEST",route="GET /legion/v1/state"} 2`+"\n") {
+		t.Error("page entered the HTTP request counter")
 	}
 	if !strings.Contains(w.Body.String(), "\n"+`legion_http_response_bytes_count{project="TEST",route="GET /legion/v1/state"} 2`+"\n") {
 		t.Error("page entered the HTTP response-byte series")
@@ -99,6 +103,8 @@ func TestMeasuredResponseStatusBytesAndRoutePattern(t *testing.T) {
 	}{
 		{"implicit", "GET /healthz", "/healthz", "2xx", 0, 2, []string{"hi"}},
 		{"error", "GET /legion/v1/issues/{key}/record", "/legion/v1/issues/LEGION-1/record", "4xx", http.StatusTeapot, 6, []string{"hello", "!"}},
+		{"redirect", "GET /healthz", "/healthz", "3xx", http.StatusFound, 0, nil},
+		{"server-error", "GET /healthz", "/healthz", "5xx", http.StatusInternalServerError, 0, nil},
 		{"empty", "GET /healthz", "/healthz", "2xx", http.StatusNoContent, 0, nil},
 	}
 	for _, tc := range cases {
@@ -119,7 +125,8 @@ func TestMeasuredResponseStatusBytesAndRoutePattern(t *testing.T) {
 			scrape := httptest.NewRecorder()
 			r.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 			for _, want := range []string{
-				fmt.Sprintf(`legion_http_request_seconds_count{code="%s",project="TEST",route="%s"} 1`, tc.class, tc.pattern),
+				fmt.Sprintf(`legion_http_request_seconds_count{project="TEST",route="%s"} 1`, tc.pattern),
+				fmt.Sprintf(`legion_http_requests_total{code="%s",project="TEST",route="%s"} 1`, tc.class, tc.pattern),
 				fmt.Sprintf(`legion_http_response_bytes_count{project="TEST",route="%s"} 1`, tc.pattern),
 				fmt.Sprintf(`legion_http_response_bytes_sum{project="TEST",route="%s"} %d`, tc.pattern, tc.bytes),
 			} {
@@ -144,11 +151,38 @@ func TestParameterizedRouteUsesItsPattern(t *testing.T) {
 	}
 	scrape := httptest.NewRecorder()
 	r.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	want := `legion_http_request_seconds_count{code="4xx",project="TEST",route="GET /legion/v1/issues/{key}/record"} 1`
+	want := `legion_http_requests_total{code="4xx",project="TEST",route="GET /legion/v1/issues/{key}/record"} 1`
 	if !strings.Contains(scrape.Body.String(), "\n"+want+"\n") {
 		t.Errorf("missing exact sample %q", want)
 	}
 	if strings.Contains(scrape.Body.String(), "LEGION-1") {
 		t.Error("the concrete issue key appeared in a metric")
+	}
+}
+
+func TestHTTPDurationCombinesStatusClasses(t *testing.T) {
+	r := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{Routes: RoutePatterns()})
+	s := &server{metrics: r}
+	for _, status := range []int{http.StatusOK, http.StatusFound, http.StatusBadRequest, http.StatusInternalServerError} {
+		s.measured("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+		})(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	}
+	scrape := httptest.NewRecorder()
+	r.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := scrape.Body.String()
+	for _, sample := range []string{
+		`legion_http_request_seconds_count{project="TEST",route="GET /healthz"} 4`,
+		`legion_http_requests_total{code="2xx",project="TEST",route="GET /healthz"} 1`,
+		`legion_http_requests_total{code="3xx",project="TEST",route="GET /healthz"} 1`,
+		`legion_http_requests_total{code="4xx",project="TEST",route="GET /healthz"} 1`,
+		`legion_http_requests_total{code="5xx",project="TEST",route="GET /healthz"} 1`,
+	} {
+		if !strings.Contains(body, "\n"+sample+"\n") {
+			t.Errorf("missing exact sample %q", sample)
+		}
+	}
+	if strings.Contains(body, `legion_http_request_seconds_count{code=`) {
+		t.Error("duration histogram still carries the status code")
 	}
 }

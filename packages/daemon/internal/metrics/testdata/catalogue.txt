@@ -46,6 +46,7 @@ legion_github_rate_used event
 legion_github_requests_total event
 legion_head_moves_total eager
 legion_http_request_seconds event
+legion_http_requests_total event
 legion_http_response_bytes eager
 legion_intake_messages_total eager
 legion_intake_oldest_pending_seconds event

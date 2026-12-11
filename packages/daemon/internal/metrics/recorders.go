@@ -131,7 +131,8 @@ func (r *Registry) ReviewReask()              { r.add("review_reasks_total", 1) 
 func (r *Registry) PhaseChange(to Phase)      { r.add("phase_changes_total", 1, string(to)) }
 func (r *Registry) StatePage(d time.Duration) { r.observe("state_page_seconds", d) }
 func (r *Registry) HTTPRequest(route RoutePattern, code HTTPStatus, d time.Duration, bytes int) {
-	r.observe("http_request_seconds", d, string(route), string(code))
+	r.observe("http_request_seconds", d, string(route))
+	r.add("http_requests_total", 1, string(route), string(code))
 	if v := r.vectorFor("http_response_bytes", string(route)); v != nil {
 		v.histogram.WithLabelValues(string(route)).Observe(float64(bytes))
 	}
