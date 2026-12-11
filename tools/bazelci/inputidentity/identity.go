@@ -1,7 +1,6 @@
 // Package inputidentity encodes a JSON value as the bytes of a version-one input identity and
 // hashes them. The bytes are those of Python's
-// json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True), so a value has the
-// same identity whichever of the two encoders wrote it.
+// json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).
 package inputidentity
 
 import (

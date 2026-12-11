@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Inspect returns the object docker inspect prints for one container, decoded with
@@ -143,14 +144,14 @@ func isFalse(value any) bool {
 	return false
 }
 
-// ParseObject decodes a JSON object given as a command-line value, as the Python encoder read
-// one: empty text, and a value Python reads as false (null, {}, [], "", 0 or false), are the empty
-// object. Numbers are json.Number.
+// ParseObject decodes a JSON object given as a command-line value. Empty text and a value Python
+// reads as false (null, {}, [], "", 0 or false) are the empty object. Numbers are json.Number.
+// JSON must contain valid UTF-8 and paired UTF-16 surrogate escapes.
 func ParseObject(text string) (map[string]any, error) {
 	if text == "" {
 		return map[string]any{}, nil
 	}
-	value, err := decode(strings.NewReader(text))
+	value, err := decode(text)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +171,7 @@ func DockerInspect(containerID string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	value, err := decode(strings.NewReader(out))
+	value, err := decode(out)
 	if err != nil {
 		return nil, fmt.Errorf("docker inspect %s: %w", containerID, err)
 	}
@@ -185,10 +186,44 @@ func DockerInspect(containerID string) (map[string]any, error) {
 	return container, nil
 }
 
-// decode reads exactly one JSON value, numbers as json.Number, so that an integer keeps all its
-// digits and stays apart from a float.
-func decode(r io.Reader) (any, error) {
-	decoder := json.NewDecoder(r)
+// decode rejects ill-formed Unicode before encoding/json can replace it with U+FFFD, then reads
+// exactly one JSON value, numbers as json.Number, so an integer keeps all its digits and stays
+// apart from a float. JSON syntax and trailing data are checked by the standard decoder.
+func decode(text string) (any, error) {
+	if !utf8.ValidString(text) {
+		return nil, errors.New("JSON contains invalid UTF-8")
+	}
+	inString := false
+	for i := 0; i < len(text); i++ {
+		if text[i] == '"' {
+			inString = !inString
+			continue
+		}
+		if !inString || text[i] != '\\' {
+			continue
+		}
+		i++
+		if i >= len(text) || text[i] != 'u' || len(text)-i < 5 {
+			continue
+		}
+		code, err := strconv.ParseUint(text[i+1:i+5], 16, 16)
+		if err != nil {
+			continue
+		}
+		i += 4
+		if code < 0xd800 || code > 0xdfff {
+			continue
+		}
+		if code <= 0xdbff && len(text)-i >= 7 && text[i+1:i+3] == `\u` {
+			low, err := strconv.ParseUint(text[i+3:i+7], 16, 16)
+			if err == nil && low >= 0xdc00 && low <= 0xdfff {
+				i += 6
+				continue
+			}
+		}
+		return nil, fmt.Errorf("JSON contains an unpaired UTF-16 surrogate escape at byte %d", i-5)
+	}
+	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.UseNumber()
 	var value any
 	if err := decoder.Decode(&value); err != nil {

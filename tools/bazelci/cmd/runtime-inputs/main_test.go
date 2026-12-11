@@ -39,7 +39,6 @@ func TestServicesCommandMatchesPythonStdout(t *testing.T) {
 	dockerFixture(t)
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"services", "--services-json", cliServices, "--images-json", cliImages, "--settings-json", cliSettings}, &stdout, &stderr)
-	// Produced by the old Python CLI, with the same docker script and inspect JSON.
 	const want = "LEGION_SERVICE_IMAGES=v1:sha256:1684438be17a510d5121748d834bec12f73028ce3419113667552baac396bbaf\nLEGION_SERVICE_SETTINGS=v1:sha256:c6d4ac49d2573fb9261ec822708548d00c3512ae0e56c12f5b205cbdfb2745e9\n"
 	if code != 0 || stdout.String() != want || stderr.Len() != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want Python's stdout %q", code, &stdout, &stderr, want)
@@ -128,6 +127,57 @@ func TestCommandFailuresUseStderrOnly(t *testing.T) {
 	assertCommandFailure(t, []string{"services", "--services-json", cliServices}, "no pinned image digest")
 	write(t, root+"/docker", "#!/bin/sh\necho 'inspect failure' >&2\nexit 7\n", 0o755)
 	assertCommandFailure(t, []string{"services", "--services-json", cliServices}, "inspect failure")
+}
+
+func TestCommandsRejectIllFormedUnicode(t *testing.T) {
+	root := dockerFixture(t)
+	for _, c := range []struct{ name, text, message string }{
+		{"lone_high", `{"value":"\ud800"}`, "UTF-16"},
+		{"lone_low", `{"value":"\udc00"}`, "UTF-16"},
+		{"high_key", `{"\ud800":1}`, "UTF-16"},
+		{"low_key", `{"\udfff":1}`, "UTF-16"},
+		{"invalid_utf8_string", "{\"value\":\"\xff\"}", "UTF-8"},
+		{"invalid_utf8_key", "{\"\xff\":1}", "UTF-8"},
+		{"invalid_pair", `{"value":"\udbff\ue000"}`, "UTF-16"},
+		{"separate_strings", `{"value":["\ud800","\udc00"]}`, "UTF-16"},
+	} {
+		for _, option := range []string{"--services-json", "--images-json", "--settings-json"} {
+			t.Run(c.name+"/"+option, func(t *testing.T) {
+				assertCommandFailure(t, []string{"services", option, c.text}, c.message)
+			})
+		}
+		t.Run(c.name+"/inspect", func(t *testing.T) {
+			inspect := "[" + strings.TrimSuffix(cliInspect, "}") + `,"unicode":` + c.text + "}]"
+			write(t, root+"/"+strings.Repeat("1", 64)+".json", inspect, 0o644)
+			assertCommandFailure(t, []string{"services", "--services-json", cliServices}, c.message)
+		})
+	}
+}
+
+func TestServicesCommandUnicodeIdentities(t *testing.T) {
+	images, _, _ := strings.Cut(emptyServicesOutput, "\n")
+	for _, c := range []struct{ name, text, value string }{
+		{"astral_pair", `"\ud83d\ude00"`, "😀"},
+		{"literal_astral", `"😀"`, "😀"},
+		{"literal_replacement", `"�"`, "�"},
+		{"escaped_replacement", `"\ufffd"`, "�"},
+		{"literal_high_escape", `"\\ud800"`, `\ud800`},
+		{"literal_low_escape", `"\\udc00"`, `\udc00`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			settings := map[string]any{"schema": 1, "settings": map[string]any{"service": map[string]any{"value": c.value}}}
+			identity, err := inputidentity.Identity(settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := images + "\nLEGION_SERVICE_SETTINGS=" + identity + "\n"
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"services", "--settings-json", `{"service":{"value":` + c.text + "}}"}, &stdout, &stderr)
+			if code != 0 || stdout.String() != want || stderr.Len() != 0 {
+				t.Errorf("exit %d, stdout %q, stderr %q; want %q", code, &stdout, &stderr, want)
+			}
+		})
+	}
 }
 
 func assertCommandFailure(t *testing.T, args []string, message string) {

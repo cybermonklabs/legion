@@ -66,15 +66,21 @@ while True:
 '
 }
 
+# The canonical form, on stdout.
+canonical_archive() {
+  local dir=$1
+  shift
+  LC_ALL=C TAR_OPTIONS= tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -cf - -C "$dir" -- "$@" | clear_directory_setgid
+}
+
 archive() {
   local dir=$1 out=$2
   shift 2
   if [ "$out" = - ]; then
-    LC_ALL=C TAR_OPTIONS= tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
-      -cf - -C "$dir" -- "$@" | clear_directory_setgid
+    canonical_archive "$dir" "$@"
   else
-    LC_ALL=C TAR_OPTIONS= tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
-      -cf - -C "$dir" -- "$@" | clear_directory_setgid > "$out"
+    canonical_archive "$dir" "$@" > "$out"
   fi
 }
 

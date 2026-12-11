@@ -8,7 +8,8 @@ resolved libraries are keyed by LEGION_RUNNER_TOOLS, and each Debian package
 repository's host libraries by its resolved-library manifest.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
-from a workflow step. go_modules is @go_module_proxy's offline Go module closure, which
+from a workflow step. The go tool also holds //:go_work, the workspace and module files its go
+reads. go_modules is @go_module_proxy's offline Go module closure, which
 with-tools.sh makes the go command's only module source, with module and build caches of the
 test's own. helm and jj are rows of .github/ci-tools.yaml (bazel/ci_tools.bzl's ci_tool); curl,
 jq and util_linux are packages of bazel/deb/packages.lock.json; carry_typescript is the Bun cache
@@ -29,7 +30,7 @@ TOOLS = {
         data = ["@carry_typescript//:cache"],
     ),
     "curl": struct(path = ["@curl//:curl"]),
-    "go": struct(path = ["//bazel/tools:go"]),
+    "go": struct(path = ["//bazel/tools:go"], data = ["//:go_work"]),
     "go_modules": struct(
         files = {"LEGION_GO_MODULE_PROXY": "@go_module_proxy//:proxy.root"},
         data = ["@go_module_proxy//:proxy"],

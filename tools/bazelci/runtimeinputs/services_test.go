@@ -226,5 +226,87 @@ func TestParseObjectPreservesNumbersAndFalseValues(t *testing.T) {
 	}
 }
 
+func TestParseObjectRejectsIllFormedUnicode(t *testing.T) {
+	for _, c := range []struct{ name, text string }{
+		{"lone_high", `{"value":"\ud800"}`},
+		{"last_high", `{"value":"\udbff"}`},
+		{"lone_low", `{"value":"\udc00"}`},
+		{"last_low", `{"value":"\udfff"}`},
+		{"high_key", `{"\ud800":1}`},
+		{"low_key", `{"\udfff":1}`},
+		{"invalid_utf8_string", "{\"value\":\"\xff\"}"},
+		{"invalid_utf8_key", "{\"\xff\":1}"},
+		{"invalid_utf8_after_value", "{}\xff"},
+		{"overlong_utf8", "{\"value\":\"\xc0\xaf\"}"},
+		{"utf8_encoded_surrogate", "{\"value\":\"\xed\xa0\x80\"}"},
+		{"truncated_utf8", "{\"value\":\"\xf0\x9f\x98\"}"},
+		{"high_then_high", `{"value":"\ud800\ud800"}`},
+		{"low_then_high", `{"value":"\udc00\ud800"}`},
+		{"below_low_boundary", `{"value":"\ud800\udbff"}`},
+		{"above_low_boundary", `{"value":"\udbff\ue000"}`},
+		{"high_then_bmp", `{"value":"\ud800\u0000"}`},
+		{"high_then_literal", `{"value":"\ud800x\udc00"}`},
+		{"high_then_replacement", `{"value":"\ud800\ufffd"}`},
+		{"high_then_escaped_backslash", `{"value":"\ud800\\udc00"}`},
+		{"literal_high_then_low", `{"value":"\\ud800\udc00"}`},
+		{"backslash_then_next_string", `{"value":"\\","next":"\ud800"}`},
+		{"separate_strings", `{"value":["\ud800","\udc00"]}`},
+		{"pair_then_high", `{"value":"\ud800\udc00\ud800"}`},
+		{"pair_then_low", `{"value":"\ud800\udc00\udc00"}`},
+		{"overwritten_value", `{"value":"\ud800","value":"�"}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			value, err := ParseObject(c.text)
+			if err == nil || value != nil || !strings.Contains(err.Error(), "UTF") {
+				t.Errorf("ParseObject(%q) = %#v, %v; want a Unicode error and no value", c.text, value, err)
+			}
+		})
+	}
+}
+
+func TestParseObjectUnicodeIdentities(t *testing.T) {
+	identities := map[string]string{}
+	for _, c := range []struct{ name, text, canonical string }{
+		{"astral_pair", `{"value":"\ud83d\ude00"}`, `{"value":"\ud83d\ude00"}`},
+		{"literal_astral", `{"value":"😀"}`, `{"value":"\ud83d\ude00"}`},
+		{"mixed_case_pair", `{"value":"\uD83d\uDe00"}`, `{"value":"\ud83d\ude00"}`},
+		{"first_pair", `{"value":"\ud800\udc00"}`, `{"value":"\ud800\udc00"}`},
+		{"last_pair", `{"value":"\udbff\udfff"}`, `{"value":"\udbff\udfff"}`},
+		{"below_surrogates", `{"value":"\ud7ff"}`, `{"value":"\ud7ff"}`},
+		{"above_surrogates", `{"value":"\ue000"}`, `{"value":"\ue000"}`},
+		{"literal_replacement", `{"value":"�"}`, `{"value":"\ufffd"}`},
+		{"escaped_replacement", `{"value":"\ufffd"}`, `{"value":"\ufffd"}`},
+		{"literal_high_escape", `{"value":"\\ud800"}`, `{"value":"\\ud800"}`},
+		{"literal_low_escape", `{"value":"\\udc00"}`, `{"value":"\\udc00"}`},
+		{"literal_pair_escapes", `{"value":"\\ud800\\udc00"}`, `{"value":"\\ud800\\udc00"}`},
+		{"backslash_then_pair", `{"value":"\\\ud83d\ude00"}`, `{"value":"\\\ud83d\ude00"}`},
+		{"quote_then_pair", `{"value":"\"\ud83d\ude00"}`, `{"value":"\"\ud83d\ude00"}`},
+		{"quote_then_literal_escape", `{"value":"\"\\ud800"}`, `{"value":"\"\\ud800"}`},
+		{"pair_key", `{"\ud83d\ude00":1}`, `{"\ud83d\ude00":1}`},
+		{"literal_astral_key", `{"😀":1}`, `{"\ud83d\ude00":1}`},
+		{"replacement_key", `{"\ufffd":1}`, `{"\ufffd":1}`},
+		{"literal_escape_key", `{"\\ud800":1}`, `{"\\ud800":1}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			value := object(t, c.text)
+			canonical, err := inputidentity.Canonical(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(canonical) != c.canonical {
+				t.Errorf("canonical %s, want %s", canonical, c.canonical)
+			}
+			identity, err := inputidentity.Identity(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if previous, ok := identities[identity]; ok && previous != c.canonical {
+				t.Errorf("distinct Unicode values share identity %s: %s and %s", identity, previous, c.canonical)
+			}
+			identities[identity] = c.canonical
+		})
+	}
+}
+
 // The Python encoder's exact canonical projection of postgresInspect, natsInspect and the extras.
 const pythonSettingsCanonical = `{"schema":1,"settings":{"bazel-remote":{"big":12345678901234567890,"command":["--max_size=5"],"limits":{},"proxy":null,"ratio":0.25},"nats":{"command":null,"entrypoint":null,"environment":[],"healthcheck":{},"resources":{"CapAdd":["SYS_PTRACE"],"CapDrop":null,"CpuPeriod":1500000000.0,"CpuQuota":-1,"Memory":9007199254740993,"MemorySwap":null,"NanoCpus":1500000000,"PidsLimit":null,"Privileged":true,"ReadonlyRootfs":null,"SecurityOpt":["seccomp=unconfined"],"ShmSize":null},"user":null,"working_directory":""},"postgres":{"command":["postgres","-c","fsync=off"],"entrypoint":["docker-entrypoint.sh"],"environment":["GREETING=caf\u00e9 \u2603 \ud83d\ude00 <&>","LANG=en_US.utf8","PATH=/usr/local/bin:/usr/bin","POSTGRES_PASSWORD=postgres","lower=after-upper"],"healthcheck":{"Interval":1000000000,"Retries":30,"Test":["CMD-SHELL","pg_isready"],"Timeout":5000000000},"resources":{"CapAdd":null,"CapDrop":null,"CpuPeriod":0,"CpuQuota":0,"Memory":0,"MemorySwap":0,"NanoCpus":0,"PidsLimit":null,"Privileged":false,"ReadonlyRootfs":false,"SecurityOpt":null,"ShmSize":67108864},"user":"","working_directory":""}}}`

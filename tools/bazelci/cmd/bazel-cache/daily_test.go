@@ -29,6 +29,17 @@ func dailyPass(t *testing.T) []byte {
 	return data
 }
 
+// Change only the invocation UUID so matching fixtures represent two independent runs.
+func dailyOtherInvocation(t *testing.T, data []byte) []byte {
+	t.Helper()
+	return alterNative(t, data, func(e map[string]any) bool {
+		if nativeID(e, "started") != nil {
+			e["started"].(map[string]any)["uuid"] = "00000000-0000-4000-8000-000000000001"
+		}
+		return true
+	})
+}
+
 // Keep native parent/child identities consistent while changing only the policy checksum.
 func dailyFreshConfiguration(t *testing.T, data []byte) []byte {
 	t.Helper()
@@ -122,7 +133,7 @@ func TestDailyAgreement(t *testing.T) {
 		{"retry", "//:flaky_test", nativeFixture(t, "flaky"), 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			r, artifacts := runDaily(t, test.data, test.data, test.label)
+			r, artifacts := runDaily(t, test.data, dailyOtherInvocation(t, test.data), test.label)
 			r.require(t, 0, "same "+test.label)
 			cached, fresh := dailyPair(t, artifacts, test.label, true)
 			for _, e := range []dailyEvidence{cached, fresh} {
@@ -133,6 +144,61 @@ func TestDailyAgreement(t *testing.T) {
 					t.Fatal("artifact lost test output references")
 				}
 			}
+			if cached.BEP.Started.UUID == fresh.BEP.Started.UUID {
+				t.Fatal("agreeing fixtures must represent different invocations")
+			}
+		})
+	}
+}
+
+func TestDailyRejectsSameInvocationAndKeepsPair(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name         string
+		separateCopy bool
+	}{
+		{name: "same path"},
+		{name: "separate copies", separateCopy: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cachedPath := filepath.Join(dir, "cached.jsonl")
+			freshPath := cachedPath
+			data := dailyPass(t)
+			if err := os.WriteFile(cachedPath, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if test.separateCopy {
+				freshPath = filepath.Join(dir, "fresh.jsonl")
+				if err := os.WriteFile(freshPath, data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			artifacts := filepath.Join(dir, "pairs")
+			args := []string{"daily", "--cached-bep", cachedPath, "--fresh-bep", freshPath, "--suite", "daily-suite", "--target", "//:pass_test", "--artifacts", artifacts}
+			var out bytes.Buffer
+			status := execute(context.Background(), args, &out, &out)
+			r := result{status: status, out: out.String()}
+			r.require(t, 1, "difference //:pass_test", "same BuildStarted UUID", "two different invocations are required")
+			if strings.Contains(r.out, "same //:pass_test") {
+				t.Fatal("same-invocation replay was reported as agreement")
+			}
+			cached, fresh := dailyPair(t, artifacts, "//:pass_test", false)
+			if cached.Source != cachedPath || fresh.Source != freshPath || cached.BEP.Started == nil || fresh.BEP.Started == nil || cached.BEP.Started.UUID == "" || cached.BEP.Started.UUID != fresh.BEP.Started.UUID {
+				t.Fatal("replayed invocation identities or source paths were not kept")
+			}
+			for _, e := range []dailyEvidence{cached, fresh} {
+				if len(e.Problems) != 0 || len(e.BEP.TestResults) != 1 || len(e.BEP.TestSummaries) != 1 || e.BEP.Finished == nil || !e.BEP.LastMessage {
+					t.Fatalf("replay discarded complete native evidence: %+v", e)
+				}
+			}
+			comparison, err := os.ReadFile(filepath.Join(artifacts, "daily-suite", "pass_test", "comparison.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(comparison, []byte("same BuildStarted UUID")) || !bytes.Contains(comparison, []byte(cached.BEP.Started.UUID)) {
+				t.Fatalf("comparison lost the replay failure: %s", comparison)
+			}
 		})
 	}
 }
@@ -140,7 +206,7 @@ func TestDailyAgreement(t *testing.T) {
 func TestDailyCachePolicyConfigurations(t *testing.T) {
 	t.Parallel()
 	cachedData := dailyPass(t)
-	freshData := dailyFreshConfiguration(t, cachedData)
+	freshData := dailyFreshConfiguration(t, dailyOtherInvocation(t, cachedData))
 	r, artifacts := runDaily(t, cachedData, freshData, "//:pass_test")
 	r.require(t, 0, "same //:pass_test")
 	cached, fresh := dailyPair(t, artifacts, "//:pass_test", true)
@@ -211,7 +277,7 @@ func TestDailyRejectsAmbiguousConfigurations(t *testing.T) {
 		{"both", mixed.Bytes(), mixed.Bytes()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			r, artifacts := runDaily(t, test.cached, test.fresh, "//:pass_test")
+			r, artifacts := runDaily(t, test.cached, dailyOtherInvocation(t, test.fresh), "//:pass_test")
 			r.require(t, 1, "//:pass_test", "expected exactly one test configuration, got 2", dailyCachedConfig, dailyFreshConfig)
 			cached, fresh := dailyPair(t, artifacts, "//:pass_test", false)
 			for _, side := range []struct {
@@ -249,7 +315,7 @@ func dailyStatus(t *testing.T, data []byte, status string) []byte {
 func TestDailyDifferenceNamesTargetAndKeepsPair(t *testing.T) {
 	t.Parallel()
 	pass := dailyPass(t)
-	fail := dailyStatus(t, pass, "FAILED")
+	fail := dailyStatus(t, dailyOtherInvocation(t, pass), "FAILED")
 	r, artifacts := runDaily(t, pass, fail, "//:pass_test")
 	r.require(t, 1, "difference //:pass_test", `cached "PASSED", fresh "FAILED"`)
 	cached, fresh := dailyPair(t, artifacts, "//:pass_test", false)
@@ -294,14 +360,14 @@ func TestDailyFreshReuseRejectedAndPairKept(t *testing.T) {
 				test.edit(e)
 				return true
 			})
-			r, artifacts := runDaily(t, pass, reused, "//:pass_test")
+			r, artifacts := runDaily(t, pass, dailyOtherInvocation(t, reused), "//:pass_test")
 			r.require(t, 1, "//:pass_test", test.text)
 			_, fresh := dailyPair(t, artifacts, "//:pass_test", false)
 			if len(fresh.BEP.TestResults) != 1 || len(fresh.BEP.TestSummaries) != 1 || len(fresh.Problems) == 0 {
 				t.Fatal("reuse discarded the evidence")
 			}
 			// Exactly the same evidence is allowed on the first side.
-			r, artifacts = runDaily(t, reused, pass, "//:pass_test")
+			r, artifacts = runDaily(t, reused, dailyOtherInvocation(t, pass), "//:pass_test")
 			r.require(t, 0)
 			dailyPair(t, artifacts, "//:pass_test", true)
 		})
@@ -324,12 +390,12 @@ func TestDailyComparesEveryShardAndAttempt(t *testing.T) {
 			return true
 		})
 	}
-	r, artifacts := runDaily(t, shardFailure(1), shardFailure(2), "//:sharded_test")
+	r, artifacts := runDaily(t, shardFailure(1), dailyOtherInvocation(t, shardFailure(2)), "//:sharded_test")
 	r.require(t, 1, "//:sharded_test", "shard 1 attempt 1", "shard 2 attempt 1")
 	dailyPair(t, artifacts, "//:sharded_test", false)
 
 	flaky := nativeFixture(t, "flaky")
-	changed := alterNative(t, flaky, func(e map[string]any) bool {
+	changed := alterNative(t, dailyOtherInvocation(t, flaky), func(e map[string]any) bool {
 		if id := nativeID(e, "testResult"); id != nil && id["attempt"] == float64(1) {
 			e["testResult"].(map[string]any)["status"] = "TIMEOUT"
 		}
@@ -351,7 +417,7 @@ func TestDailySummaryCountsRunsPerShard(t *testing.T) {
 			{run: 2, shard: 1, attempts: 1}, {run: 2, shard: 2, attempts: 1},
 		},
 	})
-	r, artifacts := runDaily(t, data, data, "//:sharded_test")
+	r, artifacts := runDaily(t, data, dailyOtherInvocation(t, data), "//:sharded_test")
 	r.require(t, 0)
 	cached, _ := dailyPair(t, artifacts, "//:sharded_test", true)
 	if len(cached.BEP.TestResults) != 4 {
@@ -362,7 +428,7 @@ func TestDailySummaryCountsRunsPerShard(t *testing.T) {
 func TestDailyMissingTargetKeepsEveryPair(t *testing.T) {
 	t.Parallel()
 	pass := dailyPass(t)
-	r, artifacts := runDaily(t, pass, pass, "//:pass_test", "//:missing_test")
+	r, artifacts := runDaily(t, pass, dailyOtherInvocation(t, pass), "//:pass_test", "//:missing_test")
 	r.require(t, 1, "same //:pass_test", "difference //:missing_test")
 	dailyPair(t, artifacts, "//:pass_test", true)
 	cached, fresh := dailyPair(t, artifacts, "//:missing_test", false)
@@ -374,6 +440,7 @@ func TestDailyMissingTargetKeepsEveryPair(t *testing.T) {
 func TestDailyRejectsIncompleteAndMalformedEvidence(t *testing.T) {
 	t.Parallel()
 	pass := dailyPass(t)
+	otherInvocation := dailyOtherInvocation(t, pass)
 	edit := func(f func(map[string]any) bool) []byte { return alterNative(t, pass, f) }
 	type invalidEvidence struct {
 		name string
@@ -469,11 +536,9 @@ func TestDailyRejectsIncompleteAndMalformedEvidence(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			for _, side := range []string{"cached", "fresh"} {
 				t.Run(side, func(t *testing.T) {
-					cached, fresh := pass, pass
-					if side == "cached" {
-						cached = test.data
-					} else {
-						fresh = test.data
+					cached, fresh := test.data, otherInvocation
+					if side == "fresh" {
+						cached, fresh = otherInvocation, test.data
 					}
 					r, artifacts := runDaily(t, cached, fresh, "//:pass_test")
 					r.require(t, 1, "//:pass_test", test.text)
@@ -517,10 +582,10 @@ func TestDailyTestsOutsideTheListOnlyOnTheFirstSide(t *testing.T) {
 		}
 		return true
 	})
-	r, artifacts = runDaily(t, configured, pass, "//:pass_test")
+	r, artifacts = runDaily(t, configured, dailyOtherInvocation(t, pass), "//:pass_test")
 	r.require(t, 0, "same //:pass_test")
 	dailyPair(t, artifacts, "//:pass_test", true)
-	r, artifacts = runDaily(t, pass, configured, "//:pass_test")
+	r, artifacts = runDaily(t, pass, dailyOtherInvocation(t, configured), "//:pass_test")
 	r.require(t, 1, "difference //:pass_test", `unexpected test target "//:gen"`)
 	dailyPair(t, artifacts, "//:pass_test", false)
 
@@ -540,7 +605,7 @@ func TestDailyRejectsMissingShardsAndAttempts(t *testing.T) {
 	} {
 		t.Run(test.shape, func(t *testing.T) {
 			complete := nativeFixture(t, test.shape)
-			missing := alterNative(t, complete, func(e map[string]any) bool {
+			missing := alterNative(t, dailyOtherInvocation(t, complete), func(e map[string]any) bool {
 				id := nativeID(e, "testResult")
 				return id == nil || id[test.coordinate] != float64(2)
 			})
@@ -568,7 +633,7 @@ func TestDailyArtifactLayout(t *testing.T) {
 		}
 		return true
 	})
-	r, artifacts := runDaily(t, data, data, label)
+	r, artifacts := runDaily(t, data, dailyOtherInvocation(t, data), label)
 	r.require(t, 0)
 	dailyPair(t, artifacts, label, true)
 	for _, name := range []string{"cached.json", "fresh.json", "comparison.json"} {
