@@ -529,7 +529,7 @@
     },
     {
       "script": "dispatch-task-form-rows.sh",
-      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the checkout, caches and pinned builds; the caller selects --writers-base for the comparison"
+      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the checkout, caches and pinned builds; --rows writers or all requires --writers-base: main at the pull request's merge base for a pull request run, the merge's first parent for a production rerun"
     },
     {
       "script": "dispatch-witness-classes.sh",

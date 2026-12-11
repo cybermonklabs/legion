@@ -193,6 +193,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/built-from.sh](docs/lib/built-from.md)
 
+## [lib/dispatch-driver.sh](docs/lib/dispatch-driver.md)
+
 ## [lib/pack-plugin.sh](docs/lib/pack-plugin.md)
 
 ## [lib/install-plugin-profile.sh](docs/lib/install-plugin-profile.md)

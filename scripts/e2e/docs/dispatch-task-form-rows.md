@@ -16,7 +16,7 @@ The deployment supplies the Job's image, resources and result storage; this scri
 
 - For `task-form`, the ten named `TestTaskProgress` fixtures in `internal/dispatch/docs`, including recount, late counts, cancellation, changed versions and bounded transactions.
   It also runs `TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays` in `internal/dispatch/api` and `TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable` in `cmd/dispatch-seed`.
-  Each Go command runs with `-count=1 -v`, and a separate passed-check requires every named test to pass and no test to skip.
+  Each Go command runs with `-count=1 -v`; `lib/go-tests-passed.sh` requires each named top-level test's own pass line, and a separate check refuses any skip line.
 
 - For `drawing`, every Chromium row of `e2e/task-comment-drawing.e2e.ts`, its iPhone inbox-question row, and every row of `e2e/task-comment-drawing.multiprocess.e2e.ts` against a pinned build B.
   The driver fetches main and release-tag history and builds B through `packages/envoy/scripts/build-dispatch-build.sh --commit`.
@@ -24,6 +24,7 @@ The deployment supplies the Job's image, resources and result storage; this scri
 - For `writers`, `gen/compare-writers.ts` in `packages/envoy/internal/dispatch/pmdoc` compares the base and checkout on both the base's fixtures and the checkout's fixtures.
   Both strict checks require a nonempty set of verdicts containing only `equal` or `refused at both`.
   The driver installs the base from a Git archive and includes no writer mutations.
+  Each report's `fixtures` is an array of fixture paths, including a single-element array for an explicit `--fixtures`.
 
 - For `go-excerpts`, the three Go API tests `TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut`, `TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText` and `TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides` run against real Postgres.
   Their passed-check requires all three to pass and none to skip.
@@ -47,8 +48,9 @@ Run builds and browser rows in a build Job rather than an issue pod.
 - `--pinned <commit>` defaults to `f6e969538d9747d457ad3cf40e39593b7e7e07c6`, the drawing comparison's fixed main build.
   The drawing specs also check build B's identity.
 
-- `--writers-base <commit>` selects the writer comparison's base and defaults to the checkout commit's first parent.
-  For a production rerun, pass the merge's first parent explicitly.
+- `--writers-base <commit>` is required when `--rows` includes writers (`writers` or `all`).
+  For a pull request run, pass main at the pull request's merge base; for a production rerun, pass the merge's first parent.
+  Selections without writers need no base.
 
 - `--grep <pattern>` narrows browser rows for a control, not the Go or writer checks.
   A narrowed report does not prove that an unselected row ran.
@@ -69,17 +71,24 @@ Run builds and browser rows in a build Job rather than an issue pod.
 The driver puts `HOME`, `TMPDIR`, XDG directories, Go and Bun caches, and `PLAYWRIGHT_BROWSERS_PATH` under `--out/work`.
 It preserves supplied `GOMAXPROCS`, `GOGC` and `GOFLAGS`, defaulting to `6`, `60` and `-p=6`.
 It unsets inherited browser database URLs, deployed-server selection and alternate-process builds before starting.
+Both drivers source [`lib/dispatch-driver.sh`](lib/dispatch-driver.md) for checkout evidence, work isolation and shared commands.
+
+For a pull request run:
 
 ```bash
 bash scripts/e2e/dispatch-task-form-rows.sh --out "$TMPDIR/task-form-drawing" \
-  --writers-base <merge-first-parent>
+  --writers-base <main-at-pull-request-merge-base>
 ```
+
+For a production rerun, replace that base with the merge's first parent.
 
 ## Evidence and failure
 
 `driver.txt` records the public repository, repository path, checkout commit, `git rev-parse HEAD:<path>`, `git hash-object <path>`, whether dirty execution was allowed and whether the checkout was modified.
 A production check requires matching hashes and no modified checkout; `--allow-dirty` is evidence of a pre-push run, not that proof.
 `checkout-status.log` and `inputs.txt` preserve the checkout changes and selected inputs without printing the supplied database DSN.
+`inputs.txt` leaves `writers_base` empty when no base was supplied.
+For writer runs it also records the resolved base commit as `writers_base_commit`, matching `writers-base-commit.txt`.
 Each step writes `<step>.log` and appends `name=exit` to `statuses`.
 The driver keeps each Playwright JSON report, copied JSON results, error contexts and traces from `packages/dispatch/e2e/test-results`, both writer reports, the resolved writer-base commit and its work and builds under `--out`.
 A report is copied before the next Playwright run can replace its results.

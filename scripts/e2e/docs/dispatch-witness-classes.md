@@ -23,11 +23,25 @@ See `packages/dispatch/e2e/README.md`, "The concurrent-edit witness", for the ob
 `--source-commit` selects the actual server and web source, not just the record's label.
 `--harness-commit` selects the witness harness and fixture files.
 When both are the checkout's commit, the driver builds that checkout, with dirty execution refused unless explicitly allowed.
-Otherwise it extracts a Git archive of the exact source commit and overlays only the 90 harness and fixture paths listed once in the script.
-Those paths are witness specs and helpers, their unit tests, the test API and seed helpers, the test fixture loader and generated witness fixtures; no production runtime file is overlaid.
-The same allow-list writes `overlay-files.txt` and selects `overlay.patch`, the exact source-to-harness diff for those paths.
+Otherwise it extracts a Git archive of the exact source commit and overlays the harness and fixture set resolved from the harness commit's tree.
+The set matches `packages/dispatch/e2e/witness/*`, `packages/dispatch/e2e/concurrent-witness*.e2e.ts`, `packages/dispatch/e2e/__tests__/witness-*.test.ts` and `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/witness-*.md`.
+It also requires five explicit paths there: `packages/dispatch/e2e/api.ts`, `packages/dispatch/e2e/seed.ts`, `packages/dispatch/e2e/unread-caret.ts`, `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts` and `packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json`.
+These are witness specs and helpers, their unit tests, the test API and seed helpers, the test fixture loader and generated witness fixtures; no production runtime file is overlaid.
+The sorted set writes `overlay-files.txt` and selects `overlay.patch`, the exact source-to-harness diff for those paths.
+The driver fetches an explicit source or harness commit when the checkout does not hold it, then resolves the set.
+A missing required path is refused with exit `2`, naming that path in `source.log`.
 A reconstruction failure stops before building anything that could be labelled as the requested source.
-The driver fetches an explicit source or harness commit when the checkout does not hold it.
+
+Before installing or building, the `overlay-closure` step walks the relative-import closure of both witness specs and every `e2e/__tests__/witness-*.test.ts` in the reconstructed source.
+It uses Bun's TypeScript or TSX import scanner for static imports, re-exports, side-effect imports and literal dynamic imports.
+Package imports are not followed.
+A relative specifier resolves to the path itself, then `.ts`, `.tsx`, `.js`, `.mjs` or `/index.ts`.
+The check includes literal relative testdata reads through `readFileSync` or `new URL(..., import.meta.url)`, and every overlaid corpus document and fixture table.
+It compares each closure file's bytes with the harness commit's file and writes the sorted paths to `harness-closure.txt`.
+An unresolved import, a missing harness file, a missing reconstructed file or any byte difference fails the step and stops before `install`.
+A file outside the overlay set that differs is named with the reason `differs from the harness commit and is not in the overlay list`.
+Success prints the closure's size and confirms that every file of the witness specs' import closure is the harness commit's.
+The step also runs when both commits select the checkout, so `--allow-dirty` does not hide a changed closure file.
 
 The driver sets `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the resolved commits.
 Thus a baseline can run main's actual runtime with a later harness rather than labelling the later runtime as main.
@@ -64,6 +78,7 @@ Run builds and browser rows in a build Job rather than an issue pod.
 The driver puts `HOME`, `TMPDIR`, XDG directories, Go and Bun caches, and `PLAYWRIGHT_BROWSERS_PATH` under `--out/work`.
 It preserves supplied `GOMAXPROCS`, `GOGC` and `GOFLAGS`, defaulting to `6`, `60` and `-p=6`.
 It unsets database URLs, deployed-server selection and inherited alternate builds, so the harness cannot reach a caller's database or server.
+Both drivers source [`lib/dispatch-driver.sh`](lib/dispatch-driver.md) for checkout evidence, work isolation and shared commands.
 
 ```bash
 bash scripts/e2e/dispatch-witness-classes.sh --out "$TMPDIR/witness-one" \
@@ -79,12 +94,12 @@ bash scripts/e2e/dispatch-witness-classes.sh --out "$TMPDIR/witness-two-builds" 
 
 `driver.txt` records the public repository, repository path, checkout commit, `git rev-parse HEAD:<path>`, `git hash-object <path>`, whether dirty execution was allowed and whether the checkout was modified.
 A later check of merged code requires matching hashes and no modified checkout; `--allow-dirty` marks a pre-push run instead.
-`checkout-status.log`, `shard.txt`, `overlay-files.txt`, `overlay.patch` and `build-b-commit.txt`, when B is selected, record the checkout changes, resolved revisions, exact overlay and selected rows.
+`checkout-status.log`, `shard.txt`, `overlay-files.txt`, `overlay.patch`, `harness-closure.txt` and `build-b-commit.txt`, when B is selected, record the checkout changes, resolved revisions, exact overlay, checked closure and selected rows.
 Every step writes `<step>.log` and appends `name=exit` to `statuses`.
 `witness-report.json` is the Playwright report, and `results/` keeps the JSON records, error contexts and traces copied from `packages/dispatch/e2e/test-results` before returning.
 Work, reconstructed source, caches and builds remain under `--out/work`.
 
-Independent steps continue after a failure, but a failed source reconstruction stops before the build.
+Independent steps continue after a failure, but a failed source reconstruction or closure check stops before the build.
 The driver exits with the first failed step's status and exits `2` for refused inputs or checkout provenance.
 A measured loss is not suppressed or changed to a successful exit, and an error record is not treated as a measured loss.
 The witness classes run this driver for their one-process, two-process and cross-build records; the parent repair checks rerun the affected classes through the same driver.
