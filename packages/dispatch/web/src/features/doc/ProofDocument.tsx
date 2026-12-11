@@ -95,7 +95,6 @@ import { RequirementMarks } from "./requirement-marks";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
-import { registerTestEditorHandle } from "./test-editor-handle";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { VersionView } from "./VersionView";
 
@@ -916,9 +915,6 @@ export function ProofDocument({
     // Whether the host has this effect's editor: its view as it was constructed, or its handle.
     let handedOver = false;
     let disposeEditorBindings: (() => void) | undefined;
-    // Gives this effect's editor back to the browser suite, which took it only where its init
-    // script asked for it (`test-editor-handle.ts`).
-    let unregisterTestEditor: (() => void) | undefined;
     // Sockets the server refused in a row, since this editor last synced or a repair re-admitted it.
     let refusals = 0;
     // Refusals of an update that changed nothing in the store, in a row since this effect began: a
@@ -975,8 +971,6 @@ export function ProofDocument({
       // Capture `tornDown` before clearing `editor` below, since React invokes the updater later.
       setEditorHandle((current) => (current === tornDown ? undefined : current));
       if (handedOver) onEditorHandleRef.current?.(undefined);
-      unregisterTestEditor?.();
-      unregisterTestEditor = undefined;
       handedOver = false;
       disposeEditorBindings = undefined;
       construction = undefined;
@@ -1338,7 +1332,6 @@ export function ProofDocument({
                   setEditorHandle(handle);
                   handedOver = true;
                   onEditorHandleRef.current?.(handle);
-                  if (page) unregisterTestEditor = registerTestEditorHandle(artifact.id, handle);
                   disposeEditorBindings = bindEditor(handle, connection);
                 })
                 .catch(reportLoadFailure);

@@ -13,7 +13,12 @@ import type { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
 
 import { baseUrl, getArtifactText } from "./api";
 import { type ClientClockRange, type DocumentFrame, documentFrame } from "./document-frames";
-import { type DocumentTransport, documentTransport, exposeEditorHandles } from "./editor";
+import {
+  type DocumentTransport,
+  documentEditor,
+  documentTransport,
+  exposeEditorHandles,
+} from "./editor";
 import { type DispatchProcess, processPinCookie } from "./harness-processes";
 import { processLogLines } from "./process-control";
 import { processRequest } from "./process-hooks";
@@ -302,19 +307,19 @@ export async function attachFrames(
   });
 }
 
-/** The text of each paragraph the mounted editor of `artifactId` holds, in document order, with
- *  runs of whitespace joined: what the page shows of the document, to compare with a reading of
- *  the server's. */
-export function editorParagraphs(page: Page, artifactId: string): Promise<string[]> {
-  return page.evaluate((id) => {
-    const handle = window.__dispatchEditorHandles?.get(id);
+/** The text of each paragraph the page's mounted editor holds, in document order, with runs of
+ *  whitespace joined: what the page shows of the document, to compare with a reading of the
+ *  server's. */
+export function editorParagraphs(page: Page): Promise<string[]> {
+  return documentEditor(page).evaluate((dom) => {
+    const handle = window.__dispatchEditorHandles?.get(dom);
     if (handle === undefined) return [];
     const texts: string[] = [];
     handle.view.state.doc.descendants((node) => {
       if (node.type.name === "paragraph") texts.push(node.textContent.replace(/\s+/gu, " ").trim());
     });
     return texts;
-  }, artifactId);
+  });
 }
 
 /** What one Dispatch process's room of a document answers a socket that asks it for everything

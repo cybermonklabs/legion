@@ -420,7 +420,6 @@
       "keyboard-palette.stub.e2e.ts": 2.42,
       "keyboard.stub.e2e.ts": 2.7,
       "layout-measure.stub.e2e.ts": 0.86,
-      "layout-rule.stub.e2e.ts": 23.26,
       "layout.stub.e2e.ts": 3.36,
       "leaf-marks.stub.e2e.ts": 2.15,
       "machines.stub.e2e.ts": 1.97,
@@ -438,6 +437,9 @@
       "theme.stub.e2e.ts": 6.21,
       "threads-order.stub.e2e.ts": 3.72,
       "unknown-directive.stub.e2e.ts": 3.51
+    },
+    "stub-layout": {
+      "layout-rule.stub.e2e.ts": 23.26
     },
     "stub-phone": {
       "agent-name.stub.e2e.ts": 2.33,
@@ -501,7 +503,8 @@
     "firefox-alone": 1.37,
     "firefox-download-navigation": 6.11,
     "iphone": 3.56,
-    "stub": 2.73,
+    "stub": 2.37,
+    "stub-layout": 10.64,
     "stub-phone": 2.46,
     "webkit": 10.38,
     "webkit-alone": 1.96,
@@ -4390,45 +4393,6 @@
         "the layout measure reports nothing of what the rule allows @pr": 0.29,
         "the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox reads, and on no replaced one's @pr": 3.03
       },
-      "layout-rule.stub.e2e.ts": {
-        "agent-artifact breaks no layout rule from 360 to 1920 px @pr": 8.07,
-        "agent-live breaks no layout rule from 360 to 1920 px @pr": 12.1,
-        "agent-workspace breaks no layout rule from 360 to 1920 px @pr": 6.81,
-        "agents breaks no layout rule from 360 to 1920 px @pr": 45.08,
-        "answers breaks no layout rule from 360 to 1920 px @pr": 7.87,
-        "broadcast breaks no layout rule from 360 to 1920 px @pr": 7.37,
-        "broadcasts breaks no layout rule from 360 to 1920 px @pr": 8.23,
-        "credentials-machine breaks no layout rule from 360 to 1920 px @pr": 10.16,
-        "delivery breaks no layout rule from 360 to 1920 px @pr": 31.62,
-        "inbox breaks no layout rule from 360 to 1920 px @pr": 47.12,
-        "issue-activity breaks no layout rule from 360 to 1920 px @pr": 42.14,
-        "issue-artifact breaks no layout rule from 360 to 1920 px @pr": 46.57,
-        "issue-artifacts breaks no layout rule from 360 to 1920 px @pr": 43.99,
-        "issue-children breaks no layout rule from 360 to 1920 px @pr": 45.13,
-        "issue-conversation breaks no layout rule from 360 to 1920 px @pr": 44.88,
-        "issue-dashboard breaks no layout rule from 360 to 1920 px @pr": 59.36,
-        "issue-decisions breaks no layout rule from 360 to 1920 px @pr": 41.82,
-        "issue-plan breaks no layout rule from 360 to 1920 px @pr": 47.33,
-        "issue-spec breaks no layout rule from 360 to 1920 px @pr": 48.35,
-        "issue-spec-outline breaks no layout rule from 360 to 1920 px @pr": 12.96,
-        "issue-verification breaks no layout rule from 360 to 1920 px @pr": 50.66,
-        "machine breaks no layout rule from 360 to 1920 px @pr": 7.78,
-        "machines breaks no layout rule from 360 to 1920 px @pr": 8.55,
-        "not-found breaks no layout rule from 360 to 1920 px @pr": 6.1,
-        "person breaks no layout rule from 360 to 1920 px @pr": 8.95,
-        "pipeline breaks no layout rule from 360 to 1920 px @pr": 9.23,
-        "priorities breaks no layout rule from 360 to 1920 px @pr": 8.13,
-        "priorities-backlog breaks no layout rule from 360 to 1920 px @pr": 9.15,
-        "priorities-in-flight breaks no layout rule from 360 to 1920 px @pr": 10.64,
-        "priority breaks no layout rule from 360 to 1920 px @pr": 25.03,
-        "project breaks no layout rule from 360 to 1920 px @pr": 9.3,
-        "project-architecture breaks no layout rule from 360 to 1920 px @pr": 9.14,
-        "project-board breaks no layout rule from 360 to 1920 px @pr": 19.53,
-        "project-document breaks no layout rule from 360 to 1920 px @pr": 9.92,
-        "project-documents breaks no layout rule from 360 to 1920 px @pr": 8.81,
-        "project-issues breaks no layout rule from 360 to 1920 px @pr": 33.04,
-        "settings breaks no layout rule from 360 to 1920 px @pr": 9.77
-      },
       "layout.stub.e2e.ts": {
         "a comment deep link keeps the compact review-panel toggle hit-testable @pr": 3.08,
         "tablet keeps the Conversation readable and exposes the review sheet @pr": 3.64
@@ -4511,6 +4475,47 @@
       },
       "unknown-directive.stub.e2e.ts": {
         "Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark @pr": 3.51
+      }
+    },
+    "stub-layout": {
+      "layout-rule.stub.e2e.ts": {
+        "agent-artifact breaks no layout rule from 360 to 1920 px @pr": 8.07,
+        "agent-live breaks no layout rule from 360 to 1920 px @pr": 12.1,
+        "agent-workspace breaks no layout rule from 360 to 1920 px @pr": 6.81,
+        "agents breaks no layout rule from 360 to 1920 px @pr": 45.08,
+        "answers breaks no layout rule from 360 to 1920 px @pr": 7.87,
+        "broadcast breaks no layout rule from 360 to 1920 px @pr": 7.37,
+        "broadcasts breaks no layout rule from 360 to 1920 px @pr": 8.23,
+        "credentials-machine breaks no layout rule from 360 to 1920 px @pr": 10.16,
+        "delivery breaks no layout rule from 360 to 1920 px @pr": 31.62,
+        "inbox breaks no layout rule from 360 to 1920 px @pr": 47.12,
+        "issue-activity breaks no layout rule from 360 to 1920 px @pr": 42.14,
+        "issue-artifact breaks no layout rule from 360 to 1920 px @pr": 46.57,
+        "issue-artifacts breaks no layout rule from 360 to 1920 px @pr": 43.99,
+        "issue-children breaks no layout rule from 360 to 1920 px @pr": 45.13,
+        "issue-conversation breaks no layout rule from 360 to 1920 px @pr": 44.88,
+        "issue-dashboard breaks no layout rule from 360 to 1920 px @pr": 59.36,
+        "issue-decisions breaks no layout rule from 360 to 1920 px @pr": 41.82,
+        "issue-plan breaks no layout rule from 360 to 1920 px @pr": 47.33,
+        "issue-spec breaks no layout rule from 360 to 1920 px @pr": 48.35,
+        "issue-spec-outline breaks no layout rule from 360 to 1920 px @pr": 12.96,
+        "issue-verification breaks no layout rule from 360 to 1920 px @pr": 50.66,
+        "machine breaks no layout rule from 360 to 1920 px @pr": 7.78,
+        "machines breaks no layout rule from 360 to 1920 px @pr": 8.55,
+        "not-found breaks no layout rule from 360 to 1920 px @pr": 6.1,
+        "person breaks no layout rule from 360 to 1920 px @pr": 8.95,
+        "pipeline breaks no layout rule from 360 to 1920 px @pr": 9.23,
+        "priorities breaks no layout rule from 360 to 1920 px @pr": 8.13,
+        "priorities-backlog breaks no layout rule from 360 to 1920 px @pr": 9.15,
+        "priorities-in-flight breaks no layout rule from 360 to 1920 px @pr": 10.64,
+        "priority breaks no layout rule from 360 to 1920 px @pr": 25.03,
+        "project breaks no layout rule from 360 to 1920 px @pr": 9.3,
+        "project-architecture breaks no layout rule from 360 to 1920 px @pr": 9.14,
+        "project-board breaks no layout rule from 360 to 1920 px @pr": 19.53,
+        "project-document breaks no layout rule from 360 to 1920 px @pr": 9.92,
+        "project-documents breaks no layout rule from 360 to 1920 px @pr": 8.81,
+        "project-issues breaks no layout rule from 360 to 1920 px @pr": 33.04,
+        "settings breaks no layout rule from 360 to 1920 px @pr": 9.77
       }
     },
     "stub-phone": {
@@ -4805,7 +4810,7 @@
     }
   },
   "source": {
-    "command": "bun e2e/tools/shard-weights.ts --main 28; the first project-default-assignee.e2e.ts row carries the weight main's reports measured under its old title, a question on an issue nobody holds follows its project's default assignee between two open Inboxes; the offline-edits.e2e.ts row that keeps its row across a reload until the server answers the row's bytes carries the weight main's reports measured under its old title, an edit applied before its acknowledgement clears its row on reload",
+    "command": "bun e2e/tools/shard-weights.ts --main 28; the first project-default-assignee.e2e.ts row carries the weight main's reports measured under its old title, a question on an issue nobody holds follows its project's default assignee between two open Inboxes; the offline-edits.e2e.ts row that keeps its row across a reload until the server answers the row's bytes carries the weight main's reports measured under its old title, an edit applied before its acknowledgement clears its row on reload; the layout-rule.stub.e2e.ts rows and file are under stub-layout with the seconds main's reports measured for them under stub, and the stub and stub-layout medians are each read over that project's own rows",
     "read": "2026-12-08T15:26:50.907Z",
     "runs": [
       {

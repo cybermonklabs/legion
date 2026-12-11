@@ -82,7 +82,6 @@ async function openOn(
   browser: Browser,
   target: DispatchProcess,
   issueKey: string,
-  artifactId: string,
   text: string,
   { clock = false }: { clock?: boolean } = {}
 ): Promise<OnePage> {
@@ -92,7 +91,7 @@ async function openOn(
   await page.goto(`/issues/${issueKey}/spec`);
   await expect(documentEditor(page)).toContainText(text);
   await expect(connectedDot(page)).toHaveText("connected");
-  await mountedEditorHandle(page, artifactId);
+  await mountedEditorHandle(page);
   return { context, page, process: target, transport };
 }
 
@@ -143,21 +142,18 @@ function expectNoServerClose(page: OnePage, what: string): void {
 
 /** The type of the block whose id is `blockId` in `page`'s mounted editor, if it holds one, and
  *  the type of its parent. */
-function blockIn(page: Page, artifactId: string, blockId: string | null) {
-  return page.evaluate(
-    ({ id, blockId }) => {
-      const handle = window.__dispatchEditorHandles?.get(id);
-      if (handle === undefined) return undefined;
-      const { doc } = handle.view.state;
-      let found: { type: string; parent: string } | undefined;
-      doc.descendants((node, position) => {
-        if (node.attrs.blockId !== blockId) return;
-        found = { parent: doc.resolve(position).parent.type.name, type: node.type.name };
-      });
-      return found;
-    },
-    { blockId, id: artifactId }
-  );
+function blockIn(page: Page, blockId: string | null) {
+  return documentEditor(page).evaluate((dom, blockId) => {
+    const handle = window.__dispatchEditorHandles?.get(dom);
+    if (handle === undefined) return undefined;
+    const { doc } = handle.view.state;
+    let found: { type: string; parent: string } | undefined;
+    doc.descendants((node, position) => {
+      if (node.attrs.blockId !== blockId) return;
+      found = { parent: doc.resolve(position).parent.type.name, type: node.type.name };
+    });
+    return found;
+  }, blockId);
 }
 
 /** The element of `tree` whose `blockId` is `blockId`, with the name of its parent. */
@@ -200,8 +196,8 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
   );
   const id = issue.primary_artifact_id;
   const body = `Edit the ${kind} body.`;
-  const a = await openOn(browser, "a", issue.key, id, body, { clock: true });
-  const b = await openOn(browser, "b", issue.key, id, body, { clock: true });
+  const a = await openOn(browser, "a", issue.key, body, { clock: true });
+  const b = await openOn(browser, "b", issue.key, body, { clock: true });
   const ran: string[] = [];
   try {
     const edit = async (
@@ -299,7 +295,7 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
     // No menu offers a typed block, so the block is inserted by the mounted editor's own retype
     // command, which keeps the paragraph's id on the block it becomes.
     if (kind !== "plain" && editorCreates(kind)) {
-      const handle = await mountedEditorHandle(a.page, id);
+      const handle = await mountedEditorHandle(a.page);
       let blockId: string | null = null;
       await edit(
         "insert-block",
@@ -315,7 +311,7 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
           );
           expect(retyped, `retypeBlock(${kind}) ran`).toBe(true);
         },
-        () => expect.poll(async () => (await blockIn(b.page, id, blockId))?.type).toBe(kind),
+        () => expect.poll(async () => (await blockIn(b.page, blockId))?.type).toBe(kind),
         () =>
           expect
             .poll(
@@ -338,7 +334,7 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
           );
           await b.page.keyboard.press("Backspace");
         },
-        () => expect.poll(async () => blockIn(a.page, id, blockId)).toBeUndefined(),
+        () => expect.poll(async () => blockIn(a.page, blockId)).toBeUndefined(),
         () =>
           expect
             .poll(async () => (blockId === null ? "none" : await storedBlock(id, blockId)), {
@@ -351,7 +347,7 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
         b,
         a,
         () => b.page.keyboard.press("ControlOrMeta+z"),
-        () => expect.poll(async () => (await blockIn(a.page, id, blockId))?.type).toBe(kind),
+        () => expect.poll(async () => (await blockIn(a.page, blockId))?.type).toBe(kind),
         () =>
           expect
             .poll(
@@ -481,8 +477,8 @@ async function deletions(
     title: `Two body-row deletions on ${placement.join(" and ")}`,
   });
   const id = issue.primary_artifact_id;
-  const first = await openOn(browser, placement[0], issue.key, id, "Left");
-  const second = await openOn(browser, placement[1], issue.key, id, "Left");
+  const first = await openOn(browser, placement[0], issue.key, "Left");
+  const second = await openOn(browser, placement[1], issue.key, "Left");
   try {
     // The base: the corpus table's one body row, and a second the editor's own table menu adds.
     await placeCaret(first.page, "after", "a");
@@ -521,7 +517,7 @@ async function deletions(
         .poll(
           async () =>
             JSON.stringify(
-              [...(await editorMemory(page.page, id)).state].sort(([left], [right]) => left - right)
+              [...(await editorMemory(page.page)).state].sort(([left], [right]) => left - right)
             ),
           { message: `the page on ${page.process} holds the base`, timeout: 30_000 }
         )
@@ -531,23 +527,18 @@ async function deletions(
       page.transport.holdClientFrames((frame) => frame.sync === "update" || frame.sync === "step2");
     }
     const deleteRow = (page: OnePage, index: number) =>
-      page.page.evaluate(
-        ({ artifactId, index }) => {
-          const handle = window.__dispatchEditorHandles?.get(artifactId);
-          const state = handle?.view.state as unknown as
-            | Record<string, { doc: Y.Doc; type: Y.XmlFragment } | undefined>
-            | undefined;
-          const sync = state?.["y-sync$"];
-          const table = sync?.type
-            .toArray()
-            .find((node) => (node as Y.XmlElement).nodeName === "table") as
-            | Y.XmlElement
-            | undefined;
-          if (sync === undefined || table === undefined) throw new Error("no table in the editor");
-          sync.doc.transact(() => table.delete(index, 1));
-        },
-        { artifactId: id, index }
-      );
+      documentEditor(page.page).evaluate((dom, index) => {
+        const handle = window.__dispatchEditorHandles?.get(dom);
+        const state = handle?.view.state as unknown as
+          | Record<string, { doc: Y.Doc; type: Y.XmlFragment } | undefined>
+          | undefined;
+        const sync = state?.["y-sync$"];
+        const table = sync?.type
+          .toArray()
+          .find((node) => (node as Y.XmlElement).nodeName === "table") as Y.XmlElement | undefined;
+        if (sync === undefined || table === undefined) throw new Error("no table in the editor");
+        sync.doc.transact(() => table.delete(index, 1));
+      }, index);
     await deleteRow(first, 1);
     await deleteRow(second, 2);
     const heldDeletion = async (page: OnePage) => {
@@ -781,23 +772,23 @@ test("the mounted editor's retype of a paragraph inside an ask into a callout is
   });
   const id = issue.primary_artifact_id;
   const body = "Edit the ask body.";
-  const a = await openOn(browser, "a", issue.key, id, body);
-  const b = await openOn(browser, "b", issue.key, id, body);
+  const a = await openOn(browser, "a", issue.key, body);
+  const b = await openOn(browser, "b", issue.key, body);
   try {
-    const handle = await mountedEditorHandle(a.page, id);
+    const handle = await mountedEditorHandle(a.page);
     await placeCaret(a.page, "after", body);
     // placeCaret waited for the selection to land, so one read of its block id is final.
     const blockId = await handle.evaluate((mounted) => mounted.blockIdAtSelection());
     expect(blockId, "the caret stands in the ask's paragraph").not.toBeNull();
     if (blockId === null) return;
-    expect(await blockIn(a.page, id, blockId)).toEqual({ parent: "ask", type: "paragraph" });
+    expect(await blockIn(a.page, blockId)).toEqual({ parent: "ask", type: "paragraph" });
     const after = lastFrameIndex(a.transport);
     const retyped = await handle.evaluate(
       (mounted, blockId) => mounted.retypeBlock(blockId, "callout"),
       blockId
     );
     expect(retyped, "retypeBlock(callout) ran").toBe(true);
-    expect(await blockIn(a.page, id, blockId)).toEqual({ parent: "doc", type: "callout" });
+    expect(await blockIn(a.page, blockId)).toEqual({ parent: "doc", type: "callout" });
     // The page's own update goes out before the server is read.
     await expect
       .poll(
@@ -815,9 +806,7 @@ test("the mounted editor's retype of a paragraph inside an ask into a callout is
         timeout: 30_000,
       })
       .toEqual({ name: "callout", parent: "doc" });
-    await expect
-      .poll(() => blockIn(b.page, id, blockId))
-      .toEqual({ parent: "doc", type: "callout" });
+    await expect.poll(() => blockIn(b.page, blockId)).toEqual({ parent: "doc", type: "callout" });
     expectNoServerClose(a, "the retype");
     expectNoServerClose(b, "the retype");
     await attachFrames(testInfo, "retype", a.transport);
@@ -838,7 +827,7 @@ test("a stored document outside the schema loads on the other process, and the p
     title: "A stored document outside the schema",
   });
   const id = issue.primary_artifact_id;
-  const repairing = await openOn(browser, "a", issue.key, id, "Edit the plain body.");
+  const repairing = await openOn(browser, "a", issue.key, "Edit the plain body.");
   try {
     const after = lastFrameIndex(repairing.transport);
     repairing.transport.holdClientFrames(
@@ -918,8 +907,8 @@ test("a stored document outside the schema loads on the other process, and the p
 
 /** Types `words` after `quote` in `page`'s editor and answers the clocks of the page's client the
  *  typing took. */
-async function typeAfter(page: OnePage, artifactId: string, quote: string, words: string) {
-  const before = await editorMemory(page.page, artifactId);
+async function typeAfter(page: OnePage, quote: string, words: string) {
+  const before = await editorMemory(page.page);
   const from = before.state.get(before.clientID) ?? 0;
   await placeCaret(page.page, "after", quote);
   await page.page.keyboard.type(words);
@@ -927,7 +916,7 @@ async function typeAfter(page: OnePage, artifactId: string, quote: string, words
   await expect
     .poll(
       async () => {
-        const memory = await editorMemory(page.page, artifactId);
+        const memory = await editorMemory(page.page);
         const to = memory.state.get(memory.clientID) ?? 0;
         range = { client: memory.clientID, from, to };
         return to - from;
@@ -983,9 +972,9 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
     title: "Reconnect to a behind room",
   });
   const id = issue.primary_artifact_id;
-  const author = await openOn(browser, "a", issue.key, id, "Edit the plain body.");
+  const author = await openOn(browser, "a", issue.key, "Edit the plain body.");
   // A page on B keeps B's room resident, behind what A holds unstored.
-  const observer = await openOn(browser, "b", issue.key, id, "Edit the plain body.");
+  const observer = await openOn(browser, "b", issue.key, "Edit the plain body.");
   try {
     // P reaches no process before the page moves: its frames on A's socket are held, so B's
     // room, which the observer keeps resident, lacks an edit the page holds. A persistence hold
@@ -997,7 +986,7 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
     author.transport.holdClientFrames(
       (frame) => frame.socket === before && frame.sync === "update"
     );
-    const p = await typeAfter(author, id, "Insertion slot.", " P-edit");
+    const p = await typeAfter(author, "Insertion slot.", " P-edit");
     // From here what carries P, and the reconnect's SyncStep2, are held; U goes out.
     author.transport.holdClientFrames((frame) =>
       frame.sync === "step2"
@@ -1043,7 +1032,7 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
       .toBe(true);
 
     // U builds on P, and reaches B first.
-    const u = await typeAfter(author, id, "P-edit", " U-edit");
+    const u = await typeAfter(author, "P-edit", " U-edit");
     let uFrame: DocumentFrame | undefined;
     await expect
       .poll(
@@ -1119,18 +1108,18 @@ test("reconnect after an unstored relay: a page that holds a relayed edit A neve
     title: "Reconnect after an unstored relay",
   });
   const id = issue.primary_artifact_id;
-  const author = await openOn(browser, "a", issue.key, id, "Edit the plain body.");
-  const receiver = await openOn(browser, "a", issue.key, id, "Edit the plain body.");
+  const author = await openOn(browser, "a", issue.key, "Edit the plain body.");
+  const receiver = await openOn(browser, "a", issue.key, "Edit the plain body.");
   try {
     await holdPersistenceOn("a", id, 120);
-    const p = await typeAfter(author, id, "Insertion slot.", " P-edit");
+    const p = await typeAfter(author, "Insertion slot.", " P-edit");
     await expect(documentEditor(receiver.page)).toContainText("Insertion slot. P-edit");
     expect(
       receiver.transport.serverFrames().some((frame) => carriesClocks(frame, p)),
       "A relayed P to the other page"
     ).toBe(true);
     expect(await textOn("b", id, "stored"), "P is not stored").not.toContain("P-edit");
-    const u = await typeAfter(receiver, id, "P-edit", " U-edit");
+    const u = await typeAfter(receiver, "P-edit", " U-edit");
     await expect(documentEditor(author.page)).toContainText("P-edit U-edit");
     expect(await textOn("b", id, "stored"), "U is not stored").not.toContain("U-edit");
 
@@ -1179,7 +1168,7 @@ test("reconnect after an unstored relay: a page that holds a relayed edit A neve
     // A starts again, and loads both edits from the store.
     await startProcess("a");
     expect(await textOn("a", id, "stored")).toContain("P-edit U-edit");
-    const onA = await openOn(browser, "a", issue.key, id, "Insertion slot. P-edit U-edit");
+    const onA = await openOn(browser, "a", issue.key, "Insertion slot. P-edit U-edit");
     await onA.context.close();
     await expectNothingRefused([author, receiver], "after the kill");
     for (const page of [author, receiver]) {
@@ -1210,7 +1199,7 @@ test("typing while a reconnect's SyncStep2 is held: the dependent edit goes out,
     title: "Typing while SyncStep2 is held",
   });
   const id = issue.primary_artifact_id;
-  const page = await openOn(browser, "a", issue.key, id, "Edit the plain body.");
+  const page = await openOn(browser, "a", issue.key, "Edit the plain body.");
   try {
     // The reconnect's frames are held from before the sever: P, typed offline, goes out on the
     // reconnect in Update frames of its own (the provider's queue, or the held socket the page
@@ -1222,7 +1211,7 @@ test("typing while a reconnect's SyncStep2 is held: the dependent edit goes out,
     );
     page.transport.hold();
     await page.transport.sever();
-    const p = await typeAfter(page, id, "Insertion slot.", " P-edit");
+    const p = await typeAfter(page, "Insertion slot.", " P-edit");
     await expect
       .poll(() => pendingRanges(page, id, [p]), { message: "P waits in the browser's store" })
       .toEqual([true]);
@@ -1244,7 +1233,7 @@ test("typing while a reconnect's SyncStep2 is held: the dependent edit goes out,
         { message: "the reconnect's SyncStep2 carries P, held" }
       )
       .toBe(true);
-    const u = await typeAfter(page, id, "P-edit", " U-edit");
+    const u = await typeAfter(page, "P-edit", " U-edit");
     await expect
       .poll(
         () =>

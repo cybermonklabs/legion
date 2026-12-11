@@ -324,7 +324,7 @@ async function holdsWhatTheServerKept(
   await expect
     .poll(
       async () => {
-        const memory = await editorMemory(page, artifactId).catch(() => undefined);
+        const memory = await editorMemory(page).catch(() => undefined);
         if (memory === undefined) return "no editor is mounted";
         const held = dropped.filter((row) => memoryHolds(memory, row.range));
         const missing = kept.filter((row) => !memoryHolds(memory, row.range));
@@ -353,8 +353,7 @@ async function holdsWhatTheServerKept(
         const { live } = await yjsStateOn("a", artifactId);
         return live === null
           ? "no room"
-          : JSON.stringify(await editorParagraphs(page, artifactId)) ===
-              JSON.stringify(paragraphTexts(live));
+          : JSON.stringify(await editorParagraphs(page)) === JSON.stringify(paragraphTexts(live));
       },
       { message: "the page shows what Dispatch A's room holds", timeout: 30_000 }
     )
@@ -368,7 +367,7 @@ async function holdsWhatTheServerKept(
       `the page sent nothing of ${JSON.stringify(row.range)} in ${QUIET_MS / 1000} s`
     ).toEqual({ step2: 0, update: 0 });
   }
-  const afterQuiet = await editorMemory(page, artifactId);
+  const afterQuiet = await editorMemory(page);
   for (const row of dropped) expect(memoryHolds(afterQuiet, row.range)).toBe(false);
   const storedAfter = await pendingEditRows(page, artifactId);
   for (const row of dropped) {
@@ -627,14 +626,14 @@ test("a second tab restores the first tab's stored refused row, sends it once, d
     await expect
       .poll(
         () =>
-          editorMemory(first.page, document.id).then(
+          editorMemory(first.page).then(
             () => true,
             () => false
           ),
         { message: "the first tab's editor is mounted" }
       )
       .toBe(true);
-    const before = await editorMemory(first.page, document.id);
+    const before = await editorMemory(first.page);
     const client = before.clientID;
     const from = before.state.get(client) ?? 0;
     // The first tab's own update stays unsent: its frame is held, its row stored. Its editor
@@ -654,44 +653,41 @@ test("a second tab restores the first tab's stored refused row, sends it once, d
     // The first tab's editor takes the invalid update of case 1 into its document as an edit of
     // its own: the editor's schema draws no list in a requirement, so the edit is made on the
     // editor's Yjs document, which the page's pending sync records and its provider sends.
-    const to = await first.page.evaluate(
-      ({ id, text }) => {
-        const handle = window.__dispatchEditorHandles?.get(id);
-        const state = handle?.view.state as unknown as
-          | Record<string, { doc: Y.Doc; type: Y.XmlFragment } | undefined>
-          | undefined;
-        const sync = state?.["y-sync$"];
-        if (sync === undefined) throw new Error("no editor document");
-        const requirement = sync.type
-          .toArray()
-          .find((node) => (node as Y.XmlElement).nodeName === "requirement") as
-          | Y.XmlElement
-          | undefined;
-        const paragraph = requirement?.get(0) as Y.XmlElement | undefined;
-        const words = paragraph?.get(0) as Y.XmlText | undefined;
-        if (requirement === undefined || paragraph === undefined || words === undefined) {
-          throw new Error("the document holds no requirement paragraph");
-        }
-        // The page loads no yjs of the suite's: its own classes come from what its document holds.
-        const Element = paragraph.constructor as new (name: string) => Y.XmlElement;
-        const Text = words.constructor as new () => Y.XmlText;
-        sync.doc.transact(() => {
-          const list = new Element("bullet_list");
-          requirement.insert(requirement.length, [list]);
-          const item = new Element("list_item");
-          list.insert(0, [item]);
-          const line = new Element("paragraph");
-          item.insert(0, [line]);
-          const listed = new Text();
-          line.insert(0, [listed]);
-          listed.insert(0, text);
-        });
-        const structs = sync.doc.store.clients.get(sync.doc.clientID) ?? [];
-        const last = structs.at(-1);
-        return last === undefined ? 0 : last.id.clock + last.length;
-      },
-      { id: document.id, text: WORDS.listed }
-    );
+    const to = await documentEditor(first.page).evaluate((dom, text) => {
+      const handle = window.__dispatchEditorHandles?.get(dom);
+      const state = handle?.view.state as unknown as
+        | Record<string, { doc: Y.Doc; type: Y.XmlFragment } | undefined>
+        | undefined;
+      const sync = state?.["y-sync$"];
+      if (sync === undefined) throw new Error("no editor document");
+      const requirement = sync.type
+        .toArray()
+        .find((node) => (node as Y.XmlElement).nodeName === "requirement") as
+        | Y.XmlElement
+        | undefined;
+      const paragraph = requirement?.get(0) as Y.XmlElement | undefined;
+      const words = paragraph?.get(0) as Y.XmlText | undefined;
+      if (requirement === undefined || paragraph === undefined || words === undefined) {
+        throw new Error("the document holds no requirement paragraph");
+      }
+      // The page loads no yjs of the suite's: its own classes come from what its document holds.
+      const Element = paragraph.constructor as new (name: string) => Y.XmlElement;
+      const Text = words.constructor as new () => Y.XmlText;
+      sync.doc.transact(() => {
+        const list = new Element("bullet_list");
+        requirement.insert(requirement.length, [list]);
+        const item = new Element("list_item");
+        list.insert(0, [item]);
+        const line = new Element("paragraph");
+        item.insert(0, [line]);
+        const listed = new Text();
+        line.insert(0, [listed]);
+        listed.insert(0, text);
+      });
+      const structs = sync.doc.store.clients.get(sync.doc.clientID) ?? [];
+      const last = structs.at(-1);
+      return last === undefined ? 0 : last.id.clock + last.length;
+    }, WORDS.listed);
     const range = { client, from, to };
     await expect
       .poll(
@@ -771,7 +767,7 @@ test("a second tab restores the first tab's stored refused row, sends it once, d
     expect(second.transport.clientSendCounts(range).update, "the second tab sent it once").toBe(1);
     for (const tab of [first, second]) {
       expect(tab.transport.serverFrames().some((frame) => carriesClocks(frame, range))).toBe(false);
-      const memory = await editorMemory(tab.page, document.id);
+      const memory = await editorMemory(tab.page);
       expect(memoryHolds(memory, range), "the tab holds none of it").toBe(false);
     }
     expect(
@@ -928,7 +924,7 @@ test("a pending row the decoder cannot read (c-refuse's case 6) gets main's answ
       await expect
         .poll(
           async () => {
-            const memory = await editorMemory(page, document.id).catch(() => undefined);
+            const memory = await editorMemory(page).catch(() => undefined);
             return memory !== undefined && memoryHolds(memory, row.range);
           },
           { message: "the page's mounted editor keeps the row in its memory" }

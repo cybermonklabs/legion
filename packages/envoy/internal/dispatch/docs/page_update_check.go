@@ -129,12 +129,12 @@ func refusalLogFields(err error, client uint64) (block, typ, inserted, rule stri
 // attempts. Each client's suffix from its first dropped clock can never integrate again, because a
 // Yjs client's later clocks wait for that one.
 func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) {
-	if !s.addUnlessStopping(&s.refusalWG) {
+	if !s.admit(&s.refusals) {
 		return
 	}
 	items = slices.Clone(items)
 	go func() {
-		defer s.refusalWG.Done()
+		defer s.refusals.Done()
 		won, err := s.persistence.pgVersioned().RefuseGuarded(context.Background(), room, items, cause)
 		if err != nil {
 			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))

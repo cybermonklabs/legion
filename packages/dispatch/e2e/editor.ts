@@ -12,7 +12,6 @@ import {
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Ask } from "../web/src/api/types";
 import type { EditorHandle } from "../web/src/features/doc/editor";
-import type { TestEditorHandleCallback } from "../web/src/features/doc/test-editor-handle";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
 import {
@@ -440,49 +439,32 @@ export function openDocumentSockets(page: Page): () => number {
   return () => open;
 }
 
-/** Has `page` hand this suite each document page's mounted editor (`ProofDocument`'s
- *  `registerTestEditorHandle`), by its document's id: the callback the page's code calls is
- *  installed before each load, and a page without it hands its editor to nothing. A mount's
- *  teardown takes back its own editor only, so the teardown of an editor a refusal replaced
- *  leaves the editor that replaced it. Install it before the page's first navigation. */
+/** Has `page` keep each editor it builds where this suite reads it: an init script installs the
+ *  map before each load, and the page's code (`createEditor`) hands each editor it builds to it,
+ *  keyed by the editor's root element. A row reads the page's live editor through
+ *  `documentEditor(page)`. A page without the map hands its editors to nothing. Install it before
+ *  the page's first navigation. */
 export async function exposeEditorHandles(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const handles = new Map<string, EditorHandle>();
-    const take: TestEditorHandleCallback = (artifactId, handle) => {
-      handles.set(artifactId, handle);
-      return () => {
-        if (handles.get(artifactId) === handle) handles.delete(artifactId);
-      };
-    };
-    window.__dispatchEditorHandles = handles;
-    window.__dispatchOnEditorHandle = take;
+    window.__dispatchEditorHandles = new WeakMap();
   });
 }
 
-declare global {
-  interface Window {
-    /** The mounted editors `exposeEditorHandles` took, by document id; the page's own code sets
-     *  nothing here. */
-    __dispatchEditorHandles?: Map<string, EditorHandle>;
-  }
-}
-
-/** The editor mounted now for document `artifactId` on a page `exposeEditorHandles` set up,
- *  once there is one: the handle of the page's own editor, whose commands (`retypeBlock`,
- *  `blockMenuItems` and the rest) a row runs with `evaluate`. An admission after a refusal mounts
- *  another editor, which a row takes by calling this again. */
-export async function mountedEditorHandle(
-  page: Page,
-  artifactId: string
-): Promise<JSHandle<EditorHandle>> {
+/** The editor mounted now on a page `exposeEditorHandles` set up, once there is one: the handle of
+ *  the page's own editor, whose commands (`retypeBlock`, `blockMenuItems` and the rest) a row runs
+ *  with `evaluate`. After a refusal the page mounts another editor, which a row takes by calling
+ *  this again: `documentEditor(page)` resolves the editor mounted now. */
+export async function mountedEditorHandle(page: Page): Promise<JSHandle<EditorHandle>> {
   await expect
-    .poll(() => page.evaluate((id) => window.__dispatchEditorHandles?.has(id) === true, artifactId))
+    .poll(() =>
+      documentEditor(page).evaluate((dom) => window.__dispatchEditorHandles?.has(dom) === true)
+    )
     .toBe(true);
-  return page.evaluateHandle((id) => {
-    const handle = window.__dispatchEditorHandles?.get(id);
-    if (handle === undefined) throw new Error(`no editor is mounted for document ${id}`);
+  return documentEditor(page).evaluateHandle((dom) => {
+    const handle = window.__dispatchEditorHandles?.get(dom);
+    if (handle === undefined) throw new Error("the page's document editor has no handle");
     return handle;
-  }, artifactId);
+  });
 }
 
 /** A row of the browser's store of unsent document edits (`dispatch-pending-edits`,
@@ -602,10 +584,10 @@ export async function pendingEditRows(page: Page, artifactId: string): Promise<P
   }));
 }
 
-/** What the mounted editor of document `artifactId` holds in its Yjs document, its memory of the
- *  document: each client's next clock, the structs and deletions it parks (each a Yjs v2 update,
- *  or null), and its own client id. It reads the editor's sync plugin state (`y-sync$`), whose
- *  `doc` is the connection's document. */
+/** What the page's mounted editor holds in its Yjs document, its memory of the document: each
+ *  client's next clock, the structs and deletions it parks (each a Yjs v2 update, or null), and its
+ *  own client id. It reads the editor's sync plugin state (`y-sync$`), whose `doc` is the
+ *  connection's document. */
 export interface EditorMemory {
   readonly clientID: number;
   readonly state: ReadonlyMap<number, number>;
@@ -613,10 +595,10 @@ export interface EditorMemory {
   readonly pendingDeletes: Uint8Array | null;
 }
 
-export async function editorMemory(page: Page, artifactId: string): Promise<EditorMemory> {
-  const read = await page.evaluate((id) => {
-    const handle = window.__dispatchEditorHandles?.get(id);
-    if (handle === undefined) throw new Error(`no editor is mounted for document ${id}`);
+export async function editorMemory(page: Page): Promise<EditorMemory> {
+  const read = await documentEditor(page).evaluate((dom) => {
+    const handle = window.__dispatchEditorHandles?.get(dom);
+    if (handle === undefined) throw new Error("the page's document editor has no handle");
     // EditorState keeps each plugin's state under its key, which its type does not name: the
     // sync plugin's is `y-sync$`, whose `doc` is the connection's document.
     const pluginStates = handle.view.state as unknown as Record<
@@ -624,7 +606,7 @@ export async function editorMemory(page: Page, artifactId: string): Promise<Edit
       { doc?: Y.Doc } | undefined
     >;
     const doc = pluginStates["y-sync$"]?.doc;
-    if (doc === undefined) throw new Error(`the editor of ${id} holds no Yjs document`);
+    if (doc === undefined) throw new Error("the page's document editor holds no Yjs document");
     const encoded = (bytes: Uint8Array | null | undefined) => {
       if (bytes === null || bytes === undefined) return null;
       let binary = "";
@@ -640,7 +622,7 @@ export async function editorMemory(page: Page, artifactId: string): Promise<Edit
         return [client, last === undefined ? 0 : last.id.clock + last.length];
       }),
     };
-  }, artifactId);
+  });
   const bytes = (text: string | null) =>
     text === null ? null : Uint8Array.from(Buffer.from(text, "base64"));
   return {

@@ -89,7 +89,7 @@ test("the mounted editor's update frames for each typed kind and plain blocks", 
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(editor).toContainText(body);
     await expect(connectedDot(page)).toHaveText("connected");
-    const handle = await mountedEditorHandle(page, artifactId);
+    const handle = await mountedEditorHandle(page);
 
     /** The node type of the block whose id is `id` in the mounted editor, if it holds one. */
     const blockType = (id: string | null) =>
