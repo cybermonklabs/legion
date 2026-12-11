@@ -37,21 +37,30 @@ func exportDB(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	return st, pool
 }
 
-// activeGeneration is the generation the registry names active.
+// activeGeneration is the generation the registry names active, read as the fixture's
+// administrator (storetest.AdminPool): the registry is the migration role's alone, and st's
+// serving login reads no row of it.
 func activeGeneration(t *testing.T, st *store.Store) audit.SourceGeneration {
 	t.Helper()
 	var active uuid.UUID
-	if err := st.Pool.QueryRow(context.Background(), `select active from audit_generation_registry`).Scan(&active); err != nil {
+	if err := storetest.AdminPool(t, st.Pool).QueryRow(context.Background(), `select active from audit_generation_registry`).Scan(&active); err != nil {
 		t.Fatal(err)
 	}
 	return audit.SourceGeneration(active)
 }
 
-// rotate makes a fresh generation active and answers it.
+// rotate makes a fresh generation active and answers it, as `envoy-broker audit-generation rotate`
+// does: as the migration role, on the fixture's migration login (storetest.MigrationURL,
+// store.OpenPreparedMigrations), never on st's serving one.
 func rotate(t *testing.T, st *store.Store) audit.SourceGeneration {
 	t.Helper()
+	migration, err := store.OpenPreparedMigrations(context.Background(), storetest.MigrationURL(t, st.Pool.Config().ConnString()))
+	if err != nil {
+		t.Fatalf("open the fixture's migration login: %v", err)
+	}
+	defer migration.Close()
 	fresh := uuid.New()
-	if rotation, err := store.RotateAuditGeneration(context.Background(), st, fresh); err != nil || rotation.Result != store.Rotated {
+	if rotation, err := migration.RotateAuditGeneration(context.Background(), fresh); err != nil || rotation.Result != store.Rotated {
 		t.Fatalf("rotate: %+v, %v", rotation, err)
 	}
 	return audit.SourceGeneration(fresh)
@@ -538,12 +547,14 @@ func TestAReleaseSucceedsWhileTheBucketRefusesWrites(t *testing.T) {
 // copyRows writes rows into generation with the given transaction ids and audit ids, as a move's
 // restore writes the rows it copies from another history, whose transaction counter ran ahead of
 // this database's. It is one of store/audit_writer_test.go's listed fixtures: nothing but a
-// restore writes those columns, and AppendAudit takes this database's own transaction id.
+// restore writes those columns, and AppendAudit takes this database's own transaction id. The
+// restore is the fixture administrator's (storetest.AdminPool), never st's serving login.
 func copyRows(t *testing.T, st *store.Store, generation audit.SourceGeneration, ids []int64, xacts []uint64) {
 	t.Helper()
+	admin := storetest.AdminPool(t, st.Pool)
 	for i := range ids {
 		detail := `{"credential_id":"copied-` + strconv.FormatInt(ids[i], 10) + `"}`
-		if _, err := st.Pool.Exec(context.Background(),
+		if _, err := admin.Exec(context.Background(),
 			`insert into audit (id, at, kind, actor, detail, facts, xact_id, source_generation)
 			 values ($1, $2, 'grant.used', 'launcher:copied', $3::jsonb, '{}'::jsonb, $4::text::xid8, $5)`,
 			ids[i], time.Now().UTC(), detail, strconv.FormatUint(xacts[i], 10), [16]byte(generation)); err != nil {
@@ -781,7 +792,8 @@ func TestCommittedBacklogLagIncludesRowsBehindXmin(t *testing.T) {
 }
 
 // setCursor writes c as its generation's committed cursor, as a restore of the progress table
-// leaves it, outside the exporter.
+// leaves it, outside the exporter: as the fixture administrator (storetest.AdminPool), never st's
+// serving login.
 func setCursor(t *testing.T, st *store.Store, c audit.Cursor) {
 	t.Helper()
 	var xact *string
@@ -790,7 +802,7 @@ func setCursor(t *testing.T, st *store.Store, c audit.Cursor) {
 		text := strconv.FormatUint(c.XactID, 10)
 		phase, xact = "xid", &text
 	}
-	if _, err := st.Pool.Exec(context.Background(), `update audit_export_cursor set phase = $2, xact_id = $3::text::xid8, last_id = $4 where source_generation = $1`,
+	if _, err := storetest.AdminPool(t, st.Pool).Exec(context.Background(), `update audit_export_cursor set phase = $2, xact_id = $3::text::xid8, last_id = $4 where source_generation = $1`,
 		uuid.UUID(c.Generation), phase, xact, c.AuditID); err != nil {
 		t.Fatal(err)
 	}

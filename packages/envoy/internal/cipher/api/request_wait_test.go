@@ -498,15 +498,17 @@ func (ts *testServer) counted(t *testing.T, labels string) int {
 	})
 }
 
-// lockHeld takes ACCESS EXCLUSIVE on table, in this test's own schema, in a transaction on a pooled
-// connection of its own, and holds it until release or the test's end, whichever comes first. It
-// answers the transaction, which storetest.AwaitLockWaiters reads the backends queued behind, and
-// release. The release is also a cleanup, registered after the server's, so it runs before the
-// server closes, which waits for the handlers the lock holds, and before the store's pool is
-// closed, which would otherwise wait on the lock's connection for as long as the test binary lives.
+// lockHeld takes ACCESS EXCLUSIVE on table, in this test's own schema, in a transaction on a
+// fixture administrator pool of its own (storetest.AdminPool): the lock is the test's, which the
+// broker's restricted serving login may not take on every table, and ts.Store stays on that
+// login. It holds the lock until release or the test's end, whichever comes first. It answers the
+// transaction, which storetest.AwaitLockWaiters reads the backends queued behind, and release.
+// The release is also a cleanup, registered after the server's and the pool's, so it runs before
+// the server closes, which waits for the handlers the lock holds, and before the pool is closed,
+// which would otherwise wait on the lock's connection for as long as the test binary lives.
 func (ts *testServer) lockHeld(t *testing.T, table string) (holder pgx.Tx, release func()) {
 	t.Helper()
-	tx, err := ts.Store.Pool.Begin(testwait.Context(t))
+	tx, err := storetest.AdminPool(t, ts.Store.Pool).Begin(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("begin the lock of the %s table: %v", table, err)
 	}

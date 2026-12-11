@@ -240,8 +240,8 @@ An ambiguous acquisition or failed unlock discards that backend instead of retur
 The eight deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
 the storetest template still uses blocking `Hold` on the server's `postgres` database.
 
-The audit expansion (`20261206180444_audit_expansion`) is transactional, so serving boot applies
-it: each new audit row records its frozen facts (`facts`, the grant log's join at the moment the
+`envoy-broker migrate` applies the audit expansion (`20261206180444_audit_expansion`) in one
+transaction: each new audit row records its frozen facts (`facts`, the grant log's join at the moment the
 row is appended; NULL on a row an older broker wrote), its transaction (`xact_id`) and its source
 generation, and `at` is read only after the row's transaction holds its id.
 It adds the generation registry, each generation's export progress and the append-only
@@ -264,9 +264,9 @@ row whose own `facts` is SQL NULL, the row an older broker wrote, in every sourc
 the rows the previous release appends after the expansion, which hold a transaction id, are
 among them, and a row whose `facts` holds the empty object or anything else is not.
 It takes no argument, reads only `BROKER_DATABASE_URL` and its existing database sign-in inputs,
-binds no listener, applies no migration and switches to no other role.
-It runs as the login the migration job supplies, whose grants decide what it may write, on the
-Store's work pool.
+binds no listener and applies no migration.
+It validates the prepared migration LOGIN, selects `cipher_migrate` on its dedicated execution
+connections, and runs on that Store's work pool.
 It first refuses a database whose `broker_schema_migrations` does not record this build's
 migrations, with none pending.
 Each batch is one REPEATABLE READ transaction with a five-second `lock_timeout`.
