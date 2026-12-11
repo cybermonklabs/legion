@@ -1228,8 +1228,8 @@ type stepClaimant struct {
 	bootToken string
 	prompts   chan shimwire.Prompt
 	mu        sync.Mutex
-	// model is the model the agent's answers name, `<provider>/<model>`: stepRecordsModel until
-	// its test gives the agent another.
+	// model is the model the agent's answers name: the launch's model, or stepRecordsModel
+	// when the launch names none, until its test gives the agent another.
 	model string
 	// sh is the shim's connection to the daemon now running, which a restart replaces.
 	sh *shim
@@ -1242,8 +1242,8 @@ type stepClaimant struct {
 	// oldest first.
 	alone      []string
 	aloneTurns aloneTurnQueue
-	// setModel is the launch's set model, which each read of its totals reports. It is
-	// stepRecordsModel at creation, and serve reads it under mu.
+	// setModel is the launch's set model, which each read of its totals reports. It starts with
+	// the launch's model, or stepRecordsModel when none is named. serve reads it under mu.
 	setModel string
 	// counts, outsideForm and overflowed are the launch's calls, counted by the shim's rule
 	// (count). read numbers the reads answered and the final totals. mu guards all four, and
@@ -1309,8 +1309,12 @@ func (r *stepRecordsRig) claimantOf(issue string, agent claim.Agent, role claim.
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: r.key, role: role, session: "ses_" + string(agent) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
-		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+	model := launch.Model
+	if model == "" {
+		model = stepRecordsModel
+	}
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: r.key, role: role, session: "ses_" + string(agent) + "_" + randomSuffix(t)[:6], model: model,
+		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1766,13 +1770,16 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	}
 }
 
-// answer is the agent's model (c.model, `<provider>/<model>`) answering, which Oh My Pi's
-// message_end names as message.provider and message.model. It counts the call first, as the shim
-// counts each frame before the daemon reads it.
+// answer is the agent's model (c.model) answering, which Oh My Pi's message_end names as
+// message.provider and message.model. A model that names no provider is message.model alone.
+// It counts the call first, as the shim counts each frame before the daemon reads it.
 func (c *stepClaimant) answer() {
 	t := c.r.t
 	t.Helper()
-	provider, model, _ := strings.Cut(c.model, "/")
+	provider, model, named := strings.Cut(c.model, "/")
+	if !named {
+		provider, model = "", c.model
+	}
 	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "provider": provider, "model": model}})
 	if err != nil {
 		t.Fatal(err)
