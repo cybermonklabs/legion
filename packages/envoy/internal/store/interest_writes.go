@@ -195,9 +195,7 @@ func (r *Registry) Upsert(item Interest, topics []string) (Interest, error) {
 // shortens a paused session's grace where the listener knows the heartbeat, and where it knows
 // none Reap stops a row with subscriptions to keep rather than delete it. A changed row is
 // written, and so is a record it cannot decode; any other failed read refuses the write
-// (mergeForUpsert). The session row is written on every heartbeat, by either path
-// (session.SessionRegistry.PutWithin, PutAt): its bucket's MaxAge is the liveness clock, and NATS
-// connect notices ($SYS) are not available to replace it.
+// (mergeForUpsert).
 //
 // It reads the claim of each controller notice lane's role itself (controllerLaneRoles), and a
 // read that did not answer refuses the write. A caller that already read those claims to decide
