@@ -614,7 +614,7 @@ function withFenceLines(tree: DisplayTree, markdown: string): DisplayTree {
 // is held to (`TestParseMatchesMilkdownForFixtures`); a typed block in it is read as the
 // stored-text parse reads one.
 test("each task form fixture's stored reading holds the server's words", () => {
-  expect(TASK_FORM_READINGS.length, "the task form's fixtures in the table").toBe(62);
+  expect(TASK_FORM_READINGS.length, "the task form's fixtures in the table").toBe(63);
   for (const { name, markdown, pm_json } of TASK_FORM_READINGS) {
     const server = withFenceLines(pm_json, markdown);
     expect(wordsOfText(markdown), name).toBe(collapsed(wordsOf(server)));
