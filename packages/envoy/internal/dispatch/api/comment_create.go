@@ -758,10 +758,10 @@ func (s *server) resolveCommentDeliveries(
 // comment's mentions whatever the comment's thread or anchor: the issue's claimant is a session
 // (the outbox's addClaimantRoute), the ask the comment replies to by askID has a follower
 // (addFollowerRoutes), or the issue's primary document credits a session
-// (addPrimaryDocumentAuthors, which reads the credits through the outbox's documentCreditsSQL
-// and sessionCreditSQL; the query below reads them the same way). Like the route, these are read
-// before the transaction and not rechecked under the lock: the outbox reads them again when it
-// publishes in any case.
+// (addPrimaryDocumentAuthors, which reads the credits through threadreach.DocumentCreditsSQL and
+// threadreach.SessionCreditSQL; the query below reads them the same way). Like the route, these
+// are read before the transaction and not rechecked under the lock: the outbox reads them again
+// when it publishes in any case.
 func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *string) (commentRoute, bool, error) {
 	if owner.IssueKey == nil {
 		return commentRoute{}, false, nil

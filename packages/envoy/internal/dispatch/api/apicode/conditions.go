@@ -121,6 +121,13 @@ var (
 	// NotThePlan is a plan review of a document that is not its issue's plan, or a plan an upload
 	// stored as a file or an image.
 	NotThePlan = Condition{"plan review of a document that is not the plan"}
+	// CommentInAskThread is a comment of an ask's thread on a route of a comment thread's
+	// followers, which an ask's thread has none of: the ask's are its own.
+	CommentInAskThread = Condition{"comment in an ask's thread"}
+	// ThreadWithoutRoot is a comment whose thread reaches no root comment within the replies a
+	// walk up the thread reads (threadreach.MaxDepth), on a route of a comment thread's
+	// followers, which name a thread by its root.
+	ThreadWithoutRoot = Condition{"comment thread without a root"}
 )
 
 // The conditions of the state the object a request's path names stands in.

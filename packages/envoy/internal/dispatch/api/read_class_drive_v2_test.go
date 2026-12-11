@@ -38,6 +38,7 @@ func init() {
 	copyRead("/block-schema", "/schema/blocks", "/block-schema")
 	copyRead("/ci-reconcile-passes", "/ci-reconcile/passes", "/ci-reconcile-passes")
 	copyRead("/comments/{id}", "/comments/{id}", "/comments/$comment?include=blocks")
+	copyRead("/comments/{id}/followers", "/comments/{id}/followers", "")
 	// The body read sends the blocks read's one statement (itemBlockRowsQueries), which joins
 	// comment_block_state.
 	copyRead("/comments/{id}/body", "/comments/{id}/blocks", "/comments/$comment/body")

@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -62,6 +63,15 @@ func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 		return model.Actor{}, model.Viewer{}, false
 	}
 	return actor.Recorded(), viewer, true
+}
+
+// viewerReadsProject is whether viewer reads what belongs to project: a viewer that sees every
+// project reads it, and so does one whose projects (access.Resolve's Sees) name it, as the read of
+// a search record's hit decides it (search_records_read.go). The reads that answer an item of a
+// project the caller does not read as one that does not exist ask it: GET /comments/{id}/followers
+// (listCommentThreadFollowers) and both versions of an issue's subscribers (readableIssue).
+func viewerReadsProject(viewer model.Viewer, project string) bool {
+	return viewer.All || slices.Contains(viewer.Sees, project)
 }
 
 // callerViewer is the projects the caller of a request a gate already admitted may read now

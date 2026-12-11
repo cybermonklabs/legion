@@ -444,8 +444,9 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 }
 
 // breakDocumentCredits makes every version of the document artifactID names list its authors as a
-// JSON string, which documentCreditsSQL's jsonb_array_elements refuses: every recipient query that
-// reads the document's credits then fails, as a query failing in the store does.
+// JSON string, which threadreach.DocumentCreditsSQL's jsonb_array_elements refuses: every
+// recipient query that reads the document's credits then fails, as a query failing in the store
+// does.
 func breakDocumentCredits(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),

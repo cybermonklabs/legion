@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sort"
@@ -98,11 +99,38 @@ func exactTopics(topics []string, base string) []string {
 	return exact
 }
 
+// listIssueSubscribers answers GET /api/v1/issues/{key}/subscribers: any credential that reads the
+// issue's project, an agent's that holds no person scope among them; an issue of a project the
+// caller does not read answers 404 NOT_FOUND, as one that does not exist (readableIssue).
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	key := r.PathValue("key")
+	if !s.readableIssue(w, r, key, errorf(apicode.NotFound, "no issue %s", key)) {
 		return
 	}
-	s.writeSubscribers(w, r, issueSubscriberBase(r.PathValue("key")))
+	s.writeSubscribers(w, r, issueSubscriberBase(key))
+}
+
+// readableIssue answers whether the issue key names exists and the caller of r reads its project
+// (viewerReadsProject), and where either fails writes missing: an issue of a project the caller
+// does not read answers exactly as one that does not exist. Both versions of an issue's
+// subscribers ask it, each with its own not-found.
+func (s *server) readableIssue(w http.ResponseWriter, r *http.Request, key string, missing error) bool {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
+		return false
+	}
+	var project string
+	err := s.deps.Store.Pool.QueryRow(r.Context(), `select project_key from issues where key = $1`, key).Scan(&project)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		s.writeHandlerError(w, r, fmt.Errorf("read the project of issue %s: %w", key, err))
+		return false
+	case viewerReadsProject(viewer, project):
+		return true
+	}
+	s.writeHandlerError(w, r, missing)
+	return false
 }
 
 func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {

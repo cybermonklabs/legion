@@ -21,7 +21,7 @@ import (
 // A session that wrote in the comment's own thread is no credit of that kind: the thread names
 // it, so it keeps the copy whatever the issue's claim is, and keeps it where the document it
 // wrote credits it too - the read marks such a session a member of the thread and the member
-// wins (commentRecipientsQuery, threadRecipient.fromThread).
+// wins (threadreach.RecipientsQuery, threadRecipient.fromThread).
 func TestAPersonsCommentOnASessionClaimedIssueObligesTheClaimantAlone(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}

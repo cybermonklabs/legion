@@ -902,16 +902,18 @@ var (
 	// file report.jsonl within the bound, a go test -json report.
 	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
 
-	// The refusals of PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, a session's
-	// follow or leave of a comment thread (thread_followers.go): routes a merge on main added
-	// after /api/v2's freeze, which await their /api/v2 routes
-	// (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until those routes land.
+	// The refusals of a comment thread's followers routes (thread_followers.go): the follow and
+	// the leave, PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, which await their
+	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), and the list, GET
+	// /comments/{id}/followers, which both versions serve.
 	//
-	// AskThread refuses a comment in an ask's thread, which is the ask's to follow.
-	AskThread = v1Only("ASK_THREAD", http.StatusConflict)
+	// AskThread refuses a comment in an ask's thread, which is the ask's to follow and whose
+	// followers the ask's routes list.
+	AskThread = both("ASK_THREAD", http.StatusConflict)
 	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
-	// outbox walks up (maxThreadFollowDepth), which /api/v1 answers under the comment's code at 409.
-	ThreadRootless = v1Only("INVALID_COMMENT", http.StatusConflict)
+	// outbox walks up (threadreach.MaxDepth), which /api/v1 answers under the comment's code at
+	// 409 and /api/v2 under its own.
+	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
 
 	// The refusals of the reasoning and node-state /api/v1 routes (#4193), which await their
 	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until

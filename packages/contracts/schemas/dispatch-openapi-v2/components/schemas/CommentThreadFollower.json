@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "how": {
+      "description": "Why the thread reaches the session: explicit, it followed the thread (PUT /api/v1/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it.",
+      "enum": [
+        "explicit",
+        "writer",
+        "document"
+      ],
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "title": {
+      "description": "The newest title the session stamped on anything it wrote; empty where it stamped none.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "title",
+    "how"
+  ],
+  "type": "object"
+}

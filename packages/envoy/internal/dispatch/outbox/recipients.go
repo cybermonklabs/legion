@@ -7,121 +7,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// documentCreditsSQL is the body of a CTE that lists, for each row of a relation
-// documents(key, artifact_id) in scope, every actor that document credits: the one that created it
-// (artifacts.created_by) and every one a version lists (artifact_versions.authors). Each row has
-// the key, the author's actor JSON and a rank: the creator first, then the versions in number
-// order, and each version's authors in its list's order. An artifact that is not a document
-// credits no one. A version's authors are a JSON array, or JSON null where a writer encoded a nil
-// list, which every Go reader of the column decodes as no authors; the CTE reads null the same way
-// rather than failing on jsonb_array_elements' refusal of a scalar. loadDocumentSessionAuthors,
-// loadCommentRecipients and loadPrimaryDocumentAuthors all read it, so a document credits the same
-// sessions for each.
-const documentCreditsSQL = `
-	select d.key, a.created_by as author, array[1, 0, 0]::bigint[] as rank
-	from documents d
-	join artifacts a on a.id = d.artifact_id and a.kind = 'doc'
-	union all
-	select d.key, credit.author, array[1, v.number, credit.position]::bigint[]
-	from documents d
-	join artifacts a on a.id = d.artifact_id and a.kind = 'doc'
-	join artifact_versions v on v.artifact_id = a.id
-	cross join lateral jsonb_array_elements(nullif(v.authors, 'null'::jsonb))
-		with ordinality as credit(author, position)
-`
-
-// sessionCreditSQL keeps the credits that name a session by its id. A person has no Envoy topic,
-// so people are left out, and so is a session credit with no id, which has no topic either.
-const sessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id', '') <> ''`
-
-// commentRecipientsQuery is loadCommentRecipients' one statement. $1 is the comment ids, $2
-// maxCommentThreadDepth. The walk up (up) finds each comment's thread root. comments.reply_to has
-// no acyclicity constraint, so the walk unions on the visited row and stops at the depth bound: a
-// cycle then has no reply_to-is-null row and gives no root, rather than spinning. The walk down
-// (thread) reads every comment under that root, to the same depth, for legacy nested rows. The
-// thread's members are both walks' comments, so a cycle still reaches the authors of the comments
-// the walk up visited, the replied-to comment's among them. The thread's document is the root's
-// anchor's artifact, or the root's own artifact for a comment on a whole project artifact, since
-// a reply carries no anchor.
-//
-// Each row says, beside the key and the session's id, where the read found that session: a
-// member of the thread ranks array[0, ...] and a credit of the document array[1, ...], and the
-// group's min(rank) decides, so a session that is both comes out a member. A Postgres array is
-// 1-indexed, so that first element is (min(rank))[1], which the row carries as from_thread. The
-// caller keeps a member of the thread whatever the issue's claim is and leaves a credit out on an
-// issue a session claims (addAuthorRoutes), by the rule takesClaimantRoute states.
-//
-// A session that follows the thread (comment_thread_follows, the PUT of
-// /api/v1/comments/{id}/followers/{session_id}) is a member of it whether or not it wrote there,
-// and one the read finds by nothing but its follow ranks after every other, in the order the
-// follows were made. A session that left the thread is still read here: who left is the batch's
-// read of the thread's leaves (loadThreadLeaves), which every route of a reply asks (threadLeave).
-const commentRecipientsQuery = `
-	with recursive
-	up as (
-		select c.id as key, c.id, c.reply_to, c.anchor, c.artifact_id, 0 as depth
-		from comments c
-		where c.id = any($1::uuid[])
-		union
-		select u.key, c.id, c.reply_to, c.anchor, c.artifact_id, u.depth + 1
-		from up u
-		join comments c on c.id = u.reply_to
-		where u.depth < $2
-	),
-	roots as (
-		select key, id, coalesce((anchor->>'artifact_id')::uuid, artifact_id) as artifact_id
-		from up
-		where reply_to is null
-	),
-	thread as (
-		select key, id, 0 as depth from roots
-		union
-		select t.key, c.id, t.depth + 1
-		from thread t
-		join comments c on c.reply_to = t.id
-		where t.depth < $2
-	),
-	members as (
-		select key, id from up
-		union
-		select key, id from thread
-	),
-	documents as (
-		select key, artifact_id from roots where artifact_id is not null
-	),
-	credits as (
-		` + documentCreditsSQL + `
-	),
-	credited as (
-		select m.key, c.author,
-			array[0, row_number() over (partition by m.key order by c.reply_to is null desc, c.created_at, c.id), 0]::bigint[] as rank
-		from members m
-		join comments c on c.id = m.id
-		union all
-		select key, author, rank from credits
-	),
-	found as (
-		select key, author->>'id' as session_id, min(rank) as rank
-		from credited
-		where ` + sessionCreditSQL + `
-		group by key, author->>'id'
-	),
-	followed as (
-		select r.key, f.session_id, f.since
-		from roots r
-		join comment_thread_follows f on f.comment_id = r.id and f.follows
-	)
-	select coalesce(found.key, followed.key)::text,
-		coalesce(found.session_id, followed.session_id),
-		followed.session_id is not null or coalesce((found.rank)[1] = 0, false) as from_thread
-	from found
-	full join followed on followed.key = found.key and followed.session_id = found.session_id
-	order by 1, found.rank nulls last, followed.since, 2
-`
-
+// threadRecipient is one session a person's reply reaches by the reply's thread
+// (threadreach.RecipientsQuery): fromThread is whether the thread itself names it, a writer there or
+// an explicit follower, rather than a credit of its document alone (threadreach.HowDocument).
 type threadRecipient struct {
 	sessionID  string
 	fromThread bool
@@ -129,12 +21,13 @@ type threadRecipient struct {
 
 // loadCommentRecipients reads, in one query for a whole batch (or for half of a refused one's ids,
 // when loadRecipients runs it again in halves), the sessions a person's reply under each comment
-// of commentIDs reaches on their own topics, keyed by that comment's id. commentIDs are canonical
-// uuids (validIDs): a reply_to that is no uuid names no comment and is never read. They are every
-// session that wrote a comment in the comment's thread (its root first, then each reply in the
-// order it was written), marked fromThread, then every session the thread's document credits
-// (documentCreditsSQL; none when the thread is on no document), each once and marked fromThread
-// only where the thread names it too, then every session that follows the thread and is neither.
+// of commentIDs reaches on their own topics, keyed by that comment's id
+// (threadreach.RecipientsQuery). commentIDs are canonical uuids (validIDs): a reply_to that is no
+// uuid names no comment and is never read. They are every session that wrote a comment in the
+// comment's thread (its root first, then each reply in the order it was written), then every
+// session the thread's document credits (threadreach.DocumentCreditsSQL; none when the thread is
+// on no document), then every session that follows the thread and is neither, each once and marked
+// fromThread unless the thread's document alone credits it.
 // A session that left the thread is read all the same and left out by the caller (threadLeave). A
 // session the
 // thread's document credits alone is left out by the caller where the comment is a person's on an
@@ -145,7 +38,7 @@ func loadCommentRecipients(ctx context.Context, db store.Queryer, commentIDs []s
 	if len(commentIDs) == 0 {
 		return map[string][]threadRecipient{}, nil
 	}
-	return loadThreadRecipients(ctx, db, "load comment recipients", commentRecipientsQuery, commentIDs, maxCommentThreadDepth)
+	return loadThreadRecipients(ctx, db, "load comment recipients", threadreach.RecipientsQuery, commentIDs, threadreach.MaxDepth)
 }
 
 // primaryDocumentAuthorsQuery is loadPrimaryDocumentAuthors' one statement. $1 is the issue keys.
@@ -156,18 +49,19 @@ const primaryDocumentAuthorsQuery = `
 		from artifacts
 		where issue_key = any($1::text[]) and is_primary
 	),
-	credited as (` + documentCreditsSQL + `)
+	credited as (` + threadreach.DocumentCreditsSQL + `)
 	select key, author->>'id'
 	from credited
-	where ` + sessionCreditSQL + `
+	where ` + threadreach.SessionCreditSQL + `
 	group by key, author->>'id'
 	order by key, min(rank)
 `
 
 // loadPrimaryDocumentAuthors reads, in one query for a whole batch, the sessions the primary
-// document of each issue of issueKeys credits (documentCreditsSQL), keyed by the issue's key: its
-// creator first, then each version's authors, each once. People, and session credits with no id,
-// are left out (sessionCreditSQL). An issue with no primary document, or with no row, has no entry.
+// document of each issue of issueKeys credits (threadreach.DocumentCreditsSQL), keyed by the
+// issue's key: its creator first, then each version's authors, each once. People, and session
+// credits with no id, are left out (threadreach.SessionCreditSQL). An issue with no primary
+// document, or with no row, has no entry.
 func loadPrimaryDocumentAuthors(ctx context.Context, db store.Queryer, issueKeys []string) (map[string][]string, error) {
 	if len(issueKeys) == 0 {
 		return map[string][]string{}, nil
@@ -195,19 +89,19 @@ func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string
 }
 
 // loadThreadRecipients runs query, loadCommentRecipients' one statement for a whole batch, whose
-// every row is a key, a session id and whether the read found that session in the thread, and
-// returns each key's recipients in the order of its rows. The other two recipient reads carry no
-// such mark and run through loadKeyedSessions. what names the load in its error.
+// every row is a key, a session id and how that session follows the thread
+// (threadreach.RecipientsQuery), and returns each key's recipients in the order of its rows. The
+// other two recipient reads carry no such mark and run through loadKeyedSessions. what names the
+// load in its error.
 func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]threadRecipient, error) {
 	rows, err := db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	recipients := map[string][]threadRecipient{}
-	var key, sessionID string
-	var fromThread bool
-	if _, err := pgx.ForEachRow(rows, []any{&key, &sessionID, &fromThread}, func() error {
-		recipients[key] = append(recipients[key], threadRecipient{sessionID: sessionID, fromThread: fromThread})
+	var key, sessionID, how string
+	if _, err := pgx.ForEachRow(rows, []any{&key, &sessionID, &how}, func() error {
+		recipients[key] = append(recipients[key], threadRecipient{sessionID: sessionID, fromThread: how != threadreach.HowDocument})
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)

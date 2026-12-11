@@ -295,27 +295,59 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	}
 }
 
-// The subscriber list needs the person scope: the deployment's shared token holds none and is
-// turned away, and a person's own token reads the list their browser reads.
-func TestListIssueSubscribersRejectsACredentialWithoutThePersonScope(t *testing.T) {
+// An agent's token reads an issue's subscribers on both versions: the deployment's shared token,
+// which holds no scope, reads the list of an issue of a project it reads. Once that project is
+// private and the token does not read it, the issue answers exactly as an issue that does not
+// exist, on each version with its own code, and the project's owner still reads the list.
+func TestAnAgentsTokenReadsTheSubscribersOfAnIssueOfAProjectItReads(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "Issue")
-	envoyURL, _ := newFakeListener(t, nil, nil)
+	envoyURL, _ := newFakeListener(t, map[string][]string{
+		"listening": {"notifications.dispatch.issue." + key + ".>"},
+	}, nil)
 	handler := newSubscribersHandler(t, database, envoyURL)
+	v1, v2 := "/api/v1/issues/"+key+"/subscribers", "/api/v2/issues/"+key+"/subscribers"
 
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil)
-	request.Header.Set("Authorization", "Bearer agent-token")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
-		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
+	listed := dispatchRequestBearer(t, handler, v1)
+	if listed.Code != http.StatusOK {
+		t.Fatalf("GET %s under the shared token: status=%d body=%s, want 200", v1, listed.Code, listed.Body.String())
 	}
-	own := agentRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil,
-		personalTokenHolding(t, database, model.ScopePerson))
-	if own.Code != http.StatusOK {
-		t.Fatalf("a person's own token: status=%d body=%s", own.Code, own.Body.String())
+	if rows := decodeBody[[]subscriber](t, listed); len(rows) != 1 || rows[0].SessionID != "listening" {
+		t.Fatalf("GET %s under the shared token lists %+v, want the one session listening", v1, rows)
+	}
+	paged := dispatchRequestBearer(t, handler, v2)
+	if paged.Code != http.StatusOK {
+		t.Fatalf("GET %s under the shared token: status=%d body=%s, want 200", v2, paged.Code, paged.Body.String())
+	}
+	if rows := decodeBody[page[subscriber]](t, paged).Items; len(rows) != 1 || rows[0].SessionID != "listening" {
+		t.Fatalf("GET %s under the shared token lists %+v, want the one session listening", v2, rows)
+	}
+
+	if _, err := database.Pool.Exec(context.Background(), `
+		update projects set owner = 'alice', visibility = 'private' where key = 'TEST'
+	`); err != nil {
+		t.Fatalf("make the issue's project private: %v", err)
+	}
+	for _, read := range []struct {
+		target, missing string
+		code            string
+	}{
+		{target: v1, missing: "/api/v1/issues/NONE-1/subscribers", code: apicode.NotFound.V1Name()},
+		{target: v2, missing: "/api/v2/issues/NONE-1/subscribers", code: apicode.IssueNotFound.Name()},
+	} {
+		hidden := dispatchRequestBearer(t, handler, read.target)
+		absent := dispatchRequestBearer(t, handler, read.missing)
+		if want := strings.ReplaceAll(absent.Body.String(), "NONE-1", key); hidden.Code != http.StatusNotFound ||
+			responseCode(t, hidden) != read.code || hidden.Code != absent.Code || hidden.Body.String() != want {
+			t.Fatalf("GET %s of a project the shared token cannot read: status=%d body=%s, want 404 %s as an issue that does not exist answers: status=%d body=%s",
+				read.target, hidden.Code, hidden.Body.String(), read.code, absent.Code, want)
+		}
+		owner := dispatchRequest(t, handler, http.MethodGet, read.target, nil, "alice")
+		if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), `"session_id":"listening"`) {
+			t.Fatalf("GET %s as the project's owner: status=%d body=%s, want 200 listing the session listening",
+				read.target, owner.Code, owner.Body.String())
+		}
 	}
 }
 
