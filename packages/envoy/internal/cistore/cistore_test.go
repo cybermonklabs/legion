@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -643,7 +643,7 @@ func TestARecordUnderAnOldKeySpellingIsNotCached(t *testing.T) {
 	}
 	waitCacheChecks(t, s, owner, "example-repo", number, sha, 1)
 
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	for range 3 {
 		runSummaryTick(s, pub, 0, logging.NewWithWriter("test", &logs))
 	}
