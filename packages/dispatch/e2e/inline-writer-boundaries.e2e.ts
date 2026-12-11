@@ -273,8 +273,8 @@ const REPLACED_HTML = REPLACED_EDGES.map(({ mark, marked }) => {
   return `<p>Alpha<${tag}>${marked}</${tag}>Omega</p>`;
 }).join("");
 
-/** A row of `touching underscore marks keep both marks`: the word `Zed` under a first mark, by
- *  kind and marker, directly followed by `More` under a second. */
+/** Two touching marks of `touching underscore marks keep both marks`: the word `Zed` under a first
+ *  mark, by kind and marker, directly followed by `More` under a second. */
 type Touching = readonly [
   first: "strong" | "emphasis",
   firstMarker: "_" | "*",
@@ -282,9 +282,8 @@ type Touching = readonly [
   secondMarker: "_" | "*",
 ];
 
-/** The rows held with `_` alone, which the headless writer, which takes its marker from its
- *  options, writes with `*` and reads back as it did before: strong then emphasis, emphasis then
- *  strong, and two marks of one kind, which the editor holds as one mark over `ZedMore`. */
+/** The touching marks held with `_` alone: strong then emphasis, emphasis then strong, and two
+ *  marks of one kind, which the editor holds as one mark over `ZedMore`. */
 const UNDERSCORED: readonly Touching[] = [
   ["strong", "_", "emphasis", "_"],
   ["emphasis", "_", "strong", "_"],
@@ -292,7 +291,8 @@ const UNDERSCORED: readonly Touching[] = [
   ["emphasis", "_", "emphasis", "_"],
 ];
 
-/** The rows of one kind held with different markers, which the editor holds as two marks. */
+/** The touching marks of one kind held with different markers, which the editor holds as two
+ *  marks. */
 const MIXED: readonly Touching[] = [
   ["strong", "_", "strong", "*"],
   ["strong", "*", "strong", "_"],
@@ -300,36 +300,76 @@ const MIXED: readonly Touching[] = [
   ["emphasis", "*", "emphasis", "_"],
 ];
 
-/** Each row: its name; what a person types for it, the two marked words with a space between,
+/** A row of `touching underscore marks keep both marks`: its name; its paragraph as a document's
+ *  JSON; its reading, in which two marks of one kind are one range, as `readingOf` joins adjacent
+ *  runs of one mark; what a person types for it, the marked words with a space beside each run,
  *  which the editor's input rules hold with the markers typed (`__Zed__` is strong held with `_`,
- *  `*More*` emphasis held with `*`), where its parse of Markdown holds every mark with `*`; its
- *  paragraph as a document's JSON; and its reading, in which two marks of one kind are one range
- *  over `ZedMore`, as `readingOf` joins adjacent runs of one mark. */
-const TOUCHING = [...UNDERSCORED, ...MIXED].map(([first, firstMarker, second, secondMarker]) => {
-  const firstRun = first === "strong" ? firstMarker.repeat(2) : firstMarker;
-  const secondRun = second === "strong" ? secondMarker.repeat(2) : secondMarker;
-  return {
-    name: `${first} ${firstMarker} then ${second} ${secondMarker}`,
-    paragraph: {
-      content: [
-        { marks: [{ attrs: { marker: firstMarker }, type: first }], text: "Zed", type: "text" },
-        { marks: [{ attrs: { marker: secondMarker }, type: second }], text: "More", type: "text" },
-      ],
-      type: "paragraph",
-    },
-    reading: {
-      marks:
-        first === second
-          ? [[SCHEMA_MARK[first], 0, 7]]
-          : [
-              [SCHEMA_MARK[first], 0, 3],
-              [SCHEMA_MARK[second], 3, 7],
-            ],
-      text: "ZedMore",
-    } satisfies Reading,
-    typed: `${firstRun}Zed${firstRun} ${secondRun}More${secondRun}`,
-  };
-});
+ *  `*More*` emphasis held with `*`), where its parse of Markdown holds every mark with `*`; and the
+ *  keys that then delete those spaces, so the marks touch or stand between letters. */
+interface MarkRow {
+  readonly name: string;
+  readonly paragraph: DocumentJSON;
+  readonly reading: Reading;
+  readonly typed: string;
+  readonly deletes: readonly string[];
+}
+
+/** A mark's delimiter run as a person types it: strong's marker twice, emphasis's once. */
+function typedRun(kind: "strong" | "emphasis", marker: "_" | "*"): string {
+  return kind === "strong" ? marker.repeat(2) : marker;
+}
+
+/** `text` under the mark `type` held with `marker`, as a document's JSON. */
+function markedText(text: string, type: "strong" | "emphasis", marker: "_" | "*"): DocumentJSON {
+  return { marks: [{ attrs: { marker }, type }], text, type: "text" };
+}
+
+/** The rows: the touching marks, then `b` alone under strong or emphasis held with `_`, between
+ *  the letters `a` and `c`. */
+const TOUCHING: readonly MarkRow[] = [
+  ...[...UNDERSCORED, ...MIXED].map(([first, firstMarker, second, secondMarker]): MarkRow => {
+    const firstRun = typedRun(first, firstMarker);
+    const secondRun = typedRun(second, secondMarker);
+    return {
+      // Back over `More` to the space, which goes.
+      deletes: ["ArrowLeft", "ArrowLeft", "ArrowLeft", "ArrowLeft", "Backspace"],
+      name: `${first} ${firstMarker} then ${second} ${secondMarker}`,
+      paragraph: {
+        content: [markedText("Zed", first, firstMarker), markedText("More", second, secondMarker)],
+        type: "paragraph",
+      },
+      reading: {
+        marks:
+          first === second
+            ? [[SCHEMA_MARK[first], 0, 7]]
+            : [
+                [SCHEMA_MARK[first], 0, 3],
+                [SCHEMA_MARK[second], 3, 7],
+              ],
+        text: "ZedMore",
+      },
+      typed: `${firstRun}Zed${firstRun} ${secondRun}More${secondRun}`,
+    };
+  }),
+  ...(["strong", "emphasis"] as const).map((kind): MarkRow => {
+    const run = typedRun(kind, "_");
+    return {
+      // Back over `c` to the space after the run, which goes, then over `b` to the one before it.
+      deletes: ["ArrowLeft", "Backspace", "ArrowLeft", "Backspace"],
+      name: `${kind} _ alone`,
+      paragraph: {
+        content: [
+          { text: "a", type: "text" },
+          markedText("b", kind, "_"),
+          { text: "c", type: "text" },
+        ],
+        type: "paragraph",
+      },
+      reading: { marks: [[SCHEMA_MARK[kind], 1, 2]], text: "abc" },
+      typed: `a ${run}b${run} c`,
+    };
+  }),
+];
 
 /** The placeholder word each row is typed over, one paragraph each. */
 const SLOTS = TOUCHING.map((_, at) => `slot${at + 1}`);
@@ -863,13 +903,14 @@ test("characters that decode as U+FFFD are written raw", async ({ browser }) => 
   );
 });
 
-// Two touching strong or emphasis marks, typed as a person types them so that each holds the
-// marker typed, keep both marks through the live writer, as the engine and Go each read it: two
-// held with `_` are not written `__Zed___More_`, whose joined `___` neither opens nor closes, and
-// two of one kind held with different markers are not written `**Zed****More**`. The headless
-// writer, a control, reads back the rows held with `_` alone as it did before. The report holds
-// each writer's Markdown, Go's rendering of it, and both readings.
-// SLOW(>=2s): a priority of 8 paragraphs written, typed into and drawn, a copy, two Go renderings
+// Strong and emphasis marks typed as a person types them, so that each holds the marker typed,
+// keep their marks through both browser writers, the headless engine's and the live editor's, as
+// the engine and Go each read them: two touching marks held with `_` are not written
+// `__Zed___More_`, whose joined `___` neither opens nor closes; two of one kind held with
+// different markers are not written `**Zed****More**`; and `b` alone under `_` between two letters
+// is not written `a_b_c`. The report holds each writer's Markdown, Go's rendering of it, and both
+// readings.
+// SLOW(>=2s): a priority of 10 paragraphs written, typed into and drawn, a copy, two Go renderings
 // and five bun runs.
 test("touching underscore marks keep both marks", async ({ browser }) => {
   const declared = TOUCHING.map(({ name, reading }): Expected => ({ name, reading }));
@@ -886,13 +927,11 @@ test("touching underscore marks keep both marks", async ({ browser }) => {
     `${SLOTS.join("\n\n")}\n`,
     SLOTS.map((slot) => paragraph(slot, [])),
     async (page, editor) => {
-      for (const [at, { typed }] of TOUCHING.entries()) {
+      for (const [at, { deletes, typed }] of TOUCHING.entries()) {
         await placeCaretIn(editor, "after", SLOTS[at] ?? "");
         for (const _ of SLOTS[at] ?? "") await page.keyboard.press("Backspace");
         await page.keyboard.type(typed);
-        // Back over `More` to the space, which goes, so the two marks touch.
-        for (const _ of "More") await page.keyboard.press("ArrowLeft");
-        await page.keyboard.press("Backspace");
+        for (const key of deletes) await page.keyboard.press(key);
       }
       // The live writer's input trees, which the row holds to their declaration before either
       // writer runs.
@@ -901,20 +940,16 @@ test("touching underscore marks keep both marks", async ({ browser }) => {
       await page.keyboard.press("ControlOrMeta+a");
       const { text: live } = await copyFrom(editor);
       const records = [];
-      for (const [writer, written, held] of [
-        ["headless", engineDocumentWriting(document), declared.slice(0, UNDERSCORED.length)],
-        ["live", live, declared],
+      for (const [writer, written] of [
+        ["headless", engineDocumentWriting(document)],
+        ["live", live],
       ] as const) {
         const rendered = (await markdownRoundTrip({ markdown: written })).markdown;
         const engine = documentReadings(engineDocument(written));
         const go = documentReadings(engineDocument(rendered));
         records.push({ engine, go, rendered, writer, written });
-        expectReadings(
-          engine.slice(0, held.length),
-          held,
-          `the engine's reading of the ${writer} writing`
-        );
-        expectReadings(go.slice(0, held.length), held, `Go's reading of the ${writer} writing`);
+        expectReadings(engine, declared, `the engine's reading of the ${writer} writing`);
+        expectReadings(go, declared, `Go's reading of the ${writer} writing`);
       }
       await test.info().attach("each writer's Markdown and readings", {
         body: JSON.stringify(records, null, 2),
