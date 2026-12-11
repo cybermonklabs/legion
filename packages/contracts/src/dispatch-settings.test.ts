@@ -23,14 +23,25 @@ const OMITTED: Record<string, string> = {
     "Test-only process-local hook, not a production setting write.",
 };
 
-function settingOperations(): string[] {
-  const document = JSON.parse(
-    openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi.json"))
-  ) as { paths: Record<string, Record<string, unknown>> };
-  const projectSetting =
-    /^\/api\/v1\/projects\/\{key\}\/(?:controller|default-|gated-steps|proven-sessions|legion\/daemon|architecture-source|spec-source)/;
-  return Object.entries(document.paths).flatMap(([path, methods]) =>
-    path.startsWith("/api/v1/settings/") || projectSetting.test(path)
+type OpenApiPaths = Record<string, Record<string, unknown>>;
+
+function settingOperations(paths?: OpenApiPaths): string[] {
+  const catalogue =
+    paths ??
+    (
+      JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi.json"))) as {
+        paths: OpenApiPaths;
+      }
+    ).paths;
+  // Every project PUT/DELETE is a candidate, including a new nested family. GET-only project
+  // routes are selected for the known settings families; the catalogue also has non-setting reads.
+  const projectResource = /^\/api\/v1\/projects\/\{key\}\//;
+  const nestedSetting =
+    /^\/api\/v1\/projects\/\{key\}\/(?:legion\/daemon|architecture-source|spec-source)/;
+  return Object.entries(catalogue).flatMap(([path, methods]) =>
+    path.startsWith("/api/v1/settings/") ||
+    nestedSetting.test(path) ||
+    (projectResource.test(path) && ("put" in methods || "delete" in methods))
       ? Object.keys(methods).map((method) => `${method.toUpperCase()} ${path}`)
       : []
   );
@@ -68,4 +79,21 @@ test("every settings route in the server's OpenAPI catalogue is declared or expl
   expect(
     operations.filter((operation) => !withoutDaemon.has(operation) && !OMITTED[operation])
   ).toContain("PUT /api/v1/projects/{key}/legion/daemon");
+});
+
+test("a new project-setting family is detected and an omitted operational route stays excluded", () => {
+  const operations = settingOperations({
+    "/api/v1/projects/{key}/notification-policy": { put: {} },
+    "/api/v1/projects/{key}/notifications/policy": { put: {} },
+    "/api/v1/projects/{key}/controller": { put: {} },
+  });
+  const declared = declaredOperations(Object.values(DISPATCH_SETTINGS));
+  expect(operations.filter((operation) => !declared.has(operation) && !OMITTED[operation])).toEqual(
+    [
+      "PUT /api/v1/projects/{key}/notification-policy",
+      "PUT /api/v1/projects/{key}/notifications/policy",
+    ]
+  );
+  expect(operations).toContain("PUT /api/v1/projects/{key}/controller");
+  expect(OMITTED["PUT /api/v1/projects/{key}/controller"]).toBeTruthy();
 });
