@@ -14,6 +14,8 @@ body: |-
   comparison test.
   The R44 row N-7112-4 comparison test of the retained OpenAPI assembler reads the fixed boundary
   cases and 1,000 more documents generated from seed 6472, the inputs the Go comparison writes.
+  The copy inventory follows the moved HeadRefs fixture, registers forward-merge, lens-response
+  and v2 lens/reasoning copies, and distinguishes incidental matches on stored forward-merge formats.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command
