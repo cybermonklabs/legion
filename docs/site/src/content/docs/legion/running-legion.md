@@ -1761,10 +1761,11 @@ Closing the terminal leaves the project without one, and the daemon logs
    repository's `docs/kubernetes.md` ("Cutting over to the pod-owned disk") has the procedure, the
    audit that finds any claim left behind, and what rolling the image back needs.
 
-3. **Restart the daemon** with the new binary: stop it through your supervisor (or
-   `legion stop --config legion.yaml`) and start it again. `legion restart <PROJECT>` does both in
-   the shell it runs in, from the configuration the stopped daemon recorded. The new daemon probes
-   the new image before it serves.
+3. **Restart the daemon** with the new binary. If the running daemon predates the control socket,
+   stop it through its supervisor once, then start it again. Otherwise, stop it through the
+   supervisor or `legion stop --config legion.yaml` and start it again. `legion restart <PROJECT>`
+   does both in the shell it runs in, from the configuration the stopped daemon recorded. The new
+   daemon probes the new image before it serves.
 
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more

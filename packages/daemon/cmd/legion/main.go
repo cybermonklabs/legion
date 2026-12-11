@@ -1977,13 +1977,17 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 }
 
 func stopRegistered(ctx context.Context, entry registry.Entry) error {
+	// kept for one release: registry-legacy-process-identity
 	if entry.ProcessStart == "" {
 		return fmt.Errorf("pid %d belongs to a daemon of the previous release; stop it through its supervisor; legion stop signals no process", entry.PID)
 	}
 	want := control.Identity{Project: entry.Team, PID: entry.PID, ProcessStart: entry.ProcessStart, StateDir: entry.StateDir, Revision: entry.Revision}
 	if err := control.Stop(ctx, entry.Control, want); err != nil {
 		if errors.Is(err, control.ErrNotAnswering) {
-			return fmt.Errorf("pid %d is running and its control endpoint %s does not answer; legion stop signals no process", entry.PID, entry.Control)
+			if !registry.Alive(entry) {
+				return nil
+			}
+			return fmt.Errorf("pid %d is running and its control endpoint %s does not answer (%v); legion stop signals no process", entry.PID, entry.Control, err)
 		}
 		return err
 	}

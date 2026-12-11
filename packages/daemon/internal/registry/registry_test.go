@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -175,16 +176,35 @@ func TestRemoveIfLeavesTheEntryAnotherProcessOwns(t *testing.T) {
 
 func TestRemoveIfLeavesAReplacementWithTheSamePID(t *testing.T) {
 	path := registryFile(t)
-	replacement := Entry{Team: "LEGION", PID: 4321, ProcessStart: "new"}
-	if err := write(path, []Entry{replacement}); err != nil {
-		t.Fatal(err)
-	}
+	replacement := Entry{Team: "LEGION", PID: 4321, StateDir: t.TempDir(), StartedAt: time.Now(), ProcessStart: "new", Control: "/control", Revision: "rev"}
+	mustClaim(t, path, replacement)
 	if err := RemoveIf(path, Entry{Team: "LEGION", PID: 4321, ProcessStart: "old"}); err != nil {
 		t.Fatal(err)
 	}
 	got, found, err := Find(path, "LEGION")
 	if err != nil || !found || got.ProcessStart != "new" {
 		t.Fatalf("replacement = %+v, %v, %v", got, found, err)
+	}
+}
+
+func TestAStaleSidecarDoesNotAttachToANewerEntryWithTheSamePID(t *testing.T) {
+	path := registryFile(t)
+	old := entry("LEGION", 4321)
+	old.StateDir = t.TempDir()
+	old.ProcessStart, old.Control, old.Revision = "old-start", "/old.sock", "old-revision"
+	mustClaim(t, path, old)
+	if _, err := os.Stat(identityPath(old)); err != nil {
+		t.Fatalf("identity was not persisted: %v", err)
+	}
+	newer := old
+	newer.StartedAt = newer.StartedAt.Add(time.Second)
+	newer.ProcessStart, newer.Control, newer.Revision = "", "", ""
+	if err := write(path, []Entry{newer}); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := Find(path, "LEGION")
+	if err != nil || !found || got != newer {
+		t.Fatalf("new entry got stale identity: %+v, %v, %v", got, found, err)
 	}
 }
 
@@ -261,10 +281,27 @@ func TestReadRefusesAFileOfAnotherShape(t *testing.T) {
 
 func TestClaimWritesTheEntryFieldsTheRegistryPromises(t *testing.T) {
 	path := registryFile(t)
-	mustClaim(t, path, entry("LEGION", 4321))
+	want := entry("LEGION", 4321)
+	want.StateDir = t.TempDir()
+	want.ProcessStart, want.Control, want.Revision = "boot:42", filepath.Join(want.StateDir, "legiond.sock"), "rev"
+	mustClaim(t, path, want)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the registry file: %v", err)
+	}
+	var legacy []struct {
+		Team       string    `json:"team"`
+		ConfigPath string    `json:"configPath"`
+		PID        int       `json:"pid"`
+		Port       int       `json:"port"`
+		Bind       string    `json:"bind"`
+		StateDir   string    `json:"stateDir"`
+		StartedAt  time.Time `json:"startedAt"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&legacy); err != nil {
+		t.Fatalf("previous-release decoder refused registry: %v", err)
 	}
 	var wire []map[string]any
 	if err := json.Unmarshal(raw, &wire); err != nil {
@@ -273,10 +310,17 @@ func TestClaimWritesTheEntryFieldsTheRegistryPromises(t *testing.T) {
 	if len(wire) != 1 {
 		t.Fatalf("registry = %v, want one entry", wire)
 	}
+	if len(wire[0]) != 7 {
+		t.Fatalf("registry has %d keys, want only the seven previous-release keys: %s", len(wire[0]), raw)
+	}
 	for _, key := range []string{"team", "configPath", "pid", "port", "bind", "stateDir", "startedAt"} {
 		if _, ok := wire[0][key]; !ok {
 			t.Errorf("entry has no %q field: %s", key, raw)
 		}
+	}
+	got, found, err := Find(path, "LEGION")
+	if err != nil || !found || got != want {
+		t.Fatalf("read identity = %+v, %v, %v; want %+v", got, found, err, want)
 	}
 }
 
@@ -299,8 +343,7 @@ func TestAliveIsTrueForARunningLegion(t *testing.T) {
 	}
 }
 
-// Linux hands a pid out again, so a stale entry must not make an unrelated process look like a
-// legion — `legion stop` and `legion restart` signal that pid.
+// A stale entry must not make an unrelated process look like a legion.
 func TestAliveIsFalseForAPidAnotherProcessReused(t *testing.T) {
 	pid := startProbe(t, filepath.Join(t.TempDir(), "other-probe"))
 	if Alive(Entry{PID: pid}) {
@@ -308,10 +351,7 @@ func TestAliveIsFalseForAPidAnotherProcessReused(t *testing.T) {
 	}
 }
 
-// The guard is the process's own name, not its arguments: this checkout lives at
-// /home/ubuntu/src/legion, so `go build`, an editor and a jj invocation all carry "legion" in
-// their command line, and a recycled pid belonging to one of them would take the SIGTERM
-// `legion stop` sends.
+// The legacy name check reads argv[0], not a directory name or another argument.
 func TestAliveIsFalseForAProcessWhosePathMerelyContainsLegion(t *testing.T) {
 	pid := startProbe(t, filepath.Join(t.TempDir(), "src", "legion", "other-probe"))
 	if Alive(Entry{PID: pid}) {

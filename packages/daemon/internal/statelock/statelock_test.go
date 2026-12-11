@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -36,9 +37,9 @@ func TestTheLockIsFreedWhenItsHolderDies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = lock
 		fmt.Println("locked")
 		_, _ = io.Copy(io.Discard, os.Stdin)
+		runtime.KeepAlive(lock)
 		return
 	}
 	dir := t.TempDir()

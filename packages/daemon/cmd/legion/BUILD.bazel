@@ -350,7 +350,6 @@ go_test(
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",

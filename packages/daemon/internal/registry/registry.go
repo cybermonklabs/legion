@@ -35,9 +35,9 @@ type Entry struct {
 	// secret files, and their home all live under it, so two live legions never share one.
 	StateDir     string    `json:"stateDir"`
 	StartedAt    time.Time `json:"startedAt"`
-	ProcessStart string    `json:"processStart,omitempty"`
-	Control      string    `json:"control,omitempty"`
-	Revision     string    `json:"revision,omitempty"`
+	ProcessStart string    `json:"-"`
+	Control      string    `json:"-"`
+	Revision     string    `json:"-"`
 }
 
 // Path is where the registry lives: `$XDG_STATE_HOME/legion/legions.json`, and
@@ -74,6 +74,11 @@ func Read(path string) ([]Entry, error) {
 	var entries []Entry
 	if err := decoder.Decode(&entries); err != nil {
 		return nil, fmt.Errorf("read the legions registry at %s: %w", path, err)
+	}
+	for i := range entries {
+		if err := readIdentity(&entries[i]); err != nil {
+			return nil, err
+		}
 	}
 	return entries, nil
 }
@@ -126,6 +131,11 @@ func Claim(path string, entry Entry) (Entry, bool, error) {
 			if e.StateDir == entry.StateDir {
 				return fmt.Errorf("%s cannot start on state directory %s: legion %s is running on it (pid %d)",
 					entry.Team, entry.StateDir, e.Team, e.PID)
+			}
+		}
+		if entry.ProcessStart != "" {
+			if err := writeIdentity(entry); err != nil {
+				return err
 			}
 		}
 		entries = slices.DeleteFunc(entries, func(e Entry) bool { return e.Team == entry.Team })

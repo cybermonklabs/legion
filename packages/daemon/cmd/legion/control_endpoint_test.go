@@ -17,15 +17,15 @@ import (
 	"testing"
 	"time"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/control"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/statelock"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAReusedProcessIDIsNeverSignalled(t *testing.T) {
@@ -65,20 +65,27 @@ func TestAReusedProcessIDIsNeverSignalled(t *testing.T) {
 		}
 	}
 	pid := child.Process.Pid
-	claim(t, path, registry.Entry{Team: "LEGION", PID: pid, ProcessStart: "linux:wrong:1"})
+	realStart, err := registry.ProcessStart(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim(t, path, registry.Entry{Team: "LEGION", PID: pid, StateDir: dir, ProcessStart: "linux:wrong:1", Control: filepath.Join(dir, "no.sock")})
 	var out, stderr bytes.Buffer
 	code := stopLegion(legionConfig(t, "LEGION", 13370), &out, &stderr)
 	if code != 0 || !strings.Contains(out.String(), "not running") {
 		t.Fatalf("stop = %d, %q, %q", code, out.String(), stderr.String())
 	}
-	if err := syscall.Kill(pid, 0); err != nil {
-		t.Fatalf("unrelated process was stopped: %v", err)
+	if !registry.Alive(registry.Entry{PID: pid, ProcessStart: realStart}) {
+		t.Fatal("unrelated process exited")
 	}
 	if _, found, err := registry.Find(path, "LEGION"); err != nil || found {
 		t.Fatalf("entry after stop: found=%v err=%v", found, err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "sigterm")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("child recorded SIGTERM: %v", err)
+	if testwait.Holds(testwait.Bounded(t, 200*time.Millisecond, 30*time.Second), testwait.Poll, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "sigterm"))
+		return err == nil
+	}) {
+		t.Fatal("child recorded SIGTERM")
 	}
 }
 
@@ -100,6 +107,7 @@ func TestReusedPIDChild(t *testing.T) {
 	}
 }
 
+// kept for one release: registry-legacy-process-identity
 func TestAnEntryOfThePreviousReleaseIsReportedAndNeverSignalled(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
 	path := legionState(t)
@@ -135,10 +143,10 @@ func TestAnUnreachableCurrentControlEndpointDoesNotSignal(t *testing.T) {
 		t.Fatal(err)
 	}
 	socket := filepath.Join(testtmp.Dir(t, control.SocketName), control.SocketName)
-	claim(t, path, registry.Entry{Team: "LEGION", PID: pid, ProcessStart: start, Control: socket})
+	claim(t, path, registry.Entry{Team: "LEGION", PID: pid, StateDir: filepath.Dir(socket), ProcessStart: start, Control: socket})
 	var out, stderr bytes.Buffer
 	code := stopLegion(legionConfig(t, "LEGION", 13370), &out, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), socket) || !strings.Contains(stderr.String(), "signals no process") {
+	if code != 1 || !strings.Contains(stderr.String(), socket) || !strings.Contains(stderr.String(), "connect:") || !strings.Contains(stderr.String(), "signals no process") {
 		t.Fatalf("stop = %d, %q", code, stderr.String())
 	}
 	if err := syscall.Kill(pid, 0); err != nil {
@@ -432,15 +440,7 @@ func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
 	legionState(t)
 	dsn := testpg.Clone(t, "state_lock")
-	nats, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(), NoSigs: true, NoLog: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go nats.Start()
-	t.Cleanup(nats.Shutdown)
-	if !nats.ReadyForConnections(10 * time.Second) {
-		t.Fatal("NATS did not start")
-	}
+	_, natsURL := testnats.StartInProcess(t)
 	dir := testtmp.Dir(t, control.SocketName)
 	home := t.TempDir()
 	plugins := filepath.Join(home, ".omp", "plugins", "node_modules", "@sjawhar")
@@ -483,7 +483,7 @@ func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) {
 	defer func() { _ = fd.Close() }()
 	defer func() { _ = listener.Close() }()
 	config := filepath.Join(home, "first.yaml")
-	body := fmt.Sprintf("project: FIRST\nport: %d\npostgres_dsn: %s\nstate_dir: %s\noperator_token_file: %s\nnats_urls: [%s]\n", port, dsn, dir, token, nats.ClientURL())
+	body := fmt.Sprintf("project: FIRST\nport: %d\npostgres_dsn: %s\nstate_dir: %s\noperator_token_file: %s\nnats_urls: [%s]\n", port, dsn, dir, token, natsURL)
 	if err := os.WriteFile(config, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
