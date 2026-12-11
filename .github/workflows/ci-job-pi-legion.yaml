@@ -155,11 +155,6 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      # The checkpoint counters' reader go-cpu-exec.py runs around each test binary label-texts.sh
-      # runs for the kept-notice row's batches (rig.sh's label_texts; go-cpu-exec.py's header).
-      - name: Build pg-counters for pi-legion
-        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
-        working-directory: packages/envoy
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -173,7 +168,7 @@ jobs:
       # commands of the package's `test` script are a lane each, and each holds the script to the
       # two first: `test:main` (its four workers, the target's cpu:4) and `test:score`
       # (score.test.ts alone). The tests get RUNNER_TEMP, where rig.sh's label_texts finds the
-      # job's go test events directory and the pg-counters built above.
+      # job's go test events directory.
       - name: Run the reached pi-legion targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -184,7 +179,7 @@ jobs:
           flags: --test_env=RUNNER_TEMP
       # The go test events of the label's test binaries, which label-texts.sh writes into
       # $RUNNER_TEMP/go-test-events for each batch of rig.test.ts's kept-notice row (rig.sh's
-      # label_texts sets LABEL_TEXTS_EVENTS on a runner), beside their wrapper rows and spans. That
+      # label_texts sets LABEL_TEXTS_EVENTS on a runner). That
       # row runs only where it finds the pinned Oh My Pi and Docker, and says UNKNOWN and runs no
       # batch elsewhere. label-texts.sh marks each batch in $RUNNER_TEMP/label-texts-batches before
       # it runs a binary of it, so this step reads the marks: no batch marked keeps nothing and skips

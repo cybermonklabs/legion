@@ -203,12 +203,6 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
-      # The checkpoint counters' reader the wrapper runs (.github/scripts/go-cpu-exec.py's
-      # header), a program of the envoy module, built in its own workspace.
-      - name: Build pg-counters for daemon-go-legs
-        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
-        working-directory: packages/envoy
-
       # The tmux runtime's tests drive a real tmux server and skip without one, and the daemon
       # supervises under tmux and refuses to start without it, which is also what the Stage 1
       # proof's boot needs (`scripts/e2e/stage1-skeleton.sh#tmux is required`).
@@ -274,12 +268,6 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
 
-      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
-      - name: Read the service's counters before the tests
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py before
-
       # Runs this leg's share of the daemon's plain Go packages, the launcher's !race test,
       # ompsessions' left-settings test, the daemon's forced-order tests on the two hooked
       # nats-servers (the one the module links and v2.15.3) and the Stage 1 proof.
@@ -292,14 +280,7 @@ jobs:
           unit: legs
           leg: ${{ matrix.leg }}
           flags: --test_timeout=900 --test_env=LEGION_RUN_FUZZ_ITERS --test_env=LEGION_E2E_PG_DSN
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-      - name: Read the service's counters after the tests
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py after
       # Keep Go events and other diagnostics on failure and success.
-      # Service readings may exist even when no test binary starts.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: See whether the leg kept go test events
         id: go-test-events
@@ -410,11 +391,6 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
-      # The checkpoint counters' reader the wrapper runs, as daemon-go-legs builds it.
-      - name: Build pg-counters for daemon-go-race-legs
-        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
-        working-directory: packages/envoy
-
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -477,12 +453,6 @@ jobs:
 
       - *setup_bazel
 
-      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
-      - name: Read the service's counters before the tests
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py before
-
       # Runs this leg's share of internal/daemon's three race-test groups under --config=race.
       - name: Test internal/daemon under the race detector
         uses: ./.github/actions/bazel-test
@@ -494,7 +464,6 @@ jobs:
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=1800 --test_env=LEGION_KEPT_PROPERTY_RUNS
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
@@ -511,11 +480,6 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
-      - name: Read the service's counters after the tests
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py after
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: See whether the leg kept go test events
         id: go-test-events
@@ -605,10 +569,6 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      # The checkpoint counters' reader the wrapper runs, as daemon-go-legs builds it.
-      - name: Build pg-counters for daemon-go-race-rest
-        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
-        working-directory: packages/envoy
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
@@ -685,11 +645,6 @@ jobs:
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       - *setup_bazel
-      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
-      - name: Read the service's counters before the tests
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py before
       - name: Test intake, launcher, sessionproxy and shimwire under the race detector
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/bazel-test
@@ -700,7 +655,6 @@ jobs:
           unit: race
           startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=900 --test_env=LEGION_KEPT_PROPERTY_RUNS
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
       - name: Report the service's peak connections
         if: always() && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null)
         timeout-minutes: 1
@@ -730,12 +684,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: merge-order
           flags: --stamp --workspace_status_command=bazel/go/contract-order-status.sh --test_timeout=60
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-      - name: Read the service's counters after the tests
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py after
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: See whether the job kept go test events
         id: go-test-events

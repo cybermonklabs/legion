@@ -120,10 +120,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
-      # The checkpoint counters' reader the wrapper runs (.github/scripts/go-cpu-exec.py's header).
-      - name: Build pg-counters for envoy-go-race-api-legs
-        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
-        working-directory: packages/envoy
       # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun
       # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go), and fails without it.
       - uses: ./.github/actions/setup-bun
@@ -204,11 +200,6 @@ jobs:
               exit 1
             fi
           done
-      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
-      - name: Read the service's counters before the tests
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py before
       # The package's tests run 8 at once (apiTestParallelism, server_test.go), each with a
       # database and pools of its own, so this samples the service's connections every 2 s while
       # the next step runs and the step after it prints the peak against max_connections: a change
@@ -233,7 +224,6 @@ jobs:
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=4200
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
@@ -250,14 +240,8 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
-      - name: Read the service's counters after the tests
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py after
 
       # Keep Go events and other diagnostics on failure and success.
-      # Service readings may exist even when no test binary starts.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: See whether the leg kept go test events
         id: go-test-events

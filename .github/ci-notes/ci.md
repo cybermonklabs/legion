@@ -595,9 +595,6 @@ held-back suites before approval: add the `lane:<output>` label of the suite nee
 merge queue run every other reached suite on the tree that lands.
 A dispatch that names `as-pull-request-labels` selects as a pull request of the branch instead (#a-dispatch-that-selects-as-a-pull-request).
 
-The `round-trips` choice sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres) and defaults to `default`.
-It does not select jobs; use `every-job` when the branch's diff reaches no envoy-go target.
-
 The changes job's step "Read whether this run selects every job" decides the scope, and writes
 `every_job=true` on a `workflow_dispatch` run whose ref step read exactly `refs/heads/main`, whose
 `every-job` input is true, or whose ref is no branch, and on every scheduled run
@@ -3156,27 +3153,6 @@ all or at full size" runs the four on it. That image preloads pg_textsearch
 -c shared_preload_libraries argument replaces the image's own preload, so the argument names both
 modules and the step's guard checks that exact list. Its 3 minutes bound the seconds a server takes
 to start.
-
-## The round trips of each envoy-go job's Postgres
-
-"Time round trips to the idle service and start the round-trip probe" builds the probe and measures each Postgres service before the tests start.
-It measures the published `localhost` port the tests use and the direct container address, so their difference can show the cost of the published port's proxy.
-It then starts one sampler per service, with a round trip on each path every 200 ms, or every 1 s in the `natslive` job because 200 ms sampling slowed `natslive` beyond its spread.
-"Report the round trips" runs even if a test failed, stops the samplers, and prints their summaries and the file row counts.
-The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
-`pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
-The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
-The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel row to the live events file of the one BEP result its configuration, run, shard and attempt bind it to, named as that result's post-run events file (`.github/scripts/bazel-go-test-events.py#event_filename`), and any other row to the events file of its package whose time window holds its start.
-Where two such native windows of one package overlap, the row goes to the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test.
-A row still ambiguous or unmatched makes the reader exit 1.
-`pg/mode.txt` records the mode because the run API does not return dispatch inputs.
-
-The `round-trips` choice defaults to `default`, the mode used on pull requests, merge groups and the daily run.
-`plain`, `delay-0.5ms`, `delay-1ms` and `sample-alone` add a mixed SQL and wall-time control to the idle measurements, except in `alone`.
-The delay modes add 0.5 ms or 1 ms of delay after the first idle measurement and repeat it with the delay in place.
-They put the delay on the host end of each Postgres container's virtual Ethernet link: both the published port and the direct address reach the container over that link, so the tests and the probe take the same delay without any URL changes.
-The `alone` job normally takes only the idle measurements so the sampler does not compete with tests that measure time on an otherwise idle runner.
-`sample-alone` starts the sampler in that job too, so a dispatched comparison can measure what adding it costs.
 
 ## Why envoy-go-alone pulls no test image
 

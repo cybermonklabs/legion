@@ -183,7 +183,7 @@ Moved to [`docs/testing/which-tests-a-ci-job-ran.md`](testing/which-tests-a-ci-j
 
 ## The CPU time of each test binary
 
-Moved to [`docs/testing/the-cpu-time-of-each-test-binary.md`](testing/the-cpu-time-of-each-test-binary.md#the-cpu-time-of-each-test-binary).
+Read [`docs/testing/profiling-go-tests-on-demand.md`](testing/profiling-go-tests-on-demand.md) for Bazel test times and an on-demand Go CPU profile.
 
 ## What a spec costs the browser lane
 

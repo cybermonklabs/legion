@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The skill-scenario rig runs each label's test binary directly under Go's test2json converter
+  when it keeps execution events. Test selection, PASS checks, answer-file checks and batch event
+  uploads remain, without CPU or Postgres-counter sampling.
+time: 2026-12-11T07:49:38Z
+custom:
+  Issue: pr8860

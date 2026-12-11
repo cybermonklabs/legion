@@ -107,11 +107,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
-      - name: Record the runner's facts and start its CPU sample
-        continue-on-error: true
-        timeout-minutes: 1
-        uses: ./.github/actions/go-cpu-start
 
       # The cluster suite's render of nats.yaml runs this helm, the version render-nats.sh pins,
       # instead of building helm with `go run`, which downloads and compiles it first: the render
@@ -148,15 +143,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-checks
           flags: --test_timeout=900
-      # The usage line alone: this job runs no go test, and has no Postgres to read.
-      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
-      - name: Report the CPU time of each test binary
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: ./.github/actions/go-cpu-report
-        with:
-          rows: "false"
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
