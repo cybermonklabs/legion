@@ -180,41 +180,34 @@ func TestJudgeKeepsUnreadReviews(t *testing.T) {
 // Recorded approval evidence is proved by the window, never by a Proof in the caller's record.
 func TestJudgeDerivesApprovalCarry(t *testing.T) {
 	t.Parallel()
-	const merge = "resolve123456"
+	const source = "old123456"
 	ready := mergewindow.Readiness{Ready: true}
-	refusal := "approved at h2 by reviewer-a, who made merge resolve, which resolved a conflict"
 	for _, row := range []struct {
-		name, author string
-		noLookups    bool
-		proof        mergewindow.Readiness
-		want         mergewindow.Readiness
+		name                      string
+		baseMerges, forwardMerges bool
+		noLookups                 bool
+		proof                     mergewindow.Readiness
+		want                      mergewindow.Readiness
 	}{
-		{name: "independent review ready", author: "maker", want: ready},
-		{name: "maker-only resolution refused", author: "reviewer-a", want: mergewindow.Readiness{Reason: refusal}},
+		{name: "base merges carry a resolution", baseMerges: true, want: ready},
+		{name: "an older worker proves clean carry", forwardMerges: true, want: ready},
 		{name: "zero lookups leave carry unread", noLookups: true, want: mergewindow.Readiness{Unread: "the approval carry of #2"}},
 		{name: "caller ready proof cannot replace missing evidence", noLookups: true, proof: ready, want: mergewindow.Readiness{Unread: "the approval carry of #2"}},
-		{name: "caller ready proof cannot waive a maker refusal", author: "reviewer-a", proof: ready, want: mergewindow.Readiness{Reason: refusal}},
-		{name: "caller refusal cannot suppress an independent review", author: "maker", proof: mergewindow.Readiness{Reason: "caller refusal"}, want: ready},
+		{name: "caller ready proof cannot carry an own commit", proof: ready},
+		{name: "caller refusal cannot suppress base merge carry", baseMerges: true, proof: mergewindow.Readiness{Reason: "caller refusal"}, want: ready},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			p := waiting(2)
-			p.Approvals = []Approval{{Reviewer: "reviewer-a", Commit: p.Head, Proof: row.proof}}
-			p.FirstApproved, p.ApprovalReads = "first", p.Approvals
+			p.Approvals = []Approval{{Reviewer: "reviewer-a", Commit: source, Proof: row.proof}}
 			in := record(nil, p)
 			in.RequiredChecks, in.ApprovalCheck = []string{"ci-ok"}, ApprovalCheck{}
 			carry := CarryLookups{}
 			if !row.noLookups {
 				carry.Answer = func(base string, pair ForwardMergePair) (ForwardMergeAnswer, bool) {
-					if base != in.BaseSHA || pair.To != p.Head || pair.From != in.BaseSHA && pair.From != p.FirstApproved {
+					if base != in.BaseSHA || pair != (ForwardMergePair{From: source, To: p.Head}) {
 						t.Fatalf("unexpected carry question at %s: %+v", base, pair)
 					}
-					return ForwardMergeAnswer{Pair: pair, ConflictMerges: []string{merge}}, true
-				}
-				carry.Account = func(commit string) (ConflictMerge, bool) {
-					if commit != merge {
-						t.Fatalf("unexpected conflict merge %s", commit)
-					}
-					return ConflictMerge{Commit: commit, Author: row.author, Committer: "committer"}, true
+					return ForwardMergeAnswer{Pair: pair, BaseMergesOnly: row.baseMerges, ForwardMergeOnly: row.forwardMerges}, true
 				}
 			}
 			e := prepared(t, in, 0).ProveCarry(carry).Judge(nil)
@@ -223,15 +216,15 @@ func TestJudgeDerivesApprovalCarry(t *testing.T) {
 				requireVerdict(t, e, 2, NotJudged, "Not judged: "+row.want.Unread, row.want.Unread)
 			} else {
 				requireVerdict(t, e, 2, Free, freeTitle(2))
-				words := "; approved at h2)"
-				if row.want.Reason != "" {
-					words = "; not ready: " + row.want.Reason + ")"
+				words := "; approved at old1234, carried across merges of main)"
+				if !row.want.Ready {
+					words = "; not ready)"
 				}
 				if !strings.Contains(h.Summary, words) {
 					t.Fatalf("summary does not say %q:\n%s", words, h.Summary)
 				}
 			}
-			if in.PullRequests[0].Approvals[0].Proof != row.proof || in.PullRequests[0].ApprovalReads[0].Proof != row.proof {
+			if in.PullRequests[0].Approvals[0].Proof != row.proof {
 				t.Fatal("ProveCarry mutated the recorded approval evidence")
 			}
 		})
@@ -243,18 +236,16 @@ func TestJudgeDerivesApprovalCarry(t *testing.T) {
 func TestPreparedWindowPlansCarryDependentConflicts(t *testing.T) {
 	t.Parallel()
 	first, second := waiting(1), waiting(2)
-	first.Approvals = []Approval{{Reviewer: "reviewer-a", Commit: first.Head}}
-	first.FirstApproved, first.ApprovalReads = "earlier", first.Approvals
+	first.Approvals = []Approval{{Reviewer: "reviewer-a", Commit: "earlier"}}
 	second.Approvals = []Approval{{Reviewer: "reviewer-b", Commit: second.Head}}
-	second.FirstApproved, second.ApprovalReads = second.Head, second.Approvals
 	in := record(nil, first, second)
 	in.RequiredChecks, in.ApprovalCheck = []string{"ci-ok"}, ApprovalCheck{}
 	w := prepared(t, in, 0).ProveCarry(CarryLookups{
 		Answer: func(base string, pair ForwardMergePair) (ForwardMergeAnswer, bool) {
-			if base != in.BaseSHA || pair.To != first.Head || pair.From != in.BaseSHA && pair.From != first.FirstApproved {
+			if base != in.BaseSHA || pair != (ForwardMergePair{From: "earlier", To: first.Head}) {
 				t.Fatalf("unexpected carry question at %s: %+v", base, pair)
 			}
-			return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true, ConflictMerges: []string{}}, true
+			return ForwardMergeAnswer{Pair: pair, BaseMergesOnly: true}, true
 		},
 	})
 	if got, want := w.Questions(), ([]Question{{Head: second.Head, Protected: first.Head}}); !slices.Equal(got, want) {
@@ -497,8 +488,8 @@ var census = []struct {
 	// ProveCarry derives standing approval proofs; BuildSnapshot derives Rank (Prepare).
 	{reflect.TypeFor[PullRequest](), map[string]string{
 		"Number": carried, "Head": carried, "FactsHead": carried, "HeadRef": carried, "BaseRef": carried,
-		"Draft": carried, "Queued": carried, "QueueHead": carried, "Approvals": proven, "FirstApproved": proven,
-		"ApprovalReads": proven, "ApprovalCheck": carried, "FailedChecks": carried, "PassedChecks": carried,
+		"Draft": carried, "Queued": carried, "QueueHead": carried, "Approvals": proven,
+		"ApprovalCheck": carried, "FailedChecks": carried, "PassedChecks": carried,
 		"RunningChecks": carried, "ChecksHead": carried, "Stack": carried, "StackKnown": carried, "Rank": refused,
 		"Unread": carried, "QueueStay": carried, "Conflicting": carried,
 	}},
@@ -510,7 +501,7 @@ var census = []struct {
 	{reflect.TypeFor[ApprovalCheckRun](), map[string]string{
 		"Head": carried, "AppID": carried, "ID": carried, "Conclusion": carried, "CompletedAt": carried,
 	}},
-	// Standing approval Proof is derived; historical approval Proof is not read.
+	// Standing approval Proof is derived.
 	{reflect.TypeFor[Approval](), map[string]string{
 		"Reviewer": carried, "Commit": carried, "ReviewID": carried, "At": carried, "Proof": derived,
 	}},

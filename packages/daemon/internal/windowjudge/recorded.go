@@ -36,7 +36,7 @@ func snapshotFacts(p *windowfeed.PullRequest) bridge.PullRequest {
 	}
 	if p.ReviewsRead {
 		var unread bool
-		out.Approvals, out.ApprovalReads, out.FirstApproved, unread = recordedApprovals(p)
+		out.Approvals, unread = recordedApprovals(p)
 		if unread {
 			out.Unread = []string{bridge.UnreadReviews}
 		}
@@ -44,18 +44,14 @@ func snapshotFacts(p *windowfeed.PullRequest) bridge.PullRequest {
 	return out
 }
 
-// recordedApprovals mirrors the live loader's latest opinions, complete writer
-// approval history, and immutable first-approved boundary. Permissions here are
+// recordedApprovals selects the live loader's latest writer opinions. Permissions here are
 // historical levels at submission, rather than the live read's current grant.
-func recordedApprovals(p *windowfeed.PullRequest) (standing, history []bridge.Approval, first string, unread bool) {
-	history = []bridge.Approval{}
+func recordedApprovals(p *windowfeed.PullRequest) (standing []bridge.Approval, unread bool) {
 	latest := make(map[string]window.Review)
 	levels := make(map[int64]string, len(p.ReviewerPermissions))
 	for _, permission := range p.ReviewerPermissions {
 		levels[permission.ReviewID] = permission.Level
 	}
-	var earliest *window.Review
-	historyRead := true
 	for i := range p.Reviews {
 		review := &p.Reviews[i]
 		approved := strings.EqualFold(review.State, "APPROVED")
@@ -70,23 +66,6 @@ func recordedApprovals(p *windowfeed.PullRequest) (standing, history []bridge.Ap
 		if old, held := latest[login]; !held || cmp.Or(review.At.Compare(old.At), cmp.Compare(review.ID, old.ID)) > 0 {
 			latest[login] = *review
 		}
-		if dismissed {
-			// An old dismissed review with no prior state cannot date the first approval.
-			historyRead = false
-		}
-		if !approved {
-			continue
-		}
-		if earliest == nil || cmp.Or(review.At.Compare(earliest.At), cmp.Compare(review.ID, earliest.ID)) < 0 {
-			earliest = review
-		}
-		level := levels[review.ID]
-		if level == "" {
-			historyRead = false
-		}
-		if review.Dismissed.IsZero() && writer(level) {
-			history = append(history, bridge.Approval{Reviewer: review.Actor, Commit: review.Head, ReviewID: review.ID})
-		}
 	}
 	for _, login := range slices.Sorted(maps.Keys(latest)) {
 		review := latest[login]
@@ -98,15 +77,7 @@ func recordedApprovals(p *windowfeed.PullRequest) (standing, history []bridge.Ap
 			}
 		}
 	}
-	if !historyRead {
-		return standing, nil, "", unread
-	}
-	if earliest != nil {
-		first = earliest.Head
-	}
-	// Both lists came from one immutable review slice; unlike a live paged read,
-	// this history cannot race a newer standing approval.
-	return standing, history, first, unread
+	return standing, unread
 }
 
 func writer(level string) bool {

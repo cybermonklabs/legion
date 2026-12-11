@@ -536,7 +536,6 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time, between bool) (bridg
 			return answer, ok
 		}
 	}
-	// Account stays nil: Git email addresses are not recorded GitHub identities.
 	preparedWindow := prepared.ProveCarry(lookups)
 	planned := in.ReadAt != nil && in.BaseSHA != ""
 	var questions []bridge.Question
@@ -1285,7 +1284,7 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 				// clock that does not place the pull request at at reads none of them.
 				fields = append(fields, windowfeed.Missing{Field: "head_sha"}, windowfeed.Missing{Field: "open"},
 					windowfeed.Missing{Field: "queue_head_sha"})
-				p.Approvals, p.ApprovalReads, p.FirstApproved = nil, nil, ""
+				p.Approvals = nil
 				if observed.reviewsRead {
 					fields = append(fields, windowfeed.Missing{Field: "review_observations"})
 				}
@@ -1295,8 +1294,7 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 				in.Issues[observed.issueKey] = *observed.issueFacts
 			}
 		}
-		if p.ApprovalReads != nil && (len(p.Approvals) == 0 || p.FirstApproved == p.Head &&
-			!slices.ContainsFunc(p.Approvals, func(a bridge.Approval) bool { return a.Commit != p.Head })) {
+		if observed.reviewsRead && !slices.ContainsFunc(p.Approvals, func(a bridge.Approval) bool { return a.Commit != p.Head }) {
 			fields = slices.DeleteFunc(fields, func(m windowfeed.Missing) bool { return m.Field == "forward_merge_carry" })
 		}
 		headSeen := false
@@ -1308,9 +1306,8 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 		}
 		applied := fields
 		if held && observed.reviewsRead && slices.ContainsFunc(fields, func(m windowfeed.Missing) bool { return m.Field == "reviewer_permission" }) {
-			// The approval adapter distinguishes unread standing authority from
-			// an unread historical read. Keep both named, without turning a
-			// history-only gap into an unread latest opinion.
+			// The adapter marks unread authority only for a standing opinion. Older reviews
+			// do not affect readiness, but their missing source facts remain named.
 			applied = slices.DeleteFunc(slices.Clone(fields), func(m windowfeed.Missing) bool { return m.Field == "reviewer_permission" })
 		}
 		applyMissing(&in, &p, applied, headSeen)

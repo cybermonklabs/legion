@@ -138,7 +138,7 @@ func TestMissingFieldsKeepBridgeInputsUnread(t *testing.T) {
 			if slices.Contains([]string{"head_sha", "base_branch", "open"}, row.field) && (p.FactsHead != "" || p.BaseRef != "") {
 				t.Fatalf("missing state kept facts: %+v", p)
 			}
-			if p.Approvals != nil || p.ApprovalReads != nil || p.FirstApproved != "" || p.Rank != (bridge.DeliveryRank{}) {
+			if p.Approvals != nil || p.Rank != (bridge.DeliveryRank{}) {
 				t.Fatalf("derived evidence entered the bridge: %+v", p)
 			}
 		})
@@ -1014,9 +1014,7 @@ func TestRecordedWindowMemoisesCarryAndConflictAnswersAndSkipsUnknownBase(t *tes
 		} else {
 			p.QueueHead = ""
 			p.Unread = nil
-			p.FirstApproved = base
 			p.Approvals = []bridge.Approval{{Reviewer: "recorded-reviewer", Commit: base}}
-			p.ApprovalReads = p.Approvals
 		}
 	}
 	prepared, err := bridge.Prepare(in, 0, at)
@@ -1148,9 +1146,8 @@ func TestRecordedWindowPropagatesFatalRefusalAndExecutorErrorWithoutPanic(t *tes
 						}
 						if failure == "carry" {
 							p := &in.PullRequests[1]
-							p.Unread, p.FirstApproved = nil, base
+							p.Unread = nil
 							p.Approvals = []bridge.Approval{{Reviewer: "recorded-reviewer", Commit: base}}
-							p.ApprovalReads = p.Approvals
 						}
 					}
 					_, _ = r.judge(in, at, false)
@@ -1571,9 +1568,8 @@ func TestRecordedWindowGitGapWithholdsCoveredCarryAnswers(t *testing.T) {
 		if i == 0 {
 			p.QueueHead = head
 		} else {
-			p.Unread, p.FirstApproved = nil, base
+			p.Unread = nil
 			p.Approvals = []bridge.Approval{{Reviewer: "recorded-reviewer", Commit: base}}
-			p.ApprovalReads = p.Approvals
 		}
 	}
 	prepared, err := bridge.Prepare(in, 0, at)

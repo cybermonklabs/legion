@@ -370,7 +370,7 @@ func TestARecordedWindowsMergeListLeavesEveryPairExcludedOrUnjudged(t *testing.T
 		t.Fatalf("an empty list with unjudged pairs is complete %t, %d questions asked; want not complete and none asked", l.Complete, l.Asked)
 	}
 	judges := []string{gapNotInSnapshot, gapLink, gapIssue, gapBlockedBy, gapBlockedIssue, gapCreation, gapDefaultBranch, gapBaseBranch,
-		gapHeadBranch, gapStack, gapStackRead, gapState, gapReviews, gapReviewHistory, gapCarry, gapApprovalCheck, gapChecks, gapQueuePlace}
+		gapHeadBranch, gapStack, gapStackRead, gapState, gapReviews, gapCarry, gapApprovalCheck, gapChecks, gapQueuePlace}
 	for _, gap := range l.Unjudged {
 		if !slices.Contains(judges, gap.Reason) {
 			t.Errorf("a recorded window's pair is unjudged for %q, which is no reason of the rule judge", gap.Reason)

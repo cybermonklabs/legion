@@ -402,34 +402,6 @@ func TestRecordedFactsFollowEachPullsReachedClock(t *testing.T) {
 	requireRecordedRow(t, rows[10], "free", "; approved at bbbbbbb)")
 }
 
-func TestRecordedFactsKeepTheFirstApprovalAfterDismissalAndProveCarry(t *testing.T) {
-	t.Parallel()
-	for _, answered := range []bool{false, true} {
-		name := "unanswered"
-		if answered {
-			name = "proved"
-		}
-		t.Run(name, func(t *testing.T) {
-			w := fixture(t, "recorded-facts")
-			p := &w.Repositories[repository].PullRequests[0]
-			p.Reviews = append([]window.Review{{ID: 4, At: moment(t, "10:10:00"), Actor: "alice",
-				Head: strings.Repeat("d", 40), State: "APPROVED", Dismissed: moment(t, "10:15:00")}}, p.Reviews...)
-			row := recordedRows(t, w, moment(t, "11:00:00"), nil, answered)[10]
-			if answered {
-				requireRecordedRow(t, row, "free", "; approved at bbbbbbb)")
-				if slices.Contains(row.Missing, "forward_merge_carry") {
-					t.Fatalf("proved carry remains missing: %+v", row)
-				}
-			} else {
-				requireRecordedRow(t, row, "not-judged", "the approval carry of #10")
-				if !slices.Contains(row.Missing, "forward_merge_carry") || slices.Contains(row.Unread, "the reviews of #10") {
-					t.Fatalf("unproved carry became unread opinions or disappeared: %+v", row)
-				}
-			}
-		})
-	}
-}
-
 func TestRecordedFactsLegacyQueueSettingsGapsDoNotOverrideReconstructedContexts(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ kind, subject string }{
@@ -456,23 +428,6 @@ func TestRecordedFactsUseTheRepositoryRequirementsAtTheJudgedMoment(t *testing.T
 	})
 	row := recordedRows(t, w, moment(t, "11:00:00"), map[int]time.Time{10: moment(t, "10:40:00")}, false)[10]
 	requireRecordedRow(t, row, "free", "new-context has no passing run")
-}
-
-func TestRecordedFactsKeepHistoricalPermissionUnreadSeparateFromOpinions(t *testing.T) {
-	t.Parallel()
-	w := fixture(t, "recorded-facts")
-	r := w.Repositories[repository]
-	p := &r.PullRequests[0]
-	p.Reviews = append([]window.Review{{ID: 4, At: moment(t, "10:10:00"), Actor: "alice",
-		Head: strings.Repeat("d", 40), State: "APPROVED"}}, p.Reviews...)
-	r.UnreadSpans = []window.UnreadSpan{{Kind: "reviewer-permission", Subject: "alice",
-		From: moment(t, "10:09:00"), To: moment(t, "10:11:00"), Why: "old grant absent"}}
-	row := recordedRows(t, w, moment(t, "11:00:00"), nil, true)[10]
-	requireRecordedRow(t, row, "not-judged", "the approval carry of #10")
-	if slices.Contains(row.Unread, "the reviews of #10") || !slices.Contains(row.Missing, "reviewer_permission") ||
-		!slices.Contains(row.Missing, "unread:reviewer-permission:alice") {
-		t.Fatalf("historical authority was counted, discarded or widened to current opinions: %+v", row)
-	}
 }
 
 func TestRecordedCheckNamesHaveExactlyOneOutcome(t *testing.T) {

@@ -45,14 +45,17 @@ func TestHoldersHigherCatchesAHoldByALowerRank(t *testing.T) {
 
 func TestHoldersHigherJudgesAHeadOfOnePullRequestAtItsOwnRank(t *testing.T) {
 	t.Parallel()
-	// In review mode a carried pull request is approved at its head, but its first approval was at an
-	// earlier head, so whether it is ready needs R2's carry, which this judge does not read: whether it
-	// keeps its own verdict and whether anyone at its head is ready are both open. Each such pull
+	// In review mode a carried pull request is approved at an earlier head, so whether it is ready
+	// needs R2's carry, which this judge does not read: whether it keeps its own verdict and whether
+	// anyone at its head is ready are both open. Each such pull
 	// request is alone at its head, so each way R6 can judge it, its own verdict, none ready, or its
 	// head's one top ready pull request, is at its own rank, and the hold is judged there. These holds
 	// were unjudged (gapCarry) while the judge read the readiness of a head of one pull request.
 	carried := func(n int, issue string) bridge.SnapshotPullRequest {
-		return changed(reviewed(n), func(p *bridge.SnapshotPullRequest) { p.IssueKey, p.FirstApproved = issue, "head0" })
+		return changed(reviewed(n), func(p *bridge.SnapshotPullRequest) {
+			p.IssueKey = issue
+			p.Approvals = []bridge.Approval{{Reviewer: "reviewer", Commit: "head0"}}
+		})
 	}
 	approved := func(n int, issue string) bridge.SnapshotPullRequest {
 		return changed(reviewed(n), func(p *bridge.SnapshotPullRequest) { p.IssueKey = issue })

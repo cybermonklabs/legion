@@ -114,11 +114,9 @@ func approvalReadiness(snap bridge.SnapshotInput, p bridge.PullRequest) readines
 
 // approvalAt is whether an approval stands on p's current head (R2). In check mode it is the passing
 // approval check posted by the configured App at p's head: "The window never reuses an older head's
-// check as a current-head pass." In review mode it is a standing approving review at p's head where
-// p's first approval was at that head too, so no commit came after an approval and no merge needs an
-// independent read; any other standing approval counts only through R2's carry across clean merges
-// of the base and its rule that a conflict-resolving merge needs a reader who did not make it, which
-// need Git answers this judge does not read (gapCarry).
+// check as a current-head pass." In review mode an approval at Head stands directly. An approval
+// of an earlier head counts only through R2's carry across merges of the base, including a merge
+// that resolved a conflict, which needs Git answers this judge does not read (gapCarry).
 func approvalAt(snap bridge.SnapshotInput, p bridge.PullRequest) readiness {
 	if checkMode(snap) {
 		run := p.ApprovalCheck
@@ -137,9 +135,7 @@ func approvalAt(snap bridge.SnapshotInput, p bridge.PullRequest) readiness {
 		return readiness{ready: maybe, why: gapReviews, unread: yes}
 	case len(p.Approvals) == 0:
 		return readiness{ready: no, why: "no approval stands", unread: no}
-	case p.ApprovalReads == nil || p.FirstApproved == "":
-		return readiness{ready: maybe, why: gapReviewHistory, unread: yes}
-	case p.FirstApproved == p.Head && slices.ContainsFunc(p.Approvals, func(a bridge.Approval) bool { return a.Commit == p.Head }):
+	case slices.ContainsFunc(p.Approvals, func(a bridge.Approval) bool { return a.Commit == p.Head }):
 		return readiness{ready: yes, why: "approved at its head", unread: no}
 	}
 	return readiness{ready: maybe, why: gapCarry, unread: maybe}

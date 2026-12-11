@@ -7,12 +7,12 @@ import (
 )
 
 // reviewed is readyPull in a repository in review mode: no approval check, and a standing approving
-// review at its head, where its first approval was too, with its review history read.
+// review at its head.
 func reviewed(n int) bridge.SnapshotPullRequest {
 	p := readyPull(n, "ACME-1")
 	p.ApprovalCheck = nil
 	approval := bridge.Approval{Reviewer: "reviewer", Commit: p.Head, ReviewID: int64(n)}
-	p.Approvals, p.ApprovalReads, p.FirstApproved = []bridge.Approval{approval}, []bridge.Approval{approval}, p.Head
+	p.Approvals = []bridge.Approval{approval}
 	return p
 }
 
@@ -60,16 +60,18 @@ func TestReadinessFollowsR2(t *testing.T) {
 		{"a required check failed", inCheckMode, changed(approved, func(p *bridge.SnapshotPullRequest) { p.PassedChecks, p.FailedChecks = nil, []string{"ci"} }), no, "", no},
 		{"a required check still runs", inCheckMode, changed(approved, func(p *bridge.SnapshotPullRequest) { p.PassedChecks, p.RunningChecks = nil, []string{"ci"} }), no, "", no},
 		{"a required check has not run", inCheckMode, changed(approved, func(p *bridge.SnapshotPullRequest) { p.PassedChecks = nil }), no, "", no},
-		{"review mode: approved at its head since its first approval", inReviewMode, reviewed(1), yes, "", no},
+		{"review mode: approved at its head", inReviewMode, reviewed(1), yes, "", no},
 		{"review mode: reviews not read", inReviewMode, changed(reviewed(1), func(p *bridge.SnapshotPullRequest) { p.Unread = []string{bridge.UnreadReviews} }), maybe, gapReviews, yes},
 		{"review mode: no approval", inReviewMode, changed(reviewed(1), func(p *bridge.SnapshotPullRequest) { p.Approvals = nil }), no, "", no},
-		{"review mode: review history not read", inReviewMode, changed(reviewed(1), func(p *bridge.SnapshotPullRequest) { p.ApprovalReads = nil }), maybe, gapReviewHistory, yes},
 		{"review mode: an approval of an earlier head", inReviewMode, changed(reviewed(1), func(p *bridge.SnapshotPullRequest) {
-			p.Approvals, p.FirstApproved = []bridge.Approval{{Reviewer: "reviewer", Commit: "head0", ReviewID: 2}}, "head0"
+			p.Approvals = []bridge.Approval{{Reviewer: "reviewer", Commit: "head0", ReviewID: 2}}
 		}), maybe, gapCarry, maybe},
-		{"review mode: an approval at the head after an earlier one", inReviewMode, changed(reviewed(1), func(p *bridge.SnapshotPullRequest) { p.FirstApproved = "head0" }), maybe, gapCarry, maybe},
+		{"review mode: a head approval beside an earlier one", inReviewMode, changed(reviewed(1), func(p *bridge.SnapshotPullRequest) {
+			p.Approvals = append(p.Approvals, bridge.Approval{Reviewer: "another", Commit: "head0"})
+		}), yes, "", no},
 		{"review mode: an earlier head's approval and a failed check", inReviewMode, changed(reviewed(1), func(p *bridge.SnapshotPullRequest) {
-			p.FirstApproved, p.PassedChecks, p.FailedChecks = "head0", nil, []string{"ci"}
+			p.Approvals = []bridge.Approval{{Reviewer: "reviewer", Commit: "head0"}}
+			p.PassedChecks, p.FailedChecks = nil, []string{"ci"}
 		}), no, "", maybe},
 	} {
 		got := readinessOf(row.snap, row.p)

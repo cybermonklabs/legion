@@ -67,7 +67,6 @@ type Pull struct {
 	Cross, Queued                 bool
 	Stack                         *PullStack
 	Approvals                     []Review
-	History                       []Review
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
@@ -84,23 +83,21 @@ type PostedCheckRun struct {
 // It also answers a search of approved open pull requests, for a negative control whose
 // reconcile searches.
 type GitHub struct {
-	t                             *testing.T
-	mu                            sync.Mutex
-	pulls                         map[int]Pull
-	base                          string
-	checks                        string
-	nextRun                       int64
-	runs                          map[int64]string // run id -> head
-	posted                        []PostedCheckRun
-	failMethod                    string
-	failStatus                    int
-	failCount                     int
-	writers                       map[string]bool
-	scopedRepos                   []string
-	attempts                      int
-	minted                        map[string]bool
-	commitAccounts                map[string][2]string
-	accountReads, accountFailures int
+	t           *testing.T
+	mu          sync.Mutex
+	pulls       map[int]Pull
+	base        string
+	checks      string
+	nextRun     int64
+	runs        map[int64]string // run id -> head
+	posted      []PostedCheckRun
+	failMethod  string
+	failStatus  int
+	failCount   int
+	writers     map[string]bool
+	scopedRepos []string
+	attempts    int
+	minted      map[string]bool
 	// servePulls, pullReads and pullGates are ServePullReads', PullReads' and HoldPullReads'.
 	servePulls bool
 	pullReads  []PullRead
@@ -212,32 +209,6 @@ func (g *GitHub) SetPull(p Pull) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pulls[p.Number] = p
-}
-
-// SetCommitAccounts supplies the linked GitHub accounts of a commit's author and committer.
-// An empty login produces user:null, which is a successful read of a missing account link.
-func (g *GitHub) SetCommitAccounts(sha, author, committer string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.commitAccounts == nil {
-		g.commitAccounts = map[string][2]string{}
-	}
-	g.commitAccounts[sha] = [2]string{author, committer}
-}
-
-// FailCommitAccountReads refuses the next n queries for conflict-merge accounts.
-// It differs from SetCommitAccounts with an empty login: a refused read remains unread.
-func (g *GitHub) FailCommitAccountReads(n int) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.accountFailures = n
-}
-
-// CommitAccountReads counts the account queries GitHub received, including refused ones.
-func (g *GitHub) CommitAccountReads() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.accountReads
 }
 
 // update changes pull request n as the fake answers it, under the fake's lock: the harness's
@@ -922,7 +893,6 @@ func (h *Harness) ApproveAs(n int, reviewer, commit string) {
 	h.GitHub.update(n, func(p *Pull) {
 		others := slices.DeleteFunc(slices.Clone(p.Approvals), func(r Review) bool { return r.Reviewer == reviewer })
 		p.Approvals = append(others, Review{Reviewer: reviewer, Commit: commit, WriteAccess: true, ID: int64(id), SubmittedAt: at})
-		p.History = append(slices.Clone(p.History), Review{Reviewer: reviewer, Commit: commit, WriteAccess: true, ID: int64(id), SubmittedAt: at})
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": strconv.Itoa(n), "author": reviewer, "review_id": strconv.Itoa(id),
 		"state": "approved", "commit_id": commit, "head_sha": commit, "submitted_at": at.Format(time.RFC3339Nano)})
@@ -930,7 +900,7 @@ func (h *Harness) ApproveAs(n int, reviewer, commit string) {
 }
 
 // Dismiss delivers the dismissal of pull request n's last approval, which the fake GitHub holds
-// as dismissed first. Its event revokes standing readiness and requests a history refresh.
+// as dismissed first. Its event revokes standing readiness.
 func (h *Harness) Dismiss(n int) {
 	h.t.Helper()
 	h.mu.Lock()
@@ -943,18 +913,11 @@ func (h *Harness) Dismiss(n int) {
 				p.Approvals[i].Dismissed = true
 			}
 		}
-		p.History = slices.Clone(p.History)
-		for i := range p.History {
-			if p.History[i].ID == int64(row.reviewID) {
-				p.History[i].Dismissed = true
-			}
-		}
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "dismissed", "number": strconv.Itoa(n), "author": "alice", "review_id": strconv.Itoa(row.reviewID), "head_sha": row.head})
 }
 
 // DismissAll dismisses each undismissed standing review of pull request n on the fake GitHub.
-// It marks that exact review ID in both latest opinions and history, leaving other history unchanged.
 // It then delivers one dismissal event for each selected review.
 func (h *Harness) DismissAll(n int) {
 	h.t.Helper()
@@ -964,7 +927,6 @@ func (h *Harness) DismissAll(n int) {
 	var dismissed []Review
 	h.GitHub.update(n, func(p *Pull) {
 		p.Approvals = slices.Clone(p.Approvals)
-		p.History = slices.Clone(p.History)
 		for i := range p.Approvals {
 			if p.Approvals[i].Dismissed {
 				continue
@@ -973,15 +935,6 @@ func (h *Harness) DismissAll(n int) {
 			review := p.Approvals[i]
 			if review.ID == 0 {
 				review.ID = int64(100*p.Number + i + 1) // the fake's own id of the review (Pull.node)
-			}
-			for j := range p.History {
-				id := p.History[j].ID
-				if id == 0 {
-					id = int64(100*p.Number + j + 1) // the fake's own id of the review (Pull.node)
-				}
-				if id == review.ID {
-					p.History[j].Dismissed = true
-				}
 			}
 			dismissed = append(dismissed, review)
 		}
@@ -1073,10 +1026,9 @@ func (h *Harness) Reconcile() {
 // delivery.MergeWindowRefreshChannel, which a queue move, a submitted approval or request for
 // changes and a dismissal notify: one WindowReconcile.Refresh, which reads what those events left
 // due, the merge queue and the writers' reviews of each pull request that holds an approval no
-// such read has answered, or an approval and an approval history an event overtook, and nothing
-// else. It is the harness's one call of the reconcile's refresh, which the runner makes under its
-// lease; the harness runs no runner, so its events drive it here. While Lose is set it reads
-// nothing: the event that would have woken it was lost.
+// such read has answered, and nothing else. It is the harness's one call of the reconcile's
+// refresh, which the runner makes under its lease; the harness runs no runner, so its events drive
+// it here. While Lose is set it reads nothing: the event that would have woken it was lost.
 func (h *Harness) Refresh() {
 	h.t.Helper()
 	if h.Lose {
@@ -1363,7 +1315,7 @@ func (g *GitHub) encode(w http.ResponseWriter, status int, v any) {
 // node is p as the reconcile's selection reads a pull request: with the writers' reviews alone
 // where the read asks GitHub for them (writersOnly), and with every reviewer's otherwise.
 func (p Pull) node(query string) map[string]any {
-	project := func(list []Review, writersOnly, authority bool) []any {
+	project := func(list []Review, writersOnly bool) []any {
 		reviews := []any{}
 		for i, a := range list {
 			if writersOnly && !a.WriteAccess {
@@ -1384,9 +1336,6 @@ func (p Pull) node(query string) map[string]any {
 			}
 			node := map[string]any{"databaseId": id, "state": state, "submittedAt": at.Format(time.RFC3339Nano),
 				"author": map[string]any{"login": a.Reviewer}, "commit": map[string]any{"oid": a.Commit}}
-			if authority {
-				node["authorCanPushToRepository"] = a.WriteAccess
-			}
 			reviews = append(reviews, node)
 		}
 		return reviews
@@ -1400,39 +1349,7 @@ func (p Pull) node(query string) map[string]any {
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)}}
 	if strings.Contains(query, "latestOpinionatedReviews(") {
 		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
-			"nodes": project(p.Approvals, strings.Contains(query, "writersOnly:true"), false)}
-	}
-	if strings.Contains(query, "reviews(first:") {
-		_, selection, _ := strings.Cut(strings.Join(strings.Fields(query), ""), "reviews(first:")
-		nodes := project(p.history(), false, strings.Contains(selection, "authorCanPushToRepository"))
-		args, _, _ := strings.Cut(selection, ")")
-		if _, states, filtered := strings.Cut(args, "states:["); filtered {
-			states, _, _ = strings.Cut(states, "]")
-			allowed := strings.Split(states, ",")
-			nodes = slices.DeleteFunc(nodes, func(raw any) bool {
-				state, _ := raw.(map[string]any)["state"].(string)
-				return !slices.Contains(allowed, state)
-			})
-		}
-		for _, raw := range nodes {
-			review := raw.(map[string]any)
-			for _, field := range []string{"databaseId", "state", "submittedAt"} {
-				if !strings.Contains(selection, field) {
-					delete(review, field)
-				}
-			}
-			if !strings.Contains(selection, "author{login}") {
-				delete(review, "author")
-			}
-			if !strings.Contains(selection, "commit{oid}") {
-				delete(review, "commit")
-			}
-		}
-		projected := map[string]any{"nodes": nodes}
-		if strings.Contains(selection, "pageInfo{") {
-			projected["pageInfo"] = map[string]any{"hasNextPage": false}
-		}
-		node["reviews"] = projected
+			"nodes": project(p.Approvals, strings.Contains(query, "writersOnly:true"))}
 	}
 	return node
 }
@@ -1441,15 +1358,6 @@ func (p Pull) node(query string) map[string]any {
 // write to Repo, the only approval GitHub counts.
 func (p Pull) approved() bool {
 	return slices.ContainsFunc(p.Approvals, func(a Review) bool { return a.WriteAccess && !a.Dismissed && (a.State == "" || a.State == "APPROVED") })
-}
-
-// history is p's approval history as the fake GitHub answers it: History, or Approvals where
-// History is nil.
-func (p Pull) history() []Review {
-	if p.History == nil {
-		return p.Approvals
-	}
-	return p.History
 }
 
 // queueGroupHead is the head of the merge group the fake's queue reports for a pull request queued
@@ -1468,11 +1376,10 @@ func labelNodes(names []string) []any {
 }
 
 // graphQL answers the reconcile's queue, open pull request list and numbered pull-request
-// queries, and the evaluator's aliased commit-account reads. It also answers a search of approved
-// open pull requests, for a negative control whose reconcile searches. A reviews read that asks
-// for writers alone (writersOnly:true) is answered those alone. It also takes GitHub's
-// dequeuePullRequest mutation, the pull request named by the variable number, or by an id
-// PR_<number>, and keeps it (Dequeues).
+// queries. It also answers a search of approved open pull requests, for a negative control whose
+// reconcile searches. A reviews read that asks for writers alone (writersOnly:true) is answered
+// those alone. It also takes GitHub's dequeuePullRequest mutation, the pull request named by the
+// variable number, or by an id PR_<number>, and keeps it (Dequeues).
 func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Query     string         `json:"query"`
@@ -1499,57 +1406,6 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			g.pulls[int(n)] = p
 		}
 		data["dequeuePullRequest"] = map[string]any{"clientMutationId": nil}
-	case strings.Contains(body.Query, "... on Commit"):
-		g.accountReads++
-		if r.Header.Get("Authorization") != "Bearer fake merge-window contents token" {
-			g.t.Error("commit accounts did not use the contents-read token")
-		}
-		if g.accountFailures > 0 {
-			g.accountFailures--
-			g.encode(w, http.StatusOK, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "account read refused"}}})
-			return
-		}
-		repository := map[string]any{}
-		query := strings.Join(strings.Fields(body.Query), "")
-		for i := 0; ; i++ {
-			sha, ok := body.Variables[fmt.Sprintf("oid%d", i)].(string)
-			if !ok {
-				break
-			}
-			if i >= 50 {
-				g.t.Error("commit accounts query exceeded 50 aliases")
-			}
-			alias := fmt.Sprintf("c%d", i)
-			_, selection, selected := strings.Cut(query, alias+":object(")
-			if !selected {
-				continue
-			}
-			if next := strings.Index(selection, fmt.Sprintf("c%d:object(", i+1)); next >= 0 {
-				selection = selection[:next]
-			}
-			accounts, known := g.commitAccounts[sha]
-			if !known {
-				repository[alias] = nil
-				continue
-			}
-			actor := func(login string) map[string]any {
-				var user any
-				if login != "" {
-					user = map[string]any{"login": login}
-				}
-				return map[string]any{"user": user}
-			}
-			// Return links only for fields this alias actually requested. Dropping an
-			// actor, user or login from the producer must not leave independent approvals ready.
-			commit := map[string]any{}
-			for i, role := range []string{"author", "committer"} {
-				if strings.Contains(selection, role+"{user{login}}") {
-					commit[role] = actor(accounts[i])
-				}
-			}
-			repository[alias] = commit
-		}
-		data["repository"] = repository
 	case strings.Contains(body.Query, "mergeQueue"):
 		if g.queueFailures > 0 {
 			g.queueFailures--
@@ -1577,29 +1433,6 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
 			"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": entries}}}
-	case strings.Contains(body.Query, "timelineItems("):
-		number, _ := body.Variables["number"].(float64)
-		p := g.pulls[int(number)]
-		nodes := []any{}
-		for _, review := range p.history() {
-			if !review.Dismissed {
-				continue
-			}
-			node := map[string]any{}
-			if strings.Contains(body.Query, "previousReviewState") {
-				previous := review.State
-				if previous == "" {
-					previous = "APPROVED"
-				}
-				node["previousReviewState"] = previous
-			}
-			if strings.Contains(body.Query, "review{databaseId}") {
-				node["review"] = map[string]any{"databaseId": review.ID}
-			}
-			nodes = append(nodes, node)
-		}
-		data["repository"] = map[string]any{"pullRequest": map[string]any{"timelineItems": map[string]any{
-			"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}}
 	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 		pulls := g.sorted()
 		cursor, _ := body.Variables["cursor"].(string)

@@ -11,8 +11,8 @@ func (e *Evaluator) PassSnapshot(ctx context.Context, repo string, now time.Time
 	return e.snapshot(ctx, repo, now)
 }
 
-// CarrySnapshot applies the evaluator's carry, including its worker and account reads, for the
-// tests of package mergewindow_test.
+// CarrySnapshot applies the evaluator's carry, including its worker reads, for the tests of
+// package mergewindow_test.
 func (e *Evaluator) CarrySnapshot(ctx context.Context, repo, token string, s *Snapshot) bool {
 	return e.carry(ctx, e.clock().Now().Add(carryTimeout), repo, token, s, &passCost{})
 }

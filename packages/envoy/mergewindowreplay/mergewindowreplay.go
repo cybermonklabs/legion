@@ -34,14 +34,12 @@ type (
 	DeliveryRank        = mergewindow.DeliveryRank
 )
 
-// CarryLookups supplies recorded forward-merge answers and conflict-merge accounts to the
-// window's own approval prover. A missing answer, including a nil lookup, is unread, never clean.
-// ForwardMergePair and ForwardMergeAnswer are the conflict worker's carry question and answer;
-// ConflictMerge holds a merge's commit and its author's and committer's linked GitHub accounts.
+// CarryLookups supplies recorded forward-merge answers to the window's own approval prover.
+// A missing answer, including a nil lookup, is unread, never clean.
+// ForwardMergePair and ForwardMergeAnswer are the conflict worker's carry question and answer.
 type (
 	CarryLookups       = mergewindow.CarryLookups
 	CarryQuestion      = mergewindow.CarryQuestion
-	ConflictMerge      = mergewindow.ConflictMerge
 	ForwardMergePair   = conflicts.ForwardMergePair
 	ForwardMergeAnswer = conflicts.ForwardMergeAnswer
 )
@@ -139,7 +137,6 @@ func Name(kind VerdictKind) string {
 type Prepared struct {
 	snapshot  mergewindow.Snapshot
 	questions []CarryQuestion
-	queries   map[CarryQuestion]struct{}
 }
 
 // Prepare builds the recorded snapshot once, using BuildSnapshot and QueueCaps.Apply.
@@ -152,14 +149,7 @@ func Prepare(in SnapshotInput, queueCap uint, now time.Time) (*Prepared, error) 
 		}
 	}
 	s := mergewindow.QueueCaps{in.Repo: int(queueCap)}.Apply(mergewindow.BuildSnapshot(in, now))
-	p := &Prepared{snapshot: s, questions: mergewindow.CarryQuestions(s)}
-	if len(p.questions) > 0 {
-		p.queries = make(map[CarryQuestion]struct{}, len(p.questions))
-		for _, q := range p.questions {
-			p.queries[q] = struct{}{}
-		}
-	}
-	return p, nil
+	return &Prepared{snapshot: s, questions: mergewindow.CarryQuestions(s)}, nil
 }
 
 // CarryQuestions returns the live evaluator's ordered, deduplicated selection,
@@ -172,18 +162,8 @@ func (p *Prepared) CarryQuestions() []CarryQuestion {
 // ProveCarry derives approval proofs with the live prover and returns the window
 // whose conflict questions depend on those proofs. Extra answers outside this
 // pass's carry selection cannot supply information the live evaluator would lack.
-// Missing, misidentified, old-worker and error answers supply no proof; account
-// identities must be recorded GitHub identities, never guesses from Git emails.
+// Missing, misidentified and error answers supply no proof.
 func (p *Prepared) ProveCarry(carry CarryLookups) *Window {
-	if lookup := carry.Answer; lookup != nil {
-		carry.Answer = func(base string, pair ForwardMergePair) (ForwardMergeAnswer, bool) {
-			if _, selected := p.queries[CarryQuestion{Base: base, Pair: pair}]; !selected {
-				return ForwardMergeAnswer{}, false
-			}
-			a, ok := lookup(base, pair)
-			return a, ok && a.Pair == pair
-		}
-	}
 	return &Window{snapshot: mergewindow.ProveCarry(p.snapshot, carry)}
 }
 
@@ -204,8 +184,8 @@ func (w *Window) Questions() []Question {
 
 // Judge evaluates this prepared window with the canonical Evaluate function.
 // A missing or error answer stays unread, including the stack-not-up-to-date
-// distinction. Unknown review, check, draft, stack, queue and account facts stay
-// unknown. In check mode reviews and their proofs do not affect readiness.
+// distinction. Unknown review, check, draft, stack and queue facts stay unknown.
+// In check mode reviews and their proofs do not affect readiness.
 //
 // No recorded watch-start or published-run facts are added: a never-read repository
 // remains NotJudged rather than giving way, and a cap keeps no published run.

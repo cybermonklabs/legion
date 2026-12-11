@@ -26,7 +26,7 @@ import (
 // membership; missing facts and the replay's fixed review mode remain explicit.
 //
 //   - R1, R19 (rank): inside holdersHigher, lowerWaits, highestNeverHeld, capByRank, capWaitsOnlyWhenFull and R25's queued-top exemption; unjudged: a tie at one board place (no creation time recorded), a raise whose walk reaches a blocker of no recorded status (Record.UnreadBlockers), and a possible stack layer's inherited rank (inheritBound).
-//   - R2 (ready): inside every predicate through readinessOf; unjudged: unread state, opinions, approval history or checks, and an approval that counts only through carry.
+//   - R2 (ready): inside every predicate through readinessOf; unjudged: unread state, opinions or checks, and an approval that counts only through carry.
 //   - R3 (window): holdersReady, holdersHigher, holdersConflict, lowerWaits; unjudged: what R2 and R1 leave open, a pair with no directional answer, and a hold by a holder whose queue place is unread, which its rank does not justify.
 //   - R4 (entry): queuedKeepsItsStay; unjudged: a queued pull request whose queue place was not read at its head.
 //   - R5 (fresh): no predicate; unjudged at every moment: event deliveries and reconcile passes are not recorded.
@@ -230,7 +230,6 @@ const (
 	gapStackRead     = "a pull request's stack is not read"
 	gapState         = "a pull request's state at its head is not read"
 	gapReviews       = "a pull request's reviews are not read"
-	gapReviewHistory = "a pull request's review history is not read"
 	gapCarry         = "an approval counts only through R2's carry across merges of the base, which needs Git answers this judge does not read"
 	gapApprovalCheck = "a pull request's approval check is not read"
 	gapChecks        = "a pull request's checks at its head are not read"
