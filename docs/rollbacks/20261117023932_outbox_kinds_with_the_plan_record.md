@@ -1,5 +1,3 @@
-20261117023932_outbox_kinds_with_the_plan_record writes the outbox's kind check again with `plan_record` added to the step record's list and touches none of the six either, so the block holds over it, and a rollback to a release before it takes the steps of its own section, [Rolling back the release that rates each plan](#rolling-back-the-release-that-rates-each-plan).
-
 # Rolling back the release that rates each plan
 
 This release adds one outbox kind, `plan_record`; its migration `20261117023932_outbox_kinds_with_the_plan_record` adds the kind's name to the outbox's kind check (`outbox_kind_check`).
@@ -10,16 +8,7 @@ This release also writes the rating a retro gave the plan as a `step_record` row
 That migration changes no column.
 The daemon and Dispatch deploy in either order: a Dispatch without the plan route or the rating route answers `404 NOT_FOUND` "no route for …", and the row waits as a role holders' publication does ([Rolling back the release that publishes each issue's role sessions to Dispatch](20261116165926_role_holders_publish.md#rolling-back-the-release-that-publishes-each-issues-role-sessions-to-dispatch)), logging `outbox row waits` and no ERROR line, until Dispatch has the route.
 
-Run this with the daemon of the project that rolls back stopped, before its earlier image is pinned, with `<PROJECT>` replaced by the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`:
-
-```sql
--- The writes of the runs' plans and of the retros' ratings onto Dispatch, of one project.
-delete from outbox where kind = 'plan_record' and split_part(issue, '-', 1) = '<PROJECT>';
-delete from outbox where kind = 'step_record' and payload->>'rating' is not null
-  and split_part(issue, '-', 1) = '<PROJECT>';
-```
-
-The header of `20261117023932_outbox_kinds_with_the_plan_record.up.sql` carries this same block.
+The way back in the header of `20261117023932_outbox_kinds_with_the_plan_record.up.sql` deletes the project's queued plans and ratings: run it with the daemon of the project that rolls back stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before its earlier image is pinned, with `<PROJECT>` replaced by that project's key.
 
 **Each project rolls back on its own.**
 Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes.md#daemon-launched-controller), step 3), and the outbox is one table for all of them, but each daemon runs only its own project's rows (`DueRows` in `record/store.go`).

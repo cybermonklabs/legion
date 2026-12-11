@@ -457,6 +457,17 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// CallerPod is the pod of the project a request came from, as a runtime that runs pods reads it
+// (the Sandbox runtime's PodAt): its uid, and whose claims can name it. An issue pod names its
+// issue's exact key, read from the pod's own provisioning command, not from its issue label,
+// which past 63 characters is shortened and hashed; the controller's pod is the controller's; a
+// pod of neither kind, such as a repository cache, names no claim.
+type CallerPod struct {
+	UID        string
+	Issue      string
+	Controller bool
+}
+
 // ErrAwaitsPodUpdate is a launch of a claim into its issue's live pod that was built without the
 // slot the claim runs in or the role of its step: the pod has no launcher, Secret or volume of
 // that slot, or none of that role's own resources, and a launch that replaced it would end every
@@ -698,8 +709,8 @@ type IssueVolumeReader interface {
 // and its process must run in the issue's pod:
 // its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
 // clone of its own, which holds none of that workspace's work, so a read through a reviewer's
-// claim is made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The
-// read keeps nothing of the work; the one thing it writes is jj's snapshot of the working copy
+// claim is made by another reader of the pod its process runs in. The read keeps nothing of the
+// work; the one thing it writes is jj's snapshot of the working copy
 // (Conn.WorkspaceWork). mergedHeads are the final heads of the issue's merged pull requests that
 // the issue's record names (internal/store's MergedHeads), which the read leaves out with their
 // ancestors (shimwire.WorkspaceWork.MergedHeads): a squash merge leaves such a head on no branch of
@@ -707,6 +718,15 @@ type IssueVolumeReader interface {
 // left on it would otherwise read as work. More heads than shimwire.MaxWorkspaceWorkMergedHeads, or
 // a head that is not a commit id, is the read's error, never an answer of no work. A runtime whose
 // processes share no workspace implements nothing here.
+//
+// A role's shim that cannot read the workspace (ErrShimCannotReadWorkspace) does not end the read:
+// the runtime reads through the pod's launcher where its hello said it reads a workspace, with the
+// same mergedHeads. All roles of a pod run one image, so after that refusal no shim of another role
+// is asked. A read through the reviewer, which asks no shim of its own, also asks the shim of
+// another role whose process runs in that pod, with the same mergedHeads. The answer names the pod
+// it was read in (WorkspaceWork.PodUID). Where the runtime knows that no reader of the pod can read
+// it, the error is a *NoWorkspaceReaderError. Every other error is a read that could not be made,
+// and the caller asks again later.
 type WorkspaceWorkReader interface {
 	WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (WorkspaceWork, error)
 }
@@ -722,13 +742,66 @@ type WorkspaceWorkReader interface {
 // through. A launch's own replacement reads through a launcher of the pod it names
 // (internal/runtime/sandbox's launchTaken), with the heads its spec carries
 // (SpawnSpec.MergedHeads). The pod read
-// is the one the runtime holds for the issue now; a pod with no launcher
-// that says it reads a workspace, a pod the runtime cannot name, and a launcher that refuses are
-// each an error, never an answer of no work. A runtime whose processes run in no pod implements
-// nothing here.
+// is the one the runtime holds for the issue now. A pod whose connected launchers all said nothing
+// of reading a workspace has no reader: that is a *NoWorkspaceReaderError. A pod with no
+// connected, ready launcher, a pod the runtime cannot name, and a launcher that refuses are each
+// an ordinary error. None of them is an answer of no work. A runtime whose processes run in no pod
+// implements nothing here.
 type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
 }
+
+// ErrShimCannotReadWorkspace is a role's shim that cannot read the issue workspace. The shim was
+// built before the read, so it sent the `workspace-work` frame on to Oh My Pi, and Oh My Pi
+// refused the frame in a `response` frame with `success: false`. The type of that frame is the
+// answer, never the words in it (internal/stream's Conn.WorkspaceWork). The connection keeps that
+// answer: each later read on the same connection fails at once with this error, and sends no
+// frame. A new connection of the same claim is asked again once.
+//
+// A shim that knows the frame and refuses in a `workspace-work-result` frame (its jj read failed)
+// is not this. Neither is a malformed answer, a timeout, a closed connection or a cancelled
+// context. Each of those is a read that could not be made, and the caller asks again later.
+var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
+
+// ErrNoWorkspaceReader is a read of the issue workspace that no reader of the issue's pod can
+// make: no launcher of the pod said in its hello that it reads a workspace, and no role's shim in
+// the pod can read it. All roles of a pod run one image, so a shim of the pod that refused the
+// read by its frame (ErrShimCannotReadWorkspace) speaks for every shim of the pod. Where none did
+// (a read through the reviewer, whose shim reads its own clone), the pod has no shim that reads
+// only when no other role's claim records a process in it. Each NoWorkspaceReaderError is this
+// (errors.Is).
+var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its workspace")
+
+// NoWorkspaceReaderError is ErrNoWorkspaceReader for the pod it is about. Issue is the issue whose
+// workspace was to be read, and PodUID the pod in which no reader can read it. Evidence has one
+// sentence for each reader that the runtime could not use: each role's shim that refused the
+// read by its frame (its claim and Oh My Pi's words), and each connected, ready launcher of the
+// pod whose hello said nothing of reading a workspace (its token). A connected launcher of the
+// pod is what tells the runtime that the pod has no reader: where none is connected and ready, the
+// runtime cannot tell yet, and the read is an ordinary error. So is a read in which no shim
+// refused by its frame while a role's process in the pod has a shim the runtime cannot ask, for
+// example one with no connection yet.
+//
+// ShimRefused is whether a role's shim of the pod refused the read by its frame, so that Evidence
+// holds that shim's refusal: the shims of the pod are older than the read. Where it is false, no
+// shim was asked: no role process runs in the pod, or the read went through the reviewer and no
+// other role's process runs in the pod. A start of a role of the issue in that pod then reads the
+// workspace through that role's shim, where that shim knows the read.
+type NoWorkspaceReaderError struct {
+	Issue       string
+	PodUID      string
+	Evidence    []string
+	ShimRefused bool
+}
+
+// Error names the issue, the pod and each sentence of the evidence.
+func (e *NoWorkspaceReaderError) Error() string {
+	return fmt.Sprintf("read %s's workspace: %v: pod %s: %s", e.Issue, ErrNoWorkspaceReader, e.PodUID, strings.Join(e.Evidence, "; "))
+}
+
+// Is makes every NoWorkspaceReaderError an ErrNoWorkspaceReader: errors.Is(err,
+// ErrNoWorkspaceReader) holds for an err that is or wraps one.
+func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 // WorkspaceWork is what one read of an issue's workspace found (WorkspaceWorkReader,
 // PodWorkspaceReader). Work is a commit under a workspace's working copy or a local bookmark that
@@ -746,10 +819,11 @@ type WorkspaceWork struct {
 	Commits []string
 	// Count is how many work commits there are in all, those Commits lists included.
 	Count int
-	// PodUID is the pod whose workspace the read was made in, which a read through the pod's
-	// launcher names (PodWorkspaceReader), with its error too once it has chosen the pod; "" where
-	// the runtime cannot say. A read is evidence of that pod alone: a pod that took its place since
-	// holds another disk (R6 of #5285, Sol's point 2).
+	// PodUID is the pod whose workspace the read was made in. A read through the pod's launcher
+	// names it (PodWorkspaceReader), with its error too once it has chosen the pod, and so does a
+	// read through a role (WorkspaceWorkReader), the role's recorded pod; "" where the runtime
+	// cannot say. A read is evidence of that pod alone: a pod that took its place since holds
+	// another disk.
 	PodUID string
 	// MergedHeads are the merged heads the read was sent (shimwire.WorkspaceWork.MergedHeads), nil
 	// for a read sent none; a shim or launcher built before the field ignores them. The daemon sets
