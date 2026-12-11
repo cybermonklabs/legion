@@ -3,8 +3,7 @@
 # job, which runs it over the merge-group runs the queue has replaced: what it does with a run
 # list GitHub refuses. It reads the list through gh-read.sh's gh_read, so a refusal the next
 # attempt gets past leaves it doing its work, and a list refused at every attempt still fails the
-# step. Merge-group run 45467602844 went red whole for one HTTP 500 of that list, in job
-# 138706588845. For merge-group-removed.yaml, which runs it with REMOVED_REF when the queue
+# step. For merge-group-removed.yaml, which runs it with REMOVED_REF when the queue
 # deletes a group's branch: which runs of that branch it force-cancels, and what a refused read or
 # cancel does. For both acts: that a run a webhook cancel force-cancelled first ends the act with
 # no error, and, in the `workflow:` rows, that the step each workflow runs makes the act's
