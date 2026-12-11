@@ -28,19 +28,20 @@
 # in_progress with no legion label: the parent keeps its work before the move's event and after.
 # A seventh run makes the fourth run's close with its done write held unmade, and restarts the
 # daemon: while none runs, the testing echo reaches the stream, and the listing shows the child
-# at testing, so the boot holds the child's summary until the consumer applies the echo, which
-# keeps the close. An eighth run makes the same restart with the echo in Dispatch's event log
-# alone, so the consumer stands caught up and the boot's listing applies at once: its preparation
-# reads the child's log over the HTTP route, finds the daemon's own testing the newest status
-# change, and the record keeps the close. Two further caught-up restarts show a person's title edit
-# and same-status write without a new move; both keep the close and the parent's work. In the
-# seventh and eighth runs, the parent keeps its work across the restart, the done write and its
-# echo, and a person's reopen after them holds it. A ninth run puts a person's move of the closed
-# child to in_progress after the daemon's testing, both in that log alone: the caught-up listing
-# applies the move, and it holds the parent. A tenth run first applies the testing echo through the
-# real consumer, then restarts with a person's in_progress and testing round trip in the log
-# alone; the listing applies testing despite its equality with the last observed Dispatch status,
-# and holds the parent.
+# at testing while the consumer is behind the stream: the listing's own read of the child's log
+# finds the daemon's testing, the boot records that reading with the close kept before admission's
+# pass, and the echo, once the consumer applies it, is outdated. An eighth run makes the same
+# restart with the echo in Dispatch's event log alone, so the consumer stands caught up and the
+# boot's listing applies at once: its preparation reads the child's log over the HTTP route,
+# finds the daemon's own testing the newest status change, and the record keeps the close. Two
+# further caught-up restarts show a person's title edit and same-status write without a new move;
+# both keep the close and the parent's work. In the seventh and eighth runs, the parent keeps its
+# work across the restart, the done write and its echo, and a person's reopen after them holds it.
+# A ninth run puts a person's move of the closed child to in_progress after the daemon's testing,
+# both in that log alone: the caught-up listing applies the move, and it holds the parent. A tenth
+# run first applies the testing echo through the real consumer, then restarts with a person's
+# in_progress and testing round trip in the log alone; the listing applies testing despite its
+# equality with the last observed Dispatch status, and holds the parent.
 # An eleventh run seeds a closed own-tree child whose last observed Dispatch status is todo at
 # sequence 1, with its legion label retained, then restarts through the real boot listing with
 # no new stream event. The child must keep its phase, status, generation and sequence, and the

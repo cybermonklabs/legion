@@ -144,7 +144,7 @@ func TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive(t *testin
 	r.assertAppliedTodoHolds(rerun.seq)
 }
 
-const staleMarkedTodoLine = "workflow: a controller turn's todo of a closed member is its own next change's stale todo write; the record keeps its close"
+const staleMarkedTodoLine = "workflow: a todo reading of a closed member is its own next change's stale todo write; the record keeps its close"
 
 // closedAfterRealNextChange drives the child's merge, failed after-merge read, actual marked
 // request, resolving read, endChange and checks close. Only external phase/close status writes

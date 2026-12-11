@@ -20,11 +20,13 @@ import (
 // sequence, and before Dispatch echoes the daemon's earlier testing write, with the close's done
 // write not made yet. Dispatch's event log has held that testing since the write landed. While no
 // daemon runs, its echo reaches the stream, and Dispatch's listing shows the child at testing with
-// its event log run to it. The boot's listing finds the child behind that log, so
-// admission holds its summary back until the Dispatch consumer reaches the stream position the
-// boot measured (admit's Reconcile, applySummary with hold). The consumer then applies the echo,
-// whose actor is the daemon's, and the record keeps the committed done (workflow's
-// echoUnderClose). The parent keeps its phase, phase entry, slot and confirmed task across the
+// its event log run to it. The boot's listing finds the child behind that log while the Dispatch
+// consumer is short of the stream position the boot measured, so admission would hold its summary
+// (admit's Reconcile, applySummary with hold) and its pass would read the mirror's newer testing.
+// The listing's own read of the child's log after its record finds the daemon's testing, so the
+// workflow first records that reading with the committed done kept (workflow's
+// KeepListedClosedReadings, echoUnderClose), and the echo the consumer applies later is outdated
+// by it. The parent keeps its phase, phase entry, slot and confirmed task across the
 // restart, the late echo, the done write and the close echo, and a person's reopen after both
 // echoes still holds it.
 func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {

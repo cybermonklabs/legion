@@ -38,10 +38,10 @@ const closeSourceUnreadLine = "workflow: the source of a prospective close could
 // member's parent (workflow's unpreparedCloseLine).
 const closeSourceHoldLine = "workflow: a closed member's newer reading has no valid prepared source; the reading holds its parent"
 
-// phaseEchoReadingKeptLine is the line the workflow logs where a controller turn's source proves
-// a closed member's newer reading the daemon's own phase echo, and the record keeps its close
-// (workflow's keepClosedReading).
-const phaseEchoReadingKeptLine = "workflow: a controller turn's reading of a closed member is the daemon's own phase echo. The record keeps its close"
+// phaseEchoReadingKeptLine is the line the workflow logs where a reading's source proves a closed
+// member's newer reading the daemon's own phase echo, and the record keeps its close (workflow's
+// keepClosedReading).
+const phaseEchoReadingKeptLine = "workflow: a reading of a closed member is the daemon's own phase echo. The record keeps its close"
 
 // The mirror shows the daemon's own testing at 2, newer than C's record, and the boot's listing of
 // it is held behind an unrelated delivery, when the real checks close commits. The close's own
@@ -456,12 +456,12 @@ func (r *parentWaitsCloseLive) closeSourceOutageHolds(offset int, refused *atomi
 }
 
 // closedOverTheDaemonsTesting fails with what unless C keeps the real checks close at generation 1
-// and the daemon's own testing at 2 is its recorded Dispatch observation, as the mirror shows it.
+// and the mirror's reading of the daemon's own testing no longer holds C open (record.ChildOpen).
 func (r *parentWaitsCloseLive) closedOverTheDaemonsTesting(what string) {
 	r.t.Helper()
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 || child.ClosedOnChecksAt == nil ||
-		child.DispatchStatus != "testing" || child.LastDispatchSeq != 2 || mirror.Status != "testing" || mirror.Seq != 2 {
+		record.ChildOpen(mirror, child) {
 		r.t.Fatalf("%s: child %+v, mirror %+v", what, child, mirror)
 	}
 }
