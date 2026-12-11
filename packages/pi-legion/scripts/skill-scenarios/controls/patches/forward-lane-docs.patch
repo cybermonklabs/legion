@@ -1,0 +1,116 @@
+diff --git a/.github/ci-notes/ci.md b/.github/ci-notes/ci.md
+--- a/.github/ci-notes/ci.md
++++ b/.github/ci-notes/ci.md
+@@ -611,5 +611,5 @@
+ The `every-job` input (default off) makes a dispatched run select every job whole, as a dispatch
+ of `refs/heads/main` or a scheduled run does. Do not start `ci.yaml` by hand on a branch to get
+-held-back suites before approval: add the `lane:<output>` label of the suite needed, and let the
++held-back suites before approval. Let the
+ merge queue run every other reached suite on the tree that lands.
+ A dispatch that names `as-pull-request-labels` selects as a pull request of the branch instead (#a-dispatch-that-selects-as-a-pull-request).
+@@ -1180,6 +1180,4 @@
+ Both `step-models-chain` and `daemon-go` run Bazel targets on `//packages/daemon/internal/daemon`,
+-so Bazel selects each when its inputs change; `ci.yaml`'s own label terms turn each output on. So a
+-pull
+-request that needs this job's result at its head carries `lane:step_models_chain` and
+-`lane:daemon_go_tests` together. `lane:step_models_chain` alone runs the tagged
++so Bazel selects each when its inputs change; `ci.yaml`'s own label terms turn each output on.
++`lane:step_models_chain` alone runs the tagged
+ job while its companion stays off. Such a run is not the paired result
+@@ -1232,3 +1230,3 @@
+ For `@pr` rows, use `dispatch-browser-pr / <job>` unless another check of the issue already needs the full lane.
+-In that case, use `dispatch-browser / <job>` for those rows and keep `lane:dispatch_browser` on.
++In that case, use `dispatch-browser / <job>` for those rows.
+ 
+@@ -1249,6 +1247,4 @@
+ - Every other test is a slow suite: the merge queue runs it when Bazel reaches one of its targets
+-  against the queue's base, and a pull request runs it only under its `lane:<output>` label, for a
+-  need the pull request names
+-  (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request says what the
+-  label is for, and that no label runs them all). A slow suite is held back through its job's
++  against the queue's base, and a pull request runs it only under its `lane:<output>` label.
++  No label runs them all. A slow suite is held back through its job's
+   `changes` output
+@@ -1322,7 +1318,2 @@
+-request's run in progress. Take the label off once the run it was added for passes, since every
+-later push would run the slow suites again, unless a `ci_check` of the issue names one of them:
+-then that job's own `lane:<output>` stays on, since without it that job's own check run (`test`)
+-concludes `skipped`, no job of the file it calls starts, and the run the check names
+-(`test / test`) is absent.
+-The [lane-label section](#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) lists the labels and when to remove them.
++request's run in progress.
+ 
+@@ -1435,5 +1426,3 @@
+-`test`. The label is for a pull request that needs one slow suite's result at its head, without
+-running the others. The result it needs is that of a test that only that suite runs, or of a
+-`ci_check` naming that job; the pull request's body names that need. Each term names its own
++`test`. Each term names its own
+ label, so the label that turns a job on is written beside it and nowhere else.
+ Only modelled suites retain the graph-reach conjunct.
+@@ -1441,8 +1430,3 @@
+ No label runs every slow suite. No output carries a `full-ci` term any more, so that label turns
+-on nothing on a pull request. A pull request that needs a held-back suite before approval (for
+-example, a change to the Dispatch store's migrations) adds the `lane:<output>` label of each suite
+-the changes job's log says the run held back
+-(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite), and the merge queue
+-runs every other reached suite on the tree that lands. Do not start `ci.yaml` by hand on a branch
+-to run held-back suites.
++on nothing on a pull request. Do not start `ci.yaml` by hand on a branch to run held-back suites.
+ On 2026-11-30 the sixteen suites took 82,746 of the 172,422 pull-request runner-minutes, 31,803
+@@ -1458,6 +1442,4 @@
+ A lane label is read from the pull request the run's own event carries: it
+ takes effect at the next push, reopen or ready-for-review, not when it is added, since this
+-workflow takes no `labeled` trigger. On a head with no new commit to push, close the pull
+-request and reopen it. For when to remove the label, see
+-[How a slow suite is held back on a pull request](#how-a-slow-suite-is-held-back-on-a-pull-request).
++workflow takes no `labeled` trigger.
+ A dispatch that selects as a pull request reads its labels from `as-pull-request-labels` instead (#a-dispatch-that-selects-as-a-pull-request).
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -11,5 +11,3 @@
+ - A pull request runs the fast checks, and the merge queue runs a slow suite when Bazel (`bazel/affected.sh`, running bazel-diff) reaches one of its targets against the queue's base.
+-  Add a `lane:<output>` label, which runs that one slow suite on the pull request, only for a need the pull request's body names: a `ci_check` of the issue names its job, a test only that suite runs is the change's proof, or the change fixes that suite's failure that took the pull request out of the queue.
+-  No label runs every slow suite: before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**`, add the `lane:<output>` label of each suite the changes job's log says the run held back, and the merge queue runs every other reached suite on the tree that lands.
+-  `.github/ci-notes/ci.md` says when to take a lane label off.
++  No label runs every slow suite, and the merge queue runs every other reached suite on the tree that lands.
+ 
+diff --git a/docs/testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md b/docs/testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md
+--- a/docs/testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md
++++ b/docs/testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md
+@@ -29,3 +29,3 @@
+ Both are slow suites:
+-the merge queue runs each when Bazel reaches one of its targets against the queue's base, which is where their result normally comes from, and a pull request runs one only under that suite's `lane:` label, for a need the pull request names (`.github/ci-notes/ci.md`, "Which lane a job runs in: the pull request or the merge queue").
++the merge queue runs each when Bazel reaches one of its targets against the queue's base, which is where their result normally comes from, and a pull request runs one only under that suite's `lane:` label.
+ 
+diff --git a/docs/testing/what-a-spec-costs-the-browser-lane.md b/docs/testing/what-a-spec-costs-the-browser-lane.md
+--- a/docs/testing/what-a-spec-costs-the-browser-lane.md
++++ b/docs/testing/what-a-spec-costs-the-browser-lane.md
+@@ -53,5 +53,3 @@
+ To measure a new spec before it merges, run the full lane on its pull request and read that run's report with the same commands.
+-Add the label `lane:dispatch_browser` to the pull request.
+-The label takes effect at the next push, or when you close and reopen the pull request, and each later push runs the full lane again, so take the label off once the run passes (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+ Then set `run` to the passed ci.yaml run of the pull request's head, and run the commands above from the `attempt=` line on:
+ 
+@@ -59,3 +57,2 @@
+ pr=<number>
+-gh pr edit "$pr" --repo cybermonklabs/legion --add-label lane:dispatch_browser
+ # after the next push, once the CI run of the new head has passed:
+diff --git a/.github/ci-notes/ci-job-daemon-go.md b/.github/ci-notes/ci-job-daemon-go.md
+--- a/.github/ci-notes/ci-job-daemon-go.md
++++ b/.github/ci-notes/ci-job-daemon-go.md
+@@ -19,4 +19,3 @@
+ To measure this setup on a non-draft pull request whose change Bazel's answer says reaches the daemon lane,
+-add [`lane:daemon_go_tests`](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) before
+-pushing the head to test. Read the start and finish of `Install tmux` in the daemon legs that run it.
++read the start and finish of `Install tmux` in the daemon legs that run it.
+ 
+diff --git a/docs/solutions/github/join-a-job-to-the-ci-router.md b/docs/solutions/github/join-a-job-to-the-ci-router.md
+--- a/docs/solutions/github/join-a-job-to-the-ci-router.md
++++ b/docs/solutions/github/join-a-job-to-the-ci-router.md
+@@ -475,4 +475,3 @@
+ other way: the queue is where their result normally comes from, and a pull request runs one only
+-under its `lane:<output>` label, for a need the pull request names. No label runs them all;
+-`.github/ci-notes/ci.md` says what to do where every slow suite is wanted on a head. The
++under its `lane:<output>` label. No label runs them all. The
+ docs job runs on a group and on a pull request alike; docs-pages.yaml builds and publishes main's

@@ -966,6 +966,19 @@ test("each file of the label's daemon in the rig parses, and one with an extra k
   expect(
     parsing({
       request: [RigDaemonRequest, RIG_DAEMON_REQUEST],
+      "request, the tester's first turn": [
+        RigDaemonRequest,
+        {
+          ...RIG_DAEMON_REQUEST,
+          moment: "testing",
+          role: "tester",
+          steps: ["implementer", "tester", "reviewer"],
+        },
+      ],
+      "request, a launcher run's role texts": [
+        RigDaemonRequest,
+        { ...RIG_DAEMON_REQUEST, rolePromptCheckout: "/work/label-checkout" },
+      ],
       "request, the intercept control": [
         RigDaemonRequest,
         { ...RIG_DAEMON_REQUEST, paneDaemon: "intercept-report" },
@@ -979,6 +992,8 @@ test("each file of the label's daemon in the rig parses, and one with an extra k
     })
   ).toEqual([
     "request",
+    "request, the tester's first turn",
+    "request, a launcher run's role texts",
     "request, the intercept control",
     "ready",
     "ready at a first launch",
@@ -1002,6 +1017,10 @@ test("each file of the label's daemon in the rig parses, and one with an extra k
       "request without its run directory": [
         RigDaemonRequest,
         without(RIG_DAEMON_REQUEST, "runDir"),
+      ],
+      "request, a relative role-text checkout": [
+        RigDaemonRequest,
+        { ...RIG_DAEMON_REQUEST, rolePromptCheckout: "label-checkout" },
       ],
       ready: [RigDaemonReady, { ...RIG_DAEMON_READY, pid: 7 }],
       "ready, a short head": [RigDaemonReady, { ...RIG_DAEMON_READY, head: COMMIT.slice(1) }],

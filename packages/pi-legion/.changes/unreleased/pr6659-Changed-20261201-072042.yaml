@@ -1,13 +1,11 @@
 kind: Changed
 body: |-
-  `register_plan`'s description says which key a step may carry after its role, of lowercase
-  letters, digits and hyphens, starting with a letter, at most 32 bytes, as in
-  `planner:a implementer:a tester reviewer`: `acceptance` carries `owner` and no other, any
-  other role any key but `owner` or none, and a `tester` or `reviewer` step that reads the work of
-  a task gets a key that no step of the type implementation in that task holds. It says that this
-  release stores each key and the name of its agent but still runs each step in the agent of its
-  role, and it names the `PLAN_REFUSED` of a later version that needs a name another agent or key
-  of the plan holds.
+  Plan instructions distinguish current serial refusals from separately enabled owner steps,
+  fresh acceptance, joined steps and cross-role keyed sessions. The architect loads the
+  canonical registration reference. Step reports use accepted versions and recorded agent
+  claim tokens. The shared evidence procedures retain independent decisions, exact controls,
+  head-specific carries and parent integration proof. Fix guidance preserves assigned copies,
+  branches and limited approval exceptions without enabling fix mode.
 time: 2026-12-01T07:20:42.000000000Z
 custom:
   Issue: pr6659

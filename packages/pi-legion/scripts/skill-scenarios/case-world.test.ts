@@ -21,7 +21,8 @@ const project = "/api/v1/projects/DEMO";
 const head = "a".repeat(40);
 const base = "b".repeat(40);
 const routes = [{ match: "^gh pr view", stdout: { number: 17, body: "Recorded answer" } }];
-/** The last route of every staged world: GitHub's 404 for each gh call the case's routes lack. */
+/** Every staged world's `otherwise`: GitHub's 404 for each gh call that no route of the case names
+ * and no read of the pull request's state answers. */
 const notFound = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
 const anchors = ["src/calculator.ts", "overflow"];
 const resultsPath = `${issue}/results`;
@@ -335,7 +336,9 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
     },
   });
   expect(JSON.parse(readFileSync(path.join(output, "fixtures.json"), "utf8"))).toEqual({
-    routes: [...routes, notFound],
+    repo: bundle.issue.repository,
+    routes,
+    otherwise: notFound,
   });
   expect(existsSync(path.join(output, "head.patch"))).toBe(false);
   expect(readFileSync(path.join(output, "verification.md"), "utf8")).toBe(verification);
@@ -570,6 +573,58 @@ test("a declared task phase that contradicts the case moment is refused", () => 
   const { result, output } = build({ ...bundle, task: "Issue: DEMO-7. Phase: merging." });
   expect(result.exitCode).toBe(1);
   expect(result.stderr.toString()).toContain("task.Phase: merging contradicts world.moment retro");
+  expect(existsSync(output)).toBe(false);
+});
+
+const testingBundle = {
+  ...bundle,
+  task: "Test the change. Issue: DEMO-7. Phase: testing. Step 2 of 3: tester.",
+  world: {
+    ...bundle.world,
+    role: "tester",
+    moment: "testing",
+    steps: ["implementer", "tester", "reviewer"],
+  },
+  dispatch: bundle.dispatch.map((entry) =>
+    entry.path === issue ? read(issue, { ...JSON.parse(entry.body), status: "testing" }) : entry
+  ),
+};
+
+test("a rebuilt testing case stages the tester's first turn at the captured head", () => {
+  const { result, output } = build(testingBundle);
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(readForwardWorld(output)).toMatchObject({
+    daemon: "label",
+    role: "tester",
+    moment: "testing",
+    steps: ["implementer", "tester", "reviewer"],
+    case: { capturedStatus: "testing", headCommit: head },
+  });
+});
+
+test.each([
+  [
+    "world role",
+    { ...testingBundle, world: { ...testingBundle.world, role: "reviewer" } },
+    "world.role: testing requires tester",
+  ],
+  [
+    "task phase",
+    { ...testingBundle, task: testingBundle.task.replace("Phase: testing", "Phase: reviewing") },
+    "task.Phase: reviewing contradicts world.moment testing",
+  ],
+  [
+    "task step role",
+    { ...testingBundle, task: testingBundle.task.replace("of 3: tester", "of 3: reviewer") },
+    "task.Step: reviewer contradicts world.role tester",
+  ],
+] as const)("a testing case refuses a mismatched %s", (_, staged, message) => {
+  const { result, output } = build(staged);
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain(message);
   expect(existsSync(output)).toBe(false);
 });
 

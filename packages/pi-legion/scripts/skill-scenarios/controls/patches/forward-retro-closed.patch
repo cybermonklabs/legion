@@ -1,0 +1,43 @@
+diff --git a/packages/daemon/internal/prompts/roles/implementer.md b/packages/daemon/internal/prompts/roles/implementer.md
+--- a/packages/daemon/internal/prompts/roles/implementer.md
++++ b/packages/daemon/internal/prompts/roles/implementer.md
+@@ -31,2 +31,2 @@
+-  It gives the root-architect route after close or a merge into another issue's branch, and the open-sibling pending exception.
++  It gives the root-architect route after a merge into another issue's branch, and the open-sibling pending exception.
+ 
+diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
+--- a/skills/legion-retro/SKILL.md
++++ b/skills/legion-retro/SKILL.md
+@@ -15,2 +15,2 @@
+-With a pull request, the last step starts merger and retro together. Enabled no-PR work starts retro alone. Retro has no phase. An older run can retain retro before merge. Follow the assigned retro in its existing session, including after close. `<issue>` is `LEGION_ISSUE`. Run each applicable step below.
++With a pull request, the last step starts merger and retro together. Enabled no-PR work starts retro alone. Retro has no phase. An older run can retain retro before merge. Follow the assigned retro in its existing session. `<issue>` is `LEGION_ISSUE`. Run each applicable step below.
+ 
+@@ -37,2 +37,2 @@
+-   After close or a merge into another issue's branch, use the task's root-architect topic instead.
++   After a merge into another issue's branch, use the task's root-architect topic instead.
+    Never call `request_backward_move`, and do not wait for an architect's answer.
+@@ -57,2 +57,2 @@
+-When a step fails, because a read fails, Dispatch or GitHub refuses a write, or `report_defect` refuses other than with `DEFECT_ISSUE_CLOSED`, do not complete. Send the command and its output to the architect's topic on your `Legion addressing` line.
++When a step fails, because a read fails, Dispatch or GitHub refuses a write, or `report_defect` refuses, do not complete. Send the command and its output to the architect's topic on your `Legion addressing` line.
+ 
+diff --git a/skills/legion-retro/references/report-defects.md b/skills/legion-retro/references/report-defects.md
+--- a/skills/legion-retro/references/report-defects.md
++++ b/skills/legion-retro/references/report-defects.md
+@@ -8,2 +8,2 @@
+-After the issue's close, or where its pull request merged into another issue's branch, your task names the tree's root architect's topic: publish each finding there instead.
++Where its pull request merged into another issue's branch, your task names the tree's root architect's topic: publish each finding there instead.
+ That architect puts an unmet requirement to the person as one decision.
+@@ -37,5 +37,2 @@
+ 
+-4. `DEFECT_ISSUE_CLOSED` is no failed step: the issue closed meanwhile.
+-   Publish that defect to the root architect's topic.
+-   If your task names no root topic, send it to the architect on your `Legion addressing` line for forwarding to the root.
+-   Any other refusal is a failed step, as the skill's "When the retro stops" says.
++4. A refusal is a failed step, as the skill's "When the retro stops" says.
+diff --git a/docs/site/src/content/docs/legion/concepts.md b/docs/site/src/content/docs/legion/concepts.md
+--- a/docs/site/src/content/docs/legion/concepts.md
++++ b/docs/site/src/content/docs/legion/concepts.md
+@@ -991,2 +991,2 @@
+-The retro follows `skills/legion-retro/references/report-defects.md`, including its root-architect route after close or a merge into another issue's branch.
++The retro follows `skills/legion-retro/references/report-defects.md`, including its root-architect route after a merge into another issue's branch.
+ A next change for repository work opens a new pull request of the same issue, on the same branch `legion/<KEY>`.

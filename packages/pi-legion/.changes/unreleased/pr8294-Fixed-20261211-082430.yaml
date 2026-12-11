@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The case rebuild tool accepts the `tester` role at the `testing` moment and preserves that world through staging and replay.
+  Launcher profiles pack the label checkout's working-tree changes to the two legion tool-text files, including staged control cuts, and record the applied patch's hash.
+  A scored cell checks its world's live held generations and md5 hashes against the held index and requires a matching, non-empty source sha256 before publishing artifacts, writing a batch file or starting a Job.
+time: 2026-12-11T08:24:30Z
+custom:
+  Issue: pr8294

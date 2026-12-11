@@ -327,6 +327,10 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // standingPart). A start of a phase names both through nameStartBranch, which reads the one rule
 // this reads (record.PlanTask.BranchOf, Walk.Branch), and its delivery adopts that branch's working
 // copy.
+// Every task names the topic of the tree's root architect (rootArchitectTopic): for each finding
+// after the close and where the pull request merged into another issue's branch (findingsClause),
+// and otherwise for a finding whose report_defect answers DEFECT_ISSUE_CLOSED
+// (openFindingsClause). A topic that cannot be built is the hand's error.
 func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, rs TaskScope, pr *record.PullRequest) error {
 	stood := rs.issue
 	rs.walk = retroWalk(rs.walk)
@@ -338,26 +342,22 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return fmt.Errorf("the retro's agent %s of %s: %w", plan.agent, issue.Key, err)
 	}
+	topic, err := rootArchitectTopic(issue)
+	if err != nil {
+		return err
+	}
 	var text string
 	switch {
 	case !plan.besideMerge:
-		topic, err := rootArchitectTopic(issue)
-		if err != nil {
-			return err
-		}
 		text = retroAfterCloseTask(stood, at, pr, topic)
 	case plan.linkHolds:
-		text = retroBesideMergeTask(stood, at, pr)
+		text = retroBesideMergeTask(stood, at, pr, topic)
 	case mergeClosesAtMove(pr, phase.Merging):
-		text = retroMergedTask(stood, at, pr)
+		text = retroMergedTask(stood, at, pr, topic)
 	case record.MergedIntoIssueBranch(pr):
-		topic, err := rootArchitectTopic(issue)
-		if err != nil {
-			return err
-		}
 		text = retroStackedMergeTask(stood, at, pr, topic)
 	default:
-		text = retroBesideMergeTask(stood, at, pr)
+		text = retroBesideMergeTask(stood, at, pr, topic)
 	}
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: agent, Generation: issue.Generation, RetroRun: plan.run,
 		Task: text, Agent: stepAgent(rs.walk, stood)}
@@ -469,7 +469,9 @@ func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, stood record.Issue) 
 // prefix and that architect's claim token, as the daemon spells every role topic it publishes to.
 // A retro sends its findings there (R2), whichever architect owns the issue, after the issue's
 // close and where the issue's pull request merged into another issue's branch, since such an issue
-// never reaches a next change (findingsClause).
+// never reaches a next change (findingsClause). The retro of an open issue sends a finding there
+// only when report_defect answers DEFECT_ISSUE_CLOSED, the issue having closed while the retro
+// ran (openFindingsClause).
 func rootArchitectTopic(issue record.Issue) (string, error) {
 	token, err := stepClaim(issue, issue.Tree, claim.RoleArchitect)
 	if err != nil {
@@ -491,10 +493,19 @@ func findingsClause(topic string) string {
 		", and that architect puts it to the person as one decision." + pendingSiblingClause
 }
 
-// openMergedFindingsClause tells the retro of an open issue how to report an unmet requirement and
-// what is pending, including when the issue's own pull request has already merged.
-const openMergedFindingsClause = " Report an unmet requirement as a defect with the legion tool's report_defect to start this issue's next change." +
-	pendingSiblingClause
+// openFindingsClause is what the task of a retro of an open issue says of its findings (R2), beside
+// its merge or after its own pull request merged: an unmet requirement is a defect the retro
+// reports with report_defect, which records it for this issue's next change to carry and starts no
+// change (defectReport). The issue can close while the retro runs, and report_defect then answers
+// DEFECT_ISSUE_CLOSED and records nothing, so for that answer alone the clause names topic, the
+// tree's root architect's, where the retro publishes the finding as a retro after the close does
+// (findingsClause). The task also includes pendingSiblingClause.
+func openFindingsClause(topic string) string {
+	return " Report an unmet requirement as a defect with the legion tool's report_defect: this issue's next change carries it." +
+		" If report_defect answers DEFECT_ISSUE_CLOSED, the issue closed while this retro ran and the report recorded nothing:" +
+		" publish the finding to " + topic + ", the tree's root architect's topic, and that architect puts it to the person as one decision." +
+		pendingSiblingClause
+}
 
 // retroAfterCloseTask is the task of the retro after the close of stood's issue (retroTask): the
 // issue is closed, the retro moves it nowhere and the retro skill's steps that move work back do
@@ -506,9 +517,11 @@ func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest
 // retroBesideMergeTask is the task of the retro beside the merge of stood's issue (retroTask),
 // which the pass of its task's last step gives beside the merger's start: the issue is not
 // closed, the merger merges its pull request beside the retro, and the retro moves the issue
-// nowhere and holds neither the merge nor the close.
-func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullRequest) string {
-	return retroTask(stood, at, pr, openMergedFindingsClause, " This issue is not closed: the merger merges its pull request beside this retro. "+
+// nowhere and holds neither the merge nor the close. Its findings go to report_defect, and to the
+// tree's root architect on topic for a report_defect that answers DEFECT_ISSUE_CLOSED
+// (openFindingsClause).
+func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
+	return retroTask(stood, at, pr, openFindingsClause(topic), " This issue is not closed: the merger merges its pull request beside this retro. "+
 		"The retro moves the issue nowhere and holds neither the merge nor the close.")
 }
 
@@ -516,9 +529,11 @@ func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullReques
 // pull request already merged, into no other issue's branch, before the move into merging
 // (mergeClosesAtMove): no merger starts, the move takes the merge (closeMerged), so the issue is
 // not closed and waits in verifying until the terms of its close are met (record.CloseWait), and
-// the retro moves the issue nowhere and holds no close.
-func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest) string {
-	return retroTask(stood, at, pr, openMergedFindingsClause, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
+// the retro moves the issue nowhere and holds no close. Those terms can be met while the retro
+// runs, and the issue then closes, so its findings go to report_defect, and to the tree's root
+// architect on topic for a report_defect that answers DEFECT_ISSUE_CLOSED (openFindingsClause).
+func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
+	return retroTask(stood, at, pr, openFindingsClause(topic), " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
 		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
 }
 
@@ -546,7 +561,9 @@ func retroStackedMergeTask(stood record.Issue, at Standing, pr *record.PullReque
 // issue has one, then what R2 says: where the issue stands and that the retro moves it nowhere
 // (stands, its caller's sentences), and where a finding goes (findings, selected by its caller:
 // the root architect's for a closed issue or a pull request merged into another issue's branch,
-// report_defect's otherwise), then how the retro is reported. The start names no phase.
+// findingsClause, and otherwise report_defect's, with the root architect's topic for a
+// report_defect that answers DEFECT_ISSUE_CLOSED, openFindingsClause), then how the retro is
+// reported. The start names no phase.
 func retroTask(stood record.Issue, at Standing, pr *record.PullRequest, findings, stands string) string {
 	text := taskOpening(stood, at) + at.lines
 	if at.pull != "" {

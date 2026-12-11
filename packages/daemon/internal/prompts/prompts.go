@@ -1,5 +1,5 @@
-// Package prompts composes the role instructions the daemon gives an OMP pane, from the role
-// prompts it embeds.
+// Package prompts composes the role instructions the daemon gives an OMP pane, from embedded or
+// supplied role prompt parts.
 package prompts
 
 import (
@@ -103,9 +103,31 @@ func New(stateDir string) (*Composer, error) {
 	return newComposer(filepath.Join(stateDir, "prompts", partsDir), source)
 }
 
+// NewFromDirectory snapshots the raw catalog in sourceDir into dir and assembles it as New does.
+// It requires every embedded part's relative path in sourceDir and uses no embedded content.
+// Callers keep dir separate from New's snapshots when both catalogs serve the same daemon.
+func NewFromDirectory(dir, sourceDir string) (*Composer, error) {
+	source := make(map[string][]byte)
+	if err := fs.WalkDir(roleParts, partsDir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		name := strings.TrimPrefix(path, partsDir+"/")
+		body, err := os.ReadFile(filepath.Join(sourceDir, name))
+		if err != nil {
+			return fmt.Errorf("read role prompt %s: %w", name, err)
+		}
+		source[name] = body
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return newComposer(dir, source)
+}
+
 // newComposer snapshots source, the role prompt parts by their path under roles/, into dir, each
 // part's file in lexical order of the paths (syncPrompt), and assembles each composition from them
-// (assemblePrompts). New gives it the embedded parts; a test gives it stand-ins.
+// (assemblePrompts). New gives it embedded parts; NewFromDirectory and tests give it other sources.
 func newComposer(dir string, source map[string][]byte) (*Composer, error) {
 	c := &Composer{dir: dir}
 	for _, name := range slices.Sorted(maps.Keys(source)) {

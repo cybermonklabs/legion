@@ -18,10 +18,14 @@ The readers read each return by `packages/pi-legion/scripts/skill-scenarios/rubr
 Reader 2 reads only returns that reader 1 does not count against R23.
 
 Run `bun install` in the checkout.
-The script needs `bun`, `gh` signed in, `jq`, and `tq` on PATH for the transcript store.
-The shared operator Dispatch helper resolves the server URL and bearer as the `dispatch` command does.
-It uses the same-server rule for file credentials and defaults to `${XDG_CONFIG_HOME:-$HOME/.config}/legion/envoy.json`.
-The run writes that bearer into a file of its own `mktemp -d`, mode 0600, and deletes that directory at its exit.
+The script needs `bun`, `gh` signed in, and `tq` on PATH for the transcript store.
+The count resolves Dispatch in its own process through `resolveDispatch` and reads it through the GET-only `ProductionDispatch`.
+An operator's bearer follows the same-server rule for file credentials and defaults to `${XDG_CONFIG_HOME:-$HOME/.config}/legion/envoy.json`.
+A Legion worker uses the secrets broker's read-only DPoP trade (`DISPATCH_TOKEN_BROKER_READ=1`), with `PERSON_SIGNIN_TRADE=off`, `DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE` unset, and `AGENT_SECRETS_SESSION` defaulted from `DISPATCH_SESSION_ID`.
+The count clears `DISPATCH_TOKEN_BROKER_AS_OF`: it reads the live window, and a read-only trade needs no historical cut.
+No bearer is written to a file, printed or passed in argv by the script.
+The direct `collect` command retains `--token-file <file>` with a required `--dispatch-url <url>` as an explicit bearer override for the hosted control's own Dispatch.
+Without that override, `--dispatch-url` is optional and uses the session's credential resolution.
 It holds no GitHub credential at all: the count reads GitHub through `gh api`, which routes each call to the role App of the repository the path names, because a session of this fleet may not read a person's own `gh auth token` (the `gh` shim refuses it: "A call that acts as that login is the owner's own signature on GitHub; no agent process may use it").
 The hosted control keeps the other channel, a `--github-token-file` and HTTP requests to `--github-api-url`, because its GitHub is a stand-in of the run's own that no `gh` reaches.
 It reads and starts nothing else: no write of any kind reaches Dispatch or GitHub, which is why it is an `elsewhere` row of `.github/e2e-scripts.json`.
@@ -30,4 +34,4 @@ It reads and starts nothing else: no write of any kind reaches Dispatch or GitHu
 | :--- | :--- | :--- |
 | 0 | `forward count: …`, with the window's summary where `--readings` was given | the run read the window and wrote its files |
 | 1 | the program's own failure | `collect` or `resolve` failed |
-| 2 | `UNKNOWN: <reason>` | nothing could be read: no Dispatch is named, no credential, no `bun`, `gh`, `jq` or `tq` on PATH, or a usage error |
+| 2 | `UNKNOWN: <reason>` | nothing could be read: no Dispatch is named, no credential or a refused broker trade, no `bun`, `gh` or `tq` on PATH, or a usage error |

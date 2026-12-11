@@ -1,0 +1,162 @@
+diff --git a/packages/daemon/internal/workflow/effects.go b/packages/daemon/internal/workflow/effects.go
+--- a/packages/daemon/internal/workflow/effects.go
++++ b/packages/daemon/internal/workflow/effects.go
+@@ -1935,7 +1935,3 @@
+ 		}
+-		if record.MergedIntoIssueBranch(pr) {
+-			text += findingsClause(topic)
+-		} else {
+-			text += openFindingsClause(topic)
+-		}
++		text += findingsClause(topic)
+ 	}
+diff --git a/packages/daemon/internal/workflow/retro.go b/packages/daemon/internal/workflow/retro.go
+--- a/packages/daemon/internal/workflow/retro.go
++++ b/packages/daemon/internal/workflow/retro.go
+@@ -532,6 +532,5 @@
+-// the retro moves the issue nowhere and holds no close. Those terms can be met while the retro
+-// runs, and the issue then closes, so its findings go to report_defect, and to the tree's root
+-// architect on topic for a report_defect that answers DEFECT_ISSUE_CLOSED (openFindingsClause).
++// the retro moves the issue nowhere and holds no close. Its findings go to the tree's root
++// architect on topic (findingsClause), whether the issue is still open or has since closed.
+ func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
+-	return retroTask(stood, at, pr, openFindingsClause(topic), " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
++	return retroTask(stood, at, pr, findingsClause(topic), " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
+ 		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
+diff --git a/packages/daemon/internal/workflow/retro_task_test.go b/packages/daemon/internal/workflow/retro_task_test.go
+--- a/packages/daemon/internal/workflow/retro_task_test.go
++++ b/packages/daemon/internal/workflow/retro_task_test.go
+@@ -95,7 +95,5 @@
+-// The retro task of an open issue whose pull request merged directs it to report unmet
+-// requirements as defects, which the issue's next change carries, names the tree's root
+-// architect's topic only for a report_defect that answers DEFECT_ISSUE_CLOSED (openFindingsClause
+-// with LEGION-208's topic), and leaves requirements of other open children pending. It never names
+-// the owning architect's topic. The ordinary retro of an open pull request has none of those
+-// clauses or topics. Both tasks retain their opening, steps and pull request number.
++// The retro task of an open issue whose pull request merged sends an unmet requirement to the
++// tree's root architect and leaves requirements of other open children pending. It never names
++// the owning architect's topic or the report_defect route. The ordinary retro of an open pull
++// request has neither route. Both tasks retain their opening, steps and pull request number.
+ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *testing.T) {
+@@ -146,12 +144,12 @@
+ 			root := architectTopic(t, "LEGION-208")
+-			open := openFindingsClause(root)
+-			for _, clause := range []string{open, pendingSiblingClause} {
++			selected := findingsClause(root)
++			for _, clause := range []string{selected, pendingSiblingClause, root} {
+ 				if got := strings.Contains(task, clause); got != tc.merged {
+ 					t.Fatalf("the retro task contains the selected findings clause: %t, want %t:\n%s", got, tc.merged, task)
+ 				}
+ 			}
+-			if strings.Contains(strings.Replace(task, open, "", 1), root) {
+-				t.Fatalf("the open issue's retro task names %s, the root architect's topic, outside the clause that names it for a report_defect answered DEFECT_ISSUE_CLOSED:\n%s",
++			if strings.Contains(task, openFindingsClause(root)) || strings.Contains(strings.Replace(task, selected, "", 1), root) {
++				t.Fatalf("the open issue's retro task selects report_defect or names %s outside its root-architect findings clause:\n%s",
+ 					root, task)
+ 			}
+ 		})
+@@ -168,7 +166,6 @@
+-// merged into main, whose retro phase task carries openFindingsClause with LEGION-208's topic: it
+-// names report_defect first, names that topic only for a report_defect that answers
+-// DEFECT_ISSUE_CLOSED, and carries no findingsClause. Each merges in testing, after the
+-// implementer's move on, which no merge into another issue's branch lets the issue make
+-// (record.LetsImplementationMove), and walks on from there to its retro by the moves walkTo makes
++// merged into main, whose retro phase task also carries findingsClause with LEGION-208's topic.
++// Each merges in testing, after the implementer's move on, which no merge into another issue's
++// branch lets the issue make (record.LetsImplementationMove), and walks on from there to its
++// retro by the moves walkTo makes
+ // (retroRig.walkTo, which starts its walk at implementing).
+ func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
+@@ -225,5 +222,5 @@
+ 			}
+-			if !tc.stacked && (!strings.Contains(task, open) || strings.Contains(task, findingsClause(root)) || strings.Contains(strings.Replace(task, open, "", 1), root)) {
+-				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to report an unmet requirement with report_defect and name %s, the root architect's topic, only for a report_defect answered DEFECT_ISSUE_CLOSED:\n%s",
++			if !tc.stacked && (!strings.Contains(task, findingsClause(root)) || strings.Contains(task, open) || strings.Contains(strings.Replace(task, findingsClause(root), "", 1), root)) {
++				t.Fatalf("the retro task of an issue whose pull request merged into %s, want its full findings clause to name %s, the root architect's topic, and no report_defect route:\n%s",
+ 					tc.base, root, task)
+ 			}
+diff --git a/packages/daemon/internal/workflow/retro_beside_merge_test.go b/packages/daemon/internal/workflow/retro_beside_merge_test.go
+--- a/packages/daemon/internal/workflow/retro_beside_merge_test.go
++++ b/packages/daemon/internal/workflow/retro_beside_merge_test.go
+@@ -662,3 +662,3 @@
+-// for those terms. Those terms can be met while the retro runs, so the task carries the open
+-// issue's findings clause built with the topic of the root architect (openFindingsClause). Its
++// for those terms. The task carries the root-architect findings clause (findingsClause),
++// whether those terms are met while the retro runs or not. Its
+ // control: the retro after the close's sentence back in the task of such a retro.
+@@ -691,4 +691,4 @@
+-	if open := openFindingsClause(architectTopic(t, key)); !strings.Contains(retros[0].Task, open) {
+-		t.Fatalf("the retro's task of %s, whose pull request merged before the sign-off, = %q; want it to say %q", key, retros[0].Task, open)
++	if root := architectTopic(t, key); !strings.Contains(retros[0].Task, findingsClause(root)) || strings.Contains(retros[0].Task, openFindingsClause(root)) {
++		t.Fatalf("the retro's task of %s, whose pull request merged before the sign-off, = %q; want its root-architect findings clause for %q and no report_defect route", key, retros[0].Task, root)
+ 	}
+ 	for _, wrong := range []string{"This issue is closed", "the merger merges its pull request beside this retro"} {
+diff --git a/packages/daemon/internal/daemon/retro_after_close_live_test.go b/packages/daemon/internal/daemon/retro_after_close_live_test.go
+--- a/packages/daemon/internal/daemon/retro_after_close_live_test.go
++++ b/packages/daemon/internal/daemon/retro_after_close_live_test.go
+@@ -5,3 +5,3 @@
+ // check after a merge. The retro task of an open issue whose pull request merged names
+-// report_defect first, and names the root architect's topic only in its DEFECT_ISSUE_CLOSED fallback.
++// the root architect's role topic for an unmet requirement.
+ // After the close, each retro's agent gets one task. The task says that the issue is closed,
+@@ -561,5 +561,5 @@
+ // merged-early: a seventh child's pull request merges before its merging phase. While the issue
+-// is open, its retro task names report_defect first, the root architect's topic only for a
+-// DEFECT_ISSUE_CLOSED fallback, and the pending-sibling clause. The retro completes, the child
+-// reaches merging with its merge made, closes on its checks, and no retro task follows that close.
++// is open, its retro task sends findings to the root architect and leaves sibling work pending.
++// The retro completes, the child reaches merging with its merge made, closes on its checks,
++// and no retro task follows that close.
+ func (r *retroLive) mergedEarly() {
+@@ -575,17 +575,14 @@
+ 	topic := notify.RoleTopicPrefix + string(r.token(r.tree, claim.RoleArchitect))
+-	report := " Report an unmet requirement as a defect with the legion tool's report_defect: this issue's next change carries it."
+-	fallback := " If report_defect answers DEFECT_ISSUE_CLOSED, the issue closed while this retro ran and the report recorded nothing:" +
+-		" publish the finding to " + topic + ", the tree's root architect's topic, and that architect puts it to the person as one decision."
+-	r.requireTaskHolds(c, retro.Message, "report_defect followed by its closed-issue fallback", report+fallback, retroPendingClause)
+ 	direct := " A requirement this retro finds unmet goes to the tree's root architect: publish it to " + topic +
+ 		", and that architect puts it to the person as one decision."
+-	if strings.Contains(retro.Message, direct) || strings.Contains(strings.Replace(retro.Message, fallback, "", 1), topic) {
+-		r.fail("%s's open retro task selects direct-root findings or names the root architect's role topic %s outside its DEFECT_ISSUE_CLOSED fallback: %s", c, topic, firstLine(retro.Message))
++	r.requireTaskHolds(c, retro.Message, "the direct-root findings route to "+topic, direct, retroPendingClause)
++	if strings.Contains(retro.Message, "report_defect") {
++		r.fail("%s's open retro task selects report_defect instead of the root architect: %s", c, firstLine(retro.Message))
+ 	}
+ 	if strings.Contains(retro.Message, retroClosedClause) {
+ 		r.fail("the retro task of the open issue %s says %q: %s", c, retroClosedClause, firstLine(retro.Message))
+ 	}
+-	r.note("read back: %s's open retro task names report_defect first, %s only in its DEFECT_ISSUE_CLOSED fallback, and the pending-sibling clause", c, topic)
++	r.note("read back: %s's open retro task sends findings to %s and leaves sibling work pending", c, topic)
+ 	implementer.completeRetroInPhase(4)
+ 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
+ 	r.waitPhase(c, phase.Done)
+diff --git a/scripts/e2e/docs/retro-after-close.md b/scripts/e2e/docs/retro-after-close.md
+--- a/scripts/e2e/docs/retro-after-close.md
++++ b/scripts/e2e/docs/retro-after-close.md
+@@ -45,5 +45,3 @@
+ For a retro after the issue closes, the driver checks that the task says the issue is closed, that the retro moves it nowhere and the retro skill's steps that move work back do not apply, that an unmet requirement goes to the tree's root architect on that architect's role topic, and that a requirement another open child of the same parent carries is pending and goes to no one.
+-For an open issue whose pull request merged, the driver requires the `report_defect` instruction followed by its `DEFECT_ISSUE_CLOSED` fallback with the root architect's topic.
+-It requires the pending-sibling clause and rejects the root topic outside that fallback.
+-The task must not say that the issue is closed.
++For an open issue whose pull request merged, the driver checks the same findings route and pending-sibling clause, no `report_defect` route and no claim that the issue is closed.
+ "The retro completes" in a step is: the retro's agent completes with `plan_rating` and `plan_reason`, the step reads which claim got the task (the implementer's, the role that works the retro phase), the 200 answer, the rating Dispatch's stand-in records with the retro row, and that row's start and its end `passed`.
+@@ -61,2 +59,2 @@
+-| `merged-early` (9) | a seventh child run to `accepting`, its pull request merged there (GitHub's merge event), then T's architect's sign-off | its retro task, while the issue is open, names `report_defect` first, names T's architect's topic only inside its `DEFECT_ISSUE_CLOSED` fallback, includes the pending-sibling clause, and does not say the issue is closed; the retro completes; the child, merged before `merging`, closes on its checks once it reaches `merging`, and no retro task follows |
++| `merged-early` (9) | a seventh child run to `accepting`, its pull request merged there (GitHub's merge event), then T's architect's sign-off | its retro task, while the issue is open, names T's architect's role topic and the pending-sibling clause, selects no `report_defect` route, and does not say the issue is closed; the retro completes; the child, merged before `merging`, closes on its checks once it reaches `merging`, and no retro task follows |
+ | `sent-back-then-closed` (17) | another child run to its retro, whose implementer moves the work back to `implementing` (`request_backward_move`), then a person's `done` | the retro's row ends `failed` with no rating; after the close no task, launch or row |
+diff --git a/scripts/e2e/retro-after-close.sh b/scripts/e2e/retro-after-close.sh
+--- a/scripts/e2e/retro-after-close.sh
++++ b/scripts/e2e/retro-after-close.sh
+@@ -4,3 +4,3 @@
+-# The task of an open issue's retro whose pull request merged names report_defect first,
+-# and names the root architect's topic only in its DEFECT_ISSUE_CLOSED fallback.
++# The task of an open issue's retro whose pull request merged sends an unmet requirement
++# to the tree's root architect.
+ #
+@@ -31,4 +31,4 @@
+ #   9. merged-early: a seventh child whose PR merges before merging -> open retro task names
+-#      report_defect first, T's architect's topic only in the closed-issue fallback, and sibling
+-#      work pending. The retro completes, then the child closes on its checks with no second retro.
++#      T's architect's role topic and the pending-sibling clause. The retro completes, then the
++#      child closes on its checks after its merge with no second retro.
+ #  17. sent-back-then-closed: another child whose retro moves work back to implementing (row

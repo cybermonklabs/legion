@@ -15,10 +15,13 @@ Read what GitHub says about a pull request, and act on what it means, not on how
 
 Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `mergeStateStatus`, `reviewDecision` and the merge queue entry. Pass `-f owner=<owner>` on every `gh api graphql` call, including mutations whose only other input is a node id: Legion's `gh` selects the owner's credential from command arguments or the working repository before `GH_CONFIG_DIR`, never from opaque node ids or query text alone, and GitHub accepts an extra `owner` field. Then take the row of its merge state.
 
+Read a committed file with `git show <commit>:<path>`.
+Use a checkout to run code, not merely read a file.
+
 | `mergeStateStatus` | What it means | What follows |
 | --- | --- | --- |
 | `CLEAN` or `HAS_HOOKS` | It can merge. | Merge it, or wait for the step that merges it. |
-| `DIRTY` (`mergeable` reads `CONFLICTING`) | The head may conflict with its base. GitHub starts no pull-request workflow on a conflicting head. | A missing check or status is the conflict, not broken CI or GitHub. Confirm the conflict, then merge the base (part 4). |
+| `DIRTY` (`mergeable` reads `CONFLICTING`) | The head may conflict with its base. GitHub starts no pull-request workflow on a conflicting head. | A missing check or status is the conflict, not broken CI or GitHub. Confirm the conflict, then merge the base (part 4). For a queued head, part 3's queue reference decides instead. |
 | `BEHIND` | The base moved, and the base's rules require an up-to-date head. | It starts no merge, except on a base with no merge queue once the head is approved. Then merge the base (part 4). |
 | `BLOCKED` | A required check or review is missing or failed. | Read part 2. |
 | `UNSTABLE` | A check that the base does not require failed. | It can merge. Read the log: the failure is a finding where it shows that the change breaks something. |
@@ -27,58 +30,46 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
 
 ## 2. Read the required checks and reviews
 
-1. **Read what the base requires,** from both sources, because a repository can use either or both:
-   - every page of the rulesets, `repos/<o>/<r>/rules/branches/<base>`: each entry of type `required_status_checks`, `workflows` or `code_scanning`
-   - the branch protection, `repos/<o>/<r>/branches/<base>`: `protection.required_status_checks.checks`
+Read `skill://legion-pr-state/references/red-at-the-head.md` before classifying or rerunning a failed head check.
+For an assigned fix, beside step or fix/CI hold, read `skill://legion-pr-state/references/fix-work.md`.
+Its approval exceptions apply only to that assigned running fix. Required merge gates remain unchanged.
 
-   URL-encode each part of the base name between its slashes. When GitHub refuses either read, the required set is unknown: tell the architect.
-2. **Read what the head has:** every page of its check runs and commit statuses. The newest run of a name decides. Read the list, not the combined `state`, which reads `pending` for a head with no status at all. A skipped check ran nothing.
-
-   For `merge-window`, select the newest run in this order:
-   1. Read every page of `repos/<o>/<r>/commits/<headRefOid>/check-runs?check_name=merge-window&filter=all&per_page=100`.
-   2. Keep runs whose `.app.id` matches a required `merge-window` `integration_id` in the base's `required_status_checks` rules. Without a required App, keep all Apps.
-   3. Select the greatest check-run id (`max_by(.id)`) across the retained runs from all pages. Read its `status`, `conclusion` and `.output.title`.
-
-3. **A run that has not concluded** (`queued`, `requested`, `waiting`, `pending` or `in_progress`) decides nothing yet. Legion wakes you when CI settles. A run that waits for an environment's approval does not settle: tell the architect.
-   While any head check still runs, push no merge of the base for a required check with no pass: its push would cancel that run.
-4. **A required check with no run:** take the first row that fits.
-
-   | What you read | Why no run starts | Do |
-   | --- | --- | --- |
-   | `DIRTY` | No pull-request run on a conflicting head. | Confirm the conflict, then merge the base. |
-   | Runs of a fork's head stand `action_required` | A maintainer must approve them. | Tell the architect. |
-   | Only a commit status, or a workflow of another repository, reports the check | Nothing in this repository starts it. | Tell the architect. |
-   | A required workflow whose path filter skips each changed file | No push starts it. | Tell the architect, with the filter. |
-   | A passed run while another pull request's check suites are on the head commit | Those suites hold the check. | Tell the architect: a new commit of the same tree clears it. |
-   | `BLOCKED`, with no fork and nothing `action_required`. Its workflow is `on: pull_request`, with `types` absent or holding `reopened` | The pull-request event started no run. | Close the pull request and reopen it at the same head, once for each head. First wait as long as the repository's docs say, or one minute. |
-   | Anything else | | Tell the architect, with each read. |
-
-5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review.
+Before judging required checks or reviews, read `skill://legion-pr-state/references/required-checks.md`.
+It holds both protection reads, strictness, every-page head reads, the `merge-window` run selection, missing-run causes and applicable approvals.
 
 ## 3. A refused merge or a queue entry
 
 - **A refused merge:** GitHub's refusal text can name the wrong cause. Read the merge state, the review decision and the base's rules, and take the row of part 1.
-- **An open conversation:** only the base's rule `required_review_thread_resolution` holds a merge for an open review thread. Legion reads no thread. Merge nothing, and send GitHub's refusal to the reviewer and the architect. Only the pull request's author can resolve a thread: the reviewer names each settled thread to the implementer by node id, and the implementer resolves it. A repository that wants this gate sets the rule, with `dismiss_stale_reviews_on_push` and `require_last_push_approval` off.
+- **An open conversation:** only `required_review_thread_resolution` holds a merge for an open thread. Legion reads no thread. Merge nothing on that refusal. Send it to the reviewer and architect. Use `skill://legion-pr-state/references/step-protocol.md` for the actual implementation recipient and author's resolution. A repository using this gate sets `dismiss_stale_reviews_on_push` and `require_last_push_approval` off.
 - **A queue entry:** read `skill://legion-pr-state/references/merge-queue.md` when the pull request is queued, the queue removed it, or its merge group failed.
+- **A base that is not the default branch:** read `skill://legion-pr-state/references/stacked-base.md` before you merge or enqueue.
 
 ## 4. Merge the base
 
 A merge keeps each pushed commit that reviews, CI runs and stacked branches name. Merge the base only for one of these triggers:
 
-- a conflict that `git merge-tree` of the head and the base's tip shows. For a head that is not queued, two `DIRTY` reads a minute apart show it too.
+- a conflict of a head that is not queued, which `git merge-tree` of the head and the base's tip shows, or two `DIRTY` reads a minute apart
 - a named check that needs the base's newer code and cannot pass on an unpushed merge in a scratch worktree
 - a `BEHIND` head on a strict base with no merge queue, once the head is approved
 
-For a head that is not queued, the daemon's merge-forward message confirms a conflict too. A `BEHIND` state, a retarget, the branch's age or a time window alone starts no merge. Merge nothing into a queued head that merges cleanly. A merge of the base keeps the issue in its phase, starts no tester or reviewer step and moves no work back.
+For a head that is not queued, the daemon's merge-forward message confirms a conflict too. A `BEHIND` state, a retarget, the branch's age, a time window or a queue jump alone starts no merge. Merge nothing into a queued head, clean or conflicting, and push no merge of the base to it: part 3's queue reference decides. A merge of the base keeps the issue in its phase, starts no tester or reviewer step and moves no work back.
 
-Read `skill://legion-pr-state/references/merge-the-base.md` when you make the merge, check it and record its results.
+Read `skill://legion-pr-state/references/merge-the-base.md` to make, check or request a base merge, carry or judge results at its new head, judge a moved-base head, or answer a merge-forward hold.
 
-An approval carries to the new head only where the merge adds nothing of its own. That is so where one parent is the approved head, the other is on the base, and the remerge diff is empty. Else the role that holds the phase reads the remerge diff at the new head. That read is its approval, not a new round.
+A forward merge of the default branch needs no read of its resolution and no new Legion approval, and no step runs again for it: each pass that counted at the head before it counts at the head after it. A merge of another issue's branch joins that work, so the tester and the reviewer work again on what it changed, as that reference says. A review that the repository requires stays required.
 
 ## 5. Read and record check results
 
-Read `skill://legion-pr-state/references/check-results.md` before you decide, qualify, record or carry a check result.
-Also read it before a tester's or reviewer's neutral cleanup, and before you mark or record a live check.
+Read `skill://legion-pr-state/references/check-results.md` whole before you decide, qualify, record or carry a check's result, make a tester or reviewer cleanup, or write or mark a live check.
+It holds this part's steps 1 to 7.
+For enabled branch scope, read `skill://legion-pr-state/references/check-scope.md`.
 
-Read a committed file with `git show <commit>:<path>`.
-Use a checkout when you need to run the code, not merely read that file.
+## 6. Other assigned work
+
+- Before a first commit or reviewer push, read `skill://legion-pr-state/references/working-copies.md`.
+- Before reports, agent messages or update answers, read `skill://legion-pr-state/references/step-protocol.md`.
+- For an enabled joined round, read `skill://legion-pr-state/references/joined-steps.md`.
+- For enabled no-PR work, read `skill://legion-pr-state/references/no-pull-request.md`.
+- Before parent acceptance, read `skill://legion-pr-state/references/parent-evidence.md`.
+- For a pod/agent hold, read `skill://legion-pr-state/references/agent-recovery.md`.
+- For a persistent owner failure, read `skill://legion-pr-state/references/owner-recovery.md`.

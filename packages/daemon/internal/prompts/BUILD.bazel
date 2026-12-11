@@ -26,6 +26,8 @@ go_library(
         "roles/controller.md",
         "roles/pod.md",
         "roles/sub-owner.md",
+        "roles/acceptance-protocol.md",
+        "roles/acceptance.md",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/prompts",
     visibility = ["//packages/daemon:__subpackages__"],

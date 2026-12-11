@@ -60,9 +60,10 @@ func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 // after it, open the retro of run beside it, owed (assertRetroOwed: the implementer's one start of
 // no phase naming the run, the retro's step row started under its claim, the claim spared and the
 // run's record open, bound 24 hours after that start). The retro's task says the issue is not
-// closed and that the retro holds neither the merge nor the close, and the merger's task names the
-// retro beside the merge and no wait for it (waitForTheRetro). It answers the merger's start and
-// the retro's.
+// closed and that the retro holds neither the merge nor the close, and carries the open issue's
+// findings clause built with the topic of the architect of key's tree root (openFindingsClause),
+// and the merger's task names the retro beside the merge and no wait for it (waitForTheRetro). It
+// answers the merger's start and the retro's.
 func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) (merger, retro record.SuperviseRequest) {
 	t.Helper()
 	supervises := supervisesSince(t, pool, key, mark)
@@ -75,8 +76,9 @@ func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, ru
 		func(r record.SuperviseRequest) bool { return r.Phase == phase.Merging }) {
 		t.Fatalf("the supervise rows of %s since mark = %+v, want the retro's start after the merger's", key, supervises)
 	}
+	open := openFindingsClause(architectTopic(t, issueRecord(t, pool, key).Tree))
 	for _, want := range []string{"This issue is not closed: the merger merges its pull request beside this retro.",
-		"holds neither the merge nor the close", "plan_rating and plan_reason", openMergedFindingsClause} {
+		"holds neither the merge nor the close", "plan_rating and plan_reason", open} {
 		if !strings.Contains(retro.Task, want) {
 			t.Fatalf("the retro's task of %s = %q, want it to say %q", key, retro.Task, want)
 		}
@@ -657,8 +659,9 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 // (retroMergedTask) says the issue waits in verifying until the terms of its close are met, its
 // checks among them, and must not tell its agent that the merger merges its pull request beside
 // the retro, since no merger runs, nor that the issue is closed, since it is not: its close waits
-// for those terms. Its control: the retro after the close's sentence back in the task of such a
-// retro.
+// for those terms. Those terms can be met while the retro runs, so the task carries the open
+// issue's findings clause built with the topic of the root architect (openFindingsClause). Its
+// control: the retro after the close's sentence back in the task of such a retro.
 func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -684,6 +687,9 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	const waits = "This issue is not closed: its pull request merged before the merge's start, so no merger runs, and the issue waits in verifying until the terms of its close are met, its checks among them."
 	if !strings.Contains(retros[0].Task, waits) {
 		t.Fatalf("the retro's task of %s, whose pull request merged before the sign-off, = %q; want it to say %q", key, retros[0].Task, waits)
+	}
+	if open := openFindingsClause(architectTopic(t, key)); !strings.Contains(retros[0].Task, open) {
+		t.Fatalf("the retro's task of %s, whose pull request merged before the sign-off, = %q; want it to say %q", key, retros[0].Task, open)
 	}
 	for _, wrong := range []string{"This issue is closed", "the merger merges its pull request beside this retro"} {
 		if strings.Contains(retros[0].Task, wrong) {

@@ -2,10 +2,14 @@
 import { spawnSync } from "node:child_process";
 // The count of returns from the retro and the merge, in two phases:
 //
-//   bun forward-count.ts collect --dispatch-url <url> --token-file <file> [--github-api-url <url>] \
+//   bun forward-count.ts collect [--dispatch-url <url>] [--token-file <file>] [--github-api-url <url>] \
 //     [--github-token-file <file>] --projects <K1,K2,…> --from <YYYY-MM-DD> --to <YYYY-MM-DD> \
 //     [--transcripts tq|dir:<path>|none] [--reasons all|none] [--now <RFC 3339 time>] --out <dir>
 //   bun forward-count.ts resolve --out <dir> [--readings <readings.jsonl>]
+//
+// Dispatch resolves as it does for this session. A broker credential trades read-only, without
+// a historical cut; an operator's bearer keeps its same-server rule. `--token-file` explicitly
+// overrides that resolution for the hosted control and requires `--dispatch-url` beside it.
 //
 // With `--github-token-file`, the reads are HTTP requests to `--github-api-url` carrying that
 // bearer, which is what the hosted control gives its own stand-in. Without it, the
@@ -48,9 +52,11 @@ import type {
 } from "@legion/contracts";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import {
+  type DispatchCredentials,
   mapLimit,
   ProductionDispatch,
   REQUEST_TIMEOUT_MS,
+  resolveDispatch,
   type Sleep,
 } from "../skill-scenarios/production-dispatch";
 
@@ -1433,8 +1439,7 @@ function daysOf(from: string, to: string): string[] {
 }
 
 interface CollectArgs {
-  dispatchUrl: string;
-  token: string;
+  dispatch: DispatchCredentials;
   githubApiUrl: string;
   githubToken: string;
   projects: string[];
@@ -1457,12 +1462,7 @@ export async function collect(args: CollectArgs): Promise<void> {
   const started = new Date();
   const clock = args.now ?? started;
   const timeout = args.timeoutMs ?? REQUEST_TIMEOUT_MS;
-  const dispatch = new ProductionDispatch(
-    { url: args.dispatchUrl, credential: bearerCredential(args.token) },
-    fetch,
-    args.sleep ?? Bun.sleep,
-    timeout
-  );
+  const dispatch = new ProductionDispatch(args.dispatch, fetch, args.sleep ?? Bun.sleep, timeout);
   const heldReads = new Map<string, Promise<unknown>>();
   const returnDispatch: DispatchReader = {
     get<T>(route: string): Promise<T> {
@@ -2268,7 +2268,7 @@ function resolve(out: string, readingsFile: string): void {
 // ---------------------------------------------------------------------------
 
 const USAGE = `usage:
-  bun forward-count.ts collect --dispatch-url <url> --token-file <file> [--github-api-url <url>] \\
+  bun forward-count.ts collect [--dispatch-url <url>] [--token-file <file>] [--github-api-url <url>] \\
     [--github-token-file <file>] --projects <K1,K2,…> --from <YYYY-MM-DD> --to <YYYY-MM-DD> \\
     [--transcripts tq|dir:<path>|none] [--reasons all|none] [--now <RFC 3339 time>] --out <dir>
   bun forward-count.ts resolve --out <dir> [--readings <readings.jsonl>]`;
@@ -2315,7 +2315,8 @@ async function main(argv: string[]): Promise<void> {
     process.exit(2);
   }
   const transcripts = given.get("transcripts") ?? "none";
-  const required = ["dispatch-url", "token-file", "projects", "from", "to", "out"];
+  const required = ["projects", "from", "to", "out"];
+  if (given.has("token-file")) required.push("dispatch-url");
   const missing = required.filter((name) => (given.get(name) ?? "") === "");
   if (missing.length > 0) {
     process.stderr.write(`collect needs ${missing.join(", ")}\n${USAGE}\n`);
@@ -2327,9 +2328,47 @@ async function main(argv: string[]): Promise<void> {
     process.stderr.write(`--now takes an RFC 3339 time, not ${nowText}\n${USAGE}\n`);
     process.exit(2);
   }
-  await collect({
-    dispatchUrl: (given.get("dispatch-url") ?? "").replace(/\/+$/, ""),
-    token: fileText(given.get("token-file") ?? "", "--token-file"),
+  let dispatch: DispatchCredentials;
+  try {
+    if (given.has("token-file")) {
+      dispatch = {
+        url: (given.get("dispatch-url") ?? "").replace(/\/+$/, ""),
+        credential: bearerCredential(fileText(given.get("token-file") ?? "", "--token-file")),
+      };
+    } else {
+      const env = {
+        ...process.env,
+        ...(given.has("dispatch-url") ? { DISPATCH_URL: given.get("dispatch-url") } : {}),
+        AGENT_SECRETS_SESSION: process.env.AGENT_SECRETS_SESSION ?? process.env.DISPATCH_SESSION_ID,
+        DISPATCH_BROKER_TOKEN_FILE: undefined,
+        DISPATCH_BROKER_DPOP_KEY_FILE: undefined,
+        DISPATCH_TOKEN_BROKER_AS_OF: undefined,
+        PERSON_SIGNIN_TRADE: "off",
+      };
+      dispatch = await resolveDispatch(env, process.cwd());
+      // Resolution is lazy: no trade happens until headers are requested. Narrow only the
+      // broker route, since forcing it in an operator's bearer-only shell would refuse it.
+      if (dispatch.credential.scheme === "DPoP") {
+        dispatch = await resolveDispatch(
+          { ...env, DISPATCH_TOKEN_BROKER_READ: "1" },
+          process.cwd()
+        );
+      }
+    }
+    // A missing or refused credential means nothing can be collected, not an empty window.
+    // Make the initial trade here so its refusal keeps the shell's UNKNOWN/exit-2 contract.
+    await dispatch.credential.headers(
+      "GET",
+      `${dispatch.url}/api/v1/issues`,
+      undefined,
+      AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    );
+  } catch (error) {
+    process.stdout.write(`UNKNOWN: ${messageOf(error)}\n`);
+    process.exit(2);
+  }
+  const args: CollectArgs = {
+    dispatch,
     githubApiUrl: given.get("github-api-url") ?? "https://api.github.com",
     githubToken:
       given.get("github-token-file") === undefined
@@ -2349,7 +2388,14 @@ async function main(argv: string[]): Promise<void> {
     reasons: given.get("reasons") === "none" ? "none" : "all",
     out: given.get("out") ?? "",
     ...(now === undefined ? {} : { now }),
-  });
+  };
+  const githubSource =
+    args.githubToken === "" ? "GitHub through gh api" : "GitHub through --github-token-file";
+  process.stdout.write(
+    `== collect\n   ${args.projects.join(",")}, ${args.from} to ${args.to}, reasons ${args.reasons}, ` +
+      `transcripts ${transcripts}, Dispatch ${dispatch.url}, ${githubSource} (${args.githubApiUrl})\n`
+  );
+  await collect(args);
 }
 
 if (import.meta.main) {

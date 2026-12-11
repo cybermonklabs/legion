@@ -21,11 +21,10 @@
 # `collect` marks any UTC day that has not ended as unknown, so running early cannot pass.
 #
 # Run `bun install` at the checkout's root. Run the script where you run `dispatch` by hand,
-# with `bun`, `gh` signed in, `jq`, and `tq` on PATH. The transcript store's README says how to
-# install `tq`. The operator Dispatch helper applies the same-server rule for file credentials.
-# The default file is
-# `${XDG_CONFIG_HOME:-$HOME/.config}/legion/envoy.json`. The helper writes the bearer to a mode
-# 0600 file in a private temporary directory. The script deletes it at exit.
+# with `bun`, `gh` signed in, and `tq` on PATH. The transcript store's README says how to
+# install `tq`. The count resolves Dispatch in its own process, using this session's read-only
+# broker trade or the operator's bearer and its same-server rule. The default file is
+# `${XDG_CONFIG_HOME:-$HOME/.config}/legion/envoy.json`. No bearer is copied to a file or argv.
 # The count reads GitHub through `gh api` without extracting a GitHub credential. In the fleet,
 # `gh` routes each read to the role App of the repository the path names. No
 # write of any kind reaches Dispatch or GitHub.
@@ -89,24 +88,9 @@ case $reasons in
 esac
 [ -z "$readings" ] || [ -f "$readings" ] || read_unknown "--readings names $readings, which is no file"
 
-for tool in bun gh jq tq; do
+for tool in bun gh tq; do
   command -v "$tool" >/dev/null || read_unknown "no $tool is on PATH, so nothing was read"
 done
-
-private=$(mktemp -d "${TMPDIR:-/tmp}/forward-count.XXXXXXXX")
-trap 'rm -rf "$private"' EXIT
-
-token_file="$private/dispatch-token"
-if resolved=$(bun "$root/scripts/e2e/lib/operator-dispatch.ts" "$token_file"); then
-  url=$(jq -r '.url // empty' <<<"$resolved")
-  if [ -z "$url" ]; then
-    read_unknown "$(jq -r '.notice // "no Dispatch is configured"' <<<"$resolved")"
-  fi
-else
-  reason=$(jq -r '.error // empty' <<<"$resolved" 2>/dev/null) || reason=''
-  read_unknown "the operator's Dispatch: ${reason:-lib/operator-dispatch.ts failed}"
-fi
-unset DISPATCH_TOKEN
 
 # GitHub is read through `gh api`, which the count runs itself when the run names no token file.
 # A reader's own `gh auth token` is refused in a session of this fleet ("no agent process may use
@@ -122,10 +106,7 @@ gh api rate_limit --jq '.resources.core.limit' >/dev/null 2>&1 ||
 mkdir -p "$out"
 
 program="$root/packages/pi-legion/scripts/forward-count/forward-count.ts"
-echo "== collect"
-echo "   $projects, $from to $to, reasons $reasons, transcripts tq, Dispatch $url, GitHub through gh api ($github_api)"
 bun "$program" collect \
-  --dispatch-url "$url" --token-file "$token_file" \
   --github-api-url "$github_api" \
   --projects "$projects" --from "$from" --to "$to" \
   --transcripts tq --reasons "$reasons" --out "$out"

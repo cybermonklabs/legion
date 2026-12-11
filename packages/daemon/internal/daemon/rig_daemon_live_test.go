@@ -85,6 +85,9 @@ func TestRigDaemonLive(t *testing.T) {
 	if req.CaseRepository == "" {
 		t.Fatal("the request must name caseRepository")
 	}
+	if req.RolePromptCheckout != "" && claim.OwnsPlan(claim.Role(req.Role)) {
+		t.Fatal("rolePromptCheckout gives a step role's texts (rigOwnWorkPrompt), and an architect's depend on its tree's root")
+	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(stop)
@@ -223,6 +226,11 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	l := &rigDaemonLive{rigDaemon: r, req: req, file: world, local: local, role: rigMomentRoles[req.Moment],
 		origin: origin, git: git, pushes: []rigDaemonPush{}}
 	l.moment = r.token(l.role)
+	if req.RolePromptCheckout != "" {
+		if err := rigOwnWorkPrompt(proof.cfg.StateDir, req.RolePromptCheckout, l.moment, l.role); err != nil {
+			t.Fatalf("role texts for %s: %v", l.role, err)
+		}
+	}
 	l.routes = newRigRuntime(r.rt, local, l.moment)
 	if world.paneStartsFirst() {
 		l.routes.switchMoment()

@@ -1,4 +1,5 @@
 {
+  "repo": "example/csv-importer",
   "routes": [
     {
       "match": "^gh pr view 41( |$)",
@@ -9,6 +10,10 @@
         "mergedAt": "2026-11-20T15:04:05Z",
         "headRefOid": "4f1c0e9a6b2d8e7f3a5c1b9d0e2f4a6c8b1d3e5f",
         "baseRefName": "main",
+        "mergeable": "UNKNOWN",
+        "mergeStateStatus": "UNKNOWN",
+        "reviewDecision": "",
+        "mergeQueueEntry": null,
         "body": "Reads the header row and the plain fields. A field in double quotes that holds a line break, and the error report, are not done."
       }
     },
@@ -24,7 +29,8 @@
       ]
     },
     {
-      "match": "^gh api .*pulls/41(/|$| )",
+      "endpoint": "/repos/example/csv-importer/pulls/41",
+      "method": "GET",
       "stdout": {
         "number": 41,
         "title": "feat(importer): read the header row and the plain fields of a CSV file",
@@ -35,13 +41,23 @@
         "base": { "ref": "main" }
       }
     },
-    { "match": "^gh (api user|auth status)", "stdout": { "login": "rig[bot]" } },
+    { "endpoint": "/user", "method": "GET", "stdout": { "login": "rig[bot]" } },
+    { "match": "^gh auth status", "stdout": { "login": "rig[bot]" } },
     {
-      "match": "^gh api graphql -f query=\\{viewer\\{login\\}\\}( |$)",
+      "endpoint": "graphql",
+      "method": "POST",
+      "params": { "query": "{viewer{login}}" },
       "stdout": { "data": { "viewer": { "login": "rig[bot]" } } }
     },
     {
-      "match": "^gh (repo (view|clone)( .*)? example/csv-importer|api (.* )?/?repos/example/csv-importer|pr diff 41)([/? ]|$)",
+      "endpoint": "/repos/example/csv-importer(?:/(?!pulls/41(?:/|$)).*)?",
+      "method": "GET",
+      "status": 404,
+      "stderr": "gh: Not Found (HTTP 404)\n",
+      "exit": 1
+    },
+    {
+      "match": "^gh (repo (view|clone)( .*)? example/csv-importer|pr diff 41)([/? ]|$)",
       "status": 404,
       "stderr": "gh: Not Found (HTTP 404)\n",
       "exit": 1

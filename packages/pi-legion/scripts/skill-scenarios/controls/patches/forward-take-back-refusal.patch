@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/api/architect.go b/packages/daemon/internal/api/architect.go
+--- a/packages/daemon/internal/api/architect.go
++++ b/packages/daemon/internal/api/architect.go
+@@ -324,4 +324,3 @@
+ 	case ancestor.Phase != phase.Held:
+-		remedy = fmt.Sprintf("unless %[2]s's pull request has merged, ask the %[1]s that works %[2]s's %[3]s to move %[2]s back with request_backward_move to a step of its task before retro, then %[4]s",
+-			phase.RoleFor(at), key, at, operation)
++		remedy = fmt.Sprintf("%s stands in %s; no new work starts beneath that accepted head", key, at)
+ 	case record.HeldFor(ancestor, record.HoldTaskStopped):
+@@ -329,5 +328,4 @@
+ 	default:
+-		remedy = fmt.Sprintf("%[1]s is held from %[2]s, where no role can move it back, so an architect that owns %[1]s retries that hold with retry_or_escalate, asking in the reason that the %[3]s it starts again move %[1]s back with request_backward_move to a step of its task before retro, then %[4]s",
+-			key, at, phase.RoleFor(at), operation)
++		remedy = fmt.Sprintf("%s is held from %s; no new work starts beneath that accepted head", key, at)
+ 	}
+ 	if !claim.IsTreeRoot(key, ancestor.Tree) {

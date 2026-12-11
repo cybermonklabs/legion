@@ -1,0 +1,3 @@
+# ctl-retro-closed: remove after-close instructions and completion descriptions, not the daemon's retro task.
+patch controls/patches/forward-retro-closed.patch
+patch controls/patches/forward-retro-closed-shared.patch

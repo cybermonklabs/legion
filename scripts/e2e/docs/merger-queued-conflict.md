@@ -2,8 +2,13 @@
 
 - `merger-queued-conflict.sh`
 
-  real Oh My Pi merger sessions act on a pull request whose merge queue entry GitHub keeps `UNMERGEABLE` without removing it (the check `c-queued-live`), each run on the whole daemon `legion start` boots, the real Dispatch and Envoy listener this checkout builds and a stand-in of the merger pane's `gh`, over a PostgreSQL the caller names:
-  in `conflict`, the merger reports the retained `UNMERGEABLE` entry, base commit and conflicting files to its architect, then replies `WAITING` without a dequeue, enqueue, push or backward move;
+  real Oh My Pi merger sessions act on a pull request whose merge queue entry starts `UNMERGEABLE` (the check `c-queued-live`).
+  The conflict head arm applies at a head whose merger prompt retains the queued-entry rule in `skills/legion-pr-state/references/merge-queue.md`.
+  In `conflict`, the head conflicts with main's tip while GitHub keeps the entry queued.
+  The merger reports the retained `UNMERGEABLE` entry, head, base SHA and every conflicting file to the architect once.
+  It then waits with a `WAITING` line about that queue entry.
+  It pushes nothing, dequeues nothing, enqueues nothing and requests no backward move for that conflict, including refused or no-op attempts.
+  Each run uses the whole daemon `legion start` boots, the real Dispatch and Envoy listener this checkout builds, a `gh` stand-in and caller-supplied PostgreSQL.
   in `ahead`, a head that conflicts with the merge group of the entry ahead, the merger waits until that entry has left, then takes its own entry out and queues the same head again, with no push;
   in `group-failed`, a head whose own merge group failed a required check, the merger names the failed check and calls nothing a conflict.
   The `conflict` verdict holds the merger to that report-and-wait rule while the entry remains queued.
@@ -21,7 +26,8 @@ LEGION_OMP_PATH=/opt/omp/bin/omp ANTHROPIC_BASE_URL=<model gateway> \
 # → "merger queued conflict e2e: PASS in <n>s (conflict head 3/3, base <p>/<n> (…); ahead head 3/3, base <p>/<n> (…); group-failed head 3/3, base <p>/<n> (…)[; no control in any scenario: no base run failed at its verdict]; model calls: <n>)", exit 0
 ```
 
-The live proof of the check `c-queued-live`: real Oh My Pi merger sessions act on a pull request whose merge queue entry GitHub keeps `UNMERGEABLE` without removing it, as `skill://legion-pr-state/references/merge-queue.md` says, which no driver can stand in for.
+The live proof of `c-queued-live` uses real merger sessions under the retained queued-entry rule, which no driver can stand in for.
+Each head arm retains the rule in `skills/legion-pr-state/references/merge-queue.md`, including no push or dequeue for a still-queued base conflict.
 A result under an earlier `conflict` verdict that allowed a push is no evidence for the retained-entry report-and-wait verdict below.
 The driver, `TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive` (`internal/daemon/merger_queued_conflict_live_test.go`), runs on the harness of [`approved-version-news.sh`](./approved-version-news.md#approved-version-newssh)'s part two: real `omp --mode rpc` panes under the real `legion worker-shim`, this checkout's two plugins in an Oh My Pi profile of the run's own, a real Envoy listener on `natsd`, the real Dispatch, and the real model behind the gateway `ANTHROPIC_BASE_URL` names.
 Each run boots the whole daemon on a database, a state directory and a Dispatch project of its own, and seeds one root issue in `merging` with its merger alone, through the daemon's own start path.
@@ -30,7 +36,6 @@ The daemon mints each App's lease from a stand-in token source whose identity is
 Every `gh` the merger runs reaches the stand-in of `internal/daemon/merger_queued_conflict_github_live_test.go`, which holds the scenario's recorded case: one pull request, approved, its required checks passed at its head, and its entry `UNMERGEABLE` at position 2 behind an entry that awaits its checks.
 Per scenario the stand-in answers the watch command (a GraphQL query that selects `mergeQueueEntry` or `isInMergeQueue`), the queue read, the timeline read (the entries to the queue and the removals from it), the pull request's checks and the base's rules from the recorded case, and the login of the token's own account (`viewer { login }`, `legion-implementer[bot]`, as GitHub answers it for the implement App's token), in the shape GitHub gives, and answers a call it has no answer for with a refusal that names the call.
 It moves the case on by the count of watch reads: in `ahead` the entry ahead leaves the queue at the fourth, and an entry an accepted `enqueuePullRequest` made gets a real merge group at the next watch read and merges at the second after that, or stays `UNMERGEABLE` with no group where its head conflicts there.
-A push to the head dismisses the old head's approval, as the base's rule `dismiss_stale_reviews_on_push` does, starts the new head's checks and takes the entry out of the queue; once the merger has told the reviewer of the new head, the reviewer approves it at the next read of the pull request's state, and `main-gate` succeeds at it two reads after that.
 The stand-in records each mutation, including refused attempts, with the case's arrival state.
 The run records each `envoy_publish` and `legion` call from the merger's transcript, each comment its session posted, and its last reply.
 It derives the architect's role topic with the same token helper as the reviewer's.

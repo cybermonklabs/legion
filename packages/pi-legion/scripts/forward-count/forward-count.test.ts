@@ -7,14 +7,17 @@ import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { StepRecord } from "@legion/contracts";
+import { bearerCredential } from "@legion/envoy-client/bearer";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { processRunning } from "@legion/test-fixtures/process-end";
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import type { Server } from "bun";
 import {
   type Answer,
   addStoreOnly,
@@ -1978,8 +1981,10 @@ describe("collect and resolve with local readers", () => {
       async function run(runAt: string) {
         setSystemTime(new Date(runAt));
         await collect({
-          dispatchUrl: server.url.origin,
-          token: fixtureSecret("dispatch"),
+          dispatch: {
+            url: server.url.origin,
+            credential: bearerCredential(fixtureSecret("dispatch")),
+          },
           githubApiUrl: server.url.origin,
           githubToken: options.gh === undefined ? fixtureSecret("github") : "",
           projects: ["ACME"],
@@ -2026,6 +2031,170 @@ describe("collect and resolve with local readers", () => {
     })),
     pageInfo: { hasPreviousPage: true, startCursor: "older" },
   };
+
+  test("the collect CLI reads a named return through a read-only broker DPoP trade and names a refusal", async () => {
+    const dir = scratch();
+    const access = fixtureSecret("access");
+    const machine = fixtureSecret("machine");
+    const projected = path.join(dir, "machine-token");
+    writeFileSync(projected, `${machine}\n`, { mode: 0o600 });
+    const record = step({ ...merge, report: null });
+    const trades: URLSearchParams[] = [];
+    const requests: { method: string; authorization: string | null; proof: string | null }[] = [];
+    const unexpected: string[] = [];
+    const servers: Server<undefined>[] = [];
+    let refused = false;
+    function listen(fetch: (request: Request) => Response | Promise<Response>): string {
+      const server = Bun.serve({ hostname: loopbackHost(), port: 0, fetch });
+      servers.push(server);
+      return server.url.origin;
+    }
+    try {
+      const broker = listen(async (request) => {
+        const route = new URL(request.url).pathname;
+        if (request.method !== "POST" || route !== "/v1/oauth/token") {
+          unexpected.push(`${request.method} ${route}`);
+          return new Response(null, { status: 404 });
+        }
+        const trade = new URLSearchParams(await request.text());
+        trades.push(trade);
+        if (refused) {
+          return Response.json({ error: "invalid_grant" }, { status: 400 });
+        }
+        return Response.json({
+          access_token: access,
+          token_type: "DPoP",
+          expires_in: 600,
+          scope: trade.get("scope"),
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+        });
+      });
+      const dispatch = listen((request) => {
+        const route = new URL(request.url).pathname;
+        requests.push({
+          method: request.method,
+          authorization: request.headers.get("Authorization"),
+          proof: request.headers.get("DPoP"),
+        });
+        if (request.headers.get("Authorization") !== `DPoP ${access}`) {
+          return new Response(null, { status: 401 });
+        }
+        switch (route) {
+          case "/api/v1/issues":
+            return Response.json([{ key: record.issue }]);
+          case `/api/v1/issues/${record.issue}/steps`:
+            return Response.json({
+              issue: record.issue,
+              tasks: [{ task: record.task, steps: [record] }],
+            });
+          case `/api/v1/issues/${record.issue}/events`:
+            return Response.json([]);
+          case `/api/v1/issues/${record.issue}/messages`:
+            return Response.json([
+              {
+                message: {
+                  created_at: record.ended_at,
+                  body: `Legion moved this issue from merging back to implementing at the merger's request: ${OWN_DEFECT}`,
+                },
+              },
+            ]);
+          default:
+            unexpected.push(`${request.method} ${route}`);
+            return new Response(null, { status: 404 });
+        }
+      });
+      async function run(out: string) {
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            path.join(import.meta.dir, "forward-count.ts"),
+            "collect",
+            "--projects",
+            "ACME",
+            "--from",
+            "2026-11-09",
+            "--to",
+            "2026-11-22",
+            "--transcripts",
+            "none",
+            "--reasons",
+            "all",
+            "--out",
+            out,
+          ],
+          {
+            cwd: dir,
+            env: {
+              PATH: process.env.PATH,
+              HOME: dir,
+              TMPDIR: dir,
+              ENVOY_CONFIG_FILE: path.join(dir, "envoy.json"),
+              BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+              DISPATCH_URL: dispatch,
+              DISPATCH_TOKEN: fixtureSecret("unused"),
+              DISPATCH_TOKEN_BROKER: "1",
+              DISPATCH_SESSION_ID: "demo-forward-count",
+              DISPATCH_BROKER_TOKEN_FILE: path.join(dir, "unused-broker-token"),
+              DISPATCH_BROKER_DPOP_KEY_FILE: path.join(dir, "unused-broker-key"),
+              DISPATCH_TOKEN_BROKER_AS_OF: "not-a-time",
+              AGENT_SECRETS_URL: broker,
+              AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+              AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+          }
+        );
+        try {
+          return await settled(
+            `collect ${out} exits`,
+            Promise.all([
+              child.exited,
+              new Response(child.stdout).text(),
+              new Response(child.stderr).text(),
+            ])
+          );
+        } finally {
+          child.kill("SIGKILL");
+        }
+      }
+      const out = path.join(dir, "collected");
+      const [code, stdout, stderr] = await run(out);
+      expect(code, `${stdout}\n${stderr}`).toBe(0);
+      expect(collectedReturn(out)).toMatchObject({
+        id: "ACME-9/default/merge/1",
+        issue: "ACME-9",
+        reason: OWN_DEFECT,
+      });
+      expect(trades.length).toBeGreaterThan(0);
+      for (const trade of trades) {
+        expect(trade.get("scope")).toBe("read");
+        expect(trade.has("as_of")).toBe(false);
+        expect(trade.get("session")).toBe("demo-forward-count");
+        expect(trade.get("subject_token")).toBe(machine);
+        expect(trade.has("actor_token")).toBe(false);
+      }
+      expect(requests.length).toBeGreaterThan(0);
+      for (const request of requests) {
+        expect(request.method).toBe("GET");
+        expect(request.authorization).toBe(`DPoP ${access}`);
+        expect(request.proof).toBeTruthy();
+      }
+      const acceptedRequests = requests.length;
+      refused = true;
+      const [denied, refusal, errors] = await run(path.join(dir, "refused"));
+      expect(denied, `${refusal}\n${errors}`).toBe(2);
+      expect(refusal).toStartWith("UNKNOWN: ");
+      expect(refusal).toContain("the secrets broker refused");
+      expect(refusal).toContain("HTTP 400 invalid_grant");
+      expect(requests).toHaveLength(acceptedRequests);
+      expect(`${stdout}${stderr}${refusal}${errors}`).not.toContain(access);
+      expect(`${stdout}${stderr}${refusal}${errors}`).not.toContain(machine);
+      expect(unexpected).toEqual([]);
+    } finally {
+      for (const server of servers) server.stop(true);
+    }
+  });
 
   test("silent Dispatch and GitHub reads expire and the return records them as unread", async () => {
     const out = scratch();

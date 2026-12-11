@@ -595,7 +595,7 @@
     },
     {
       "script": "forward-count.sh",
-      "needs": "A checkout after bun install, a deployed Dispatch, the reader's own credential, and bun, gh, jq and tq on PATH. The script reads Dispatch, GitHub and the transcript store without writing to them. Supply readings to produce summaries. Reader 2 reads only returns that reader 1 does not count against R23."
+      "needs": "A checkout after bun install, a deployed Dispatch, the reader's own credential, and bun, gh and tq on PATH. The script reads Dispatch, GitHub and the transcript store without writing to them. Supply readings to produce summaries. Reader 2 reads only returns that reader 1 does not count against R23."
     },
     {
       "script": "leak-guard-image-job.sh",

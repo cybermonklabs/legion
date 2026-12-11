@@ -20,6 +20,9 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 The live proof that a pull request which conflicts with its base once every step of its task has run is the merger's to resolve (cybermonklabs/legion#4979), on the default steps, whose last step is the acceptance.
 In `accepting` as the task's last step and in `retro` the daemon records a confirmed conflict and asks nobody;
 the move into `merging` asks the merger, and the issue never goes back to the implementer for it.
+The daemon sends no new review-round task.
+A conflict-resolving merge needs independent exact-head approval.
+Repository-required reviews and checks still govern the merge.
 Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no agent — so a Legion pod, CI and a devbox all run it.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none.

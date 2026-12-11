@@ -1860,11 +1860,14 @@ const (
 // holds.
 //
 // The retro of an open issue whose own pull request merged reports an unmet requirement as a defect
-// with report_defect, which starts the issue's next change (openMergedFindingsClause). A merge into
-// another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue, which
-// stays in merging and never reaches a next change, so its retro sends an unmet requirement and
-// each other defect to the tree's root architect, as a retro after the close does (findingsClause).
-// A root architect's topic that cannot be built (rootArchitectTopic) is the task's error.
+// with report_defect, which records it for the issue's next change to carry and starts no change.
+// The retro publishes a finding to the tree's root architect only where report_defect answers
+// DEFECT_ISSUE_CLOSED, the issue having closed while the retro ran (openFindingsClause). A merge
+// into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue,
+// which stays in merging and never reaches a next change, so its retro sends an unmet requirement
+// and each other defect to the tree's root architect, as a retro after the close does
+// (findingsClause). A root architect's topic that cannot be built (rootArchitectTopic) is the
+// task's error.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
@@ -1900,8 +1903,8 @@ func taskReported(issue record.Issue, at Standing, report, reason string) string
 // request, named as owner/name#number (pullRequestPart), with what a retro and a merge read of it,
 // each sentence after a space. It reads issue's key, phase, project and tree and no standing, so the
 // start of a step that waits for its agent keeps it as written (Engine.start), and the start after
-// the wait tells it in its place. Its one error is the root architect's topic a retro's findings
-// name (rootArchitectTopic).
+// the wait tells it in its place. Its one error is the root architect's topic that the findings of
+// a retro of a merged pull request name, whichever branch it merged into (rootArchitectTopic).
 func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullRequest) (string, error) {
 	var text string
 	if handoff.HandoffRecord != "" {
@@ -1925,15 +1928,16 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
 		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."
 	}
 	text += pullRequestPart(issue, pr, scopedPulls{})
-	if issue.Phase == phase.Retro && record.IssueMerged(pr) {
-		text += openMergedFindingsClause
-	}
-	if issue.Phase == phase.Retro && record.MergedIntoIssueBranch(pr) {
+	if issue.Phase == phase.Retro && (record.IssueMerged(pr) || record.MergedIntoIssueBranch(pr)) {
 		topic, err := rootArchitectTopic(issue)
 		if err != nil {
 			return "", err
 		}
-		text += findingsClause(topic)
+		if record.MergedIntoIssueBranch(pr) {
+			text += findingsClause(topic)
+		} else {
+			text += openFindingsClause(topic)
+		}
 	}
 	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +

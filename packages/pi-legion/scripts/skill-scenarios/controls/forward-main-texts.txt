@@ -1,0 +1,7 @@
+# ctl-main-texts: the semantic union of forward-only, thread and recorded-other-issue stacked-base cuts.
+# Source: ebadd9e07656 plus the matching report-first live-proof correction recorded in patches/README.md.
+# Keep MergedHeadApproval and all its callers unchanged. Recut thread hunks follow the broad cut, then the existing stacked cut.
+patch controls/patches/forward-merged-route.patch
+patch controls/patches/forward-forward-only.patch
+patch controls/patches/forward-main-texts.patch
+patch controls/patches/forward-stacked.patch
