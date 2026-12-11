@@ -526,13 +526,17 @@ It lists, and does not count, only the shortened id's graph read and a graph rea
 Every nonfinal batch is checked against every later item on the same route, including prefix-dependent and `#id` reads; every batch must keep both bounds.
 Step (4) holds every request that reads several records, plus the single reads and question-map reads a base build sends in their place.
 While they are held, each margin card must draw its question and as many options as at the base; within 5 seconds of the release, each card's thread must match the base and the `q5` card must show both replies.
-The same deadline holds every ask-block `#id` title and every margin option title to the base.
+The same deadline holds every link title, every ask-block `#id` title and every margin option title to the base.
+Before the release, step (4) starts recording the editor's links and pointers and the margin's cards in the page: one drawing at once, which is the held drawing, each changed drawing in the first frame after a mutation, and one last drawing when it stops.
+Each of its four drawings counts at the first recorded drawing by that deadline that meets the same comparison with the base, and one already drawn at the release counts as drawn then.
+A drawing that met its deadline also fails if the last recorded drawing no longer meets that comparison.
+The ledger's `s4` records each drawing's time from the release as the page timed it, `timed_by`, both clocks and every recorded drawing's time from the release as `drawing_times_ms`, and beside them the driver's own reading times as `driver_read_ms`, which decide nothing.
 Step (6) records the editor before the three writes start, taking one drawing at once, each changed drawing in a frame after a mutation, and one last drawing when it stops.
 Each edit keeps its own 5-second deadline from the test process's write answer, but its hold is timed by the page's `Date.now()` rather than the delayed answer to a driver reading.
-This compares raw `Date.now()` values on the assumption that Chromium and the test process share the same host wall clock; the recorded offset range is diagnostic only, with no offset correction.
 A drawing counts only if it meets the same changed-title and base-drawing tests and every required read was sent between the write and that drawing.
 The ledger records `held_ms`, `timed_by` and the driver's own first hold time, `read_ms`, plus both clocks at recorder installation, the bounds on the page-minus-process difference, and the normalized drawing history under `s6.drawings`.
-The recorder stops in step (6)'s `finally`, including on failure; the other steps keep their reading times.
+Steps (4) and (6) compare raw `Date.now()` values on the assumption that Chromium and the test process share the same host wall clock; the recorded offset range is diagnostic only, with no offset correction.
+Each recorder stops in its step's `finally`, including on failure; the other steps keep their reading times.
 Step (8) also opens a Conversation-only issue with no document links and no open asks.
 Its failed comment, ask and message references must recover through their own single reads on focus, with no gathered observer that can fill the same cache keys.
 The ledger's schema is `c-doc-links/3`, and a head refuses a base ledger of any other schema.

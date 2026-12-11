@@ -46,10 +46,13 @@
  * round to looking: (4) from the release of the held reads, (6) from each write's own answer, each
  * record on its own bound, (7) from the network's restoration, the feed's reconnection inside the
  * same 10 s, and (8) from the tab showing. `heldBy` times a reading by when it answers, and a
- * reading that holds only after its deadline does not count. For (6)'s three edits, the page
- * records its own drawings at frame time; the first drawing by the same deadline counts only
- * where each required read was sent by then and each title is drawn in other words. Head holds
- * that drawing to the base's too. The driver records its reading's time beside the page's.
+ * reading that holds only after its deadline does not count. For (4)'s four drawings after the
+ * release and (6)'s three edits, the page records its own drawings at frame time, from before the
+ * release or the writes. In (4), the first drawing by the same deadline that draws what base drew
+ * counts, one already there at the release as drawn then; in (6), the first drawing by the same
+ * deadline counts only where each required read was sent by then and each title is drawn in other
+ * words, and head holds that drawing to the base's too. Either fails where its last drawing no
+ * longer passes. The driver records its reading's time beside the page's.
  * The only fixed waits are the check's own 35 s, 10 s and 20 s: the cut is restored 20 s after it
  * began, whatever its writes are doing, and a cut whose writes did not end inside it, or whose
  * 3,050 comments (written by SQL as `e2e/scale-seed.ts` writes its own) left fewer than 3,001 events
@@ -464,8 +467,9 @@ function differences(now: readonly unknown[], want: readonly unknown[]): unknown
  *  `expect.poll` that ends either way, and answers when it first held, or null. A reading counts
  *  only where it ended by the deadline: one that answers true after it is no hold, so a late true
  *  never passes. A reading that runs past the deadline by more than `POLL_SLACK_MS` fails the wait
- *  itself. For (6)'s edits this wait only records the driver's time; `trackOne` judges the same
- *  hold from the page's drawings, without granting any time past the edit's deadline. */
+ *  itself. For (4)'s drawings after the release and (6)'s edits this wait only records the
+ *  driver's time; the page's drawings judge the same hold (`heldThenHidden` and `trackOne`),
+ *  without granting any time past the deadline. */
 async function heldBy(deadline: number, holds: () => Promise<boolean>): Promise<number | null> {
   const first: { at: number | null } = { at: null };
   await expect
@@ -794,6 +798,33 @@ function heldMarginProblems(
     }
   }
   return problems;
+}
+
+/** What (4) waits for once the held reads are released, each a test of one reading of the first
+ *  document view, a driver's or a drawing the page recorded, that reads only its own part of it,
+ *  so both are judged alike: every link paragraph as base drew it; what every ask block's `#id`
+ *  names as base drew it; every margin card's thread as base drew it, with both replies' words on
+ *  the replied card; and every margin option's titles as base drew them. A reading with no margin
+ *  draws no card. */
+function releasedHolds(run: Run) {
+  return {
+    document: ({ links }: Pick<EditorDrawing, "links">) =>
+      same(
+        links.map((link) => run.normalize(link)),
+        run.expected.document
+      ),
+    pointers: ({ pointers }: Pick<EditorDrawing, "pointers">) =>
+      same(normalizedLists(run, pointersByBlock(run, pointers)), run.expected.pointers),
+    margin: ({ margin }: Pick<EditorDrawing, "margin">) => {
+      const now = run.normalize(margin ?? {}) as Record<string, MarginCard>;
+      const threads = marginUnlike(now, run.expected.margin, threadOf);
+      return threads.length === 0 && repliesDrawn(run, now);
+    },
+    marginOptions: ({ margin }: Pick<EditorDrawing, "margin">) => {
+      const now = run.normalize(margin ?? {}) as Record<string, MarginCard>;
+      return marginUnlike(now, run.expected.margin, (card) => card.optionTitles).length === 0;
+    },
+  };
 }
 
 /** Sends `write` and answers when it was sent and when its answer came. */
@@ -1453,35 +1484,38 @@ async function heldThenHidden(run: Run): Promise<void> {
       )
     );
     const stillHeld = hold.held.length;
+    const holds = releasedHolds(run);
+    let driverAt: Record<string, number | null>;
+    let history: EditorDrawing[] = [];
+    // Installed while the reads are held, so its first drawing is the held one, and each later
+    // drawing is timed in the page at the first frame after it, however late a driver reading of
+    // it reaches this process.
+    const drawings = await recordDrawings(c.page, { margin: true });
     const releasedAt = Date.now();
-    await hold.release();
-    const shown = await heldEach(releasedAt + TITLE_MS, {
-      document: async () => same(await documentDrawn(run, c.page), run.expected.document),
-      pointers: async () =>
-        same(
-          normalizedLists(run, pointersByBlock(run, await readPointers(c.page))),
-          run.expected.pointers
-        ),
-      margin: async () => {
-        const cards = await marginDrawn(run, c.page);
-        const threads = marginUnlike(cards, run.expected.margin, threadOf);
-        return threads.length === 0 && repliesDrawn(run, cards);
-      },
-      marginOptions: async () =>
-        marginUnlike(
-          await marginDrawn(run, c.page),
-          run.expected.margin,
-          (card) => card.optionTitles
-        ).length === 0,
-    });
-    const titledAt = shown.document ?? null;
-    const threadedAt = shown.margin ?? null;
-    const titledMs = titledAt === null ? null : titledAt - releasedAt;
-    const threadedMs = threadedAt === null ? null : threadedAt - releasedAt;
-    const pointersAt = shown.pointers ?? null;
-    const optionsAt = shown.marginOptions ?? null;
-    const pointerMs = pointersAt === null ? null : pointersAt - releasedAt;
-    const optionMs = optionsAt === null ? null : optionsAt - releasedAt;
+    try {
+      await hold.release();
+      // The driver's own reading times, recorded beside the page's: they decide nothing.
+      driverAt = await heldEach(releasedAt + TITLE_MS, {
+        document: async () => holds.document({ links: await readDocLinks(c.page) }),
+        pointers: async () => holds.pointers({ pointers: await readPointers(c.page) }),
+        margin: async () => holds.margin({ margin: await readMarginCards(c.page) }),
+        marginOptions: async () => holds.marginOptions({ margin: await readMarginCards(c.page) }),
+      });
+    } finally {
+      history = await drawings();
+    }
+    // Page and process share the host's wall clock, so raw `Date.now()` values compare; the
+    // recorded offset range is diagnostic only, never a correction that extends the deadline.
+    const deadline = releasedAt + TITLE_MS;
+    const drawnMs = (passes: (drawing: EditorDrawing) => boolean): number | null => {
+      const first = history.find((one) => one.at <= deadline && passes(one));
+      // A drawing already there at the release counts as drawn at the release.
+      return first === undefined ? null : Math.max(first.at, releasedAt) - releasedAt;
+    };
+    const titledMs = drawnMs(holds.document);
+    const threadedMs = drawnMs(holds.margin);
+    const pointerMs = drawnMs(holds.pointers);
+    const optionMs = drawnMs(holds.marginOptions);
     await shot(run, c, "released");
     const unlike = differences(await documentDrawn(run, c.page), run.expected.document);
     const marginAfter = await marginDrawn(run, c.page);
@@ -1501,7 +1535,25 @@ async function heldThenHidden(run: Run): Promise<void> {
     if (optionMs === null) {
       s4Failures.push(`margin option links drew no base titles within ${TITLE_MS} ms`);
     }
+    // A drawing that met its deadline must still be drawn when the recorder stopped.
+    const last = history.at(-1);
+    const kept: [string, number | null, (drawing: EditorDrawing) => boolean][] = [
+      ["link titles", titledMs, holds.document],
+      ["margin threads", threadedMs, holds.margin],
+      ["ask-block option titles", pointerMs, holds.pointers],
+      ["margin option titles", optionMs, holds.marginOptions],
+    ];
+    for (const [drawing, ms, passes] of kept) {
+      if (ms !== null && (last === undefined || !passes(last))) {
+        s4Failures.push(`${drawing}: drew the base and then drew something else`);
+      }
+    }
     run.written.steps.s4 = {
+      clocks: drawings.clocks,
+      drawing_times_ms: history.map((one) => one.at - releasedAt),
+      driver_read_ms: Object.fromEntries(
+        Object.entries(driverAt).map(([name, at]) => [name, at === null ? null : at - releasedAt])
+      ),
       held_families: heldFamilies,
       held_multi_reads: outstanding,
       held_requests: stillHeld,
@@ -1512,6 +1564,7 @@ async function heldThenHidden(run: Run): Promise<void> {
       replied_card_thread_after_release:
         marginAfter[String(run.normalize(world.replied.ask))]?.thread ?? null,
       threads_within_ms: threadedMs,
+      timed_by: "page",
       titled_within_ms: titledMs,
       pointer_titles_within_ms: pointerMs,
       margin_option_titles_within_ms: optionMs,
