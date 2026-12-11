@@ -61,6 +61,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-openapi-document.sh](docs/dispatch-openapi-document.md)
 
+## [markdown-writers-keep-lists.sh](docs/markdown-writers-keep-lists.md)
+
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
