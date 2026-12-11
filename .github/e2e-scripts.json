@@ -332,6 +332,17 @@
       "jj": true
     },
     {
+      "script": "relaunch-plugin-contract.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["jq"],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "RELAUNCH_PLUGIN_CONTRACT_EVIDENCE_DIR",
+      "timeout_minutes": 50,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, tar, python3, bun (after bun install), node and /usr/bin/flock, as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/relaunch-plugin-contract.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the idle rig's testnats starts its nats-server with the runner's Docker, the driver builds legion and the launch adapter, packs the plugins and lays out every pod root under the runner's TMPDIR, which is outside the pod paths the adapter moves, and every role's model and memory backend are HTTP stand-ins of the driver's own, so it needs no secret, no model route, no cluster and no tmux",
+      "jj": true
+    },
+    {
       "script": "live-rig-smoke.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

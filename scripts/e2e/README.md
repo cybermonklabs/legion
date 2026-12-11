@@ -101,6 +101,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [long-hold-told.sh](docs/long-hold-told.md)
 
+## [relaunch-plugin-contract.sh](docs/relaunch-plugin-contract.md)
+
 ## [claim-compaction.sh](docs/claim-compaction.md)
 
 ## [role-prompt-rule.sh](docs/role-prompt-rule.md)
