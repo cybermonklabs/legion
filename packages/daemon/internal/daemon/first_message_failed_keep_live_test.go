@@ -81,8 +81,8 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if response.StatusCode != http.StatusServiceUnavailable {
-				t.Fatalf("denied keep = %d %s, want 503", response.StatusCode, answer)
+			if response.StatusCode != http.StatusNotFound || !strings.Contains(string(answer), `"reason":"unclaimed"`) {
+				t.Fatalf("denied keep = %d %s, want 404 unclaimed", response.StatusCode, answer)
 			}
 			r.await("NATS to report the denied kept-lane write", 3*time.Minute, func() bool {
 				log, err := os.ReadFile(r.nats.log)
