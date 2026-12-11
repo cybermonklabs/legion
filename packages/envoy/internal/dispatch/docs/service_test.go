@@ -24,6 +24,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -488,18 +489,18 @@ const (
 	respelledLooseList = "- first\n- second\n\n- third\n"
 )
 
-// respellLatestVersion stores markdown as artifactID's latest version, stamped with a renderer
-// version other than this build's, as a build of that renderer version would have stored its
-// spelling of the document, and returns the version's number.
-func respellLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string) int {
+// respellLatestVersion stores markdown as artifactID's latest version, stamped with renderer, as
+// a build of that renderer version would have stored its spelling of the document, and returns the
+// version's number.
+func respellLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string, renderer int) int {
 	t.Helper()
 	var number int
 	if err := database.Pool.QueryRow(context.Background(), `
 		update artifact_versions set markdown = $2, renderer_version = $3
 		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
 		returning number
-	`, artifactID, markdown, pmdoc.RendererVersion-1).Scan(&number); err != nil {
-		t.Fatalf("store another renderer version's spelling as the latest version: %v", err)
+	`, artifactID, markdown, renderer).Scan(&number); err != nil {
+		t.Fatalf("store renderer version %d's spelling as the latest version: %v", renderer, err)
 	}
 	return number
 }
@@ -544,7 +545,7 @@ func TestSettlementWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTre
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, looseList)
 	settleCurrentGeneration(t, service, artifactID)
-	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList)
+	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion-1)
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 	typeAndUndo(t, service, artifactID)
 
@@ -5638,7 +5639,8 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 		VersionedStore:       NewPgVersioned(database),
 		compactionAfterClose: make(chan struct{}, 1),
 	}
-	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour})
+	serviceClock := clocktest.New(time.Now())
+	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour, Clock: serviceClock})
 	service.settle = 0
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 
@@ -5660,13 +5662,30 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 		t.Fatalf("stored updates after shutdown = %d, want the one row the close compacted them into", rows)
 	}
 
+	// Read the compaction worker's stop at Shutdown's return; waiting here would hide an early return.
+	select {
+	case <-service.compactions.done:
+	default:
+		t.Fatal("Shutdown returned before its compaction worker stopped")
+	}
+	service.timerMu.Lock()
+	timers := len(service.timers)
+	service.timerMu.Unlock()
+	if timers != 0 {
+		t.Fatalf("Shutdown left %d settlement timer(s) registered", timers)
+	}
 	persistence.closed.Store(true)
-	database.Pool.Close()
+	// Fire every timer still armed before the store closes, so any compaction it schedules
+	// reaches compactionAfterClose.
+	if armed := serviceClock.Armed(); len(armed) > 0 {
+		serviceClock.Set(armed[len(armed)-1])
+	}
 	select {
 	case <-persistence.compactionAfterClose:
 		t.Fatal("document compaction ran after the test store closed")
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
+	database.Pool.Close()
 }
 
 func TestShutdownBoundsAdvisoryLockedAppendAndPreservesUpdate(t *testing.T) {

@@ -24,8 +24,20 @@
 -- pod_releases alone. Rows stay, as pod_releases rows do.
 --
 -- The migration adds a table and changes none that an earlier release reads. A rollback leaves the
--- table in place, and the release before names it in no statement, so no statement is owed on the
--- way back and this header carries none.
+-- table in place, and the release before names it in no statement, so the table owes no statement
+-- on the way back.
+--
+-- The release this migration came with, with 20261120210000_issue_release_committed, also writes
+-- the key wakeDetail on each wake's start it queues (record.SuperviseRequest.WakeDetail), and a
+-- release before it decodes an outbox row strictly and refuses an unknown key, so a start that
+-- still carries the key is a row that release retries for ever. So the way back, the one
+-- transaction that closes this header (migrations.WayBack), strips the key from each queued start,
+-- after this release's daemon stops and before the earlier image starts. Each start keeps its task,
+-- its wake kind and the rest of its payload. It prints UPDATE <n>, and UPDATE 0 on a rerun.
+--
+-- begin;
+-- update outbox set payload = payload - 'wakeDetail' where kind = 'supervise' and payload ? 'wakeDetail';
+-- commit;
 create table pod_release_give_ups (
   id bigserial primary key,
   project text not null,
