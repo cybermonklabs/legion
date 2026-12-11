@@ -889,9 +889,11 @@ func (e *Evaluator) carry(workerCtx context.Context, end time.Time, repo, token 
 			}
 		}
 	}
-	// An answer never changes at the base it was asked at, so a pull request that asked nothing
-	// this pass, a draft say, keeps its answers for as long as its head is a head of the snapshot,
-	// and so is the lower layer's head they were asked at, where that is their base.
+	// One worker build's answer never changes at the base it was asked at, so a pull request that
+	// asked nothing this pass, a draft say, keeps its answers for as long as its head is a head of
+	// the snapshot, and so is the lower layer's head they were asked at, where that is their base.
+	// The key names no worker build: an answer an older worker gave stands until the default
+	// branch's head moves or its pair leaves the snapshot.
 	open := make(map[string]bool, len(s.PullRequests))
 	for _, p := range s.PullRequests {
 		open[p.Head] = true
