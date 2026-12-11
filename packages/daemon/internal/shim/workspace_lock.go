@@ -14,8 +14,8 @@ import (
 )
 
 // The locks the shim takes in the working copies its role works in: the role's workspace
-// (LEGION_WORKSPACE: the issue's own, or a reviewer's clone) and the working copy of each task of
-// the issue, beside the issue's own (adoptionDir). The adoption's commands run with
+// (LEGION_WORKSPACE, the issue's own, which every role of the issue works in) and the working copy
+// of each task of the issue, beside the issue's own (adoptionDir). The adoption's commands run with
 // --ignore-working-copy (runAdoption), so they take no lock of jj's: jj takes its working-copy lock
 // only to snapshot the working copy or to write it. A jj command that snapshots this same working
 // copy could then run beside the adoption, and one that loaded the repository before the

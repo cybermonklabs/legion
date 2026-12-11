@@ -502,13 +502,11 @@ func (o openedWorkspace) adopted(request shimwire.AdoptWorkingCopy) (found strin
 
 // adoptionDir is the working copy the adoption of branch runs in, with that working copy's lock
 // taken, and the release the adoption calls once its last command has ended. The working copy is
-// derived from the role's workspace (LEGION_WORKSPACE, opened.dir) and the branch, never from a
-// path the daemon sends: the role's workspace itself for "" — the frame of a daemon before the
-// branch — and for the issue's own branch (so a reviewer keeps adopting its own clone for either),
-// and the task's working copy beside the issue's own workspace otherwise
-// (workspace.IssueWorkspace maps a reviewer's clone to its issue's workspace, so nothing is built
-// on the reviewer's clone). A branch of another issue is refused by that derivation
-// (workspace.TaskDir), before any lock is taken and before any command runs.
+// derived from the role's workspace (LEGION_WORKSPACE, opened.dir, the issue's own workspace for
+// every role) and the branch, never from a path the daemon sends: the role's workspace itself for
+// "" — the frame of a daemon before the branch — and for the issue's own branch, and the task's
+// working copy beside the issue's own workspace otherwise. A branch of another issue is refused by
+// that derivation (workspace.TaskDir), before any lock is taken and before any command runs.
 //
 // The lock is the working copy's own, one for each working copy (workspace_lock.go): the
 // workspace lock of the role's workspace (lockWorkspace), and for a task's working copy the lock
@@ -535,7 +533,7 @@ func (o openedWorkspace) adopted(request shimwire.AdoptWorkingCopy) (found strin
 // the working copy whole. Each task's working copy is warmed for CodeGraph as the issue's is
 // (warmCodegraphOf).
 func (s *shim) adoptionDir(opened openedWorkspace, branch string) (string, func(), error) {
-	issue := workspace.IssueWorkspace(opened.dir)
+	issue := opened.dir
 	task := issue
 	if branch != "" {
 		var err error
@@ -548,7 +546,7 @@ func (s *shim) adoptionDir(opened openedWorkspace, branch string) (string, func(
 		if err != nil {
 			return "", nil, err
 		}
-		return opened.dir, unlock, nil
+		return issue, unlock, nil
 	}
 	git, err := exec.LookPath("git")
 	if err != nil {

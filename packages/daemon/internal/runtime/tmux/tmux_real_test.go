@@ -535,7 +535,7 @@ func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 	r.project = "t" + randomHex(t, 4)
 	// The directory is the server's TMUX_TMPDIR itself, with no subdirectory: tmux binds
 	// <TMUX_TMPDIR>/tmux-<uid>/legion-<project>, the longest path put under the directory and
-	// the one a unix socket path's 107 bytes have to hold, so that is the room asked for here.
+	// the one testtmp.Dir holds to a unix socket path's limit, so that is the room asked for here.
 	dir := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), "legion-"+r.project))
 	r.dir = dir
 	r.stateDir = filepath.Join(dir, "state")
@@ -997,7 +997,11 @@ func hasKillPane(argvs [][]string) bool {
 func TestRealTmuxLifecycle(t *testing.T) {
 	r := newRig(t)
 	ctx := testwait.Context(t)
-	spec := r.spec("LEGION-1", "LEGION-1", claim.RoleArchitect)
+	spec := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
+	reviewerDir, err := WorkspaceDir(r.stateDir, spec.Repository, spec.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	loc, err := r.rt.Spawn(ctx, spec)
 	if err != nil {
@@ -1046,7 +1050,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 		"XDG_STATE_HOME":         filepath.Join(r.stateDir, "home", ".local", "state"),
 		"LEGION_TREE":            "LEGION-1",
 		"LEGION_ISSUE":           "LEGION-1",
-		"LEGION_ROLE":            "architect",
+		"LEGION_ROLE":            "reviewer",
 		"LEGION_GENERATION":      "1",
 		"LEGION_PROJECT":         r.project,
 		"LEGION_DAEMON_URL":      r.daemon.server.URL,
@@ -1115,7 +1119,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 
 	// One --append-system-prompt value, the claim's prompt file, and the text Oh My Pi takes from
 	// it the whole composed prompt, the addressing text literal.
-	report := readReport(t, r.workspace(spec.Issue), omp)
+	report := readReport(t, reviewerDir, omp)
 	args, _ := report["systemPromptArgs"].([]any)
 	if promptFile := filepath.Join(r.stateDir, "secrets", string(spec.Claim)+"-system-prompt.md"); len(args) != 1 || args[0] != promptFile {
 		t.Errorf("OMP's --append-system-prompt values = %q, want exactly one: the claim's prompt file %s", args, promptFile)
@@ -1140,7 +1144,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	awaitGone(t, r.rt, loc, "suspend")
 
 	// Resume: the same session, from the file it registered, in a new incarnation.
-	resumed := r.spec("LEGION-1", "LEGION-1", claim.RoleArchitect)
+	resumed := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
 	resumed.ResumeSessionFile = registration.OmpSessionFile
 	loc2, err := r.rt.Resume(ctx, &loc, resumed)
 	if err != nil {
@@ -1152,7 +1156,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	if again := r.daemon.awaitReady(t, resumed.BootToken); again.SessionID != registration.SessionID {
 		t.Errorf("the resumed agent registered as session %s, want %s", again.SessionID, registration.SessionID)
 	}
-	if report := readReport(t, r.workspace(spec.Issue), descendant(t, panePid(t, loc2), "omp")); report["resumed"] != true {
+	if report := readReport(t, reviewerDir, descendant(t, panePid(t, loc2), "omp")); report["resumed"] != true {
 		t.Errorf("the resumed OMP was not started with --resume: %v", report["argv"])
 	}
 
@@ -1199,7 +1203,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	// however the daemon is configured (spawn.go's launch), so the runtime reports the fact and
 	// the claim's machine decides what to do with it: it starts a fresh agent in its place,
 	// charged nothing and reported.
-	missing := r.spec("LEGION-1", "LEGION-1", claim.RoleArchitect)
+	missing := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
 	missing.ResumeSessionFile = filepath.Join(r.dir, "no-such-session.jsonl")
 	before = len(r.recorded())
 	if _, err := r.rt.Resume(ctx, &loc2, missing); err == nil || !errors.Is(err, runtime.ErrSessionFileMissing) ||
