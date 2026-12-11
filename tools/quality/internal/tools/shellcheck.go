@@ -94,11 +94,10 @@ func ShellCheck(ctx context.Context, root string, files []string, severity strin
 	return shellcheckRun(ctx, root, docker, files, severity)
 }
 
-// shellcheckVersionAt is the version `shellcheck --version` prints, run as shellcheckCommand runs
-// it in root.
+// shellcheckVersionAt is the version `shellcheck --version` prints, run in root by adapterCommand
+// with shellcheckCommand's arguments.
 func shellcheckVersionAt(ctx context.Context, root string, docker bool) (string, error) {
-	name, args := shellcheckCommand(root, docker, "shellcheck", []string{"--version"})
-	out, err := command(ctx, root, nil, name, args...)
+	out, err := adapterCommand(ctx, root, docker, "shellcheck", shellcheckCommand(root, docker, "shellcheck", []string{"--version"})...)
 	if err != nil {
 		return "", err
 	}
@@ -108,11 +107,10 @@ func shellcheckVersionAt(ctx context.Context, root string, docker bool) (string,
 	return shellcheckVersionOf(out.Stdout)
 }
 
-// shellcheckRun runs shellcheckLoop over files at severity in root, as shellcheckCommand runs sh
-// there, and reads its output with shellcheckEachParse.
+// shellcheckRun runs shellcheckLoop over files at severity in root, as adapterCommand runs sh
+// there with shellcheckCommand's arguments, and reads its output with shellcheckEachParse.
 func shellcheckRun(ctx context.Context, root string, docker bool, files []string, severity string) ([]diag.Finding, error) {
-	name, args := shellcheckCommand(root, docker, "sh", append([]string{"-c", shellcheckLoop, "sh", severity}, files...))
-	out, err := command(ctx, root, nil, name, args...)
+	out, err := adapterCommand(ctx, root, docker, "sh", shellcheckCommand(root, docker, "sh", append([]string{"-c", shellcheckLoop, "sh", severity}, files...))...)
 	if err != nil {
 		return nil, err
 	}
@@ -167,15 +165,15 @@ func shellcheckEachParse(out output, files []string) ([]diag.Finding, error) {
 	return findings, nil
 }
 
-// shellcheckCommand is the program and arguments that run program with args in the tree root: in
-// a container of ShellCheckImage, program its entrypoint and root mounted as its working
-// directory, when docker is true, else program on PATH.
-func shellcheckCommand(root string, docker bool, program string, args []string) (string, []string) {
+// shellcheckCommand is the arguments adapterCommand runs program with in the tree root: with
+// docker, the options, image and arguments of dockerRun's container of ShellCheckImage, program
+// its entrypoint and root mounted as its working directory; else args for program on PATH.
+func shellcheckCommand(root string, docker bool, program string, args []string) []string {
 	if !docker {
-		return program, args
+		return args
 	}
-	return "docker", append([]string{
-		"run", "--rm", "--cpus", shellcheckCPUs, "--memory", shellcheckMemory, "--mount", DockerMount(root, "/repo"), "-w", "/repo",
+	return append([]string{
+		"--cpus", shellcheckCPUs, "--memory", shellcheckMemory, "--mount", DockerMount(root, "/repo"), "-w", "/repo",
 		"--entrypoint", program, ShellCheckImage,
 	}, args...)
 }

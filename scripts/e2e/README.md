@@ -169,6 +169,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)
 
+## [Forward-only scored runs](docs/forward-only-scored-runs.md)
+
+## [forward-count-control.sh](docs/forward-count-control.md)
+
 ## [forward-count.sh](docs/forward-count.md)
 
 ## [lib/loopback-dsn.py](docs/lib/loopback-dsn.md)
@@ -178,6 +182,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/held-port.py](docs/lib/held-port.md)
 
 ## [lib/port-file.sh](docs/lib/port-file.md)
+
+## [lib/report-port.sh](docs/lib/report-port.md)
 
 ## [lib/built-from.sh](docs/lib/built-from.md)
 
@@ -208,6 +214,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 
 ## [lib/rig.sh](docs/lib/rig.md)
+
+## [lib/source-scan.ts](docs/lib/source-scan.md)
 
 ## [lib/own-group.ts](docs/lib/own-group.md)
 

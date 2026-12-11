@@ -136,8 +136,10 @@
 #  14. a cache family the fill workflows (ci-caches.yaml, ci-caches-changes.yaml) save under
 #      another key or other paths than its restores name, one nothing in ci.yaml's run restores
 #      (a composite action's restore counts), a restore of a family no save writes, a fill's
-#      own restore of the wrong shape, and a path under runner.temp, github.workspace or ~ of a
-#      family a bare job saves and a `container:` job restores, which the container sees elsewhere;
+#      own restore of the wrong shape, a path under runner.temp, github.workspace or ~ of a
+#      family a bare job saves and a `container:` job restores, which the container sees
+#      elsewhere, and a save of the Bazel disk cache outside the fill workflows whose condition
+#      admits more than a pull request from this repository;
 #  15. a workflow other than ci.yaml that runs on merge_group;
 #  16. the job shapes ci-ok's accounting reads: no job ci-ok-classes.jq leaves unclassified, no
 #      old class list in the env, the report step last in every job but `changes` and the
@@ -820,6 +822,8 @@ SCOPE = ({ROUTER} | {Path(called) for called in unique_callees(ROUTER) if Path(c
 census = Census()
 
 bad_workflow_yaml = False
+# The workflow files rules 3 and 4 refuse, as ci_workflow_rules.check() reads their paths.
+refused_workflows = set()
 for path in targets:
     size = path.stat().st_size
     if size > GITHUB_CAP:
@@ -845,6 +849,7 @@ for path in targets:
     node, error = composed(path)
     if error is not None:
         bad_workflow_yaml = True
+        refused_workflows.add(path.as_posix())
         if isinstance(error, yaml.YAMLError):
             problem(
                 path,
@@ -860,6 +865,7 @@ for path in targets:
 
     if check_folded_keys(path, node):
         bad_workflow_yaml = True
+        refused_workflows.add(path.as_posix())
     check_timeout_variables(path, node, REACHERS)
     check_postgres_services(path, node, COMMAND, problem, runs_any)
     if path in SCOPE:
@@ -896,6 +902,9 @@ if census.jobs:
 # Rules 12 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
 # documents only when every workflow parsed and constructed cleanly, with no refused keys.
+# check() also gets the workflow files rules 3 and 4 refused and the action files rule 11
+# refused: where its read of one of them fails, it adds no second refusal, and a failed read of
+# any other file adds its own.
 preloaded = (
     {path.as_posix(): documents.get(path) for path in targets}
     if not bad_workflow_yaml
@@ -906,6 +915,7 @@ preloaded = (
 router_problems, router_report = ci_workflow_rules.check(
     documents=preloaded,
     reported_inputs={path.as_posix() for path in actions if nodes[path][1] is not None},
+    refused_workflows=refused_workflows,
 )
 for annotation in router_problems:
     location = f" file={escape_property(annotation.file)}" if annotation.file else ""
