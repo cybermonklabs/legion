@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_SOURCE_WALK = ["TestEveryTypeThatStringsCleansHasNoUnexportedStringField"]
 
 go_library(
     name = "storetext",
@@ -13,7 +15,31 @@ go_library(
 
 go_test(
     name = "storetext_test",
-    srcs = ["storetext_test.go"],
+    srcs = [
+        "storetext_test.go",
+        "strings_callers_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_SOURCE_WALK),
+    ],  # keep
     embed = [":storetext"],
-    deps = ["//packages/daemon/internal/redact"],
+    deps = [
+        "//packages/daemon/internal/redact",
+        "//packages/envoy/testcheckout",
+        "@org_golang_x_tools//go/packages",
+    ],
+)
+
+# The type walk reads the daemon's production source tree.
+# keep
+go_test_part(
+    name = "storetext_source_walk_test",
+    of = "storetext_test",
+    args = [
+        "-test.run",
+        anchored(_SOURCE_WALK),
+    ],
+    data = ["//packages/daemon:tree"],
+    tags = ["no-sandbox"],
 )

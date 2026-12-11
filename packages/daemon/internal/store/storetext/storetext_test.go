@@ -396,6 +396,35 @@ type sampleInner struct {
 
 type sampleKind string
 
+type errorWithText struct {
+	Text  string
+	cause error
+}
+
+func (e *errorWithText) Error() string { return e.Text }
+func (e *errorWithText) Unwrap() error { return e.cause }
+
+func TestStringsLeavesAnErrorValueAsItIs(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("cause")
+	original := &errorWithText{Text: "bad\x00", cause: cause}
+	value := struct {
+		Err   error
+		Any   any
+		Other string
+	}{Err: original, Any: original, Other: "bad\x00"}
+	got := Strings(value)
+	if got.Other != "bad\ufffd" {
+		t.Errorf("other = %q, want cleaned text", got.Other)
+	}
+	if got.Err != original || !errors.Is(got.Err, original) || !errors.Is(got.Err, cause) {
+		t.Errorf("error = %v, want original error and its cause", got.Err)
+	}
+	if got.Any != original {
+		t.Errorf("error held in any = %v, want original", got.Any)
+	}
+}
+
 // dirtySample is a sample holding a NUL or an invalid byte in every string Strings reaches, and
 // in its bytes and its unexported field, which it leaves as they are. Each call makes a new one,
 // so a test can hold the value it gave Strings beside the one it began as.
