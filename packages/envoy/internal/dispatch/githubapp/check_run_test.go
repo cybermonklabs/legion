@@ -156,7 +156,7 @@ func TestCreateCheckRunPostsInProgressWithNoConclusion(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprint(w, `{"id":501}`)
+		_, _ = fmt.Fprint(w, `{"id":501}`)
 	})
 	id, err := client.CreateCheckRun(t.Context(), "token", "acme", "web", CheckRunPost{
 		Name: "merge-bot", HeadSHA: checkRunCommit, Status: "in_progress", Conclusion: "failure", ExternalID: "intent",
@@ -180,7 +180,7 @@ func TestCompleteCheckRunPatchesStatusConclusionAndOutput(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprint(w, `{"id":501}`)
+		_, _ = fmt.Fprint(w, `{"id":501}`)
 	})
 	if err := client.CompleteCheckRun(t.Context(), "token", "acme", "web", 501, "failure", "CI failed", "see the run"); err != nil {
 		t.Fatal(err)
@@ -198,7 +198,7 @@ func TestCheckRunsAtReadsEachRunsExternalID(t *testing.T) {
 		if r.URL.Path != "/repos/acme/web/commits/"+checkRunCommit+"/check-runs" || r.URL.Query().Get("check_name") != "merge-bot" {
 			t.Errorf("read %s", r.URL)
 		}
-		fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"name":"merge-bot","head_sha":%q,"external_id":"one"},{"id":502,"name":"merge-bot","head_sha":%q,"external_id":"two"}]}`, checkRunCommit, checkRunCommit)
+		_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"name":"merge-bot","head_sha":%q,"external_id":"one"},{"id":502,"name":"merge-bot","head_sha":%q,"external_id":"two"}]}`, checkRunCommit, checkRunCommit)
 	})
 	runs, err := client.CheckRunsAt(t.Context(), "token", "acme", "web", checkRunCommit, "merge-bot")
 	if err != nil || len(runs) != 2 || runs[0].ExternalID != "one" || runs[1].ExternalID != "two" {
@@ -228,15 +228,14 @@ func TestDispatchWorkflowSendsTheIntentAndMigrationBase(t *testing.T) {
 
 func TestCheckRunsAtReadsLargeCheckOutputs(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"total_count":9,"check_runs":[`)
+		_, _ = fmt.Fprint(w, `{"total_count":9,"check_runs":[`)
 		for i := range 9 {
 			if i != 0 {
-				fmt.Fprint(w, ",")
+				_, _ = fmt.Fprint(w, ",")
 			}
-			fmt.Fprintf(w, `{"id":%d,"name":"merge-bot","head_sha":%q,"external_id":"intent","output":{"summary":%q,"text":%q}}`,
-				i+1, checkRunCommit, strings.Repeat("s", 65535), strings.Repeat("t", 65535))
+			_, _ = fmt.Fprintf(w, `{"id":%d,"name":"merge-bot","head_sha":%q,"external_id":"intent","output":{"summary":%q,"text":%q}}`, i+1, checkRunCommit, strings.Repeat("s", 65535), strings.Repeat("t", 65535))
 		}
-		fmt.Fprint(w, `]}`)
+		_, _ = fmt.Fprint(w, `]}`)
 	})
 	runs, err := client.CheckRunsAt(t.Context(), "token", "acme", "web", checkRunCommit, "merge-bot")
 	if err != nil || len(runs) != 9 {
@@ -268,9 +267,9 @@ func TestCheckRunsAtReadsStatusAndConclusionOnEveryPage(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("page") {
 		case "1":
-			fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"name":"merge-bot","head_sha":%q,"status":"in_progress","external_id":"intent"}]}`, checkRunCommit)
+			_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"name":"merge-bot","head_sha":%q,"status":"in_progress","external_id":"intent"}]}`, checkRunCommit)
 		case "2":
-			fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":502,"name":"merge-bot","head_sha":%q,"status":"completed","conclusion":"success","external_id":"intent"}]}`, checkRunCommit)
+			_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":502,"name":"merge-bot","head_sha":%q,"status":"completed","conclusion":"success","external_id":"intent"}]}`, checkRunCommit)
 		default:
 			t.Errorf("unexpected page %s", r.URL)
 			w.WriteHeader(400)
