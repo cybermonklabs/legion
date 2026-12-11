@@ -559,11 +559,11 @@ func heldRerunWalk(t *testing.T) *attestationFixture {
 // and no share of z's report reaches the implementer, the return having given it.
 //
 // The fault it catches, with its one-site control and the line the test fails at: the held return
-// not made at the landing (moveJoinedHeadToLanded's `returned, err := e.returnHeldAtLanding(ctx,
-// tx, s)` reading `returned, err := false, error(nil)`): the head moves to merged-forward-a and the
-// rerun reads up to it, z's failure given to nobody, and the test fails at "once the merge forward
-// landed at merged-forward-a while a's tester's run again held z's failure, a stands ...: want it
-// returned to its implementer's step 1 with one return, unmarked, its joined head still reviewed-a".
+// not made at the landing (moveJoinedHeadToLanded's `returned, err := e.returnHeldReports(ctx,
+// tx, s, record.PhaseRow{})` reading `returned, err := false, error(nil)`): the head moves to
+// merged-forward-a and the rerun reads up to it, z's failure given to nobody, and the test fails at
+// "once the merge forward landed at merged-forward-a while a's tester's run again held z's failure,
+// a stands ...: want it returned to its implementer's step 1 with one return, unmarked, its joined head still reviewed-a".
 func TestAForwardMergeThatLandsWhileARerunHoldsAFailureReturnsTheTaskWithIt(t *testing.T) {
 	t.Parallel()
 	f := heldRerunWalk(t)
