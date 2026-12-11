@@ -13,6 +13,7 @@ import { checkThemeTokens } from "@legion/design/checks/theme-tokens";
 import { CONTRAST_CHECKS } from "@legion/design/theme/classes";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { designApp } from "./design-app";
+import { moduleGraph } from "./driver";
 
 const scratch = temporaryDirectories("consumer-check-faults");
 type Finding = { readonly file: string; readonly message: string };
@@ -178,4 +179,26 @@ test("the consumer copy search refuses StepButton copied under a new exported na
       original: expect.stringContaining("StepButton.tsx"),
     })
   );
+});
+
+// The package's own rule (packages/design/AGENTS.md, "Code") names the product code the package
+// imports none of: Dispatch, Envoy and Cipher, and their clients @legion/cipher-client and
+// @legion/envoy-client. The driver's module-graph read of an independent build must refuse a
+// module of each, as it refuses a Dispatch module.
+test.each([
+  ["a Dispatch module", "packages/dispatch/web/src/lib/issue-key.ts"],
+  ["a module of Cipher's client", "packages/cipher-client/src/error-text.ts"],
+  ["a module of Envoy's client", "packages/envoy-client/src/actor-text.ts"],
+] as const)("the independent build's module graph refuses %s: %s", (_, module) => {
+  const built = scratch();
+  const root = scratch();
+  const react = join(root, "node_modules/react");
+  const sources = [
+    join(react, "index.js"),
+    join(react, "cjs/react-jsx-runtime.production.js"),
+    join(root, "node_modules/react-dom/index.js"),
+    join(root, module),
+  ];
+  writeFileSync(join(built, "index.js.map"), JSON.stringify({ version: 3, sources }));
+  expect(() => moduleGraph(built, true)).toThrow(/dependency-closure: forbidden product module/);
 });
