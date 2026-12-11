@@ -16,6 +16,7 @@ import {
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
+  type ComponentPropsWithoutRef,
   createContext,
   type ReactNode,
   type RefObject,
@@ -768,6 +769,31 @@ export interface StopPresentation {
   readonly unavailable: string | undefined;
 }
 
+// `ComponentPropsWithoutRef` keeps the input's `submitMode` / `submitOnEnter` union; an `Omit`
+// over it would merge the two arms into one the input refuses.
+type ComposerBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Input> & {
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+};
+
+/** The composer's message box. Its autosize measures the draft's height when the box renders or
+ *  its text changes, not when only its width does, and the keyboard-up layout widens it with a
+ *  DOM write that renders nothing (`use-keyboard-overlay.ts`): a draft that wrapped in the
+ *  narrower box would keep the taller height and take the thread's room. A width change renders
+ *  this box again, and only it, which measures it. */
+function ComposerBox({ inputRef, ...props }: ComposerBoxProps): ReactNode {
+  const [, setWidth] = useState(0);
+  useEffect(() => {
+    const node = inputRef.current;
+    if (node === null) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry !== undefined) setWidth(Math.round(entry.contentRect.width));
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [inputRef]);
+  return <ComposerPrimitive.Input {...props} ref={inputRef} />;
+}
+
 /**
  * `resetKey` clears a caught error when the viewer moves to another session.
  *
@@ -1117,7 +1143,7 @@ export function AgentThread({
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
             <div className="relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full">
-              <ComposerPrimitive.Input
+              <ComposerBox
                 aria-label={placeholder}
                 className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
                 // The stable browser-row handle stays independent of the session's current hint.
@@ -1137,7 +1163,7 @@ export function AgentThread({
                   }
                 }}
                 placeholder=""
-                ref={inputRef}
+                inputRef={inputRef}
                 rows={1}
                 // Enter stays the send's key during an upload. The form refuses the send rather
                 // than leaving a stray line break in the draft.
