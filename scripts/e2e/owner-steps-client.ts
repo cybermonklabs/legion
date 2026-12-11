@@ -17,10 +17,13 @@
  *   - `register_plan` (args `issue`, `artifactId`, `version`): `client.planRegister` with a grant
  *     minted by `mintClaimGrant`, as tools.ts's `register_plan` posts it;
  *   - `stop_task` (args `issue`, `task`): `client.taskStop`, as tools.ts's `stop_task`;
- *   - `handoff_complete` (args as the tool's: `summary`, `verdict`, `return_to`): the phase op
- *     itself (`executePhaseOp`), with `report` as what the pane's handoff record answers;
+ *   - `handoff_complete` (args as the tool's: `summary`, `verdict`, `return_to`, `plan_rating`,
+ *     `plan_reason`): the phase op itself (`executePhaseOp`), with `report` as what the pane's
+ *     handoff record answers;
  *   - `complete` (args `summary`, `verdict`): `client.handoffComplete` with a fresh grant and
  *     `report`, for a client whose phase op cannot run (one whose state read refuses);
+ *   - `read_record` (no args): `client.record` of the calling session's issue, with its claim token
+ *     as the `claim` query, answering that claim's completion metadata;
  *   - `state` (args `issue`, `project`): `client.state()`, answering that issue's record, its
  *     `admission.held` rows and the project's settings;
  *   - `register` (args as `RegisterInput`: `bootToken`, `sessionId`, `ompSessionFile`, `agentId`,
@@ -103,6 +106,8 @@ async function call(): Promise<unknown> {
         verdict: args.verdict ?? "",
         ...(request.report ?? {}),
       });
+    case "read_record":
+      return client.record(claim.issue, { claim: claim.claimToken });
     case "register": {
       const registration = await client.register(args);
       return { role: registration.role, generation: registration.generation };

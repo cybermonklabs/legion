@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The live proof of the owner's plan through the plugin's own daemon client: the calls the `legion`
-// tool makes for register_plan, stop_task and handoff_complete, made by createLegionDaemonClient
+// tool makes for register_plan, stop_task, read_record and handoff_complete, made by createLegionDaemonClient
 // (packages/pi-shared/src/daemon-client.ts) under bun, with grants minted by mintClaimGrant and the
 // completion sent by the phase op itself (executePhaseOp, legion-phase-ops.ts), against the whole
 // daemon booted as the owner's steps driver boots it (newOwnerStepsRig over a Dispatch this
@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // clientPlan is the plan every issue of the run is given: one task a, the implementer then the
@@ -188,12 +189,16 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	// The control of returnTo: a place that is not earlier in the task is refused, so the field
 	// reaches the daemon; and the tester's pass after it is taken, the answer TASK_STOPPED's check
 	// must refuse.
-	var taken clientOutcome
+	var taken, beforeRetro clientOutcome
 	l.check("control-client-return-to-refused", func() {
 		l.on(returnRefused)
 		l.givePlan(clientPlan...)
 		l.openGate(phase.Implementing)
 		l.runStep("implementer", answerPass, phase.Testing)
+		beforeRetro = l.client(l.root, l.worker(claim.RoleImplementer), "read_record", nil, nil)
+		if err := clientCompletionPhase(beforeRetro, phase.Implementing); err != nil {
+			t.Fatalf("the implementer's claimed record before the retro starts: %v", err)
+		}
 		tester := l.worker(claim.RoleTester)
 		tester.take()
 		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "verdict": "fail", "return_to": 2}, l.report(tester))
@@ -211,6 +216,67 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		tester.endTurn()
 		l.waitPhase(phase.Merging)
 		l.note("the tester's pass after it: %s; %s reached merging, with its retro beside the merge", taken, returnRefused)
+	})
+
+	// The implementer's newest run is its retro, not its implementation, even after that retro's
+	// report. A later unrated completion must reach the phase gate without an implementer commit.
+	l.check("client-retro-completion", func() {
+		if err := clientCompletionPhase(beforeRetro, phase.Retro); err == nil {
+			t.Fatalf("control: the check of completionPhase retro passed before the retro started, %s", beforeRetro)
+		} else {
+			l.note("control: the same claimed-record read before the retro starts fails the retro check: %v", err)
+		}
+		implementer := l.worker(claim.RoleImplementer)
+		implementer.take()
+		rating := stepRecordsRating
+		reported := l.client(l.root, implementer, "handoff_complete", map[string]any{
+			"summary": "retro written", "plan_rating": rating.Rating, "plan_reason": rating.Reason,
+		}, nil)
+		if !reported.OK {
+			t.Fatalf("the implementer's rated retro report %s, want it taken", reported)
+		}
+		implementer.endTurn()
+		implementer.waitState(supervise.StateIdle)
+		l.waitSteps("the retro reported with its plan rating", func(read stepRecordsRead) error {
+			retro := read.find("retro", 0, 1)
+			if retro.EndedAt == nil || retro.Result != "passed" || retro.Agent != string(implementer.token) ||
+				retro.Rating == nil || *retro.Rating != rating.Rating || retro.RatingReason == nil || *retro.RatingReason != rating.Reason {
+				return fmt.Errorf("the retro's record = %+v, want it ended passed by %s with rating %+v", retro, implementer.token, rating)
+			}
+			return nil
+		})
+		recorded := l.client(l.root, implementer, "read_record", nil, nil)
+		if err := clientCompletionPhase(recorded, phase.Retro); err != nil {
+			t.Fatalf("the implementer's claimed record after its retro report: %v", err)
+		}
+		l.note("executePhaseOp rated retro report: %s; its claimed record after the turn ends: %s", reported, recorded)
+
+		// Completion refusals spend their key, but must not change a phase completion, a stored
+		// step run or the retro's first report and rating.
+		completionRecords := func() []string {
+			var rows []string
+			err := l.st.Pool().QueryRow(t.Context(), `select array(
+				select 'phase ' || to_jsonb(p)::text from phases p where issue = $1
+				union all select 'run ' || to_jsonb(s)::text from step_starts s where issue = $1
+				union all select 'retro ' || to_jsonb(r)::text from run_retros r where issue = $1
+				order by 1)`, returnRefused).Scan(&rows)
+			if err != nil {
+				t.Fatalf("read the completion records of %s: %v", returnRefused, err)
+			}
+			return rows
+		}
+		before := completionRecords()
+		late := l.client(l.root, implementer, "handoff_complete", map[string]any{"summary": "late unrated completion"}, nil)
+		if err := refused(late, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE"); err != nil {
+			t.Fatalf("the late unrated completion with no commit or handoff: %v", err)
+		}
+		if after := completionRecords(); !slices.Equal(before, after) {
+			t.Fatalf("the late unrated completion changed stored records: before %q; after %q", before, after)
+		}
+		if got := phase.Phase(l.d.state().Issues[returnRefused].Phase); got != phase.Merging {
+			t.Fatalf("%s stands in %s after the late unrated completion, want merging", returnRefused, got)
+		}
+		l.note("executePhaseOp late unrated handoff_complete: %s; phase completions, stored runs and the rated retro are unchanged; %s stays in merging", late, returnRefused)
 	})
 
 	// The plugin of the release before. This daemon refuses a registration at any contract but its
@@ -470,6 +536,23 @@ func (l *ownerStepsClientLive) waitHeld(key, reason string) {
 	if got := l.d.state().Issues[key].HoldReason; got != reason {
 		l.t.Fatalf("%s stands held for %q, want %q", key, got, reason)
 	}
+}
+
+// clientCompletionPhase says whether the client's claimed-record read names want for its completion.
+func clientCompletionPhase(outcome clientOutcome, want phase.Phase) error {
+	if !outcome.OK {
+		return fmt.Errorf("read_record %s, want completionPhase %s", outcome, want)
+	}
+	var read struct {
+		CompletionPhase phase.Phase `json:"completionPhase"`
+	}
+	if err := json.Unmarshal(outcome.Answer, &read); err != nil {
+		return fmt.Errorf("decode read_record's answer %s: %w", outcome.Answer, err)
+	}
+	if read.CompletionPhase != want {
+		return fmt.Errorf("read_record answered completionPhase %q, want %q", read.CompletionPhase, want)
+	}
+	return nil
 }
 
 // planTaken says whether outcome is register_plan's 200 with version 1 and one task a naming steps.
