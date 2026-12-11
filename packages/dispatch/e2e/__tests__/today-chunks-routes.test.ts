@@ -1,14 +1,16 @@
 import { expect, test } from "bun:test";
 
-import { type ManifestChunk, routeChunkRule } from "../../web/scripts/today-chunks";
+import { routeChunkRule } from "../../web/scripts/today-chunks";
+import type { ManifestChunk } from "../../web/src/build-manifest-in-build";
 import type { RouteEntry } from "../../web/src/route-data";
 
-// Rule (5) of web/scripts/today-chunks.ts, which CI's step "Check Dispatch chunk rules" runs on
-// the build: each route of ROUTES loads as its entry says, judged from the HTML entry chunk, the
-// one the first load runs. A lazy route's module is in a chunk that the HTML entry chunk reaches
-// only through a dynamic import, a chunk of its own or one it shares, so the first load does not
-// download its page; an eager route's module is no dynamic entry and is in a chunk that the HTML
-// entry chunk imports statically, so its page is there at the first load.
+// Rule (5) of web/scripts/today-chunks.ts, which `//packages/dispatch:build`
+// (`scripts/build-checks.sh`) runs on the build: each route of ROUTES loads as its entry says,
+// judged from the HTML entry chunk, the one the first load runs. A lazy route's module is in a
+// chunk that the HTML entry chunk reaches only through a dynamic import, a chunk of its own
+// or one it shares, so the first load does not download its page; an eager route's module is no
+// dynamic entry and is in a chunk that the HTML entry chunk imports statically, so its page is
+// there at the first load.
 // The rows hand the rule small manifests of the shape `readManifest` parses and, for each key of
 // the manifest, the modules of its chunk below the repository's root, as `readChunk` lists them,
 // written by hand, so each break is held without a build.
