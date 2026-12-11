@@ -99,6 +99,7 @@ type stack struct {
 	nativeHost    *holdnative.Host
 	host          writerhold.Host
 	servers       []natsServerInfo
+	bootstrapEnds time.Time
 	extraServer   *holdnative.Process
 	peerPorts     []int
 	peerRoutePass string
@@ -588,6 +589,10 @@ func (s *stack) startNATSCluster(ctx context.Context) error {
 			return fmt.Errorf("wait listening %s: %w", srv.name, err)
 		}
 	}
+	// This one allowance starts after all declared client/monitor listeners are ready.
+	// Keep its absolute deadline through issuer, keygen, broker and setup-hold work:
+	// metadata readiness and the first required bucket's placement share it.
+	s.bootstrapEnds = time.Now().Add(45 * time.Second)
 	if err := s.awaitMetaQuorum(ctx); err != nil {
 		return err
 	}
@@ -836,19 +841,26 @@ func (s *stack) startUndeclaredPeer(ctx context.Context, ports []int, routePass 
 }
 
 func (s *stack) awaitMetaQuorum(ctx context.Context) error {
-	waitCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	waitCtx, cancel := context.WithDeadline(ctx, s.bootstrapEnds)
 	defer cancel()
-	return waitUntil(waitCtx, 150*time.Millisecond, "NATS cluster meta quorum", func() (bool, error) {
+	var missing error
+	err := waitUntil(waitCtx, 150*time.Millisecond, "NATS cluster meta quorum", func() (bool, error) {
 		var leader string
 		var term uint64
 		for _, srv := range s.servers {
 			mon := writerhold.NewHTTPMonitor(fmt.Sprintf("http://127.0.0.1:%d", srv.monitorPort), s.httpClient)
 			var rz writerhold.Routez
-			if err := mon.Get(waitCtx, "/routez", &rz); err != nil || len(rz.Routes) < len(s.servers)-1 {
+			if err := mon.Get(waitCtx, "/routez", &rz); err != nil {
+				missing = fmt.Errorf("%s /routez: %w", srv.name, err)
+				return false, nil
+			}
+			if len(rz.Routes) < len(s.servers)-1 {
+				missing = fmt.Errorf("%s has %d routes, want at least %d", srv.name, len(rz.Routes), len(s.servers)-1)
 				return false, nil
 			}
 			var raftz writerhold.Raftz
 			if err := mon.Get(waitCtx, "/raftz?group=_meta_", &raftz); err != nil {
+				missing = fmt.Errorf("%s /raftz metadata group: %w", srv.name, err)
 				return false, nil
 			}
 			found := false
@@ -857,6 +869,7 @@ func (s *stack) awaitMetaQuorum(ctx context.Context) error {
 					if leader == "" {
 						leader, term = g.Leader, g.Term
 					} else if leader != g.Leader || term != g.Term {
+						missing = fmt.Errorf("%s metadata leader or term disagrees with another declared member", srv.name)
 						return false, nil
 					}
 					found = true
@@ -864,11 +877,16 @@ func (s *stack) awaitMetaQuorum(ctx context.Context) error {
 				}
 			}
 			if !found {
+				missing = fmt.Errorf("%s has no metadata leader", srv.name)
 				return false, nil
 			}
 		}
 		return leader != "", nil
 	})
+	if err != nil && missing != nil {
+		return s.bootstrapError(fmt.Errorf("%w; last missing condition: %w", err, missing))
+	}
+	return err
 }
 
 var issuerURLPattern = regexp.MustCompile(`issuer listening url=(http://127\.0\.0\.1:[0-9]+)`)
@@ -1357,8 +1375,12 @@ func (s *stack) seedStreams(ctx context.Context) error {
 			_, err := legacyJS.CreateKeyValue(config)
 			return err
 		}
+		if err := s.qualifyBootstrapPlacement(ctx, legacyJS); err != nil {
+			return err
+		}
+		createdNames = append(createdNames, "KV_"+bus.InterestBucket)
 		for _, bucket := range bus.CopiedBuckets() {
-			if s.opts.omitCIState && bucket == bus.CIStateBucket {
+			if bucket == bus.InterestBucket || (s.opts.omitCIState && bucket == bus.CIStateBucket) {
 				continue
 			}
 			if err := create(bucket); err != nil {
