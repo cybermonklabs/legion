@@ -228,8 +228,9 @@ func (b *bridge) awaitsTranscript(p *turnStop) bool {
 // whether its bound passed or Claude Code is done: each of them was answered withdrawn, and its
 // one answer names every withdrawal. The taking deliveries its result ended are no longer the
 // stop's: where its bound passed, each is what any step that ended without its echo leaves
-// (awaitUnechoed), and where Claude Code is done, no read will settle it, so each is answered err,
-// as Run answers each delivery in unechoed then.
+// (awaitUnechoed), with the bound of its wait for a read that its step's end started
+// (boundReads), and where Claude Code is done, no read will settle it, so each is answered err, as
+// Run answers each delivery in unechoed then.
 func (b *bridge) abandonStop(p *turnStop, outcome string, err error) {
 	for _, d := range p.taking {
 		if err != nil {

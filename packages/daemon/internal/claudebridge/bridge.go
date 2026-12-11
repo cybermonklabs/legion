@@ -76,15 +76,20 @@ type event struct {
 
 // delivery is one Envoy delivery waiting to be a user turn. answer, buffered, is answered once:
 // with nil once Claude Code has taken it (re-emitted it, --replay-user-messages, or written its
-// user row to the transcript), else with why it never will. blocks is the delivery as Claude
+// user row to the transcript), else with why it never will; it is nil for a delivery whose answer
+// was given already, which is owed no other (respond, refuse). blocks is the delivery as Claude
 // Code's own content blocks where it carries more than its text — a person's own message and the
 // pictures it embeds — and nil where content is the whole of it; the bridge reads none of it
 // (writeUser). seq is its place among the deliveries the loop queued, which is how a stop names
 // those it captured (turnStop). legacy is the legacy UUID an exact line names beside its own uuid
 // (InboxDelivery.LegacyUUID), and empty for every other line; the bridge never writes it to Claude
-// Code. readBound receives once reads of the native transcript that failed have held the delivery
-// in unechoed for unreadBound, and is nil until the first such read; the deliveries one failed
-// read bounds share it (answerUnechoed, expireUnechoed).
+// Code. readBound receives once the delivery has waited unreadBound for a read of the native
+// transcript, counted from when it began to: its step's end (boundReads), or, before the first
+// snapshot loads, its arrival (deliver); the deliveries one step ended share it, and it is nil
+// while the delivery waits for no read (expireUnechoed, expireQueue). rewrite marks a delivery
+// refused at that bound whose answer was owed and that names no Dispatch message, which waits in
+// unechoed, owed no answer, for a read that succeeds to write it once where Claude Code did not
+// (expireUnechoed, answerUnechoed).
 type delivery struct {
 	id        string
 	uuid      string
@@ -95,6 +100,7 @@ type delivery struct {
 	answer    chan<- InboxAnswer
 	seq       uint64
 	readBound <-chan time.Time
+	rewrite   bool
 }
 
 // bridge is Run's state. Everything but the readers, the native transcript's read (readNative),
@@ -125,9 +131,10 @@ type bridge struct {
 	// unechoed is the deliveries with a native UUID that a step ended without their echo, each
 	// waiting for a read of the transcript that starts after its step ended and succeeds to say
 	// whether Claude Code wrote it, and each redelivery of one of their UUIDs, behind it
-	// (answeredNatively); one that failing reads hold for unreadBound is refused instead
-	// (expireUnechoed). The first covered of them are the ones the read under way answers
-	// (answerUnechoed).
+	// (answeredNatively); one that no read has decided within unreadBound of its step's end is
+	// refused instead, and one that names no Dispatch message waits on, owed no answer, to be
+	// written once (expireUnechoed). The first covered of them are the ones the read under way
+	// answers (answerUnechoed).
 	unechoed []delivery
 	covered  int
 	// arrivals is how many deliveries the loop has queued, the next one's seq.
@@ -146,9 +153,9 @@ type bridge struct {
 	offered, claimed map[string]struct{}
 	// retryRead receives once rereadDelay has passed after a read that failed left a delivery or a
 	// stop waiting for another (reconciled, readAgain), and is nil when no read is put off so.
-	// readFailure is why the newest read failed, nil once one succeeds, which a refusal for reads
-	// that failed names (refuseUnread). unread is the native UUIDs refused so since the last read
-	// that succeeded: a later delivery of one is refused the same way, never written
+	// readFailure is why the newest read failed, nil once one succeeds, which a refusal at a
+	// delivery's bound names (refuseUnread). unread is the native UUIDs refused so since the last
+	// read that succeeded: a later delivery of one is refused the same way, never written
 	// (answeredNatively).
 	retryRead   <-chan time.Time
 	readFailure error
@@ -415,6 +422,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.expireUnechoed()
 		case <-b.retryRead:
 			b.readAgain()
+		case <-b.queueBound():
+			b.expireQueue()
 		case <-initialize:
 			b.initializeBound = nil
 			b.log.Printf("no response to initialize within %v; releasing held input", initializeTimeout)
@@ -612,7 +621,10 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // delivery, again at the next one after a read that failed, and after each step that ended
 // without the echo of one (readNative). Until the first read succeeds, each delivery with a UUID
 // waits unread in its place in the queue, and each delivery behind one waits behind it
-// (sendable); reconciled answers them in order once it ends.
+// (sendable); reconciled answers them in order once it ends. Each such delivery waits for that
+// read no longer than unreadBound from its arrival on the bridge's clock, a read that never ends
+// included: at its bound it is refused unwritten, as a failed first read refuses it, and the
+// deliveries behind it go on (expireQueue).
 // A line that names no legacy UUID waits so too where a queued exact line names its UUID as its
 // legacy UUID, and the loaded snapshot decides it as it decides a line that comes later: a row of
 // its own answers it taken, a line of its own queued ahead of the exact line has it refused as
@@ -628,8 +640,11 @@ func (b *bridge) deliver(d delivery) {
 			if answered {
 				return
 			}
-		} else if b.reading == nil {
-			b.readNative()
+		} else {
+			d.readBound = b.cfg.clock().After(unreadBound)
+			if b.reading == nil {
+				b.readNative()
+			}
 		}
 	}
 	d.seq = b.arrivals
@@ -664,10 +679,12 @@ func (b *bridge) startQueued() {
 // sendQueued sends the oldest queued delivery, which sendable allows, as the next user message, a
 // step of the turn running or else the first of a turn, and waits for Claude Code to take it. A
 // native UUID it sends stays offered for the bridge's life, whatever later answers the delivery.
+// The delivery's wait for the first read, if it had one, is over (readBound).
 func (b *bridge) sendQueued() {
 	d := b.queue[0]
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
+	d.readBound = nil
 	b.taking = append(b.taking, d)
 	if d.uuid != "" {
 		b.offered[d.uuid] = struct{}{}
@@ -1049,6 +1066,9 @@ func (b *bridge) result(res resultLine) {
 	stepped := b.stepping
 	b.stepping, b.stepInitialized = false, false
 	b.refusal = ""
+	// Each delivery the step ended unechoed waits for a read of the transcript from here, and its
+	// bound starts now, whether the stop holds it or unechoed does.
+	b.boundReads(b.taking)
 	p := b.pendingStop
 	aborted := p != nil && res.interrupted()
 	if p != nil {

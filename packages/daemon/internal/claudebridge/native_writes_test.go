@@ -849,15 +849,17 @@ func TestAFailedReadThenAReadWithoutTheRowAnswersTheDeliveryNotTaken(t *testing.
 }
 
 // Reads of the transcript that keep failing hold a person's Send whose step ended without its
-// echo for unreadBound from the first failed one, on the bridge's clock, and no longer: at the
-// bound the Send is refused transcript_unread, which says whether Claude Code wrote it is unknown
-// and proves no write. Until a read succeeds, its redelivery is refused the same way, unwritten,
-// and starts a read; once one succeeds, the snapshot decides the next redelivery, here taken by the
+// echo for unreadBound from that step's end, on the bridge's clock, and no longer: at the bound
+// the Send is refused transcript_unread, which says whether Claude Code wrote it is unknown and
+// proves no write. Until a read succeeds, its redelivery is refused the same way, unwritten, and
+// starts a read; once one succeeds, the snapshot decides the next redelivery, here taken by the
 // row Claude Code wrote. Claude Code is written the Send once.
 //
-// A fresh session's bridge asks its clock for no initialize bound, so the clock runs the reads'
-// timers alone: the second read comes at rereadDelay, and the bound the first failed read set at
-// rereadDelay + unreadBound, after the timer of the third read, which the clock never reaches.
+// A fresh session's bridge asks its clock for no initialize bound, so the clock runs the bridge's
+// own timers alone, one after another, each to its full length: the second read comes at
+// rereadDelay, and the bound the step's end started at rereadDelay + 2*unreadBound, after the
+// bound the Send's wait for the first read took, which that read ended, and before the timer of
+// the third read, which the clock never reaches.
 func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
@@ -871,7 +873,7 @@ func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *tes
 	clock.raise(rereadDelay)
 	r.readFails(held, 2)
 	inbox.noAnswer()
-	clock.raise(rereadDelay + unreadBound)
+	clock.raise(rereadDelay + 2*unreadBound)
 	inbox.refusedAs("pasted", codeTranscriptUnread)
 	inbox.writeLine(send)
 	inbox.refusedAs("pasted", codeTranscriptUnread)
@@ -889,33 +891,57 @@ func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *tes
 
 // An agent's message, a line that names no Dispatch message, has the same bound, since
 // claude-envoy waits for its answer before the session's next delivery: at the bound it is refused
-// as a delivery a failed first read leaves is, which has Envoy deliver it again. Its redelivery is
-// refused so while no read has succeeded, unwritten, and starts a read; that read succeeds and
-// holds the row Claude Code wrote, so the next redelivery is taken. Claude Code is written the
-// message once.
-func TestReadsThatKeepFailingRefuseAnAgentsMessageAtTheBound(t *testing.T) {
-	clock := &stopClock{}
-	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
-	held := r.holdTranscriptIn("held")
-	inbox := r.dialInbox()
-	message := InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: "<bash-stdout>an agent's message</bash-stdout>"}
-	inbox.writeLine(message)
-	r.readSucceeds(held, "", 1)
-	r.stepEnds()
-	r.readFails(held, 1)
-	clock.raise(rereadDelay)
-	r.readFails(held, 2)
-	inbox.noAnswer()
-	clock.raise(rereadDelay + unreadBound)
-	inbox.unreconciled("agent")
-	inbox.writeLine(message)
-	inbox.unreconciled("agent")
-	r.readSucceeds(held, "", 2)
-	inbox.writeLine(message)
-	inbox.deliveryAnswer("agent", "", "")
-	r.quiet()
-	if n := r.writes(dispatchUUID); n != 1 {
-		t.Fatalf("the bridge wrote the agent's message to Claude Code %d times, want once:\n%s", n, r.recorded())
+// as a delivery a failed first read leaves is, and the bridge keeps it, reading on rereadDelay
+// apart. Each redelivery that comes while no read has decided it is refused so too, unwritten,
+// and starts a read, until claude-envoy gives the frame up at its third refusal and delivers it no
+// more. The first read that succeeds then decides the kept message, owed no answer: where Claude
+// Code wrote it, it is taken and never written again; where Claude Code did not, the bridge writes
+// it once, which Claude Code drops again here, and the read after that step answers nobody.
+//
+// The clock runs the bridge's timers as in the person's Send's row above: the bound passes at
+// rereadDelay + 2*unreadBound, and the third read's timer, which a failed read set before it,
+// comes rereadDelay after.
+func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItToWrite(t *testing.T) {
+	for _, row := range []struct {
+		name, content string
+		writes        int
+	}{
+		{name: "Claude Code wrote it", content: "<bash-stdout>an agent's message</bash-stdout>", writes: 1},
+		{name: "Claude Code dropped it", content: "dropped say an agent's message", writes: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+			held := r.holdTranscriptIn("held")
+			inbox := r.dialInbox()
+			message := InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: row.content}
+			inbox.writeLine(message)
+			r.readSucceeds(held, "", 1)
+			r.stepEnds()
+			r.readFails(held, 1)
+			clock.raise(rereadDelay)
+			r.readFails(held, 2)
+			inbox.noAnswer()
+			clock.raise(rereadDelay + 2*unreadBound)
+			inbox.unreconciled("agent")
+			// claude-envoy delivers the frame twice more, and gives it up at the third refusal.
+			for failed := 3; failed <= 4; failed++ {
+				inbox.writeLine(message)
+				inbox.unreconciled("agent")
+				r.readFails(held, failed)
+			}
+			clock.raise(2*rereadDelay + 2*unreadBound)
+			r.readSucceeds(held, "", 2)
+			if row.writes == 2 {
+				r.stepEnds()
+				r.readSucceeds(held, "", 3)
+			}
+			inbox.noAnswer()
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != row.writes {
+				t.Fatalf("the bridge wrote the agent's message to Claude Code %d times, want %d:\n%s", n, row.writes, r.recorded())
+			}
+		})
 	}
 }
 
@@ -923,7 +949,7 @@ func TestReadsThatKeepFailingRefuseAnAgentsMessageAtTheBound(t *testing.T) {
 // order of its lines. An agent's message whose step ended without its echo holds its answer while
 // the reads of the transcript fail, and the person's Send behind it on that connection still
 // reaches Claude Code, which takes it, while those reads keep failing; the Send's answer follows
-// the agent's refusal at the bound.
+// the agent's refusal at the bound, which the clock passes as in the rows above.
 func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *testing.T) {
 	const sendUUID = "44444444-4444-4444-8444-444444444444"
 	clock := &stopClock{}
@@ -938,12 +964,65 @@ func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *tes
 	r.stepEnds()
 	clock.raise(rereadDelay)
 	r.readFails(held, 2)
-	clock.raise(rereadDelay + unreadBound)
+	clock.raise(rereadDelay + 2*unreadBound)
 	inbox.unreconciled("agent")
 	inbox.deliveryAnswer("send", "", "")
 	r.quiet()
 	if s, a := r.writes(sendUUID), r.writes(dispatchUUID); s != 1 || a != 1 {
 		t.Fatalf("the bridge wrote the Send %d times and the agent's message %d times, want each once:\n%s", s, a, r.recorded())
+	}
+}
+
+// The bound of a delivery's wait for a read starts at its step's end, not at a read that fails: a
+// read that never ends, whose open alone can wait, holds the person's Send no longer than
+// unreadBound. At the bound the Send is refused transcript_unread, and the person's next Send,
+// which claude-envoy writes once it has that answer, reaches Claude Code and is taken while that
+// read is still held. Claude Code is written each Send once. The clock runs the bound the first
+// Send's wait for the first read took first, so the step's bound passes at 2*unreadBound.
+func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
+	const laterUUID = "44444444-4444-4444-8444-444444444444"
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"})
+	r.readSucceeds(held, "", 1)
+	r.stepEnds()
+	r.transcriptRead(held)
+	inbox.noAnswer()
+	clock.raise(2 * unreadBound)
+	inbox.refusedAs("pasted", codeTranscriptUnread)
+	inbox.writeLine(InboxDelivery{ID: "later", UUID: laterUUID, Message: "dispatch-later", Content: "say the person's next Send"})
+	r.stepEnds()
+	inbox.deliveryAnswer("later", "", "")
+	r.quiet()
+	if p, l := r.writes(dispatchUUID), r.writes(laterUUID); p != 1 || l != 1 {
+		t.Fatalf("the bridge wrote the first Send %d times and the next %d times, want each once:\n%s", p, l, r.recorded())
+	}
+}
+
+// A delivery with a native UUID that waits for the first read of the transcript to load the
+// snapshot waits no longer than unreadBound from its arrival, a first read that never ends
+// included: at its bound it is refused unwritten, as a failed first read refuses it, and the next
+// delivery, one that needs no snapshot since it carries no UUID, reaches Claude Code and is taken
+// while that read is still held. A next delivery with a UUID would wait for the same read, as
+// long.
+func TestADeliveryWhoseFirstReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "queued", UUID: dispatchUUID, Message: "dispatch-queued", Content: "say never reconciled"})
+	r.transcriptRead(held)
+	inbox.noAnswer()
+	clock.raise(unreadBound)
+	inbox.unreconciled("queued")
+	inbox.person("later", "dispatch-later", "say the later delivery")
+	r.stepEnds()
+	inbox.deliveryAnswer("later", "", "")
+	r.quiet()
+	if strings.Contains(r.recorded(), "say never reconciled") {
+		t.Fatalf("Claude Code read the delivery refused before the first read ended:\n%s", r.recorded())
 	}
 }
 

@@ -163,7 +163,13 @@ type turnWatch struct {
 	peerGone chan struct{}
 }
 
+// respond answers d, nil once Claude Code has taken it and err otherwise. A delivery whose answer
+// was given already, which the bridge kept to write (delivery.rewrite), has no answer channel and
+// is owed no other answer: nothing is sent.
 func (d delivery) respond(err error) {
+	if d.answer == nil {
+		return
+	}
 	answer := InboxAnswer{ID: d.id, OK: err == nil}
 	if err != nil {
 		answer.Error = err.Error()
@@ -171,8 +177,12 @@ func (d delivery) respond(err error) {
 	d.answer <- answer
 }
 
-// refuse answers d with a refusal that carries code, and reason as its error.
+// refuse answers d with a refusal that carries code, and reason as its error, where an answer is
+// owed (respond).
 func (d delivery) refuse(code, reason string) {
+	if d.answer == nil {
+		return
+	}
 	d.answer <- InboxAnswer{ID: d.id, Error: reason, Code: code}
 }
 
