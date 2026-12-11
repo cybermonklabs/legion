@@ -187,19 +187,38 @@ func TestARetryOfALateForwardATakeoverCopiedFirstForwardsNothingMore(t *testing.
 	rig.gone(t, a)
 	rig.claim(t, rig.away, a, role)
 	body := keyedRoleMessage(t, role, crashSender, message)
+	atWithdraw, proceed := make(chan struct{}), make(chan struct{})
+	var withdrawOnce, proceedOnce sync.Once
+	allowSweep := func() { proceedOnce.Do(func() { close(proceed) }) }
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{beforeWithdraw: func(r string, _ uint64) {
 		if r == role {
-			rig.sweep(t, rig.cfg(), role)
+			withdrawOnce.Do(func() {
+				close(atWithdraw)
+				<-proceed
+				sweepOnce(rig.ctx, rig.cfg())
+			})
 		}
 	}})
 	held, release := rig.holdForward(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		allowSweep()
+		release()
+		testwait.Receive(t, "the held publish to finish", done)
+	})
+	go func() {
+		defer close(done)
+		answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
+	}()
 	testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 	rig.claim(t, rig.mux, b, role)
 	rig.idle(t, rig.cfg(), role)
 	rig.clock.advance(56 * time.Minute)
 	release()
+	testwait.Receive(t, "the held publish to reach its withdrawal seam", atWithdraw)
+	rig.idle(t, rig.cfg(), role)
+	allowSweep()
 	first := requireAnswered(t, "the held publish, whose forward a takeover copied first",
 		testwait.Receive(t, "the held publish's answer once its forward was released", answered), a)
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})

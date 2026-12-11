@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -687,19 +688,45 @@ func TestAHandoverPassEndsWhenASessionRegistersAsAnotherPrincipalWhileItRuns(t *
 			for eventID, seq := range copiesSeqs(t, receiveFrames(t, standIn, 1), second) {
 				seqs[eventID] = seq
 			}
+			rig.crash(t, gateReplaced, standIn)
+			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
+			body, err := json.Marshal(map[string]any{
+				"session_id":      gateClaimant,
+				"self_subscribed": true,
+				"title":           "a checked session",
+				"topics":          []string{},
+				"delivery":        map[string]any{"consumer": true, "epoch": "epoch-" + gateClaimant},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe",
+				rig.personToken(gateClaimant, row.registered), string(body))
+			var mu sync.Mutex
+			var once sync.Once
+			var registration *httptest.ResponseRecorder
 			registered := false
 			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: gateClaimDrainHeld, beforeCopy: func(_, previous string, _ uint64) error {
-				if previous == gateReplaced && !registered {
-					registered = true
-					rig.registerOn(t, rig.personToken(gateClaimant, row.registered), gateClaimant)
+				if previous == gateReplaced {
+					once.Do(func() {
+						recorder := httptest.NewRecorder()
+						rig.front.ServeHTTP(recorder, req)
+						mu.Lock()
+						registered, registration = true, recorder
+						mu.Unlock()
+					})
 				}
 				return nil
 			}})
-			rig.crash(t, gateReplaced, standIn)
-			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
 			rig.sweepPass()
-			if !registered {
+			mu.Lock()
+			didRegister, recorder := registered, registration
+			mu.Unlock()
+			if !didRegister {
 				t.Fatalf("the sweep's pass reached no copy of %s's messages", gateReplaced)
+			}
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("register %s: status %d %s; want 200", gateClaimant, recorder.Code, recorder.Body.String())
 			}
 			want := wantIf(row.both, first, second)
 			received := rig.watch(t, taker, gateClaimant, gateRole, want...)
@@ -759,21 +786,50 @@ func TestAHandoverPassEndsWhenTheReplacedSessionRegistersAgainWhileItRuns(t *tes
 			if warning, warned := gateWarning(rig.claimOn(t, token)); warned {
 				t.Fatalf("the claim of one person's session naming that person's other session warned %q", warning)
 			}
+			rig.crash(t, gateReplaced, standIn)
+			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
+			var req *http.Request
+			if row.returns {
+				body, err := json.Marshal(map[string]any{
+					"session_id":      gateReplaced,
+					"self_subscribed": true,
+					"title":           "a checked session",
+					"topics":          []string{},
+					"delivery":        map[string]any{"consumer": true, "epoch": "epoch-" + gateReplaced},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req = brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", replacedToken, string(body))
+			}
+			var mu sync.Mutex
+			var once sync.Once
+			var registration *httptest.ResponseRecorder
 			reached := false
 			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: gateClaimDrainHeld, beforeCopy: func(_, previous string, _ uint64) error {
-				if previous == gateReplaced && !reached {
-					reached = true
-					if row.returns {
-						rig.registerOn(t, replacedToken, gateReplaced)
-					}
+				if previous == gateReplaced {
+					once.Do(func() {
+						var recorder *httptest.ResponseRecorder
+						if row.returns {
+							recorder = httptest.NewRecorder()
+							rig.front.ServeHTTP(recorder, req)
+						}
+						mu.Lock()
+						reached, registration = true, recorder
+						mu.Unlock()
+					})
 				}
 				return nil
 			}})
-			rig.crash(t, gateReplaced, standIn)
-			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
 			rig.sweepPass()
-			if !reached {
+			mu.Lock()
+			didReach, recorder := reached, registration
+			mu.Unlock()
+			if !didReach {
 				t.Fatalf("the sweep's pass reached no copy of %s's messages", gateReplaced)
+			}
+			if row.returns && recorder.Code != http.StatusOK {
+				t.Fatalf("register %s: status %d %s; want 200", gateReplaced, recorder.Code, recorder.Body.String())
 			}
 			received := rig.watch(t, taker, gateClaimant, gateRole, wantIf(!row.returns, first, second)...)
 

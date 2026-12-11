@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -447,10 +449,19 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 
 	// The role is claimed again under the second keep the outbox makes, on the buckets alone, as
 	// a claim that lands between the batch's resolution of the role and its keep does.
+	var claimMu sync.Mutex
+	var ran bool
+	var claimErr error
 	publisher := &keptUnderAClaim{Client: harness.client, nth: 2, claim: func() {
-		lane.register(t, holder)
+		claimMu.Lock()
+		defer claimMu.Unlock()
+		ran = true
+		if err := harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+			claimErr = fmt.Errorf("register %s under the keep: %w", holder, err)
+			return
+		}
 		if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
-			t.Errorf("claim %s for %s under the keep: %v", role, holder, err)
+			claimErr = fmt.Errorf("claim %s for %s under the keep: %w", role, holder, err)
 		}
 	}}
 
@@ -494,6 +505,15 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	testwait.Eventually(t, "Dispatch's outbox to publish the issue's next event", func() bool {
 		return publishedEventAt(t, database, second.ID) != nil
 	})
+	claimMu.Lock()
+	claimRan, claimFailure := ran, claimErr
+	claimMu.Unlock()
+	if !claimRan {
+		t.Fatalf("the second kept publish did not run the claim for %s", holder)
+	}
+	if claimFailure != nil {
+		t.Fatalf("claim under the second keep: %v", claimFailure)
+	}
 	secondKey := fmt.Sprintf("dispatch-%d", second.ID)
 	// The holder's agent subject carries the drain's forward of the first copy as well as the
 	// handover's of this one: the lane's stand-in publishes what it records, as the real

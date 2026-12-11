@@ -173,14 +173,23 @@ func TestDispatchClientSendUsesListenerWireContract(t *testing.T) {
 	}
 	state := &listenerDeps{client: publisher, registry: registry, sessions: sessions}
 
-	var wire string
+	var captureMu sync.Mutex
+	var capturedWire string
+	var capturedErr error
 	handler, tokenFile := dispatchsListener(t, state, sendHandler(state, logging.New("test")))
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			t.Fatalf("capture Dispatch send: %v", err)
+			captureMu.Lock()
+			capturedErr = err
+			captureMu.Unlock()
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
-		wire = string(body)
+		wire := string(body)
+		captureMu.Lock()
+		capturedWire = wire
+		captureMu.Unlock()
 		r.Body = io.NopCloser(strings.NewReader(wire))
 		handler.ServeHTTP(w, r)
 	}))
@@ -198,6 +207,12 @@ func TestDispatchClientSendUsesListenerWireContract(t *testing.T) {
 		IdempotencyKey: "message-1:1",
 		ExpectsReply:   "required",
 	})
+	captureMu.Lock()
+	wire, captureErr := capturedWire, capturedErr
+	captureMu.Unlock()
+	if captureErr != nil {
+		t.Fatalf("capture Dispatch send: %v", captureErr)
+	}
 	if err != nil {
 		t.Fatalf("Dispatch send through listener: %v", err)
 	}
