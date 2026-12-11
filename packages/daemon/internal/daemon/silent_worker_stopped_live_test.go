@@ -266,7 +266,8 @@ func (p *silentProof) podReady(pod, uid string, roles map[string]string) {
 	r := p.rig
 	at := slices.IndexFunc(r.issues, func(issue idleRigIssue) bool { return issue.pod == pod })
 	if at < 0 {
-		p.t.Errorf("the stand-in made a pod %s of no issue of the rig", pod)
+		// A pod of no issue, the repository cache's, gets what the rig's own podReady gives it.
+		r.podReady(pod, uid, roles)
 		return
 	}
 	issue := r.issues[at]

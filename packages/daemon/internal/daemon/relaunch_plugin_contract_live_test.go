@@ -370,7 +370,8 @@ func (l *contractProofLive) podReady(pod, uid string, roles map[string]string) {
 	r := l.rig
 	issue, ok := l.issueOfPod(pod)
 	if !ok {
-		l.t.Errorf("the stand-in made a pod %s of no issue of the rig", pod)
+		// A pod of no issue, the repository cache's, gets what the rig's own podReady gives it.
+		r.podReady(pod, uid, roles)
 		return
 	}
 	if err := l.pointImage(issue.key, r.kube.podImage(pod)); err != nil {
