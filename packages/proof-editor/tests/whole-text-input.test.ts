@@ -4,7 +4,8 @@
  * the browser's edit back (`readDOMChange`), and `typeText` makes that call. The patch of
  * `@milkdown/prose` (`docs/upstream.md`) puts such a text into the document before the rules read
  * it, so a rule that matches it keeps its words, and a text no rule matches stays as it came; no
- * rule runs on a text that holds a line break.
+ * rule runs on such a text that holds a line break. The end of a composition whose text holds a
+ * line break, or none, runs the rules at the caret as the unpatched package runs them.
  *
  * A text that holds a line break the editor puts in itself (`src/whole-text-input.ts`): one the
  * browser would insert, offered here as the `beforeinput` the browser sends first.
@@ -210,11 +211,11 @@ function compose(
 }
 
 /**
- * A composition's end runs the input rules at the caret, a task later, and a rule applies only
- * where its match covers all of the composition's text, as for a text inserted in one piece: a
- * composed `x **Zed**`, which the strong rule's match `**Zed**` does not cover, stays as it came,
- * and a composed `**Zed**` makes `Zed` bold. The composition's one read is a transaction carrying
- * ProseMirror's `"composition"` meta, as each of its reads does.
+ * The end of a composition of one line runs the input rules at the caret, a task later, and a rule
+ * applies only where its match covers all of the composition's text, as for a text inserted in one
+ * piece: a composed `x **Zed**`, which the strong rule's match `**Zed**` does not cover, stays as it
+ * came, and a composed `**Zed**` makes `Zed` bold. The composition's one read is a transaction
+ * carrying ProseMirror's `"composition"` meta, as each of its reads does.
  */
 for (const [words, kept] of [
   ["x **Zed**", "x **Zed**"],
@@ -233,6 +234,87 @@ for (const [words, kept] of [
     });
   });
 }
+
+/** Each text block of `doc`, in order, as its runs of text, each with the names of its marks other
+ *  than authorship's, a run joined to the one before it where both carry the same marks. */
+function markedRuns(doc: Node): [string, string[]][][] {
+  const read: [string, string[]][][] = [];
+  doc.descendants((block) => {
+    if (!block.isTextblock) return true;
+    const runs: [string, string[]][] = [];
+    block.forEach((child) => {
+      const names = child.marks
+        .map((mark) => mark.type.name)
+        .filter((name) => name !== "proofAuthored");
+      const text = child.isText ? (child.text ?? "") : "\uFFFC";
+      const last = runs.at(-1);
+      if (last !== undefined && last[1].join() === names.join()) last[0] += text;
+      else runs.push([text, names]);
+    });
+    read.push(runs);
+    return false;
+  });
+  return read;
+}
+
+/**
+ * The end of a composition whose text holds a line break, or none, as when the person cancels it,
+ * runs every input rule at the caret a task later, with no coverage limit, as the unpatched plugin
+ * runs them: these two rows hold the patch's `compositionend` to the unpatched package's. The
+ * composition of `Zed\n**More**` is read as Chromium edits the page, its block split at the line
+ * break, so the strong rule's match `**More**` at the caret covers its last line alone, and it
+ * applies. The cancelled composition's reads put `Kilo` in and take it out again, and the strong
+ * rule then takes the literal delimiters before the caret. Each row fails where the handler runs no
+ * rule at the end of such a composition.
+ */
+test("the end of a composition of Zed\\n**More** runs the rules at the caret as the unpatched plugin does", async () => {
+  await withMarksEditor("Alpha Bravo", async ({ view }) => {
+    const caret = before(view.state.doc, "Bravo");
+    placeCaret(view, caret);
+    compose(view, "compositionstart");
+    const tr = view.state.tr.insertText("Zed", caret).split(caret + 3);
+    tr.insertText("**More**", caret + 5);
+    view.dispatch(
+      tr.setSelection(TextSelection.create(tr.doc, caret + 13)).setMeta("composition", 1)
+    );
+    compose(view, "compositionend", "Zed\n**More**");
+    // Waits for the input rules' run, which the `compositionend` handler sets in a `setTimeout`.
+    await endOfTask();
+    expect(view.state.doc.textContent).toBe("Alpha ZedMoreBravo");
+    expect(blocks(view.state.doc)).toEqual([
+      ["paragraph", "Alpha Zed"],
+      ["paragraph", "MoreBravo"],
+    ]);
+    expect(markedRuns(view.state.doc)).toEqual([
+      [["Alpha Zed", []]],
+      [
+        ["More", ["strong"]],
+        ["Bravo", []],
+      ],
+    ]);
+  });
+});
+
+test("the end of a cancelled composition runs the rules at the caret as the unpatched plugin does", async () => {
+  await withMarksEditor("Alpha \\*\\*Zed\\*\\*", async ({ view }) => {
+    const caret = before(view.state.doc, "**Zed**") + "**Zed**".length;
+    placeCaret(view, caret);
+    compose(view, "compositionstart");
+    view.dispatch(view.state.tr.insertText("Kilo", caret).setMeta("composition", 1));
+    view.dispatch(view.state.tr.delete(caret, caret + "Kilo".length).setMeta("composition", 1));
+    compose(view, "compositionend");
+    // Waits for the input rules' run, which the `compositionend` handler sets in a `setTimeout`.
+    await endOfTask();
+    expect(view.state.doc.textContent).toBe("Alpha Zed");
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha Zed"]]);
+    expect(markedRuns(view.state.doc)).toEqual([
+      [
+        ["Alpha ", []],
+        ["Zed", ["strong"]],
+      ],
+    ]);
+  });
+});
 
 /** The words of `block`: its text, `⏎` for a hard break that stores a line break and `￼` for any
  *  other inline leaf, with those of each block it holds after them, each after a `|` where words
@@ -631,19 +713,6 @@ for (const [name, select, put] of [
     });
   });
 }
-
-// An empty end contains no new syntax, even when the caret follows literal delimiters.
-test("an empty compositionend runs no input rule on existing literal delimiters", async () => {
-  await withMarksEditor("Alpha \\*\\*Zed\\*\\*", async ({ view }) => {
-    placeCaret(view, before(view.state.doc, "**Zed**") + "**Zed**".length);
-    const original = view.state.doc;
-    compose(view, "compositionend");
-    // Gives an erroneously scheduled input-rule callback the task in which it would run.
-    await endOfTask();
-    expect(view.state.doc.toJSON()).toEqual(original.toJSON());
-    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha **Zed**"]]);
-  });
-});
 
 // One `handleTextInput` call, as ProseMirror makes for a text it reads back whole from the page:
 // no rule runs on a text that holds a line break, so neither the line before it nor the line after
