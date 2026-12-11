@@ -2882,9 +2882,9 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 
 // runKeywordSearch runs the keyword statement for the requested kinds (searchKinds.statements).
 // At a cut it uses searchAsOfQuery. For a search with goingScope it uses the covered statement
-// (goingCoveredKeywordSearch), with the scope bound after the credential; such a search names one
-// project or none and no end to the window. The caller has already checked the query text or
-// resolved its issue key. The text is trimmed and nonempty.
+// (goingCoveredKeywordSearch), with the scope bound after the credential and the viewer; such a
+// search names one project or none and no end to the window. The caller has already checked the
+// query text or resolved its issue key. The text is trimmed and nonempty.
 //
 // The read transaction enforces bound and checks that its client is still connected.
 // The caller receives the PostgreSQL error, with bound on it where Postgres ended the statement
@@ -2938,16 +2938,16 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // row that says whether the fill has labelled the corpus (embeddingProjectKeysFilled), and
 // meaningStatementForSeveral's for a search naming several projects; meaningProjectScope says
 // why the choice is made here, in Go, rather than written as one "$2 is empty, or it matches"
-// predicate the planner would have to serve all three ways. The arguments are the same eighteen
-// whichever it is, $2 among them: the keyword legs read it in all three. A search naming the date
-// window's end is filtered, and runs the joined shape's Until form, which binds the end at $18
-// and the credential after it, a nineteenth (searchWindow). Each of them is held to the kinds
-// this search ranks, so the choice of scope and the kind parameter compose. A search at a cut
-// runs meaningStatementAtACut's statement, of one shape for each answer of
+// predicate the planner would have to serve all three ways. The arguments are the same whichever
+// it is, $2 among them: the keyword legs read it in all three. A search naming the date window's
+// end is filtered, and runs the joined shape's Until form, which binds the end before the
+// credential and the viewer (searchWindow). Each of them is held to the kinds this search ranks,
+// so the choice of scope and the kind parameter compose. A search at a cut runs
+// meaningStatementAtACut's statement, of one shape for each answer of
 // searchParameters.ranksFirstAtACut and held to those same kinds, with the same arguments. A
 // search with goingScope runs none of these: it runs the covered statement
-// (goingCoveredMeaningSearch) with the scope bound after the credential, a nineteenth argument,
-// and reads no fill.
+// (goingCoveredMeaningSearch) with the scope bound after the credential and the viewer, and reads
+// no fill.
 //
 // The meaning statement runs with searchMeaningScan's settings (beginMeaningScan), under the
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
