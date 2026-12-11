@@ -31,10 +31,18 @@ Without it, a stall of the wall clock between a send and the row's move lets the
 A test outside `internal/bus` whose row opens a bucket through the bus follows the same rule with `bus.WithoutRealClockBound`, as `TestAKnownBucketCreateSentAgainWaitsTheOpenWait` in `internal/session` does.
 
 No clock reaches a timer that nats.go runs itself.
-The test sets such a timer short on its own client, and only where no verdict reads how long the timer took: `WithReconnectWait` for the 1 s `ReconnectWait`, `WithRequestWait` for the 10 s request wait, and `WithSilentCutPingInterval` for the pings of `WithSilentCutDetection`.
+The test sets such a timer short on its own client, or gives it the test's own give-up, only where no verdict reads how long the timer took.
+Examples of shortened timers are `WithReconnectWait` for the 1 s `ReconnectWait`, `WithRequestWait` for the 10 s request wait, and `WithSilentCutPingInterval` for the pings of `WithSilentCutDetection`.
 A test that needs nats.go to redial soon gives `WithReconnectWait` the package's short wait by default, `shortReconnectWait` (`bus.ShortReconnectWait` in package `bus_test`), and waits for the reconnect it needs.
 Some rows give their own client 5 ms or 10 ms instead (`keeper_test.go`, `stream_cap_reconnect_test.go`, `stream_flap_request_test.go`, `stream_generation_test.go`).
 Each of those values is set on that one client, and no verdict of those rows reads how long a reconnect took.
+
+The connect timeout (`Options.Timeout`) is `connectTimeout` (5 s) on a bus connection, or nats.go's `DefaultTimeout` (2 s) on a raw connection.
+It runs on the real clock and can end a dial or handshake on correct code.
+A row whose verdict it could change counts only facts the timeout cannot change, not an exact number of dials or requests.
+Those facts include connections the server admitted, open tunnels, and the first dial closed with the last relayed.
+A row that reads exactly one reconnect, or holds a handshake, gives its connection the test's own give-up with `testnats.OwnConnectTimeout`, or `nats.Timeout(UntilGiveUp(t))` when creating a raw connection.
+
 No option sets the flush of a subscription's drain: nats.go's `checkDrained` flushes with its own fixed 10 s (`nc.Flush()`, nats.go v1.55.0 `nats.go:5516` and `:6162-6164`).
 The rows whose verdict needs that flush to end, `TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery` and `TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound`, wait it out through `testwait`, and no verdict reads how long it took.
 A client whose requests, start and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`).
