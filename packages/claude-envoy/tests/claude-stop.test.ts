@@ -2975,7 +2975,7 @@ test("a row whose write is recorded after the Stop withdrew and named it, and wh
     // The mod's answer lands now, and the router records and confirms the write.
     land.resolve()
     expect(await first).toBe(true)
-    await waitFor(async () => session.state.receiptConfirmed(key), "the late write's receipt")
+    await until("the late write's receipt", () => session.state.receiptConfirmed(key))
     await session.state.idle()
     // A new server reads the file. Dispatch's thread has no withdrawal, since the answer was lost.
     now += 1_000
@@ -3109,9 +3109,8 @@ test("an unnamed confirmed row's error post fails once and is posted by the next
     stop: { token, withdrawn: [id, unknown], rows: [id] },
   })
   await expect(pending).rejects.toThrow(unknown)
-  await waitFor(
-    async () => session.logs.some((line) => line.includes("Dispatch is unavailable")),
-    "the first Stop error post to fail",
+  await until("the first Stop error post to fail", () =>
+    session.logs.some((line) => line.includes("Dispatch is unavailable")),
   )
   // Join the pass the Stop started before asking the next pass to retry the post.
   await session.stopRecoveries[0]
@@ -3177,7 +3176,7 @@ test("an unnamed row whose write lands before the Stop's recovery pass reaches D
     // The mod's answer lands while the pass waits for Dispatch: the router records the write at
     // once, and confirms it once the pass lets the attempt go.
     land.resolve()
-    await waitFor(async () => session.state.nativeWritten(key), "the late write's record")
+    await until("the late write's record", () => session.state.nativeWritten(key))
     proceed.resolve()
     expect(await first).toBe(true)
     await session.stopRecoveries[0]
