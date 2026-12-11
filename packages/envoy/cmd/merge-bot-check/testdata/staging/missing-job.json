@@ -97,7 +97,9 @@
         "job": "shard",
         "pattern_sets": [
           {
-            "patterns": ["//worker:image"],
+            "patterns": [
+              "//worker:image"
+            ],
             "full_runs_only": true
           }
         ]
@@ -107,7 +109,9 @@
         "job": "browser",
         "pattern_sets": [
           {
-            "patterns": ["//browser:test"]
+            "patterns": [
+              "//browser:test"
+            ]
           }
         ]
       },
@@ -116,7 +120,9 @@
         "job": "lint",
         "pattern_sets": [
           {
-            "patterns": ["//lint:test"]
+            "patterns": [
+              "//lint:test"
+            ]
           }
         ]
       }
@@ -138,5 +144,47 @@
       "conclusion": "success"
     },
     "log": "a staging run of automation/merge-bot/*"
+  },
+  "job_invocations": {
+    "1": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "command": "run",
+        "options": {
+          "remote_cache": "grpc://127.0.0.1:19092",
+          "remote_upload_local_results": "true"
+        }
+      }
+    ],
+    "3": [
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "command": "run",
+        "options": {
+          "remote_cache": "grpc://127.0.0.1:19092",
+          "remote_upload_local_results": "true"
+        }
+      }
+    ],
+    "7": [
+      {
+        "id": "00000000-0000-4000-8000-000000000007",
+        "command": "test",
+        "options": {
+          "remote_cache": "grpc://127.0.0.1:19092",
+          "remote_upload_local_results": "true"
+        }
+      }
+    ],
+    "8": [
+      {
+        "id": "00000000-0000-4000-8000-000000000008",
+        "command": "test",
+        "options": {
+          "remote_cache": "grpc://127.0.0.1:19092",
+          "remote_upload_local_results": "true"
+        }
+      }
+    ]
   }
 }

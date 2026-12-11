@@ -91,8 +91,9 @@ type stagingRecord struct {
 			} `json:"pattern_sets"`
 		} `json:"configurations"`
 	} `json:"configurations"`
-	JobLogs map[string]string `json:"job_logs"`
-	Upload  struct {
+	JobLogs        map[string]string            `json:"job_logs"`
+	JobInvocations map[string][]cacheInvocation `json:"job_invocations"`
+	Upload         struct {
 		Run workflowRun `json:"run"`
 		Log string      `json:"log"`
 	} `json:"upload"`

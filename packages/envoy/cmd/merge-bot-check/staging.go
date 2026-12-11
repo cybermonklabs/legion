@@ -117,6 +117,7 @@ func collectStaging(ctx context.Context, c *apiClient, o options, data any) erro
 		return fmt.Errorf("configurations.json: invalid JSON")
 	}
 	r.JobLogs = map[string]string{}
+	r.JobInvocations = map[string][]cacheInvocation{}
 	for _, j := range r.Jobs {
 		if bazelJob(j.Name) {
 			log, _, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/jobs/%d/logs", o.repo, j.ID), nil)
@@ -124,6 +125,11 @@ func collectStaging(ctx context.Context, c *apiClient, o options, data any) erro
 				return err
 			}
 			r.JobLogs[strconv.FormatInt(j.ID, 10)] = string(log)
+			invocations, err := c.jobCacheInvocations(ctx, o.repo, j, artifacts)
+			if err != nil {
+				return err
+			}
+			r.JobInvocations[strconv.FormatInt(j.ID, 10)] = invocations
 		}
 	}
 	var uploadRuns []workflowRun
@@ -267,6 +273,7 @@ func checkStaging(data any, o options) result {
 			} else if !strings.Contains(log, cacheReadLine) {
 				out.fail("job %s log has no cache read: %s", j.Name, cacheReadLine)
 			}
+			checkNativeCache(j, r.JobInvocations[strconv.FormatInt(j.ID, 10)], &out)
 		}
 	}
 	if r.Upload.Run.ID == 0 {
