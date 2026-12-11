@@ -5893,11 +5893,12 @@ for (const posted of ["success", "landed", "failed"] as const) {
 }
 
 // After a restart, the recovery of command replies (`recoverCommandReplies`) answers each command
-// the process before it accepted and never answered. Codex's refusal of a `/` Send records the
-// take of its message under the session that accepted it once the refusal posted, as the live
-// refusal does, so the answers reader lists that message; the interrupted and not-sent answers a
-// Claude Code session recovers record none, so neither of their messages is listed.
-test("a restart's recovery records the take of Codex's refusal of a / Send, and none of an interrupted or a not-sent command", async () => {
+// the process before it accepted and never answered. Each answer records the take its live final
+// reply would, under the session that accepted the attempt, once it posted: Codex's refusal of
+// a `/` Send, and the interrupted answer of a command Claude Code started, so the answers reader
+// lists both messages. The not-sent answer of a command Claude Code never started records none:
+// its `not_sent` outcome lists the message.
+test("a restart's recovery records the take of Codex's refusal and of an interrupted command's answer, and none of a not-sent command's", async () => {
   const directory = receiptDirectories()
   const codexSession = "ses_codex"
   const interrupted = "55555555-5555-4555-8555-555555555555"
@@ -5990,8 +5991,11 @@ test("a restart's recovery records the take of Codex's refusal of a / Send, and 
   await until("the take marker of Codex's refusal", async () =>
     (await recordedTakes(directory, codexSession)).has(MESSAGE),
   )
+  await until("the take marker of the interrupted command's answer", async () =>
+    (await recordedTakes(directory, SESSION)).has(interrupted),
+  )
   expect(await recordedTakes(directory, codexSession)).toEqual(new Set([MESSAGE]))
-  expect(await recordedTakes(directory, SESSION)).toEqual(new Set())
+  expect(await recordedTakes(directory, SESSION)).toEqual(new Set([interrupted]))
   expect(warnings).toEqual([])
   expect(claude.warnings).toEqual([])
 })

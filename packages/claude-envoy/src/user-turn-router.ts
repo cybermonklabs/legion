@@ -1781,10 +1781,10 @@ export function commandRecoveryAnswer(
  *  a command a Stop withdrew settles with no reply (`UserTurnState.settleCommand`). Each reply is
  *  one action on its attempt's owner (`recoverOnAttempt`): one whose attempt another action holds
  *  waits its turn without holding up the pass, `log` says so (`logQueuedRecovery`), and it reads
- *  the command's state when its turn comes. Where the answer is the host's `refusal`, its post
- *  records the take of the message under `actorId`, the session that accepted the attempt, as the
- *  live refusal's does: once it posted or landed (`postThenRecordTake`). The interrupted and
- *  not-sent answers record none. */
+ *  the command's state when its turn comes. Its post records the take of the message under
+ *  `actorId`, the session that accepted the attempt, that the live final reply would record: once
+ *  it posted or landed (`postThenRecordTake`), for the host's `refusal` and for the interrupted
+ *  answer alike. The not-sent answer records none, since its outcome lists the message. */
 export async function recoverCommandReplies(
   options: Pick<UserTurnRouterOptions, "state" | "dispatch" | "taken" | "warn" | "log">,
   refusal: CommandRefusalReply | undefined,
@@ -1804,14 +1804,17 @@ export async function recoverCommandReplies(
           await options.state.settleCommand(key, async () => {
             const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
             if (dispatch === undefined) return false
+            const answer = commandRecoveryAnswer(options.state.command(key), refusal)
             const post = () =>
               dispatch.deliveryReply("message", id, {
                 actor: { kind: "session", id: actorId },
                 attempt,
-                ...commandRecoveryAnswer(options.state.command(key), refusal),
+                ...answer,
               })
             const recordTake = () => options.taken({ sessionId: actorId, messageId: id })
-            await (refusal === undefined ? post() : postThenRecordTake(post, recordTake))
+            await (answer.command_outcome === "not_sent"
+              ? post()
+              : postThenRecordTake(post, recordTake))
             return true
           })
         } catch (error) {

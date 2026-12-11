@@ -1137,7 +1137,11 @@ export function createChannelDelivery(input: {
 
   /** Answers a returned command's attempt, as one action on its owner (`actOnAttempt`): the
    *  command's state, read at that turn, says whether it still needs the answer, and the host's
-   *  `refusal`, where it has one, is that answer (`commandRecoveryAnswer`). */
+   *  `refusal`, where it has one, is that answer (`commandRecoveryAnswer`). Once the answer posted
+   *  or landed (`movedReply`), it records the take of the message under `recipient`, the session
+   *  it posts as, that the live final reply would record (`taken`), for the host's refusal and for
+   *  the interrupted answer alike. The not-sent answer records none, since its outcome lists the
+   *  message. */
   const settleReturnedCommand = async (
     state: UserTurnState,
     key: string,
@@ -1147,9 +1151,14 @@ export function createChannelDelivery(input: {
   ): Promise<RelaySettlement> => {
     try {
       const posted = await actOnAttempt(key, () =>
-        state.settleCommand(key, () =>
-          movedReply(target, commandRecoveryAnswer(state.command(key), refusal), recipient),
-        ),
+        state.settleCommand(key, async () => {
+          const answer = commandRecoveryAnswer(state.command(key), refusal)
+          const answered = await movedReply(target, answer, recipient)
+          if (answered && answer.command_outcome !== "not_sent") {
+            input.taken?.({ sessionId: recipient, messageId: target.id })
+          }
+          return answered
+        }),
       )
       return posted ? "done" : "nak"
     } catch (error) {

@@ -41,6 +41,7 @@ import pkg from "../package.json" with { type: "json" }
 import { CODEX_ENVOY_USER_AGENT, codexDispatchClient } from "../src/codex/codex-server"
 import { codexCommandRefusal, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
+  type ChannelDelivery,
   type ChannelNotification,
   type ChannelNotifier,
   type ChannelSession,
@@ -61,8 +62,12 @@ import {
   writeSessionHandoff,
 } from "../src/session-identity"
 import { recordTakenMessage } from "../src/taken-messages"
-import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
-import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
+import {
+  type CommandRefusalReply,
+  createUserTurnRouter,
+  type UserTurnRouterOptions,
+} from "../src/user-turn-router"
+import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
   deliveryRaw,
   directSubject,
@@ -1108,6 +1113,122 @@ for (const host of ["Claude Code", "Codex"] as const) {
     })
   }
 }
+
+// After a restart, a frame of a command the process before it accepted and never answered comes
+// back, and its path answers it (`settleReturnedCommand`) without running it. Each answer records
+// the take its live final reply would, under the session it posts as, once it posted: Codex's
+// refusal of a `/` Send, and the interrupted answer of a command Claude Code started. The not-sent
+// answer of a command Claude Code never started records none: its `not_sent` outcome lists the
+// message. No recovery pass runs here, so each answer is the returned frame's.
+test("a returned command frame after a restart records the take of Codex's refusal and of an interrupted command's answer, and none of a not-sent command's", async () => {
+  const stateDirectory = scratchState()
+  const notSent = "33333333-3333-4333-8333-333333333333"
+  const posted: {
+    readonly recipient: string
+    readonly messageId: string
+    readonly result: DeliveryReplyArgs
+  }[] = []
+  const stderr: string[] = []
+  /** The channel of `recipient` after a restart: its turn file holds `commands`, each accepted and
+   *  never answered, and its host answers a `/` Send with `commandRefusal` (Codex's), or with none
+   *  (Claude Code's). */
+  const restarted = async (
+    recipient: string,
+    commands: readonly (readonly [string, "queued" | "started"])[],
+    commandRefusal: CommandRefusalReply | undefined,
+  ) => {
+    const file = userTurnStateFile(stateDirectory, recipient)
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(
+      file,
+      JSON.stringify({ handled: commands.map(([key]) => key), commands, rows: [] }),
+    )
+    const state = userTurnState(file, await readUserTurnState(file))
+    return createChannelDelivery({
+      identity: new SessionIdentity(recipient, "/tmp"),
+      notifier: {
+        notification: async () => {
+          throw new Error("a returned command is no card")
+        },
+      },
+      routing: () => ({
+        router: {
+          prepare: async () => {
+            throw new Error("a returned command is prepared no more")
+          },
+          observe: () => undefined,
+          recover: async () => undefined,
+          commandRefusal,
+          holdsAttempt: () => false,
+        },
+        state,
+      }),
+      // As the server wires it: each take is a marker on disk, written without a wait.
+      taken: (take) => {
+        void recordTakenMessage(stateDirectory, take).catch((error) => stderr.push(String(error)))
+      },
+      reply: async (target, result, from) => {
+        posted.push({ recipient: from, messageId: target.id, result })
+      },
+      stderr: (line) => {
+        stderr.push(line)
+      },
+    })
+  }
+  /** Sends `messageId`'s frame to `recipient` again, and resolves with how it settled. */
+  const returned = async (channel: ChannelDelivery, recipient: string, messageId: string) => {
+    const outcome = await channel.enqueue(
+      {
+        subject: legacyAgentSubject(recipient),
+        raw: listenerSend(`returned-${messageId}`, { messageId, recipient, body: "/compact" }),
+      },
+      openDelivery,
+    )
+    if (typeof outcome !== "object") throw new Error(`the returned command settled ${outcome}`)
+    return outcome.settlement
+  }
+  const codex = await restarted(
+    "ses_codex",
+    [[handledAttemptKey(FIRST_SEND, 1), "queued"]],
+    codexCommandRefusal(),
+  )
+  const claude = await restarted(
+    "ses_claude",
+    [
+      [handledAttemptKey(SECOND_SEND, 1), "started"],
+      [handledAttemptKey(notSent, 1), "queued"],
+    ],
+    undefined,
+  )
+  expect(await returned(codex, "ses_codex", FIRST_SEND)).toBe("done")
+  expect(await returned(claude, "ses_claude", SECOND_SEND)).toBe("done")
+  expect(await returned(claude, "ses_claude", notSent)).toBe("done")
+  expect(posted).toEqual([
+    { recipient: "ses_codex", messageId: FIRST_SEND, result: codexCommandRefusal() },
+    {
+      recipient: "ses_claude",
+      messageId: SECOND_SEND,
+      result: { body: INTERRUPTED_COMMAND_REPLY },
+    },
+    {
+      recipient: "ses_claude",
+      messageId: notSent,
+      result: { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" },
+    },
+  ])
+  // Each session's take markers, read as the answers reader reads them (`readTakenMessages`).
+  await waitFor(
+    async () => (await recordedTakes(stateDirectory, "ses_codex")).has(FIRST_SEND),
+    "the take marker of Codex's refusal",
+  )
+  await waitFor(
+    async () => (await recordedTakes(stateDirectory, "ses_claude")).has(SECOND_SEND),
+    "the take marker of the interrupted command's answer",
+  )
+  expect(await recordedTakes(stateDirectory, "ses_codex")).toEqual(new Set([FIRST_SEND]))
+  expect(await recordedTakes(stateDirectory, "ses_claude")).toEqual(new Set([SECOND_SEND]))
+  expect(stderr).toEqual([])
+})
 
 test("a held slash command replay refusal does not delay the next Claude Code host write", async () => {
   const recipient = "ses_claude"
