@@ -214,8 +214,8 @@ func TestTheCloseWaitsNoticeNamesTheMergeItsChecksRead(t *testing.T) {
 // relinkedEarlierRunMerge runs LEGION-209, a member of r's tree, into a next change whose own pull
 // request merged in the run before: it starts its run with its own #43 open and links it, a person
 // sets it done, GitHub then merges #43 into main, and a person sets it back to todo. Its work
-// merged, so the todo starts one next change of it rather than a new run (nextChangeOf43,
-// dispatch://INFRA-6369 R1), whose clear deletes the merged row
+// merged, so the todo starts one next change of it rather than a new run (nextChangeOf43),
+// whose clear deletes the merged row
 // (record.Store.ClearChangeGeneration), and the read of the link the clear queued records nothing
 // of it; the change starts its first phase, which begins its run. A person then removes the link
 // of #43 and adds it again, whose read records nothing of #43 either, since GitHub merged it
@@ -265,7 +265,7 @@ func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
 // StartNextChange writes it: generation 4, admitted with the status todo, its one change open, and
 // following #43's merge at merge-43 (record.Issue.NextChangeFollows). A request for new work on a
 // closed issue whose work merged starts one next change of that issue and never a new run of the
-// whole tree (dispatch://INFRA-6369 R1). The merge event gave #43's base, so the merge history
+// whole tree. The merge event gave #43's base, so the merge history
 // holds the base and the final head a change's branch starts from, and the request waits for no
 // merge read (RouteRequest).
 func nextChangeOf43(t *testing.T, pool *pgxpool.Pool) {
@@ -275,7 +275,7 @@ func nextChangeOf43(t *testing.T, pool *pgxpool.Pool) {
 	if issue.Generation != 4 || issue.Phase != phase.Admitted || issue.Status != "todo" || issue.NextChange != 4 || issue.NextChanges != 1 ||
 		issue.NextChangeFollows != 43 || issue.NextChangeFollowsRepo != "sjawhar/legion" || issue.Merge.Number != 43 || issue.Merge.SHA != "merge-43" {
 		t.Fatalf("premise: %s set back to todo = %+v, want its next change (generation 4) at admitted with todo, its one change open, following #43 at merge-43: "+
-			"a request for new work on a closed issue whose work merged starts one next change of it (dispatch://INFRA-6369 R1)", child, issue)
+			"a request for new work on a closed issue whose work merged starts one next change of it", child, issue)
 	}
 }
 
@@ -321,7 +321,7 @@ func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing p
 // merged before the run began:
 //
 //   - a link removed and added again (relinkedEarlierRunMerge): a person's todo after #43 merged
-//     into main starts LEGION-209's next change rather than a new run (dispatch://INFRA-6369 R1),
+//     into main starts LEGION-209's next change rather than a new run,
 //     and the read of the new link records nothing of #43, merged at 11:00 in the run before, the
 //     change's run having begun at 13:00; the change opens its own #44 on legion/LEGION-209, and
 //     the architect is told nothing of #43;
@@ -623,7 +623,7 @@ func checkOf43(t *testing.T, r *retroRig, after string) {
 //     its checks: the leave opens the check of #43 at merge-43;
 //   - a done after a rerun whose clear deleted the merged row: LEGION-209's run starts with its own
 //     #43 open, a person sets it done, GitHub then merges #43 into main, and a person sets it back
-//     to todo, which starts its next change since its work merged (dispatch://INFRA-6369 R1); the
+//     to todo, which starts its next change since its work merged; the
 //     change's clear deletes #43's merged row and keeps its merge as the snapshot, which the change
 //     follows; a person sets it done with no merge in the change: no check opens, though the
 //     snapshot names #43's merge;
@@ -737,8 +737,8 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 
 // The owning architect's done on a child's next change that a person's request started is set
 // back (D16, door 7; closesByChecks): the change's work is the merged work, which its checks or a
-// person close, and the owning architect does not end a person's request alone
-// (dispatch://INFRA-6369 R1). LEGION-209's own #43 merged after a person's done, and a person's
+// person close, and the owning architect does not end a person's request alone.
+// LEGION-209's own #43 merged after a person's done, and a person's
 // todo then started its next change rather than a new run (R1). A link of #43 removed and added
 // again is read with nothing recorded of #43, which GitHub merged before the change's run began
 // (relinkedEarlierRunMerge; decision
@@ -761,7 +761,7 @@ func TestAnArchitectsDoneOnAChildsNextChangeAfterARelinkedEarlierRunMergeIsSetBa
 	r.owner(t, child, record.DoneStatus)
 	if issue := issueRecord(t, r.pool, child); issue.Phase == phase.Done || issue.Status == record.DoneStatus {
 		t.Fatalf("after the owning architect's done on %s it stands in %s at %s, want it out of done: the owning architect's done on a next change "+
-			"a person's request started is set back, since its checks or a person close it (dispatch://INFRA-6369 R1)", child, issue.Phase, issue.Status)
+			"a person's request started is set back, since its checks or a person close it", child, issue.Phase, issue.Status)
 	}
 	told := noticesOf(t, r.pool, "LEGION-208", "close-waits")
 	setBack := 0

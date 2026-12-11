@@ -489,7 +489,7 @@ func TestALaterEditThatStillShowsTodoIsAnEditAfterTheMarkedEvent(t *testing.T) {
 // then comes back new to the record: the consumer cannot tell it from any other todo, so it takes
 // main's path, the path of a todo with no write id. The child's next change runs in planning in its
 // live tree, so on that path the running-child guard keeps the change (ReenterChild's
-// keepNextChange): a request never starts a new run (dispatch://INFRA-6369 R1), and a newer todo on
+// keepNextChange): a request never starts a new run, and a newer todo on
 // a running change re-asserts its status with its generation and its change unchanged. The child
 // keeps its generation, its change, its phase, its status and its re-admission, the record takes
 // Dispatch's todo at the event's sequence, one row writes in_progress back over the todo, and no

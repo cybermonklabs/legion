@@ -191,10 +191,10 @@ func writeReasserts(t *testing.T, pool *store.Pool) []record.StatusWrite {
 //     main's path, where the running-child guard keeps the child's running change (workflow's
 //     ReenterChild and keepNextChange): the child stays on its change 2 at generation 2 in planning,
 //     the record takes Dispatch's todo at the listing's sequence, one row writes in_progress back
-//     over the todo, and the identity stays open. A request never starts a new run
-//     (dispatch://INFRA-6369 R1), and a newer todo after the boot re-asserts the running change's
-//     status with its generation and its change unchanged, so the child is not re-entered at
-//     generation 3, which would run a new generation that is no change;
+//     over the todo, and the identity stays open. A request never starts a new run, and a newer
+//     todo after the boot re-asserts the running change's status with its generation and its
+//     change unchanged, so the child is not re-entered at generation 3, which would run a new
+//     generation that is no change;
 //   - the log moved past the listing: a person's backlog, or the promotion's in_progress, came after
 //     the listing's sequence, so the write is still the newest the listing shows, and it is matched;
 //     read past the listing, the later change named no write and the listed todo took main's path
@@ -446,7 +446,7 @@ func rootLogEvent(seq int64, writeID string) json.RawMessage {
 //     path, where the running-child guard keeps the child's running change (workflow's ReenterChild
 //     and keepNextChange): the child stays on its change 2 at generation 2 in planning, the record
 //     takes Dispatch's todo at 4, one row writes in_progress back over it, and the identity stays
-//     open. A request never starts a new run (dispatch://INFRA-6369 R1), and a newer todo after the
+//     open. A request never starts a new run, and a newer todo after the
 //     boot re-asserts the running change's status with its generation and its change unchanged.
 //     With no retry, the todo is lost;
 //   - the root in verifying with testing, the todo its ended change started at written, marked, at

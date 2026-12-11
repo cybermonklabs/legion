@@ -17,7 +17,7 @@ import (
 // run with its own #43 open on legion/LEGION-209 and links it. A person sets LEGION-209 done while
 // #43 is open, which opens no check, and GitHub then merges #43 into main. A person sets LEGION-209
 // back to todo: its work merged, so the todo starts one next change of it rather than a new run
-// (dispatch://INFRA-6369 R1; StartNextChange). The change's start clears the generation before
+// (StartNextChange). The change's start clears the generation before
 // (record.Store.ClearChangeGeneration), which deletes the merged row, and the read of the link that
 // the clear queues records nothing of it. The change starts its first phase, which begins its run.
 // A person then removes the link of #43 in Dispatch and adds it again, and the read of the new link

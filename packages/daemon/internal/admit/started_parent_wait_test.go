@@ -511,7 +511,7 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 // parent again before intake applies the reopen's event, and that event restores the child's
 // workflow record in the next generation.
 //
-// Work that never merged runs again as today (dispatch://INFRA-6369 R1), but with no proof of a
+// Work that never merged runs again as today, but with no proof of a
 // merge a todo on the closed child starts nothing until a person confirms that the work never
 // merged, which is a person's backlog, then the todo (the workflow's closedHistoryMove and
 // RouteRequest). So a person's backlog of the child stands before the reopen, applied as the
