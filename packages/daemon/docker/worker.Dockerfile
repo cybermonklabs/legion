@@ -825,7 +825,7 @@ RUN test -n "$LEGION_REVISION" \
     && test -n "$LEGION_CONTRACT_ORDER" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
-    && daemon_flags="-X github.com/sjawhar/legion/daemon/internal/app.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
+    && daemon_flags="-X github.com/sjawhar/legion/daemon/internal/app.revision=deliberate-control -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then daemon_flags="$daemon_flags -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=${PI_LEGION_VERSION} -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
     && CGO_ENABLED=0 go build -ldflags "$daemon_flags" -o /out/legiond ./cmd/legiond \
