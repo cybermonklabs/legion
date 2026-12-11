@@ -100,194 +100,123 @@ func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 	}
 }
 
-// The probe must keep a failed question and the member-kind verdict while it fills
-// past 151 newer unavailable rows in two batches to the 100 older visible rows.
-// Each project question moves the fake 2.5 s; asking again passes the route's 4 s
-// bound before the third batch can be read.
-func TestPendingProbeKeepsVisibilityAcrossBatches(t *testing.T) {
+// Unavailable newer rows are left out, not a failure of the unmarked call. A
+// short candidate batch still returns every later visible row; a full batch
+// keeps a continuation even when it contains no visible row.
+func TestPendingProbeKeepsLenientVisibilityWithinOneBatch(t *testing.T) {
 	t.Parallel()
-	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	pod, key := everyonesPod(t, m, "pod-probe-batches", "")
-	plain, err := m.Create(t.Context(), pod, signRequest(t, m, key, "rotate the shared key", "SHARED_KEY"), "")
-	if err != nil || plain.RecordID == nil {
-		t.Fatalf("Create(plain) = %+v, %v; want pending", plain, err)
-	}
-	want := storetest.ClonePendingRecords(t, m.Store, *plain.RecordID, 100)
-	pod, key = everyonesPod(t, m, "pod-probe-unanswered", "")
-	keyed, err := m.Create(t.Context(), pod, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
-	if err != nil || keyed.RecordID == nil {
-		t.Fatalf("Create(TEAM-7) = %+v, %v; want pending", keyed, err)
-	}
-	storetest.ClonePendingRecords(t, m.Store, *keyed.RecordID, 151)
-	dispatch := answerFrom(t, m, dispatchRows(publicTeam))
-	dispatch.SetProjectsDown(true)
-	fake := clocktest.New(time.Now())
-	m.Clock = fake
-	var asked, kinds atomic.Int32
-	m.Projects = kindApart{
-		slowAccess: slowAccess{inner: m.Projects, takes: 2500 * time.Millisecond, asked: &asked, clock: fake},
-		inner:      m.Projects, kinds: &kinds,
-	}
-	captureRecords(m)
-	ctx, cancel := fake.WithTimeout(t.Context(), 4*time.Second)
-	defer cancel()
-	type page struct {
-		rows  []PendingSummary
-		after string
-	}
-	got := testwait.Receive(t, "the unmarked probe across three candidate batches", onItsOwn(func() (page, error) {
-		rows, after, err := m.PendingProbeForApprover(ctx, insider, PendingStates{})
-		return page{rows: rows, after: after}, err
-	}))
-	var ids []string
-	for _, row := range got.value.rows {
-		ids = append(ids, row.RecordID)
-	}
-	t.Logf("probe returned %d rows, continuation %q, error %v; project questions %d, member-kind reads %d", len(ids), got.value.after, got.err, asked.Load(), kinds.Load())
-	if got.err != nil || got.value.after != "" || !slices.Equal(ids, want) {
-		t.Errorf("PendingProbeForApprover = %v, %q, %v; want exactly %v without continuation", ids, got.value.after, got.err, want)
-	}
-	if n := asked.Load(); n != 1 {
-		t.Errorf("the probe asked %d project questions; want one failed question for all batches", n)
-	}
-	if n := kinds.Load(); n != 1 {
-		t.Errorf("the probe read the member kind %d times; want once", n)
-	}
-}
-
-// A fallback read's first question crosses its 2 s clock. All 251 candidates
-// belong to another person: 101 in each full batch, then 49 in the final batch.
-// One line must count every cut across all three batches. The question runs on
-// the 3 s clock of the reader's own rows, so its answer can reach a waiting row
-// together with the fallback clock's end. A row that takes the answer asks about
-// its responsible person on the ended clock. Only live-context access questions
-// are counted (dispatchQuestions): that cache miss fails at once and moves nothing.
-func TestPendingProbeCountsFallbackCutsAcrossBatches(t *testing.T) {
-	t.Parallel()
-	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
-	if err != nil || req.RecordID == nil {
-		t.Fatalf("Create = %+v, %v; want pending", req, err)
-	}
-	storetest.ClonePendingRecords(t, m.Store, *req.RecordID, 251)
-	answerFrom(t, m, dispatchRows(publicTeam))
-	fake := clocktest.New(time.Now())
-	m.Clock = fake
-	var asked, kinds atomic.Int32
-	m.Projects = dispatchQuestions{kindApart{
-		slowAccess: slowAccess{inner: m.Projects, takes: 2500 * time.Millisecond, asked: &asked, clock: fake},
-		inner:      m.Projects, kinds: &kinds,
-	}}
-	capture := captureRecords(m)
-	ctx := t.Context()
-	got := testwait.Receive(t, "the unmarked probe's fallback rows", onItsOwn(func() ([]PendingSummary, error) {
-		rows, after, err := m.PendingProbeForApprover(ctx, insider, PendingStates{})
-		if after != "" {
-			return rows, fmt.Errorf("unexpected continuation %q", after)
+	for _, hidden := range []int{7, 101} {
+		for _, states := range []PendingStates{{}, {Pending: true, Expired: true}} {
+			t.Run(fmt.Sprintf("hidden_%d_states_%v", hidden, states), func(t *testing.T) {
+				t.Parallel()
+				m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+				pod, key := everyonesPod(t, m, "pod-probe-visible", "")
+				plain, err := m.Create(t.Context(), pod, signRequest(t, m, key, "rotate the shared key", "SHARED_KEY"), "")
+				if err != nil || plain.RecordID == nil {
+					t.Fatalf("Create(plain) = %+v, %v; want pending", plain, err)
+				}
+				want := storetest.ClonePendingRecords(t, m.Store, *plain.RecordID, 3)
+				pod, key = everyonesPod(t, m, "pod-probe-unanswered", "")
+				keyed, err := m.Create(t.Context(), pod, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
+				if err != nil || keyed.RecordID == nil {
+					t.Fatalf("Create(TEAM-7) = %+v, %v; want pending", keyed, err)
+				}
+				storetest.ClonePendingRecords(t, m.Store, *keyed.RecordID, hidden)
+				dispatch := answerFrom(t, m, dispatchRows(publicTeam))
+				dispatch.SetProjectsDown(true)
+				fake := clocktest.New(time.Now())
+				m.Clock = fake
+				var asked, kinds atomic.Int32
+				m.Projects = kindApart{
+					slowAccess: slowAccess{inner: m.Projects, takes: 2500 * time.Millisecond, asked: &asked, clock: fake},
+					inner:      m.Projects, kinds: &kinds,
+				}
+				captureRecords(m)
+				ctx, cancel := fake.WithTimeout(t.Context(), 4*time.Second)
+				defer cancel()
+				type page struct {
+					rows  []PendingSummary
+					after string
+				}
+				got := testwait.Receive(t, "the unmarked probe's one candidate batch", onItsOwn(func() (page, error) {
+					rows, after, err := m.PendingProbeForApprover(ctx, insider, states)
+					return page{rows: rows, after: after}, err
+				}))
+				var ids []string
+				for _, row := range got.value.rows {
+					ids = append(ids, row.RecordID)
+				}
+				full := hidden >= 101
+				if full {
+					want = nil // The older visible rows lie beyond this one batch.
+				}
+				if got.err != nil || (got.value.after != "") != full || !slices.Equal(ids, want) {
+					t.Errorf("PendingProbeForApprover = %v, %q, %v; want %v, continuation=%v", ids, got.value.after, got.err, want, full)
+				}
+				if n := asked.Load(); n != 1 {
+					t.Errorf("the probe asked %d project questions; want one failed question for the call", n)
+				}
+				if n := kinds.Load(); n != 1 {
+					t.Errorf("the probe read the member kind %d times; want once for the call", n)
+				}
+			})
 		}
-		return rows, err
-	}))
-	if got.err != nil || len(got.value) != 0 {
-		t.Fatalf("PendingProbeForApprover = %d rows, %v; want none of another person's rows", len(got.value), got.err)
 	}
-	cut := linesOf(capture, fallbackCutMessage)
-	t.Logf("fallback cut lines: %v; project questions %d, member-kind reads %d", cut, asked.Load(), kinds.Load())
-	if len(cut) != 1 || cut[0]["rows"] != "251" || cut[0]["reader"] != insider || cut[0]["level"] != "WARN" {
-		t.Errorf("fallback cut lines = %v; want one WARN counting all 251 rows for %s", cut, insider)
-	}
-	if n := asked.Load(); n != 1 {
-		t.Errorf("the probe asked %d project questions; want only the first, before the fallback clock ended", n)
-	}
-	if n := kinds.Load(); n != 1 {
-		t.Errorf("the probe read the member kind %d times; want once", n)
-	}
-	wantNoLine(t, capture, rowUnansweredMessage, fallbackUnreadMessage)
 }
 
-// TestPendingProbeLogsFallbackCutsOnlyAfterSuccess: a failed probe has cut 101 of the 151 newer
-// fallback rows when its route clock ends before the next batch. It must neither log that partial
-// count nor take the reader's warning slot. The same reader's next probe completes its lookahead
-// without waiting for CacheTTL and logs all 151 cuts, even though its continuation makes the
-// unmarked handler refuse the list rather than return its first page. Only live-context access
-// questions are counted (dispatchQuestions). A late cancel of the list clock's question context
-// may let its answer through. A cache miss on an ended context must fail at once without
-// another question or move of the fake.
-func TestPendingProbeLogsFallbackCutsOnlyAfterSuccess(t *testing.T) {
+// The first fallback question crosses the fake's 2 s clock. One WARN counts
+// every row that clock leaves off this batch, whether terminal or continuing.
+func TestPendingProbeCountsFallbackCutsWithinOneBatch(t *testing.T) {
 	t.Parallel()
-	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	pod, podKey := everyonesPod(t, m, "pod-probe-finalization", "")
-	plain, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "rotate the shared key", "SHARED_KEY"), "")
-	if err != nil || plain.RecordID == nil {
-		t.Fatalf("Create(plain) = %+v, %v; want pending", plain, err)
+	for _, count := range []int{100, 101} {
+		for _, states := range []PendingStates{{}, {Pending: true, Expired: true}} {
+			t.Run(fmt.Sprintf("candidates_%d_states_%v", count, states), func(t *testing.T) {
+				t.Parallel()
+				m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+				req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
+				if err != nil || req.RecordID == nil {
+					t.Fatalf("Create = %+v, %v; want pending", req, err)
+				}
+				storetest.ClonePendingRecords(t, m.Store, *req.RecordID, count)
+				answerFrom(t, m, dispatchRows(publicTeam))
+				fake := clocktest.New(time.Now())
+				m.Clock = fake
+				var asked, kinds atomic.Int32
+				m.Projects = dispatchQuestions{kindApart{
+					slowAccess: slowAccess{inner: m.Projects, takes: 2500 * time.Millisecond, asked: &asked, clock: fake},
+					inner:      m.Projects, kinds: &kinds,
+				}}
+				capture := captureRecords(m)
+				ctx := t.Context()
+				type page struct {
+					rows  []PendingSummary
+					after string
+				}
+				got := testwait.Receive(t, "the unmarked probe's fallback batch", onItsOwn(func() (page, error) {
+					rows, after, err := m.PendingProbeForApprover(ctx, insider, states)
+					return page{rows: rows, after: after}, err
+				}))
+				if got.err != nil || len(got.value.rows) != 0 || (got.value.after != "") != (count == 101) {
+					t.Fatalf("PendingProbeForApprover = %d rows, %q, %v; want no rows, continuation=%v", len(got.value.rows), got.value.after, got.err, count == 101)
+				}
+				cut := linesOf(capture, fallbackCutMessage)
+				t.Logf("fallback cut lines: %v; project questions %d, member-kind reads %d", cut, asked.Load(), kinds.Load())
+				if len(cut) != 1 || cut[0]["rows"] != strconv.Itoa(count) || cut[0]["reader"] != insider || cut[0]["level"] != "WARN" {
+					t.Errorf("fallback cut lines = %v; want one WARN counting all %d selected rows for %s", cut, count, insider)
+				}
+				if n := asked.Load(); n != 1 {
+					t.Errorf("the probe asked %d project questions; want only the first, before the fallback clock ended", n)
+				}
+				if n := kinds.Load(); n != 1 {
+					t.Errorf("the probe read the member kind %d times; want once", n)
+				}
+				if armed := fake.Armed(); len(armed) != 0 {
+					t.Errorf("the completed probe left clocks armed: %v", armed)
+				}
+				wantNoLine(t, capture, rowUnansweredMessage, fallbackUnreadMessage)
+			})
+		}
 	}
-	want := storetest.ClonePendingRecords(t, m.Store, *plain.RecordID, 101)
-	keyed, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
-	if err != nil || keyed.RecordID == nil {
-		t.Fatalf("Create(TEAM-7) = %+v, %v; want pending", keyed, err)
-	}
-	storetest.ClonePendingRecords(t, m.Store, *keyed.RecordID, 151)
-	answerFrom(t, m, dispatchRows(publicTeam))
-	projects := m.Projects
-	fake := clocktest.New(time.Now())
-	m.Clock = fake
-	var asked, kinds atomic.Int32
-	m.Projects = dispatchQuestions{kindApart{
-		slowAccess: slowAccess{inner: projects, takes: 4500 * time.Millisecond, asked: &asked, clock: fake},
-		inner:      projects, kinds: &kinds,
-	}}
-	capture := captureRecords(m)
-	ctx, cancel := fake.WithTimeout(t.Context(), 4*time.Second)
-	defer cancel()
-	type page struct {
-		rows  []PendingSummary
-		after string
-	}
-	failed := testwait.Receive(t, "the probe whose route ends before its unread batches", onItsOwn(func() (page, error) {
-		rows, after, err := m.PendingProbeForApprover(ctx, insider, PendingStates{})
-		return page{rows: rows, after: after}, err
-	}))
-	t.Logf("failed probe returned %d rows, continuation %q, error %v; fallback cut lines: %v", len(failed.value.rows), failed.value.after, failed.err, linesOf(capture, fallbackCutMessage))
-	if !errors.Is(failed.err, context.DeadlineExceeded) || len(failed.value.rows) != 0 || failed.value.after != "" {
-		t.Errorf("PendingProbeForApprover = %d rows, %q, %v; want no rows or continuation and DeadlineExceeded", len(failed.value.rows), failed.value.after, failed.err)
-	}
-	wantNoLine(t, capture, fallbackCutMessage, rowUnansweredMessage, fallbackUnreadMessage)
-	if n := asked.Load(); n != 1 {
-		t.Errorf("the failed probe asked %d project questions; want only the first", n)
-	}
-	if n := kinds.Load(); n != 1 {
-		t.Errorf("the failed probe read the member kind %d times; want once", n)
-	}
-	if armed := fake.Armed(); len(armed) != 0 {
-		t.Errorf("the failed probe left clocks armed: %v", armed)
-	}
-
-	ctx = t.Context()
-	completed := testwait.Receive(t, "the same reader's next probe through successful lookahead", onItsOwn(func() (page, error) {
-		rows, after, err := m.PendingProbeForApprover(ctx, insider, PendingStates{})
-		return page{rows: rows, after: after}, err
-	}))
-	var ids []string
-	for _, row := range completed.value.rows {
-		ids = append(ids, row.RecordID)
-	}
-	if completed.err != nil || completed.value.after == "" || !slices.Equal(ids, want[:100]) {
-		t.Errorf("PendingProbeForApprover = %v, %q, %v; want exactly %v with continuation", ids, completed.value.after, completed.err, want[:100])
-	}
-	cut := linesOf(capture, fallbackCutMessage)
-	t.Logf("completed lookahead returned %d rows, continuation %q, error %v; fallback cut lines: %v", len(ids), completed.value.after, completed.err, cut)
-	if len(cut) != 1 || cut[0]["rows"] != "151" || cut[0]["reader"] != insider || cut[0]["level"] != "WARN" {
-		t.Errorf("fallback cut lines = %v; want one WARN counting all 151 rows for %s after the successful probe", cut, insider)
-	}
-	if n := asked.Load(); n != 2 {
-		t.Errorf("the two probes asked %d project questions; want one each", n)
-	}
-	if n := kinds.Load(); n != 2 {
-		t.Errorf("the two probes read the member kind %d times; want once each", n)
-	}
-	if armed := fake.Armed(); len(armed) != 0 {
-		t.Errorf("the completed probe left clocks armed: %v", armed)
-	}
-	wantNoLine(t, capture, rowUnansweredMessage, fallbackUnreadMessage)
 }
 
 // kindApart is slowAccess with each member-kind read answered at once by inner and counted in

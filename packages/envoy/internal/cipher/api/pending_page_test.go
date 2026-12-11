@@ -6,12 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -136,14 +138,13 @@ func requirePagingRequiredAnswer(t *testing.T, approver, query string, status in
 	}
 }
 
-// traversePending follows testApprover's explicit pages of query from the first, failing t on a
-// page of more than maxPage records, one with no string next_after, or a traversal that stops
-// progressing before count, and answers each record id in the order the pages hold them.
+// traversePending follows explicit pages, including empty nonterminal pages, until the
+// terminal cursor. The candidate bound limits the traversal even when no visible row advances it.
 func traversePending(t *testing.T, ts *testServer, query string, count, maxPage int) []string {
 	t.Helper()
 	got := []string{}
 	after := ""
-	for {
+	for pages := 0; pages <= count+probeHidden+1; pages++ {
 		page := pendingPage(t, ts, query+"&after="+url.QueryEscape(after))
 		if page.NextAfter == nil || len(page.Pending) > maxPage {
 			t.Fatalf("explicit page %q = %+v, want at most %d records and a string next_after", query, page, maxPage)
@@ -153,10 +154,12 @@ func traversePending(t *testing.T, ts *testServer, query string, count, maxPage 
 		if after == "" {
 			return got
 		}
-		if len(page.Pending) == 0 || len(got) > count {
-			t.Fatalf("non-progressing traversal of %q: %d of %d", query, len(got), count)
+		if len(got) > count {
+			t.Fatalf("traversal of %q returned %d records, want at most %d", query, len(got), count)
 		}
 	}
+	t.Fatalf("traversal of %q did not terminate within its candidate bound", query)
+	return nil
 }
 
 func pendingPage(t *testing.T, ts *testServer, query string) wire.PendingResponse {
@@ -234,6 +237,34 @@ func TestLegacyPendingCannotSilentlyTruncate(t *testing.T) {
 			requirePagingRequired(t, ts, testApprover, query)
 		}
 	})
+	for _, row := range []struct {
+		name    string
+		visible int
+		hidden  int
+	}{
+		{"hidden_under_101", 3, 7},
+		{"hidden_over_100", 3, 101},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ts, access := hiddenServer(t)
+			want := pendingCorpus(t, ts, row.visible)
+			hidden := ts.askPrivate(t, row.name, "DEEL_API_KEY")
+			storetest.ClonePendingRecords(t, ts.Store, *hidden.RecordID, row.hidden)
+			access.Serve(projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+				"PRIV": {Visibility: "private", Owner: hiddenInsider},
+			}, nil))
+			for _, query := range pendingStateShapes {
+				if row.visible+row.hidden < probeVisible {
+					requireCompleteUnmarked(t, ts, testApprover, query, want)
+				} else {
+					requirePagingRequired(t, ts, testApprover, query)
+				}
+				if got := traversePending(t, ts, "&limit=100"+query, len(want), 100); !slices.Equal(got, want) {
+					t.Fatalf("explicit traversal = %v, want later visible records %v", got, want)
+				}
+			}
+		})
+	}
 	ts := newTestServer(t)
 	want := pendingCorpus(t, ts, 251)
 	t.Run("n251", func(t *testing.T) {
@@ -586,65 +617,150 @@ func TestDispatchClientPendingFollowsEveryContinuation(t *testing.T) {
 	})
 }
 
-func TestAnUnreadyPendingGenerationAnswersLegacyComplete(t *testing.T) {
+// A later schema derivation must not change the generation this binary reads.
+func TestPendingReadsTheGenerationItsBuildReads(t *testing.T) {
 	t.Parallel()
-	t.Run("unready_generation_answers_legacy_complete", func(t *testing.T) {
-		ts := newTestServer(t)
-		want := pendingCorpus(t, ts, 251)
-		logged := &logtest.Recorder{}
-		ts.machine.Log = slog.New(logged)
-		// A new derivation has no committed marker yet, and its anchors must not
-		// be read until the explicit phase reconciles them.
-		if _, err := ts.Store.Pool.Exec(t.Context(), `create or replace function pending_membership_version() returns bigint language sql immutable as 'select 2::bigint';
-			update pending_memberships set stored_pending=null,computed=false`); err != nil {
-			t.Fatal(err)
+	probe := newSmallPendingProbe(t, withOtherApproverSecret(t))
+	want := pendingCorpus(t, probe.ts, 101)
+	other := otherApproverCorpus(t, probe.ts, 3)
+	type answer struct {
+		approver, query string
+		call            probeCall
+	}
+	var before []answer
+	for _, states := range pendingStateShapes {
+		query := "&limit=100" + states
+		first := probe.read(t, query)
+		page := decode[wire.PendingResponse](t, first.body)
+		if first.status != http.StatusOK || !slices.Equal(pendingIDs(page.Pending), want[:100]) || page.NextAfter == nil || *page.NextAfter == "" {
+			t.Fatalf("first page = %d %s, want 100 records and a continuation", first.status, first.body)
 		}
-		page := pendingPage(t, ts, "&limit=100")
-		got := pendingIDs(page.Pending)
-		slices.Sort(got)
-		sortedWant := slices.Sorted(slices.Values(want))
-		if page.NextAfter != nil || !slices.Equal(got, sortedWant) {
-			t.Fatalf("unready generation must answer legacy complete without next_after: rows=%d next_after=%v", len(page.Pending), page.NextAfter)
+		before = append(before, answer{testApprover, query, first})
+		query += "&after=" + url.QueryEscape(*page.NextAfter)
+		last := probe.read(t, query)
+		page = decode[wire.PendingResponse](t, last.body)
+		if last.status != http.StatusOK || !slices.Equal(pendingIDs(page.Pending), want[100:]) || page.NextAfter == nil || *page.NextAfter != "" {
+			t.Fatalf("last page = %d %s, want the last record and an empty continuation", last.status, last.body)
 		}
-		records := logged.Records()
-		if len(records) != 1 || records[0].Level != slog.LevelWarn {
-			t.Fatalf("unready fallback WARN records=%v; want one WARN naming generation 2", records)
+		before = append(before, answer{testApprover, query, last})
+		complete := probe.readFor(t, pendingOtherApprover, states)
+		requireCompleteAnswer(t, pendingOtherApprover, states, complete.status, complete.body, other)
+		overflow := probe.read(t, states)
+		requirePagingRequiredAnswer(t, testApprover, states, overflow.status, overflow.body)
+		before = append(before, answer{pendingOtherApprover, states, complete}, answer{testApprover, states, overflow})
+		empty := probe.readFor(t, hiddenOutsider, states)
+		requireCompleteAnswer(t, hiddenOutsider, states, empty.status, empty.body, nil)
+		if empty.loads != 0 {
+			t.Fatalf("empty selection ran %d loads, want none", empty.loads)
 		}
-		attrs := map[string]any{}
-		records[0].Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value.Any(); return true })
-		if attrs["generation"] != int64(2) || len(attrs) != 1 {
-			t.Fatalf("unready fallback WARN attributes=%v; want only generation=2", attrs)
+		before = append(before, answer{hiddenOutsider, states, empty})
+	}
+	if _, err := probe.ts.Store.Pool.Exec(t.Context(), `create or replace function pending_membership_version() returns bigint language sql immutable as 'select 2::bigint';
+		insert into pending_membership_generations (generation,ready) values (2,false);
+		create table pending_memberships_generation_2 (like pending_memberships)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, saved := range before {
+		got := probe.readFor(t, saved.approver, saved.query)
+		was := decode[map[string]any](t, saved.call.body)
+		now := decode[map[string]any](t, got.body)
+		// Each refusal has a fresh diagnostic id; every response fact stays identical.
+		delete(was, "answer_id")
+		delete(now, "answer_id")
+		if got.status != saved.call.status || !reflect.DeepEqual(now, was) {
+			t.Errorf("%s %q changed with a later unready generation: before %d %s; after %d %s",
+				saved.approver, saved.query, saved.call.status, saved.call.body, got.status, got.body)
 		}
-		scrape := httptest.NewRecorder()
-		ts.registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-		const sample = "broker_pending_generation_unready_total{generation=\"2\"} 1\n"
-		if !strings.Contains(scrape.Body.String(), sample) {
-			t.Fatalf("unready fallback metric missing %q:\n%s", sample, scrape.Body.String())
-		}
-		report, err := ts.Store.MigrateAll(t.Context())
-		if err != nil || !report.Ready || report.Generation != 2 {
-			t.Fatalf("initialization report=%+v error=%v", report, err)
-		}
-		ready := pendingPage(t, ts, "&limit=100")
-		if !slices.Equal(pendingIDs(ready.Pending), want[:100]) || ready.NextAfter == nil || *ready.NextAfter == "" {
-			t.Fatalf("same server did not activate on the first ready call: %+v", ready)
-		}
-		if len(logged.Records()) != 1 {
-			t.Fatal("ready page logged another fallback")
-		}
-		after := httptest.NewRecorder()
-		ts.registry.Handler().ServeHTTP(after, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-		if !strings.Contains(after.Body.String(), sample) {
-			t.Fatalf("ready page changed the fallback count:\n%s", after.Body.String())
-		}
-	})
+	}
 }
 
-// probeVisible is one more than a page: the limit of the probe's first list statement, the page
-// and its one lookahead, and how many records each subtest of
-// TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe that overflows keeps visible to testApprover;
-// probeHidden is how many newer candidates a subtest adds that the probe must read past, more than
-// one batch of them.
+func TestPendingRefusesWithoutAReadyGeneration(t *testing.T) {
+	t.Parallel()
+	probe := newSmallPendingProbe(t)
+	pendingCorpus(t, probe.ts, 101)
+	var queries []string
+	for _, states := range pendingStateShapes {
+		first := probe.read(t, "&limit=100"+states)
+		page := decode[wire.PendingResponse](t, first.body)
+		if first.status != http.StatusOK || page.NextAfter == nil || *page.NextAfter == "" {
+			t.Fatalf("ready first page = %d %s, want a continuation", first.status, first.body)
+		}
+		queries = append(queries, "&limit=100"+states, "&limit=100"+states+"&after="+url.QueryEscape(*page.NextAfter), states)
+	}
+	logged := &logtest.Recorder{}
+	probe.ts.machine.Log = slog.New(logged)
+	if _, err := probe.ts.Store.Pool.Exec(t.Context(), `delete from pending_membership_generations where generation=1`); err != nil {
+		t.Fatal(err)
+	}
+	for index, query := range queries {
+		call := probe.read(t, query)
+		requireGenerationRefused(t, query, call)
+		requireGenerationWarnings(t, logged, index+1)
+		requireGenerationMetric(t, probe.ts, index+1)
+	}
+}
+
+func TestPendingUsesTheBoundedPageOnceTheGenerationCommits(t *testing.T) {
+	t.Parallel()
+	probe := newSmallPendingProbe(t)
+	want := pendingCorpus(t, probe.ts, 101)
+	logged := &logtest.Recorder{}
+	probe.ts.machine.Log = slog.New(logged)
+	if _, err := probe.ts.Store.Pool.Exec(t.Context(), `update pending_membership_generations set ready=false where generation=1`); err != nil {
+		t.Fatal(err)
+	}
+	requireGenerationRefused(t, "&limit=100", probe.read(t, "&limit=100"))
+	requireGenerationWarnings(t, logged, 1)
+	requireGenerationMetric(t, probe.ts, 1)
+	if _, err := probe.ts.Store.Pool.Exec(t.Context(), `update pending_membership_generations set ready=true where generation=1`); err != nil {
+		t.Fatal(err)
+	}
+	call := probe.read(t, "&limit=100")
+	page := decode[wire.PendingResponse](t, call.body)
+	if call.status != http.StatusOK || !slices.Equal(pendingIDs(page.Pending), want[:100]) || page.NextAfter == nil || *page.NextAfter == "" || call.loads != 1 || call.charged != 2 {
+		t.Fatalf("first call after commit = %d %s, loads=%d statements=%d; want one bounded selection and load", call.status, call.body, call.loads, call.charged)
+	}
+	requireGenerationWarnings(t, logged, 1)
+	requireGenerationMetric(t, probe.ts, 1)
+}
+
+func requireGenerationRefused(t *testing.T, query string, call probeCall) {
+	t.Helper()
+	_, listed := decode[map[string]json.RawMessage](t, call.body)["pending"]
+	if call.status != http.StatusServiceUnavailable || decode[wireError](t, call.body).Code != "PENDING_GENERATION_NOT_READY" ||
+		call.header.Get("Retry-After") != "60" || listed || call.loads != 0 || call.charged != 1 {
+		t.Fatalf("%q = %d %s, Retry-After=%q loads=%d statements=%d; want 503 PENDING_GENERATION_NOT_READY, Retry-After 60, no list and selection alone",
+			query, call.status, call.body, call.header.Get("Retry-After"), call.loads, call.charged)
+	}
+}
+
+func requireGenerationWarnings(t *testing.T, logged *logtest.Recorder, count int) {
+	t.Helper()
+	records := logged.Records()
+	if len(records) != count {
+		t.Fatalf("generation WARN records=%v; want %d", records, count)
+	}
+	for _, record := range records {
+		attrs := map[string]any{}
+		record.Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value.Any(); return true })
+		if record.Level != slog.LevelWarn || attrs["generation"] != int64(1) {
+			t.Errorf("generation record=%v attributes=%v; want a WARN naming generation=1", record, attrs)
+		}
+	}
+}
+
+func requireGenerationMetric(t *testing.T, ts *testServer, count int) {
+	t.Helper()
+	scrape := httptest.NewRecorder()
+	ts.registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	sample := fmt.Sprintf("broker_pending_generation_unready_total{generation=\"1\"} %d\n", count)
+	if !strings.Contains(scrape.Body.String(), sample) {
+		t.Fatalf("generation metric missing %q:\n%s", sample, scrape.Body.String())
+	}
+}
+
+// probeVisible is the selection limit: one page and its lookahead. probeHidden
+// exceeds a batch, exercising short and empty nonterminal explicit pages.
 const (
 	probeVisible = requests.MaxPendingPage + 1
 	probeHidden  = 151
@@ -721,17 +837,17 @@ type overflowProbe struct {
 	access *projectaccesstest.Swappable
 	priv   *projectaccesstest.Server
 	tracer *pendingProbeTracer
+	client *http.Client
 	// logged holds the sha256 of each statement whose SQL text the test has logged, so the log
 	// prints each statement's text once and its hash at each run of it.
 	logged map[[sha256.Size]byte]bool
 }
 
-// newPendingProbe seeds the shared bulk history once on its broker's disposable database.
-// The returned visible records precede the history and are in unique page order.
-func newPendingProbe(t *testing.T, count int) (*overflowProbe, []string) {
+// newSmallPendingProbe traces the request machine's store without loading history.
+func newSmallPendingProbe(t *testing.T, adjust ...func(*api.Deps)) *overflowProbe {
 	t.Helper()
 	tracer := &pendingProbeTracer{}
-	ts, access := hiddenServer(t, func(d *api.Deps) {
+	adjust = append(adjust, func(d *api.Deps) {
 		traced, err := store.Open(t.Context(), d.Machine.Store.Pool.Config().ConnString(), func(c *pgxpool.Config) { c.ConnConfig.Tracer = tracer })
 		if err != nil {
 			t.Fatalf("open a traced store on the test database: %v", err)
@@ -739,8 +855,21 @@ func newPendingProbe(t *testing.T, count int) (*overflowProbe, []string) {
 		t.Cleanup(traced.Close)
 		d.Machine.Store = traced
 	})
-	probe := &overflowProbe{ts: ts, access: access, priv: privDispatch(t), tracer: tracer, logged: map[[sha256.Size]byte]bool{}}
+	ts, access := hiddenServer(t, adjust...)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	probe := &overflowProbe{ts: ts, access: access, priv: privDispatch(t), tracer: tracer, logged: map[[sha256.Size]byte]bool{},
+		client: &http.Client{Transport: transport}}
 	access.Serve(probe.priv)
+	return probe
+}
+
+// newPendingProbe adds the shared bulk history on a disposable database.
+// Its visible records precede the history and are in unique page order.
+func newPendingProbe(t *testing.T, count int) (*overflowProbe, []string) {
+	t.Helper()
+	probe := newSmallPendingProbe(t)
+	ts := probe.ts
 	base := pendingCorpus(t, ts, count)
 	storetest.BulkFixture(t, ts.Store, func(tx pgx.Tx) error { return storetest.SeedBulkHistory(t.Context(), tx) })
 	if _, err := ts.Store.Pool.Exec(t.Context(), `analyze grants,requests,request_secrets,enrollments,credential_requests,credential_request_events,credential_request_dismissals`); err != nil {
@@ -755,93 +884,142 @@ func newPendingProbe(t *testing.T, count int) (*overflowProbe, []string) {
 	return probe, base
 }
 
-// listStatement matches a statement that reads credential_requests, the table the pending list
-// reads its candidates from.
-var listStatement = regexp.MustCompile(`(?i)\b(from|join)\s+credential_requests\b`)
+// These match the selection, set-oriented payload load and forbidden complete reader.
+var (
+	selectionStatement = regexp.MustCompile(`(?i)\b(from|join)\s+pending_memberships\b`)
+	loadStatement      = regexp.MustCompile(`(?i)\bcr\.id\s*=\s*any\(\$1::text\[\]\)`)
+	listStatement      = regexp.MustCompile(`(?i)\b(from|join)\s+credential_requests\b`)
+	listLimit          = regexp.MustCompile(`(?i)\blimit\s+\$(\d+)`)
+	rowCount           = regexp.MustCompile(`(?i)\bcount\s*\(`)
+	// The selection counts only its <=101 materialized candidates to gate the
+	// expired arm. It must never count the complete matching corpus.
+	boundedCount = regexp.MustCompile(`(?i)\bcount\(\*\) from pending_selected\b`)
+)
 
-// listLimit matches the limit parameter a bounded list statement ends with, and captures its
-// number. The complete list's statement has none.
-var listLimit = regexp.MustCompile(`(?i)\blimit\s+\$(\d+)\s*$`)
-
-// rowCount matches a statement that counts rows.
-var rowCount = regexp.MustCompile(`(?i)\bcount\s*\(`)
-
-// probeCall is one GET /v1/pending of testApprover's list as overflowProbe traced it:
-// the answer's status and body, and the list statements it ran, in the order they started.
 type probeCall struct {
-	status int
-	body   []byte
-	lists  []probedStatement
+	status     int
+	body       []byte
+	header     http.Header
+	lists      []probedStatement
+	loads      int
+	candidates int
+	charged    int
 }
 
-// probedStatement is one list statement of a probeCall: the value of its limit parameter and the
-// candidate rows it answered.
 type probedStatement struct {
 	limit int
 	rows  int64
 }
 
-// read sends GET /v1/pending for testApprover with query, traced, and runs EXPLAIN
-// (ANALYZE, BUFFERS) of every statement it ran, the same SQL with the same arguments
-// on the same database. It logs each one's sha256, its plan, its rows and the shared hit and read
-// blocks of its top plan node, and their total over the call. Each statement and the call total
-// must read fewer than 50 blocks. Every list statement must carry a limit of at most the page
-// and its one lookahead and answer no more rows than that limit; no statement may count rows.
+// statementBlocks runs EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) once and
+// answers exactly the Plan root's shared hit plus shared read blocks.
+func statementBlocks(t *testing.T, st *store.Store, statement tracedStatement) float64 {
+	t.Helper()
+	plan := explaintest.AnalyzedPlanUnder(t, t.Context(), st.Pool, statement.sql, nil, statement.args...)
+	top := explaintest.Nodes(t, plan)[0]
+	return top.SharedHitBlocks + top.SharedReadBlocks
+}
+
+// read measures every non-transaction statement of one complete route call.
 func (p *overflowProbe) read(t *testing.T, query string) probeCall {
 	t.Helper()
-	route := "GET /v1/pending?approver=" + testApprover + query
+	return p.readFor(t, testApprover, query)
+}
+
+func (p *overflowProbe) readFor(t *testing.T, approver, query string) probeCall {
+	t.Helper()
+	route := "GET /v1/pending?approver=" + url.QueryEscape(approver) + query
 	var call probeCall
-	statements := p.tracer.trace(func() { call.status, call.body = pendingAnswer(t, p.ts, testApprover, query) })
-	total := 0.0
+	statements := p.tracer.trace(func() {
+		response, err := p.client.Do(p.ts.relayed(t, http.MethodGet, strings.TrimPrefix(route, "GET "), ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		call.status, call.header = response.StatusCode, response.Header.Clone()
+		call.body, err = io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	p.account(t, route, statements, &call)
+	return call
+}
+
+// account charges each statement once: S for selection, H for loading C distinct
+// candidates (hidden included), and T for every non-transaction statement.
+func (p *overflowProbe) account(t *testing.T, route string, statements []tracedStatement, call *probeCall) {
+	t.Helper()
+	var selection, load, total float64
 	for index, statement := range statements {
 		label := fmt.Sprintf("%s statement %d", route, index+1)
 		if statement.err != nil || statement.rows < 0 {
 			t.Fatalf("%s ended with %v, having answered %d rows", label, statement.err, statement.rows)
 		}
+		sql := strings.ToLower(strings.TrimSpace(statement.sql))
+		if sql == "commit" || sql == "rollback" || sql == "begin" || strings.HasPrefix(sql, "begin ") {
+			continue
+		}
+		call.charged++
 		hash := sha256.Sum256([]byte(statement.sql))
 		if !p.logged[hash] {
 			p.logged[hash] = true
 			t.Logf("statement sha256=%x:\n%s", hash, statement.sql)
 		}
-		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), p.ts.Store.Pool, statement.sql, nil, statement.args...)
-		top := explaintest.Nodes(t, plan)[0]
-		blocks := top.SharedHitBlocks + top.SharedReadBlocks
+		blocks := statementBlocks(t, p.ts.Store, statement)
 		total += blocks
-		t.Logf("%s: sha256=%x rows=%d blocks=%.0f arguments=%v", label, hash, statement.rows, blocks, statement.args)
-		explaintest.LogPlan(t, label, plan)
-		t.Logf("%s raw EXPLAIN=%s", label, plan)
-		if blocks >= 50 {
-			t.Errorf("%s read %.0f shared hit+read blocks at its top plan node, want fewer than 50", label, blocks)
+		t.Logf("%s: sha256=%x rows=%d Plan-root blocks=%.0f arguments=%v", label, hash, statement.rows, blocks, statement.args)
+		if rowCount.MatchString(boundedCount.ReplaceAllString(statement.sql, "")) {
+			t.Errorf("%s counts rows outside the bounded candidate gate:\n%s", label, statement.sql)
 		}
-		if rowCount.MatchString(statement.sql) {
-			t.Errorf("%s ran a statement that counts rows, where the page fill stops at its bounded visible lookahead:\n%s", route, statement.sql)
+		switch {
+		case selectionStatement.MatchString(statement.sql):
+			selection += blocks
+			parameter := listLimit.FindStringSubmatch(statement.sql)
+			if parameter == nil {
+				t.Fatalf("%s selection has no bound:\n%s", label, statement.sql)
+			}
+			at, err := strconv.Atoi(parameter[1])
+			if err != nil || at < 1 || at > len(statement.args) {
+				t.Fatalf("%s limit parameter=%v arguments=%v", label, parameter, statement.args)
+			}
+			limit, err := strconv.Atoi(fmt.Sprint(statement.args[at-1]))
+			if err != nil || limit < 1 || limit > probeVisible || statement.rows > int64(limit) {
+				t.Errorf("%s limit=%v rows=%d; want at most %d candidates", label, statement.args[at-1], statement.rows, probeVisible)
+			}
+			call.lists = append(call.lists, probedStatement{limit: limit, rows: statement.rows})
+		case loadStatement.MatchString(statement.sql):
+			call.loads++
+			load += blocks
+			if len(statement.args) != 1 {
+				t.Fatalf("%s load arguments=%v, want the candidate ids alone", label, statement.args)
+			}
+			ids, ok := statement.args[0].([]string)
+			if !ok {
+				t.Fatalf("%s candidate ids=%T, want []string", label, statement.args[0])
+			}
+			call.candidates = len(slices.Compact(slices.Sorted(slices.Values(ids))))
+			if call.candidates == 0 || call.candidates > probeVisible {
+				t.Errorf("%s loads C=%d candidates; want 1..%d", label, call.candidates, probeVisible)
+			}
+		case listStatement.MatchString(statement.sql) && !listLimit.MatchString(statement.sql):
+			t.Errorf("%s ran the complete-list statement:\n%s", label, statement.sql)
 		}
-		if !listStatement.MatchString(statement.sql) {
-			continue
-		}
-		parameter := listLimit.FindStringSubmatch(statement.sql)
-		if parameter == nil {
-			t.Fatalf("%s has no limit parameter: it is the complete list's statement, where the route may run only the bounded page fill:\n%s", label, statement.sql)
-		}
-		at, err := strconv.Atoi(parameter[1])
-		if err != nil || at < 1 || at > len(statement.args) {
-			t.Fatalf("%s's limit is $%s of its %d arguments", label, parameter[1], len(statement.args))
-		}
-		limit, err := strconv.Atoi(fmt.Sprint(statement.args[at-1]))
-		if err != nil {
-			t.Fatalf("%s's limit argument is %T %v, want a whole number", label, statement.args[at-1], statement.args[at-1])
-		}
-		if limit > probeVisible || statement.rows > int64(limit) {
-			t.Errorf("%s has limit %d and answered %d candidates; want a limit of at most %d, the page and its one lookahead, and no more candidates than its limit", label, limit, statement.rows, probeVisible)
-		}
-		t.Logf("%s list limit=%d candidates=%d", label, limit, statement.rows)
-		call.lists = append(call.lists, probedStatement{limit: limit, rows: statement.rows})
 	}
-	t.Logf("%s ran %d statements (%d list statements), whose top plan nodes read %.0f shared hit+read blocks in all", route, len(statements), len(call.lists), total)
-	if total >= 50 {
-		t.Errorf("%s read %.0f shared hit+read blocks across all %d statements, want fewer than 50 for the call", route, total, len(statements))
+	t.Logf("%s Page accounting: S=%.0f H=%.0f C=%d T=%.0f; selections=%d loads=%d charged statements=%d",
+		route, selection, load, call.candidates, total, len(call.lists), call.loads, call.charged)
+	if len(call.lists) != 1 || call.loads > 1 || selection >= 370 || load > float64(21*call.candidates) || total > 2490 {
+		t.Errorf("%s exceeds Page accounting: S=%.0f (<370), H=%.0f (<=21*C), C=%d, T=%.0f (<=2490), selections=%d (1), loads=%d (<=1)",
+			route, selection, load, call.candidates, total, len(call.lists), call.loads)
 	}
-	return call
+	if call.status == http.StatusOK {
+		page := decode[wire.PendingResponse](t, call.body)
+		// A zero-candidate selection emits only its readiness sentinel. Empty
+		// terminal answers can also hide candidates, which still require a load.
+		if call.candidates == 0 && (len(page.Pending) != 0 || page.NextAfter != nil && *page.NextAfter != "" || call.loads != 0) {
+			t.Errorf("%s selected no candidate but loaded or answered a nonempty page: %s", route, call.body)
+		}
+	}
 }
 
 // serve points the broker's Dispatch at stand until the subtest t ends, and back at p.priv then.
@@ -851,56 +1029,22 @@ func (p *overflowProbe) serve(t *testing.T, stand *projectaccesstest.Server) {
 	t.Cleanup(func() { p.access.Serve(p.priv) })
 }
 
-// requireOverflow fails t unless call, the unmarked list with query, is refused 409
-// PENDING_PAGING_REQUIRED with no pending member, and the explicit first page of the same query
-// holds the first 100 of want, in page order, with a continuation: the refusal is of more than 100
-// visible records, and the newest of them are the ones the subtest kept visible.
-func (p *overflowProbe) requireOverflow(t *testing.T, query string, call probeCall, want []string) {
+// requireOverflow checks the refusal, not the number of visible rows in a batch:
+// hidden candidates can require paging even when the complete visible list is short.
+func (p *overflowProbe) requireOverflow(t *testing.T, query string, call probeCall) {
 	t.Helper()
 	requirePagingRequiredAnswer(t, testApprover, query, call.status, call.body)
-	page := pendingPage(t, p.ts, "&limit=100"+query)
-	if got := pendingIDs(page.Pending); !slices.Equal(got, want[:requests.MaxPendingPage]) || page.NextAfter == nil || *page.NextAfter == "" {
-		t.Fatalf("explicit first page %q = %d records %v, next_after %v; want the 100 newest visible records %v and a continuation",
-			query, len(got), got, page.NextAfter, want[:requests.MaxPendingPage])
+	if len(call.lists) != 1 || call.lists[0].limit != probeVisible {
+		t.Errorf("unmarked %q selections=%+v; want one batch limited to 101", query, call.lists)
 	}
 }
 
-// requireReadPast fails t unless call ran more than one list statement: hidden candidates
-// made the pending route continue its fill to find its visible records.
-func requireReadPast(t *testing.T, query string, call probeCall) {
-	t.Helper()
-	if len(call.lists) < 2 {
-		t.Errorf("pending %q ran %d list statements; want more than one, reading past %d hidden candidates", query, len(call.lists), probeHidden)
-	}
-}
-
-// TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe: on the bulk history
-// (storetest.SeedBulkHistory), which gives testApprover 100,000 decided records behind the
-// records it waits on, GET /v1/pending with no limit reads its answer by the bounded probe alone:
-// the complete list where at most 100 records are visible, and 409 PENDING_PAGING_REQUIRED where
-// more are. The broker's store is traced (pendingProbeTracer), and every statement the route ran
-// is explained with the arguments it ran with, on the same database: each one's top plan node
-// and their sum over the call read fewer than 50 shared blocks, whatever the answer. Each list
-// statement carries a limit of at most 101 and answers no more rows than its limit; no statement
-// reads the complete list or counts rows.
-//
-// complete_at_most_100 reads testApprover's 100 records, all visible, with one list statement of
-// limit 101 that answers them alone, so it reads on through the decided history to the end of the
-// approver's records. all_visible adds one newer visible record and reads 101, with one list
-// statement of limit 101. Each other subtest asks for records newer than everything before it,
-// 101 that stay visible and then newer candidates the probe must get past: a private project's
-// requests the reader may not see (private_project), shared requests whose responsible person is
-// someone else, who may see them (responsible_person), secret requests while Dispatch calls the
-// reader a restricted member, whose own machine logins stay listed (restricted_member), bodies
-// that do not verify (unverifiable), and requests the model judge holds and expired records
-// somebody dismissed, which the statement's own filters leave out, so one list statement serves
-// (judge_and_dismissed). A credential request is never deleted (the table's append-only trigger),
-// so each subtest's records stay behind it. The subtests disturb each other nowhere all the same:
-// each one after complete_at_most_100 stops at visible records newer than every earlier
-// subtest's, and each subtest that swaps Dispatch's answers swaps them back. So
-// complete_at_most_100, which reads every record of testApprover's, runs first, all_visible second,
-// and the subtests run in sequence on one database, whose million-row history is seeded once.
-// Never run it on a developer pod's small PostgreSQL.
+// The million-grant fixture is shared by sequential subtests because records are
+// append-only. complete_at_most_100 runs first; hidden_over_100 adds only hidden
+// candidates, leaving at most 100 visible. Later cases append newer candidates
+// and restore Dispatch after each swap. Every unmarked call selects one batch:
+// fewer than 101 candidates is complete, otherwise it requires explicit paging.
+// Never run this history-backed test on a developer pod's small PostgreSQL.
 func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 	t.Parallel()
 	probe, base := newPendingProbe(t, requests.MaxPendingPage)
@@ -915,18 +1059,43 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 			}
 		}
 	})
+	t.Run("hidden_over_100", func(t *testing.T) {
+		asked := ts.askPrivate(t, "probe-short-hidden", "DEEL_API_KEY")
+		storetest.ClonePendingRecords(t, ts.Store, *asked.RecordID, probeHidden)
+		probe.serve(t, projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+			"PRIV": {Visibility: "private", Owner: hiddenInsider},
+		}, nil))
+		for _, query := range pendingStateShapes {
+			probe.requireOverflow(t, query, probe.read(t, query))
+			if got := traversePending(t, ts, "&limit=100"+query, len(base), 100); !slices.Equal(got, base) {
+				t.Fatalf("explicit traversal = %v, want exactly the %d visible records %v", got, len(base), base)
+			}
+		}
+	})
 	t.Run("all_visible", func(t *testing.T) {
-		want := append(corpusOnBox(t, ts, "probe-all-visible", 1), base...)
+		// The 101 newest records are visible ones, newer than every candidate an
+		// earlier subtest added, so the one batch the probe selects holds no other.
+		visible := corpusOnBox(t, ts, "probe-all-visible", probeVisible)
 		for _, query := range pendingStateShapes {
 			call := probe.read(t, query)
-			probe.requireOverflow(t, query, call, want)
-			if len(call.lists) != 1 || call.lists[0].limit != probeVisible || call.lists[0].rows > probeVisible {
-				t.Errorf("unmarked %q ran list statements %+v; want exactly one, of limit %d, answering at most %d candidates", query, call.lists, probeVisible, probeVisible)
+			probe.requireOverflow(t, query, call)
+			if len(call.lists) != 1 || call.lists[0].limit != probeVisible || call.lists[0].rows != probeVisible || call.candidates != probeVisible {
+				t.Errorf("unmarked %q ran list statements %+v and loaded C=%d; want exactly one, of limit %d, selecting and loading %d candidates", query, call.lists, call.candidates, probeVisible, probeVisible)
+			}
+			// Every record of that batch is visible: the first explicit page holds its
+			// first 100, and the page after it starts at its 101st rather than past it.
+			first := pendingPage(t, ts, "&limit=100"+query)
+			if !slices.Equal(pendingIDs(first.Pending), visible[:requests.MaxPendingPage]) || first.NextAfter == nil || *first.NextAfter == "" {
+				t.Fatalf("explicit first page %q = %+v, want the newest 100 visible records and a continuation", query, first)
+			}
+			next := pendingPage(t, ts, "&limit=100"+query+"&after="+url.QueryEscape(*first.NextAfter))
+			if len(next.Pending) == 0 || next.Pending[0].RecordID != visible[requests.MaxPendingPage] {
+				t.Fatalf("explicit second page %q = %+v, want it to start at the 101st visible record %s", query, next, visible[requests.MaxPendingPage])
 			}
 		}
 	})
 	t.Run("private_project", func(t *testing.T) {
-		want := corpusOnBox(t, ts, "probe-private-visible", probeVisible)
+		corpusOnBox(t, ts, "probe-private-visible", probeVisible)
 		asked := ts.askPrivate(t, "probe-private-hidden", "DEEL_API_KEY")
 		storetest.ClonePendingRecords(t, ts.Store, *asked.RecordID, probeHidden)
 		// PRIV becomes private to hiddenInsider, whose list does not name testApprover.
@@ -935,12 +1104,11 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 		}, nil))
 		for _, query := range pendingStateShapes {
 			call := probe.read(t, query)
-			probe.requireOverflow(t, query, call, want)
-			requireReadPast(t, query, call)
+			probe.requireOverflow(t, query, call)
 		}
 	})
 	t.Run("responsible_person", func(t *testing.T) {
-		want := corpusOnBox(t, ts, "probe-responsible-visible", probeVisible)
+		corpusOnBox(t, ts, "probe-responsible-visible", probeVisible)
 		session, key := ts.newSessionEnrollment(t, "session-probe-responsible-"+t.Name(), hiddenInsider)
 		asked := ts.ask(t, key, session, "SHARED_KEY")
 		if asked.State != "pending" || asked.RecordID == nil || string(asked.Approver) != approverJSON(record.AnyoneApprover) {
@@ -949,23 +1117,21 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 		storetest.ClonePendingRecords(t, ts.Store, *asked.RecordID, probeHidden)
 		for _, query := range pendingStateShapes {
 			call := probe.read(t, query)
-			probe.requireOverflow(t, query, call, want)
-			requireReadPast(t, query, call)
+			probe.requireOverflow(t, query, call)
 		}
 	})
 	t.Run("restricted_member", func(t *testing.T) {
 		login, _ := ts.pendingMachineLogin(t, testApprover, "probe-restricted.example")
-		want := storetest.ClonePendingRecords(t, ts.Store, login, probeVisible)
+		storetest.ClonePendingRecords(t, ts.Store, login, probeVisible)
 		corpusOnBox(t, ts, "probe-restricted-hidden", probeHidden)
 		probe.serve(t, projectaccesstest.NewServer(t, nil, map[string]string{testApprover: projectaccess.MemberRestricted}))
 		for _, query := range pendingStateShapes {
 			call := probe.read(t, query)
-			probe.requireOverflow(t, query, call, want)
-			requireReadPast(t, query, call)
+			probe.requireOverflow(t, query, call)
 		}
 	})
 	t.Run("unverifiable", func(t *testing.T) {
-		want := corpusOnBox(t, ts, "probe-unverifiable-visible", probeVisible)
+		corpusOnBox(t, ts, "probe-unverifiable-visible", probeVisible)
 		if _, err := ts.Store.Pool.Exec(t.Context(), `insert into credential_requests (id,body,kind,approver,expires_at,created_at)
 			select lpad(i::text,64,'0'),'unverifiable','launcher_credential',$1,now()+interval '1 hour',now()
 			from generate_series(1,$2::int) i`, testApprover, probeHidden); err != nil {
@@ -973,8 +1139,7 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 		}
 		for _, query := range pendingStateShapes {
 			call := probe.read(t, query)
-			probe.requireOverflow(t, query, call, want)
-			requireReadPast(t, query, call)
+			probe.requireOverflow(t, query, call)
 		}
 	})
 	t.Run("judge_and_dismissed", func(t *testing.T) {
@@ -1009,7 +1174,11 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 			{"&state=expired", expired},
 		} {
 			call := probe.read(t, c.query)
-			probe.requireOverflow(t, c.query, call, c.want)
+			probe.requireOverflow(t, c.query, call)
+			page := pendingPage(t, ts, "&limit=100"+c.query)
+			if !slices.Equal(pendingIDs(page.Pending), c.want[:100]) || page.NextAfter == nil || *page.NextAfter == "" {
+				t.Fatalf("explicit filtered page = %+v, want its newest 100 records and a continuation", page)
+			}
 			if len(call.lists) != 1 {
 				t.Errorf("unmarked %q ran %d list statements; want one, since the statement's own filters keep the held and the dismissed records out of its candidates", c.query, len(call.lists))
 			}
@@ -1017,10 +1186,10 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 	})
 }
 
-// TestExplicitPendingCallsReadFewerThanFiftyBlocks measures complete HTTP calls on the shared
-// million-grant history, not just their individual list statements. Both SQL shapes traverse
-// the same frozen fixture: 250 newer visible records, 151 hidden candidates, then 51 visible
-// expired records. The third page must continue past the hidden candidates.
+// TestExplicitPendingCallsStayWithinTheirBudgets measures complete HTTP calls on the
+// million-grant history. Both shapes traverse 250 newer visible records, 151 hidden
+// candidates and 51 older expired visible records. One batch per call must produce
+// at least one short or empty nonterminal page without losing later visible rows.
 //
 // Each page continues from the cursor the page before it answered, and is held to its own slice
 // of the fixture, so a page means something only after every page before it passed. Once a page
@@ -1028,7 +1197,7 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 // of its name, which sends no request. The shape then fails as a traversal it did not complete,
 // rather than comparing the records it read with the whole answer. The other shape still starts
 // from the first page. Never run this history-backed test on a developer pod's small PostgreSQL.
-func TestExplicitPendingCallsReadFewerThanFiftyBlocks(t *testing.T) {
+func TestExplicitPendingCallsStayWithinTheirBudgets(t *testing.T) {
 	t.Parallel()
 	probe, older := newPendingProbe(t, 51)
 	ts := probe.ts
@@ -1079,7 +1248,11 @@ func TestExplicitPendingCallsReadFewerThanFiftyBlocks(t *testing.T) {
 			after := ""
 			// failed names the first page that failed; every page after it is NOT RUN.
 			failed := ""
-			for pageIndex, name := range []string{"first", "continuation", "hidden_continuation", "terminal"} {
+			shortNonterminal := false
+			// Even an entirely hidden page consumes candidates; allow one terminal call.
+			maxPages := (len(want)+probeHidden+requests.MaxPendingPage-1)/requests.MaxPendingPage + 1
+			for pageIndex := range maxPages {
+				name := fmt.Sprintf("page_%02d", pageIndex+1)
 				if failed != "" {
 					t.Run(name, func(t *testing.T) {
 						t.Skipf("NOT RUN: the %s page failed, so no page that passed answered the cursor this page continues from", failed)
@@ -1093,29 +1266,38 @@ func TestExplicitPendingCallsReadFewerThanFiftyBlocks(t *testing.T) {
 						t.Fatalf("explicit %q = %d %s, want 200", query, call.status, call.body)
 					}
 					page := decode[wire.PendingResponse](t, call.body)
-					start := pageIndex * requests.MaxPendingPage
-					end := min(start+requests.MaxPendingPage, len(want))
+					start := len(got)
+					end := start + len(page.Pending)
 					ids := pendingIDs(page.Pending)
-					if !slices.Equal(ids, want[start:end]) || page.NextAfter == nil {
-						t.Fatalf("explicit %q = %s, want ids %v and a string next_after", query, call.body, want[start:end])
+					if len(ids) > requests.MaxPendingPage || end > len(oracle) || !slices.Equal(ids, oracle[start:end]) || page.NextAfter == nil {
+						t.Fatalf("explicit %q = %s, want the next at most 100 oracle records and a string next_after", query, call.body)
 					}
-					if len(call.lists) == 0 {
-						t.Fatal("explicit call ran no traced list statement")
+					if *page.NextAfter != "" && len(ids) < requests.MaxPendingPage {
+						shortNonterminal = true
 					}
-					if name == "hidden_continuation" {
-						requireReadPast(t, query, call)
+					if *page.NextAfter != "" && *page.NextAfter == after {
+						t.Fatalf("explicit %q repeated its continuation %q", query, after)
 					}
 					after = *page.NextAfter
-					if (after == "") != (end == len(want)) {
-						t.Fatalf("explicit %q next_after = %q at %d of %d records", query, after, end, len(want))
+					if after == "" && end != len(oracle) {
+						t.Fatalf("explicit %q terminated at %d of %d records", query, end, len(oracle))
 					}
 					got = append(got, ids...)
 				}) {
 					failed = name
 				}
+				if failed == "" && after == "" {
+					break
+				}
 			}
 			if failed != "" {
 				t.Fatalf("explicit traversal stopped at its failed %s page, having read %d of %d records; the pages after it did not run", failed, len(got), len(oracle))
+			}
+			if after != "" {
+				t.Fatalf("explicit traversal did not terminate within %d pages", maxPages)
+			}
+			if !shortNonterminal {
+				t.Error("explicit traversal had no short or empty nonterminal page over its hidden candidates")
 			}
 			if !slices.Equal(got, oracle) {
 				t.Fatalf("explicit traversal = %v, want complete frozen answer %v without omissions or duplicates", got, oracle)
