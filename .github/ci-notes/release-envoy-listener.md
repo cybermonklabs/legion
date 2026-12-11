@@ -114,9 +114,9 @@ Each leg runs on a runner of its own architecture, so no build runs under emulat
 settings. Neither pushes: each leg writes its image as an OCI archive and hands it over with its
 digest, two artifacts per leg, and docker_push or merge_window_push pushes it on main. Each leg
 hands its digest over as a file of its own because a matrix job output would retain only one
-leg's value. The worker build, push and index jobs publish no Envoy image, but `release_publish`
-requires `merge_window_attest` to succeed, so a failure in the worker lane neither publishes a
-worker index nor lets that run move `latest` or cut a `legion-envoy-v*` release.
+leg's value. The worker build, push and index jobs publish no Envoy image. A worker build failure
+publishes no worker index. `release_publish` requires `merge_window_attest` to succeed, so any
+failure or skip in the worker lane stops that run's `latest` move and `legion-envoy-v*` release.
 
 ## Why the builder sets provenance-add-gha to false, and its image
 
