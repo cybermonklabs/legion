@@ -51,13 +51,13 @@ const (
 	// under (duty.leaseNamespace, the four bytes of "LOOP"); the second key is hashtext(name).
 	excerptLeaseNamespace int32 = 0x4C4F4F50
 	// previousRefsFormsLease is the lease the release before runs its forms duty under. That duty
-	// drains refs_forms_owed and the Decisions page's queues. legacyRefsFormsLease is the lease an
-	// older build can drain refs_forms_owed alone under. This build's forms drain runs under
-	// docs.RefsFormsLease, which neither takes (cmd/dispatch's README, "The duty's lease,
-	// `refs-forms-store`"). So a row that holds the forms drain of a database an earlier build
-	// serves holds all three names (formsLeases).
-	previousRefsFormsLease = "refs-forms-decisions"
-	legacyRefsFormsLease   = "refs-forms"
+	// drains refs_forms_owed, the Decisions page's queues and refs_store_forms_owed. Older builds
+	// run under decisionsRefsFormsLease or legacyRefsFormsLease. This build's forms drain runs
+	// under docs.RefsFormsLease, which none of them takes. A row that holds the forms drain of a
+	// database an earlier build serves holds all four names (formsLeases).
+	previousRefsFormsLease  = "refs-forms-store"
+	decisionsRefsFormsLease = "refs-forms-decisions"
+	legacyRefsFormsLease    = "refs-forms"
 
 	// excerptLeaseRan matches the log line duty.Exclusive writes once a leased pass runs.
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
@@ -205,10 +205,9 @@ func (o processOutputs) String() string {
 // of them: duty.FreeSessionLock scans the one boolean pg_advisory_unlock answers.
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
-// formsLeases holds each name a build of the pair can take the forms drain's lease by. They are
-// this build's docs.RefsFormsLease, the release before's previousRefsFormsLease and an older
-// build's legacyRefsFormsLease.
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, legacyRefsFormsLease}
+// formsLeases holds each name a build of the pair can take the forms drain's lease by: this
+// build's docs.RefsFormsLease and all three earlier names.
+var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
 
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
 // advisory locks of the three background drains (reference-excerpts, block-index and the forms
@@ -1436,9 +1435,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	rewindBehind := func(side *excerptSide, docID string, v1Row storedExcerptRow) {
 		t.Helper()
 		// The owed queues this side's schema holds, in the order the rewind empties them. The
-		// delete from refs_forms_owed relays its row into the Decisions and store forms queues
-		// (migrations 20261126040100 and 20261206140100) at the end of its statement. Either
-		// queue's drain (docs.drainFormsDocument) re-indexes the document at its latest version,
+		// delete from refs_forms_owed relays its row into the Decisions, store and result forms
+		// queues at the end of its statement. Each queue's drain (docs.drainFormsDocument)
+		// re-indexes the document at its latest version,
 		// which writes back the block_refs this rewind deleted: the side whose drain ran first
 		// would answer the mention from its block. So the relayed rows go too, each in a
 		// statement of its own after the one that relayed them.
@@ -1449,6 +1448,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			"refs_decisions_forms_owed",
 			// kept for one release: store-forms-ref-repair
 			"refs_store_forms_owed",
+			// kept for one release: result-forms-ref-repair
+			"refs_result_forms_owed",
 		} {
 			if hasTable(t, side.database, queue) {
 				owedQueues = append(owedQueues, queue)

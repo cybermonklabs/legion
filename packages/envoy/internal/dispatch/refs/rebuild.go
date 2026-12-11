@@ -87,13 +87,13 @@ type Rebuild struct {
 // (IndexOwedItemBlocks, docs.Service.indexOwedDocument), or the forms drain does.
 //
 // The orphan sweep deletes the edges of every source that is gone and, in the same transaction,
-// what refs_forms_owed, the store forms queue (refs_store_forms_owed) and the two queues of the
+// what refs_forms_owed, refs_store_forms_owed, refs_result_forms_owed and the two queues of the
 // Decisions page's reading (refs_decisions_forms_owed and refs_decisions_forms_seed_owed) hold for
 // every source that is gone: the sweep's delete owes the first queue each source whose edges it
-// deletes (migration 20261117025906's trigger), a delete from it relays what it removes to the
-// store forms queue and the live Decisions queue (migrations 20261206140100 and 20261126040100),
-// and a gone source owes no text. It deletes the excerpt freshness (reference_excerpt_freshness)
-// and the owed row (reference_excerpt_owed) of every document that is gone there too.
+// deletes (migration 20261117025906's trigger), and a delete from it relays surviving sources to
+// the other live forms queues. A gone source owes no text. It deletes the excerpt freshness
+// (reference_excerpt_freshness) and the owed row (reference_excerpt_owed) of every document that
+// is gone there too.
 func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, error) {
 	var report Rebuild
 	var started time.Time
@@ -209,14 +209,14 @@ const goneSourceOwed = `
 
 // sweepOrphans deletes the edges of every source that is gone and, after that delete and in its
 // transaction, what refs_forms_owed holds for every source that is gone, which that delete has just
-// owed it (migration 20261117025906), and what refs_store_forms_owed, refs_decisions_forms_owed
-// and refs_decisions_forms_seed_owed hold for them: a gone source owes no text, and one
-// transaction leaves no such row behind for a drain to list between the two. The delete from
-// refs_forms_owed relays only the rows of a source that still exists (migrations 20261206140100
-// and 20261126040100), so the deletes from the store forms queue and the live Decisions queue are
-// for the rows an older build relayed before its source went, and the bootstrap queue's for the
-// sources removed since the seed read them. In the same transaction it deletes the excerpt
-// freshness (reference_excerpt_freshness) and the owed row (reference_excerpt_owed) of every
+// owed it (migration 20261117025906), and what refs_store_forms_owed, refs_result_forms_owed,
+// refs_decisions_forms_owed and refs_decisions_forms_seed_owed hold for them: a gone source owes no
+// text, and one transaction leaves no such row behind for a drain to list between the two. The
+// delete from refs_forms_owed relays only the rows of a source that still exists, so the deletes
+// from the relayed queues are for the rows an older build relayed before its source went, and the
+// bootstrap queue's for the sources removed since the seed read them. In the same transaction it
+// deletes the excerpt freshness (reference_excerpt_freshness) and the owed row
+// (reference_excerpt_owed) of every
 // document that is gone, which a removal by a build whose ForgetDocument knows no such table leaves
 // behind with its edges; each table holds one row per document a writer of a build that knows it
 // wrote, so the delete reads each whole and each document through artifacts' primary key. It
@@ -242,7 +242,7 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("delete orphan references: %w", err)
 	}
-	// Each queue's delete names its table, before the condition the four share (goneSourceOwed):
+	// Each queue's delete names its table, before the condition they share (goneSourceOwed):
 	// the census of item-row writers and the projection scan read the table a statement writes
 	// from its text, and a name built at runtime is one they cannot read.
 	if _, err := tx.Exec(ctx, `
@@ -253,6 +253,11 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	if _, err := tx.Exec(ctx, `
 		delete from refs_store_forms_owed o`+goneSourceOwed); err != nil {
 		return 0, fmt.Errorf("settle the store forms index owed by the sources the orphan sweep found gone: %w", err)
+	}
+	// kept for one release: result-forms-ref-repair
+	if _, err := tx.Exec(ctx, `
+		delete from refs_result_forms_owed o`+goneSourceOwed); err != nil {
+		return 0, fmt.Errorf("settle the result forms index owed by the sources the orphan sweep found gone: %w", err)
 	}
 	// kept for one release: decisions-ref-repair
 	if _, err := tx.Exec(ctx, `
@@ -457,8 +462,8 @@ func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.
 // OwedQueue is one queue of text owed a re-index: a table of (kind, id, enqueued_at) a trigger
 // upserts a row into for every source a write left indexed with a grammar older than the one
 // this build reads it with, which a drain lists oldest first (ListOwed), settles (SettleOwed)
-// and re-indexes (ReindexOwed). Dispatch holds the six below, and the table each names is the
-// whole of the difference between them: one drain, one order, for all six.
+// and re-indexes (ReindexOwed). Dispatch holds the seven below, and the table each names is the
+// whole of the difference between them: one drain, one order, for all seven.
 type OwedQueue struct {
 	// table is the queue's table, which every statement of the drain names.
 	table string
@@ -509,6 +514,16 @@ var RefsFormsOwed = OwedQueue{table: "refs_forms_owed"}
 // kept for one release: store-forms-ref-repair
 var RefsStoreFormsOwed = OwedQueue{table: "refs_store_forms_owed"}
 
+// RefsResultFormsOwed is the queue of sources an older build indexed without reading
+// `dispatch://result/<uuid>` (migration 20261211023000, refs_result_forms_owed).
+// That build settles RefsFormsOwed and clears its relayed rows from RefsDecisionsFormsOwed and
+// RefsStoreFormsOwed, so none of those queues keeps the source owed. A delete from RefsFormsOwed
+// also relays surviving sources here (migration 20261211023100), where the older build leaves
+// them. This build settles the row after indexing the source's whole text, its blocks included,
+// in settleRelayedFormsStatement, and the forms duty drains it under its own lease.
+// kept for one release: result-forms-ref-repair
+var RefsResultFormsOwed = OwedQueue{table: "refs_result_forms_owed"}
+
 // RefsDecisionsFormsOwed is the queue of sources a build that reads an issue's Decisions page as
 // no more than its document indexed (migration 20261126040000, refs_decisions_forms_owed):
 // `dispatch://KEY/decisions` and the page's own link, `/issues/KEY/decisions`, both name the issue
@@ -545,19 +560,20 @@ var RefsDecisionsFormsOwed = OwedQueue{table: "refs_decisions_forms_owed"}
 var RefsDecisionsFormsSeedOwed = OwedQueue{table: "refs_decisions_forms_seed_owed"}
 
 // settleRelayedFormsStatement is the delete that clears one source's row of each queue a delete
-// from RefsFormsOwed relays into, RefsStoreFormsOwed and the live half of the Decisions page's
-// queue, and the row of that queue's bootstrap half (settleDecisionsFormsExpressions), with the
-// source's kind as $1 and its id as $2. A write that indexed the source's whole text queues it as
-// a statement of its own after every delete from RefsFormsOwed it queued, and never inside one:
-// each relay fires after the statement that deletes the row it relays. The Decisions page's
-// deletes ride in it as common table expressions, so the write clears every such queue in the one
-// statement.
-const settleRelayedFormsStatement = settleDecisionsFormsExpressions + `
-	delete from refs_store_forms_owed where kind = $1 and id = $2::uuid` // kept for one release: store-forms-ref-repair
+// from RefsFormsOwed relays into, RefsResultFormsOwed, RefsStoreFormsOwed and the live half of the
+// Decisions page's queue, and the row of that queue's bootstrap half
+// (settleDecisionsFormsExpressions), with the source's kind as $1 and its id as $2. A write that
+// indexed the source's whole text queues it as a statement of its own after every delete from
+// RefsFormsOwed it queued, and never inside one: each relay fires after the statement that deletes
+// the row it relays. The store and Decisions page's deletes ride in it as common table expressions,
+// so the write clears every such queue in the one statement.
+const settleRelayedFormsStatement = settleDecisionsFormsExpressions + `,
+	store as (delete from refs_store_forms_owed where kind = $1 and id = $2::uuid) -- kept for one release: store-forms-ref-repair
+	delete from refs_result_forms_owed where kind = $1 and id = $2::uuid` // kept for one release: result-forms-ref-repair
 
 // settleDecisionsFormsExpressions is the part of settleRelayedFormsStatement that clears one
 // source's row of both halves of the Decisions page's queue, the live one (RefsDecisionsFormsOwed)
-// and the bootstrap one (RefsDecisionsFormsSeedOwed), as common table expressions of the store
+// and the bootstrap one (RefsDecisionsFormsSeedOwed), as common table expressions of the result
 // forms queue's delete. The bootstrap delete rides beside the live one, since no trigger writes
 // that table.
 // kept for one release: decisions-ref-repair
@@ -748,10 +764,10 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 // batch, the owed row's delete first (QueueSettleOwed, store.RunWrite). The text's own write then
 // settles every queue that source is in again, after every delete its index of the text and its
 // blocks made (reindexPlan.queue), since each such delete owes refs_forms_owed the source it
-// rewrites (migrations 20261117025906-20261117025910), and does it for refs_store_forms_owed and
-// refs_decisions_forms_owed in a statement of its own after the delete from refs_forms_owed, which
-// relays the row it removes into both (settleRelayedFormsStatement). It reports whether it
-// re-indexed the source.
+// rewrites (migrations 20261117025906-20261117025910), and does it for refs_result_forms_owed,
+// refs_store_forms_owed and refs_decisions_forms_owed in a statement of its own after the delete
+// from refs_forms_owed, which relays the row it removes into all three
+// (settleRelayedFormsStatement). It reports whether it re-indexed the source.
 //
 // The owed row is read and settled only while it holds the enqueued_at source was listed with: a
 // write that lands between the listing and the lock moves it, and this pass is left with nothing
@@ -891,8 +907,8 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 // (migration 20261117025906), and a gone source owes no text. That settle is a statement of its
 // own after the delete: the delete's trigger owes the row at the end of its statement, which a
 // delete of the row in the same statement would not see. The same holds a second time for
-// refs_store_forms_owed and refs_decisions_forms_owed, whose rows the delete from refs_forms_owed
-// relays, so their delete is a statement after that one (queueSettleSourceOwed).
+// refs_result_forms_owed, refs_store_forms_owed and refs_decisions_forms_owed, whose rows the delete
+// from refs_forms_owed relays, so their delete is a statement after that one (queueSettleSourceOwed).
 func (p reindexPlan) queue(b *store.WriteBatch) {
 	if !p.found {
 		b.Queue(fmt.Sprintf("delete the references of %s %s, which is gone", p.kind, p.id),

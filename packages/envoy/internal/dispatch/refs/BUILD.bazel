@@ -122,6 +122,7 @@ go_test(
         "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
         "refs_grammar_owed_test.go",
+        "refs_result_forms_owed_test.go",
         "refs_store_forms_owed_test.go",
         "refs_test.go",
         "refstest_copies_test.go",

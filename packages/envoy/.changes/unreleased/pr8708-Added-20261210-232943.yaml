@@ -13,6 +13,14 @@ body: |-
   as a `result` node, and the state and settle routes refuse it `409 NODE_STATE_NOT_WRITABLE`,
   naming its kind, its state and the value asked for. Migration
   `20261210232943_check_results_id_text` builds the index those reads find a result's row through.
+
+  During a rolling update, the reference forms drain restores result references that the previous
+  build's document index removes from blocks. The `refs_result_forms_owed` queue keeps that work
+  owed after the previous build settles the older forms queues. Migrations
+  `20261211023000_refs_result_forms_owed` and `20261211023100_refs_forms_result_relay_trigger`
+  create the queue and its relay. The drain takes its own `refs-forms-result` lease so a previous
+  build's `refs-forms-store` pass cannot skip this build's repair. A complete index and document
+  removal clear the new queue in their existing settlement statements.
 time: 2026-12-10T23:29:43Z
 custom:
     Issue: pr8708

@@ -121,6 +121,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261210232943_check_results_id_text": {
 			"check_results": {"ShareUpdateExclusiveLock"},
 		},
+		"20261211023000_refs_result_forms_owed": {},
+		"20261211023100_refs_forms_result_relay_trigger": {
+			"refs_forms_owed": {"ShareRowExclusiveLock"},
+		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},
 		},
