@@ -592,7 +592,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			if scoped {
 				statement = parameters.kinds.statements().meaningScoped
 			}
-			arguments := searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.served.deps.Embedder.Identity())
+			arguments := presentMeaningArguments(t, ctx, fixture.database, parameters, queryVector(), fixture.served.deps.Embedder.Identity())
 			return readStatementAnswer(t, ctx, fixture.database, statement, arguments, nil)
 		}
 		vaultItems := make([]string, 0, len(vault))
@@ -612,34 +612,18 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		}
 	})
 
-	// The rarest-words fallback weighs a query's words by the statistics of the projects the
-	// caller may read: VAULT's counts make grelk common, so bob's five rarest words are the ones a
-	// world without VAULT gives him, and alice's are the ones VAULT's counts give.
-	t.Run("the rarest words", func(t *testing.T) {
-		ctx := context.Background()
-		seedExec(t, held.database, "the term statistics of OPEN and VAULT", `
-			insert into search_term_stats (project_key, lexeme, ndoc)
-			select project_key, (select l.lexeme from unnest(to_tsvector('english', word)) l limit 1), ndoc
-			from (values ('OPEN', 'zarvex', 5), ('OPEN', 'quolmar', 1), ('OPEN', 'fendrik', 1), ('OPEN', 'plosk', 1),
-			             ('OPEN', 'trumvo', 1), ('OPEN', 'grelk', 1), ('VAULT', 'grelk', 100)) as counts(project_key, word, ndoc)`)
-		for _, row := range []struct {
-			login string
-			want  []string
-		}{
-			{"bob", []string{"quolmar", "fendrik", "plosk", "trumvo", "grelk"}},
-			{"alice", []string{"quolmar", "fendrik", "plosk", "trumvo", "zarvex"}},
-		} {
-			viewer, err := access.Resolve(ctx, held.database.Pool, model.BrowserActor(row.login))
-			if err != nil {
-				t.Fatalf("resolve %s: %v", row.login, err)
-			}
-			words, err := held.served.searchRarestWords(ctx, searchParameters{text: "zarvex quolmar fendrik plosk trumvo grelk", viewer: viewer})
-			if err != nil {
-				t.Fatalf("the rarest words for %s: %v", row.login, err)
-			}
-			if !slices.Equal(words, row.want) {
-				t.Errorf("the rarest words for %s are %v, want %v", row.login, words, row.want)
-			}
+	// The BM25 search matches any query word. A word found only in VAULT must not
+	// introduce a result or count for bob, while alice can find both projects.
+	t.Run("any query word", func(t *testing.T) {
+		open := createSearchIssue(t, held.handler, "OPEN", "grelk", "")
+		secret := createSearchIssue(t, held.handler, "VAULT", "zarvex", "")
+		target := "/api/v1/search?q=zarvex+grelk&keywords_only=true"
+		bob, alice := held.search(t, target, "bob"), held.search(t, target, "alice")
+		if !slices.Contains(bob.hits, "issue "+open) || slices.Contains(bob.hits, "issue "+secret) || namesVault(bob.named) {
+			t.Errorf("bob's BM25 answer = %+v; want OPEN's matching issue and no VAULT item", bob)
+		}
+		if !slices.Contains(alice.hits, "issue "+open) || !slices.Contains(alice.hits, "issue "+secret) || alice.total <= bob.total {
+			t.Errorf("alice's BM25 answer = %+v, bob's = %+v; want both issues and a greater total", alice, bob)
 		}
 	})
 
@@ -968,13 +952,13 @@ func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t 
 	}
 	// Words that match nothing leave the answer to the meaning arms.
 	parameters := searchParameters{text: "nonmatchingprojectword", limit: searchMaxLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
-	arguments := searchMeaningQueryArguments(ctx, parameters, queryVector(), held.served.deps.Embedder.Identity())
+	arguments := presentMeaningArguments(t, ctx, held.database, parameters, queryVector(), held.served.deps.Embedder.Identity())
 	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
 		settings := []string{"set local plan_cache_mode = " + mode}
 		seedExec(t, held.database, "label VAULT's crowd", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id like 'VAULT-9%'`)
-		labelled := readStatementAnswer(t, ctx, held.database, searchQueryMeaning, arguments, settings)
+		labelled := readStatementAnswer(t, ctx, held.database, searchKinds(0).statements().meaningEvery, arguments, settings)
 		seedExec(t, held.database, "unlabel VAULT's crowd", `update embeddings set project_key = null where kind = 'issue' and id like 'VAULT-9%'`)
-		unlabelled := readStatementAnswer(t, ctx, held.database, searchQueryMeaning, arguments, settings)
+		unlabelled := readStatementAnswer(t, ctx, held.database, searchKinds(0).statements().meaningEvery, arguments, settings)
 		if !slices.Contains(labelled.items, "issue/OPEN-1") {
 			t.Fatalf("%s: bob reads %v with VAULT's crowd labelled, want issue/OPEN-1 among them, which the comparison needs", mode, labelled.items)
 		}

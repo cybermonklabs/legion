@@ -100,13 +100,13 @@ dispatch_task_form_start_pg() {
     "$pg_bin/initdb" -D "$work/pgdata" -U postgres --auth=trust --no-sync -E UTF8 || return
     pg_started=1
     "$pg_bin/pg_ctl" -D "$work/pgdata" -l "$out/postgres-server.log" -w \
-      -o "-c listen_addresses= -k \"$work/pg-socket\" -c fsync=off -c full_page_writes=off -c synchronous_commit=off" start || return
+      -o "-c listen_addresses= -k \"$work/pg-socket\" -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c pg_textsearch.compress_segments=off" start || return
     local socket
     socket=$(jq -rn --arg path "$work/pg-socket" '$path | @uri')
     export DISPATCH_TEST_DATABASE_URL="postgres://postgres@/postgres?host=$socket&sslmode=disable"
   fi
   dispatch_driver_in_dir "$root/packages/dispatch" bun -e \
-    'import {sqlAt} from "./e2e/psql"; console.log(await sqlAt(process.env.DISPATCH_TEST_DATABASE_URL!, ["select version(); show fsync; show synchronous_commit;"]));'
+    'import {sqlAt} from "./e2e/psql"; console.log(await sqlAt(process.env.DISPATCH_TEST_DATABASE_URL!, ["select version(); show fsync; show synchronous_commit; show pg_textsearch.compress_segments;"]));'
 }
 dispatch_task_form_check install dispatch_driver_in_dir "$root" bun install --frozen-lockfile
 if dispatch_task_form_selected task-form || dispatch_task_form_selected drawing; then

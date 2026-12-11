@@ -173,9 +173,8 @@ func TestStatementTimings(t *testing.T) {
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the eight and eleven main binds (searchQueryArguments). Every one of them is
 	// empty here, so the before and after texts are measured on the same subject.
-	afterSearchArguments := searchQueryArguments(t.Context(), searchParameters{
-		text: word, project: subjects.Project, limit: searchDefaultLimit, viewer: everyProjectViewer,
-	})
+	afterParameters := searchParameters{text: word, project: subjects.Project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	afterSearchArguments := searchQueryArguments(t.Context(), afterParameters)
 	afterSearchMeaningArguments := slices.Concat(afterSearchArguments[:8], meaning, afterSearchArguments[8:])
 	relatedKeywordArguments := slices.Concat(relatedArguments, []any{lexemes, weights})
 	relatedMeaningArguments := slices.Concat(relatedArguments, meaning, []any{lexemes, weights})
@@ -242,23 +241,37 @@ func TestStatementTimings(t *testing.T) {
 		return
 	}
 
-	runner.Pair(t, "searchQuery, keywords only",
+	// A search of the present sends two statements in one transaction:
+	// the bm25 read, over pgx's simple protocol with its values written into its text (readBM25),
+	// and then its statement, which takes the read's answer as arguments. So its side of each pair
+	// is that series (PairSeries), the read first and the statement after it, the statement bound
+	// to the read's answer on this database, read once here (bm25ReadAnswered).
+	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
+	present := searchKinds(0).statements()
+	engine, err := readSearchEngine(context.Background(), database.Pool, afterParameters.text)
+	if err != nil {
+		t.Fatalf("read %q: %v", afterParameters.text, err)
+	}
+	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine)}
+	runner.PairSeries(t, "searchQuery, keywords only",
 		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments},
-		benchtime.Statement{SQL: searchQuery, Args: afterSearchArguments})
+		[]benchtime.Statement{read, {SQL: present.keyword,
+			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchArguments)}})
 	// The before side is main's meaning statement at 497581c7 (mainAt4975SearchQueryMeaningScoped),
 	// written out whole, not the older main's frozen meaning text: this release moved meaning
 	// search to one vector per window and deletes the whole-text rows four of the older main's
 	// five meaning arms read, so that text would measure a statement whose arms find nothing.
 	// The older main's own text still measures the pre-release schema, in the Before branch
 	// above, where the window kinds and the covers column do not exist. Main's text at 497581c7
-	// binds the same ranking and filter parameters and the credential, but no viewer and no
-	// snippet-origin flag or cut.
+	// binds the broadened run's two values beside this release's own, without the viewer or
+	// snippet-origin parameters (mainAt4975Arguments).
 	//
 	// Both sides are the scoped shape: afterSearchMeaningArguments binds the subject's project,
 	// and that is the statement search sends for one (runMeaningSearch, meaningProjectScope).
-	runner.Pair(t, "searchQueryMeaning, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: withoutViewer(searchArgumentsWithoutOrigins(afterSearchMeaningArguments))},
-		benchtime.Statement{SQL: searchQueryMeaningScoped, Args: afterSearchMeaningArguments})
+	runner.PairSeries(t, "searchQueryMeaning, main's at 497581c7",
+		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: mainAt4975Arguments(afterSearchMeaningArguments, true)},
+		[]benchtime.Statement{read, {SQL: present.meaningScoped,
+			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchMeaningArguments)}})
 	// relatedKeywordQuery and relatedMeaningQuery are gated on the document arm they share
 	// rather than on either whole statement. The arm is the piece whose text differs, and it is
 	// a fraction of a second of a statement of about ten, whose other four arms, fusion, page
@@ -304,8 +317,7 @@ func TestStatementTimings(t *testing.T) {
 		benchtime.Statement{SQL: relatedProbeSQL, Args: probeArguments})
 
 	// The newest event, the backlog move and the walk all read the priorities read's live
-	// priorities and their relations, read once here through a pool on the measurement database.
-	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
+	// priorities and their relations, read once here through the pool on the measurement database.
 	ids, keys, priorities := priorityReadSeed(t, database)
 	measurePriorityNewestEvent(t, runner, database, ids, keys, priorities)
 	measureBacklogMoveAndMemberWalk(t, runner, ids, keys, priorities)

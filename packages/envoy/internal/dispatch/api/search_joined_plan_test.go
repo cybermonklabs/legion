@@ -23,9 +23,9 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 	for _, author := range []string{"", "alice"} {
 		for _, mode := range []string{"custom", "generic"} {
 			t.Run("author="+author+"/"+mode, func(t *testing.T) {
-				parameters := searchParameters{text: "wombat", project: fixture.projects[0], author: author, limit: searchDefaultLimit}
+				parameters := searchParameters{text: "wombat", project: fixture.projects[0], author: author, limit: searchDefaultLimit, viewer: everyProjectViewer}
 				statement := parameters.kinds.statements().meaningJoined
-				arguments := searchMeaningQueryArguments(t.Context(), parameters, vectors[0], fixture.embedder.Identity())
+				arguments := presentMeaningArguments(t, ctx, fixture.database, parameters, vectors[0], fixture.embedder.Identity())
 				settings := searchScanSettings(searchMeaningScan, searchStatementBound)
 				var plan json.RawMessage
 				if mode == "generic" {

@@ -62,7 +62,9 @@ Run builds and browser rows in a build Job rather than an issue pod.
   The directory supplies the browser harness's Postgres and the Go checks' private Postgres.
 
 - `DISPATCH_TEST_DATABASE_URL`, when supplied, selects an isolated test server for the Go checks only.
-  Otherwise the driver starts its own Postgres, records its version and durability settings, and stops it before returning.
+  Otherwise the driver starts its own Postgres with `pg_textsearch.compress_segments=off`, as the browser harness does.
+  It records the version, durability settings and segment-compression setting, and stops the server before returning.
+  A database supplied through `DISPATCH_TEST_DATABASE_URL` must also run with `pg_textsearch.compress_segments=off`.
   Supply the DSN through the environment, never a command argument or a shared production database.
 
 - `DISPATCH_TASK_FORM_JOB` labels the task-form records and defaults to the output directory's name.
