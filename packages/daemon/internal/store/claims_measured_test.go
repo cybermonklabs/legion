@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
@@ -183,14 +184,15 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, mar
 // marks agree with it. A statement whose texts changed while its mark did not, a text added
 // beside a statement's own included, and a marked statement with no pair, each fail it.
 //
-// testdata/claims-statements-at-main.txt holds each text of the measurement's original source,
-// b989e76d937d51eca866286031f578c1ac000505, except PausePodHoldsSince, captured at integration
-// base abc7d87cc989. Regenerate the original set with
-// historical walker a68109f6b4d313c483be319289e8779be8dfbdee, its maxCombinations raised from 64
-// to 1024 (main's mergeHistory sends a text in 120 combinations), and `go test ./internal/textcheck/
-// -run '^TestEveryStatementThatReadsClaimsIsInTheInventory$' -args -root=<main's packages/daemon>
-// -dump-statements=<file>`. The current walk refuses main's untyped package string variables,
-// which the linker can set; the historical walker can generate this measurement fixture.
+// testdata/claims-statements-at-main.txt holds the original measurement's texts at
+// b989e76d937d51eca866286031f578c1ac000505, except these texts captured at integration base
+// abc7d87cc989: PausePodHoldsSince, ConfirmPodRelease, PausePodHoldOf, confirmationHolds,
+// readIdleView 4 and recordDecline 1–4. To regenerate the file, first dump the original set with
+// historical walker a68109f6b4d313c483be319289e8779be8dfbdee, with maxCombinations raised from 64
+// to 1024, then replace those named records with a dump from the integration-base checkout. For
+// each dump, run `go test ./internal/textcheck/ -run '^TestEveryStatementThatReadsClaimsIsInTheInventory$'
+// -args -root=<checkout's packages/daemon> -dump-statements=<file>`. The current walk refuses the
+// original source's untyped package string variables; use the historical walker for that dump.
 // Where that walk fails only on claims text read into no statement (claimwalk.UnreadUses), the
 // dump is still written, whole, and logs each unread use. Any other failure writes no file.
 // So the test is evidence for that change's measurement, not a lasting rule: main moves on, and
@@ -429,7 +431,7 @@ func claimsPages(t *testing.T, st *Store) int64 {
 }
 
 // liveReads are the bounded whole reads measured on both seeds. The recent-issues read uses its
-// caller's planner setting; the other reads scope liveReadPageCost to their own statement.
+// caller's planner setting; the other reads scope storetext.LiveReadPageCost to their own statement.
 var liveReads = []string{"internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1",
 	"internal/store Store.ShownClaimsTx 1", "internal/store recordedNames 1", "internal/record Postgres.RecentClaimIssues 1"}
 
@@ -496,7 +498,7 @@ type spreadSeed struct {
 }
 
 // liveReadRow is one live read on the second seed in one plan form: as its store function sent it,
-// with liveReadPageCost, and the same statement with the same values as PostgreSQL plans it alone.
+// with storetext.LiveReadPageCost, and the same statement with the same values as PostgreSQL plans it alone.
 type liveReadRow struct {
 	key         string
 	read, alone pgplan.Measurement
@@ -977,7 +979,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		"the table claims holds %d heap pages, %d of them holding a claim and %d a live claim, and claims_live %d pages. "+
 		"Each read sent through its store function (random_page_cost %s for the scoped live reads), "+
 		"beside the same statement with the same values sent with no planner setting changed:\n\n",
-		spread.counts[0], spread.counts[1], spread.tablePages, spread.claimPages, spread.livePages, spread.indexPages, liveReadPageCost)
+		spread.counts[0], spread.counts[1], spread.tablePages, spread.claimPages, spread.livePages, spread.indexPages, storetext.LiveReadPageCost)
 	table.WriteString("| Read | Plan | Hits function → no setting | Reads function → no setting | Hits + reads function → no setting | Rows read function → no setting | Workers function → no setting | ms function → no setting |\n")
 	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, row := range spread.rows {

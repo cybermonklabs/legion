@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
@@ -423,8 +424,8 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 	}
 }
 
-// The reads of the project's live claims plan with liveReadPageCost and keep it inside the read
-// (liveRead): LiveClaims, in a read-only transaction of its own, sends the setting before its read
+// The reads of the project's live claims plan with storetext.LiveReadPageCost and keep it inside
+// the read (storetext.LiveRead): LiveClaims, in a read-only transaction of its own, sends the setting before its read
 // and leaves the next transaction on its pool's one connection at the random_page_cost that
 // connection had before it; in a transaction that set a random_page_cost of its own, LiveClaimsTx
 // and RecordClaimsTx each send the setting before their read, answer their claims, and leave that
@@ -452,7 +453,7 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	// random_page_cost before they read claims.
 	setFirst := func(what string, mark int) {
 		t.Helper()
-		setting := "set local random_page_cost = " + liveReadPageCost
+		setting := "set local random_page_cost = " + storetext.LiveReadPageCost
 		statements := sent.statements()[mark:]
 		set := slices.Index(statements, setting)
 		read := slices.IndexFunc(statements, func(sql string) bool { return strings.Contains(sql, "from claims c") })
@@ -476,7 +477,7 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	}
 
 	connection := nextTransaction()
-	if connection == liveReadPageCost {
+	if connection == storetext.LiveReadPageCost {
 		t.Fatalf("the server plans with random_page_cost %s, the live reads' own, so no read here can tell the read's setting from it", connection)
 	}
 	mark := len(sent.statements())
