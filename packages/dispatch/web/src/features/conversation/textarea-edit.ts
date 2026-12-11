@@ -11,7 +11,7 @@ export type TextareaEdit =
    *  takes this edit no more than it takes a key. */
   | "refused"
   /** The browser cannot make the edit: the field cannot take focus, `execCommand` is absent,
-   *  or the command declined it. The caller retains its existing state-update path. */
+   *  or the command declined it. The caller then makes its own state write. */
   | "unavailable";
 
 /** Whether `field` takes no typing now: disabled, read-only, or held under `aria-disabled`. An
@@ -237,8 +237,8 @@ function takesFocusedAppend(
  * typing-only prompt or change the baseline of followed blocks. The caller checks the draft's
  * identity before calling.
  *
- * `false` means the box was left alone (`takesFocusedAppend`), and the caller uses its existing
- * state write.
+ * `false` means the box was left alone (`takesFocusedAppend`), and the caller makes its own state
+ * write.
  */
 export function appendInFocusedTextarea(
   field: HTMLTextAreaElement | null,
@@ -279,8 +279,8 @@ export function appendUploadText(
  * React renders, and a second store written beside the edit would reach React first, so React
  * would write the old text back and then the new. The caller checks the draft's identity first.
  *
- * `false` means the box was left alone (`takesFocusedAppend`), and the caller uses its existing
- * state write.
+ * `false` means the box was left alone (`takesFocusedAppend`), and the caller makes its own state
+ * write.
  */
 export function appendAsTypedInFocusedTextarea(
   field: HTMLTextAreaElement | null,
