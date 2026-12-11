@@ -163,19 +163,6 @@ export function treeBefore(tree: MdastNode, path: readonly number[]): MdastNode 
  *  bound. */
 const TYPED_NESTING_BOUND = unsupportedDirectiveReason(":::name{}", maxDirectiveNesting);
 
-/** A node of the tree as the paragraph-line pass walks it. */
-interface WalkedNode {
-  readonly type: string;
-  readonly children?: readonly WalkedNode[];
-  /** A list item's task state: a boolean where it holds a checkbox
-   *  (mdast-util-gfm-task-list-item). */
-  readonly checked?: boolean | null;
-  readonly position?: {
-    readonly start?: { readonly offset?: number };
-    readonly end?: { readonly offset?: number };
-  };
-}
-
 /**
  * The strict reader's refusal of the first typed block's opening, in document order, that stands
  * inside `maxDirectiveNesting` typed blocks anywhere in `tree`, parsed from `file`, as the message
@@ -197,7 +184,7 @@ interface WalkedNode {
  * read.
  */
 export function typedNestingBoundRefusal(
-  tree: WalkedNode,
+  tree: MdastNode,
   file: { toString(): string }
 ): string | undefined {
   const source = lineFeedText(markdownSource(file));
@@ -206,9 +193,9 @@ export function typedNestingBoundRefusal(
     unsupportedDirectiveReason,
     (reason) => reason === TYPED_NESTING_BOUND
   );
-  const ancestors: WalkedNode[] = [];
+  const ancestors: MdastNode[] = [];
   const visit = (
-    node: WalkedNode,
+    node: MdastNode,
     directives: number,
     opensWithCheckbox: boolean
   ): string | undefined => {

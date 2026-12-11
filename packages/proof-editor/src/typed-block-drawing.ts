@@ -12,6 +12,8 @@ export type MdastNode = {
   attributes?: Record<string, string>;
   data?: { directiveLabel?: boolean };
   children?: MdastNode[];
+  /** A list item's task state: a boolean where it holds a checkbox (mdast-util-gfm-task-list-item). */
+  checked?: boolean | null;
   position?: {
     start?: { offset?: number };
     end?: { offset?: number };
