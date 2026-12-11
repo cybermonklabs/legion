@@ -84,6 +84,14 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
+`bun run check:bundle-budget` reads the manifest, source maps and raw JavaScript in `web/dist` after `bun run build:web -- --manifest`.
+Each `bundle-budget <id> <paths> <bytes> of <budget> ok|over` line gives a route's paths, measured bytes and budget from `web/route-budgets.json`.
+The count excludes `index.html` and its static imports, and eager routes count zero.
+A line ending `of none` still gives the measured bytes but fails because the route has no budget.
+The build fails on a route over budget, a budget id with no route, or a lazy page missing from the reachable source maps.
+An empty route list or missing `index.html` prints `UNKNOWN`.
+A pull request that needs a larger budget raises that route's line and shows the budget diff and command output in its body.
+
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
 `tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app
 (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`), the scripts and build

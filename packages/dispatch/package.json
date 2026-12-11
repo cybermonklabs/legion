@@ -13,6 +13,7 @@
     "build:web": "vite build --config web/vite.config.ts",
     "check:classes": "bun web/src/theme/classes-in-build-css.ts",
     "check:asset-sizes": "bun web/src/asset-sizes-in-build.ts",
+    "check:bundle-budget": "bun web/src/bundle-budget-in-build.ts",
     "check:clones": "bun web/scripts/clone-gate.ts",
     "check:programs": "bun scripts/check-programs.ts",
     "census:structure": "bun web/scripts/census/census.ts",

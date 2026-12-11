@@ -79,8 +79,8 @@ jobs:
       # second runs the rest of web/src), each of which holds the script to its four commands first
       # (its BUILD file's _SAME_TEST_SCRIPT), in random order (bunfig.toml; each lane prints its own
       # ` --seed=<n>`, and docs/testing/a-dispatch-unit-test-runs-in-random-order.md says how a
-      # red row is reproduced); and the dashboard's build with its chunk, class and asset-size checks
-      # (scripts/build-checks.sh), on Bazel's own Bun and install.
+      # red row is reproduced); and the dashboard's build with its chunk, route-budget, class and
+      # asset-size checks, in that order (scripts/build-checks.sh), on Bazel's own Bun and install.
       - name: Run the reached dispatch-ui targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
