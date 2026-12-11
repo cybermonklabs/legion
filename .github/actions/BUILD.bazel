@@ -5,12 +5,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The native event check's action file is included in this package's all_files.
-exports_files(
-    ["go-test-events-check/action.yml"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
-)
-
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
 # .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
