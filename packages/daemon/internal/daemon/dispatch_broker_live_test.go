@@ -2399,8 +2399,8 @@ func (r *dispatchBrokerRig) openDocument(name string, credential func(target str
 	return answer
 }
 
-// TestARoleOpensADocumentWithItsOwnToken is dispatch://INFRA-5567's check c-ds-e2e: on the real
-// Dispatch, through the proxy DISPATCH_PROOF_ORIGINS names, the document socket GET /ws/doc/<room>
+// TestARoleOpensADocumentWithItsOwnToken runs against the real Dispatch through the proxy
+// DISPATCH_PROOF_ORIGINS names: the document socket GET /ws/doc/<room>
 // admits a broker-issued token with its DPoP proof, grants it the scope the API grants that token
 // on the document, and refuses every other credential before the upgrade, as JSON naming its
 // process. Each token's upgrade carries what the daemon's own Dispatch client puts on

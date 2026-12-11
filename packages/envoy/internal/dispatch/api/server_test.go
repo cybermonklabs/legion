@@ -2610,11 +2610,10 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 }
 
 // The document socket takes a sign-in or an access token the secrets broker issued under DPoP, and
-// the shared agent token the HTTP API accepts is no credential for it (INFRA-264): the handshake is
+// the shared agent token the HTTP API accepts is no credential for it: the handshake is
 // refused 401 DOC_SOCKET_CREDENTIAL_REFUSED, as JSON, where the same room admits the cookie. A
-// bearer once named its own session in a header the socket read, which made it a second, weaker
-// door into Dispatch. A bearer beside a cookie that resolves is not read at all: the cookie's
-// person is who the connection is.
+// bearer beside a cookie that resolves is not read at all: the cookie's person is who the
+// connection is.
 func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 	t.Parallel()
 	handler, _, cookie, request := newCookieServer(t)

@@ -2271,7 +2271,7 @@ curl -s http://127.0.0.1:<port>/debug/vars | jq .dispatch_rooms
 
 - `room_records`: the room records the document service keeps.
 
-- `connections`: the browsers connected to rooms and the sockets being admitted to one, the count `DISPATCH_MAX_DOC_CONNECTIONS` caps.
+- `connections`: the sockets connected to rooms and those being admitted to one, the count `DISPATCH_MAX_DOC_CONNECTIONS` caps.
 
 - `pending_updates`: the browser updates the rooms' persistence has yet to take.
 

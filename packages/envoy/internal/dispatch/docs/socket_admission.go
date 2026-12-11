@@ -721,8 +721,7 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 // since the credential proved the login, and noted on the access log as a person. Such a person may
 // write wherever the document service's own conditions let the socket write (authorize).
 //
-// The socket no longer takes the deployment's shared agent token with a session named in a header
-// the caller wrote (INFRA-264): the api package refuses that token, and the identity service reads
+// The api package refuses the deployment's shared agent token, and the identity service reads
 // no bearer.
 func (s *Service) requestCaller(r *http.Request) (SocketCaller, error) {
 	if caller, handed := r.Context().Value(socketCallerContextKey{}).(SocketCaller); handed {

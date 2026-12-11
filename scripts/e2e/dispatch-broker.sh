@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The rig of dispatch://INFRA-4425's checks K2, K3 and K4, and of dispatch://INFRA-4799's C2: every
+# The rig of the client and token-renewal checks below, and of the proxy check: every
 # Dispatch client a Legion deployment runs, writing with a token the secrets broker issued, and a
 # tool's reads through `dispatch proxy`, against a real broker, a real Dispatch and the real
 # clients. The driver
@@ -24,7 +24,7 @@
 #     its experiment, its commits and its plan are refused 403 STEP_WRITER and its role holders 403
 #     ROLE_HOLDER_FORBIDDEN, since that token's session is no daemon's, and an upload into another
 #     session's conversation 403 SESSION_SCOPE.
-#   - dispatch://INFRA-5567's c-ds-e2e, TestARoleOpensADocumentWithItsOwnToken: the document socket
+#   - TestARoleOpensADocumentWithItsOwnToken: the document socket
 #     GET /ws/doc/<room>, opened through the proxy with the Authorization and DPoP headers the
 #     daemon's client puts on that upgrade, admits a broker-issued token as the API scopes it. The
 #     daemon's token of its project gets 101 with X-Dispatch-Process on a document of that project,
