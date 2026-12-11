@@ -186,21 +186,25 @@ function changedInside(before: Node, was: number, after: Node, pos: number): boo
  *  that only moves keeps its drawn element untouched. Nothing reads the attribute's value. */
 const hiddenAttrs = { hidden: "until-found", [OUTLINE_HIDDEN_ATTR]: "" };
 
+/** A set's `children`, which prosemirror-view's typings leave out as `@internal`: for each child
+ *  node that holds decorations, its start, its end and the set of the decorations inside it, in
+ *  document order (`buildTree`, `dist/index.js:4561-4580` in prosemirror-view 1.42.3). */
+type DecorationTree = readonly (number | DecorationSet)[];
+
 /** prosemirror-view's own `DecorationSet` constructor, `new DecorationSet(local, children)`
- *  (`dist/index.js:4134` in prosemirror-view 1.42.3), which its typings leave out as
- *  `@internal`. `FoldDecorations` extends it, for the reasons its comment gives. */
+ *  (`dist/index.js:4134`), which its typings leave out as `@internal`. `FoldDecorations` extends
+ *  it, for the reasons its comment gives. */
 const BaseDecorationSet = DecorationSet as unknown as new (
   local: readonly Decoration[],
-  children: readonly never[]
+  children: DecorationTree
 ) => DecorationSet;
 
-/** prosemirror-view's `DecorationSet.eq` (`dist/index.js:4311-4327`), `@internal` and left out of
- *  the typings too: whether two sets hold the same decorations, by position and attributes, at
- *  each level. */
-const decorationSetMethods = DecorationSet.prototype as unknown as {
-  eq(this: DecorationSet, other: DecorationSet): boolean;
-};
-const sameDecorations = decorationSetMethods.eq;
+/** The tree of `set`'s decorations below its own level, its `children`. */
+function treeOf(set: DecorationSet): DecorationTree {
+  // Every set has the field; the typings leave it out as `@internal`.
+  const withTree = set as unknown as { readonly children: DecorationTree };
+  return withTree.children;
+}
 
 /** Document order, as prosemirror-view sorts a set's decorations: by start, then by end. */
 function byPosition(a: Decoration, b: Decoration): number {
@@ -241,9 +245,19 @@ function topLevelBlocks(doc: Node): Map<number, number> {
  *
  * The set is built on prosemirror-view's `@internal` constructor because the view must take it
  * for a `DecorationSet`: `DecorationGroup.from` treats any other member as a group
- * (`dist/index.js:4417-4424`). Its own list, the base set's `local`, is `top`; it has no
- * children, and `nested`, an ordinary set, holds the decorations of deeper blocks, which are few.
- * `add` and `remove` are the base set's, which would leave `nested` out: nothing calls them.
+ * (`dist/index.js:4417-4424`). Its own list, the base set's `local`, is `top`, and its children
+ * are those of `nested`, an ordinary set that holds the decorations of deeper blocks, which are
+ * few. So the base set holds each decoration where prosemirror-view's own set of the same blocks
+ * holds it, and every base method that reads the set sees all of them, `find` and `eq` among
+ * them. The view draws the document again only where its new decorations and its last ones
+ * compare unequal (`NodeViewDesc.matchesNode`, `dist/index.js:1371-1373`), and the empty set it
+ * takes once the last fold opens must not compare equal to a set that hides only deeper blocks.
+ *
+ * `nested.local` is always empty, so its children hold all of it: each decoration of a deeper
+ * block lies strictly inside a top-level block, where `DecorationSet.create` and the nested set's
+ * own `map` put it in that block's child (`buildTree`); `map` moves each one that comes to cover
+ * a whole top-level block into `top`, and the change `mapAround` takes lifts no block to the top
+ * level. `add` and `remove` are the base set's, which answer an ordinary set: nothing calls them.
  */
 class FoldDecorations extends BaseDecorationSet {
   constructor(
@@ -252,7 +266,7 @@ class FoldDecorations extends BaseDecorationSet {
     /** The decorations of the hidden blocks below the top level. */
     readonly nested: DecorationSet
   ) {
-    super(top, []);
+    super(top, treeOf(nested));
   }
 
   /** The base set's answer, in time that does not grow with the top level: the base set's loop
@@ -261,21 +275,6 @@ class FoldDecorations extends BaseDecorationSet {
    *  answers a leaf with the empty set, as the base set does. */
   override forChild(offset: number, node: Node) {
     return this.nested.forChild(offset, node);
-  }
-
-  /** The base set's search of the top level, then the nested set's. */
-  override find(...range: Parameters<DecorationSet["find"]>): Decoration[] {
-    return super.find(...range).concat(this.nested.find(...range));
-  }
-
-  /** Whether `other` is a fold set with the same decorations, on the top level and below it. */
-  eq(other: DecorationSet): boolean {
-    return (
-      other === this ||
-      (other instanceof FoldDecorations &&
-        sameDecorations.call(this, other) &&
-        sameDecorations.call(this.nested, other.nested))
-    );
   }
 
   /** This set through any change, as the base set maps it: each top-level decoration moves as
