@@ -19,12 +19,14 @@ import type { Server } from "bun";
 //
 // The real harness runs against a stand-in kubectl first on its PATH, which records every call and
 // answers for one Job, and a server this file starts, which answers the metadata server's token
-// request (GCE_METADATA_HOST) and Cloud Storage's object reads (STORAGE_EMULATOR_HOST). It exits 1
-// when a row did not hold, and 2 when the logs archive is missing or does not match results.json's
-// digest, when results.json names a failure, another commit or other rows, when the Job failed
-// without complete results, a Job it deletes by name, and when the create's answer never came, a
-// Job it deletes by its run's label. A host without setsid is refused before any Job is created.
-// DISPATCH_BROWSER_ROWS_POLL_SECONDS=1 keeps each of its waits to a second.
+// request (GCE_METADATA_HOST) and Cloud Storage's object reads (STORAGE_EMULATOR_HOST), which the
+// harness makes with no credential. It exits 1 when a row did not hold, and 2 when the logs
+// archive is missing or does not match results.json's digest, when results.json names a failure,
+// another commit or other rows, when the Job failed without complete results, a Job it deletes by
+// name, and when the create's answer never came, a Job it deletes by its run's label. It exits 3
+// when the Job failed at its deadline without complete results, a Job it deletes by name. A host
+// without setsid is refused before any Job is created, and its dry run validates the manifest all
+// the same. DISPATCH_BROWSER_ROWS_POLL_SECONDS=1 keeps each of its waits to a second.
 
 const harness = join(import.meta.dir, "..", "dispatch-browser-rows-job.sh");
 const program = join(import.meta.dir, "dispatch-browser-rows-job.py");
@@ -419,18 +421,12 @@ describe("the harness", () => {
   const logs = `${objectPrefix}/${job}/logs.tar.gz`;
   const archive = "the logs archive of the run";
   const archiveDigest = createHash("sha256").update(archive).digest("hex");
-  // The one row each run is given, as results.json repeats it with its defaults filled in.
-  const listTab = {
-    label: "list-tab",
-    spec: "textarea-list-tab.e2e.ts",
-    project: "chromium",
-    grep: null,
-    client: "head",
-    expect: "pass",
-  };
 
   // What the server answers for each object name; each row sets its own.
   let objects = new Map<string, string>();
+  // Each object read that carried an Authorization header, which a Storage emulator is never sent;
+  // the row that checks it empties it first.
+  let authorizedReads: string[] = [];
   let server: Server<undefined> | undefined;
   beforeAll(() => {
     server = Bun.serve({
@@ -445,10 +441,9 @@ describe("the harness", () => {
         }
         const read = `/storage/v1/b/${bucket}/o/`;
         if (url.pathname.startsWith(read) && url.searchParams.get("alt") === "media") {
-          if (request.headers.get("Authorization") !== `Bearer ${token}`) {
-            return new Response("", { status: 401 });
-          }
-          const body = objects.get(decodeURIComponent(url.pathname.slice(read.length)));
+          const name = decodeURIComponent(url.pathname.slice(read.length));
+          if (request.headers.has("Authorization")) authorizedReads.push(name);
+          const body = objects.get(name);
           return body === undefined ? new Response("", { status: 404 }) : new Response(body);
         }
         return new Response("not found", { status: 404 });
@@ -485,7 +480,7 @@ describe("the harness", () => {
       entries: { head: "index-a1b2c3.js" },
       rows: {
         "list-tab": {
-          ...listTab,
+          ...tested,
           exit: 0,
           held: true,
           totals: [["3", "passed"]],
@@ -505,14 +500,18 @@ describe("the harness", () => {
   }
 
   /**
-   * Starts the harness in DIR with the stand-in kubectl answering CONDITIONS for the Job. With
-   * refuseCreate the stand-in's create answers no name and exits 1. With withoutSetsid the harness
-   * runs on a PATH of the stand-in and links to the programs it runs, setsid left out.
+   * Starts the harness in DIR with the stand-in kubectl answering CONDITIONS for the Job: each true
+   * condition as <type> or <type>:<reason>, which the stand-in prints as kubectl renders the
+   * harness's jsonpath, the reason only where that jsonpath reads one, and empty where CONDITIONS
+   * names none. With refuseCreate the stand-in's create answers no name and exits 1. With
+   * withoutSetsid the harness runs on a PATH of the stand-in and links to the programs it runs,
+   * setsid left out. With dryRun the harness is given --dry-run. The metadata server answers a
+   * token, so a harness that would send one to the Storage emulator has one to send.
    */
   function startHarness(
     dir: string,
     conditions: string,
-    options: { refuseCreate?: boolean; withoutSetsid?: boolean } = {}
+    options: { refuseCreate?: boolean; withoutSetsid?: boolean; dryRun?: boolean } = {}
   ): Started {
     const bin = join(dir, "bin");
     mkdirSync(bin);
@@ -523,7 +522,15 @@ printf '%s\\n' "$*" >> "$FAKE_KUBECTL_CALLS"
 case " $* " in
   *" auth can-i "*) echo yes ;;
   *" create "*) [ -z "$FAKE_KUBECTL_REFUSE_CREATE" ] || exit 1; printf '%s' "$FAKE_KUBECTL_JOB" ;;
-  *" get job $FAKE_KUBECTL_JOB -o "*) printf '%s' "$FAKE_KUBECTL_CONDITIONS" ;;
+  *" get job $FAKE_KUBECTL_JOB -o "*)
+    for condition in $FAKE_KUBECTL_CONDITIONS; do
+      type=\${condition%%:*}
+      case " $* " in
+        *"{.reason}"*) reason=\${condition#"$type"}; printf '%s:%s ' "$type" "\${reason#:}" ;;
+        *) printf '%s ' "$type" ;;
+      esac
+    done
+    ;;
 esac
 `,
       { mode: 0o755 }
@@ -560,6 +567,7 @@ esac
         rows,
         "--out",
         join(dir, "out"),
+        ...(options.dryRun ? ["--dry-run"] : []),
       ],
       {
         env: {
@@ -634,7 +642,7 @@ esac
       objects = new Map([
         [
           results,
-          resultsJson({ rows: { "list-tab": { ...listTab, ...failed } }, verdict: "fail" }),
+          resultsJson({ rows: { "list-tab": { ...tested, ...failed } }, verdict: "fail" }),
         ],
         [logs, archive],
       ]);
@@ -710,7 +718,7 @@ esac
     objects = new Map([
       [
         results,
-        resultsJson({ rows: { "list-tab": { ...listTab, grep: "Tab on a list line", ...held } } }),
+        resultsJson({ rows: { "list-tab": { ...tested, grep: "Tab on a list line", ...held } } }),
       ],
       [logs, archive],
     ]);
@@ -730,6 +738,31 @@ esac
       expect(deletes(dir), out).toEqual([deleteByName]);
     }
   );
+
+  harnessHost.test(
+    "a Job that fails at its deadline without complete results is deleted and the run exits 3",
+    async () => {
+      const dir = scratch();
+      objects = new Map([[results, resultsJson({ complete: false })]]);
+      const conditions = "FailureTarget:DeadlineExceeded Failed:DeadlineExceeded ";
+      const { code, out } = await finished(startHarness(dir, conditions));
+      expect(code, out).toBe(3);
+      expect(out).toContain("the Job reached its deadline and left no complete results");
+      expect(deletes(dir), out).toEqual([deleteByName]);
+    }
+  );
+
+  harnessHost.test("the harness sends the Storage emulator no credential", async () => {
+    const dir = scratch();
+    objects = new Map([
+      [results, resultsJson()],
+      [logs, archive],
+    ]);
+    authorizedReads = [];
+    const { code, out } = await finished(startHarness(dir, "Complete "));
+    expect(code, out).toBe(0);
+    expect(authorizedReads, out).toEqual([]);
+  });
 
   harnessHost.test(
     "a create whose answer never came deletes the Job by the run's label and the run exits 2",
@@ -776,4 +809,20 @@ esac
     expect(out).toContain("dispatch-browser-rows-job: no setsid on PATH");
     expect(calls(dir), out).toEqual([]);
   });
+
+  setsidlessHost.test(
+    "a dry run on a host without setsid validates the manifest and creates no Job",
+    async () => {
+      const dir = scratch();
+      objects = new Map();
+      const { code, out } = await finished(
+        startHarness(dir, "", { withoutSetsid: true, dryRun: true })
+      );
+      expect(code, out).toBe(0);
+      expect(calls(dir), out).toEqual([
+        `-n ${namespace} auth can-i create jobs`,
+        `-n ${namespace} create --dry-run=server -f ${join(dir, "out", "job.json")}`,
+      ]);
+    }
+  );
 });

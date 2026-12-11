@@ -28,9 +28,9 @@ reads comes from the environment the harness sets:
 It writes <prefix>/<job>/results.json after every step and once more at its end, with
 `complete: true`, and <prefix>/<job>/logs.tar.gz with every step's log. Its last line on stdout is
 `JOB-RESULT pass` or `JOB-RESULT fail`. It exits 0 once it reached a verdict, pass or fail, and
-published its logs, so the Job does not start another attempt to reach the same verdict, and 1
-when it reached none or its logs could not be published; results.json then carries `failure` and
-no `verdict`.
+published its logs, so the Job completes, and 1 when it reached none or its logs could not be
+published, on which the Job's pod failure policy fails the Job; results.json then carries
+`failure` and no `verdict`.
 
 It writes Cloud Storage at https://storage.googleapis.com, with the token the metadata server
 gives the Job's pod (at GCE_METADATA_HOST where that is set). Its run is under

@@ -26,8 +26,9 @@
 # with the token of the pod that runs it, so both identities must reach the bucket. Both read the
 # metadata server at GCE_METADATA_HOST where that is set. This harness reads Cloud Storage at
 # STORAGE_EMULATOR_HOST where it is set, the variable Google's own clients read for a Storage
-# emulator, as lib/dispatch-browser-rows-job.test.ts sets it; the manifest gives the Job no such
-# variable, so the program writes to https://storage.googleapis.com.
+# emulator, as lib/dispatch-browser-rows-job.test.ts sets it, and sends the emulator no token, as
+# those clients send it no credential; the manifest gives the Job no such variable, so the program
+# writes to https://storage.googleapis.com.
 #
 # Inputs. Every value private to a deployment is an input and never a literal here: this
 # repository is public, and its deployment's namespace, credentials, compute class, bucket and the
@@ -77,7 +78,8 @@
 #   --print-rows                    print the default row list and exit.
 #   --dry-run                       render the manifest, validate it with kubectl (the namespace's
 #                                   admission where this credential may create a Job, else
-#                                   kubectl's own schema), create nothing, and exit.
+#                                   kubectl's own schema), create nothing, and exit; it needs no
+#                                   setsid.
 #
 # DISPATCH_BROWSER_ROWS_POLL_SECONDS, in the environment, sets how often the wait reads the Job and
 # its results (default 30).
@@ -99,14 +101,20 @@
 #      `verdict: fail`, and each row's `held`, `exit`, `totals` and `failed_tests` say which.
 #   2  the harness could not run or the Job proved nothing: a usage error, a missing input, no
 #      Kubernetes credential or a namespace that refuses the Job, results that could not be read,
-#      a Job that failed without complete results, results.json that names a `failure` or a
-#      non-zero `exit`, a logs archive that could not be read or does not match results.json's
-#      digest, or results.json whose commit, merge_with or rows are not this run's inputs.
-#      Nothing is proved either way.
-#   3  the Job reached no verdict inside its deadline. Nothing is proved either way.
+#      a Job that failed short of its deadline without complete results, results.json that names
+#      a `failure` or a non-zero `exit`, a logs archive that could not be read or does not match
+#      results.json's digest, or results.json whose commit, merge_with or rows are not this run's
+#      inputs. Nothing is proved either way.
+#   3  the Job reached no verdict inside its deadline: it failed at its activeDeadlineSeconds
+#      without complete results, or it had not ended when the wait passed that deadline and the
+#      time a Job may wait to start. Nothing is proved either way.
 #
 # Read the verdict from results.json and never from the Job's phase: the program exits 0 on a
-# failed verdict as well, so the Job does not start another attempt to reach the same one.
+# failed verdict as well, and the Job completes. On any other exit of the program the pod failure
+# policy fails the Job, and no attempt follows. A pod that a disruption ended (its DisruptionTarget
+# condition), or that failed before the program exited, counts toward backoffLimit 2 instead, and
+# the Job starts another attempt, which runs the program from its start under the same Job name
+# and so writes the same objects.
 #
 # This script is synchronous and runs for as long as the Job does, an hour and more for the default
 # rows. Its clean-up is an EXIT trap set before the create: on every exit that read no complete
@@ -314,7 +322,6 @@ if [ -n "$node_selector" ]; then
 fi
 
 command -v kubectl > /dev/null 2>&1 || refuse "no kubectl on PATH"
-command -v setsid > /dev/null 2>&1 || refuse "no setsid on PATH: the clean-up runs each kubectl under setsid -w, in a session of its own"
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 program=$here/lib/dispatch-browser-rows-job.py
 [ -r "$program" ] || refuse "the program is not at $program; it is part of this recipe"
@@ -468,23 +475,31 @@ if [ "$dry_run" = 1 ]; then
   exit 0
 fi
 
-# gcs_get <object> <file>: one object of the bucket, read with this pod's own token. Exit 0 when it
-# was read, 4 when it does not exist yet, 1 on any other failure.
+# Checked here and not above: a dry run creates no Job, so it has no clean-up and needs no setsid.
+command -v setsid > /dev/null 2>&1 || refuse "no setsid on PATH: the clean-up runs each kubectl under setsid -w, in a session of its own"
+
+# gcs_get <object> <file>: one object of the bucket, read with this pod's own token, or with no
+# credential from an emulator at STORAGE_EMULATOR_HOST, as Google's own clients read one. Exit 0
+# when it was read, 4 when it does not exist yet, 1 on any other failure.
 gcs_get() {
   python3 - "$bucket" "$1" "$2" << 'PYTHON'
 import json, os, sys, urllib.error, urllib.parse, urllib.request
 
 bucket, name, target = sys.argv[1], sys.argv[2], sys.argv[3]
-metadata = 'http://' + os.environ.get('GCE_METADATA_HOST', 'metadata.google.internal')
-request = urllib.request.Request(metadata + '/computeMetadata/v1/instance/service-accounts/default/token',
-                                 headers={'Metadata-Flavor': 'Google'})
-with urllib.request.urlopen(request, timeout=20) as response:
-    token = json.load(response)['access_token']
-storage = os.environ.get('STORAGE_EMULATOR_HOST') or 'https://storage.googleapis.com'
-storage = (storage if '://' in storage else 'http://' + storage).rstrip('/')
-url = storage + '/storage/v1/b/' + bucket + '/o/' + urllib.parse.quote(name, safe='') + '?alt=media'
+emulator = os.environ.get('STORAGE_EMULATOR_HOST')
+headers = {}
+if emulator:
+    storage = emulator if '://' in emulator else 'http://' + emulator
+else:
+    metadata = 'http://' + os.environ.get('GCE_METADATA_HOST', 'metadata.google.internal')
+    request = urllib.request.Request(metadata + '/computeMetadata/v1/instance/service-accounts/default/token',
+                                     headers={'Metadata-Flavor': 'Google'})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        headers['Authorization'] = 'Bearer ' + json.load(response)['access_token']
+    storage = 'https://storage.googleapis.com'
+url = storage.rstrip('/') + '/storage/v1/b/' + bucket + '/o/' + urllib.parse.quote(name, safe='') + '?alt=media'
 try:
-    with urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token}), timeout=300) as response:
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=300) as response:
         data = response.read()
 except urllib.error.HTTPError as error:
     sys.exit(4 if error.code == 404 else 1)
@@ -552,17 +567,27 @@ complete_results() {
 }
 
 wait_until=$((SECONDS + deadline + pod_wait))
-status=""
+conditions=""
 while :; do
   if complete_results; then break; fi
-  status=$(kubectl -n "$namespace" get job "$workload" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}' 2> /dev/null || true)
-  case " $status " in
-    *" Failed "*)
+  # Each true condition as <type>:<reason>, since the type alone does not tell a Job that reached
+  # its deadline from one that failed short of it: a Job past its activeDeadlineSeconds becomes
+  # `type: Failed` with `reason: DeadlineExceeded` (JobReasonDeadlineExceeded in k8s.io/api/batch/v1;
+  # https://kubernetes.io/docs/concepts/workloads/controllers/job/#job-termination-and-cleanup).
+  conditions=$(kubectl -n "$namespace" get job "$workload" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}:{.reason} {end}' 2> /dev/null || true)
+  case " $conditions " in
+    *" Failed:"*)
       # The Job failed with no complete results: read them once more, since the last write and
       # the condition can cross.
       sleep "$poll"
       if complete_results; then break; fi
-      echo "the Job failed and left no complete results: $status"
+      case " $conditions " in
+        *" Failed:DeadlineExceeded "*)
+          echo "the Job reached its deadline and left no complete results: $conditions"
+          exit 3
+          ;;
+      esac
+      echo "the Job failed and left no complete results: $conditions"
       exit 2
       ;;
   esac
@@ -580,54 +605,52 @@ if ! gcs_get "${object_prefix%/}/$workload/logs.tar.gz" "$logs_archive"; then
 fi
 
 echo "======== the verdict ($results)"
-python3 - "$results" << 'PYTHON' || exit 2
-import json, sys
-
-results = json.load(open(sys.argv[1]))
-print('tested:  %s (tree %s), %s merged with %s' % (results.get('tested_commit'), results.get('tested_tree'), results.get('commit'), results.get('merge_with') or 'nothing'))
-print('clients: %s' % json.dumps(results.get('entries')))
-for label, row in results.get('rows', {}).items():
-    print('%-28s exit=%-3s expect=%-4s held=%-5s %s' % (label, row['exit'], row['expect'], str(row['held']).lower(), ' '.join(count + ' ' + kind for count, kind in row['totals'])))
-    for title in row.get('failed_tests', []):
-        print('    failed: ' + title)
-if results.get('failure'):
-    print('failure: ' + results['failure'])
-print('verdict: %s' % results.get('verdict', 'none'))
-PYTHON
-
-# A verdict counts only when the Job ran to its end and published its logs, and ran this run's
-# inputs: results.json names no failure and exit 0, logs.tar.gz is the archive whose digest it
-# names, and its commit, merge_with and rows are this harness's own, the rows as the manifest
-# carries them with their defaults filled in. Anything else proved nothing.
-python3 - "$results" "$manifest" "$commit" "$merge_with" "$logs_archive" << 'PYTHON' || exit 2
+# One read of results.json prints the verdict and checks it. A verdict counts only when the Job ran
+# to its end and published its logs, and ran this run's inputs: results.json names no failure and
+# exit 0, logs.tar.gz is the archive whose digest it names, and its commit, merge_with and rows are
+# this harness's own, the rows as the manifest carries them with their defaults filled in. Anything
+# else proved nothing, and so does results.json the program cannot read: it exits 2 then, never the
+# 1 of a row that did not hold.
+verdict_exit=0
+python3 - "$results" "$manifest" "$commit" "$merge_with" "$logs_archive" << 'PYTHON' || verdict_exit=$?
 import hashlib, json, sys
 
 results_file, manifest, commit, merge_with, logs_archive = sys.argv[1:6]
-results = json.load(open(results_file))
-container = json.load(open(manifest))['spec']['template']['spec']['containers'][0]
-rows = json.loads(next(item['value'] for item in container['env'] if item['name'] == 'DBR_ROWS'))
-problems = []
-if results.get('failure') or results.get('exit') != 0:
-    problems.append('the Job reached no verdict: exit %s, failure: %s' % (results.get('exit'), results.get('failure') or 'none'))
-if not logs_archive:
-    problems.append('the logs archive could not be read')
-elif hashlib.sha256(open(logs_archive, 'rb').read()).hexdigest() != (results.get('artifact') or {}).get('sha256'):
-    problems.append("the logs archive does not match results.json's artifact.sha256")
-if results.get('commit') != commit or (results.get('merge_with') or '') != merge_with:
-    problems.append("results.json is of %s merged with %s, not of this run's %s merged with %s"
-                    % (results.get('commit'), results.get('merge_with') or 'nothing', commit, merge_with or 'nothing'))
-found = results.get('rows') or {}
-if list(found) != [row['label'] for row in rows] or any(
-        not isinstance(found[row['label']], dict) or any(found[row['label']].get(key) != value for key, value in row.items())
-        for row in rows):
-    problems.append("results.json's rows are not this run's rows")
-for problem in problems:
-    print('not proved: ' + problem)
-sys.exit(1 if problems else 0)
-PYTHON
+try:
+    results = json.load(open(results_file))
+    print('tested:  %s (tree %s), %s merged with %s' % (results.get('tested_commit'), results.get('tested_tree'), results.get('commit'), results.get('merge_with') or 'nothing'))
+    print('clients: %s' % json.dumps(results.get('entries')))
+    for label, row in results.get('rows', {}).items():
+        print('%-28s exit=%-3s expect=%-4s held=%-5s %s' % (label, row['exit'], row['expect'], str(row['held']).lower(), ' '.join(count + ' ' + kind for count, kind in row['totals'])))
+        for title in row.get('failed_tests', []):
+            print('    failed: ' + title)
+    if results.get('failure'):
+        print('failure: ' + results['failure'])
+    print('verdict: %s' % results.get('verdict', 'none'))
 
-case "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("verdict", ""))' "$results")" in
-  pass) exit 0 ;;
-  fail) exit 1 ;;
-  *) exit 2 ;;
-esac
+    container = json.load(open(manifest))['spec']['template']['spec']['containers'][0]
+    rows = json.loads(next(item['value'] for item in container['env'] if item['name'] == 'DBR_ROWS'))
+    problems = []
+    if results.get('failure') or results.get('exit') != 0:
+        problems.append('the Job reached no verdict: exit %s, failure: %s' % (results.get('exit'), results.get('failure') or 'none'))
+    if not logs_archive:
+        problems.append('the logs archive could not be read')
+    elif hashlib.sha256(open(logs_archive, 'rb').read()).hexdigest() != (results.get('artifact') or {}).get('sha256'):
+        problems.append("the logs archive does not match results.json's artifact.sha256")
+    if results.get('commit') != commit or (results.get('merge_with') or '') != merge_with:
+        problems.append("results.json is of %s merged with %s, not of this run's %s merged with %s"
+                        % (results.get('commit'), results.get('merge_with') or 'nothing', commit, merge_with or 'nothing'))
+    found = results.get('rows') or {}
+    if list(found) != [row['label'] for row in rows] or any(
+            not isinstance(found[row['label']], dict) or any(found[row['label']].get(key) != value for key, value in row.items())
+            for row in rows):
+        problems.append("results.json's rows are not this run's rows")
+    for problem in problems:
+        print('not proved: ' + problem)
+    code = 2 if problems else {'pass': 0, 'fail': 1}.get(results.get('verdict'), 2)
+except Exception as error:
+    print('not proved: the results could not be read: %s' % error)
+    code = 2
+sys.exit(code)
+PYTHON
+exit "$verdict_exit"
