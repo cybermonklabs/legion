@@ -1,6 +1,6 @@
 // Rewrites a checkout's packages/dispatch/web/src/features/margin/card-stack.ts so that each
 // card-stack pass records its time, for the timed dashboard the build Job builds for this
-// measurement alone (job-build.sh puts the file back and checks its digest after that build).
+// measurement alone.
 // Each pass pushes {kind, ms, nested} onto window.__cardStackWork:
 //   kind    "commit" (the pass after a React commit), "report" (the pass at a placement report) or
 //           "card-resize" (the stack's own ResizeObserver callback, which can run a commit pass

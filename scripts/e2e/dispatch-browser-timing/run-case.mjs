@@ -1,20 +1,22 @@
 // Runs one named browser case of the checkout under $T/src against one build's dashboard, in a
 // fresh database and a fresh stack (`e2e/harness-up.ts` with one stack), with one worker and no
 // retry. Usage:
-//   bun run-case.mjs <out.json> <side> <spec> <grep> [ENV=value ...]
-// side names the dashboard $T/builds/dist-<side>; the case's log goes to $T/logs. The case runs in
-// the project PROJECT names (default chromium-alone). A completed case appends
-// {side, spec, grep, env, at, exit, obs[], log} to out.json, where obs holds each `OBS ` line the
-// case printed.
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+//   bun run-case.mjs <out.json> <side> <spec> <grep> [project]
+// side names the dashboard $T/builds/dist-<side>; project is the Playwright project (default
+// chromium-alone). The case's log goes to $T/logs/<label>.log and its Playwright output to
+// $T/results/<label>, without the second copy of each attached profile that Playwright keeps under
+// attachments/. A completed case appends {side, spec, grep, project, at, exit, obs[], log, results}
+// to out.json, where obs holds each `OBS ` line the case printed and results is <label>.
+import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 const T = process.env.T;
 const root = `${T}/src`;
 const cwd = `${root}/packages/dispatch`;
-const [out, side, spec, grep, ...pairs] = process.argv.slice(2);
+const [out, side, spec, grep, projectArgument] = process.argv.slice(2);
 if (!T || !out || !side || !spec || !grep)
   throw new Error("T, out, side, spec and grep are required");
-const extra = Object.fromEntries(pairs.map((pair) => pair.split(/=(.*)/s).slice(0, 2)));
+const project = projectArgument || "chromium-alone";
 const clean = { ...process.env };
 for (const key of [
   "IN_VIEW_AUDIT",
@@ -70,6 +72,18 @@ async function stop() {
       if (dropped.code !== 0) throw new Error(`Cannot drop ${name}: ${dropped.text}`);
     }
   }
+}
+/** Copies the case's Playwright output to $T/results/<label>, less attachments/ profile copies. */
+async function keepResults(label) {
+  const dest = join(T, "results", label);
+  await mkdir(dest, { recursive: true });
+  await cp(join(cwd, "e2e", "test-results"), dest, {
+    recursive: true,
+    filter: (path) => !(path.includes("/attachments/") && path.endsWith(".cpuprofile")),
+  }).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  return (await readdir(dest)).length > 0 ? label : null;
 }
 for (const signal of ["SIGINT", "SIGTERM"])
   process.on(signal, () => {
@@ -131,7 +145,6 @@ try {
       /* drain */
     }
   })();
-  const project = extra.PROJECT ?? "chromium-alone";
   const run = await command(
     [
       "bunx",
@@ -147,14 +160,15 @@ try {
       "-g",
       grep,
     ],
-    { ...clean, ...exports, ...extra }
+    { ...clean, ...exports }
   );
   await writeFile(
     `${T}/logs/${label}.log`,
-    `Side: ${side}\nSpec: ${spec}\nGrep: ${grep}\nEnv: ${JSON.stringify(extra)}\nStarted: ${at}\nExit: ${run.code}\n${run.text}`
+    `Side: ${side}\nSpec: ${spec}\nGrep: ${grep}\nProject: ${project}\nStarted: ${at}\nExit: ${run.code}\n${run.text}`
   );
   const obs = run.text.split("\n").filter((line) => line.startsWith("OBS "));
-  result = { side, spec, grep, env: extra, at, exit: run.code, obs, log: `${label}.log` };
+  const results = await keepResults(label);
+  result = { side, spec, grep, project, at, exit: run.code, obs, log: `${label}.log`, results };
 } finally {
   await stop();
 }

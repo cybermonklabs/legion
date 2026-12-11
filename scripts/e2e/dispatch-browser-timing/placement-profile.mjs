@@ -1,27 +1,31 @@
 // For each CPU profile of one remote character, the main-thread time of the margin's placement
 // work: every sample whose stack holds a frame that maps, through the dashboard's source maps, into
-// a placement region, counted once. The regions:
-//   web/src/features/doc/block-places.ts       the whole file
-//   web/src/features/margin/card-stack.ts      the whole file (the card stacks' passes)
-//   web/src/features/doc/marks.ts              the bodies of markPlacements, blockOffsets and
-//                                              blockPlacements
-//   web/src/features/doc/ProofDocument.tsx     the bodies of publish and publishPlacements
-// The dashboard's maps carry no source text, so the bodies are read from <sources>, the build
-// Job's copy of those two files from the commit the dashboard was built from. A frame's position is
-// where its function starts, so a region holds a function's own frames and those of each closure
-// written inside it. The answer also names the outermost placement function of each such sample
-// with the source line it maps to, and apart from that the card-stack time: every sample with a
-// card-stack.ts frame, by its innermost card-stack function, and whether it ran under another
-// region (the report's pass) or on its own (the commit's pass, the stack's ResizeObserver). It
-// prints one JSON object, with the regions it found.
-//   T=<run directory> bun placement-profile.mjs <dist> <sources> <profile>...
+// a placement region, counted once. The regions, as paths under `packages/dispatch/web/src`:
+//   features/doc/block-places.ts       the whole file
+//   features/margin/card-stack.ts      the whole file (the card stacks' passes)
+//   features/doc/marks.ts              the bodies of markPlacements, blockOffsets and blockPlacements
+//   features/doc/ProofDocument.tsx     the bodies of publish and publishPlacements
+// The dashboard's maps carry no source text, so the bodies are read from <web-src>, the build Job's
+// copy of `packages/dispatch/web/src` from the commit the dashboard was built from. A frame's
+// position is where its function starts, so a region holds a function's own frames and those of
+// each closure written inside it. The answer also names the outermost placement function of each
+// such sample with the source line it maps to, and apart from that the card-stack time: every sample
+// with a card-stack.ts frame, by its innermost card-stack function, and whether it ran under another
+// region (the report's pass) or on its own (the commit's pass, the stack's ResizeObserver).
+// It prints one JSON object, with the regions it found, `missingRegions` (each file above that is
+// not in <web-src>, and each name that no declaration in its file matches), `mappedFrames` (the
+// distinct script frames a map placed in a source) and `unmappedScripts` (the scripts with no map).
+// analyze.mjs gives no profiled verdict when a region is missing, no frame mapped or no sample fell
+// in a region.
+//   T=<run directory> bun placement-profile.mjs <dist> <web-src> <profile>...
 // It reads @jridgewell/trace-mapping from the install under $T/src.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { median } from "./stats.mjs";
 
-const [dist, sources, ...profiles] = process.argv.slice(2);
-if (!dist || !sources || profiles.length === 0)
-  throw new Error("usage: placement-profile.mjs <dist> <sources> <profile>...");
+const [dist, webSrc, ...profiles] = process.argv.slice(2);
+if (!dist || !webSrc || profiles.length === 0)
+  throw new Error("usage: placement-profile.mjs <dist> <web-src> <profile>...");
 const store = `${process.env.T}/src/node_modules/.bun`;
 const traceDir = readdirSync(store)
   .filter((name) => name.startsWith("@jridgewell+trace-mapping@"))
@@ -32,10 +36,10 @@ const { TraceMap, originalPositionFor } = await import(
   `${store}/${traceDir}/node_modules/@jridgewell/trace-mapping/dist/trace-mapping.mjs`
 );
 
-const WHOLE = [/features\/doc\/block-places\.ts$/, /features\/margin\/card-stack\.ts$/];
+const WHOLE = ["features/doc/block-places.ts", "features/margin/card-stack.ts"];
 const FUNCTIONS = [
-  [/features\/doc\/marks\.ts$/, ["markPlacements", "blockOffsets", "blockPlacements"]],
-  [/features\/doc\/ProofDocument\.tsx$/, ["publish", "publishPlacements"]],
+  ["features/doc/marks.ts", ["markPlacements", "blockOffsets", "blockPlacements"]],
+  ["features/doc/ProofDocument.tsx", ["publish", "publishPlacements"]],
 ];
 
 /** The line after which the braces of the declaration starting at `from` close, 1-based: braces
@@ -111,8 +115,33 @@ function functionRegions(content, names) {
   return regions;
 }
 
+/** Each region file's regions, by its path under web/src: "whole", or a list of [name, first line,
+ *  last line]. `missingRegions` names each file and each function of the lists that is not there. */
+const regions = new Map();
+const missingRegions = [];
+for (const path of WHOLE) {
+  if (existsSync(join(webSrc, path))) regions.set(path, "whole");
+  else missingRegions.push(`${path} (the file)`);
+}
+for (const [path, names] of FUNCTIONS) {
+  const file = join(webSrc, path);
+  if (!existsSync(file)) {
+    missingRegions.push(`${path} (the file)`);
+    continue;
+  }
+  const found = functionRegions(readFileSync(file, "utf8"), names);
+  for (const name of names)
+    if (!found.some(([n]) => n === name)) missingRegions.push(`${path} ${name}`);
+  regions.set(path, found);
+}
+/** The regions of one mapped source, matched by its path under web/src, or null. */
+function regionsOf(source) {
+  if (source.includes("node_modules")) return null;
+  for (const [path, found] of regions) if (source.endsWith(`src/${path}`)) return found;
+  return null;
+}
+
 const maps = new Map();
-const regionsBySource = new Map();
 function mapFor(url) {
   const file = basename(new URL(url).pathname);
   if (maps.has(file)) return maps.get(file);
@@ -127,35 +156,25 @@ function mapFor(url) {
   maps.set(file, map);
   return map;
 }
-/** The regions of one mapped source: "whole", a list of [name, first, last], or null. */
-function regionsOf(source) {
-  if (regionsBySource.has(source)) return regionsBySource.get(source);
-  let answer = null;
-  if (WHOLE.some((pattern) => pattern.test(source))) answer = "whole";
-  for (const [pattern, names] of FUNCTIONS) {
-    if (!pattern.test(source)) continue;
-    const path = join(sources, source.slice(Math.max(0, source.indexOf("packages/dispatch/"))));
-    if (!existsSync(path)) throw new Error(`${sources} holds no copy of ${source}`);
-    answer = functionRegions(readFileSync(path, "utf8"), names);
-  }
-  regionsBySource.set(source, answer);
-  return answer;
-}
 const frameCache = new Map();
+const mappedFrames = new Set();
+const unmappedScripts = new Set();
 function placementOf(frame) {
   const key = `${frame.url}:${frame.lineNumber}:${frame.columnNumber}:${frame.functionName}`;
   if (frameCache.has(key)) return frameCache.get(key);
   let answer = null;
-  const map = frame.url?.startsWith("http") ? mapFor(frame.url) : null;
+  const script = frame.url?.startsWith("http") ? frame.url : null;
+  const map = script ? mapFor(script) : null;
+  if (script && map === null) unmappedScripts.add(basename(new URL(script).pathname));
   const pos = map
     ? originalPositionFor(map, { line: frame.lineNumber + 1, column: frame.columnNumber })
     : null;
   if (pos?.source) {
-    const regions = regionsOf(pos.source);
+    mappedFrames.add(key);
+    const found = regionsOf(pos.source);
     const inside =
-      regions === "whole" ||
-      (Array.isArray(regions) &&
-        regions.some(([, from, to]) => pos.line >= from && pos.line <= to));
+      found === "whole" ||
+      (Array.isArray(found) && found.some(([, from, to]) => pos.line >= from && pos.line <= to));
     if (inside)
       answer = `${pos.source.split("/").pop()}:${pos.line} ${pos.name ?? frame.functionName ?? "?"}`;
   }
@@ -163,10 +182,6 @@ function placementOf(frame) {
   return answer;
 }
 
-const median = (xs) => {
-  const s = [...xs].sort((a, b) => a - b);
-  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
-};
 const rows = [];
 for (const path of profiles) {
   const profile = JSON.parse(readFileSync(path, "utf8"));
@@ -228,7 +243,10 @@ console.log(
       functions: sum((r) => r.outermost),
       cardStackMedianMs: median(rows.map((r) => r.cardStackMs)),
       cardStackFunctions: sum((r) => r.card),
-      regions: Object.fromEntries([...regionsBySource].filter(([, regions]) => regions !== null)),
+      regions: Object.fromEntries(regions),
+      missingRegions,
+      mappedFrames: mappedFrames.size,
+      unmappedScripts: [...unmappedScripts].sort(),
       rows: rows.map(({ profile, busyMs, placementMs, cardStackMs }) => ({
         profile,
         busyMs,

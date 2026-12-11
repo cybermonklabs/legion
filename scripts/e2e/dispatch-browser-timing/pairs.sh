@@ -19,8 +19,7 @@ for p in $(seq 0 11); do
           echo "CASE FAILED pair=$p mode=$i side=$s"
       done
     done
-    if [ -f "pairs-$p.json" ] && [ "$(jq length "pairs-$p.json")" = 4 ] &&
-      [ "$(jq '[.[] | select(.exit != 0)] | length' "pairs-$p.json")" = 0 ]; then
+    if jq -e 'length == 4 and all(.[]; .exit == 0)' "pairs-$p.json" > /dev/null 2>&1; then
       break
     fi
     # The third attempt stays as pairs-<p>.json, so its readings and failures reach the analysis.

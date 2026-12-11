@@ -12,6 +12,7 @@ import { createIssue, createProject } from "./api";
 import { bigDocument, FIRST, LAST, TYPED } from "./big-document";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { frameAndTask } from "./focus";
+import { median } from "./shard-split";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -136,13 +137,10 @@ async function timeCharacters(
 }
 
 function summary(perChar: PerChar[]) {
-  const totals = perChar.map((c) => c.total).sort((a, b) => a - b);
-  const middle = totals.length / 2;
-  const median =
-    totals.length % 2 ? totals[Math.floor(middle)] : (totals[middle - 1] + totals[middle]) / 2;
+  const totals = perChar.map((c) => c.total);
   return {
-    medianMs: median,
-    maxMs: totals.at(-1),
+    medianMs: median(totals),
+    maxMs: Math.max(...totals),
     meanMs: totals.reduce((a, b) => a + b, 0) / totals.length,
     perChar,
   };
@@ -167,9 +165,13 @@ for (const mode of ["caret", "select-all"] as const) {
       await settleFrames(page);
       const perChar = await timeCharacters(page, other, (typed) => `${LAST}${typed}`);
       console.log(`OBS timed.${mode} ${JSON.stringify(summary(perChar))}`);
+      // A build whose observer and frame callbacks no longer match the source text above would be
+      // timed as its card-stack passes alone, so each character must have timed one of them.
       expect(
-        perChar.every((c) => c.total > 0),
-        "each character's placement work was timed"
+        perChar.every((c) =>
+          Object.keys(c.kinds).some((kind) => /^(resize|mutation|frame-)/.test(kind))
+        ),
+        "each character timed an observer or frame callback of the placement work"
       ).toBe(true);
     } finally {
       await bob.close();

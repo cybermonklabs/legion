@@ -19,6 +19,7 @@
 //   node analyze.mjs <run directory>
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { spread } from "./stats.mjs";
 
 const run = process.argv[2];
 if (!run) {
@@ -43,21 +44,6 @@ function obs(row, pattern) {
     .map((line) => /^OBS (\S+) (.*)$/.exec(line))
     .filter((m) => m && pattern.test(m[1]));
   return found.length === 1 ? JSON.parse(found[0][2]) : undefined;
-}
-const median = (xs) => {
-  const s = [...xs].sort((a, b) => a - b);
-  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
-};
-/** Quartiles by the exclusive method, as Python's statistics.quantiles(n=4) gives them. */
-function spread(xs) {
-  const s = [...xs].sort((a, b) => a - b);
-  const m = s.length + 1;
-  const q = [1, 2, 3].map((i) => {
-    const j = Math.floor((i * m) / 4);
-    const delta = i * m - j * 4;
-    return (s[j - 1] * (4 - delta) + s[j] * delta) / 4;
-  });
-  return { median: median(s), min: s[0], q1: q[0], q3: q[2], max: s.at(-1), n: s.length };
 }
 const row = (rows, side, grep) => {
   const found = rows.filter((r) => r.side === side && r.grep === grep);
@@ -115,14 +101,11 @@ selection.auditPasses =
 
 // Block places.
 const places = read("places.json");
-const results = existsSync(join(run, "results")) ? readdirSync(join(run, "results")).sort() : [];
 const blockPlaces = { profile: {}, timed: {} };
 for (const mode of ["caret", "select-all"]) {
   const profiled = row(places, "fixed", `placement cost ${mode} 1804$`);
-  // seq.sh names a case's results <UTC time>-<side>-<grep, each other character an underscore>.
-  const name = new RegExp(`-fixed-placement_cost_${mode.replace("-", "_")}_1804_+$`);
-  const dir = results.filter((d) => name.test(d)).at(-1);
-  const attribution = dir && join(run, "results", dir, "placement-attribution.json");
+  const attribution =
+    profiled?.results && join(run, "results", profiled.results, "placement-attribution.json");
   const attributed = Boolean(attribution) && existsSync(attribution);
   if (profiled?.exit !== 0 || !attributed) {
     missing.push(
@@ -130,8 +113,13 @@ for (const mode of ["caret", "select-all"]) {
     );
   } else {
     const a = JSON.parse(readFileSync(attribution, "utf8"));
-    if (a.profiles !== 20)
-      missing.push(`the fixed build's ${mode} profile row has ${a.profiles} profiles, not 20`);
+    const unattributed = [
+      a.profiles !== 20 && `has ${a.profiles} profiles, not 20`,
+      a.missingRegions.length > 0 && `misses the regions ${a.missingRegions.join(", ")}`,
+      a.mappedFrames === 0 && "had no frame that a source map placed",
+      Object.keys(a.functions).length === 0 && "had no sample in a placement region",
+    ].filter(Boolean);
+    for (const why of unattributed) missing.push(`the fixed build's ${mode} profile row ${why}`);
     blockPlaces.profile[mode] = {
       medianMs: a.placementMedianMs,
       meanMs: a.placementMeanMs,
@@ -140,7 +128,9 @@ for (const mode of ["caret", "select-all"]) {
       functions: a.functions,
       cardStackMedianMs: a.cardStackMedianMs,
       regions: a.regions,
-      passes: a.placementMedianMs <= PLACEMENT_MS,
+      mappedFrames: a.mappedFrames,
+      unmappedScripts: a.unmappedScripts,
+      passes: unattributed.length > 0 ? undefined : a.placementMedianMs <= PLACEMENT_MS,
     };
   }
   for (const side of ["fixed-timed", "base-timed"]) {
@@ -168,7 +158,18 @@ const verdicts = {
   "block places: timed caret": blockPlaces.timed["fixed-timed caret"]?.passes,
   "block places: timed select-all": blockPlaces.timed["fixed-timed select-all"]?.passes,
 };
-const summary = { selection, blockPlaces, verdicts, missing };
+// The failed attempts seq.sh and pairs.sh kept before the attempt each reading comes from.
+const listed = (dir, pattern) =>
+  existsSync(dir)
+    ? readdirSync(dir)
+        .filter((name) => pattern.test(name))
+        .sort()
+    : [];
+const retries = {
+  cases: listed(join(run, "attempts"), /-case\d+-attempt\d+\.json$/),
+  pairs: listed(run, /^pairs-\d+\.attempt\d+\.json$/),
+};
+const summary = { selection, blockPlaces, verdicts, missing, retries };
 writeFileSync(join(run, "summary.json"), `${JSON.stringify(summary, null, 1)}\n`);
 
 const f = (x) => (typeof x === "number" ? Number(x.toFixed(2)) : x);
@@ -193,6 +194,9 @@ for (const [mode, p] of Object.entries(blockPlaces.profile)) {
 for (const [key, t] of Object.entries(blockPlaces.timed)) {
   console.log(`timed ${key}: median ${f(t.medianMs)} ms, mean ${f(t.meanMs)}, max ${f(t.maxMs)}`);
 }
+console.log(
+  `retries: ${retries.cases.length} failed case attempts ${JSON.stringify(retries.cases)}, ${retries.pairs.length} failed pair attempts ${JSON.stringify(retries.pairs)}`
+);
 for (const line of missing) console.log(`MISSING ${line}`);
 for (const [name, passes] of Object.entries(verdicts)) {
   console.log(`VERDICT ${name}: ${passes === undefined ? "no reading" : passes ? "pass" : "fail"}`);

@@ -1,21 +1,20 @@
 #!/usr/bin/env bash
-# The build Job: for each source it is given, the dashboard (`web/dist`) and the same dashboard with
-# each card-stack pass timed, and, from one source, the server binaries the browser cases run.
-# drive.sh runs it as `bash -c "$(cat common.sh job-build.sh)"`, so common.sh's helpers are defined.
+# The build Job: for `fixed` and `base`, the dashboard (`web/dist`) and the same dashboard with each
+# card-stack pass timed, and, from one source, the server binaries the browser cases run. drive.sh
+# runs it as `bash -c "$(cat gcs.sh common.sh job-build.sh)"`, so their helpers are defined.
 #
-# The manifest gives, besides common.sh's three:
+# The manifest gives, besides common.sh's four:
 #   SOURCES    "<name>:<object>:<generation>:<sha256>:<commit> ...", each a `git archive` of one
 #              commit, names `fixed`, `base` and `specs`
 #   BINS_FROM  the name of the source whose server binaries the cases run
-#   TOOLS_OBJECT, TOOLS_GENERATION, TOOLS_SHA256   this directory, packed by drive.sh
 # It writes, under $OUTPUT_PREFIX$POD_NAME/, `dist-<name>.tar.gz` and `dist-<name>-timed.tar.gz` for
-# `fixed` and `base`, `sources-fixed.tar.gz` (the source of the two files whose function bodies
-# placement-profile.mjs reads, since the dashboard's maps carry no source text) and
+# `fixed` and `base`, `sources-fixed.tar.gz` (the fixed commit's `packages/dispatch/web/src`, whose
+# function bodies placement-profile.mjs reads, since the dashboard's maps carry no source text) and
 # `dispatch-bins.tar.gz`, each with a `.sha256` of the archive, a `.files.sha256` of every file in
 # it and a `.commit.txt`; a log for each step; and `result.txt`, whose first word is `exit=0` only
 # when every step passed.
 # shellcheck disable=SC2164 # common.sh, which runs first in the same bash, sets -e
-: "${SOURCES:?}" "${BINS_FROM:?}" "${TOOLS_OBJECT:?}" "${TOOLS_GENERATION:?}" "${TOOLS_SHA256:?}"
+: "${SOURCES:?}" "${BINS_FROM:?}"
 cd "$W"
 
 finish() {
@@ -53,35 +52,30 @@ pack() {
   rm "$W/out/$name.tar.gz"
 }
 
-# install_go <checkout>: the Go that packages/envoy/go.mod names, checked against the digest go.dev
-# publishes for that archive.
+# install_go <checkout>: the Go the checkout's packages/envoy/go.mod names, installed by the
+# checkout's own .github/scripts/go-install-archive.sh, read back as tools/models/internal/buildjob
+# reads it. Its output goes to logs/go-install.log; it runs outside `step`, whose `||` would turn off
+# `set -e` inside a function.
 install_go() {
-  local version want
-  version=$(awk '$1 == "go" {print $2; exit}' "$1/packages/envoy/go.mod")
-  # shellcheck disable=SC2016 # the single-quoted text is node's program, not the shell's
-  want=$(curl -fsS 'https://go.dev/dl/?mode=json&include=all' | node -e '
-    let s = ""; process.stdin.on("data", (d) => { s += d }).on("end", () => {
-      const name = `go${process.argv[1]}.linux-amd64.tar.gz`;
-      const file = JSON.parse(s).flatMap((r) => r.files).find((f) => f.filename === name);
-      if (!file) { console.error(`go.dev lists no ${name}`); process.exit(1); }
-      process.stdout.write(file.sha256);
-    })' "$version")
-  curl -fsSL -o "$W/go.tar.gz" "https://go.dev/dl/go$version.linux-amd64.tar.gz"
-  printf '%s  %s\n' "$want" "$W/go.tar.gz" | sha256sum -c --quiet
-  tar -C "$W" -xzf "$W/go.tar.gz"
-  rm "$W/go.tar.gz"
-  export PATH="$W/go/bin:$PATH" GOCACHE="$W/go-cache" GOPATH="$W/go-path" CGO_ENABLED=0
+  local path
+  mkdir -p "$W/go-install"
+  GITHUB_ENV="$W/go-install/env" GITHUB_PATH="$W/go-install/path" RUNNER_TEMP="$W/go-install" \
+    bash "$1/.github/scripts/go-install-archive.sh" "$1/packages/envoy/go.mod" > "$W/logs/go-install.log" 2>&1
+  set -a
+  # shellcheck source=/dev/null # written by go-install-archive.sh
+  . "$W/go-install/env"
+  set +a
+  path=$(cat "$W/go-install/path")
+  export PATH="$path:$PATH" GOCACHE="$W/go-cache" GOPATH="$W/go-path" CGO_ENABLED=0
 }
 
-fetch "$TOOLS_OBJECT" "$TOOLS_GENERATION" "$TOOLS_SHA256" "$W/tools.tar.gz"
-mkdir -p "$W/tools" && tar -C "$W/tools" -xzf "$W/tools.tar.gz" && rm "$W/tools.tar.gz"
+unpack "$TOOLS" "$W/tools"
 CARD=packages/dispatch/web/src/features/margin/card-stack.ts
 for entry in $SOURCES; do
-  IFS=: read -r name object generation sha commit <<< "$entry"
+  name=${entry%%:*}
+  commit=${entry##*:}
   src="$W/src-$name"
-  mkdir -p "$src"
-  fetch "$object" "$generation" "$sha" "$W/$name.tar.gz"
-  tar -C "$src" -xzf "$W/$name.tar.gz" && rm "$W/$name.tar.gz"
+  unpack "$(cut -d: -f2-4 <<< "$entry")" "$src"
   cd "$src"
   install_bun "$src"
   { date -u +%FT%TZ; echo "source $name $commit"; node --version; bun --version; } | tee -a "$W/out/versions.txt"
@@ -93,12 +87,7 @@ for entry in $SOURCES; do
   if [ "$name" != specs ]; then
     step "$name-web" env NODE_OPTIONS=--max-old-space-size=6144 bun run --cwd packages/dispatch build:web
     pack packages/dispatch/web/dist "dist-$name" "$commit"
-    if [ "$name" = fixed ]; then
-      for file in packages/dispatch/web/src/features/doc/marks.ts packages/dispatch/web/src/features/doc/ProofDocument.tsx; do
-        install -D -m 644 "$file" "$W/sources/$file"
-      done
-      pack "$W/sources" sources-fixed "$commit"
-    fi
+    [ "$name" != fixed ] || pack packages/dispatch/web/src sources-fixed "$commit"
     # The timed dashboard, built for this measurement alone: time-card-stack.cjs rewrites this
     # checkout's card-stack.ts so that each card-stack pass records its time. Nothing built later
     # from this checkout reads that file, and the checkout is deleted after this source.
