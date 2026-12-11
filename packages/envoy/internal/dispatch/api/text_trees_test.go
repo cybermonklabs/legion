@@ -254,7 +254,7 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 		},
 	}})
 	// The store runs on the server's background work (storeTreesDetached).
-	served.detached.wait()
+	served.detached.Wait()
 	for what, text := range map[string]string{
 		"the question an event carries":         question,
 		"an option label an event carries":      label,

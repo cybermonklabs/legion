@@ -308,7 +308,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	}
 
 	served.storeBodyDisplayTrees(context.Background(), "the same texts outside it", body)
-	served.detached.wait()
+	served.detached.Wait()
 	if _, stored := storedBodyTreeOf(t, database, body); !stored {
 		t.Errorf("the same store outside the transaction stored no tree of %q", body)
 	}

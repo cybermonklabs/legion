@@ -79,7 +79,7 @@ func BenchmarkTheActivityFeedsColdRead(b *testing.B) {
 	target := benchmarkCommentFeed(b, handler, coldFeedComments)
 	// The writes hand the stores of their trees to the server's detached work (storeTreesDetached),
 	// which has run before the table is read.
-	server.detached.wait()
+	server.detached.Wait()
 	filler := coldFeedFiller()
 	for _, read := range []struct {
 		name     string
@@ -130,7 +130,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	handler, database, _, server := newRegisteredTestServer(b, testServerOptions{})
 	benchmarkFeedProject(b, database, "FEED")
 	key := benchmarkColdFeedIssue(b, handler)
-	server.detached.wait()
+	server.detached.Wait()
 	ctx := b.Context()
 	events, err := server.readEvents(ctx, model.Actor{}, issueOwner(key), eventListOptions{descending: true, limit: coldFeedComments})
 	if err != nil {

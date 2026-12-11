@@ -11,6 +11,8 @@ import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporar
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { type LegRun, rowsOf, verdictsOf } from "./outside-agent-fixture";
 import {
+  fullLogin,
+  holderSelf,
   inviteUrl,
   linkToken,
   liveStandInDispatches,
@@ -20,6 +22,7 @@ import {
   proxyRepository,
   type StandInRun,
   type StandIns,
+  serviceEnrollment,
   serviceGrant,
   unlistedPerson,
   workflowInputs,
@@ -63,18 +66,20 @@ async function runStandIn(prepared: PreparedStandIn): Promise<StandInRun> {
   }
 }
 
-/** Prepares each run, one at a time, then runs every prepared leg at once; every run answers, in
- *  the order given. A preparation that throws stops the stand-in Dispatch of each run already
- *  prepared before the throw goes on, so no stand-in outlives the row. */
+/** Prepares each run one at a time, then runs at most two legs at once. Every result keeps the
+ *  input order, and a preparation that throws stops every stand-in Dispatch already prepared. */
 async function runStandIns(...standIns: StandIns[]): Promise<StandInRun[]> {
   const prepared: PreparedStandIn[] = [];
   try {
     for (const each of standIns) prepared.push(await prepareStandIn(scratch, each));
-  } catch (error) {
-    for (const done of prepared) done.dispatch.stop();
-    throw error;
+    const runs: StandInRun[] = [];
+    for (let index = 0; index < prepared.length; index += 2) {
+      runs.push(...(await Promise.all(prepared.slice(index, index + 2).map(runStandIn))));
+    }
+    return runs;
+  } finally {
+    for (const each of prepared) each.dispatch.stop();
   }
-  return Promise.all(prepared.map(runStandIn));
 }
 
 describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
@@ -159,8 +164,11 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
         expect(rowsOf(refused.stdout).get("T1")?.got).toContain("only the public leg approves");
       },
-      // The six runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short", "short", "short"] })
+      rowLimit(
+        { atOnce: ["short", "short"] },
+        { atOnce: ["short", "short"] },
+        { atOnce: ["short", "short"] }
+      )
     );
 
     test(
@@ -216,6 +224,11 @@ function browserRun(browser: StandIns["browser"]): StandIns {
 describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
   "the browser gate against stand-ins",
   () => {
+    const probeOf = (run: StandInRun): unknown =>
+      JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8")).grants_probe_id;
+    const holderReadBefore = "before\tkey-dir:existing-service-pod\n";
+    const holderReadsAround = `${holderReadBefore}after\tkey-dir:existing-service-pod\n`;
+
     test(
       "every row passes on the owner commands, the workflow's checks and its window step, with no edge listener pin, no agents' input and no owner's browser session; the same stand-ins under OUTSIDE_GATE=all read the edge listener's pin",
       async () => {
@@ -241,7 +254,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rows.get("T5")?.got).toContain("T5-passkey at at most");
         // The workflow got the browser checks, Dispatch's routed control, the owner's one link
         // (not the link OUTSIDE_WORKFLOW_INPUTS held), the issue row's key and the probe grant,
-        // the one grant of the full member's list with no approver and no operator, on stdin alone.
+        // the safe grant discovered only through its existing holder's self metadata, on stdin.
         const links = readFileSync(join(run.state, "links"), "utf8").trim().split("\n");
         expect(links).toHaveLength(1);
         const inputs = JSON.parse(
@@ -257,11 +270,12 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           sweep_project: "PRIV",
           sweep_fills: expect.any(String),
         });
-        // The full member's list was read before the run and after it, with the token.
+        // The grants control came from the holder's two self reads, never a full member's list.
         expect(rows.get("grants")?.got).toContain(
-          "the full member's list held 1 grants every signed-in person is listed before the run and 1 after, 1 in both"
+          `the same service holder ${serviceEnrollment} held safe grant ${serviceGrant} before and after the run`
         );
-        expect(run.seen.filter((each) => each === "GET /api/v1/credential-grants")).toHaveLength(2);
+        expect(run.seen).not.toContain("GET /api/v1/credential-grants");
+        expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(holderReadsAround);
         expect(readFileSync(join(run.state, "workflow-args"), "utf8")).not.toContain(linkToken);
         expect(`${run.stdout}${run.stderr}`).not.toContain(linkToken);
         // The window was read from the step's status; the owner's remove took the person off.
@@ -269,9 +283,10 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(readFileSync(join(run.state, "listed"), "utf8")).not.toContain(
           "outside-e2e@example.com"
         );
-        // No agents' path: no agent-secrets call, no full member's helper, and the access list
-        // read by the owner's command, never the full member's browser.
-        expect(existsSync(join(run.state, "agent-secrets-calls"))).toBe(false);
+        // Only the existing holder's identity and self reads; no helper, enrollment or secret read.
+        expect(readFileSync(join(run.state, "agent-secrets-calls"), "utf8")).toBe(
+          "identity --source\nself --json\nidentity --source\nself --json\n"
+        );
         expect(run.seen).not.toContain("POST /api/v1/me/agent-tokens");
         expect(run.seen).not.toContain("GET /api/v1/projects/EXAMPLE/access");
         // The control: under OUTSIDE_GATE=all the edge listener's pin is read, and holds the gate.
@@ -343,70 +358,145 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(local.stdout).get("public")?.got).toContain("OUTSIDE_PUBLIC_COMMAND");
         expect(existsSync(join(local.state, "workflow-args"))).toBe(false);
       },
-      // The four runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short"] })
+      rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] })
     );
 
-    test(
-      "the grants row passes on the runner's two rows and a control both reads hold, fails on either row's FAIL with or without the control, and reads UNKNOWN on an empty control, a probe grant that names an approver or an operator, or no artifact",
-      async () => {
-        const [listed, revokedBare, bare, named, guarded, absent] = await runStandIns(
-          browserRun({ grantRows: ["FAIL", "PASS"] }),
-          browserRun({ grantRows: ["PASS", "FAIL"], fullGrants: "no-everyone" }),
-          browserRun({ fullGrants: "no-everyone" }),
-          browserRun({ fullGrants: "judged-only" }),
-          browserRun({ grantRows: ["PASS", "UNKNOWN"] }),
-          browserRun({ grantRows: "none" })
-        );
-        if (
-          listed === undefined ||
-          revokedBare === undefined ||
-          bare === undefined ||
-          named === undefined ||
-          guarded === undefined ||
-          absent === undefined
-        ) {
-          throw new Error("six runs, want six");
-        }
-        const probeOf = (run: StandInRun) =>
-          (
-            JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8")) as Record<
-              string,
-              string
-            >
-          ).grants_probe_id;
-        // Another session's grant on the person's list is a FAIL by itself.
-        expect({ verdicts: verdictsOf(listed.stdout), stdout: listed.stdout }).toMatchObject({
-          verdicts: { grants: "FAIL", limits: "PASS" },
+    test.each([
+      { rows: ["FAIL", "PASS"] as const, self: undefined, verdict: "FAIL" },
+      { rows: ["PASS", "FAIL"] as const, self: undefined, verdict: "FAIL" },
+      { rows: ["FAIL", "PASS"] as const, self: "absent" as const, verdict: "FAIL" },
+      { rows: ["PASS", "FAIL"] as const, self: "absent" as const, verdict: "FAIL" },
+      { rows: ["UNKNOWN", "PASS"] as const, self: undefined, verdict: "UNKNOWN" },
+      { rows: ["PASS", "UNKNOWN"] as const, self: undefined, verdict: "UNKNOWN" },
+      { rows: ["PASS", "unexpected"] as const, self: undefined, verdict: "UNKNOWN" },
+      { rows: ["PASS", ""] as const, self: undefined, verdict: "UNKNOWN" },
+      { rows: "none" as const, self: undefined, verdict: "UNKNOWN" },
+    ])(
+      "grants driver rows $rows with holder $self read $verdict",
+      async ({ rows, self, verdict }) => {
+        const [run] = await runStandIns(browserRun({ grantRows: rows, self }));
+        if (run === undefined) throw new Error("one run, want one");
+        expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }).toMatchObject({
+          verdicts: { grants: verdict, gate: verdict },
         });
-        expect(listed.code).toBe(1);
-        // A revoke let through fails though no grant every signed-in person is listed was there,
-        // and with no grant of no approver and no operator, no probe grant is passed at all.
-        expect(verdictsOf(revokedBare.stdout)).toMatchObject({ grants: "FAIL" });
-        expect(probeOf(revokedBare)).toBeUndefined();
-        // An empty list proves nothing where nothing was there to list.
-        expect(verdictsOf(bare.stdout)).toMatchObject({ grants: "UNKNOWN" });
-        expect(rowsOf(bare.stdout).get("grants")?.got).toContain(
-          "0 grants every signed-in person is listed before the run and 0 after, 0 in both"
-        );
-        // A list whose only grant with no approver names the full member as its operator, beside
-        // one the model judge approved for anyone: the control holds, and no probe grant is given.
-        expect(verdictsOf(named.stdout)).toMatchObject({ grants: "UNKNOWN" });
-        expect(rowsOf(named.stdout).get("grants")?.got).toContain(
-          "no grant of the list before the run had no approver and no operator, so no probe grant was given"
-        );
-        expect(probeOf(named)).toBeUndefined();
-        // The driver's own guard, a probe grant its list shows naming an approver or an operator,
-        // makes no revoke and reads UNKNOWN.
-        expect(verdictsOf(guarded.stdout)).toMatchObject({ grants: "UNKNOWN" });
-        // No artifact is no PASS.
-        expect(verdictsOf(absent.stdout)).toMatchObject({ grants: "UNKNOWN" });
-        expect(rowsOf(absent.stdout).get("grants")?.got).toContain(
-          "the run left no outside-edge-grants.tsv"
-        );
+        expect(run.code).toBe(verdict === "FAIL" ? 1 : 2);
+        expect(probeOf(run)).toBe(self === "absent" ? undefined : serviceGrant);
+        if (self === "absent") {
+          expect(existsSync(join(run.state, "self-reads"))).toBe(false);
+        } else {
+          expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(holderReadsAround);
+        }
+        if (rows === "none") {
+          expect(rowsOf(run.stdout).get("grants")?.got).toContain(
+            "the run left no outside-edge-grants.tsv"
+          );
+        }
       },
-      // The six runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short", "short", "short"] })
+      rowLimit("short")
+    );
+
+    const unsafeHolderReads = [
+      ["failed command", holderSelf(), 1],
+      ["empty output", "", 0],
+      ["whitespace output", " \n\t", 0],
+      ["malformed JSON", `${holderSelf()} trailing`, 0],
+      ["null response", "null", 0],
+      ["null enrollment", holderSelf({ enrollment_id: null }), 0],
+      ["missing enrollment", holderSelf({ enrollment_id: undefined }), 0],
+      ["empty enrollment", holderSelf({ enrollment_id: "" }), 0],
+      ["missing operator", holderSelf({ operator: undefined, nested: { operator: null } }), 0],
+      ["named operator", holderSelf({ operator: fullLogin }), 0],
+      ["missing kind", holderSelf({ kind: undefined }), 0],
+      ["non-pod kind", holderSelf({ kind: "machine" }), 0],
+      ["missing approver", holderSelf({}, { approver: undefined, nested: { approver: null } }), 0],
+      ["named approver", holderSelf({}, { approver: fullLogin }), 0],
+      ["anyone approver", holderSelf({}, { approver: "anyone" }), 0],
+      ["missing grant id", holderSelf({}, { grant_id: undefined }), 0],
+      ["empty grant id", holderSelf({}, { grant_id: "" }), 0],
+      ["missing expiry", holderSelf({}, { expires_at: undefined }), 0],
+      ["invalid expiry", holderSelf({}, { expires_at: "2099-02-30T00:00:00Z" }), 0],
+      ["expired grant", holderSelf({}, { expires_at: "2000-01-01T00:00:00Z" }), 0],
+      ["empty grants", holderSelf({ grants: [] }), 0],
+      ["null grants", holderSelf({ grants: null }), 0],
+      ["missing grants", holderSelf({ grants: undefined }), 0],
+    ] as const;
+
+    test.each(unsafeHolderReads.map(([fault, stdout, exit]) => ({ fault, stdout, exit })))(
+      "grants reject $fault before and after the workflow",
+      async ({ fault, stdout, exit }) => {
+        const [before, after] = await runStandIns(
+          browserRun({ self: { before: { stdout, exit } } }),
+          browserRun({ self: { after: { stdout, exit } } })
+        );
+        if (before === undefined || after === undefined) throw new Error("two runs, want two");
+        for (const [phase, run] of [
+          ["before", before],
+          ["after", after],
+        ] as const) {
+          const where = `${fault} ${phase} the workflow`;
+          expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }, where).toMatchObject({
+            verdicts: { grants: "UNKNOWN", gate: "UNKNOWN" },
+          });
+          expect(run.code, where).toBe(2);
+          expect(probeOf(run), where).toBe(phase === "before" ? undefined : serviceGrant);
+          // A first read that fails retains no holder, so no second read is made after it.
+          expect(readFileSync(join(run.state, "self-reads"), "utf8"), where).toBe(
+            phase === "before" ? holderReadBefore : holderReadsAround
+          );
+          expect(run.seen, where).not.toContain("GET /api/v1/credential-grants");
+          expect(`${run.stdout}${run.stderr}`, where).not.toContain("trailing");
+          expect(`${run.stdout}${run.stderr}`, where).not.toContain(
+            "holder adapter private diagnostic"
+          );
+        }
+      },
+      rowLimit({ atOnce: ["short", "short"] })
+    );
+
+    test.each([
+      {
+        change: "enrollment changed",
+        after: holderSelf({ enrollment_id: "another-holder" }),
+        verdict: "UNKNOWN",
+      },
+      {
+        change: "original grant missing",
+        after: holderSelf({}, { grant_id: "another-grant" }),
+        verdict: "UNKNOWN",
+      },
+      {
+        change: "list reordered with a different eligible first grant",
+        after: holderSelf({
+          grants: [
+            {
+              grant_id: "another-grant",
+              request_id: "another-request",
+              approver: null,
+              expires_at: null,
+            },
+            {
+              grant_id: serviceGrant,
+              request_id: "original-request",
+              approver: null,
+              expires_at: "2099-01-01T00:00:00Z",
+            },
+          ],
+        }),
+        verdict: "PASS",
+      },
+    ])(
+      "grants retain holder and probe: $change",
+      async ({ after, verdict }) => {
+        const [run] = await runStandIns(browserRun({ self: { after: { stdout: after } } }));
+        if (run === undefined) throw new Error("one run, want one");
+        expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }).toMatchObject({
+          verdicts: { grants: verdict, gate: verdict },
+        });
+        expect(run.code).toBe(verdict === "PASS" ? 0 : 2);
+        expect(probeOf(run)).toBe(serviceGrant);
+        expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(holderReadsAround);
+      },
+      rowLimit("short")
     );
 
     test(
@@ -464,8 +554,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
         expect(existsSync(join(neither.state, "workflow-args"))).toBe(false);
       },
-      // The three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      rowLimit({ atOnce: ["short", "short"] }, "short")
     );
   }
 );

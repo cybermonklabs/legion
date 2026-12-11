@@ -3,6 +3,7 @@ package api
 import (
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -30,7 +31,8 @@ type serverDeliveryState struct {
 	// waits for them (waitBackground) before the database pool closes, so a deploy finishes them as
 	// http.Server.Shutdown finishes the requests in flight. A send bound to lifetime instead
 	// was cut off by SIGTERM, which cancels that context before the HTTP drain even begins.
-	detached backgroundWork
+	// Nothing stops it, so its Begin and Go never refuse, and their callers drop the answer.
+	detached duty.Work
 	// beforeTreeStore runs on each detached store of display trees before it stores anything
 	// (storeTreesDetached); nil, which every server the deployment builds leaves it, runs nothing.
 	// Only a test sets it, before its first request, to read what a write answers while the
