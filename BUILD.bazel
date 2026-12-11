@@ -1,4 +1,5 @@
 load("@gazelle//:def.bzl", "gazelle")
+load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
 # `bazel run //:gazelle -- -mode=diff`: a Go change whose BUILD.bazel change is missing fails the
@@ -383,6 +384,7 @@ exports_files(
         ".gitattributes",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//tools/quality/internal/census:__pkg__",
     ],
 )
@@ -531,6 +533,47 @@ filegroup(
     ],
 )
 
+# Native CI image builds; each caller's _steps target holds its complete recipe context.
+# keep
+step_test(
+    name = "browser_image",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        ".github/docker/browser.Dockerfile",
+        "--provenance=false",
+        ".github/docker",
+    ],
+    data = [".github/docker/browser.Dockerfile"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+step_test(
+    name = "pgvector_textsearch_image",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+        "--provenance=false",
+        ".github/pgvector-textsearch",
+    ],
+    data = [".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # Every workflow, for the harnesses that read each of them (ci-ok's, the router's, the workflow
 # file check's and actionlint's) and envoy-go-build's spec-check guard step
 # (//.github/ci/jobs:envoy-go-build_steps, and its target,
@@ -651,6 +694,7 @@ filegroup(
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/actions/private-names-release-notes:all_files",
         "//.github/actions/pull-test-images:all_files",
+        "//.github/actions/remote-cache-drain:all_files",
         "//.github/actions/setup-bazel:all_files",
         "//.github/actions/setup-bun:all_files",
         "//.github/actions/spec-check:all_files",
@@ -1051,6 +1095,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/tables:all_files",
         "//packages/envoy/internal/dispatch/testlimits:all_files",
         "//packages/envoy/internal/dispatch/text:all_files",
+        "//packages/envoy/internal/dispatch/text/mentions:all_files",
+        "//packages/envoy/internal/dispatch/text/nuljson:all_files",
         "//packages/envoy/internal/dispatch/texttreefill:all_files",
         "//packages/envoy/internal/dispatch/texttrees:all_files",
         "//packages/envoy/internal/dispatch/textversions:all_files",

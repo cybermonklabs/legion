@@ -221,7 +221,8 @@ harness_test(
     ],
 )
 
-# Job test: the image trigger path check.
+# Job test: the image trigger path check. Its fixtures link the two files the check reads its
+# context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
 harness_test(
     name = "check_image_trigger_paths_test",
     src = "check-image-trigger-paths.test.sh",
@@ -230,6 +231,8 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//bazel:bazel_patterns.py",
+        "//bazel:tree-aggregates.sh",
+        "//bazel/go:defs.bzl",
     ],
 )
 
@@ -1312,6 +1315,7 @@ exports_files(
         "harness-pool.sh",
         "harness_line_times.py",
         "install-frozen-bun.sh",
+        "merge-group-entries.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",
@@ -1319,6 +1323,7 @@ exports_files(
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
         "postgres-service-settings.sh",
+        "priority-conflicts.sh",
         "race_memory.py",
         "release-build-legion.sh",
         "release-push.sh",
@@ -1352,6 +1357,58 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
     ],
+)
+
+# The native lint caller's non-test step scripts and their imported helpers.
+# Keep them local rather than exporting each file; this group executes no command.
+filegroup(
+    name = "lint_step_inputs",
+    srcs = [
+        "bun_test_record.py",
+        "bun_test_run.py",
+        "check-action-pins.sh",
+        "check-azure-cli-lock.sh",
+        "check-biome-tree.sh",
+        "check-bun-version.sh",
+        "check-bun-workspace-manifests.sh",
+        "check-ci-tools.sh",
+        "check-daemon-api-contract.sh",
+        "check-fireevent-reasons.sh",
+        "check-gh-version.sh",
+        "check-gitleaks-version.sh",
+        "check-image-build-inputs.sh",
+        "check-image-trigger-paths.sh",
+        "check-kept-for-one-release.sh",
+        "check-legion-release-paths.sh",
+        "check-playwright-version.sh",
+        "check-plugin-names.sh",
+        "check-readers-place.sh",
+        "check-release-credentials.sh",
+        "check-zod-version.sh",
+        "ci_citations.py",
+        "ci_citations_code.go",
+        "ci_citations_code.ts",
+        "ci_ok_classes.py",
+        "ci_router_outputs.py",
+        "dispatch-modules-mode.sh",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
+        "go-release-notices.sh",
+        "go_build_tags.py",
+        "harness-pool.sh",
+        "harness_line_times.py",
+        "image_build_entries.py",
+        "release-build-legion.sh",
+        "repo-paths.sh",
+        "shell_commands.py",
+        "worker-image-keep-tag.sh",
+        "workflow_conditions.py",
+        "workflow_paths.py",
+        "//bazel:tree-aggregates.sh",
+        "//bazel:tree_aggregates.py",
+        "//bazel/go:defs.bzl",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

@@ -126,15 +126,13 @@ failed=0
 echo "this run: run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT head $head before ${before:-none}"
 branch_query=$(jq -rn --arg branch "$branch" '$branch | @uri')
 list_live() {
-  local status refusals=0
+  # Live statuses can change between requests. Select them only after a complete branch/event read.
   : > "$1"
-  for status in in_progress requested queued pending waiting; do
-    if ! gh_runs_list "$runs_route?event=pull_request&branch=$branch_query&status=$status&per_page=100" >> "$1"; then
-      echo "::error::GitHub refused the list of the branch's $status runs at every attempt"
-      refusals=1
-    fi
-  done
-  return "$refusals"
+  if ! gh_runs_list "$runs_route?event=pull_request&branch=$branch_query&per_page=100" > "$1.all"; then
+    echo "::error::GitHub refused the complete list of the branch's pull request runs"
+    return 1
+  fi
+  jq -c 'select(.status | IN("in_progress", "requested", "queued", "pending", "waiting"))' "$1.all" > "$1"
 }
 reads=()
 read_refused=false
