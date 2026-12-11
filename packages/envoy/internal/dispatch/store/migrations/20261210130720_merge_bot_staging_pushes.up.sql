@@ -1,4 +1,3 @@
--- census: 20261210130720_merge_bot_staging_pushes.census.sql
 -- Persist each numbered push intent before sending it, then retain its sent time,
 -- run identity and retry pairs. Unique refs make repeated sends identifiable.
 -- Rollout: add a bot-only table and index without changing existing tables.

@@ -1,4 +1,3 @@
--- census: 20261210130423_merge_bot_stagings.census.sql
 -- Persist each staging's members, build, retry context and terminal verdict so a
 -- replacement process resumes the same group. The partial unique index permits
 -- only one in-flight staging per repository.

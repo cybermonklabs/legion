@@ -1,4 +1,3 @@
--- census: 20261210131634_merge_bot_unknown_stagings.census.sql
 -- Unknown and stalled units retain diagnostic context without departure rows.
 alter table merge_bot_stagings
     add column unknown_reason text,

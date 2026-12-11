@@ -1,4 +1,3 @@
--- census: 20261210131835_merge_bot_pending_halves.census.sql
 -- Retain the ordinals of consumed split halves so completed child stagings do not
 -- cause the same half to run again. mergebotstore.Store.NextHalf reads the parent
 -- array through the pending-halves index. Store.ConsumeStagingHalf retires empty

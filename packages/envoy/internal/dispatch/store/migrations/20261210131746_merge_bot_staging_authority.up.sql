@@ -1,4 +1,3 @@
--- census: 20261210131746_merge_bot_staging_authority.census.sql
 -- Find the newest authoritative ending for tested-content deduplication, without
 -- allowing an operational abort or held outcome to suppress ready work.
 -- mergebotstore.Store.LastAuthoritativeStaging and Store.StartStaging read this
