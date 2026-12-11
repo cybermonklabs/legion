@@ -43,6 +43,7 @@ go_test(
         "conditional_role_claim_test.go",
         "delete_history_clock_test.go",
         "grace_test.go",
+        "heartbeat_reap_test.go",
         "interest_chunks_test.go",
         "interest_chunks_untrusted_test.go",
         "interest_copied_marker_retry_test.go",

@@ -455,53 +455,33 @@ native Go test readers also use `-count=1`.
 
 ## Why the go-envoy-test fill starts each test binary
 
-The fill builds and starts each test binary of the envoy module with `go test -count=1 -run '^$'
-./...`. A `go test -c -o /dev/null ./...` would leave out
-one compile per package that a `go test` which runs the binary makes: the compile of the package's
-test main. go test compiles the test main of a binary it runs and then deletes without DWARF, and
-the test main of a binary `-c` writes with it (cmd/go/internal/test/test.go of go1.27.3 sets the
-test main's OmitDebug to `!testC && !testNeedBinary()`), and the compile's action ID hashes that
-choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different entries of
-the build cache. `-run '^$'` builds and starts each binary as a `go test` that runs it does, to
-the last cached action, and runs no test, since `^$` matches none. Every TestMain of the module
-opens a database, a NATS server or a build only when a test asks for one (testdb, testnats and
-cmdtest are lazy), but for storetest's: under Main or Run it finds or makes Open's template in
-TestMain, and under MainEager or RunEager its filled templates too, only where
-DISPATCH_TEST_DATABASE_URL is set (the fill sets none) and never under -test.list; a template it
-cannot make fails each test that asks for it, not the binary. So each binary starts and exits;
-the fill has no Postgres, so a TestMain that always opened one at its start would fail the fill
-and say so. The fill makes no natslive build: envoy-go's natslive unit is a Bazel run under
-`--config=natslive`, whose test binaries Bazel's caches hold, and no reader's host go builds
-under that tag (cmdtest's builds in those tests pass none). `-count=1` keeps the fill from saving
-test results, as every reader passes it too.
+The fill builds and starts each test binary of the envoy module with `go test -count=1 -run '^$' ./...`.
+A `go test -c -o /dev/null ./...` would leave out one compile per package that a `go test` which runs the binary makes: the compile of the package's test main.
+go test compiles the test main of a binary it runs and then deletes without DWARF, and the test main of a binary `-c` writes with it (cmd/go/internal/test/test.go of go1.27.3 sets the test main's OmitDebug to `!testC && !testNeedBinary()`), and the compile's action ID hashes that choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different entries of the build cache.
+`-run '^$'` builds and starts each binary as a `go test` that runs it does, to the last cached action, and runs no test, since `^$` matches none.
+Every TestMain of the module opens a database, a NATS server or a build only when a test asks for one (testdb, testnats and cmdtest are lazy), except for storetest's and cmd/dispatch's.
+Under Main or Run storetest finds or makes Open's template in TestMain.
+Under MainEager or RunEager it also makes its Filled templates, and under MainEagerBuilt or RunEagerBuilt its Built templates.
+`storetest` reads the variable that `DISPATCH_TEST_DATABASE_URL_FROM` names when that variable is nonempty, and `DISPATCH_TEST_DATABASE_URL` otherwise (`serverVariable`).
+Template setup runs only where the selected variable is nonempty (the fill sets none) and never under `-test.list`.
+A template it cannot make fails each test that asks for it, not the binary.
+cmd/dispatch's TestMain also starts, before any test asks, the builds its selected tests are likely to need and the merge-group cancel's App keys (`startDispatchEarlyBuilds`, `early_builds_test.go`).
+It starts them only where `DISPATCH_TEST_DATABASE_URL` is nonempty (the fill sets none), and never under `-test.list` or `-test.count=0` (`selectedTopLevel`).
+So each binary starts and exits; the fill has no Postgres, so a TestMain that always opened one at its start would fail the fill and say so.
+The fill makes no natslive build: envoy-go's natslive unit is a Bazel run under `--config=natslive`, whose test binaries Bazel's caches hold, and no reader's host go builds under that tag (cmdtest's builds in those tests pass none).
+`-count=1` keeps the fill from saving test results, as every reader passes it too.
 
-Who reads what. The test suites of envoy-go, dispatch-memory, dispatch-multiprocess and
-dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold, so the host
-go of those jobs reads the fill's package objects: the `go build -buildvcs=false` of commands that
-cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./cmd/dispatch`, the
-`go vet` targets, `go list -export`, and the commands dev-stack.sh builds. Two jobs run a host
-`go test` of a package of the checkout that no overlay changes, and read that package's test
-binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs
-database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`,
-`./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks`
-job of ci-results.yaml, on ubuntu-24.04, which runs `go test` on any package a `.dispatch/spec`
-check names (none is named today). Three Bazel tests build a counted test binary with the host
-go (`go test -c -covermode=<mode> -coverpkg=...`): spec_form_terms_counted_test.go of
-internal/dispatch/api, and counted_work_test.go of internal/dispatch/specform and of
-internal/dispatch/pmdoc. The packages they cover have cache keys of their
-own; whether they read the test variants and test mains this fill compiles was not measured.
+Who reads what.
+The test suites of envoy-go, dispatch-memory, dispatch-multiprocess and dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold, so the host go of those jobs reads the fill's package objects: the `go build -buildvcs=false` of commands that cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./cmd/dispatch`, the `go vet` targets, `go list -export`, and the commands dev-stack.sh builds.
+Two jobs run a host `go test` of a package of the checkout that no overlay changes, and read that package's test binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`, `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks` job of ci-results.yaml, on ubuntu-24.04, which runs `go test` on any package a `.dispatch/spec` check names (none is named today).
+Three Bazel tests build a counted test binary with the host go (`go test -c -covermode=<mode> -coverpkg=...`): spec_form_terms_counted_test.go of internal/dispatch/api, and counted_work_test.go of internal/dispatch/specform and of internal/dispatch/pmdoc.
+The packages they cover have cache keys of their own; whether they read the test variants and test mains this fill compiles was not measured.
 
-Why the fill stays this broad. A fill of only what the readers above are known to read, a
-`go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps
--test ./...` names, test variants and test mains left out (290 of the standard library, 1,043
-outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages
-database-skips.test.sh runs, was run in a 2-CPU pod from an empty cache as a trial, and is not
-what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of
-build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test
-variants and 246 test mains among them). What the trial leaves out is the compile of every
-other package's test variant and test main. Whether any reader reads those was not measured, nor
-the download the smaller entry would save on a runner, and a change to what an entry holds waits
-for a measurement on a runner. So the fill stays one `go test` of every package.
+Why the fill stays this broad.
+A fill of only what the readers above are known to read, a `go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps -test ./...` names, test variants and test mains left out (290 of the standard library, 1,043 outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages database-skips.test.sh runs, was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test variants and 246 test mains among them).
+What the trial leaves out is the compile of every other package's test variant and test main.
+Whether any reader reads those was not measured, nor the download the smaller entry would save on a runner, and a change to what an entry holds waits for a measurement on a runner.
+So the fill stays one `go test` of every package.
 
 ## Why the go-envoy-test fill builds agent-secrets
 
@@ -957,7 +937,7 @@ A fork's pull request saves nothing and gets a read-only token, so the job finds
 The ci configuration reuses a test result whose action inputs match.
 The Go, shell and Bun test macros add `external` to every `no-sandbox` or `requires-network` target, so those tests execute on every invocation.
 This also covers the network-only image-package check, both moves-tool suites, the sessions Bun suite and envoy-client's long suite, whose remote dependencies are not represented by the sandbox.
-An ordinary sandboxed service test may reuse results: `.github/actions/bazel-test` supplies `LEGION_TEST_RUNTIME_ID`, and `.bazelrc` passes it through `--test_env`.
+`.github/actions/bazel-test` supplies `LEGION_TEST_RUNTIME_ID`, and `.bazelrc` passes it through `--test_env`, so the job's runtime identity is an input of every test action the ci configuration runs.
 Each caller passes its `job.workflow_file_path` through the required `workflow` input, so the file is the one GitHub says defines the calling job, also in a step copied from another workflow.
 The action refuses a missing or empty workflow file, then hashes that file plus `.github/ci-images.yaml` and `.github/ci-tools.yaml`, which contain the service images' immutable digests and runtime-tool versions.
 Thus changing a service image, even at the same connection address, changes the test action key.
@@ -967,7 +947,15 @@ Linked NATS server code and its version are already Go dependencies in the test 
 Job-managed NATS services use the image digest in the workflow hash.
 Tests that install or reach a standalone server outside those declared inputs remain `external`; no installed server is run or silently substituted while forming the key.
 The service addresses, normal test environment, flags, sources, dependencies and declared data are Bazel inputs too.
-This boundary assumes the repository's immutable image pins and isolated test services, not an arbitrary mutable server behind the same address.
+These inputs invalidate a result when a pin changes.
+For a test of a server the job starts, a matching key does not make a result eligible for reuse: the key holds nothing of that server's state (its roles, its rows, whether it answers), so a pass taken on one run says nothing of the same server on a later run.
+So a test that uses the job's Postgres, through `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` or `LEGION_TEST_PG_DSN`, carries `external` and executes on every invocation; the Bun suites that reach the job's NATS service through `LEGION_TEST_NATS_URL` run outside the sandbox and are `external` already.
+That `external` may come from the target's own declaration, from the target a part inherits its tags from, or from `bazel/sh/defs.bzl#test_tags`, which adds it to a `no-sandbox` or `requires-network` target; each protects the test alike.
+A part (`bazel/go/defs.bzl#go_test_part`) takes its target's tags unless it gives its own, which replace them, and either set passes through `test_tags`.
+So a part whose tests use the service and that gives its own tags still carries `external`, named among them or added by `test_tags` for a `no-sandbox` or `requires-network` tag among them.
+A part of such a target whose own tests use no service gives an empty list, `tags = []`, so that its result may still be reused.
+A test of a server the job starts becomes eligible for reuse only if both of these hold: its target owns that server's lifecycle, starting the server from inputs its action holds and stopping it, as the linked NATS rig does; and that target's own results from a daily execution that reads no cached test result match the results `main` reused.
+Until both hold, the test stays `external`.
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.

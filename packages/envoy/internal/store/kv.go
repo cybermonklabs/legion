@@ -195,6 +195,10 @@ type Registry struct {
 	// timers is the clock the registry's own timers run on (WithTimerClock); nil, as in a Registry
 	// this package's tests build as a literal, is clock.Real() (timerClock).
 	timers clock.Clock
+	// reaperCounters count the bucket writes the interest reaper's three paths send
+	// (WithReaperCounters); a nil field, as in a Registry this package's tests build as a literal,
+	// counts nothing.
+	reaperCounters ReaperCounters
 }
 
 // OpenOption configures the registry.
@@ -208,6 +212,11 @@ type openOpts struct {
 	serviceSince   func() time.Time
 	roleWatch      []kvwatch.Option
 	legacySubjects LegacySubjectCounter
+	// reaperCounters are WithReaperCounters', none unless the listener passes them.
+	reaperCounters ReaperCounters
+	// bucketWrap wraps the interest bucket's legacy handle (WithBucketWrap), nil unless a test sets
+	// it.
+	bucketWrap func(nats.KeyValue) nats.KeyValue
 	// requestWait is the JetStream MaxWait of the registry's handles, registryRequestWait unless a
 	// test sets it (WithRequestWait).
 	requestWait time.Duration
@@ -272,6 +281,32 @@ func WithServiceSince(since func() time.Time) OpenOption {
 // wants both on one fake passes that fake's Now to WithClock too.
 func WithTimerClock(c clock.Clock) OpenOption {
 	return func(o *openOpts) { o.timers = c }
+}
+
+// ReaperCounters count the bucket writes the interest reaper's three paths send, each as it is
+// sent (kvchunk.Sent): Stopped the writes of a row's stop (stopInterest), Deleted the delete of a
+// row and of its chunks (reapInterest), and ChunksCollected the deletes of the collection of the
+// chunks no row names (collectInterestChunks). A nil field counts nothing.
+type ReaperCounters struct {
+	Stopped, Deleted, ChunksCollected kvchunk.Sent
+}
+
+// WithReaperCounters sets the counters of the interest reaper's bucket writes (ReaperCounters). No
+// other write of the registry - a registration, an unsubscribe, a role claim's - moves them, and a
+// registry opened without it counts nothing. The listener passes its production-check counters
+// (cmd/listener's productionCheckCounters).
+func WithReaperCounters(counters ReaperCounters) OpenOption {
+	return func(o *openOpts) { o.reaperCounters = counters }
+}
+
+// WithBucketWrap wraps the legacy handle of the interest bucket Open opens, so a test sees or holds
+// each call the registry makes through it: wrap is given the handle bus.EnsureKeyValue opened, and
+// what it answers is paired with that handle's own connection (bus.NewKeyValue), so every call
+// through it is bounded and watched as one through the handle itself. A watcher's move to another
+// connection (Rewatch) opens a handle of its own, which the wrap does not reach. The listener
+// passes none.
+func WithBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) OpenOption {
+	return func(o *openOpts) { o.bucketWrap = wrap }
 }
 
 // WithRoleClaimWatch adds options to the role claim watcher's own, after them, so a test sets the
@@ -341,6 +376,9 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
+	if opts.bucketWrap != nil {
+		kv = bus.NewKeyValue(opts.bucketWrap(kv.Legacy()), kv.WatchHandle(), kv.Streams())
+	}
 	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
 	if err != nil {
 		return nil, err
@@ -355,6 +393,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		started:        opts.now(),
 		serviceSince:   opts.serviceSince,
 		legacySubjects: opts.legacySubjects,
+		reaperCounters: opts.reaperCounters,
 	}
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)

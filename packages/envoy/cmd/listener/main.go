@@ -94,9 +94,10 @@ type listenerDeps struct {
 	// wakes publishes the wake reports a role send with no holder and a send to a session with no
 	// record raise, off those paths and under the listener's own lifetime (wakeReporter); nil in a
 	// test that builds the deps without it, and in edge mode, either of which reports no wake.
-	wakes      *wakeReporter
-	streamName string
-	streamInfo streamInfoLookup
+	wakes              *wakeReporter
+	streamName         string
+	streamInfo         streamInfoLookup
+	repositoryWarnings *repositoryWarningCache
 	// delivery is the config main hands the delivery handlers (the role lane and the durable),
 	// wired once, so the publish route forwards through its forwardRole, records each
 	// session it confirms in its dedupeCache (so the handlers do not deliver that key to it again),
@@ -226,6 +227,35 @@ func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, ses
 		return false, nil
 	}
 	return true, err
+}
+
+// sessionLastHeartbeat is the interest reaper's heartbeat of a session (store.Registry.Reap): the
+// UpdatedAt of the entry the session copy holds for it, in any state, else the last heartbeat the
+// copy keeps for a departed session (session.SessionRegistry.LastSeen), else 0, where this
+// listener knows none. It reads the entry first because LastSeen answers 0 for a session whose
+// entry the copy still holds, a gone one included.
+func sessionLastHeartbeat(sessions *session.SessionRegistry) func(string) int64 {
+	return func(id string) int64 {
+		entry, _ := sessions.Get(id)
+		return lastSeenOf(sessions, id, entry)
+	}
+}
+
+// knownTouchSessions supplies this machine's sessions that have not gone.
+func knownTouchSessions(sessions *session.SessionRegistry, machineID string) session.KnownSessionTouches {
+	return session.KnownSessionTouches{
+		Sessions: func() []string {
+			entries, _ := sessions.List(session.IncludeUnresponsive())
+			var ids []string
+			for _, entry := range entries {
+				if entry.MachineID == machineID {
+					ids = append(ids, entry.SessionID)
+				}
+			}
+			return ids
+		},
+		Ready: sessions.WaitForCompleteRead,
+	}
 }
 
 // roleHolderMayBeLive is the role reaper's liveness check (sessionMayBeLive, its bound timed on
@@ -2342,6 +2372,9 @@ func main() {
 	sessionStoredAfterLastSeen := met.NewCounter("envoy_session_messages_stored_after_last_seen_total", "Messages the stream held for a reaped session, stored after its last registration; not a count of unread messages, since the listener keeps no read receipt")
 	sendsToUnresponsive := met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
+	// The bucket writes the interest reaper and the known-session sweep send, each counted as it is
+	// sent: store.Open and session.OpenKnownSessions below count them (productionCheckCounters).
+	checkCounters := newProductionCheckCounters(met)
 	// The start-time gauge names this listener's machine (ENVOY_MACHINE_ID) in its one label, so a
 	// reader holds the page it read to the machine it meant to read: legacy-subjects-gate.sh takes
 	// an outside listener's machine from the operator's --listener <machine>=<url>, and a URL
@@ -2556,6 +2589,7 @@ func main() {
 	// (store.WithLegacySubjectCounter).
 	registryOptions := []store.OpenOption{store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects),
 		store.WithRequestWait(storeRequestWait()),
+		store.WithReaperCounters(checkCounters.reaper()),
 		store.WithServiceSince(func() time.Time {
 			if deliveryLease != nil {
 				return deliveryLease.Status().ServiceSince
@@ -2596,10 +2630,13 @@ func main() {
 	// (2 hours), which this listener does not shorten: it is the one value, declared once, and it
 	// outlasts both the gone horizon, so a caller told a session is gone can still be told when
 	// it last registered, and the interest reaper's allowance
-	// (store.InterestReapAllowance(store.InterestReapGrace), 15 minutes), so /v1/interests/ can
-	// report the real last heartbeat (the row's updated_at lags it by up to
-	// store.InterestRefreshAge) of every row the reaper has not yet stopped. A stopped row, which
-	// the reaper keeps for the session's life, carries its session's last write as its updated_at.
+	// (store.InterestReapAllowance(store.InterestReapGrace), 15 minutes), so the reaper counts a
+	// departed session's grace from that heartbeat (sessionLastHeartbeat) and /v1/interests/ can
+	// report it (the row's updated_at lags it by up to store.InterestRefreshAge) for the row of a
+	// session that left while this listener ran, until the reaper stops the row. A stopped row,
+	// which the reaper keeps for the session's life, carries as its updated_at the time that life
+	// counts from: the later of its last write and its session's last heartbeat, or the stop's own
+	// time where the listener knew no heartbeat.
 	//
 	// The windows every reader of the registry judges a record's age against. Each defaults to
 	// the compiled constant (session.LiveWindow, session.GoneHorizon). The live window's is the
@@ -2703,6 +2740,8 @@ func main() {
 	// admitted with no principal recorded and a warning, and every claim's handover is refused
 	// (subscribeHandler, handoverRefusal). This line is the one failure that leaves no store at
 	// all, a connection that gives no JetStream context, which answers as an empty store does.
+	// Its sweep touches, once a day, the record of each session of this machine that is not gone
+	// (knownTouchSessions), so such a session stays known while its registration writes nothing.
 	known, knownErr := session.OpenKnownSessions(
 		starting,
 		client.Conn,
@@ -2710,6 +2749,8 @@ func main() {
 		session.WithKnownSessionLogger(logger.Slog()),
 		session.WithKnownSessionOpenWait(storeRequestWait()),
 		session.WithKnownSessionServeWait(storeRequestWait()),
+		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
+		session.WithKnownSessionCounters(checkCounters.knownSessions()),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
@@ -3020,20 +3061,20 @@ func main() {
 		//
 		// The interest reaper cross-references envoy_sessions with envoy_interests (permanent) to
 		// stop the rows of gone sessions, each once more than store.InterestReapGrace plus
-		// store.InterestRefreshAge (15 minutes) has passed since its last write, keeping their
-		// subscriptions for their next registration. It deletes rows with nothing to keep and rows
-		// past the session's life (store.StoppedInterestRetention plus store.InterestRefreshAge).
-		// The role-claim reaper ends the claims of holders whose sessions are gone.
+		// store.InterestRefreshAge (15 minutes) has passed since the later of its last write and
+		// its session's last heartbeat (sessionLastHeartbeat), keeping its subscriptions for the
+		// next registration. It deletes rows with nothing to keep and rows past the session's life
+		// (store.StoppedInterestRetention plus store.InterestRefreshAge). The role-claim reaper ends
+		// the claims of holders whose sessions are gone.
 		//
 		// The live window is what the role claim reaper weighs a claim against twice, because the
-		// two grants it makes are both that long. A restored claim's holder gets one live window
-		// from this listener's start to register again, not one bucket maximum age: the window is
-		// what makes a session live to every other reader, and with a maximum age raised past the
-		// gone horizon the age would hold a dead holder's claim for an hour after the reaper had
-		// already found it gone. A claim the hand-back marked takes none of that grace: the grace
-		// is for a holder to register again, no registration renews a marked claim, and so over
-		// such a claim it could only hold the role past the window its own renewal is weighed
-		// against. And every claim, restored or not, is kept while its own holder answered for it
+		// two grants it makes are both that long. A claim the bucket held before the machine's
+		// service start gets one live window from that start to register again, not one bucket
+		// maximum age. The window is what makes a session live to every other reader; a maximum
+		// age raised past the gone horizon would hold a dead holder's claim after the reaper found
+		// it gone. A claim the hand-back marked takes none of that grace: no registration renews
+		// it, so the grace could only hold the role past its renewal's window. Every claim, restored
+		// or not, is kept while its own holder answered for it
 		// inside one live window, so a holder that goes on renewing its claim keeps its role even
 		// where the session id it registered under has left the bucket - which is what a second
 		// process that resumes that id and then deregisters it leaves behind
@@ -3046,7 +3087,7 @@ func main() {
 		// two defaults say why). Each pass is judged against this listener's own live window,
 		// not counted, so the period moves when a gone holder's role is freed and nothing else.
 		done := []<-chan struct{}{
-			registry.StartReaper(ctx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, sessionID) }, 5*time.Minute, store.InterestReapGrace),
+			registry.StartReaper(ctx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, sessionID) }, sessionLastHeartbeat(sessions), 5*time.Minute, store.InterestReapGrace),
 			registry.StartRoleClaimReaper(ctx, func(sessionID string) bool { return roleHolderMayBeLive(logger, clock.Real(), sessions, sessionID) }, roleClaimReapInterval, sessionLive, sessionLive),
 			// The session reaper is the one loop that deletes a session's record, and the one
 			// place the bucket's maximum age is settled while the listener runs
@@ -3221,6 +3262,7 @@ func main() {
 		dispatchPrincipal:   dispatchPrincipal,
 		relaySockets:        sockets,
 		repositories:        repositories,
+		repositoryWarnings:  &repositoryWarningCache{},
 		// A test build's registration budget (storeRequestWait); 0 in every deployed build, which
 		// keeps the route budget.
 		registrationBudget: storeRequestWait(),

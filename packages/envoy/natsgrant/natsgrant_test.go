@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // set is one grant as the fixtures write it.
@@ -659,6 +660,91 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
+// topologyPublish is the publish list of the topology service's grant for the stores of
+// topology.Declared(), spelled here from each row: JetStream's account info; then, for each store,
+// the info, create and update of its stream by the stream's exact name, a bucket's stream being
+// KV_<bucket>; and, after each store, for each of its declared consumers, the durable's info and
+// create by its exact name, and the create with a filter token after the name, the subject nats.go
+// v1.55.0 sends the create of a consumer of one filter subject on (jsm.go, the create subject with
+// the filter subject).
+func topologyPublish(t *testing.T) []string {
+	t.Helper()
+	publish := []string{"$JS.API.INFO"}
+	for _, store := range topology.Declared() {
+		var stream string
+		switch {
+		case store.Stream != nil && store.Bucket == nil:
+			stream = store.Stream.Name
+		case store.Bucket != nil && store.Stream == nil:
+			stream = "KV_" + store.Bucket.Bucket
+		default:
+			require.FailNow(t, "a row of topology.Declared() sets both or neither of Stream and Bucket", "%+v", store)
+		}
+		require.NotEmpty(t, stream, "a row of topology.Declared() names no stream: %+v", store)
+		publish = append(publish, "$JS.API.STREAM.INFO."+stream, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
+		for _, consumer := range store.Consumers {
+			durable := consumer.Config.Durable
+			require.NotEmpty(t, durable, "a declared consumer of %s names no durable", stream)
+			publish = append(publish,
+				"$JS.API.CONSUMER.INFO."+stream+"."+durable,
+				"$JS.API.CONSUMER.CREATE."+stream+"."+durable,
+				"$JS.API.CONSUMER.CREATE."+stream+"."+durable+".>",
+			)
+		}
+	}
+	return publish
+}
+
+// The topology service's grant changes only the stores topology.Declared() holds.
+// Its publish list is topologyPublish's, entry for entry and in order, so a
+// store or consumer of the table without each of its entries, or an entry of no store of the
+// table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
+// state bucket and the revisions stream with Dispatch's durable. No publish entry collides, by
+// nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
+// with the info, create or update of the notification stream, of the interest bucket's stream or
+// of a stream the table does not hold, with a stream's delete or purge, with the create of another
+// consumer of the revisions stream or of any consumer of the notification stream, with a
+// consumer's delete or pull, with a read of a stored message (a direct get, a stream message get),
+// or with any notification subject, and no entry names ENVOY_NOTIFICATIONS. Its one subscribe is
+// its own inbox prefix, TopologyInbox, under the reply root, and it has no deny list. The control
+// is a grant of the whole JetStream API, which collides with each of those JetStream calls.
+func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
+	grant := natsgrant.Topology()
+	require.Equal(t, "_INBOX_envoy._topology", natsgrant.TopologyInbox)
+	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
+	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_listener", "the walk of the table reached no bucket")
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>", "the walk of the table reached no consumer")
+	require.Equal(t, []string{"_INBOX_envoy._topology.>"}, grant.Subscribe, "Topology() subscribe")
+	require.Empty(t, grant.PublishDeny, "Topology() publish deny")
+	require.Empty(t, grant.SubscribeDeny, "Topology() subscribe deny")
+	for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
+		require.NotContains(t, entry, "ENVOY_NOTIFICATIONS", "Topology() names the notification stream")
+	}
+	forbidden := []string{
+		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.INFO.KV_envoy_interests",
+		"$JS.API.STREAM.CREATE.KV_envoy_interests",
+		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
+		"$JS.API.STREAM.INFO.ENVOY_UNDECLARED",
+		"$JS.API.STREAM.CREATE.ENVOY_UNDECLARED",
+		"$JS.API.STREAM.UPDATE.ENVOY_UNDECLARED",
+		"$JS.API.STREAM.DELETE.*",
+		"$JS.API.STREAM.PURGE.*",
+		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
+		"$JS.API.CONSUMER.DELETE.>",
+		"$JS.API.CONSUMER.MSG.NEXT.>",
+		"$JS.API.DIRECT.GET.>",
+		"$JS.API.STREAM.MSG.GET.*",
+		"notifications.>",
+	}
+	require.Empty(t, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores")
+	requireTheWholeJetStreamAPICollides(t, forbidden)
+}
+
 // Every reply inbox a grant of this package subscribes sits under one token, ReplyRoot, which a
 // render that puts JetStream in an account of its own exports to the clients' account as
 // ReplyRoot+".>": a push or ordered consumer's deliveries and a stream's republish reach a client
@@ -717,6 +803,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// connects with, outside the root. The Job only sends requests, and a request's reply comes
 		// back through the service import's response mapping, which needs no export (ReplyRoot).
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
+		// The topology service's prefix is under the root from its start.
+		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
 		// The edge listener's own machine's prefix shares the root's characters but not its token,
 		// so a render with JetStream in an account of its own exports it once per edge machine
 		// until the edge listener moves under the root.
@@ -1131,6 +1219,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
+		"Topology()":          natsgrant.Topology(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
@@ -1184,6 +1273,94 @@ func TestTheGrantTableNamesEveryGrant(t *testing.T) {
 	for name, path := range declared {
 		require.True(t, listed[name], "%s declares the grant %s, which grantTable does not list", path, name)
 	}
+}
+
+// undeclaredStreamChanges is each publish entry of grant that admits the create or the update of
+// a stream outside declared, the names of topology.Declared()'s streams: an entry that collides,
+// by nats-server's own rule for two subjects one literal subject could both match
+// (SubjectsCollide), with the create or the update of any stream, and is not the exact create or
+// update of a stream declared names. So a wildcard over the stream token counts, and so does the
+// name of a stream the table does not hold. An entry a deny entry of grant covers whole
+// (bus.SubjectContains) is refused by the server and does not count.
+func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []string {
+	var found []string
+	for _, entry := range grant.Publish {
+		if !natsserver.SubjectsCollide(entry, "$JS.API.STREAM.CREATE.*") && !natsserver.SubjectsCollide(entry, "$JS.API.STREAM.UPDATE.*") {
+			continue
+		}
+		if slices.ContainsFunc(declared, func(stream string) bool {
+			return entry == "$JS.API.STREAM.CREATE."+stream || entry == "$JS.API.STREAM.UPDATE."+stream
+		}) || admits(grant.PublishDeny, entry) {
+			continue
+		}
+		found = append(found, entry)
+	}
+	return found
+}
+
+// A grant that holds the create or the update of a stream outside topology.Declared() can give
+// that stream a configuration whose source is ENVOY_CI_REVISIONS, and read the copies through any
+// read of that stream it holds (the comment on natsgrant.Measure). This indirect read stays open
+// until the production cut. This inventory names, for each row of grantTable that holds such a
+// call (undeclaredStreamChanges), the cut that removes stream creates and updates from serving
+// grants in production and in the grant table. The held operator keeps those calls: after the
+// cut it alone makes and changes a stream, inside a writer hold that refuses every other client.
+// Topology() is walked and holds none, since each
+// of its stream calls names a declared stream. So a grant that gains such a call, or one that
+// loses its last, fails here, naming it. It asserts no read: whether a read through such a source
+// succeeds is no claim of it. The control is the reader itself: a wildcard over the JetStream API
+// or over the stream token, and an undeclared stream's name, count; a declared stream's create, a
+// stream's info, a consumer's create and an entry a deny covers whole do not.
+func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *testing.T) {
+	var declared []string
+	for _, store := range topology.Declared() {
+		declared = append(declared, store.Name())
+	}
+	require.Contains(t, declared, "ENVOY_CI_REVISIONS")
+	const (
+		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
+		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
+	)
+	want := map[string]string{"Operator(held)": kept}
+	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
+		for _, grant := range []string{"Listener", "WebhookListener", "WebhookListenerHost", "ListenerHost", "Dispatch", "Host"} {
+			want[grant+"("+id+")"] = cut
+		}
+	}
+	grants := grantTable(t)
+	_, walked := grants["Topology()"]
+	require.True(t, walked, "grantTable lists no Topology(), so this walk would not read it")
+	got := map[string][]string{}
+	for name, grant := range grants {
+		if found := undeclaredStreamChanges(grant, declared); len(found) > 0 {
+			got[name] = found
+		}
+	}
+	require.Empty(t, got["Topology()"], "Topology() creates or updates a stream outside topology.Declared()")
+	for name, entries := range got {
+		_, named := want[name]
+		require.True(t, named, "%s creates or updates a stream outside topology.Declared() (%q), and this inventory names no cut that removes it", name, entries)
+	}
+	for name, removedBy := range want {
+		_, holds := got[name]
+		require.True(t, holds, "the inventory names %s (%s), which creates or updates no stream outside topology.Declared(): drop its row", name, removedBy)
+	}
+	t.Run("control: the reader", func(t *testing.T) {
+		require.Equal(t,
+			[]string{"$JS.API.>", "$JS.API.STREAM.UPDATE.*", "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"},
+			undeclaredStreamChanges(natsgrant.Permissions{Publish: []string{
+				"$JS.API.>",
+				"$JS.API.STREAM.UPDATE.*",
+				"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
+				"$JS.API.STREAM.UPDATE.ENVOY_CI_REVISIONS",
+				"$JS.API.STREAM.INFO.*",
+				"$JS.API.CONSUMER.CREATE.>",
+			}}, declared))
+		require.Empty(t, undeclaredStreamChanges(natsgrant.Permissions{
+			Publish:     []string{"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"},
+			PublishDeny: []string{"$JS.API.STREAM.>"},
+		}, declared))
+	})
 }
 
 // The buckets envoy-infra buckets copies, whose infos the operator reads outside a hold and whose

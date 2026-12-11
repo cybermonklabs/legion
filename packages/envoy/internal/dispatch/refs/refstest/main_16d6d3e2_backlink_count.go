@@ -2,6 +2,7 @@ package refstest
 
 import (
 	"embed"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -31,21 +32,28 @@ var askExclusions = []string{"replies_to", "part_of"}
 // arguments beside that one. It holds the issue read's two shapes alone, an issue with no
 // exclusion and an ask with refs.AskBacklinkExclusions; ok is false for any other.
 func Main16d6d3e2BacklinkCountSQL(toKind string, excludeKinds []string, one bool) (string, bool) {
+	statement, err := frozenBacklinkCountSQL(main16d6d3e2BacklinkCount, "main-16d6d3e2-backlink-count", toKind, excludeKinds, one)
+	return statement, err == nil
+}
+
+// frozenBacklinkCountSQL loads one issue-read shape from a snapshot, removing its final newline.
+func frozenBacklinkCountSQL(snapshot embed.FS, dir, toKind string, excludeKinds []string, one bool) (string, error) {
 	switch {
 	case toKind == "issue" && len(excludeKinds) == 0:
 	case toKind == "ask" && slices.Equal(excludeKinds, askExclusions):
 	default:
-		return "", false
+		return "", fmt.Errorf("no frozen statement for a %s count excluding %v", toKind, excludeKinds)
 	}
 	shape := "many"
 	if one {
 		shape = "one"
 	}
-	text, err := main16d6d3e2BacklinkCount.ReadFile("main-16d6d3e2-backlink-count/" + toKind + "-" + shape + ".sql")
+	path := dir + "/" + toKind + "-" + shape + ".sql"
+	text, err := snapshot.ReadFile(path)
 	if err != nil {
-		return "", false
+		return "", fmt.Errorf("read frozen count statement %s: %w", path, err)
 	}
-	return strings.TrimSuffix(string(text), "\n"), true
+	return strings.TrimSuffix(string(text), "\n"), nil
 }
 
 // countHead and countTail are what every count's statement is written between: the union of its
@@ -101,9 +109,9 @@ const (
 // it was given, so the read still runs a statement and answers.
 func Main16d6d3e2Statement(t testing.TB) func(statement, toKind string, excludeKinds []string, one bool) string {
 	return func(statement, toKind string, excludeKinds []string, one bool) string {
-		atMain, ok := Main16d6d3e2BacklinkCountSQL(toKind, excludeKinds, one)
-		if !ok {
-			t.Errorf("no statement of main's at 16d6d3e2 for a %s count excluding %v; the count's own is sent", toKind, excludeKinds)
+		atMain, err := frozenBacklinkCountSQL(main16d6d3e2BacklinkCount, "main-16d6d3e2-backlink-count", toKind, excludeKinds, one)
+		if err != nil {
+			t.Errorf("main 16d6d3e2: %v; the count's own statement is sent", err)
 			return statement
 		}
 		if !strings.Contains(atMain, mainCredential) {
