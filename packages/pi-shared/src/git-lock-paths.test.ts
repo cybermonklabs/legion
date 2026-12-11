@@ -8,7 +8,12 @@ const jjReport = ["The lockfile at '", "' might need manual deletion"] as const;
 const pathCases = [
   { name: "P1", output: "fatal: not a git repository", report: gitReport, want: [] },
   { name: "P2", output: "fatal: Unable to create '", report: gitReport, want: [] },
-  { name: "P3", output: "fatal: Unable to create '/a': Permission denied", report: gitReport, want: [] },
+  {
+    name: "P3",
+    output: "fatal: Unable to create '/a': Permission denied",
+    report: gitReport,
+    want: [],
+  },
   { name: "P4", output: "Unable to create '': File exists.", report: gitReport, want: [] },
   {
     name: "P5",
@@ -22,7 +27,12 @@ const pathCases = [
     report: gitReport,
     want: ["/a", "/b"],
   },
-  { name: "P7", output: "Unable to create '/a\nb': File exists.", report: gitReport, want: ["/a\nb"] },
+  {
+    name: "P7",
+    output: "Unable to create '/a\nb': File exists.",
+    report: gitReport,
+    want: ["/a\nb"],
+  },
   {
     name: "P8",
     output: "Unable to create '/a\r\nb': File exists.\r\n",
@@ -41,9 +51,24 @@ const pathCases = [
     report: gitReport,
     want: ["/a"],
   },
-  { name: "P11", output: "The lockfile at '/a' might need manual deletion.", report: jjReport, want: ["/a"] },
-  { name: "P12", output: "The lockfile at '/a' might need manual deletion.", report: gitReport, want: [] },
-  { name: "P13", output: "Unable to create '🙂/é': File exists.", report: gitReport, want: ["🙂/é"] },
+  {
+    name: "P11",
+    output: "The lockfile at '/a' might need manual deletion.",
+    report: jjReport,
+    want: ["/a"],
+  },
+  {
+    name: "P12",
+    output: "The lockfile at '/a' might need manual deletion.",
+    report: gitReport,
+    want: [],
+  },
+  {
+    name: "P13",
+    output: "Unable to create '🙂/é': File exists.",
+    report: gitReport,
+    want: ["🙂/é"],
+  },
 ];
 for (const { name, output, report, want } of pathCases) {
   test(`lockPaths: ${name}`, () => {
@@ -61,7 +86,12 @@ const candidateCases = [
     opening: gitReport[0],
     want: ["/x Unable to create '/y Unable to create '/z", "/y Unable to create '/z", "/z"],
   },
-  { name: "C3", capture: "/x Unable to create '", opening: gitReport[0], want: ["/x Unable to create '"] },
+  {
+    name: "C3",
+    capture: "/x Unable to create '",
+    opening: gitReport[0],
+    want: ["/x Unable to create '"],
+  },
   { name: "C4", capture: belowLimit, opening: gitReport[0], want: [belowLimit] },
   { name: "C5", capture: atLimit, opening: gitReport[0], want: [] },
   { name: "C6", capture: `${atLimit}${gitReport[0]}/lock`, opening: gitReport[0], want: ["/lock"] },
