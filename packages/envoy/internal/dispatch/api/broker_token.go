@@ -194,12 +194,13 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //     brokerTokenVerifier gives the verifier; the setting is in the configuration reference,
 //     https://cybermonklabs.github.io/legion/dispatch/reference/configuration/). It carries the
 //     wait in Retry-After as well as in its prose, as the broker's own 429s do.
-//   - 503 BROKER_UNAVAILABLE — the broker produced no answer, so the token was never judged. It
-//     is a 503 for the reason OIDC_ISSUER_UNAVAILABLE is: a caller told its token was refused
-//     would discard a token that may be perfectly live, where a 503 asks it to come back. Where
-//     the broker answered 503 naming a wait (ciphertoken.RetryAfter), as it does when it could not
-//     check Dispatch's own account token because the key set of that token's issuer could not be
-//     read, it carries that wait in Retry-After, rounded up to whole seconds; otherwise none.
+//   - 503 BROKER_UNAVAILABLE — no usable broker answer was obtained, or local proof-verification
+//     infrastructure failed. Replay-store errors can occur after the broker judged the token live.
+//     Like OIDC_ISSUER_UNAVAILABLE, a 503 asks callers to retry instead of discarding a possibly
+//     live token as refused. A broker-provided wait (ciphertoken.RetryAfter) is carried in
+//     Retry-After, rounded up to whole seconds. For example, the broker answers 503 with a wait
+//     when it cannot read the key set of Dispatch's own account token's issuer. Without a
+//     broker-provided wait, no Retry-After is supplied.
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
