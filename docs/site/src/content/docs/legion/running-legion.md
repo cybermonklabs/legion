@@ -1974,6 +1974,18 @@ Closing the terminal leaves the project without one, and the daemon logs
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
   The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
 
+  An admission pass that gives out or takes back a slot writes one structured `admission: a pass moved slots` log line after its transaction commits.
+  The line records `slots`, the slots in use after the pass, `cap`, the configured cap, and three lists:
+
+  - `given`: each slot given out, with its `issue` and entry `kind`.
+
+  - `taken`: each slot taken back, with its `issue` and release `reason`.
+
+  - `passed`: each candidate the last promotion round left waiting, with its `issue`, entry `kind`, `place` counted from 1, and `reason`.
+
+  The `given` and `taken` lists follow the order of the moves, and `passed` follows the waiting line's order.
+  A pass that moves no slot writes no such line, and neither does a transaction that rolls back.
+
   The daemon also holds the definitions of five signals that admission can read below P0, in `packages/daemon/internal/signals`.
   Admission by signals is off: the daemon gives its admission pass no reading of the signals, so the pass admits below P0 under the cap, and no line of `legion state` prints a signal.
   Each signal is computed at a moment from what the daemon records, and a signal that has no record at that moment, or no limit, holds no start.
