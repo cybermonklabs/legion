@@ -2099,7 +2099,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
-          ...[142, 98].map(
+          ...[139, 142, 98].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
               line +
@@ -2271,9 +2271,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "lib/arg-max-force.sh evaluates the old leaking start it must see fail; plan-pointer-drive.sh evaluates its stand-in's recorded arguments. These are controls and recorded command words, not service credentials.",
+        why: "plan-pointer-drive.sh evaluates its stand-in's recorded arguments: recorded command words, not service credentials.",
         refused: [
-          'scripts/e2e/lib/arg-max-force.sh:63: eval "$old": eval runs text this reader does not read',
           'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this reader does not read',
         ],
       },
@@ -2304,25 +2303,25 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       {
         why: "The indirect DSN read reaches the loopback helpers' arguments (:87, :133) and _loopback_dsn's caller-named variable (:214); it exports that DSN for python3 and assigns python3's answer by printf -v (:216). These words contain a DSN or its variable's name, not a NAME= setting in a process's arguments. A DSN may carry a password; the psql argument below is outside this NAME= rule.",
         refused: [
-          ...[133, 87].map(
+          ...[130, 133, 87].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
               line +
               ': "$1": an array whose words come at run time, from "${!2-}"'
           ),
-          ...[133, 87].map(
+          ...[130, 133, 87].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
               line +
               ': "$2": an array whose words come at run time, from "${!2-}"'
           ),
-          ...[133, 87].map(
+          ...[130, 133, 87].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
               line +
               ': "$3": an array whose words come at run time, from "${!2-}"'
           ),
-          ...[133, 87].map(
+          ...[130, 133, 87].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
               line +
@@ -2483,8 +2482,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // stand-in's recorded arguments back with eval. The scan refuses that eval by name, and that
   // refusal, exactly as the scan writes it but for its line (withoutLines), is all it may refuse:
   // a new refusal anywhere, in that script too, fails this row, and so does this one once it no
-  // longer occurs. (lib/arg-max-force.sh also runs an eval, in a function no script of scripts/e2e
-  // calls, which the walk never reaches.)
+  // longer occurs.
   test("every library a script of scripts/e2e sources can be read, but for the one eval named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
