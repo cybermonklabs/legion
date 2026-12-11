@@ -140,10 +140,10 @@ func answererOn(ctx context.Context) (Origin, bool) {
 func (o Origin) Source() string { return o.source }
 
 // CallerKind is the kind of the search's caller, one of accesslog's caller kinds (KindUser,
-// KindToken, KindAnonymous and the rest), as the request's line names it.
+// KindToken, KindAnonymous and the rest).
 func (o Origin) CallerKind() string { return o.callerKind }
 
-// CallerID is the search's caller as the request's line names it, kept as an origin keeps text a
+// CallerID is the search's caller, kept as an origin keeps text a
 // caller wrote (keep); "" for the shared token, an anonymous caller and the zero Origin.
 func (o Origin) CallerID() string { return o.callerID }
 
