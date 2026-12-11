@@ -575,8 +575,9 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 	// the store does not hold already, and the retraction of each mention the store holds out of a
 	// block whose text in this version no longer names it (blockIdentityMentions): a session's and a
 	// role's with the blocks' other facts, a person's through the store's one writer of a fact that
-	// names a person.
-	identities, people, mentioned := blockIdentityMentions(indexing.refKey, nodes, fits, version.Located, index.mentioned, version.At, writer)
+	// names a person. A late index dates each mention it asserts at its publication position, as it
+	// dates a block link no earlier read could have listed (planBlockRefs).
+	identities, people, mentioned := blockIdentityMentions(indexing.refKey, nodes, fits, version.Located, index.mentioned, version.At, writer, indexing.publicationSeq)
 	indexing.stated.Tuples = append(indexing.stated.Tuples, identities...)
 	indexing.stated.People = append(indexing.stated.People, people...)
 	// The typed-node pass's values and authors come last, as its write followed the index's, and

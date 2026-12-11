@@ -208,8 +208,9 @@ type Uncaused struct {
 	// People are the facts of the write that name a person - a mentions tuple from the write's
 	// node to a person its text names, or the retraction of one its text no longer names - which
 	// only ToPerson appends (ErrPersonTupleOutsideToPerson): QueueCaused hands them to
-	// QueueToPerson under the event, each with the event as its legacy_source_seq, after Tuples,
-	// so each person's node is written beside them as every such fact's is.
+	// QueueToPerson under the event, each with the event as its legacy_source_seq where it carries
+	// none of its own, after Tuples, so each person's node is written beside them as every such
+	// fact's is. A late index's mention carries its publication position (DatesByLatestEvent).
 	People []Tuple
 	// changes are the nodes PlanChangedForRun names changed by the run, each dated and signed as
 	// its change was made, for which QueueCaused appends a changed_by_run under the event.
@@ -242,15 +243,30 @@ func Counting(write Uncaused, appended *int64) Uncaused {
 // and refs.QueueStamp fills it with that event, so the tuple's legacy_source_seq is that event's
 // id, which the writer cannot read back once the tuple is appended. A session's or a role's
 // mention is marked so too (refs' stateMention, CommentMentionFacts), which graph_edges dates by
-// that id as a mention of a person is dated (QueueCaused). A fact no row dates that way keeps the
-// legacy_source_seq its writer gave it, as a late index's mention does: it carries the late
-// index's own publication event as its LegacySourceSeq, apart from the version's cause.
+// that id as a mention of a person is dated (QueueCaused), but for one a late index asserts. A
+// fact no row dates that way keeps the legacy_source_seq its writer gave it, as a late index's
+// block link and identity mention do: each carries the late index's own publication position as
+// its LegacySourceSeq, apart from the version's cause (DatesByLatestEvent).
 // KeepsCause marks a fact that keeps its own Tuple.SourceEvent rather than the cause's: a late
 // index's reassertion of an unpublished tuple at that tuple's original cause.
 type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
 	KeepsCause      bool
+}
+
+// DatesByLatestEvent is whether write holds a fact its writer dated at LatestEvent itself: a held
+// tuple or a fact of People whose LegacySourceSeq is LatestEvent, as a late index dates each
+// mention it publishes by the references.published event its pass appends (docs'
+// indexStoredVersion). QueueCaused writes such a fact with the id of the event its write phase
+// appended last (causeOf), so a writer that appends its event only where a fact needs one
+// appends it wherever this holds. A fact QueueCaused dates by the cause is not one of these.
+func DatesByLatestEvent(write Uncaused) bool {
+	latest := func(tuple Tuple) bool {
+		return tuple.LegacySourceSeq != nil && *tuple.LegacySourceSeq == LatestEvent
+	}
+	return slices.ContainsFunc(write.Tuples, func(held UncausedTuple) bool { return latest(held.Tuple) }) ||
+		slices.ContainsFunc(write.People, latest)
 }
 
 // A Cause is the event a write's facts are stated under, as QueueCaused states them, held once
@@ -432,7 +448,9 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 // LegacyFromCause is: every one of them is the mention of a person a text names (refs'
 // stateMention), and graph_edges answers a mention's legacy_source_seq as its source_seq, so a
 // ?since= read of References whose window holds the event lists it. Under NoEvent it takes none,
-// as no fact of Tuples does.
+// as no fact of Tuples does. A fact of either that carries a legacy_source_seq of its own keeps it
+// (Cause.State): a late index's mention carries its publication position, and at LatestEvent the
+// append and QueueToPerson both write the latest event's id (causeOf).
 //
 // A held tuple that states a node's state or visibility at a value that attribute does not take
 // is refused (checkHeldValues) as the write is queued, and so is a held tuple of ToPerson's three

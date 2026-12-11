@@ -1237,9 +1237,10 @@ var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b",
 // check only for a retirement that commits after its own read, whose row then stays owed for a
 // later pass to settle.
 //
-// A previously unlisted mention takes the publication event this transaction appends for it. A
-// pass that leaves no such mention appends none (refs.Unstamped). Its provenance stays at the
-// version, and its tuple's cause stays at the version's own event.
+// A previously unlisted mention - a refs or block_refs row with no source_seq, or a mention of a
+// person, a session or a role its blocks newly name - takes the publication event this transaction
+// appends for it. A pass that leaves no such mention appends none (indexStoredVersion). Its
+// provenance stays at the version, and its tuple's cause stays at the version's own event.
 //
 // The transaction reads, extracts and plans the whole index before its first write (queueWrites),
 // so it holds a transaction id only for the index's statements, the one read after them that
@@ -1375,6 +1376,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 // (indexRenderedVersion). Its facts keep the event that recorded the version as their cause
 // (versionEventID), or the sentinel where no event recorded it. Each previously unlisted mention
 // takes the references.published event this transaction appends; already published positions stay.
+// It appends that event where a fact the pass states is dated at it (graphstore.DatesByLatestEvent:
+// a block link it publishes, or a mention of a person, a session or a role its blocks newly name),
+// and otherwise where its stamp has a row to fill (refs.Unstamped).
 //
 // Every write goes through write. A caller that queues its writes (queueWrites) has its index
 // batch run here before the publication read; one joined with its writes run at once (joinAtOnce)
@@ -1403,9 +1407,11 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 			return model.Event{}, err
 		}
 	}
-	publishes := false
-	// At graphstore.NoEvent, which only the version-event control gives, the pass queues no stamp.
-	if publicationSeq != graphstore.NoEvent {
+	// A fact dated at graphstore.LatestEvent is written with the id of the event appended last, so
+	// the pass appends its own wherever it states one, whether or not a row waits for its stamp. At
+	// graphstore.NoEvent, which only the version-event control gives, the pass queues no stamp.
+	publishes := graphstore.DatesByLatestEvent(stated)
+	if !publishes && publicationSeq != graphstore.NoEvent {
 		if publishes, err = refs.Unstamped(ctx, tx, "artifact", artifactID); err != nil {
 			return model.Event{}, err
 		}

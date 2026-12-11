@@ -125,7 +125,8 @@ func mentionReaches(visibility string, who model.Actor, target Target) bool {
 // phase dates both alike (graphstore.Cause): graph_edges' identity arm answers that as the edge's
 // source_seq, so a ?since= read of References whose window holds the event lists the mention, and
 // one stated at the sentinel (graphstore.NoEvent), by a pass no event records, carries none and
-// stays out of that read.
+// stays out of that read. A late block index dates what it asserts at its own publication
+// position instead (publishMentions).
 func stateMention(tuples []graphstore.UncausedTuple, people []graphstore.Tuple, fromKind, fromID string, target Target, who model.Actor, at time.Time, asserted bool) ([]graphstore.UncausedTuple, []graphstore.Tuple) {
 	tuple := graphstore.Tuple{
 		FromKind: fromKind, FromID: fromID, Kind: graphstore.TupleMentions,
@@ -247,8 +248,10 @@ func targetSet(targets []Target) map[Target]struct{} {
 // block that the version's text of that block no longer names, a block the version no longer
 // holds naming none (unnamedMentions). A block's node is made by the version's writer and read
 // under its project's visibility (blockNode), which is who and what each mention is stated under,
-// dated at, the version's time. It also answers what each block holds once these are appended,
-// which a later index of the document in the same transaction plans against (BlockIndexing.Held).
+// dated at, the version's time. A late index (publicationSeq, BlockIndexing's) dates each mention
+// it asserts at its publication position (publishMentions). It also answers what each block holds
+// once these are appended, which a later index of the document in the same transaction plans
+// against (BlockIndexing.Held).
 func blockIdentityMentions(
 	refKey string,
 	nodes []model.ArtifactBlock,
@@ -257,6 +260,7 @@ func blockIdentityMentions(
 	standing map[string]map[Target]struct{},
 	at time.Time,
 	writer model.Actor,
+	publicationSeq *int64,
 ) (tuples []graphstore.UncausedTuple, people []graphstore.Tuple, held map[string]map[Target]struct{}) {
 	held = make(map[string]map[Target]struct{}, len(standing))
 	for blockID, targets := range standing {
@@ -297,6 +301,7 @@ func blockIdentityMentions(
 	for _, blockID := range order {
 		blockTuples, blockPeople := identityMentions(BlockNodeKind, blockNodeAddress(refKey, blockID),
 			graphstore.VisibilityProject, writer, at, identityTargets(named[blockID]), standing[blockID])
+		publishMentions(blockTuples, blockPeople, publicationSeq)
 		state(blockID, blockTuples, blockPeople)
 	}
 	// In block id order, so the retractions come in an order a reader of the log can predict,
@@ -307,6 +312,25 @@ func blockIdentityMentions(
 		state(blockID, blockTuples, blockPeople)
 	}
 	return tuples, people, held
+}
+
+// publishMentions dates each mention tuples and people assert at publicationSeq, a late block
+// index's publication position (BlockIndexing's publicationSeq), as that index dates a block link
+// no earlier read could have listed (planBlockRefs, assertedLink): the store held no mention of it
+// out of its block, so no ?since= read could have listed it either. Each takes the position as its
+// legacy_source_seq, and a session's or a role's is no longer marked LegacyFromCause; its cause
+// stays the version's event. Outside a late index (nil), and at graphstore.NoEvent, where the
+// version's event is the sentinel too, it changes nothing.
+func publishMentions(tuples []graphstore.UncausedTuple, people []graphstore.Tuple, publicationSeq *int64) {
+	if publicationSeq == nil || *publicationSeq == graphstore.NoEvent {
+		return
+	}
+	for index := range tuples {
+		tuples[index].LegacySourceSeq, tuples[index].LegacyFromCause = publicationSeq, false
+	}
+	for index := range people {
+		people[index].LegacySourceSeq = publicationSeq
+	}
 }
 
 // IdentityMentionsRead is the select of the identities the store holds a mention of from one

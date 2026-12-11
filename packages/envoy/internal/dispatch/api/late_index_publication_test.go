@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -390,6 +391,157 @@ func TestALateIndexThatLeavesNoMentionUnpublishedAppendsNoEvent(t *testing.T) {
 							t.Errorf("the late pass left %s of %s with no source_seq, which it would have had to publish", row, document)
 						}
 					}
+				})
+			}
+		})
+	}
+}
+
+// A late index states a mention of an agent's session and one of a person out of the block whose
+// text names each (refs' blockIdentityMentions). The store held no mention of either out of that
+// block, so no read could have listed it, and the pass publishes it at the references.published
+// event it appends: the tuple's legacy_source_seq, which graph_edges answers as the edge's
+// source_seq, is that event's id, appended in the same transaction, while its cause stays the
+// version's event. The documents name no issue, so neither holds a refs or block_refs row for the
+// pass's stamp to fill, and the mention alone has the pass append its event. A ?since= read whose
+// cursor stands past the version's event, and every fixture event before the pass, lists the
+// mention. A read lists an edge only to a node it resolves, and no write of this test reaches the
+// session, so the test writes the session's node first, as the write that first reached it would
+// have; the person's node is written beside the mention (graphstore.ToPerson).
+func TestALateIndexPublishesTheIdentityMentionsItsBlocksNewlyName(t *testing.T) {
+	t.Parallel()
+	const session = "s-late-identity"
+	for _, arm := range []string{"forms-drain", "block-index-drain"} {
+		t.Run(arm, func(t *testing.T) {
+			t.Parallel()
+			handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held(), documentClock: clocktest.Held()})
+			service := deps.Docs.(*docs.Service)
+			createReferenceAPIProject(t, handler, "OPS")
+			holder := createExcerptTargetIssue(t, handler, "OPS", "Late identity owner")
+			owner := "/api/v1/issues/" + holder.Key
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the write of session %s's node: %v", session, err)
+			}
+			defer tx.Rollback(t.Context())
+			if err := graphstore.Write(t.Context(), tx, []graphstore.Node{
+				graphstore.SessionNode(session, model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(), graphstore.NoEvent),
+			}, nil); err != nil {
+				t.Fatalf("write session %s's node: %v", session, err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("commit session %s's node: %v", session, err)
+			}
+			cursor := int64(0)
+			for number, identity := range []struct{ kind, id, address string }{
+				{graphstore.KindSession, session, "dispatch://agent/" + session},
+				{graphstore.KindPerson, mentionedPerson, "dispatch://person/" + mentionedPerson},
+			} {
+				t.Run(identity.kind, func(t *testing.T) {
+					ctx := t.Context()
+					named := identity.kind + ":" + identity.id
+					markdown := "# Notes\n\nOver to [them](" + identity.address + ") for the copy.\n\n" + strings.Repeat("- x\n", itemsOverTheBlockBound)
+					document := uploadDocument(t, handler, owner, fmt.Sprintf("late-identity-%d.md", number), markdown).Artifact
+					versionEvent := latestArtifactEventID(t, database, holder.Key, "artifact.created", document.ID, 1)
+					if got := blockIndexVersion(t, database, document.ID); got != nil {
+						t.Fatalf("the write indexed the %d-item version at %d, want it left to the late pass", itemsOverTheBlockBound, *got)
+					}
+					if rows := referencePositions(t, database, document.ID); len(rows) != 0 {
+						t.Fatalf("before the late pass %s holds the reference rows %v, want none: the mention of %s alone is to make the pass publish", document.ID, rows, named)
+					}
+					mentionTuples := func() (causes []int64, positions []*int64, transactions []string) {
+						rows, err := database.Pool.Query(ctx, `
+							select t.source_event, t.legacy_source_seq, t.xmin::text
+							from graph_tuples t
+							join document_blocks b on b.node_kind = t.from_kind and b.node_address = t.from_id
+							where b.artifact_id = $1::uuid and t.kind = 'mentions' and t.to_kind = $2 and t.to_id = $3
+							order by t.seq
+						`, document.ID, identity.kind, identity.id)
+						if err != nil {
+							t.Fatalf("read the block mentions of %s in %s: %v", named, document.ID, err)
+						}
+						defer rows.Close()
+						for rows.Next() {
+							var cause int64
+							var position *int64
+							var transaction string
+							if err := rows.Scan(&cause, &position, &transaction); err != nil {
+								t.Fatalf("scan a block mention of %s in %s: %v", named, document.ID, err)
+							}
+							causes, positions, transactions = append(causes, cause), append(positions, position), append(transactions, transaction)
+						}
+						if err := rows.Err(); err != nil {
+							t.Fatalf("read the block mentions of %s in %s: %v", named, document.ID, err)
+						}
+						return causes, positions, transactions
+					}
+					if causes, _, _ := mentionTuples(); len(causes) != 0 {
+						t.Fatalf("before the late pass %s holds %d block mentions of %s, want none", document.ID, len(causes), named)
+					}
+					// The cursor is an answer's publication position, never max(events.id). This last
+					// upload supplies an observable mention above every preceding fixture event.
+					marker := uploadDocument(t, handler, owner, fmt.Sprintf("identity-cursor-%d.md", number), "Read "+holder.Key+".\n").Artifact
+					read := wholeSinceRead(t, "reader acquires its cursor", handler, func(bounded http.Handler) model.GraphReferences {
+						return graphEdges(t, bounded, url.Values{"from": {"dispatch://" + holder.Key + "/artifact/" + marker.Slug}, "kind": {"mentions"}, "since": {strconv.FormatInt(cursor, 10)}})
+					}, func(answer model.GraphReferences) bool {
+						return len(answer.Edges) == 1 && answer.Edges[0].SourceSeq != nil
+					})
+					cursor = *read.Edges[0].SourceSeq
+					if cursor <= versionEvent {
+						t.Fatalf("reader cursor %d is not past version event %d, so a mention dated by the version would be listed", cursor, versionEvent)
+					}
+					if head := eventHead(t, database); head != cursor {
+						t.Fatalf("cursor %d does not cover all preceding fixture events: head %d", cursor, head)
+					}
+					passCtx := ctx
+					if os.Getenv("DISPATCH_TEST_LATE_VERSION_STAMP") == "1" {
+						passCtx = docs.StampLateReferencesWithVersionEventForTest(passCtx)
+					}
+					if arm == "forms-drain" {
+						tick, err := service.ReconcileRefsForms(passCtx, refs.RefsFormsOwed, refs.Owed{}, zeroFormsMemo(service.ReconcileRefsForms))
+						if err != nil || tick.Documents < 1 {
+							t.Fatalf("forms pass = %+v, %v", tick, err)
+						}
+					} else {
+						tick, err := service.ReconcileBlockIndex(passCtx, docs.BlockIndexCursors{}, nil)
+						if err != nil || tick.Documents < 1 {
+							t.Fatalf("block-index pass = %+v, %v", tick, err)
+						}
+					}
+					requireIndexedAt(t, database, document.ID, 1)
+					if published := eventsNamed(t, database, `select id, type from events where type = 'references.published' and payload->>'artifact_id' = $1 order by id`, document.ID); len(published) != 1 {
+						t.Fatalf("the late pass of %s, whose blocks newly name %s and which leaves no reference row to stamp, appended %v, want one references.published event: the mention is published at it",
+							document.ID, named, published)
+					}
+					var publicationID int64
+					var payload model.ReferencesPublishedEventPayload
+					var eventTransaction string
+					if err := database.Pool.QueryRow(ctx, `select id, payload, xmin::text from events where type = 'references.published' and payload->>'artifact_id' = $1`, document.ID).Scan(&publicationID, &payload, &eventTransaction); err != nil {
+						t.Fatalf("read the late pass's publication of %s: %v", document.ID, err)
+					}
+					if publicationID <= cursor || payload.Version != 1 || payload.VersionEventID == nil || *payload.VersionEventID != versionEvent {
+						t.Fatalf("publication %d of %s = %+v, want it past cursor %d naming version 1 and its event %d", publicationID, document.ID, payload, cursor, versionEvent)
+					}
+					causes, positions, transactions := mentionTuples()
+					if len(causes) != 1 {
+						t.Fatalf("after the late pass %s holds %d block mentions of %s, want the one its block names", document.ID, len(causes), named)
+					}
+					if causes[0] != versionEvent || positions[0] == nil || *positions[0] != publicationID {
+						t.Errorf("the block mention of %s is caused by %d and published at %s, want caused by version event %d and published at %d",
+							named, causes[0], positionText(positions[0]), versionEvent, publicationID)
+					}
+					if transactions[0] != eventTransaction {
+						t.Errorf("the block mention of %s was appended in transaction %s, want the publication's %s", named, transactions[0], eventTransaction)
+					}
+					wholeSinceRead(t, fmt.Sprintf("since=%d read of %s wanting its mention of %s at %d", cursor, document.ID, named, publicationID), handler, func(bounded http.Handler) model.GraphReferences {
+						return graphEdges(t, bounded, url.Values{"from": {"dispatch://" + holder.Key + "/artifact/" + document.Slug}, "kind": {"mentions"}, "since": {strconv.FormatInt(cursor, 10)}})
+					}, func(answer model.GraphReferences) bool {
+						return slices.ContainsFunc(answer.Edges, func(edge model.GraphEdge) bool {
+							return edge.Kind == graphstore.TupleMentions && edge.Node.Kind == identity.kind && edge.Node.ID == identity.id &&
+								edge.SourceSeq != nil && *edge.SourceSeq == publicationID
+						})
+					})
+					cursor = publicationID
 				})
 			}
 		})
