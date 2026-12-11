@@ -111,7 +111,7 @@ It builds the current checkout's plugin under `TMPDIR`, installs it through the 
 It asserts the actionable failure while the native PID lives, no accept request or acceptance, no native user row, no inbox/queue handoff, an unchanged native queue revision and no model request for the Send.
 The driver's `codex-recovery` selection drives the recovery above in processes that run the plugin's router, user-turn state and reply path without a native host, against the served Dispatch:
 a slash refusal a killed process never posted, and an accepted Send resumed with the hook untrusted.
-`scripts/e2e/README.md`, “Native Send stop, death and recovery proof”, documents all inputs, selectors, evidence records and cleanup.
+`scripts/e2e/docs/envoy-session-recovery.md`, the native Send stop, death and recovery proof, documents all inputs, selectors, evidence records and cleanup.
 
 To supply a native fixture to a separately served stack and external browser, use the same native driver with the real local listener/Dispatch configuration:
 
