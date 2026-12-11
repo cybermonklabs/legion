@@ -2,7 +2,6 @@ package record
 
 import (
 	"encoding/json"
-	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -543,22 +542,17 @@ func sameCheckBlock(approved, now dispatch.DocumentBlock) bool {
 	if approved.Text != now.Text {
 		return false
 	}
-	attributes := now.Attributes
-	cloned := false
-	for _, mark := range [...]string{checkSubjectAttribute, checkProgramAttribute} {
-		if _, held := approved.Attributes[mark]; held {
-			continue
+	for name, value := range approved.Attributes {
+		if got, held := now.Attributes[name]; !held || got != value {
+			return false
 		}
-		if _, present := attributes[mark]; !present {
-			continue
-		}
-		if !cloned {
-			attributes = maps.Clone(attributes)
-			cloned = true
-		}
-		delete(attributes, mark)
 	}
-	return maps.Equal(approved.Attributes, attributes)
+	for name := range now.Attributes {
+		if _, held := approved.Attributes[name]; !held && name != checkSubjectAttribute && name != checkProgramAttribute {
+			return false
+		}
+	}
+	return true
 }
 
 // sameCommit says whether two commits name one: both known and equal, in either case of their hex

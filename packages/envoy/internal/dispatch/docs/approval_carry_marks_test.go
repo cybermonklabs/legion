@@ -6,11 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -108,11 +105,7 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 				t.Fatalf("parse the version's text: %v", err)
 			}
 			editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return edited })
-			joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
-				return err
-			})
-			if named := latestVersionNumber(t, service, artifactID); named != 2 {
+			if named := namedVersionByTheAgent(t, service, artifactID, "Named by the agent"); named != 2 {
 				t.Fatalf("the latest version is %d after the named version, want 2", named)
 			}
 			if stored := storedVersionMarkdown(t, database, artifactID, 2); stored != row.version {
@@ -174,6 +167,23 @@ func checkMarksChainReason(from, to int) string {
 	return fmt.Sprintf("Carried forward from the approval of version %d: the marks its check blocks gained, subject or program, that the approved blocks lacked, were the whole change since version %d, which that approval was carried to.", from, to)
 }
 
+// requireCarriesVersion checks which original approved version a carried review records.
+func requireCarriesVersion(t *testing.T, database *store.Store, artifactID string, version, want int) {
+	t.Helper()
+	var carries *int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select carries_version from artifact_reviews where artifact_id = $1 and version = $2 and state = 'approved'
+	`, artifactID, version).Scan(&carries); err != nil {
+		t.Fatalf("read the carry of version %d: %v", version, err)
+	}
+	if carries == nil {
+		t.Fatalf("the review carried to version %d records no carries_version, want version %d, the one alice approved", version, want)
+	}
+	if *carries != want {
+		t.Fatalf("the review carried to version %d records carries_version %d, want version %d, the one alice approved", version, *carries, want)
+	}
+}
+
 // A later version is compared with the version the approval was carried to: adding one mark and
 // then the other carries the approval twice, in either order, while preserving its original version.
 func TestASecondEditThatAddsTheOtherMarkAfterACarryCarriesAgain(t *testing.T) {
@@ -193,26 +203,13 @@ func TestASecondEditThatAddsTheOtherMarkAfterACarryCarriesAgain(t *testing.T) {
 			gainMark := func(mark, value string) {
 				t.Helper()
 				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-					pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-						if node.Type == "check" && node.ID() == "c-first" {
-							node.Attrs.Block[mark] = value
-						}
-						return true
-					})
+					blockByID(tree, "c-first").Attrs.Block[mark] = value
 					return tree
 				})
 			}
-			named := func(summary string) int {
-				t.Helper()
-				joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := service.NamedVersion(ctx, artifactID, summary, model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
-					return err
-				})
-				return latestVersionNumber(t, service, artifactID)
-			}
 
 			gainMark(row.firstMark, row.firstValue)
-			if first := named("The first mark"); first != 2 {
+			if first := namedVersionByTheAgent(t, service, artifactID, "The first mark"); first != 2 {
 				t.Fatalf("the latest version is %d after the first named version, want 2", first)
 			}
 			if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 2 || approvals != 1 {
@@ -223,7 +220,7 @@ func TestASecondEditThatAddsTheOtherMarkAfterACarryCarriesAgain(t *testing.T) {
 			}
 
 			gainMark(row.secondMark, row.secondValue)
-			if second := named("The second mark"); second != 3 {
+			if second := namedVersionByTheAgent(t, service, artifactID, "The second mark"); second != 3 {
 				t.Fatalf("the latest version is %d after the second named version, want 3", second)
 			}
 			if markdown := storedVersionMarkdown(t, database, artifactID, 3); !strings.Contains(markdown, ":::check{#c-first "+firstCheck+gainedMarks+"}\n") {
@@ -235,18 +232,7 @@ func TestASecondEditThatAddsTheOtherMarkAfterACarryCarriesAgain(t *testing.T) {
 			if reason := approvedReasonAt(t, service, artifactID, 3); reason != checkMarksChainReason(1, 2) {
 				t.Fatalf("the review carried to version 3 reads %q, want %q", reason, checkMarksChainReason(1, 2))
 			}
-			var carries *int
-			if err := database.Pool.QueryRow(context.Background(), `
-				select carries_version from artifact_reviews where artifact_id = $1 and version = $2 and state = 'approved'
-			`, artifactID, 3).Scan(&carries); err != nil {
-				t.Fatalf("read the carry of version 3: %v", err)
-			}
-			if carries == nil {
-				t.Fatal("the review carried to version 3 records no carries_version, want version 1, the one alice approved")
-			}
-			if *carries != 1 {
-				t.Fatalf("the review carried to version 3 records carries_version %d, want version 1, the one alice approved", *carries)
-			}
+			requireCarriesVersion(t, database, artifactID, 3, 1)
 		})
 	}
 }
@@ -295,17 +281,9 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 			database, service, artifactID := seededCheckAndAskDocument(t)
 			approved := latestVersionNumber(t, service, artifactID)
 			approveStoredVersion(t, database, artifactID, approved, "alice")
-			named := func(summary string) int {
-				t.Helper()
-				joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := service.NamedVersion(ctx, artifactID, summary, model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
-					return err
-				})
-				return latestVersionNumber(t, service, artifactID)
-			}
 
 			row.first(t, service, artifactID)
-			if first := named("The first change"); first != approved+1 {
+			if first := namedVersionByTheAgent(t, service, artifactID, "The first change"); first != approved+1 {
 				t.Fatalf("the latest version is %d after the first named version, want %d", first, approved+1)
 			}
 			if reason, want := approvedReasonAt(t, service, artifactID, approved+1), row.firstReason(approved); reason != want {
@@ -313,7 +291,7 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 			}
 
 			row.second(t, service, artifactID)
-			if second := named("The second change"); second != approved+2 {
+			if second := namedVersionByTheAgent(t, service, artifactID, "The second change"); second != approved+2 {
 				t.Fatalf("the latest version is %d after the second named version, want %d", second, approved+2)
 			}
 			markdown := storedVersionMarkdown(t, database, artifactID, approved+2)
@@ -329,18 +307,7 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 			if reason != want {
 				t.Fatalf("the review carried to version %d reads %q, want %q", approved+2, reason, want)
 			}
-			var carries *int
-			if err := database.Pool.QueryRow(context.Background(), `
-				select carries_version from artifact_reviews where artifact_id = $1 and version = $2 and state = 'approved'
-			`, artifactID, approved+2).Scan(&carries); err != nil {
-				t.Fatalf("read the carry of version %d: %v", approved+2, err)
-			}
-			if carries == nil {
-				t.Fatalf("the review carried to version %d records no carries_version, want version %d, the one alice approved", approved+2, approved)
-			}
-			if *carries != approved {
-				t.Fatalf("the review carried to version %d records carries_version %d, want version %d, the one alice approved", approved+2, *carries, approved)
-			}
+			requireCarriesVersion(t, database, artifactID, approved+2, approved)
 		})
 	}
 }

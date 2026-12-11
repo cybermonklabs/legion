@@ -286,23 +286,23 @@ func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
 
 // withoutGainedCheckMarks is checkMarksCase's neutral of version, N's tree: a copy of it with each
 // check block's subject or program taken off only where the block of the same id in approved,
-// A's tree, lacked that mark (approvedCheckBlocks), and whether it took any off. A block with no
+// A's tree, lacked that mark (approvedCheckMarks), and whether it took any off. A block with no
 // approved check block of the same id stays as it is, and each mark A held stays in the comparison.
 // Each container on the way and each such block is a fresh node; every other node is the tree's
 // own, which nothing here changes (withBlocksOfTypeChanged).
 func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
-	blocks := approvedCheckBlocks(approved)
+	blocks := approvedCheckMarks(approved)
 	if len(blocks) == 0 {
 		return version, false
 	}
 	return withBlocksOfTypeChanged(version, func(typeName string) bool { return typeName == "check" }, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-		check := CheckBlockOf(node)
-		earlier, exists := blocks[check.BlockID]
+		earlier, exists := blocks[node.ID()]
 		if !exists {
 			return node, false
 		}
-		gainedSubject := earlier.Subject == "" && check.Subject != ""
-		gainedProgram := earlier.Program == "" && check.Program != ""
+		check := CheckBlockOf(node)
+		gainedSubject := !earlier.subject && check.Subject != ""
+		gainedProgram := !earlier.program && check.Program != ""
 		if !gainedSubject && !gainedProgram {
 			return node, false
 		}
@@ -319,20 +319,26 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 	})
 }
 
-// approvedCheckBlocks reads every check block of tree by id through CheckBlockOf, including which
-// marks each holds, so withoutGainedCheckMarks takes off only marks that block lacked.
+// checkMarks records whether a check block names a subject and a program.
+type checkMarks struct {
+	subject bool
+	program bool
+}
+
+// approvedCheckMarks reads which marks each check block of tree holds through CheckBlockOf, by id,
+// so withoutGainedCheckMarks takes off only marks that block lacked.
 // It returns nil where tree holds no check block.
-func approvedCheckBlocks(tree *pmdoc.Node) map[string]displaymodel.CheckBlock {
-	var blocks map[string]displaymodel.CheckBlock
+func approvedCheckMarks(tree *pmdoc.Node) map[string]checkMarks {
+	var blocks map[string]checkMarks
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type != "check" {
 			return true
 		}
 		check := CheckBlockOf(node)
 		if blocks == nil {
-			blocks = map[string]displaymodel.CheckBlock{}
+			blocks = map[string]checkMarks{}
 		}
-		blocks[check.BlockID] = check
+		blocks[check.BlockID] = checkMarks{subject: check.Subject != "", program: check.Program != ""}
 		return true
 	})
 	return blocks
