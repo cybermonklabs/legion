@@ -28,6 +28,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",

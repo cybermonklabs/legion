@@ -11,12 +11,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -131,7 +131,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			} else {
 				err = errors.New("the token is not 64 lowercase hex characters")
 			}
-		case apierrors.IsNotFound(err):
+		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
 			err = nil
 		}
 		if err != nil {
@@ -265,7 +265,7 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 			}
 			return
 		}
-		if !apierrors.IsConflict(err) || retried {
+		if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 			failed(err)
 			return
 		}
@@ -596,7 +596,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			}
 			return wrote, role, nil
 		}
-		if !apierrors.IsConflict(err) || retried {
+		if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 			return slotCredential{}, role, err
 		}
 	}

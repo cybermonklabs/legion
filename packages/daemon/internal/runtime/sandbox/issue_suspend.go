@@ -5,10 +5,10 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -110,7 +110,7 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 	// this call refuses commits nothing. The turn keeps every launch of the issue out, so the steps
 	// below act on this read.
 	object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 		// A Sandbox already gone is done, and authorize is still asked: the caller acts on its
 		// answer as on the answer for a pod that this call takes. A close then ends the pause's
 		// hold on the pod; a release ends it too, and records itself where its rule says so.
@@ -197,7 +197,7 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 // caller holds the pod's launch turn, so no launch writes one of them in between. It is the delete
 // a writeSecret already sends, so it needs no new permission.
 func (r *Runtime) deleteIssueSecrets(ctx context.Context, s *sandbox) error {
-	if err := r.kube.CoreV1().Secrets(r.namespace).Delete(ctx, secretName(s.Name), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	if err := r.kube.CoreV1().Secrets(r.namespace).Delete(ctx, secretName(s.Name), metav1.DeleteOptions{}); err != nil && fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
 		return fmt.Errorf("delete Secret %s: %w", secretName(s.Name), err)
 	}
 	return r.deleteRoleSecrets(ctx, s, r.sandboxRoles(s))
@@ -216,7 +216,7 @@ func (r *Runtime) deleteRoleSecrets(ctx context.Context, s *sandbox, roles []cla
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	for _, role := range roles {
 		name := roleSecretName(s.Name, role)
-		if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
 			return fmt.Errorf("delete Secret %s: %w", name, err)
 		}
 		r.forgetSlotHeld(s.Name, role)

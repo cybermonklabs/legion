@@ -7,6 +7,12 @@ func TestPolicyCatchAllRulesCloseTheirRows(t *testing.T) {
 	checkClosingRules(t, postgresRows[:])
 	checkClosingRules(t, procRows[:])
 	checkClosingRules(t, providerRows[:])
+	checkClosingRules(t, kubeOperations[:])
+	checkClosingRules(t, kubeResendOperations[:])
+	checkClosingRules(t, natsPolicy[:])
+	checkClosingRules(t, envoyPublishRows[:])
+	checkClosingRules(t, envoyStateRows[:])
+	checkClosingRules(t, envoyStatusRows[:])
 }
 
 func checkClosingRules[T any](t *testing.T, rows []ruleRow[T]) {
