@@ -28,7 +28,9 @@ const (
 
 // A search hit's tree records where its snippet leaves out text, including when the whole
 // excerpt it came from was itself cut out of a longer text. The plan window holds only ten
-// whitespace-separated runs but is cut at both ends because ts_headline counts parser tokens.
+// whitespace-separated runs but is cut at both ends because ts_headline counts parser tokens; it is
+// asked for by the one word of the plan it marks, since the headline marks the words of the
+// query as typed and a query that names other words too marks none of them in the plan.
 // A short comment is widened back to its whole source, including its punctuation. A headline
 // changed by the parser's tag handling is instead measured in the parser's own excerpt, and its
 // snippet sets the tag back as the comment wrote it (pmdoc.SearchSnippet).
@@ -62,7 +64,7 @@ func TestASearchHitsSnippetTreeSaysWhereTheWindowCutItsText(t *testing.T) {
 		cutStart, cutEnd               bool
 	}{
 		{
-			name: "the plan the bar found", query: "we need a weather station on the roof", kind: "document", id: plan,
+			name: "a plan window cut at both ends", query: "needs", kind: "document", id: plan,
 			snippet: "table.\n:::\n\n:::plan_task{#t1 serves=&#34;dispatch://CORE-1/artifact/requirements-md#b-r2&#34; " +
 				"<mark>needs</mark>=&#34;dispatch://CORE-1/artifact/plan-md#b-t0&#34;}\nDraw each page and read",
 			cutStart: true, cutEnd: true,
