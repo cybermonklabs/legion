@@ -69,3 +69,10 @@ test('does not silently omit a discovered host with no project configuration', (
   expect(() => configuredProjects(observed,projects)).toThrow('worker-extra');
   expect(() => configuredProjects([],projects)).toThrow('no observed hosts');
 });
+
+test('head rows retain the observed CI intervals and source facts', () => {
+  const db=openStore(':memory:');
+  db.run("INSERT INTO heads(issue,repo,pr,sha,ci_intervals,ci_sources) VALUES('ACME-1','example/app',42,'abc','[]','{}')");
+  expect(db.query<{ci_intervals:string;ci_sources:string},[]>("SELECT ci_intervals,ci_sources FROM heads").get()).toEqual({ci_intervals:'[]',ci_sources:'{}'});
+  db.close();
+});

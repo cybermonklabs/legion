@@ -51,8 +51,8 @@ test('matches exact issue references', () => {
 });
 
 test('force-push event takes precedence over first check creation', () => {
-  const heads = headsFromResponse({commits:[{sha:'abc',suites:[{createdAt:'2026-12-10T01:00:00Z',completedAt:'2026-12-10T01:10:00Z',conclusion:'SUCCESS'}]}],forcePushes:[{sha:'abc',createdAt:'2026-12-10T00:50:00Z'}]}, []);
-  expect(heads).toEqual([{sha:'abc',pushed_at:'2026-12-10T00:50:00Z',push_kind:'force',checks_started_at:'2026-12-10T01:00:00Z',checks_settled_at:'2026-12-10T01:10:00Z',checks_state:'complete',conclusion:'SUCCESS',suites:null,latestStatusContexts:null}]);
+  const heads = headsFromResponse({commits:[{sha:'abc',suites:[{createdAt:'2026-12-10T01:00:00Z'}]}],forcePushes:[{sha:'abc',createdAt:'2026-12-10T00:50:00Z'}]}, []);
+  expect(heads).toEqual([{sha:'abc',pushed_at:'2026-12-10T00:50:00Z',push_kind:'force',checks_started_at:null,suites:null,latestStatusContexts:null}]);
 });
 
 test('records the measured point cost and remaining allowance', () => {
@@ -65,12 +65,12 @@ test('records the measured point cost and remaining allowance', () => {
   db.close();
 });
 
-test('distinguishes pending checks from a completed suite without run timestamps', () => {
+test('suite timestamps alone do not manufacture check-run start times', () => {
   const heads=headsFromResponse({commits:[
-    {sha:'pending',suites:[{createdAt:'2026-12-10T01:00:00Z',completedAt:null,conclusion:null,status:'IN_PROGRESS'}]},
-    {sha:'unknown',suites:[{createdAt:'2026-12-10T01:00:00Z',completedAt:null,conclusion:'SUCCESS',status:'COMPLETED'}]},
+    {sha:'one',suites:[{createdAt:'2026-12-10T01:00:00Z',status:'IN_PROGRESS'}]},
+    {sha:'two',suites:[{createdAt:'2026-12-10T01:00:00Z',status:'COMPLETED'}]},
   ],forcePushes:[]},[]);
-  expect(heads.map(head => head.checks_state)).toEqual(['pending','unknown']);
+  expect(heads.map(head => head.checks_started_at)).toEqual([null,null]);
 });
 
 test('resumes a pull request after the budget ends without repeating successful pages', async () => {
@@ -167,7 +167,7 @@ test('recovers a transcript-only head beyond the 250 commit connection cap', asy
   }};
   const pr={repo:'example/fork',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01T00:00:00Z',mergedAt:null,closedAt:null,updatedAt:'2026-12-10T00:00:00Z',state:'OPEN'};
   const heads=await readHeads(reader,pr,[{sha:'abcdef123456',at:'2026-12-10T00:00:00Z'}],db);
-  expect(heads.find(head => head.sha === recovered)).toMatchObject({pushed_at:'2026-12-10T00:00:00Z',checks_state:'complete',conclusion:'SUCCESS'});
+  expect(heads.find(head => head.sha === recovered)).toMatchObject({pushed_at:'2026-12-10T00:00:00Z'});
   expect(repos.every(repo => repo === 'example/fork')).toBe(true);
   db.close();
 });
@@ -364,4 +364,22 @@ test('pull request reads preserve the current head SHA for status refresh', asyn
   }};
   const result=await readPrsBatch(reader,'example/app',[{key:'ACME-1',numbers:[]}]);
   expect(result.get('ACME-1')?.[0].headRefOid).toBe(sha);
+});
+
+test('a current open head refreshes suite discovery when a later check appears', async () => {
+  const db=openStore(':memory:'),sha='1'.repeat(40),pageInfo={hasNextPage:false,endCursor:null};
+  let suiteReads=0;
+  const reader={graphql:async <T>(kind:string):Promise<T> => {
+    if (kind==='pr-commits') return {repository:{pullRequest:{commits:{nodes:[{commit:{oid:sha}}],totalCount:1,pageInfo}}}} as T;
+    if (kind==='pr-force-pushes') return {repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}}} as T;
+    if (kind==='check-status') return {repository:{object:{status:null}}} as T;
+    if (kind==='check-suites') {suiteReads++;return {repository:{object:{checkSuites:{nodes:[{id:'suite-a',createdAt:'2026-12-01T00:00:00Z',status:'COMPLETED',conclusion:'SUCCESS',app:{slug:'other'},workflowRun:null},...(suiteReads>1?[{id:'suite-b',createdAt:'2026-12-02T00:00:00Z',status:'COMPLETED',conclusion:'SUCCESS',app:{slug:'other'},workflowRun:null}]:[])],pageInfo}}}} as T;}
+    if (kind==='check-runs') return {node:{checkRuns:{nodes:[{name:'check',status:'COMPLETED',startedAt:'2026-12-01T00:00:00Z',completedAt:'2026-12-01T00:01:00Z'}],pageInfo}}} as T;
+    throw Error(`unexpected ${kind}`);
+  }};
+  const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',headRefOid:sha,body:'',openedAt:'2026-12-01',updatedAt:'2026-12-02',state:'OPEN',mergedAt:null,closedAt:null};
+  await readHeads(reader,pr,[],db);
+  await readHeads(reader,pr,[],db);
+  expect(suiteReads).toBe(2);
+  db.close();
 });

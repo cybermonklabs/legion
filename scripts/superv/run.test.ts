@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { parseArguments, sessionsForSteps, orderBackfill, recordFailure, countBudgetUnknown, pullRequests, processBatches, batchCost, discardOutsidePopulation, recordAccountReceipt, populateHeads } from './run';
+import { parseArguments, sessionsForSteps, orderBackfill, recordFailure, countBudgetUnknown, pullRequests, processBatches, batchCost, discardOutsidePopulation, recordAccountReceipt, populateHeads, computeIssueCi } from './run';
 import { openStore } from './store';
 import type { HeadRecord, PullRequest } from './read/github';
 
@@ -115,7 +115,7 @@ test('removes same-day account rows for issues outside a new full population', (
 test('does not reuse a cached pending check as a settled head', async () => {
   const db=openStore(':memory:');
   const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01',updatedAt:'2026-12-02',state:'MERGED',mergedAt:'2026-12-02',closedAt:'2026-12-02'};
-  const head={sha:'abc',pushed_at:'2026-12-01',push_kind:'ordinary',checks_started_at:'2026-12-01',checks_settled_at:null,checks_state:'pending',conclusion:null};
+  const head={sha:'abc',pushed_at:'2026-12-01',push_kind:'ordinary',checks_started_at:'2026-12-01',latestStatusContexts:[],suites:[{createdAt:'2026-12-01',appSlug:'other',workflowRun:null,workflowIdentityUnknown:false,runs:[{name:'check',status:'IN_PROGRESS',startedAt:'2026-12-01',completedAt:null}]}]};
   db.query('INSERT INTO pr_cache(issue,repo,number,facts) VALUES(?,?,?,?)').run('ACME-1',pr.repo,pr.number,JSON.stringify({pr,heads:[head]}));
   db.run("INSERT INTO pr_read_state(issue,complete) VALUES('ACME-1',1)");
   const issue={key:'ACME-1',project:'ACME',repo:'example/app',status:'done',parent:null,root:null,sessions:[],linkedPrs:[],children:[],updatedAt:null,closedAt:null};
@@ -127,7 +127,7 @@ test('does not reuse a cached pending check as a settled head', async () => {
 test('refreshes an open pull request that had no checks yet', async () => {
   const db=openStore(':memory:');
   const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01',updatedAt:'2026-12-02',state:'OPEN',mergedAt:null,closedAt:null};
-  const head={sha:'abc',pushed_at:null,push_kind:'unknown',checks_started_at:null,checks_settled_at:null,checks_state:'none',conclusion:null};
+  const head={sha:'abc',pushed_at:null,push_kind:'unknown',checks_started_at:null,latestStatusContexts:[],suites:[]};
   db.query('INSERT INTO pr_cache(issue,repo,number,facts) VALUES(?,?,?,?)').run('ACME-1',pr.repo,pr.number,JSON.stringify({pr,heads:[head]}));
   db.run("INSERT INTO pr_read_state(issue,complete) VALUES('ACME-1',1)");
   const issue={key:'ACME-1',project:'ACME',repo:'example/app',status:'done',parent:null,root:null,sessions:[],linkedPrs:[],children:[],updatedAt:null,closedAt:null};
@@ -168,4 +168,19 @@ test('a capped pull request is retried with transcript push evidence', async () 
   await populateHeads(db,reader,[{issue,steps:[]}],values,async () => ({pushes:[{sha:recovered,at:'2026-12-01T00:00:00Z'}],unresolved:0}));
   expect(values.get('ACME-1')?.[0].heads?.map(head => head.sha)).toContain(recovered);
   db.close();
+});
+
+test('runner converts live observed checks into account CI intervals', async () => {
+  const sha='a'.repeat(40),now='2026-12-10T04:00:00Z';
+  const pr:PullRequest={repo:'example/app',number:42,headRefName:'legion/ACME-1',headRefOid:sha,body:'',openedAt:'2026-12-10T00:00:00Z',updatedAt:now,state:'OPEN',mergedAt:null,closedAt:null};
+  const head:HeadRecord={sha,pushed_at:'2026-12-10T00:00:00Z',push_kind:'ordinary',checks_started_at:'2026-12-10T00:00:00Z',latestStatusContexts:[],suites:[{createdAt:'2026-12-10T00:00:00Z',appSlug:'github-actions',workflowRun:{url:'https://github.com/example/app/actions/runs/123',runId:123,runAttempt:1},workflowIdentityUnknown:false,runs:[]}]};
+  let refreshed=false;
+  const result=await computeIssueCi([{pr,heads:[head]}],[],[], '2026-12-10T00:00:00Z',now,true,{
+    status:async (_repo,_sha,refresh) => {refreshed=refresh;return {statuses:[],lastGoodAt:now,unknownFrom:null,error:null};},
+    metadata:async (_repo,_run,number) => ({runStartedAt:'2026-12-10T01:00:00Z',status:'completed',runAttempt:number,readAt:now}),
+    jobs:async () => ({jobs:[{id:'1',created_at:'2026-12-10T01:00:00Z',started_at:'2026-12-10T01:10:00Z',completed_at:'2026-12-10T02:00:00Z',status:'completed'}],readAt:now}),
+  });
+  expect(refreshed).toBe(true);
+  expect(result.heads[0].ciIntervals).toEqual([{from:'2026-12-10T01:00:00.000Z',to:'2026-12-10T02:00:00.000Z',state:'pending',reason:'Actions attempt pending'}]);
+  expect(result.complete).toBe(true);
 });

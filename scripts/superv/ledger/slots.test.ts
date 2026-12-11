@@ -12,7 +12,7 @@ test('a phase task with no release proves held slot for subsequent hours', () =>
 });
 
 test('a blocker wait and the gap until the next new step first turn are unknown', () => {
-  const result=account('ACME-1',{...base,waits:[{from:t(1),to:t(3),reason:'blocker'}],heads:[{checks_started_at:t(1),checks_settled_at:t(3)}]},new Date(t(6)));
+  const result=account('ACME-1',{...base,waits:[{from:t(1),to:t(3),reason:'blocker'}],heads:[{ciIntervals:[{from:t(1),to:t(3),state:'pending',reason:'observed'}]}]},new Date(t(6)));
   expect(result.slotUnknownHours).toBe(4);
   expect(result.buckets.ci_wait).toBe(0);
   expect(result.slotIdleEvidenceHours).toBe(1);

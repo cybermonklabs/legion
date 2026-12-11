@@ -1,5 +1,6 @@
 import type { Store } from '../store';
 import { readWithRetry } from './retry';
+import { requestContext } from './request-context';
 
 export interface RestResponse {status:number;headers:Record<string,string>;body:unknown}
 export type RestTransport = (args:string[],env:NodeJS.ProcessEnv) => Promise<{stdout:string;stderr:string;exit:number}>;
@@ -21,7 +22,8 @@ async function acquire(db:Store,org:string):Promise<void> {
     const known=row && Date.parse(row.reset_at) > Date.now();
     if (known && row.remaining < 5000) {
       const at=new Date().toISOString();
-      db.query('INSERT INTO runs(id,kind,started_at,ended_at,ok,note) VALUES(?,?,?,?,?,?)').run(crypto.randomUUID(),'github_rest_stop',at,at,0,JSON.stringify({org,remaining:row.remaining,resetAt:row.reset_at}));
+      const context=requestContext.getStore();
+      db.query('INSERT INTO runs(id,kind,started_at,ended_at,ok,note,run_id,issue) VALUES(?,?,?,?,?,?,?,?)').run(crypto.randomUUID(),'github_rest_stop',at,at,0,JSON.stringify({org,remaining:row.remaining,resetAt:row.reset_at}),context?.runId ?? null,context?.issue ?? null);
       throw new GithubRestBudgetError(org,row.remaining,row.reset_at);
     }
     const cap=known ? Math.min(4,row.remaining-4999) : 1;
@@ -108,7 +110,7 @@ export class GithubRestClient {
         ok=true;
         return {body:response.body,headers:response.headers};
       } finally {
-        try { this.db.query('INSERT INTO runs(id,kind,started_at,ended_at,ok,note) VALUES(?,?,?,?,?,?)').run(crypto.randomUUID(),'github_rest',started,new Date().toISOString(),ok ? 1 : 0,JSON.stringify({repo,path,status,remaining})); }
+        try { const context=requestContext.getStore(); this.db.query('INSERT INTO runs(id,kind,started_at,ended_at,ok,note,run_id,issue) VALUES(?,?,?,?,?,?,?,?)').run(crypto.randomUUID(),'github_rest',started,new Date().toISOString(),ok ? 1 : 0,JSON.stringify({repo,path,status,remaining}),context?.runId ?? null,context?.issue ?? null); }
         finally { release(org); }
       }
     });

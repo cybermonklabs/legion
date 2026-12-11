@@ -1,20 +1,22 @@
 import type { Store } from '../store';
 import { readWithRetry } from './retry';
+import type { CIInterval } from './settlement';
+import { requestContext } from './request-context';
 
 // Null source fields mean GitHub did not supply a usable fact; an empty array is a read empty list.
 export interface SourceCheckRun { name:string | null; status:string | null; startedAt:string | null; completedAt:string | null }
 export interface SourceWorkflowRun { url:string | null; runId:number | null; runAttempt:number | null }
 export interface SourceCheckSuite { createdAt:string | null; appSlug:string | null; workflowRun:SourceWorkflowRun | null; workflowIdentityUnknown:boolean | null; runs:SourceCheckRun[] | null }
 export interface SourceStatusContext { context:string | null; state:string | null; createdAt:string | null }
-interface Suite { createdAt: string | null; completedAt: string | null; conclusion: string | null; status?:string; source?:SourceCheckSuite }
+interface Suite { createdAt: string | null; status?:string; source?:SourceCheckSuite }
 // latestStatusContexts is a snapshot for cross-checking, not the REST status history.
-export interface HeadRecord { sha:string; pushed_at:string | null; push_kind:'force' | 'ordinary' | 'unknown'; checks_started_at:string | null; checks_settled_at:string | null; checks_state:'pending' | 'complete' | 'unknown' | 'none'; conclusion:string | null; suites:SourceCheckSuite[] | null; latestStatusContexts:SourceStatusContext[] | null }
+export interface HeadRecord { sha:string; pushed_at:string | null; push_kind:'force' | 'ordinary' | 'unknown'; checks_started_at:string | null; suites:SourceCheckSuite[] | null; latestStatusContexts:SourceStatusContext[] | null; ciIntervals?:CIInterval[] }
 export class HeadHistoryIncompleteError extends Error {}
 interface HeadResponse { commits: { sha: string; suites: Suite[]; latestStatusContexts?:SourceStatusContext[] | null }[]; forcePushes: { sha: string; createdAt: string }[] }
 export interface PullRequest { repo: string; number: number; headRefName: string; headRefOid?:string | null; body: string; openedAt: string; mergedAt: string | null; closedAt: string | null; updatedAt?: string; state?: string }
 interface Page<T> { nodes: T[]; pageInfo: {hasNextPage: boolean; endCursor: string | null} }
 interface SearchPr { number: number; headRefName: string; headRefOid?:string | null; body: string; createdAt: string; mergedAt: string | null; closedAt: string | null; updatedAt?:string; state?:string }
-interface GhSuite { id: string; createdAt: string | null; status: string; conclusion: string | null; app?:{slug?:string | null} | null; workflowRun?:{url?:string | null;runAttempt?:number | null} | null }
+interface GhSuite { id: string; createdAt: string | null; status: string; app?:{slug?:string | null} | null; workflowRun?:{url?:string | null;runAttempt?:number | null} | null }
 interface GhRun { name?:string | null; status?:string | null; startedAt?:string | null; completedAt?:string | null }
 interface TimelineEvent { createdAt?: string; afterCommit?: {oid: string} | null }
 const timeMs = (value:string) => Date.parse(value.includes('T') ? value : `${value.replace(' ','T')}Z`);
@@ -34,14 +36,13 @@ function workflowRunFact(value:GhSuite['workflowRun']):SourceWorkflowRun | null 
 export function matchesIssue(pr: {headRefName: string; body: string}, key: string): boolean {
   return pr.headRefName === `legion/${key}` || pr.body.split(/\r?\n/).some(line => line.trim() === `Dispatch: ${key}`);
 }
-export function headsFromResponse(response: HeadResponse, transcriptPushes: {sha: string; at: string}[]) {
+export function headsFromResponse(response: HeadResponse, transcriptPushes: {sha: string; at: string}[]):HeadRecord[] {
   return response.commits.map(commit => {
     const suites = [...commit.suites].sort((a,b) => (a.createdAt ?? '\uffff').localeCompare(b.createdAt ?? '\uffff'));
     const force = response.forcePushes.filter(push => push.sha === commit.sha).map(push => push.createdAt).sort()[0];
     const ordinary = [suites[0]?.createdAt, ...transcriptPushes.filter(push => push.sha.length >= 7 && commit.sha.startsWith(push.sha)).map(push => push.at)].filter((x): x is string => !!x).sort((a,b) => timeMs(a)-timeMs(b))[0];
-    const settled = suites.length > 0 && suites.every(s => s.completedAt) ? suites.map(s => s.completedAt as string).sort().at(-1) ?? null : null;
-    const state:HeadRecord['checks_state'] = !suites.length ? 'none' : settled ? 'complete' : suites.some(suite => suite.status && suite.status !== 'COMPLETED') ? 'pending' : 'unknown';
-    return {sha:commit.sha,pushed_at:force ?? ordinary ?? null,push_kind:force ? 'force' as const : ordinary ? 'ordinary' as const : 'unknown' as const,checks_started_at:suites[0]?.createdAt ?? null,checks_settled_at:settled,checks_state:state,conclusion:settled ? suites.map(s => s.conclusion).find(c => c !== 'SUCCESS') ?? 'SUCCESS' : null,suites:suites.every(s => s.source !== undefined) ? suites.map(s => s.source!) : null,latestStatusContexts:commit.latestStatusContexts ?? null};
+    const runStarts=suites.flatMap(suite => suite.source?.runs?.flatMap(run => run.startedAt ? [run.startedAt] : []) ?? []).sort((a,b) => timeMs(a)-timeMs(b));
+    return {sha:commit.sha,pushed_at:force ?? ordinary ?? null,push_kind:force ? 'force' as const : ordinary ? 'ordinary' as const : 'unknown' as const,checks_started_at:runStarts[0] ?? null,suites:suites.every(s => s.source !== undefined) ? suites.map(s => s.source!) : null,latestStatusContexts:commit.latestStatusContexts ?? null};
   });
 }
 
@@ -65,7 +66,8 @@ export function reserveBudget(store: Store, kind: string, estimate: number, now 
   const need = Math.max(estimate, maximum);
   if (spent + need > 150) return null;
   const id = crypto.randomUUID();
-  store.query('INSERT INTO runs(id,kind,started_at,ok,note) VALUES(?,?,?,?,?)').run(id,`github:${kind}`,now.toISOString(),0,String(need));
+  const context=requestContext.getStore();
+  store.query('INSERT INTO runs(id,kind,started_at,ok,note,run_id,issue) VALUES(?,?,?,?,?,?,?)').run(id,`github:${kind}`,now.toISOString(),0,String(need),context?.runId ?? null,context?.issue ?? null);
   return id;
 }
 
@@ -182,17 +184,17 @@ export async function readPrs(reader: Pick<GithubReader, 'graphql'>, repo: strin
   return [...found.values()].map(pr => ({repo,number:pr.number,headRefName:pr.headRefName,headRefOid:pr.headRefOid ?? null,body:pr.body,openedAt:pr.createdAt,updatedAt:pr.updatedAt,state:pr.state,mergedAt:pr.mergedAt,closedAt:pr.closedAt}));
 }
 
-export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRequest, transcriptPushes: {sha: string; at: string}[] = [], db?:Store, unresolvedPushes = 0) {
+export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRequest, transcriptPushes: readonly {sha: string; at: string}[] = [], db?:Store, unresolvedPushes = 0) {
   const [owner,name] = repository(pr.repo);
   const vars = {owner,name,number:pr.number};
   const scope=JSON.stringify([sourceSchema,pr.repo,pr.number,pr.updatedAt ?? null,pr.state ?? null]);
   const cache=db && (pr.updatedAt || pr.state === 'MERGED' || pr.state === 'CLOSED') ? db : undefined;
-  async function load<T>(kind:string,estimate:number,query:string,variables:Record<string,string | number | null>,canCache:(data:T) => boolean = () => true):Promise<T> {
+  async function load<T>(kind:string,estimate:number,query:string,variables:Record<string,string | number | null>,canCache:(data:T) => boolean = () => true,fresh=false):Promise<T> {
     const request=JSON.stringify([kind,query,variables]);
-    const saved=cache?.query<{data:string},[string,string]>('SELECT data FROM graphql_checkpoint WHERE scope=? AND request=?').get(scope,request);
+    const saved=fresh ? null : cache?.query<{data:string},[string,string]>('SELECT data FROM graphql_checkpoint WHERE scope=? AND request=?').get(scope,request);
     if (saved) return JSON.parse(saved.data) as T;
     const data=await reader.graphql<T>(kind,estimate,query,variables,pr.repo);
-    if (cache && canCache(data)) cache.query('INSERT OR REPLACE INTO graphql_checkpoint(scope,request,data) VALUES(?,?,?)').run(scope,request,JSON.stringify(data));
+    if (cache && !fresh && canCache(data)) cache.query('INSERT OR REPLACE INTO graphql_checkpoint(scope,request,data) VALUES(?,?,?)').run(scope,request,JSON.stringify(data));
     return data;
   }
   const shas = new Set<string>();
@@ -267,13 +269,14 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
     const statusObject=statusData?.repository?.object;
     const contexts=statusObject?.status?.contexts;
     const latestStatusContexts=statusObject && 'status' in statusObject && statusObject.status === null ? [] : Array.isArray(contexts) ? contexts.map(context => ({context:textOrNull(context?.context),state:textOrNull(context?.state),createdAt:textOrNull(context?.createdAt)})) : null;
-    const cached=cache?.query<{data:string},[string,string]>('SELECT data FROM head_checkpoint WHERE scope=? AND sha=?').get(scope,sha);
+    const currentOpen=pr.state === 'OPEN' && pr.headRefOid === sha;
+    const cached=currentOpen ? null : cache?.query<{data:string},[string,string]>('SELECT data FROM head_checkpoint WHERE scope=? AND sha=?').get(scope,sha);
     if (cached) { commits.push({sha,suites:JSON.parse(cached.data) as Suite[],latestStatusContexts}); continue; }
     const suites: Suite[] = [];
     do {
       const data = await load<{repository:{object:{checkSuites:Page<GhSuite>} | null}}>('check-suites',2,
-        `query($owner:String!,$name:String!,$oid:GitObjectID!,$cursor:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{checkSuites(first:100,after:$cursor){nodes{id createdAt status conclusion app{slug} workflowRun{url runAttempt}} pageInfo{hasNextPage endCursor}}}}} rateLimit{cost}}`,
-        {owner,name,oid:sha,cursor}, value => value.repository.object !== null && (value.repository.object.checkSuites.nodes.length > 0 || pr.state === 'MERGED' || pr.state === 'CLOSED') && value.repository.object.checkSuites.nodes.every(suite => suite.status === 'COMPLETED'));
+        `query($owner:String!,$name:String!,$oid:GitObjectID!,$cursor:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{checkSuites(first:100,after:$cursor){nodes{id createdAt status app{slug} workflowRun{url runAttempt}} pageInfo{hasNextPage endCursor}}}}} rateLimit{cost}}`,
+        {owner,name,oid:sha,cursor}, value => value.repository.object !== null && (value.repository.object.checkSuites.nodes.length > 0 || pr.state === 'MERGED' || pr.state === 'CLOSED') && value.repository.object.checkSuites.nodes.every(suite => suite.status === 'COMPLETED'),currentOpen);
       if (!data.repository.object) throw new Error(pushedShas.has(sha) ? `GitHub cannot read pushed head ${sha}; CI settlement unknown` : `GitHub cannot read commit ${sha}`);
       const page = data.repository.object.checkSuites;
       for (const suite of page.nodes) {
@@ -292,12 +295,11 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
           runCursor = runPage.pageInfo.hasNextPage ? runPage.pageInfo.endCursor : null;
           if (runPage.pageInfo.hasNextPage && !runCursor) throw new Error('GitHub check runs returned no next cursor');
         } while (runCursor);
-        const completed = suite.status === 'COMPLETED' && runs.length > 0 && runs.every(run => run.completedAt);
         const workflowRun=workflowRunFact(suite.workflowRun);
         const appSlug=textOrNull(suite.app?.slug);
         const workflowIdentityUnknown=appSlug === null ? null : appSlug === 'github-actions' && runs.length > 0 && (!workflowRun?.runId || !workflowRun.runAttempt);
         const source:SourceCheckSuite={createdAt:textOrNull(suite.createdAt),appSlug,workflowRun,workflowIdentityUnknown,runs:runs.map(run => ({name:textOrNull(run?.name),status:textOrNull(run?.status),startedAt:textOrNull(run?.startedAt),completedAt:textOrNull(run?.completedAt)}))};
-        const recorded:Suite = {createdAt:source.createdAt,completedAt:completed ? runs.map(run => run.completedAt!).sort().at(-1)! : null,conclusion:suite.conclusion,status:suite.status,source};
+        const recorded:Suite = {createdAt:source.createdAt,status:suite.status,source};
         suites.push(recorded);
         if (cache && suite.status === 'COMPLETED') cache.query('INSERT OR REPLACE INTO suite_checkpoint(id,data) VALUES(?,?)').run(suiteKey,JSON.stringify(recorded));
       }

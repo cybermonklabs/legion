@@ -15,7 +15,7 @@ test('missing slot source is unknown while hours take the next bucket and backlo
 });
 
 test('higher precedence wins overlapping spans', () => {
-  const facts: Facts = {...base,slots:[{from:t(0),to:t(1)}],heads:[{checks_started_at:t(0),checks_settled_at:t(3)}],turns:[{session:'s',started_at:t(0),ended_at:t(4),made:true}],asks:[{opened_at:t(0),answered_at:t(5)}]};
+  const facts: Facts = {...base,slots:[{from:t(0),to:t(1)}],heads:[{ciIntervals:[{from:t(0),to:t(3),state:'pending',reason:'observed'}]}],turns:[{session:'s',started_at:t(0),ended_at:t(4),made:true}],asks:[{opened_at:t(0),answered_at:t(5)}]};
   const result = account('ACME-1',facts,new Date(t(6)));
   expect(result.buckets.slot_wait).toBe(1);
   expect(result.buckets.ci_wait).toBe(2);
@@ -71,8 +71,8 @@ test('splits agent work into tool classes without counting concurrent calls twic
   expect(result.agentClasses.remote_wait).toBe(1);
 });
 
-test('an active check suite consumes CI wait through the current clock', () => {
-  const facts:Facts = {...base,heads:[{checks_started_at:t(1),checks_settled_at:null,checks_state:'pending'}]};
+test('an observed pending check consumes CI wait through the current clock', () => {
+  const facts:Facts = {...base,heads:[{ciIntervals:[{from:t(1),to:t(6),state:'pending',reason:'observed'}]}]};
   const result=account('ACME-1',facts,new Date(t(6)));
   expect(result.buckets.ci_wait).toBe(5);
 });
@@ -123,18 +123,25 @@ test('clips agent work at the end of the joined step', () => {
   expect(result.buckets.handoff_wait).toBe(2);
 });
 
-test('unestablished required-set intervals remain unknown instead of becoming CI or idle wake', () => {
-  const facts:Facts={...base,heads:[{checks_started_at:t(0),checks_settled_at:t(2),checks_state:'complete',ciIntervals:[{from:t(0),to:t(2),state:'pending',reason:'observed workflow'},{from:t(2),to:t(4),state:'unknown',reason:'required set not established'}]}],turns:[{session:'s',started_at:t(0),ended_at:t(1),made:false}]};
+test('unreadable status intervals remain unknown instead of becoming CI or idle wake', () => {
+  const facts:Facts={...base,heads:[{ciIntervals:[{from:t(0),to:t(2),state:'pending',reason:'observed workflow'},{from:t(2),to:t(4),state:'unknown',reason:'status history unreadable'}]}],turns:[{session:'s',started_at:t(0),ended_at:t(1),made:false}]};
   const result=account('ACME-1',facts,new Date(t(6)));
   expect(result.buckets.ci_wait).toBe(2);
   expect(result.buckets.unknown).toBe(2);
   expect(result.buckets.idle_wake).toBe(2);
-  expect(result.unknownReasons).toContain('required set not established');
+  expect(result.unknownReasons).toContain('status history unreadable');
   expect(result.unknownReasons).not.toContain('no source covers these hours');
 });
 
 test('observed slot wait outranks an unknown CI interval', () => {
-  const facts:Facts={...base,slots:[{from:t(1),to:t(2)}],heads:[{checks_started_at:null,checks_settled_at:null,ciIntervals:[{from:t(1),to:t(2),state:'unknown',reason:'status history unreadable'}]}]};
+  const facts:Facts={...base,slots:[{from:t(1),to:t(2)}],heads:[{ciIntervals:[{from:t(1),to:t(2),state:'unknown',reason:'status history unreadable'}]}]};
   const result=account('ACME-1',facts,new Date(t(6)));
   expect(result.buckets.slot_wait).toBe(1);
+});
+
+test('suite-only timestamps never create CI wait without observed CI intervals', () => {
+  const facts:Facts={...base,heads:[{}]};
+  const result=account('ACME-1',facts,new Date(t(6)));
+  expect(result.buckets.ci_wait).toBe('unknown');
+  expect(result.buckets.unknown).toBe(6);
 });

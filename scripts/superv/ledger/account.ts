@@ -6,7 +6,7 @@ export interface Facts {
   statuses: {status:string;from:string;to:string | null}[];
   turns: {session:string;started_at:string;ended_at:string;made:boolean;phaseTask?:boolean;phaseTaskRole?:string;calls?:{started_at:string;ended_at:string;class:ToolClass}[]}[];
   sessions: {id:string;title:string | null}[];
-  heads: {checks_started_at:string | null;checks_settled_at:string | null;checks_state?:'pending' | 'complete' | 'unknown' | 'none';ciIntervals?:{from:string;to:string;state:'pending' | 'unknown';reason:string}[]}[] | null;
+  heads: {ciIntervals?:{from:string;to:string;state:'pending' | 'unknown';reason:string}[]}[] | null;
   headsReason?:string;
   asks: {opened_at:string;answered_at:string | null}[];
   slots: {from:string;to:string | null}[] | null;
@@ -40,7 +40,8 @@ export function account(issue: string, facts: Facts, now: Date) {
   const spans: Span[] = [];
   const classSpans: {from:number;to:number;class:ToolClass}[] = [];
   const slotUnknown:{from:number;to:number;includesSlotless:boolean}[] = [];
-  const ciUnknown=(facts.heads ?? []).flatMap(head => (head.ciIntervals ?? []).filter(span => span.state === 'unknown').map(span => ({from:millis(span.from),to:millis(span.to),reason:span.reason})));
+  const ciUnknown=(facts.heads ?? []).flatMap(head => head.ciIntervals === undefined ? [{from:start,to:end,reason:'CI intervals unreadable'}] : head.ciIntervals.filter(span => span.state === 'unknown').map(span => ({from:millis(span.from),to:millis(span.to),reason:span.reason})));
+  if (facts.heads?.some(head => head.ciIntervals === undefined)) { buckets.ci_wait='unknown'; reworkByBucket.ci_wait='unknown'; unknownReasons.push('CI intervals unreadable'); }
   const slotless:{from:number;to:number}[] = [];
   const slotKeeping:{from:number;to:number}[] = [];
   const keepsSlot=(role:string) => ['planner','implementer','tester','reviewer'].includes(role);
@@ -80,7 +81,6 @@ export function account(issue: string, facts: Facts, now: Date) {
   for (const slot of facts.slots ?? []) push('slot_wait',slot.from,slot.to);
   for (const head of facts.heads ?? []) {
     if (head.ciIntervals) for (const interval of head.ciIntervals) { if (interval.state === 'pending') push('ci_wait',interval.from,interval.to); }
-    else if (head.checks_started_at && (head.checks_settled_at || head.checks_state === 'pending')) push('ci_wait',head.checks_started_at,head.checks_settled_at);
   }
   for (const ask of facts.asks) push('person_wait',ask.opened_at,ask.answered_at);
   for (let index=0;index<sorted.length;index++) {

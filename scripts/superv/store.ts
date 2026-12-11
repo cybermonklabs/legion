@@ -44,8 +44,10 @@ export function openStore(path = join(homedir(), '.local/state/superv/superv.db'
   if (!columns.some(column => column.name === 'remaining')) db.exec('ALTER TABLE runs ADD COLUMN remaining INTEGER');
   if (!columns.some(column => column.name === 'rate_limit')) db.exec('ALTER TABLE runs ADD COLUMN rate_limit INTEGER');
   if (!columns.some(column => column.name === 'reset_at')) db.exec('ALTER TABLE runs ADD COLUMN reset_at TEXT');
+  if (!columns.some(column => column.name === 'run_id')) db.exec('ALTER TABLE runs ADD COLUMN run_id TEXT');
+  if (!columns.some(column => column.name === 'issue')) db.exec('ALTER TABLE runs ADD COLUMN issue TEXT');
   const headColumns=db.query<{name:string},[]>('PRAGMA table_info(heads)').all();
-  for (const column of ['repo','push_kind','checks_state']) if (!headColumns.some(existing => existing.name === column)) db.exec(`ALTER TABLE heads ADD COLUMN ${column} TEXT`);
+  for (const column of ['repo','push_kind','checks_state','ci_intervals','ci_sources']) if (!headColumns.some(existing => existing.name === column)) db.exec(`ALTER TABLE heads ADD COLUMN ${column} TEXT`);
   const turnColumns=db.query<{name:string},[]>('PRAGMA table_info(turns)').all();
   if (!turnColumns.some(column => column.name === 'input_role')) db.exec('ALTER TABLE turns ADD COLUMN input_role TEXT');
   if (!turnColumns.some(column => column.name === 'gated_start')) db.exec('ALTER TABLE turns ADD COLUMN gated_start INTEGER');

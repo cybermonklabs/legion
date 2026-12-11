@@ -1,7 +1,7 @@
 import type { HeadRecord, PullRequest } from './github';
 import type { AttemptJobsResult, AttemptMetadata } from './github-attempts';
 import type { LatestStatusContext, StatusHistoryResult } from './github-status';
-import type { RerunRequest } from './reruns';
+import { rerunKey, type RerunRequest } from './reruns';
 import { ciIntervals, type CheckRun, type CIInterval, type WorkflowAttempt } from './settlement';
 
 export interface CiReaders {
@@ -9,7 +9,7 @@ export interface CiReaders {
   metadata:(repo:string,runId:string,attempt:number) => Promise<AttemptMetadata>;
   jobs:(repo:string,runId:string,attempt:number,finished:boolean) => Promise<AttemptJobsResult>;
 }
-export interface CiSourceResult {intervals:CIInterval[];errors:string[];unmatchedJobReruns:RerunRequest[]}
+export interface CiSourceResult {intervals:CIInterval[];errors:string[];matchedRerunKeys:string[]}
 
 function timestamp(value:string):number {
   return Date.parse(value.includes('T') ? value : `${value.replace(' ','T')}Z`);
@@ -18,19 +18,20 @@ function iso(value:string):string { return new Date(timestamp(value)).toISOStrin
 
 export async function readCiForHead(pr:PullRequest,head:HeadRecord,nextPushAt:string | null,clockEnd:string,refresh:boolean,reruns:readonly RerunRequest[],readers:CiReaders,clockStart?:string):Promise<CiSourceResult> {
   const end=nextPushAt && timestamp(nextPushAt) < timestamp(clockEnd) ? nextPushAt : clockEnd;
-  if (clockStart && timestamp(end) <= timestamp(clockStart)) return {intervals:[],errors:[],unmatchedJobReruns:[]};
+  if (clockStart && timestamp(end) <= timestamp(clockStart)) return {intervals:[],errors:[],matchedRerunKeys:[]};
   if (!head.pushed_at) {
     if (!clockStart) throw new Error('head push time is unknown');
-    return {intervals:[{from:iso(clockStart),to:iso(end),state:'unknown',reason:'head push time unknown'}],errors:['head push time unknown'],unmatchedJobReruns:[]};
+    return {intervals:[{from:iso(clockStart),to:iso(end),state:'unknown',reason:'head push time unknown'}],errors:['head push time unknown'],matchedRerunKeys:[]};
   }
   const pushedAt=iso(head.pushed_at);
-  if (timestamp(end) <= timestamp(pushedAt)) return {intervals:[],errors:[],unmatchedJobReruns:[]};
+  if (timestamp(end) <= timestamp(pushedAt)) return {intervals:[],errors:[],matchedRerunKeys:[]};
   const errors:string[]=[];
   const latest=head.latestStatusContexts?.every(row => row.context !== null && row.state !== null && row.createdAt !== null)
     ? head.latestStatusContexts.map(row => ({context:row.context!,state:row.state!,created_at:row.createdAt!})) : undefined;
   let status:StatusHistoryResult;
   try { status=await readers.status(pr.repo,head.sha,refresh,latest,end); }
   catch (error) { status={statuses:null,lastGoodAt:null,unknownFrom:null,error:String(error)}; }
+  if (status.unknownFrom) errors.push('status history not read through head end');
   if (status.error) errors.push(`status history unreadable: ${status.error}`);
   if (latest === undefined) errors.push('latest status snapshot unreadable');
   const statuses=latest === undefined ? null : status.statuses?.map(row => ({context:row.context,state:row.state,createdAt:row.created_at})) ?? null;
@@ -40,7 +41,7 @@ export async function readCiForHead(pr:PullRequest,head:HeadRecord,nextPushAt:st
   if (head.suites === null) { runs=null; attempts=null; errors.push('check suites unreadable'); }
   else for (const suite of head.suites) {
     if (suite.runs === null) { runs=null; attempts=null; errors.push('check runs unreadable'); continue; }
-    if (!suite.runs.length) continue;
+    if (!suite.runs.length && !suite.workflowRun) continue;
     const workflow=suite.workflowRun;
     if (suite.workflowIdentityUnknown || (suite.appSlug === null && !workflow)) { runs=null; attempts=null; errors.push('check app identity unreadable'); continue; }
     if (workflow && (!workflow.runId || !workflow.runAttempt)) { runs=null; attempts=null; errors.push('workflow identity unreadable'); continue; }
@@ -76,13 +77,13 @@ export async function readCiForHead(pr:PullRequest,head:HeadRecord,nextPushAt:st
       }
     }
   }
-  const matchedJobs=new Set<string>();
+  const matchedRerunKeys=new Set<string>();
   const pendingReruns:string[]=[];
   for (const [runId] of workflows) {
     const group=attemptRows.filter(row => row.runId === runId);
     const jobIds=new Set(group.flatMap(row => [...row.jobIds]));
-    const relevant=reruns.filter(request => request.runId === runId || (request.jobId !== undefined && jobIds.has(request.jobId))).sort((a,b) => timestamp(a.at)-timestamp(b.at));
-    for (const request of relevant) if (request.jobId) matchedJobs.add(request.jobId);
+    const relevant=reruns.filter(request => (!request.repo || request.repo === pr.repo) && (request.runId === runId || (request.jobId !== undefined && jobIds.has(request.jobId)))).sort((a,b) => timestamp(a.at)-timestamp(b.at));
+    for (const request of relevant) matchedRerunKeys.add(rerunKey(request));
     let consumed=0;
     for (const row of group) {
       if (row.number < 2 || !row.attempt.runStartedAt) continue;
@@ -95,6 +96,5 @@ export async function readCiForHead(pr:PullRequest,head:HeadRecord,nextPushAt:st
   if (attempts !== null) attempts.push(...attemptRows.map(row => row.attempt));
   const readAt=new Date().toISOString();
   const intervals=ciIntervals({pushedAt,nextPushAt:nextPushAt ? iso(nextPushAt) : null,clockEnd:iso(clockEnd),readAt,runs,statuses,statusUnknownFrom:status.unknownFrom,attempts,pendingReruns});
-  const unmatchedJobReruns=reruns.filter(request => request.jobId !== undefined && !matchedJobs.has(request.jobId));
-  return {intervals,errors,unmatchedJobReruns};
+  return {intervals,errors,matchedRerunKeys:[...matchedRerunKeys]};
 }

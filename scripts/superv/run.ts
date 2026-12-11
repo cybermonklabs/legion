@@ -17,6 +17,13 @@ import { readSessionBatch, pushesFromTranscripts, pushEvidenceFromTranscripts } 
 import { readWithRetry } from './read/retry';
 import { resolveReturnCause } from './read/causes';
 import { dependencyKeys, waitsFromEvents, type DependencyWait } from './read/waits';
+import { readCiForHead, type CiReaders } from './read/ci-source';
+import { rerunsFromCalls, rerunKey, type RerunRequest } from './read/reruns';
+import { GithubRestClient } from './read/github-rest';
+import { cachedStatusHistory } from './read/github-status';
+import { cachedAttemptMetadata, cachedAttemptJobsWithReadAt } from './read/github-attempts';
+import { requestContext } from './read/request-context';
+import { ciIntervals, type CIInterval } from './read/settlement';
 import { renderReading } from './reading';
 import { openStore, type Store } from './store';
 
@@ -129,7 +136,7 @@ function cachedPrs(db:Store,issue:string):CachedPr[] {
   const rows = db.query<{facts:string},[string]>('SELECT facts FROM pr_cache WHERE issue=? ORDER BY number').all(issue);
   return rows.map(row => {
     const entry=JSON.parse(row.facts) as CachedPr;
-    if (entry.heads?.some(head => !head.push_kind || head.checks_state === 'pending' || head.checks_state === 'unknown' || (head.checks_state === 'none' && entry.pr.state === 'OPEN'))) entry.heads=null;
+    if (entry.pr.state === 'OPEN' || entry.heads?.some(head => !head.push_kind || !Array.isArray(head.suites) || head.latestStatusContexts === undefined || head.suites.some(suite => suite.runs === null || suite.runs.some(run => run.status !== 'COMPLETED')))) entry.heads=null;
     return entry;
   });
 }
@@ -220,15 +227,19 @@ export async function populateHeads(db:Store,reader:Pick<GithubReader,'graphql'>
     const entries=prs.get(item.issue.key);
     if (!entries) continue;
     for (const entry of entries) {
+      const parent=requestContext.getStore();
+      const read=(pushes:readonly {sha:string;at:string}[],unresolved:number) => parent
+        ? requestContext.run({...parent,issue:item.issue.key},() => readHeads(reader,entry.pr,pushes,db,unresolved))
+        : readHeads(reader,entry.pr,pushes,db,unresolved);
       if (entry.heads !== null) continue;
       try {
-        try { entry.heads=await readHeads(reader,entry.pr,[],db); }
+        try { entry.heads=await read([],0); }
         catch (error) {
           if (!(error instanceof HeadHistoryIncompleteError)) throw error;
           let pending=evidence.get(item.issue.key);
           if (!pending) { pending=getPushes(item); evidence.set(item.issue.key,pending); }
           const recovered=await pending;
-          entry.heads=await readHeads(reader,entry.pr,recovered.pushes,db,recovered.unresolved);
+          entry.heads=await read(recovered.pushes,recovered.unresolved);
         }
         delete entry.headError;
         db.query('UPDATE pr_cache SET facts=? WHERE issue=? AND repo=? AND number=?').run(JSON.stringify(entry),item.issue.key,entry.pr.repo,entry.pr.number);
@@ -241,7 +252,49 @@ export async function populateHeads(db:Store,reader:Pick<GithubReader,'graphql'>
   }
 }
 
-async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReason:string | undefined,day:string,at:Date,receipt:{revision:string;runId:string},client:() => DispatchClient):Promise<OutcomeAccount> {
+export async function computeIssueCi(entries:CachedPr[],pushes:readonly {sha:string;at:string}[],reruns:readonly RerunRequest[],clockStart:string,clockEnd:string,live:boolean,readers:CiReaders) {
+  const all=applyTranscriptPushes(entries.flatMap(entry => entry.heads ?? []),pushes);
+  let offset=0;
+  const heads:(HeadRecord & {ciIntervals:CIInterval[]})[]=[];
+  const errors:string[]=[];
+  const repos=new Set(entries.map(entry => entry.pr.repo));
+  const unmatched=new Map(reruns.filter(request => (!request.repo || repos.has(request.repo)) && ms(request.at) >= ms(clockStart) && ms(request.at) < ms(clockEnd)).map(request => [rerunKey(request),request]));
+  for (const entry of entries) {
+    if (!entry.heads) { errors.push(entry.headError ?? 'head source unreadable'); continue; }
+    const firstHead=heads.length;
+    const source=all.slice(offset,offset+entry.heads.length); offset+=entry.heads.length;
+    const timed=source.filter(head => head.pushed_at !== null).sort((a,b) => ms(a.pushed_at!)-ms(b.pushed_at!));
+    const untimed=source.filter(head => head.pushed_at === null && (head.sha === entry.pr.headRefOid || head.suites === null || head.suites.some(suite => suite.runs === null || suite.runs.length > 0) || head.latestStatusContexts === null || head.latestStatusContexts.length > 0));
+    for (const head of untimed) {
+      const interval:CIInterval={from:new Date(ms(clockStart)).toISOString(),to:new Date(ms(clockEnd)).toISOString(),state:'unknown',reason:'head push time unknown'};
+      heads.push({...head,ciIntervals:[interval]}); errors.push('head push time unknown');
+    }
+    for (let index=0;index<timed.length;index++) {
+      const head=timed[index],next=timed[index+1]?.pushed_at ?? null;
+      const current=entry.pr.state === 'OPEN' && entry.pr.headRefOid === head.sha;
+      if (entry.pr.state === 'OPEN' && !entry.pr.headRefOid) {
+        heads.push({...head,ciIntervals:[{from:new Date(ms(clockStart)).toISOString(),to:new Date(ms(clockEnd)).toISOString(),state:'unknown',reason:'current head unknown'}]});
+        errors.push('current head unknown'); continue;
+      }
+      const result=await readCiForHead(entry.pr,head,next,clockEnd,live && current,reruns,readers,clockStart);
+      heads.push({...head,ciIntervals:result.intervals});
+      errors.push(...result.errors);
+      for (const key of result.matchedRerunKeys) unmatched.delete(key);
+    }
+    entry.heads=heads.slice(firstHead);
+  }
+  if (unmatched.size) {
+    const intervals=ciIntervals({pushedAt:new Date(ms(clockStart)).toISOString(),nextPushAt:null,clockEnd:new Date(ms(clockEnd)).toISOString(),readAt:new Date().toISOString(),runs:[],statuses:[],attempts:[],pendingReruns:[...unmatched.values()].map(request => new Date(ms(request.at)).toISOString())});
+    if (intervals.length) {
+      const synthetic:HeadRecord={sha:'',pushed_at:clockStart,push_kind:'unknown',checks_started_at:null,suites:[],latestStatusContexts:[]};
+      heads.push({...synthetic,ciIntervals:intervals});
+      errors.push('rerun could not be associated with a workflow');
+    }
+  }
+  return {heads,errors,complete:errors.length === 0};
+}
+
+async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReason:string | undefined,day:string,at:Date,receipt:{revision:string;runId:string},client:() => DispatchClient,ciReaders:CiReaders):Promise<OutcomeAccount> {
   const {issue} = item;
   const steps=item.steps.map(toStep);
   const first = steps.filter(step => step.role === 'implementer').sort((a,b) => ms(a.started_at)-ms(b.started_at))[0];
@@ -286,13 +339,13 @@ async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReaso
   const reports=item.steps.flatMap(step => typeof step.report === 'string' ? [step.report] : []);
   const changes=changesFromEvents(issue.key,events,sessions.map(session => session.session_id),reports).map(change => ({at:change.at,kind:change.kind,session:change.kind === 'artifact.version' ? null : change.actor}));
   const pushes=transcripts.flatMap(transcript => pushesFromTranscripts(issue.key,transcript.calls,transcript.messages));
-  const recordedHeads=applyTranscriptPushes(prs?.flatMap(entry => entry.heads ?? []) ?? [],pushes);
-  let headOffset=0;
-  for (const entry of prs ?? []) if (entry.heads) {
-    entry.heads=recordedHeads.slice(headOffset,headOffset+entry.heads.length);
-    headOffset+=entry.heads.length;
-  }
-  const heads=prs && prs.every(entry => entry.heads !== null) && recordedHeads.every(head => head.checks_state !== 'unknown') ? recordedHeads : null;
+  const reruns=transcripts.flatMap(transcript => rerunsFromCalls(transcript.calls));
+  const merged=prs?.flatMap(entry => entry.pr.mergedAt ? [entry.pr.mergedAt] : []).sort((a,b) => ms(a)-ms(b)).at(-1) ?? null;
+  const clockEnd=new Date(Math.min(at.getTime(),merged ? ms(merged) : at.getTime())).toISOString();
+  const live=merged === null && Date.parse(`${day}T00:00:00Z`)+86_400_000 > Date.now();
+  const ci=prs ? await computeIssueCi(prs,pushes,reruns,first.started_at,clockEnd,live,ciReaders) : null;
+  const recordedHeads=ci?.heads ?? [];
+  const heads=prs && prs.every(entry => entry.heads !== null) ? recordedHeads : null;
   const turns=transcripts.flatMap(transcript => turnsOf(transcript.messages,transcript.calls,changes));
   const classified=turns.map(turn => {
     const phaseTaskRole=['planner','implementer','tester','reviewer'].find(role => isPhaseTask(turn.inputRole ?? '',turn.inputText,issue.key,role));
@@ -300,11 +353,9 @@ async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReaso
   });
   const facts:Facts = {steps,statuses:spans,turns:classified.map(turn => ({session:turn.session,started_at:turn.started_at,ended_at:turn.ended_at,made:turn.made,phaseTask:turn.phaseTask,phaseTaskRole:turn.phaseTaskRole,calls:turn.calls.flatMap(call => call.started_at && call.ended_at ? [{started_at:call.started_at,ended_at:call.ended_at,class:call.command ? classify(call.command) : 'other' as const}] : [])})),sessions:issue.sessions.map(session => ({id:session.session_id,title:session.title})),heads,asks,slots:null,waits,waitsReason,awaitingChildren:[],prs:prs?.map(entry => ({merged_at:entry.pr.mergedAt,closed_at:entry.pr.closedAt})) ?? null};
   facts.prsReason=prsReason;
-  const checkErrors=[...new Set((prs ?? []).flatMap(entry => entry.headError ? [entry.headError] : []))];
+  const checkErrors=[...new Set([...(prs ?? []).flatMap(entry => entry.headError ? [entry.headError] : []),...(ci?.errors ?? [])])];
   if (checkErrors.length) facts.headsReason=checkErrors.join('; ');
-  else if (recordedHeads.some(head => head.checks_state === 'unknown')) facts.headsReason='completed check suite has no readable completion time';
   const calculated=account(issue.key,facts,at);
-  const merged=prs?.flatMap(entry => entry.pr.mergedAt ? [entry.pr.mergedAt] : []).sort().at(-1) ?? null;
   const reason=calculated.unknownReasons.join('; ') || null;
   db.transaction(() => {
     db.query('INSERT OR REPLACE INTO issues(key,project,repo,status,parent,root) VALUES(?,?,?,?,?,?)').run(issue.key,issue.project,issue.repo,issue.status,issue.parent,issue.root);
@@ -316,7 +367,7 @@ async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReaso
       db.query('UPDATE pr_cache SET facts=? WHERE issue=? AND repo=? AND number=?').run(JSON.stringify(entry),issue.key,entry.pr.repo,entry.pr.number);
       const pr=entry.pr;
       db.query('INSERT INTO prs(issue,repo,number,opened_at,merged_at,closed_at,head_ref) VALUES(?,?,?,?,?,?,?)').run(issue.key,pr.repo,pr.number,pr.openedAt,pr.mergedAt,pr.closedAt,pr.headRefName);
-      for (const head of entry.heads ?? []) db.query('INSERT INTO heads(issue,repo,pr,sha,pushed_at,push_kind,checks_started_at,checks_settled_at,checks_state,conclusion) VALUES(?,?,?,?,?,?,?,?,?,?)').run(issue.key,pr.repo,pr.number,head.sha,head.pushed_at,head.push_kind,head.checks_started_at,head.checks_settled_at,head.checks_state,head.conclusion);
+      for (const head of entry.heads ?? []) db.query('INSERT INTO heads(issue,repo,pr,sha,pushed_at,push_kind,checks_started_at,ci_intervals,ci_sources) VALUES(?,?,?,?,?,?,?,?,?)').run(issue.key,pr.repo,pr.number,head.sha,head.pushed_at,head.push_kind,head.checks_started_at,JSON.stringify(head.ciIntervals ?? null),JSON.stringify({suites:head.suites,latestStatusContexts:head.latestStatusContexts}));
     }
     for (const turn of classified) db.query('INSERT INTO turns(issue,session,role,started_at,ended_at,calls,made_change,change_kinds,input_role,gated_start) VALUES(?,?,?,?,?,?,?,?,?,?)').run(issue.key,turn.session,issue.sessions.find(session => session.session_id === turn.session)?.title?.match(/^Legion ([^ ]+) · /)?.[1] ?? '',turn.started_at,turn.ended_at,JSON.stringify(turn.calls.map(call => call.call_id)),turn.made ? 1 : 0,JSON.stringify(turn.kinds),turn.inputRole ?? null,turn.phaseTask ? 1 : 0);
     for (const transcript of transcripts) {
@@ -350,9 +401,11 @@ async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReaso
     }
     db.query('DELETE FROM source_failures WHERE day=? AND issue=? AND stage=?').run(day,issue.key,'dependencies');
     if (waitsReason) db.query('INSERT INTO source_failures(day,issue,stage,reason) VALUES(?,?,?,?)').run(day,issue.key,'dependencies',waitsReason);
+    db.query('DELETE FROM source_failures WHERE day=? AND issue=? AND stage=?').run(day,issue.key,'CI');
+    if (checkErrors.length) db.query('INSERT INTO source_failures(day,issue,stage,reason) VALUES(?,?,?,?)').run(day,issue.key,'CI',checkErrors.join('; '));
     db.query('DELETE FROM issue_clocks WHERE day=? AND issue=?').run(day,issue.key);
     db.query('INSERT INTO issue_clocks(day,issue,started_at,merged_at,hours,reason) VALUES(?,?,?,?,?,?)').run(day,issue.key,first.started_at,merged,typeof calculated.clock === 'number' ? calculated.clock : null,reason);
-    recordAccountReceipt(db,day,issue.key,receipt.revision,receipt.runId,prs !== null && heads !== null);
+    recordAccountReceipt(db,day,issue.key,receipt.revision,receipt.runId,prs !== null && heads !== null && ci?.complete === true);
   })();
   return {project:issue.project,issue:issue.key,started_at:first.started_at,merged_at:merged,clock:calculated.clock,admission_to_production:null,unknownReason:reason ?? undefined};
 }
@@ -408,8 +461,21 @@ async function main():Promise<void> {
         return {issue,steps:[]};
       }
     });
+    if (options.issues) for (const item of gathered) {
+      if (!item.steps.some(step => step.role === 'implementer' && typeof step.started_at === 'string' && ms(step.started_at) < until)) {
+        const already=db.query<{n:number},[string,string]>('SELECT count(*) AS n FROM source_failures WHERE day=? AND issue=?').get(options.day,item.issue.key)?.n ?? 0;
+        if (!already) recordFailure(db,options.day,item.issue.key,'steps','no implementer step before the reading cutoff',null);
+      }
+    }
     const prepared=gathered.filter(item => item.steps.some(step => step.role === 'implementer' && typeof step.started_at === 'string' && ms(step.started_at) < until));
     const reader=new GithubReader(db);
+    const rest=new GithubRestClient(db);
+    const execute=(path:string,repo:string) => rest.request(path,repo);
+    const ciReaders:CiReaders={
+      status:(repo,sha,refresh,latest,through) => cachedStatusHistory(db,repo,sha,refresh,execute,latest,through),
+      metadata:(repo,runId,attempt) => cachedAttemptMetadata(db,repo,runId,attempt,execute),
+      jobs:(repo,runId,attempt,finished) => cachedAttemptJobsWithReadAt(db,repo,runId,attempt,execute,finished),
+    };
     const ordered=orderBackfill(prepared.map(item => {
       const cached=db.query<{complete:number},[string]>('SELECT complete FROM pr_read_state WHERE issue=?').get(item.issue.key)?.complete === 1;
       const mergedAt=cachedPrs(db,item.issue.key).flatMap(entry => entry.pr.mergedAt ? [entry.pr.mergedAt] : []).sort().at(-1) ?? null;
@@ -418,27 +484,25 @@ async function main():Promise<void> {
     const actualPoints=db.query<{n:number},[]>("SELECT coalesce(sum(cast(note AS REAL)),0) AS n FROM runs WHERE kind LIKE 'github:%' AND ok=1");
     let batchStart=0,batchAt='';
     const accounts:OutcomeAccount[]=await processBatches(ordered,25,
-      batch => { batchAt=new Date().toISOString(); batchStart=actualPoints.get()?.n ?? 0; return pullRequests(db,reader,batch); },
-      (prs,batch) => populateHeads(db,reader,batch,prs.values),
+      batch => { batchAt=new Date().toISOString(); batchStart=actualPoints.get()?.n ?? 0; return requestContext.run({runId},() => pullRequests(db,reader,batch)); },
+      (prs,batch) => requestContext.run({runId},() => populateHeads(db,reader,batch,prs.values)),
       async (batch,prs) => {
-        const completed=batch.filter(item => {
-          const entries=prs.values.get(item.issue.key);
-          return entries !== null && entries !== undefined && entries.every(entry => entry.heads !== null && entry.heads.every(head => head.checks_state !== 'unknown'));
-        }).length;
-        const cost=batchCost((actualPoints.get()?.n ?? 0)-batchStart,completed);
-        db.query('INSERT INTO runs(id,kind,started_at,ended_at,ok,note) VALUES(?,?,?,?,?,?)').run(crypto.randomUUID(),'github_batch',batchAt,new Date().toISOString(),1,JSON.stringify({...cost,issues:batch.length}));
-        console.log(`GitHub batch ${JSON.stringify(cost)}`);
-        return parallelMap(batch,4,async item => {
-          try { return await recordIssue(db,item,prs.values.get(item.issue.key) ?? null,prs.errors.get(item.issue.key),options.day,new Date(until),{revision,runId},() => new DispatchClient(dispatch.url,dispatch.credential)); }
+        const result=await parallelMap(batch,4,async item => {
+          try { return await requestContext.run({runId,issue:item.issue.key},() => recordIssue(db,item,prs.values.get(item.issue.key) ?? null,prs.errors.get(item.issue.key),options.day,new Date(until),{revision,runId},() => new DispatchClient(dispatch.url,dispatch.credential),ciReaders)); }
           catch (error) {
             const first=item.steps.find(step => step.role === 'implementer' && typeof step.started_at === 'string');
             recordFailure(db,options.day,item.issue.key,'records',String(error).slice(0,500),typeof first?.started_at === 'string' ? first.started_at : null);
             return {project:item.issue.project,issue:item.issue.key,started_at:String(first?.started_at),merged_at:null,clock:'unknown' as const,admission_to_production:null,unknownReason:'records not read'};
           }
         });
+        const completed=batch.filter(item => db.query<{checks_complete:number},[string,string,string]>('SELECT checks_complete FROM account_receipts WHERE day=? AND issue=? AND run_id=?').get(options.day,item.issue.key,runId)?.checks_complete === 1).length;
+        const cost=batchCost((actualPoints.get()?.n ?? 0)-batchStart,completed);
+        db.query('INSERT INTO runs(id,kind,started_at,ended_at,ok,note) VALUES(?,?,?,?,?,?)').run(crypto.randomUUID(),'github_batch',batchAt,new Date().toISOString(),1,JSON.stringify({...cost,issues:batch.length}));
+        console.log(`GitHub batch ${JSON.stringify(cost)}`);
+        return result;
       });
     if (options.issues) {
-      console.log(`issues: ${accounts.length}; GitHub unknown: ${countBudgetUnknown(db,options.day,options.issues)}`);
+      console.log(`run: ${runId}; revision: ${revision}; issues: ${accounts.length}; GitHub unknown: ${countBudgetUnknown(db,options.day,options.issues)}`);
       completed=true;
       return;
     }
@@ -447,7 +511,7 @@ async function main():Promise<void> {
     const path=join(dir,`ledger-reading-${options.day}.md`);
     const reading=renderReading(db,options.day,projectKeys);
     await Bun.write(path,reading);
-    console.log(`reading: ${path}; issues: ${accounts.length}; GitHub unknown: ${countBudgetUnknown(db,options.day)}`);
+    console.log(`run: ${runId}; revision: ${revision}; reading: ${path}; issues: ${accounts.length}; GitHub unknown: ${countBudgetUnknown(db,options.day)}`);
     if (options.dryRun) { completed=true; return; }
     const issue=JSON.parse(await command(['dispatch','api','--path',`/api/v1/issues/${config.readingIssue}`])) as {artifacts?:{name:string;versions:{token?:string}[]}[]};
     const artifact=issue.artifacts?.find(item => item.name === 'ledger-reading.md');
