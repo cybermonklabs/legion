@@ -119,7 +119,7 @@ func TestStageRefusesAStaleStackWithItsUpperMember(t *testing.T) {
 			Number int    `json:"number"`
 		}
 		err = json.NewDecoder(res.Body).Decode(&refusal)
-		res.Body.Close()
+		_ = res.Body.Close()
 		if res.StatusCode != http.StatusConflict || err != nil || refusal.Code != "stale_stack" || refusal.Number != 12 {
 			t.Fatalf("push=%t stale stack refusal: status=%d, body=%+v, decode=%v", push, res.StatusCode, refusal, err)
 		}
@@ -149,7 +149,7 @@ func TestStageClientReturnsATypedStaleStackRefusal(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
-				fmt.Fprint(w, tc.body)
+				_, _ = fmt.Fprint(w, tc.body)
 			}))
 			defer server.Close()
 			_, err := conflicts.NewClient(server.URL, server.Client()).Stage(t.Context(), conflicts.StageRequest{})
