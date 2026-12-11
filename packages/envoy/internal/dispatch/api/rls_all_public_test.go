@@ -78,6 +78,9 @@ func newAllPublicPair(t *testing.T, world *driveWorld, documents bool, change fu
 		mux := newRecordingMux()
 		served := register(mux, t.Context(), deps)
 		served.readWorkers = &duty.Work{}
+		// every_get_route_answers_byte_for_byte reads both issue references routes on each server,
+		// so each takes the test servers' bound too.
+		served.referencesBound = testReferencesClosureBound
 		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		return &rlsServer{handler: mux, served: served, deps: deps, mux: mux, database: world.raw}
 	}

@@ -253,6 +253,9 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	deps.LiveSocketClock = config.liveSocketClock
 	mux := newRecordingMux()
 	served := register(mux, t.Context(), deps)
+	// rls_held_validators_test.go and rls_reads_writes_search_test.go read an issue's references on
+	// this server, so it takes the test servers' bound too.
+	served.referencesBound = testReferencesClosureBound
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
 	// background work and its document service's; the registration counts its read workers too,
 	// which awaitWork waits for.
