@@ -827,7 +827,6 @@ GROUPS = [
         "TestDispatchMentionResolvesASessionTheCacheHasNotRefilled",
         "TestDispatchQueuesATargetedMessageForASessionNoStoreHolds",
         "TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills",
-        "TestDocumentedGraceMarginIsTheListenerGraceMargin",
         "TestDurableAcknowledgesAStoredForwardCopyAndDeliversNothing",
         "TestDurableConsumerSurvivesUnsubscribe",
         "TestEdgeForwardedAddressFromAnyOtherPeerChoosesNothing",
