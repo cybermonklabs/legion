@@ -20,10 +20,7 @@
       "id": "window-write",
       "title": "block index window write (refs.WriteDocumentWindows, windowsStatement)",
       "role": "r1",
-      "kinds": [
-        "edit",
-        "upload"
-      ],
+      "kinds": ["edit", "upload"],
       "statements": [
         "embeddings_enqueue_window\\s*\\(",
         "insert\\s+into\\s+embedding_window_states\\b"
@@ -43,21 +40,14 @@
         "update\\s+embeddings\\s+e\\s+set\\s+embedding\\s*=\\s*v\\.embedding",
         "update\\s+embeddings\\s+e\\s+set\\s+text_snapshot\\s*=\\s*v\\.text\\b[\\s\\S]*?\\bembedding\\s*=\\s*v\\.embedding"
       ],
-      "frames": [
-        "embedqueue.commitEmbeddings"
-      ]
+      "frames": ["embedqueue.commitEmbeddings"]
     },
     {
       "id": "version-insert",
       "title": "edit or upload version insert (POST .../edits, POST /api/v1/issues/{key}/artifacts)",
       "role": "r1",
-      "kinds": [
-        "edit",
-        "upload"
-      ],
-      "statements": [
-        "insert\\s+into\\s+artifact_versions\\b"
-      ],
+      "kinds": ["edit", "upload"],
+      "statements": ["insert\\s+into\\s+artifact_versions\\b"],
       "frames": [
         "api.applyEdits",
         "api.applyEditsIn",
@@ -71,12 +61,8 @@
       "title": "object pass read of documents (graphcensus.readObjectNodes, artifacts)",
       "role": "r1",
       "kinds": [],
-      "statements": [
-        "from\\s+artifacts\\s+a\\s+where\\s+a\\.ref_key\\s*>\\s*\\$1"
-      ],
-      "frames": [
-        "graphcensus.readObjectNodes"
-      ]
+      "statements": ["from\\s+artifacts\\s+a\\s+where\\s+a\\.ref_key\\s*>\\s*\\$1"],
+      "frames": ["graphcensus.readObjectNodes"]
     },
     {
       "id": "owner-lock",
@@ -84,9 +70,7 @@
       "role": "moved-wait",
       "wait": "owner",
       "kinds": [],
-      "statements": [
-        "\\bowner_lock(?:_hold)?\\b"
-      ],
+      "statements": ["\\bowner_lock(?:_hold)?\\b"],
       "frames": [
         "access.TransferProject",
         "api.addLensFinding",
@@ -211,15 +195,8 @@
       "role": "moved-wait",
       "wait": "project-dependencies",
       "kinds": [],
-      "statements": [
-        "hashtext\\s*\\(\\s*'dispatch-issue-dependencies'\\s*\\)"
-      ],
-      "frames": [
-        "api.beginCreate",
-        "api.createHold",
-        "api.createIssueFrom",
-        "api.writeIssue"
-      ]
+      "statements": ["hashtext\\s*\\(\\s*'dispatch-issue-dependencies'\\s*\\)"],
+      "frames": ["api.beginCreate", "api.createHold", "api.createIssueFrom", "api.writeIssue"]
     },
     {
       "id": "deployment-dependencies-lock",
@@ -227,14 +204,8 @@
       "role": "moved-wait",
       "wait": "deployment-dependencies",
       "kinds": [],
-      "statements": [
-        "hashtext\\s*\\(\\s*'dispatch-issue-dependencies-deployment'\\s*\\)"
-      ],
-      "frames": [
-        "api.beginCreate",
-        "api.createHold",
-        "api.writeIssue"
-      ]
+      "statements": ["hashtext\\s*\\(\\s*'dispatch-issue-dependencies-deployment'\\s*\\)"],
+      "frames": ["api.beginCreate", "api.createHold", "api.writeIssue"]
     },
     {
       "id": "rank-lock",
@@ -242,13 +213,8 @@
       "role": "moved-wait",
       "wait": "rank",
       "kinds": [],
-      "statements": [
-        "hashtext\\s*\\(\\s*'issue-rank:'"
-      ],
-      "frames": [
-        "api.createIssueFrom",
-        "api.writeIssue"
-      ]
+      "statements": ["hashtext\\s*\\(\\s*'issue-rank:'"],
+      "frames": ["api.createIssueFrom", "api.writeIssue"]
     },
     {
       "id": "marks-lock",
@@ -272,13 +238,8 @@
       "role": "moved-wait",
       "wait": "project-documents",
       "kinds": [],
-      "statements": [
-        "hashtext\\s*\\(\\s*'project-artifacts:'"
-      ],
-      "frames": [
-        "api.beginArtifactWrite",
-        "api.storeArtifactIn"
-      ]
+      "statements": ["hashtext\\s*\\(\\s*'project-artifacts:'"],
+      "frames": ["api.beginArtifactWrite", "api.storeArtifactIn"]
     },
     {
       "id": "agent-documents-lock",
@@ -286,12 +247,8 @@
       "role": "moved-wait",
       "wait": "agent-documents",
       "kinds": [],
-      "statements": [
-        "hashtext\\s*\\(\\s*'agent-artifacts:'"
-      ],
-      "frames": [
-        "api.storeArtifactIn"
-      ]
+      "statements": ["hashtext\\s*\\(\\s*'agent-artifacts:'"],
+      "frames": ["api.storeArtifactIn"]
     },
     {
       "id": "counts-wait",
@@ -302,9 +259,7 @@
       "statements": [
         "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'search-coverage-counts'\\s*\\)\\s*\\)"
       ],
-      "frames": [
-        "embedqueue.CountsDeps.fold"
-      ]
+      "frames": ["embedqueue.CountsDeps.fold"]
     },
     {
       "id": "registry-lock",
@@ -315,9 +270,7 @@
       "statements": [
         "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*\\)(?:\\s+as\\s+registry_hold)?\\s*$"
       ],
-      "frames": [
-        "processes.Registration.renew"
-      ]
+      "frames": ["processes.Registration.renew"]
     },
     {
       "id": "search-items-lock",
@@ -325,12 +278,8 @@
       "role": "moved-wait",
       "wait": "search-items",
       "kinds": [],
-      "statements": [
-        "hashtext\\s*\\(\\s*'dispatch-search-items'\\s*\\)\\s*,\\s*0\\s*\\)"
-      ],
-      "frames": [
-        "store.DrainSearchItemsQueue"
-      ]
+      "statements": ["hashtext\\s*\\(\\s*'dispatch-search-items'\\s*\\)\\s*,\\s*0\\s*\\)"],
+      "frames": ["store.DrainSearchItemsQueue"]
     },
     {
       "id": "repo-rename-lock",
@@ -338,12 +287,8 @@
       "role": "moved-wait",
       "wait": "repo-rename",
       "kinds": [],
-      "statements": [
-        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*,\\s*0\\s*\\)"
-      ],
-      "frames": [
-        "store.rewriteRepoRenameLine"
-      ],
+      "statements": ["\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*,\\s*0\\s*\\)"],
+      "frames": ["store.rewriteRepoRenameLine"],
       "note": "The Legion observations' lock is spelled the same, ($1, 0); its first key tells them apart in pg_locks, not in the statement's text."
     },
     {
@@ -352,12 +297,8 @@
       "role": "moved-wait",
       "wait": "deploy-program",
       "kinds": [],
-      "statements": [
-        "hashtextextended\\s*\\(\\s*'deploy:'"
-      ],
-      "frames": [
-        "delivery.RecordDeploy"
-      ]
+      "statements": ["hashtextextended\\s*\\(\\s*'deploy:'"],
+      "frames": ["delivery.RecordDeploy"]
     },
     {
       "id": "session-groups-lock",
@@ -365,13 +306,8 @@
       "role": "moved-wait",
       "wait": "session-groups",
       "kinds": [],
-      "statements": [
-        "hashtext\\s*\\(\\s*'delivery-session-groups'\\s*\\)"
-      ],
-      "frames": [
-        "delivery.CreateSessionGroup",
-        "delivery.DeleteSessionGroup"
-      ]
+      "statements": ["hashtext\\s*\\(\\s*'delivery-session-groups'\\s*\\)"],
+      "frames": ["delivery.CreateSessionGroup", "delivery.DeleteSessionGroup"]
     },
     {
       "id": "lens-kind-lock",
@@ -379,12 +315,8 @@
       "role": "moved-wait",
       "wait": "lens-kind",
       "kinds": [],
-      "statements": [
-        "hashtext\\s*\\(\\s*'lens-kind:'"
-      ],
-      "frames": [
-        "graphstore.AddLensKind"
-      ]
+      "statements": ["hashtext\\s*\\(\\s*'lens-kind:'"],
+      "frames": ["graphstore.AddLensKind"]
     },
     {
       "id": "priority-rank-lock",
@@ -392,14 +324,8 @@
       "role": "moved-wait",
       "wait": "priority-rank",
       "kinds": [],
-      "statements": [
-        "hashtext\\s*\\(\\s*'priority-rank'\\s*\\)"
-      ],
-      "frames": [
-        "api.createPriorityFrom",
-        "api.patchPriorityAttempt",
-        "prioritystore.Move"
-      ]
+      "statements": ["hashtext\\s*\\(\\s*'priority-rank'\\s*\\)"],
+      "frames": ["api.createPriorityFrom", "api.patchPriorityAttempt", "prioritystore.Move"]
     },
     {
       "id": "session-owners-lock",
@@ -407,12 +333,8 @@
       "role": "moved-wait",
       "wait": "session-owners",
       "kinds": [],
-      "statements": [
-        "hashtext\\s*\\(\\s*'dispatch-session-owner'\\s*\\)"
-      ],
-      "frames": [
-        "access.TransferProject"
-      ]
+      "statements": ["hashtext\\s*\\(\\s*'dispatch-session-owner'\\s*\\)"],
+      "frames": ["access.TransferProject"]
     },
     {
       "id": "delivery-claim",
@@ -420,9 +342,7 @@
       "role": "moved-wait",
       "wait": "claim",
       "kinds": [],
-      "statements": [
-        "\\binsert\\s+into\\s+applied_deliveries\\b"
-      ],
+      "statements": ["\\binsert\\s+into\\s+applied_deliveries\\b"],
       "frames": [
         "delivery.RecordProductionDeploys",
         "delivery.UpsertPullRequestHead",
@@ -440,9 +360,7 @@
         "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*6900\\s*,\\s*0\\s*\\)",
         "\\bdelivery_changes_drain\\s*\\("
       ],
-      "frames": [
-        "delivery.PutSettings"
-      ]
+      "frames": ["delivery.PutSettings"]
     },
     {
       "id": "conditional-edit-queue-lock",
@@ -454,9 +372,7 @@
         "\\bas\\s+conditional_edit_queue_hold\\b",
         "\\bselect\\s+pg_advisory_xact_lock\\s*\\(\\s*\\$1\\s*,\\s*hashtext\\s*\\(\\s*\\$2\\s*\\)\\s*\\)\\s*$"
       ],
-      "frames": [
-        "docs.Service.admitConditionalEdit"
-      ],
+      "frames": ["docs.Service.admitConditionalEdit"],
       "note": "The base takes the queue lock and the copy lock in the same spelling, ($1, hashtext($2)), which this path's base pattern names; their first keys tell them apart in pg_locks."
     },
     {
@@ -469,9 +385,7 @@
         "\\bas\\s+copy_lock_hold\\b",
         "\\bpg_try_advisory_xact_lock\\s*\\(\\s*\\$1\\s*,\\s*hashtext\\s*\\(\\s*\\$2\\s*\\)\\s*\\)"
       ],
-      "frames": [
-        "api.beginAskClosing"
-      ]
+      "frames": ["api.beginAskClosing"]
     },
     {
       "id": "spec-terms-lock",
@@ -479,9 +393,7 @@
       "role": "moved-wait",
       "wait": "spec-terms",
       "kinds": [],
-      "statements": [
-        "hashtext\\s*\\(\\s*'spec-terms:'"
-      ],
+      "statements": ["hashtext\\s*\\(\\s*'spec-terms:'"],
       "frames": [
         "api.lockSpecTerms",
         "api.retryingSpecTerms",
@@ -495,12 +407,8 @@
       "role": "moved-wait",
       "wait": "observations",
       "kinds": [],
-      "statements": [
-        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*,\\s*0\\s*\\)"
-      ],
-      "frames": [
-        "legion.applyBatch"
-      ],
+      "statements": ["\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*,\\s*0\\s*\\)"],
+      "frames": ["legion.applyBatch"],
       "note": "Spelled as the repository rename pass's lock is, ($1, 0), whose path takes the statement first by its text; the first key, 6901, tells them apart in pg_locks, and the lock-wait phase's waiters take this path by the lock their holder held."
     },
     {
@@ -513,9 +421,7 @@
         "\\bfrom\\s+legion_event_cursors\\s+where\\s+project\\s*=\\s*\\$1\\s+for\\s+update\\b",
         "\\bfrom\\s+legion_settings\\s+where\\s+project\\s*=\\s*\\$1\\s+for\\s+share\\b"
       ],
-      "frames": [
-        "legion.applyBatch"
-      ]
+      "frames": ["legion.applyBatch"]
     },
     {
       "id": "legion-setting",
@@ -526,11 +432,7 @@
       "statements": [
         "\\bfrom\\s+legion_settings\\s+where\\s+project\\s*=\\s*\\$1\\s+for\\s+update\\b"
       ],
-      "frames": [
-        "legion.DeleteSettings",
-        "legion.PutSettings",
-        "legion.writeSettingRows"
-      ]
+      "frames": ["legion.DeleteSettings", "legion.PutSettings", "legion.writeSettingRows"]
     },
     {
       "id": "head-link-read-lock",
@@ -538,12 +440,8 @@
       "role": "moved-wait",
       "wait": "head-link-read",
       "kinds": [],
-      "statements": [
-        "hashtextextended\\s*\\(\\s*'pull-request-link-read:'"
-      ],
-      "frames": [
-        "delivery.WindowReconcile.parkLinkReads"
-      ]
+      "statements": ["hashtextextended\\s*\\(\\s*'pull-request-link-read:'"],
+      "frames": ["delivery.WindowReconcile.parkLinkReads"]
     },
     {
       "id": "post-budget-lock",
@@ -554,9 +452,7 @@
       "statements": [
         "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*,\\s*hashtext\\s*\\(\\s*\\$2\\s*\\)\\s*\\)"
       ],
-      "frames": [
-        "mergewindow.Evaluator.reservePost"
-      ],
+      "frames": ["mergewindow.Evaluator.reservePost"],
       "note": "Spelled as the queue and copy locks are in the base, ($1, hashtext($2)), whose paths take the statement first by its text; the first key, \"MWRT\", tells them apart in pg_locks, and the lock-wait phase's waiters take this path by the lock their holder held."
     },
     {
@@ -565,12 +461,8 @@
       "role": "moved-wait",
       "wait": "cursor",
       "kinds": [],
-      "statements": [
-        "\\bfrom\\s+suggestion_outcome_cursor\\s+for\\s+(?:no\\s+key\\s+)?update\\b"
-      ],
-      "frames": [
-        "api.judgeSuggestionPage"
-      ]
+      "statements": ["\\bfrom\\s+suggestion_outcome_cursor\\s+for\\s+(?:no\\s+key\\s+)?update\\b"],
+      "frames": ["api.judgeSuggestionPage"]
     },
     {
       "id": "counts-lock",
@@ -586,43 +478,25 @@
       "id": "meaning-search",
       "title": "meaning search (GET /api/v1/search, 15 s statement bound)",
       "role": "census",
-      "kinds": [
-        "search"
-      ],
-      "statements": [
-        "<=>"
-      ],
-      "frames": [
-        "api.beginMeaningScan"
-      ]
+      "kinds": ["search"],
+      "statements": ["<=>"],
+      "frames": ["api.beginMeaningScan"]
     },
     {
       "id": "keyword-search",
       "title": "keyword search (GET /api/v1/search, 15 s statement bound)",
       "role": "census",
-      "kinds": [
-        "search"
-      ],
-      "statements": [
-        "websearch_to_tsquery"
-      ],
-      "frames": [
-        "api.beginSearchScan"
-      ]
+      "kinds": ["search"],
+      "statements": ["websearch_to_tsquery"],
+      "frames": ["api.beginSearchScan"]
     },
     {
       "id": "search-coverage",
       "title": "search coverage (GET /api/v1/search/coverage, 10 s statement bound)",
       "role": "census",
-      "kinds": [
-        "coverage"
-      ],
-      "statements": [
-        "\\bsearch_coverage_(?:counts|deltas|issues|filled)\\b"
-      ],
-      "frames": [
-        "api.searchCoverage"
-      ]
+      "kinds": ["coverage"],
+      "statements": ["\\bsearch_coverage_(?:counts|deltas|issues|filled)\\b"],
+      "frames": ["api.searchCoverage"]
     },
     {
       "id": "other",

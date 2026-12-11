@@ -278,10 +278,11 @@ func (s *span) read(r io.Reader) error {
 		return err
 	}
 	switch first {
-	case '[':
-		return s.readArray(json.NewDecoder(reader))
-	case '{':
-		return s.readEntries(json.NewDecoder(reader))
+	case '[', '{':
+		if err := DecodeEntries(reader, s.readEntry); err != nil {
+			return invalidJSON(err)
+		}
+		return nil
 	default:
 		return s.readText(reader)
 	}
@@ -314,55 +315,57 @@ type span struct {
 	each             func(Entry)
 }
 
-// readArray reads a JSON array of entries, one element at a time.
-func (s *span) readArray(decoder *json.Decoder) error {
-	if _, err := decoder.Token(); err != nil {
-		return invalidJSON(err)
-	}
-	for decoder.More() {
-		if err := s.decodeEntry(decoder); err != nil {
-			return invalidJSON(err)
-		}
-	}
-	if _, err := decoder.Token(); err != nil {
-		return invalidJSON(err)
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return invalidJSON(errors.New("more JSON after the array"))
-		}
-		return invalidJSON(err)
-	}
-	return nil
-}
-
-// readEntries reads JSON entries one after another until the log ends.
-func (s *span) readEntries(decoder *json.Decoder) error {
-	for {
-		err := s.decodeEntry(decoder)
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return invalidJSON(err)
-		}
-	}
-}
-
-// decodeEntry decodes the log's next value as one LogEntry and adds its record (readEntry). A
-// value that is JSON but not of a LogEntry's types (null, a number, an array, a field of another
-// type) is skipped: the decoder has read the whole value before it reports the type, so the next
-// value reads from its start.
-func (s *span) decodeEntry(decoder *json.Decoder) error {
-	var e entry
-	err := decoder.Decode(&e)
-	if _, mistyped := errors.AsType[*json.UnmarshalTypeError](err); mistyped {
+// DecodeEntries decodes JSON entries, as an array or one value after another, calling add with
+// each. A value of another type is skipped. An array must be followed only by whitespace and EOF.
+func DecodeEntries[T any](reader *bufio.Reader, add func(T)) error {
+	first, err := firstNonSpace(reader)
+	if errors.Is(err, io.EOF) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	s.readEntry(e)
+	decoder := json.NewDecoder(reader)
+	next := func() error {
+		var value T
+		err := decoder.Decode(&value)
+		if _, mistyped := errors.AsType[*json.UnmarshalTypeError](err); mistyped {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		add(value)
+		return nil
+	}
+	if first != '[' {
+		for {
+			err := next()
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return err
+	}
+	for decoder.More() {
+		if err := next(); err != nil {
+			return err
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("more JSON after the array")
+		}
+		return err
+	}
 	return nil
 }
 
@@ -947,4 +950,12 @@ func minTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+// Stamp is a time as the transaction reports print it, or "-" for a zero time.
+func Stamp(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format("2006-01-02T15:04:05.000Z")
 }

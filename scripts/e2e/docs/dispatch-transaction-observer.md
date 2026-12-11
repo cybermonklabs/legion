@@ -15,6 +15,18 @@ Runs on any Linux host with `go` and `python3` (for [`lib/loopback-dsn.py`](./li
 CI runs it on a GitHub-hosted runner: `gh workflow run e2e.yaml --ref <branch> -f script=dispatch-transaction-observer`, the `e2e` label on a pull request, or the nightly.
 It builds `./cmd/dispatch` and runs `TestTransactionObserverLive` of `packages/envoy/cmd/dispatch/transaction_observer_e2e_test.go` (build tag `e2e`), each of whose subtests is one case or one negative control and is named after it.
 
+Both transaction-log drivers use [`lib/dispatch-transaction-proof.sh`](#libdispatch-transaction-proofsh) for setup, the Go test run and the final verdict.
+
+## lib/dispatch-transaction-proof.sh
+
+Sourced, never run: `dispatch_transaction_proof ROOT TEST EVIDENCE ENV_PREFIX VERDICT_LABEL WORK_PREFIX` runs either transaction-log proof as its driver's last command.
+The arguments select the checkout, top-level Go test, optional evidence directory, test environment prefix, verdict label and temporary directory prefix.
+It checks the loopback database input, clears inherited server settings, builds the server unless `DISPATCH_BIN` names one, and runs the selected test with `-tags e2e`.
+The output, verdict lines and exit codes are the drivers' existing ones: skips and missing top-level PASS lines fail even when `go test` exits 0.
+Its exit trap keeps failed evidence without the binary and removes a passing run's work directory.
+
+## Inputs
+
 Each item below names an input and its default, then what it means.
 
 - `LEGION_TEST_PG_DSN` — required

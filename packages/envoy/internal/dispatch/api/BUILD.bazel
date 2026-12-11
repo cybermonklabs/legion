@@ -2147,6 +2147,7 @@ go_test_part(
             "TestOnlyTheFormGateOpensOrAnswersAPersonsApproval",
             "TestOnlyTheIssuePatchWritesTheRoute",
             "TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent",
+            "TestReadSQLFunctionsKeepsHeadsOutsideComments",
             "TestTheCrossOwnerReviewOrderExceptionIsNamedAndOrdered",
             "TestTheDecisionBlockGuardSeesWhatItGuards",
             "TestTheGuardReadsABodyStringOffARequestType",

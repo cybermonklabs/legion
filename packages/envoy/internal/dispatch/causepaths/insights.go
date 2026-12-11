@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 )
 
 // InsightsMetric is the Cloud Monitoring metric of Query Insights' per-statement latencies: one
@@ -248,7 +250,7 @@ func ReadInsights(pages []io.Reader, from, to time.Time) (Insights, error) {
 				}
 				if inside := !start.Before(from) && !end.After(to); !inside {
 					if start.Before(to) && end.After(from) {
-						return Insights{}, fmt.Errorf("page %d: a point from %s to %s crosses the edge of the span %s to %s: read it aligned to the span", n+1, stamp(start), stamp(end), stamp(from), stamp(to))
+						return Insights{}, fmt.Errorf("page %d: a point from %s to %s crosses the edge of the span %s to %s: read it aligned to the span", n+1, longtx.Stamp(start), longtx.Stamp(end), longtx.Stamp(from), longtx.Stamp(to))
 					}
 					continue
 				}

@@ -15,21 +15,18 @@ package main
 // scripts/e2e/docs/dispatch-cause-paths-production.md maps each case.
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/causepaths"
 	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -87,6 +83,7 @@ type cppProcess struct {
 	*dispatchProcess
 	source           string
 	started, stopped time.Time
+	records          txobsRecords
 }
 
 // cppRig is the processes under proof, their database and login, and where the evidence goes.
@@ -118,36 +115,9 @@ func newCppRig(t *testing.T) *cppRig {
 		rig.evidence = t.TempDir()
 	}
 	rig.transport = txobsTransport(t)
-	rig.role = "cpp_" + e2eRandom(t)[:12]
-	password := e2eRandom(t)
-	txobsExec(t, rig.admin, "create the processes' login",
-		"create role "+rig.role+" login nosuperuser nocreatedb nocreaterole noinherit password '"+password+"'")
-	t.Cleanup(func() {
-		conn, err := pgx.Connect(context.Background(), rig.admin)
-		if err != nil {
-			t.Errorf("drop the login %s: %v", rig.role, err)
-			return
-		}
-		defer conn.Close(context.Background())
-		if _, err := conn.Exec(context.Background(), "drop role if exists "+rig.role); err != nil {
-			t.Errorf("drop the login %s: %v", rig.role, err)
-		}
-	})
-	rig.database = testdb.DatabaseOn(t, rig.admin, "", "dispatch_cpp")
-	parsed, err := url.Parse(rig.database)
-	if err != nil {
-		t.Fatal("the test database's URL does not parse")
-	}
-	txobsExec(t, rig.admin, "give the login the database",
-		"alter database "+pgx.Identifier{strings.TrimPrefix(parsed.Path, "/")}.Sanitize()+" owner to "+rig.role)
-	txobsExec(t, rig.database, "install the extensions the migrations take as given",
-		"create extension if not exists vector", "create extension if not exists btree_gin")
-	if rig.db, err = pgx.Connect(context.Background(), rig.database); err != nil {
-		t.Fatalf("connect to the test database: %v", err)
-	}
-	t.Cleanup(func() { _ = rig.db.Close(context.Background()) })
-	parsed.User = url.UserPassword(rig.role, password)
-	rig.relay = startCppRelay(t, parsed.String())
+	owned := e2eOwnedDatabase(t, rig.admin, "cpp_", "dispatch_cpp", "create the processes' login")
+	rig.database, rig.role, rig.db = owned.database, owned.role, owned.conn
+	rig.relay = startCppRelay(t, owned.url)
 	rig.a = rig.start(t, rig.relay.url, cppSourceA)
 	return rig
 }
@@ -172,27 +142,13 @@ func (rig *cppRig) start(t *testing.T, databaseURL, source string) *cppProcess {
 // every verdict is the check's own programs'.
 func (p *cppProcess) lines(t *testing.T) []longtx.Line {
 	t.Helper()
-	lines, err := longtx.Read(strings.NewReader(p.Output.String()), p.source, time.Time{}, txobsEndOfTime)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return lines
+	return p.records.read(t, p.dispatchProcess, p.source)
 }
 
 // awaitCovered waits for a covered record of process written after after.
 func (p *cppProcess) awaitCovered(t *testing.T, after time.Time) longtx.Line {
 	t.Helper()
-	var covered longtx.Line
-	testwait.Until(t, p.source+"'s covered record after "+after.Format(time.RFC3339Nano), func() (string, bool) {
-		for _, line := range p.lines(t) {
-			if line.Kind == longtx.CoveredLine && line.Time.After(after) {
-				covered = line
-				return "", true
-			}
-		}
-		return "none yet", false
-	})
-	return covered
+	return p.records.awaitCovered(t, p.dispatchProcess, p.source, after, 1, p.source+"'s covered record after "+after.Format(time.RFC3339Nano), "none yet")[0]
 }
 
 // cppIssue is an issue of the test's project and its spec document.
@@ -238,7 +194,7 @@ func retitle(process *cppProcess, issue cppIssue, title string) (httpAnswer, err
 
 // cppHeld is one request whose transaction the test held open on a table lock.
 type cppHeld struct {
-	sent, seen, released, answered time.Time
+	sent, seen, answered time.Time
 	// tx is the held transaction's identity as the reader names it (longtx.TxID), read from the
 	// database while it waited; xactStart its xact_start, and clientPort the port its connection
 	// came from, the relay's side of it.
@@ -321,7 +277,6 @@ func (rig *cppRig) holdOn(t *testing.T, table string, send func() (httpAnswer, e
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("let %s go: %v", table, err)
 	}
-	held.released = time.Now()
 	<-answered
 	held.answer, held.err, held.answered = answer, sendErr, answeredAt
 	return held
@@ -350,6 +305,11 @@ func startCppRelay(t *testing.T, databaseURL string) *cppRelay {
 		// url.Parse's error can quote the URL's password, so none of it is printed.
 		t.Fatal("the database URL does not parse")
 	}
+	config, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		t.Fatal("the database URL does not parse")
+	}
+	address := net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port)))
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for the relay: %v", err)
@@ -357,6 +317,9 @@ func startCppRelay(t *testing.T, databaseURL string) *cppRelay {
 	relay := &cppRelay{holds: map[int]time.Time{}, ports: map[int]bool{}}
 	through := *target
 	through.Host = listener.Addr().String()
+	query := through.Query()
+	query.Set("sslmode", "disable")
+	through.RawQuery = query.Encode()
 	relay.url = through.String()
 	done := make(chan struct{})
 	var conns sync.WaitGroup
@@ -371,7 +334,7 @@ func startCppRelay(t *testing.T, databaseURL string) *cppRelay {
 			if err != nil {
 				return
 			}
-			server, err := net.Dial("tcp", target.Host)
+			server, err := net.Dial("tcp", address)
 			if err != nil {
 				_ = client.Close()
 				continue
@@ -478,23 +441,7 @@ func (r *cppRelay) forward(to, from net.Conn, port int) {
 
 // fixture sends run's fixture to process's test hook as the test's person.
 func (p *cppProcess) fixture(run txobsRun) txobsRun {
-	body, err := json.Marshal(run.fixture)
-	if err != nil {
-		run.err = err
-		return run
-	}
-	run.sent = time.Now()
-	answer, err := p.trySend(http.MethodPost, txobsHookPath, string(body), asUser(dispatchTestLogin))
-	run.answered = time.Now()
-	switch {
-	case err != nil:
-		run.err = err
-	case answer.status != http.StatusOK:
-		run.err = fmt.Errorf("the hook answered %s", answer)
-	default:
-		run.err = json.Unmarshal(answer.body, &run.answer)
-	}
-	return run
+	return txobsSend(p.dispatchProcess, run)
 }
 
 // fixtureCase runs run on process A and requires it to have completed its controlled work
@@ -515,31 +462,12 @@ func (rig *cppRig) fixtureCase(t *testing.T, run txobsRun) (txobsRun, time.Time,
 // is left out. It answers the file's path.
 func (rig *cppRig) export(t *testing.T, label string, without ...*cppProcess) string {
 	t.Helper()
-	template, err := json.Marshal(rig.transport[0])
-	if err != nil {
-		t.Fatal(err)
-	}
 	entries := slices.Clone(rig.transport)
 	for _, process := range []*cppProcess{rig.a, rig.b} {
 		if process == nil || slices.Contains(without, process) {
 			continue
 		}
-		for i, line := range strings.Split(process.Output.String(), "\n") {
-			if !strings.HasPrefix(line, "time=") {
-				continue
-			}
-			var entry map[string]any
-			if err := json.Unmarshal(template, &entry); err != nil {
-				t.Fatal(err)
-			}
-			written, _, _ := strings.Cut(strings.TrimPrefix(line, "time="), " ")
-			entry["insertId"] = fmt.Sprintf("cause-paths-e2e-%s-%d", process.source, i)
-			entry["textPayload"] = line
-			entry["timestamp"] = written
-			entry["receiveTimestamp"] = written
-			entry["resource"].(map[string]any)["labels"].(map[string]any)["pod_name"] = process.source
-			entries = append(entries, entry)
-		}
+		entries = append(entries, txobsEntries(t, rig.transport, process.Output.String(), process.source, "cause-paths-e2e-"+process.source+"-")...)
 	}
 	return rig.writeJSON(t, "export-"+label+".json", entries)
 }
@@ -593,28 +521,18 @@ func (rig *cppRig) writeJSON(t *testing.T, name string, value any) string {
 // and answers it with the exit status, which must be one of codes.
 func (rig *cppRig) run(t *testing.T, name string, codes []int, args ...string) ([]byte, int) {
 	t.Helper()
-	command := exec.Command(rig.bin, args...)
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + rig.home}
-	var stdout, stderr bytes.Buffer
-	command.Stdout, command.Stderr = &stdout, &stderr
-	code := 0
-	if err := command.Run(); err != nil {
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) {
-			t.Fatalf("run envoy-dispatch %s: %v", args[0], err)
-		}
-		code = exit.ExitCode()
+	out, stderr, code, err := txobsCommand(rig.bin, rig.home, args...)
+	if err != nil {
+		t.Fatalf("run envoy-dispatch %s: %v", args[0], err)
 	}
-	if err := os.WriteFile(filepath.Join(rig.evidence, name), stdout.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(rig.evidence, name), out, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(codes, code) {
-		t.Fatalf("envoy-dispatch %s exited %d, want one of %v: %s", args[0], code, codes, stderr.String())
+		t.Fatalf("envoy-dispatch %s exited %d, want one of %v: %s", args[0], code, codes, stderr)
 	}
-	return stdout.Bytes(), code
+	return out, code
 }
-
-var cppLabel = regexp.MustCompile(`[^a-z0-9]+`)
 
 // judge reads [from, to] with the check's own programs: serving-processes over the window's export
 // and the processes' rollout events, then the judge, cause-paths --local, over the export naming
@@ -622,14 +540,13 @@ var cppLabel = regexp.MustCompile(`[^a-z0-9]+`)
 func (rig *cppRig) judge(t *testing.T, label string, from, to time.Time, without ...*cppProcess) causepaths.Report {
 	t.Helper()
 	rig.readings++
-	name := fmt.Sprintf("%02d-%s", rig.readings, strings.Trim(cppLabel.ReplaceAllString(strings.ToLower(label), "-"), "-"))
+	name := fmt.Sprintf("%02d-%s", rig.readings, strings.Trim(txobsLabel.ReplaceAllString(strings.ToLower(label), "-"), "-"))
 	export, events := rig.export(t, name, without...), rig.events(t, name)
 	span := []string{"--from", from.UTC().Format(time.RFC3339Nano), "--to", to.UTC().Format(time.RFC3339Nano)}
 	rig.run(t, "processes-"+name+".json", []int{0, 1}, append(append([]string{"serving-processes"}, span...), "--events", events, "--format", "json", export)...)
 	processes := filepath.Join(rig.evidence, "processes-"+name+".json")
 	judge := append(append([]string{"cause-paths"}, span...), "--local", "--processes", processes)
-	out, code := rig.run(t, "report-"+name+".json", []int{0, 1}, append(judge, "--format", "json", export)...)
-	rig.run(t, "report-"+name+".txt", []int{code}, append(judge, "--format", "text", export)...)
+	out, code := rig.run(t, "report-"+name+".json", []int{0, 1}, append(judge, "--format", "json", "--text", filepath.Join(rig.evidence, "report-"+name+".txt"), export)...)
 	var report causepaths.Report
 	if err := json.Unmarshal(out, &report); err != nil {
 		t.Fatalf("%s: the judge's answer is no report: %v", label, err)
@@ -871,4 +788,49 @@ func TestCausePathsProductionControls(t *testing.T) {
 	})
 
 	t.Logf("evidence: %s", rig.evidence)
+}
+
+// The relay must dial pgx's effective port when its URL omits one, including PGPORT's default.
+func TestCppRelayDialsEffectivePort(t *testing.T) {
+	upstream, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstream.Close()
+	t.Setenv("PGPORT", strconv.Itoa(upstream.Addr().(*net.TCPAddr).Port))
+	relay := startCppRelay(t, "postgres://postgres@127.0.0.1/postgres?sslmode=disable")
+	through, err := url.Parse(relay.url)
+	if err != nil {
+		t.Fatal("the relay URL does not parse")
+	}
+	client, err := net.Dial("tcp", through.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	_ = upstream.(*net.TCPListener).SetDeadline(time.Now().Add(5 * time.Second))
+	server, err := upstream.Accept()
+	if err != nil {
+		t.Fatalf("the relay did not dial pgx's effective port for a URL with no port: %v", err)
+	}
+	defer server.Close()
+	var got [1]byte
+	_ = server.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(server, got[:]); err != nil || got[0] != 'x' {
+		t.Fatalf("the relay did not forward the plaintext byte: %q (%v)", got, err)
+	}
+}
+
+func TestCppRelayDisablesTLS(t *testing.T) {
+	relay := startCppRelay(t, "postgres://postgres@127.0.0.1/postgres?sslmode=require")
+	config, err := pgx.ParseConfig(relay.url)
+	if err != nil {
+		t.Fatal("the relay URL does not parse")
+	}
+	if config.TLSConfig != nil || len(config.Fallbacks) != 0 {
+		t.Fatal("the relay URL enables TLS, but forward reads plaintext PostgreSQL frames")
+	}
 }

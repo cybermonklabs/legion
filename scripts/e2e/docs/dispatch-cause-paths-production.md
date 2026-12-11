@@ -23,6 +23,7 @@ Each item below names an input and its default, then what it means.
   a PostgreSQL server on `127.0.0.1`, `localhost` or `::1`, named as a login that may create a login and a database, with pgvector available.
   The test makes a login of its own (`cpp_<hex>`, no superuser), an empty database that login owns with the `vector` and `btree_gin` extensions, and starts two processes as that login, the first of which migrates the database at boot.
   It drops both when it ends.
+  It must accept a plaintext connection: the relay forces `sslmode=disable` on the processes' URL even when this input requests TLS.
   The server must allow production's pool sizes for two processes.
   CI sets `max_connections=1030`.
 
@@ -62,12 +63,14 @@ Each window is judged after every drive has run, with the check's own programs:
 
 - `envoy-dispatch serving-processes --from --to --events <events> --format json <export>`, which lists every process that served or stopped in the window;
 
-- `envoy-dispatch cause-paths --local --from --to --processes <that list> <export>`, the judge, which runs the reader `envoy-dispatch long-transactions` over the export naming each process with `--process`, classifies each long transaction and coverage record by the path table `internal/dispatch/causepaths/paths.json`, and prints the verdict; once in JSON, which the subtest reads, and once in text.
+- `envoy-dispatch cause-paths --local --from --to --processes <that list> --format json --text <report.txt> <export>`, the judge, which runs the reader `envoy-dispatch long-transactions` over the export naming each process with `--process`, classifies each long transaction and coverage record by the path table `internal/dispatch/causepaths/paths.json`, and prints JSON for the subtest and writes text in the same run.
   The judge's exit status must agree with its verdict.
 
 The export wraps each process's stderr lines in the Cloud Logging entries the transaction observer's proof uses (the four captured transport entries of `internal/dispatch/longtx/testdata/cloud-logging-export.json`), each with its process's pod.
 A local stack has no Kubernetes, so the test writes the rollout evidence a rollout would: a `Started` event for each process at its start and a `Killing` event at its kill, as GKE writes a pod's events to Cloud Logging.
 `--local` judges no release, load or Query Insights, which a local stack does not have; the unit tests of `internal/dispatch/causepaths` cover those parts.
+The tests share the database setup, fixture sender, incremental log reader, covered-record wait, export wrapper and command runner with `transaction_observer_e2e_test.go`.
+The incremental reader keeps the records already parsed and reads only new complete lines; an unfinished line waits for its newline.
 
 ## The cases
 

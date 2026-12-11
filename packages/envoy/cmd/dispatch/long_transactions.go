@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -79,9 +78,7 @@ func readLongTransactions(args []string, stdin io.Reader, stdout, stderr io.Writ
 		return 2
 	}
 	if *format == "json" {
-		encoder := json.NewEncoder(stdout)
-		encoder.SetIndent("", "  ")
-		if err := encoder.Encode(verdict); err != nil {
+		if err := writeJSON(stdout, verdict); err != nil {
 			fmt.Fprintf(stderr, "long-transactions: %v\n", err)
 			return 2
 		}
@@ -94,48 +91,36 @@ func readLongTransactions(args []string, stdin io.Reader, stdout, stderr io.Writ
 	return 0
 }
 
-// stamp is a time as the command prints it.
-func stamp(t time.Time) string {
-	if t.IsZero() {
-		return "-"
-	}
-	return t.UTC().Format("2006-01-02T15:04:05.000Z")
-}
-
 // writeVerdict prints verdict as text: each record in the span, then each long transaction, each
 // coverage record, each gap and each process, then the counts and the verdict.
 func writeVerdict(w io.Writer, verdict longtx.Verdict) {
 	for _, line := range verdict.Records {
-		fmt.Fprintf(w, "%s %s %s process=%s", stamp(line.Time), line.Source, line.Kind, line.Process)
+		fmt.Fprintf(w, "%s %s %s process=%s", longtx.Stamp(line.Time), line.Source, line.Kind, line.Process)
 		switch line.Kind {
 		case longtx.OpenLine:
-			fmt.Fprintf(w, " tx=%s age_ms=%d earliest_start=%s path=%q", line.Tx, line.AgeMs, stamp(line.EarliestStart), line.Path)
+			fmt.Fprintf(w, " tx=%s age_ms=%d earliest_start=%s path=%q", line.Tx, line.AgeMs, longtx.Stamp(line.EarliestStart), line.Path)
 		case longtx.EndLine:
 			fmt.Fprintf(w, " tx=%s length_min_ms=%d length_ms=%d end=%s seen=%s closed=%t earliest_start=%s path=%q",
-				line.Tx, line.LengthMinMs, line.LengthMs, line.End, line.Seen, line.Closed, stamp(line.EarliestStart), line.Path)
+				line.Tx, line.LengthMinMs, line.LengthMs, line.End, line.Seen, line.Closed, longtx.Stamp(line.EarliestStart), line.Path)
 		case longtx.CoverageLine:
-			fmt.Fprintf(w, " reason=%q from=%s tx=%s path=%q", line.Reason, stamp(line.From), line.Tx, line.Path)
+			fmt.Fprintf(w, " reason=%q from=%s tx=%s path=%q", line.Reason, longtx.Stamp(line.From), line.Tx, line.Path)
 		case longtx.CoveredLine, longtx.StoppedLine:
-			fmt.Fprintf(w, " from=%s failures=%d unresolved=%d incomplete=%d", stamp(line.From), line.Failures, line.Unresolved, line.Incomplete)
+			fmt.Fprintf(w, " from=%s failures=%d unresolved=%d incomplete=%d", longtx.Stamp(line.From), line.Failures, line.Unresolved, line.Incomplete)
 		}
 		fmt.Fprintln(w)
 	}
 	for _, tx := range verdict.Transactions {
-		end := "no end record"
-		if tx.Ended {
-			end = fmt.Sprintf("ended %s length_min_ms=%d length_ms=%d end=%s", stamp(tx.Last), tx.LengthMinMs, tx.LengthMs, tx.End)
-		}
 		fmt.Fprintf(w, "long transaction %s %s tx=%s opened=%s age_ms=%d %s path=%q\n",
-			tx.Source, tx.Process, tx.Tx, stamp(tx.Opened), tx.AgeMs, end, tx.Path)
+			tx.Source, tx.Process, tx.Tx, longtx.Stamp(tx.Opened), tx.AgeMs, endText(tx), tx.Path)
 	}
 	for _, line := range verdict.Coverage {
-		fmt.Fprintf(w, "coverage %s %s %s reason=%q from=%s tx=%s\n", line.Source, line.Process, stamp(line.Time), line.Reason, stamp(line.From), line.Tx)
+		fmt.Fprintf(w, "coverage %s %s %s reason=%q from=%s tx=%s\n", line.Source, line.Process, longtx.Stamp(line.Time), line.Reason, longtx.Stamp(line.From), line.Tx)
 	}
 	for _, gap := range verdict.Gaps {
-		fmt.Fprintf(w, "gap %s %s %s to %s: %s\n", gap.Source, gap.Process, stamp(gap.From), stamp(gap.To), gap.Reason)
+		fmt.Fprintf(w, "gap %s %s %s to %s: %s\n", gap.Source, gap.Process, longtx.Stamp(gap.From), longtx.Stamp(gap.To), gap.Reason)
 	}
 	for _, process := range verdict.Processes {
-		fmt.Fprintf(w, "process %s %s started=%s stopped=%s covered=%d\n", process.Source, process.Process, stamp(process.Started), stamp(process.Stopped), process.Covered)
+		fmt.Fprintf(w, "process %s %s started=%s stopped=%s covered=%d\n", process.Source, process.Process, longtx.Stamp(process.Started), longtx.Stamp(process.Stopped), process.Covered)
 	}
 	result := "FAIL"
 	if verdict.Pass {
@@ -144,4 +129,12 @@ func writeVerdict(w io.Writer, verdict longtx.Verdict) {
 	fmt.Fprintf(w, "long-transactions: %s from %s to %s: %d records, %d long transactions, %d coverage records, %d gaps, %d processes, %d acknowledgements\n",
 		result, verdict.From.UTC().Format(time.RFC3339Nano), verdict.To.UTC().Format(time.RFC3339Nano),
 		len(verdict.Records), len(verdict.Transactions), len(verdict.Coverage), len(verdict.Gaps), len(verdict.Processes), verdict.Acknowledgements)
+}
+
+// endText is the end evidence of a long transaction as both text reports print it.
+func endText(tx longtx.Transaction) string {
+	if !tx.Ended {
+		return "no end record"
+	}
+	return fmt.Sprintf("ended %s length_min_ms=%d length_ms=%d end=%s", longtx.Stamp(tx.Last), tx.LengthMinMs, tx.LengthMs, tx.End)
 }

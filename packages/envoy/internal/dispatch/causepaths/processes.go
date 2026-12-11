@@ -3,8 +3,6 @@ package causepaths
 import (
 	"bufio"
 	"cmp"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -77,8 +75,8 @@ func ReadEvents(r io.Reader) ([]Event, error) {
 			events = append(events, event)
 		}
 	}
-	if err := decodeEntries(reader, add); err != nil {
-		return nil, err
+	if err := longtx.DecodeEntries(reader, add); err != nil {
+		return nil, fmt.Errorf("the export is not valid JSON: %w", err)
 	}
 	return events, nil
 }
@@ -124,68 +122,6 @@ func ContainerEvents(events []Event, container string) []Event {
 	return slices.DeleteFunc(events, func(event Event) bool {
 		return event.FieldPath != "" && event.FieldPath != "spec.containers{"+container+"}"
 	})
-}
-
-// decodeEntries decodes the JSON entries reader holds, as an array or one after another, calling
-// add with each. A value of another shape (null, a number) is skipped.
-func decodeEntries[T any](reader *bufio.Reader, add func(T)) error {
-	first, err := firstByte(reader)
-	if errors.Is(err, io.EOF) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	decoder := json.NewDecoder(reader)
-	invalid := func(err error) error { return fmt.Errorf("the export is not valid JSON: %w", err) }
-	next := func() error {
-		var value T
-		err := decoder.Decode(&value)
-		if _, mistyped := errors.AsType[*json.UnmarshalTypeError](err); mistyped {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		add(value)
-		return nil
-	}
-	if first != '[' {
-		for {
-			err := next()
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			if err != nil {
-				return invalid(err)
-			}
-		}
-	}
-	if _, err := decoder.Token(); err != nil {
-		return invalid(err)
-	}
-	for decoder.More() {
-		if err := next(); err != nil {
-			return invalid(err)
-		}
-	}
-	if _, err := decoder.Token(); err != nil {
-		return invalid(err)
-	}
-	return nil
-}
-
-// firstByte answers the first byte of reader that is not white space, which it leaves unread.
-func firstByte(reader *bufio.Reader) (byte, error) {
-	for {
-		b, err := reader.ReadByte()
-		if err != nil {
-			return 0, err
-		}
-		if b != ' ' && b != '\t' && b != '\r' && b != '\n' {
-			return b, reader.UnreadByte()
-		}
-	}
 }
 
 // Process is one process that served or stopped in a span, and the evidence of it.
@@ -352,10 +288,10 @@ func (r spanReading) enumerate(prefix string, events []Event) Enumeration {
 		}
 		process.Logger = process.Lifecycle > 0
 		if process.Lines > 0 {
-			process.Evidence = append(process.Evidence, fmt.Sprintf("wrote %d lines from %s to %s", process.Lines, stamp(process.FirstLine), stamp(process.LastLine)))
+			process.Evidence = append(process.Evidence, fmt.Sprintf("wrote %d lines from %s to %s", process.Lines, longtx.Stamp(process.FirstLine), longtx.Stamp(process.LastLine)))
 		}
 		for _, event := range process.Events {
-			process.Evidence = append(process.Evidence, fmt.Sprintf("%s %s at %s", strings.ToLower(event.Kind), event.Reason, stamp(event.Time)))
+			process.Evidence = append(process.Evidence, fmt.Sprintf("%s %s at %s", strings.ToLower(event.Kind), event.Reason, longtx.Stamp(event.Time)))
 		}
 		if process.Running {
 			process.Evidence = append(process.Evidence, "running at the span's start by its rollout events")
@@ -371,12 +307,4 @@ func (r spanReading) enumerate(prefix string, events []Event) Enumeration {
 		enumeration.Processes = []Process{}
 	}
 	return enumeration
-}
-
-// stamp is a time as the reports print it.
-func stamp(t time.Time) string {
-	if t.IsZero() {
-		return "-"
-	}
-	return t.UTC().Format("2006-01-02T15:04:05.000Z")
 }

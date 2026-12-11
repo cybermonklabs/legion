@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a delete,
@@ -170,17 +172,13 @@ type sqlFunction struct{ name, arguments string }
 
 // readSQLFunctions sets, in the order sql defines them, the body of each create function in sql
 // (sqlFunctionDefinition) by its overload, lower-cased with its whitespace collapsed. A head in a
-// comment (inSQLComment) defines nothing. A definition runs at most to the next head, or to the
-// end of sql, and its argument list and its body are read there alone, so a body is never taken
+// comment (pgmigrate.WithoutComments) defines nothing. A definition runs at most to the next head,
+// or to the end of sql, and its argument list and its body are read there alone, so a body is never taken
 // from a later definition. A definition whose argument list does not close there, or whose body
 // is in no form sqlFunctionBodyOf reads, is an error that names the function.
 func readSQLFunctions(sql string, bodies map[sqlFunction]string) error {
-	var heads [][]int
-	for _, head := range sqlFunctionDefinition.FindAllStringSubmatchIndex(sql, -1) {
-		if !inSQLComment(sql, head[0]) {
-			heads = append(heads, head)
-		}
-	}
+	blanked := pgmigrate.WithoutComments(sql)
+	heads := sqlFunctionDefinition.FindAllStringSubmatchIndex(blanked, -1)
 	for n, head := range heads {
 		definition := sql
 		if n+1 < len(heads) {
@@ -210,14 +208,22 @@ func readSQLFunctions(sql string, bodies map[sqlFunction]string) error {
 	return nil
 }
 
-// inSQLComment reports whether sql's text at i is in a comment: after `--` on its line, or after a
-// `/*` that no `*/` closes before it.
-func inSQLComment(sql string, i int) bool {
-	if strings.Contains(sql[strings.LastIndexByte(sql[:i], '\n')+1:i], "--") {
-		return true
+func TestReadSQLFunctionsKeepsHeadsOutsideComments(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{
+		`select '/*';`,
+		`select '--' as x; `,
+		`/* /* */ create function hidden() returns void as $$ select 1 $$; */`,
+	} {
+		bodies := map[sqlFunction]string{}
+		sql := prefix + "\ncreate function visible() returns void as $$ insert into t values ('--'); $$;"
+		if err := readSQLFunctions(sql, bodies); err != nil {
+			t.Fatal(err)
+		}
+		if len(bodies) != 1 || bodies[sqlFunction{"visible", ""}] != " insert into t values ('--'); " {
+			t.Errorf("after %q the guard reads %v, want only visible with its original body", prefix, bodies)
+		}
 	}
-	opened := strings.LastIndex(sql[:i], "/*")
-	return opened >= 0 && !strings.Contains(sql[opened:i], "*/")
 }
 
 // sqlFunctionBodyOf is the body of the create function whose text from the end of its argument

@@ -26,7 +26,7 @@ type Rate struct {
 // whole (longtx.Each).
 func CountRequests(logs []longtx.Log, from, to time.Time) (Rate, error) {
 	if !to.After(from) {
-		return Rate{}, fmt.Errorf("the span %s to %s is empty", stamp(from), stamp(to))
+		return Rate{}, fmt.Errorf("the span %s to %s is empty", longtx.Stamp(from), longtx.Stamp(to))
 	}
 	reading, err := readSpan(logs, from, to)
 	if err != nil {
@@ -119,7 +119,7 @@ func ChooseHour(baseline Rate, roll time.Time, hours []HourEvidence, events []Ev
 	want := FirstHour(roll)
 	for _, evidence := range hours {
 		if !evidence.From.Equal(want) {
-			return Load{}, fmt.Errorf("the hours must run one after another from %s, the first whole hour after the roll, and the next is %s, not %s", stamp(FirstHour(roll)), stamp(want), stamp(evidence.From))
+			return Load{}, fmt.Errorf("the hours must run one after another from %s, the first whole hour after the roll, and the next is %s, not %s", longtx.Stamp(FirstHour(roll)), longtx.Stamp(want), longtx.Stamp(evidence.From))
 		}
 		to := want.Add(time.Hour)
 		reading, err := readSpan(evidence.Logs, want, to)

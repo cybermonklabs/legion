@@ -1,10 +1,12 @@
 package causepaths
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,7 +37,14 @@ func TestEverySourceOpenerOfAHeldTransactionIsClassifiedOutsideTheCensus(t *test
 				return nil // The watch skips these store plumbing frames.
 			}
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if !bytes.Contains(src, []byte("eginHolding")) {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, src, 0)
 		if err != nil {
 			return err
 		}

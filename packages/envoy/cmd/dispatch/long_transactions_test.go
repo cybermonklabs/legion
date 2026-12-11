@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/causepaths"
 	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 )
 
@@ -106,5 +108,54 @@ time=2026-01-01T00:00:05.600Z level=WARN msg="dispatch: transaction open longer 
 		if code := readLongTransactions(row.args, strings.NewReader(row.input), &out, &errOut); code != 2 || errOut.Len() == 0 {
 			t.Errorf("args=%q input=%q: exit=%d stdout=%q stderr=%q", row.args, row.input, code, out.String(), errOut.String())
 		}
+	}
+}
+
+// One judge run writes both reports; the text prints each reader gap once, not again from Gaps.
+func TestCausePathsWritesBothReportsWithEachGapOnce(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	to := from.Add(time.Hour)
+	processes := filepath.Join(dir, "processes.json")
+	data, err := json.Marshal(causepaths.Enumeration{From: from, To: to, Processes: []causepaths.Process{{Source: "dispatch-b"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(processes, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "export.json")
+	if err := os.WriteFile(log, []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	text := filepath.Join(dir, "report.txt")
+	var out, stderr bytes.Buffer
+	code := causePaths(context.Background(), []string{"--from", stampOf(from), "--to", stampOf(to), "--local", "--processes", processes, "--format", "json", "--text", text, log}, nil, &out, &stderr)
+	var report causepaths.Report
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || code != 1 || stderr.Len() != 0 || len(report.Gaps) != 2 {
+		t.Fatalf("the judge: exit=%d stdout=%s stderr=%s JSON error=%v; want an incomplete report with the missing process and no-process coverage gaps", code, &out, &stderr, err)
+	}
+	body, err := os.ReadFile(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(body), "\ngap "); got != len(report.Gaps) {
+		t.Errorf("the text report prints %d gap lines, want %d:\n%s", got, len(report.Gaps), body)
+	}
+	want := "gap dispatch-b  2026-01-01T00:00:00.000Z to 2026-01-01T01:00:00.000Z: missing process"
+	count := 0
+	for _, line := range strings.Split(string(body), "\n") {
+		if line == want {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("the text report prints the missing-process gap %d times, want once:\n%s", count, body)
+	}
+	var expected bytes.Buffer
+	writeReport(&expected, report)
+	if string(body) != expected.String() {
+		t.Errorf("the saved text differs from the JSON report's text:\nsaved:\n%s\nJSON text:\n%s", body, &expected)
 	}
 }

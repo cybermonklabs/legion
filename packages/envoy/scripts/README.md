@@ -2428,7 +2428,10 @@ The steps are:
 3. Export each whole hour after the roll in turn, starting at the next hour boundary unless the
    roll is on that boundary.
    Keep five seconds on each side.
-   `production-hour` counts requests and checks the logger on every serving pod.
+   `production-hour` judges each new hour alone, writing `judged-<hour>.json`.
+   Qualification depends only on that hour's logs, the same baseline, and the rollout events.
+   After one qualifies or the hours reach seven days after the roll, one final pass over all
+   hours writes `load.json` and gives the status.
    The first hour at least as busy as the baseline with the logger on every pod is chosen.
    `load.json` keeps both rates and every earlier hour's reason for not qualifying.
    No such hour yet, including seven days after the roll, is a pending production-load proof;
@@ -2438,6 +2441,8 @@ The steps are:
 5. `serving-processes` enumerates every pod that wrote in the hour, every pod named by a
    Kubernetes event in it, and every pod the earlier events say was running at its start.
    Events come from Cloud Logging's `events` log, from one hour before the roll onward.
+   Event reads meet without overlap: each starts where the last ended and ends five seconds
+   after the new hour's end, so an event in that margin appears only once.
    It reads core/v1 `involvedObject` events and events.k8s.io `regarding` events, including a
    ReplicaSet's pod delete messages.
    A container's `Started` event and stop events count as process evidence; scheduling, pulling
@@ -2460,6 +2465,7 @@ The steps are:
    Families are grouped by `query_hash`, with `querystring`, database and user retained.
 7. `cause-paths` runs the actual `long-transactions` reader with `--process` for every enumerated
    source, then joins its verdict with the release, load and census readings.
+   One run with `--format json --text <report.txt>` writes both forms of the same report.
    `report.json` and `report.txt` record the serving commit, first qualifying hour, both request
    rates, process coverage, long transactions by path, coverage failures, census and reader
    command, exit and output.

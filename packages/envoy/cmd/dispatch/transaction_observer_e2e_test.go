@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -199,6 +200,7 @@ type txobsRig struct {
 	// registry row's.
 	processID, instance string
 	readings            int
+	records             txobsRecords
 	// transport is the captured export's genuinely captured transport entries (txobsTransport),
 	// which every live export wraps the process's lines in.
 	transport []map[string]any
@@ -220,39 +222,9 @@ func newTxobsRig(t *testing.T) *txobsRig {
 		rig.evidence = t.TempDir()
 	}
 	rig.transport = txobsTransport(t)
-	ctx := context.Background()
-	rig.role = "txobs_" + e2eRandom(t)[:12]
-	password := e2eRandom(t)
-	txobsExec(t, rig.admin, "create the process's login",
-		"create role "+rig.role+" login nosuperuser nocreatedb nocreaterole noinherit password '"+password+"'")
-	t.Cleanup(func() {
-		conn, err := pgx.Connect(context.Background(), rig.admin)
-		if err != nil {
-			t.Errorf("drop the login %s: %v", rig.role, err)
-			return
-		}
-		defer conn.Close(context.Background())
-		if _, err := conn.Exec(context.Background(), "drop role if exists "+rig.role); err != nil {
-			t.Errorf("drop the login %s: %v", rig.role, err)
-		}
-	})
-	rig.database = testdb.DatabaseOn(t, rig.admin, "", "dispatch_txobs")
-	parsed, err := url.Parse(rig.database)
-	if err != nil {
-		t.Fatal("the test database's URL does not parse")
-	}
-	rig.name = strings.TrimPrefix(parsed.Path, "/")
-	txobsExec(t, rig.admin, "give the login the database",
-		"alter database "+pgx.Identifier{rig.name}.Sanitize()+" owner to "+rig.role)
-	txobsExec(t, rig.database, "install the extensions the migrations take as given",
-		"create extension if not exists vector", "create extension if not exists btree_gin")
-	rig.db, err = pgx.Connect(ctx, rig.database)
-	if err != nil {
-		t.Fatalf("connect to the test database: %v", err)
-	}
-	t.Cleanup(func() { _ = rig.db.Close(context.Background()) })
-	parsed.User = url.UserPassword(rig.role, password)
-	rig.process = startDispatchProcessWith(t, parsed.String(), dispatchOptions{Binary: rig.bin})
+	owned := e2eOwnedDatabase(t, rig.admin, "txobs_", "dispatch_txobs", "create the process's login")
+	rig.database, rig.name, rig.role, rig.db = owned.database, owned.name, owned.role, owned.conn
+	rig.process = startDispatchProcessWith(t, owned.url, dispatchOptions{Binary: rig.bin})
 	if rig.process.budget != 0 {
 		t.Fatalf("the Postgres server gives each Dispatch process a connection budget of %d: this proof runs its fixtures side by side at production's pool sizes, so it needs a server that allows them (CI's, with max_connections=1030)", rig.process.budget)
 	}
@@ -268,6 +240,49 @@ func newTxobsRig(t *testing.T) *txobsRig {
 	}
 	rig.instance = registered[1]
 	return rig
+}
+
+// e2eDatabase is the database and non-superuser login one of the transaction-log proofs owns.
+type e2eDatabase struct {
+	database, name, role, url string
+	conn                      *pgx.Conn
+}
+
+func e2eOwnedDatabase(t *testing.T, admin, rolePrefix, dbPrefix, loginLabel string) e2eDatabase {
+	t.Helper()
+	owned := e2eDatabase{role: rolePrefix + e2eRandom(t)[:12]}
+	password := e2eRandom(t)
+	txobsExec(t, admin, loginLabel,
+		"create role "+owned.role+" login nosuperuser nocreatedb nocreaterole noinherit password '"+password+"'")
+	t.Cleanup(func() {
+		conn, err := pgx.Connect(context.Background(), admin)
+		if err != nil {
+			t.Errorf("drop the login %s: %v", owned.role, err)
+			return
+		}
+		defer conn.Close(context.Background())
+		if _, err := conn.Exec(context.Background(), "drop role if exists "+owned.role); err != nil {
+			t.Errorf("drop the login %s: %v", owned.role, err)
+		}
+	})
+	owned.database = testdb.DatabaseOn(t, admin, "", dbPrefix)
+	parsed, err := url.Parse(owned.database)
+	if err != nil {
+		t.Fatal("the test database's URL does not parse")
+	}
+	owned.name = strings.TrimPrefix(parsed.Path, "/")
+	txobsExec(t, admin, "give the login the database",
+		"alter database "+pgx.Identifier{owned.name}.Sanitize()+" owner to "+owned.role)
+	txobsExec(t, owned.database, "install the extensions the migrations take as given",
+		"create extension if not exists vector", "create extension if not exists btree_gin")
+	owned.conn, err = pgx.Connect(context.Background(), owned.database)
+	if err != nil {
+		t.Fatalf("connect to the test database: %v", err)
+	}
+	t.Cleanup(func() { _ = owned.conn.Close(context.Background()) })
+	parsed.User = url.UserPassword(owned.role, password)
+	owned.url = parsed.String()
+	return owned
 }
 
 // txobsExec runs statements on a connection of its own to databaseURL, failing the test as what.
@@ -290,23 +305,52 @@ func txobsExec(t *testing.T, databaseURL, what string, statements ...string) {
 // alone: every verdict is the actual reader's.
 func (rig *txobsRig) lines(t *testing.T) []longtx.Line {
 	t.Helper()
-	lines, err := longtx.Read(strings.NewReader(rig.process.Output.String()), txobsSource, time.Time{}, txobsEndOfTime)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return lines
+	return rig.records.read(t, rig.process, txobsSource)
 }
 
 // awaitCovered waits for n covered records written after after, and answers them.
 func (rig *txobsRig) awaitCovered(t *testing.T, after time.Time, n int) []longtx.Line {
 	t.Helper()
+	return rig.records.awaitCovered(t, rig.process, txobsSource, after, n, fmt.Sprintf("%d covered records after %s", n, after.Format(time.RFC3339Nano)), "")
+}
+
+// txobsRecords keeps the parsed records and the offset just after the last complete log line.
+// The test goroutine owns it; the process's output buffer supplies a safe snapshot while it writes.
+type txobsRecords struct {
+	offset int
+	lines  []longtx.Line
+}
+
+func (r *txobsRecords) read(t *testing.T, process *dispatchProcess, source string) []longtx.Line {
+	t.Helper()
+	text := process.Output.String()[r.offset:]
+	end := strings.LastIndexByte(text, '\n') + 1
+	if end == 0 {
+		return r.lines
+	}
+	// A chunk starting with "[" in a panic is still text, not a JSON export.
+	reader := io.MultiReader(strings.NewReader("text\n"), strings.NewReader(text[:end]))
+	lines, err := longtx.Read(reader, source, time.Time{}, txobsEndOfTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.offset += end
+	r.lines = append(r.lines, lines...)
+	return r.lines
+}
+
+func (r *txobsRecords) awaitCovered(t *testing.T, process *dispatchProcess, source string, after time.Time, n int, what, none string) []longtx.Line {
+	t.Helper()
 	var covered []longtx.Line
-	testwait.Until(t, fmt.Sprintf("%d covered records after %s", n, after.Format(time.RFC3339Nano)), func() (string, bool) {
+	testwait.Until(t, what, func() (string, bool) {
 		covered = covered[:0]
-		for _, line := range rig.lines(t) {
+		for _, line := range r.read(t, process, source) {
 			if line.Kind == longtx.CoveredLine && line.Time.After(after) {
 				covered = append(covered, line)
 			}
+		}
+		if len(covered) == 0 && none != "" {
+			return none, false
 		}
 		return fmt.Sprintf("%d covered records", len(covered)), len(covered) >= n
 	})
@@ -316,13 +360,18 @@ func (rig *txobsRig) awaitCovered(t *testing.T, after time.Time, n int) []longtx
 // call sends run's fixture to the hook as the test's person, never failing the test, so a
 // goroutine may call it.
 func (rig *txobsRig) call(run txobsRun) txobsRun {
+	return txobsSend(rig.process, run)
+}
+
+// txobsSend sends a fixture through either proof's process, including from a goroutine.
+func txobsSend(process *dispatchProcess, run txobsRun) txobsRun {
 	body, err := json.Marshal(run.fixture)
 	if err != nil {
 		run.err = err
 		return run
 	}
 	run.sent = time.Now()
-	answer, err := rig.process.trySend(http.MethodPost, txobsHookPath, string(body), asUser(dispatchTestLogin))
+	answer, err := process.trySend(http.MethodPost, txobsHookPath, string(body), asUser(dispatchTestLogin))
 	run.answered = time.Now()
 	switch {
 	case err != nil:
@@ -487,11 +536,22 @@ func txobsTransport(t *testing.T) []map[string]any {
 // them, is an entry in the form of the first.
 func (rig *txobsRig) export(t *testing.T, text string) []byte {
 	t.Helper()
-	template, err := json.Marshal(rig.transport[0])
+	entries := append(slices.Clone(rig.transport), txobsEntries(t, rig.transport, text, txobsSource, "transaction-observer-e2e-")...)
+	export, err := json.MarshalIndent(entries, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries := slices.Clone(rig.transport)
+	return export
+}
+
+// txobsEntries wraps text in entries shaped like the captured transport's first entry.
+func txobsEntries(t *testing.T, transport []map[string]any, text, source, idPrefix string) []map[string]any {
+	t.Helper()
+	template, err := json.Marshal(transport[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []map[string]any
 	for i, line := range strings.Split(text, "\n") {
 		if !strings.HasPrefix(line, "time=") {
 			continue
@@ -501,18 +561,14 @@ func (rig *txobsRig) export(t *testing.T, text string) []byte {
 			t.Fatal(err)
 		}
 		written, _, _ := strings.Cut(strings.TrimPrefix(line, "time="), " ")
-		entry["insertId"] = "transaction-observer-e2e-" + strconv.Itoa(i)
+		entry["insertId"] = idPrefix + strconv.Itoa(i)
 		entry["textPayload"] = line
 		entry["timestamp"] = written
 		entry["receiveTimestamp"] = written
-		entry["resource"].(map[string]any)["labels"].(map[string]any)["pod_name"] = txobsSource
+		entry["resource"].(map[string]any)["labels"].(map[string]any)["pod_name"] = source
 		entries = append(entries, entry)
 	}
-	export, err := json.MarshalIndent(entries, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return export
+	return entries
 }
 
 var txobsLabel = regexp.MustCompile(`[^a-z0-9.]+`)
@@ -531,34 +587,41 @@ func (rig *txobsRig) read(t *testing.T, label, file string, from, to time.Time, 
 		args = append(args, "--process", source)
 	}
 	args = append(args, file)
-	reader := exec.Command(rig.bin, args...)
-	reader.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + rig.home}
-	var stdout, stderr bytes.Buffer
-	reader.Stdout, reader.Stderr = &stdout, &stderr
-	code := 0
-	if err := reader.Run(); err != nil {
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) {
-			t.Fatalf("run the reader: %v", err)
-		}
-		code = exit.ExitCode()
+	out, stderr, code, err := txobsCommand(rig.bin, rig.home, args...)
+	if err != nil {
+		t.Fatalf("run the reader: %v", err)
 	}
 	rig.readings++
 	kept := filepath.Join(rig.evidence, fmt.Sprintf("reader-%03d-%s.json", rig.readings, strings.Trim(txobsLabel.ReplaceAllString(strings.ToLower(label), "-"), "-")))
-	if err := os.WriteFile(kept, stdout.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile(kept, out, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if code != 0 && code != 1 {
-		t.Fatalf("%s: the reader exited %d: %s", label, code, stderr.String())
+		t.Fatalf("%s: the reader exited %d: %s", label, code, stderr)
 	}
 	var verdict longtx.Verdict
-	if err := json.Unmarshal(stdout.Bytes(), &verdict); err != nil {
-		t.Fatalf("%s: the reader's answer is no verdict (%v): %s", label, err, stdout.String())
+	if err := json.Unmarshal(out, &verdict); err != nil {
+		t.Fatalf("%s: the reader's answer is no verdict (%v): %s", label, err, out)
 	}
 	if verdict.Pass != (code == 0) {
 		t.Errorf("%s: the reader exited %d with pass %t", label, code, verdict.Pass)
 	}
 	return verdict
+}
+
+// txobsCommand runs either proof's reader or judge with the same isolated environment.
+func txobsCommand(bin, home string, args ...string) (out, errOut []byte, code int, err error) {
+	command := exec.Command(bin, args...)
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err = command.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			code, err = exit.ExitCode(), nil
+		}
+	}
+	return stdout.Bytes(), stderr.Bytes(), code, err
 }
 
 // judge reads [from, to] of log as a local log and as the Cloud Logging export, holds the two

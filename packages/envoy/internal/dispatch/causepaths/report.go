@@ -218,13 +218,13 @@ func Build(in Input) Report {
 	for _, line := range verdict.Coverage {
 		class := Classify(line.Path)
 		report.CoverageFailures = append(report.CoverageFailures, Coverage{Line: line, Class: class})
-		incomplete = append(incomplete, fmt.Sprintf("coverage record %s %s at %s: %s, %s %s tx=%s", line.Source, line.Process, stamp(line.Time), line.Reason, class.Role, class.ID, line.Tx))
+		incomplete = append(incomplete, fmt.Sprintf("coverage record %s %s at %s: %s, %s %s tx=%s", line.Source, line.Process, longtx.Stamp(line.Time), line.Reason, class.Role, class.ID, line.Tx))
 	}
 	for _, gap := range verdict.Gaps {
-		incomplete = append(incomplete, fmt.Sprintf("gap %s %s %s to %s: %s", gap.Source, gap.Process, stamp(gap.From), stamp(gap.To), gap.Reason))
+		incomplete = append(incomplete, fmt.Sprintf("gap %s %s %s to %s: %s", gap.Source, gap.Process, longtx.Stamp(gap.From), longtx.Stamp(gap.To), gap.Reason))
 	}
 	if !verdict.From.Equal(in.From) || !verdict.To.Equal(in.To) {
-		incomplete = append(incomplete, fmt.Sprintf("the reader judged %s to %s, not %s to %s", stamp(verdict.From), stamp(verdict.To), stamp(in.From), stamp(in.To)))
+		incomplete = append(incomplete, fmt.Sprintf("the reader judged %s to %s, not %s to %s", longtx.Stamp(verdict.From), longtx.Stamp(verdict.To), longtx.Stamp(in.From), longtx.Stamp(in.To)))
 	}
 	if (in.Reader.Exit == 0) != verdict.Pass {
 		incomplete = append(incomplete, fmt.Sprintf("the reader exited %d on a verdict of pass %t", in.Reader.Exit, verdict.Pass))
@@ -249,11 +249,11 @@ func Build(in Input) Report {
 		switch {
 		case load.Status == LoadPending || load.Status == LoadMore:
 			pending = true
-			incomplete = append(incomplete, fmt.Sprintf("no qualifying hour after the roll at %s (%s)", stamp(load.Roll), load.Status))
+			incomplete = append(incomplete, fmt.Sprintf("no qualifying hour after the roll at %s (%s)", longtx.Stamp(load.Roll), load.Status))
 		case load.Status != LoadQualified || !chosen:
 			incomplete = append(incomplete, fmt.Sprintf("the load names no qualifying hour (%q)", load.Status))
 		case !hour.Rate.From.Equal(in.From) || !hour.Rate.To.Equal(in.To):
-			incomplete = append(incomplete, fmt.Sprintf("the qualifying hour is %s to %s, not the span judged", stamp(hour.Rate.From), stamp(hour.Rate.To)))
+			incomplete = append(incomplete, fmt.Sprintf("the qualifying hour is %s to %s, not the span judged", longtx.Stamp(hour.Rate.From), longtx.Stamp(hour.Rate.To)))
 		case in.HourRate.PerSecond < load.Baseline.PerSecond:
 			incomplete = append(incomplete, fmt.Sprintf("the span's logs hold %.3f requests per second, below the baseline's %.3f", in.HourRate.PerSecond, load.Baseline.PerSecond))
 		}

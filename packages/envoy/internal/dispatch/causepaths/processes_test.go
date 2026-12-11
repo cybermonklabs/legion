@@ -132,7 +132,9 @@ func TestReadEventsReadsPodAndReplicaSetEventsOfBothEventAPIs(t *testing.T) {
 	if read, err := ReadEvents(strings.NewReader(lines)); err != nil || len(read) != 1 || read[0].Pod != "dispatch-d" {
 		t.Errorf("entries one per line read %+v (%v), want dispatch-d's event", read, err)
 	}
-	if _, err := ReadEvents(strings.NewReader(`[{"timestamp":`)); err == nil {
-		t.Error("an export that is not valid JSON reads")
+	for _, invalid := range []string{`[{"timestamp":`, `[]not-json`, `[{"timestamp":"` + rfc(at) + `"}]{"timestamp":"` + rfc(at) + `"}`} {
+		if _, err := ReadEvents(strings.NewReader(invalid)); err == nil {
+			t.Errorf("an export that is not valid JSON reads: %s", invalid)
+		}
 	}
 }

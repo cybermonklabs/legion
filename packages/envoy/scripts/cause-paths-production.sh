@@ -96,34 +96,56 @@ first=$(date -u -d "$roll" +%Y-%m-%dT%H:00:00Z)
 read_logs "$out/events-before.json" "$(stamp "$roll - 1 hour")" "$first" "$events_filter"
 event_args=(--events "$out/events-before.json")
 hour_args=()
+# Event reads meet at the last read's end; their 5 s margins must not overlap.
+events_from=$first
+deadline=$(date -u -d "$roll + 7 days" +%s)
 hour=$first
 chosen=''
 while :; do
   end=$(stamp "$hour + 1 hour")
   if [ "$(date -u -d "$end + 5 seconds" +%s)" -gt "$(date -u +%s)" ]; then
-    echo "cause-paths-production: PENDING: no hour after the roll at $roll qualifies yet; the next ends at $end. Run this again then." >&2
-    exit 3
+    break
   fi
   read_logs "$out/hour-$hour.json" "$(stamp "$hour - 5 seconds")" "$(stamp "$end + 5 seconds")" "$container_filter AND $load_filter"
-  read_logs "$out/events-$hour.json" "$hour" "$(stamp "$end + 5 seconds")" "$events_filter"
+  events_to=$(stamp "$end + 5 seconds")
+  read_logs "$out/events-$hour.json" "$events_from" "$events_to" "$events_filter"
+  events_from=$events_to
   event_args+=(--events "$out/events-$hour.json")
   hour_args+=(--hour "$hour=$out/hour-$hour.json")
   status=0
   "$dispatch" production-hour --baseline-from "$baseline_from" --baseline-to "$baseline_to" --baseline "$out/baseline.json" \
-    --roll "$roll" --pod-prefix "$CAUSE_PATHS_POD_PREFIX" --container "$CAUSE_PATHS_CONTAINER" "${event_args[@]}" "${hour_args[@]}" --format json >"$out/load.json" || status=$?
+    --roll "$hour" --pod-prefix "$CAUSE_PATHS_POD_PREFIX" --container "$CAUSE_PATHS_CONTAINER" "${event_args[@]}" \
+    --hour "$hour=$out/hour-$hour.json" --format json >"$out/judged-$hour.json" || status=$?
   case "$status" in
     0)
       chosen=$hour
       break
       ;;
-    3) hour=$end ;;
-    1)
-      echo "cause-paths-production: PENDING: no hour within 7 days of the roll at $roll qualifies (load.json)" >&2
-      exit 3
-      ;;
+    3) ;;
     *) die "production-hour exited $status" ;;
   esac
+  [ "$(date -u -d "$end" +%s)" -lt "$deadline" ] || break
+  hour=$end
 done
+# One final pass writes the complete load reading and gives its status, as before.
+status=3
+if [ "${#hour_args[@]}" -gt 0 ]; then
+  status=0
+  "$dispatch" production-hour --baseline-from "$baseline_from" --baseline-to "$baseline_to" --baseline "$out/baseline.json" \
+    --roll "$roll" --pod-prefix "$CAUSE_PATHS_POD_PREFIX" --container "$CAUSE_PATHS_CONTAINER" "${event_args[@]}" "${hour_args[@]}" --format json >"$out/load.json" || status=$?
+fi
+case "$status" in
+  0) ;;
+  1)
+    echo "cause-paths-production: PENDING: no hour within 7 days of the roll at $roll qualifies (load.json)" >&2
+    exit 3
+    ;;
+  3)
+    echo "cause-paths-production: PENDING: no hour after the roll at $roll qualifies yet; the next ends at $end. Run this again then." >&2
+    exit 3
+    ;;
+  *) die "production-hour exited $status" ;;
+esac
 chosen_end=$(stamp "$chosen + 1 hour")
 echo "cause-paths-production: the first qualifying hour is $chosen"
 
@@ -168,9 +190,7 @@ unset token
 judge=("$dispatch" cause-paths --from "$chosen" --to "$chosen_end" --processes "$out/processes.json"
   --healthz "$out/healthz.json" --merge "$CAUSE_PATHS_MERGE" --repo "$root" --load "$out/load.json" "${insight_args[@]}")
 status=0
-"${judge[@]}" --format json "$out/export.json" >"$out/report.json" || status=$?
+"${judge[@]}" --format json --text "$out/report.txt" "$out/export.json" >"$out/report.json" || status=$?
 [ "$status" -le 1 ] || die "cause-paths exited $status"
-text_status=0
-"${judge[@]}" --format text "$out/export.json" | tee "$out/report.txt" || text_status=$?
-[ "$text_status" -eq "$status" ] || die "cause-paths exited $status in JSON and $text_status in text"
+cat "$out/report.txt"
 exit "$status"
