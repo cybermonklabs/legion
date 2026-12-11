@@ -1,7 +1,7 @@
-import { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
-import type { DispatchScope, DispatchTokenScope } from "../../api/types";
+import type { DispatchTokenScope } from "../../api/types";
 import { Pill } from "../../components/Pill";
 import { checkboxAccent } from "../../theme/classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -13,11 +13,17 @@ import {
   SET_P0,
 } from "./dispatch-scope-choices";
 
+/** The words a token that writes can hold: the writable subset of `DISPATCH_TOKEN_SCOPES`. */
+export type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
+export const WRITING_TOKEN_SCOPES: readonly WritingTokenScope[] = DISPATCH_TOKEN_SCOPES.filter(
+  (scope): scope is WritingTokenScope => scope !== "read"
+);
+
 /** The scopes a token that writes can hold, in the order its Edit dialog shows them. The ids are
- *  the contract's own (`DISPATCH_SCOPES`), so the dialog cannot offer a scope the server does not
- *  mint, and it offers no Read only: no token that writes becomes read only (the server refuses
- *  it, 400 TOKEN_SCOPES_INPUT), since a person makes a new token for that. */
-export const WRITING_SCOPES: readonly DispatchScopeChoice<DispatchScope>[] = [
+ *  the writable subset of `DISPATCH_TOKEN_SCOPES`, so the dialog cannot offer a scope the server
+ *  does not mint, and it offers no Read only: no token that writes becomes read only (the server
+ *  refuses it, 400 TOKEN_SCOPES_INPUT), since a person makes a new token for that. */
+export const WRITING_SCOPES: readonly DispatchScopeChoice<WritingTokenScope>[] = [
   ACT_AS_YOU,
   APPROVE,
   SET_P0,
@@ -45,11 +51,9 @@ export const WRITING_SCOPES_WITHOUT_P0 = withoutSetP0(WRITING_SCOPES);
 
 export const MINT_SCOPES_WITHOUT_P0 = withoutSetP0(MINT_SCOPES);
 
-/** What a new token holds unless the reader changes it: every scope but `p0`, as a mint that
- *  names none gives. The reader ticks Set P0 for a token that is to hold it. */
-export const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = DISPATCH_SCOPES.filter(
-  (scope) => scope !== "p0"
-);
+/** What the New token dialog starts and resets to, matching Dispatch's current default mint:
+ *  `person` and `approve`, independent of the scopes a writing token can hold. */
+export const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = ["person", "approve"];
 
 /** The words a token holds, `p0` and `read` among them. The route table carries them as plain
  *  strings; `DISPATCH_TOKEN_SCOPES` is the closed list each is one of, so a word this build does

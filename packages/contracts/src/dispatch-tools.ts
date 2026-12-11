@@ -33,6 +33,8 @@ import {
   PATH_KEEPS_BYTES,
   PROJECT_KEY_PATTERN,
   SEARCH_KINDS,
+  SEARCH_OWN_WINDOW_COMMENT_WINDOWS,
+  SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS,
   SEARCH_QUERY_MAX,
   uploadTypeFrom,
 } from "./dispatch-tools-constants";
@@ -881,7 +883,8 @@ const ASK_BOUND_RULE =
 /**
  * Longest phase handoff body the Dispatch server accepts on
  * `POST /api/v1/issues/{key}/handoffs/{phase}`, in UTF-8 bytes: the text of one JSON object,
- * stored exactly as sent and read back byte for byte. Generated into Go as
+ * stored as sent with each CR LF and lone CR of its whitespace written as a line feed, and read
+ * back byte for byte as stored. Generated into Go as
  * `contracts.DispatchHandoffBodyMax`, which the server enforces as `413 CAP_EXCEEDED` naming it.
  */
 export const DISPATCH_HANDOFF_BODY_MAX = 262144;
@@ -1153,6 +1156,19 @@ export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not
  * `contracts.SearchKindDepth`, where the server cuts each kind's list.
  */
 export const SEARCH_KIND_DEPTH = 100;
+
+/**
+ * How many items a search of the present (`GET /api/v1/search`) counts at most. It counts the items
+ * that match the query under every narrowing of the search and the reader's visibility: those that
+ * hold a word the query ranks by and meet the conditions it writes, or, where it ranks by no word
+ * (`the -ferry`), those that meet its conditions; a query with neither counts none. Past this many
+ * `total_capped` is true. `total` is that count, at most this cap, and the reachable hits it leaves
+ * out (an issue named by key, a meaning hit), so it may exceed the cap; `dispatch search` shows a
+ * capped total with a `+`, as `1034+`. A count reads each match's row, and a reader past this many
+ * needs a narrower query, not a larger number. Generated into Go as `contracts.SearchTotalCap`,
+ * where the server stops its count.
+ */
+export const SEARCH_TOTAL_CAP = 1000;
 
 /** PROJECT_KEY_PATTERN's rule in words. Every refusal of a key that is not a project key gives
  *  it, the tool's and the server's alike: generated into Go as `contracts.ProjectKeyRule`. */
@@ -3211,20 +3227,27 @@ export const dispatchToolSpecs = [
       "Search every issue, document, comment, ask, and message for a keyword or phrase and get deep links. " +
       "Use it before creating an issue or a design document, and to find where a word was written. " +
       'Websearch syntax: "quoted phrase", -excluded, OR. ' +
-      "Each kind of content is ranked on its own and the lists are merged, so the top holds the best " +
-      "issue, document, ask, comment and message; an issue key searched alone lists that issue first. " +
+      "Any word of the query may match, and BM25 ranks the matches: an item scores higher for each word it holds, " +
+      "most for a rare one. A query that writes a quoted phrase, an excluded word or OR matches what " +
+      "Postgres's websearch_to_tsquery matches, so its other words are then required too. Keyword matches and meaning matches are fused by rank into one list across every kind, " +
+      "and an issue key searched alone lists that issue first. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
       "shows the last answer it had. " +
-      `The answer names how many results match; offset pages through them, and each kind lists at most its best ${SEARCH_KIND_DEPTH}, ` +
-      "so narrow the query or name a project to reach the rest. Paging is exact only while the " +
+      `The answer names how many items match: those that hold a word the query ranks by and meet its conditions, or, for a query that ranks by no word (the -ferry), those that meet its conditions, counted up to ${SEARCH_TOTAL_CAP}, with the reachable hits that count leaves out added, and a + after it where the count stopped at its cap; offset pages through the best ` +
+      `${SEARCH_KIND_DEPTH} of each kind, so narrow the query or name a project to reach the rest. Paging is exact only while the ` +
       "corpus holds still: content added, changed, or removed between two offsets can shift rows " +
       "across a page boundary, so one hit can come back twice and another never. " +
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
       "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
       "Issues, asks and messages are also found by meaning; until comments and documents have " +
-      "vector indexes of their own, a live search finds them by keyword only, and a search at a " +
-      "past time (as_of) is unchanged. " +
+      "vector indexes of their own, a live search finds them by keyword only. It takes the matched " +
+      "comments and documents in keyword order, each kind apart, and, while a kind's windows fit in " +
+      `its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document windows, ` +
+      `${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each with the meaning of ` +
+      "its own windows and names its best block; the first of a kind that does not fit, and every " +
+      "later one of the same kind, ranks on its words alone, so an oversized document stops no " +
+      "comment's ranking. A search at a past time (as_of) is unchanged. " +
       "A search Dispatch could not run now fails with SEARCH_BUSY (overloaded) or SEARCH_TIMEOUT " +
       "(past its time limit), sent once: run no search again and write no new wording of it, and go " +
       "on without it, since dispatch issue and dispatch ask check for related items on their own.",
@@ -3251,7 +3274,7 @@ export const dispatchToolSpecs = [
         .optional(),
       as_of: asOfArgument(
         z,
-        "It searches the text that each item had at that time, and it does not broaden a query that finds nothing. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
+        "It searches the text that each item had at that time, by statements of its own: an item matches what Postgres's websearch_to_tsquery matches, so it holds every plain word of the query, and the answer counts every match, with no cap and no +. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
       ),
     }),
     // An empty project searches every project, as the server reads it; any other value is held
@@ -3279,6 +3302,11 @@ export const dispatchToolSpecs = [
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
       "It searches by meaning and by the text's rarest words, and says how it searched; until " +
       "comments and documents have vector indexes of their own it finds them by their words only. " +
+      "It takes the matched comments and documents in keyword order, each kind apart, and, while a " +
+      `kind's windows fit in its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document ` +
+      `windows, ${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each ` +
+      "with the meaning of its own windows; the first of a kind that does not fit, and every later one " +
+      "of the same kind, ranks on its words alone, so an oversized document stops no comment's ranking. " +
       "When meaning search cannot run it searches by keywords only and says why. When it could not " +
       "search at all it says why and names the dispatch search to run instead. exclude_issues " +
       "leaves each named issue's own items out of the results, at most 50 of them, so a draft " +
@@ -3700,7 +3728,7 @@ export const dispatchToolSpecs = [
     name: "dispatch_api",
     example: { path: "/api/v1/issues/DSP-1/events?limit=200" },
     description:
-      "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. In a session whose AskGate reviews Dispatch writes it sends GET alone, and refuses each method, naming the dispatch command that makes that write, and exits 1. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY or 503 REQUEST_TIMEOUT, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint, but a GET refused with 503 SEARCH_BUSY or 503 SEARCH_TIMEOUT prints the advice dispatch search prints in place of Dispatch's own; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
+      "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. When AskGate reviews this session's Dispatch writes, dispatch api sends GET and the exact POST /api/v1/markdown/round-trip with no query. That POST writes nothing and reads no row. It refuses every other request with method, exits 1, and names the dispatch command that makes the write. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY or 503 REQUEST_TIMEOUT, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint, but a GET refused with 503 SEARCH_BUSY or 503 SEARCH_TIMEOUT prints the advice dispatch search prints in place of Dispatch's own; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
     arguments: (z) => ({
       path: z
         .string({ min: 1 })
@@ -3736,7 +3764,8 @@ export const dispatchToolSpecs = [
     },
     description:
       "Record this session's handoff for one phase of an issue: the body, one JSON object, is " +
-      "stored on the issue exactly as sent, under this session, and read back byte for byte. Each " +
+      "stored on the issue as sent with each CR LF and lone CR of its whitespace written as a line " +
+      "feed, under this session, and read back byte for byte as stored. Each " +
       "write is the next version (1, 2, ...) of that phase's handoff; earlier versions stay. Write " +
       "the body to a file outside your workspace and pass it with --body-file (- reads stdin). A " +
       "closed issue refuses it with 409 ISSUE_CLOSED, and a body over " +
@@ -3752,7 +3781,7 @@ export const dispatchToolSpecs = [
       body: z
         .string({ min: 1 })
         .describe(
-          `The handoff: one JSON object, at most ${DISPATCH_HANDOFF_BODY_MAX} bytes, stored and read back exactly as sent.`
+          `The handoff: one JSON object, at most ${DISPATCH_HANDOFF_BODY_MAX} bytes, stored as sent with each CR LF and lone CR of its whitespace written as a line feed, and read back as stored.`
         ),
     }),
     validation: handoffValidation,

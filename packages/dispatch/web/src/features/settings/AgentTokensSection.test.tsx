@@ -25,17 +25,14 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type {
-  AgentToken,
-  CreatedAgentToken,
-  DispatchScope,
-  DispatchTokenScope,
-} from "../../api/types";
+import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { inlineWarningText } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AgentTokensSection } from "./AgentTokensSection";
+
+type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -654,7 +651,7 @@ test("a token's Edit dialog shows the scopes it holds, and Save sends the whole 
   const personOnly: AgentToken = { ...token, scopes: ["person"] };
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([personOnly]);
   const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-    async (id: string, scopes: DispatchScope[]) => ({ ...personOnly, id, scopes })
+    async (id: string, scopes: WritingTokenScope[]) => ({ ...personOnly, id, scopes })
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -1645,7 +1642,7 @@ test("with whoami naming p0, a writing token's Edit dialog shows Set P0 as the t
   const user = userEvent.setup();
   answerWhoami(NAMES_P0);
   const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-    async (id: string, scopes: DispatchScope[]) => ({ ...token, id, scopes })
+    async (id: string, scopes: WritingTokenScope[]) => ({ ...token, id, scopes })
   );
   const restore = renderSection([token, holdsP0]);
 
@@ -1689,7 +1686,7 @@ for (const [state, answer, held] of [
     const user = userEvent.setup();
     const whoami = answerWhoami(answer, { held });
     const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-      async (id: string, scopes: DispatchScope[]) => ({ ...holdsP0, id, scopes })
+      async (id: string, scopes: WritingTokenScope[]) => ({ ...holdsP0, id, scopes })
     );
     const restore = renderSection([holdsP0]);
 

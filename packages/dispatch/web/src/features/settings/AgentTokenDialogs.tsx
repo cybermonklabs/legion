@@ -1,7 +1,6 @@
-import { DISPATCH_SCOPES } from "@legion/contracts/dispatch-api-constants";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
-import type { AgentToken, DispatchScope, DispatchTokenScope } from "../../api/types";
+import type { AgentToken, DispatchTokenScope } from "../../api/types";
 import {
   hasFocusVisibleRing,
   primaryButton,
@@ -34,6 +33,8 @@ import {
   NEW_TOKEN_SCOPES,
   ReadOnlyScopes,
   TokenScopeChoices,
+  WRITING_TOKEN_SCOPES,
+  type WritingTokenScope,
 } from "./agent-token-scopes";
 import type { DispatchScopeChoice } from "./dispatch-scope-choices";
 
@@ -68,9 +69,9 @@ export function EditTokenDialog({
 }: {
   live: boolean;
   now: number;
-  offered: readonly DispatchScopeChoice<DispatchScope>[];
+  offered: readonly DispatchScopeChoice<WritingTokenScope>[];
   onCancel: () => void;
-  onSave: (scopes: DispatchScope[]) => void;
+  onSave: (scopes: WritingTokenScope[]) => void;
   refusal: ReactNode;
   saving: boolean;
   token: AgentToken;
@@ -78,8 +79,8 @@ export function EditTokenDialog({
   const held = heldScopes(token.scopes);
   const editable = live && !held.includes("read");
   // The words of the token's set its boxes stand for, in the contract's order.
-  const writing = DISPATCH_SCOPES.filter((scope) => held.includes(scope));
-  const [chosen, setChosen] = useState<readonly DispatchScope[]>(writing);
+  const writing = WRITING_TOKEN_SCOPES.filter((scope) => held.includes(scope));
+  const [chosen, setChosen] = useState<readonly WritingTokenScope[]>(writing);
   // An expiry this build cannot read (`readExpiry`) is not named: the line under the title holds
   // the prefix alone.
   const expiry = readExpiry(token.expires_at);

@@ -3,12 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  AgentToken,
-  CreatedAgentToken,
-  DispatchScope,
-  DispatchTokenScope,
-} from "../../api/types";
+import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -37,6 +32,7 @@ import {
   MINT_SCOPES_WITHOUT_P0,
   WRITING_SCOPES,
   WRITING_SCOPES_WITHOUT_P0,
+  type WritingTokenScope,
 } from "./agent-token-scopes";
 import { settingsSubmitButton } from "./classes";
 import { ACT_AS_YOU, SET_P0 } from "./dispatch-scope-choices";
@@ -179,7 +175,7 @@ export function AgentTokensSection(): ReactNode {
    *  the write rather than the press. The Edit dialog shows a refused change itself. */
   const setTokenScopes = useKeyedWrite({
     inline: true,
-    label: (input: { id: string; name: string; scopes: DispatchScope[] }) =>
+    label: (input: { id: string; name: string; scopes: WritingTokenScope[] }) =>
       `What agent token ${input.name} may do`,
     method: "PATCH",
     write: (input, bounds) => api.setAgentTokenScopes(input.id, input.scopes, bounds),
