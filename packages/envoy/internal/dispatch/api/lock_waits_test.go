@@ -55,7 +55,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	threads := func(ctx context.Context, tx pgx.Tx) error { return lockInboxThreads(ctx, tx, login, []string{message}) }
 	agentRoot := func(ctx context.Context, tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			queueOwnAgentDismissalRootLock(b, message)
+			queueOwnAgentReplyRootLock(b, message)
 			return nil
 		})
 	}
@@ -70,7 +70,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a delivered message's row (lockDeliveredMessage)", Hold: delivered, Wait: delivered},
 		{Name: "a stop's withdrawn messages (lockWithdrawnMessages)", Hold: withdrawn, Wait: withdrawn},
 		{Name: "a reply's parent message (lockReplyParentMessage)", Hold: replyParent, Wait: replyParent},
-		{Name: "the root of the Agent thread an own reply dismisses (queueOwnAgentDismissalRootLock)", Hold: agentRoot, Wait: agentRoot},
+		{Name: "the root of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock)", Hold: agentRoot, Wait: agentRoot},
 		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
 		{Name: "the caller's Inbox threads (lockInboxThreads)", Hold: threads, Wait: threads},
@@ -154,7 +154,7 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 		// text, so the wait the timeout ended is the one AwaitOwnerLockWaiter saw on an owner lock:
 		// the holder holds the issue's owner lock alone.
 		logText := logged.String()
-		if answeredEarly || !strings.Contains(logText, "error.sqlstate=57014") || !strings.Contains(logText, "site=api.(*server).markInboxRead:") {
+		if answeredEarly || !strings.Contains(logText, "error.sqlstate=57014") || !strings.Contains(logText, "site=api.(*server).markInboxReadUnder:") {
 			t.Fatalf("mark-all's failure was not SQLSTATE 57014 on the issue owner lock wait (answered before it waited: %t):\n%s", answeredEarly, logText)
 		}
 	})

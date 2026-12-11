@@ -195,6 +195,9 @@ type Deps struct {
 	// status write of the architect of an issue above (legion_status_scope.go). False refuses none
 	// of them, which is every deployment that has not turned it on.
 	LegionStatusScope bool
+	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
+	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
+	IssueCreateScope bool
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -472,6 +475,8 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
 	LegionStatusScope bool
+	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
+	IssueCreateScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
@@ -613,6 +618,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentPublisher:         input.AgentPublisher,
 		AgentSecrets:           agentSecretsClient,
 		LegionStatusScope:      input.LegionStatusScope,
+		IssueCreateScope:       input.IssueCreateScope,
 		SearchHedgeAfter:       input.SearchHedgeAfter,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
@@ -1341,16 +1347,26 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 // the handler, which holds pooled connections of its own while it admits the socket, so it marks a
 // context of its own for the pool (store.ErrNestedAcquire), and it resolves on a context detached
 // from the access-log line, which names the caller the socket was admitted as (accesslog.Detached).
+// StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
 //
-// A refusal that is only the credential's own life ending (identity.ErrCredentialExpired: an IAP
-// assertion, which lives about ten minutes while IAP signs a fresh one for every request it
-// passes, that IAP's key set still verifies and whose person is still admitted) cancels the
-// context with errCredentialExpired instead, which each socket closes with a code on which the
-// page reopens it at once: the live socket with contracts.LiveSocketMaxAgeClose (liveSocket.write),
-// and the document socket with the close frame ygo sends for that cause. The reopened socket's
-// upgrade carries a fresh assertion, judged again as any upgrade is, so no socket is served past
-// its assertion and none is cut as if its person had gone. An expired assertion that is wrong in
-// any other way (a key IAP withdrew, a person no longer admitted) is a refusal like any other.
+// Under DISPATCH_IDENTITY=iap a websocket is the one request whose assertion ages. IAP signs a
+// fresh assertion for every request it passes. Google gives an assertion at most ten minutes.
+// The verifier also allows oidc.IAPClockSkew past its expiry. A heartbeat returns
+// identity.ErrCredentialExpired only for an expired assertion whose other checks still pass:
+// IAP's key set verifies it and its person is still admitted. The first heartbeat check that
+// observes this error cancels the context with errCredentialExpired to rotate the socket.
+//
+// The live socket closes with contracts.LiveSocketMaxAgeClose (4001, reason "credential expired",
+// liveSocket.write), on which the page reopens it at once and shows nothing. The document socket
+// closes with the frame ygo sends for that cause: contracts.DocumentAdmissionRevokedCloseCode
+// (4412, DOC_ADMISSION_REVOKED), on which the provider reconnects. The reopened socket's upgrade
+// carries a fresh assertion, judged again as any upgrade is. An expired assertion cannot admit
+// the reopened socket, and the rotation does not treat its person as no longer admitted.
+// An IAP user's sockets each reopen about every ten minutes.
+//
+// Any other refusal at a heartbeat closes the live socket with 1008 and the document socket with
+// no close frame, which its peer reads as 1006. This includes an expired assertion that IAP's keys
+// no longer verify (a key IAP withdrew) or whose person is no longer admitted.
 func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
@@ -1407,8 +1423,8 @@ func (credentialExpired) CloseCode() (int, string) {
 }
 
 // signInStillResolves answers whether the browser credential a document socket was admitted with
-// still resolves - the sign-in cookie, or under IAP identity the upgrade's IAP assertion - which
-// is what whileCallerResolves asks on that socket's every heartbeat. The document service admits a
+// still resolves: the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion.
+// whileCallerResolves asks this on that socket's every heartbeat. The document service admits a
 // socket by that credential and nothing else (docs.Service.requestActor, Identity.Login), and this
 // asks the API's Identity the same question; cmd/dispatch hands the API and the document service
 // one Identity, so the two read one credential the same way. It reads no Authorization header. A
@@ -1648,9 +1664,9 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 
 // The two credentials every request of their kind shares. Each is a fact of the deployment
 // rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
-// approve and p0), and the shared token and a service-account token hold none — and the cookie's
-// is on the dashboard's hottest path, so allocating either per request would be waste. Nothing
-// writes a Credential or appends to its Scopes: Holds reads, actScopes copies the slice header
+// approve, p0 and issue-create), and the shared token and a service-account token hold none.
+// The cookie's credential is on the dashboard's hottest path, so allocating either per request
+// would be waste. Nothing writes a Credential or appends to its Scopes: Holds reads, actScopes copies the slice header
 // onto the act it records, and tokenScopes builds a set of its own.
 var (
 	scopelessCredential = &model.Credential{}

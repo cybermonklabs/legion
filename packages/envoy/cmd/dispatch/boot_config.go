@@ -278,6 +278,9 @@ type bootConfig struct {
 	// leaves it under no labelled issue, but for the status write of the architect of an issue
 	// above (api's legion_status_scope.go). Unset or off, it is false (api.Deps.LegionStatusScope).
 	LegionStatusScope bool
+	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE=on. Unset or off leaves issue creation
+	// unchanged; on requires person or issue-create (api.Deps.IssueCreateScope).
+	IssueCreateScope bool
 	// ProofOrigins is DISPATCH_PROOF_ORIGINS read (proofOriginEntries): the origins Dispatch is
 	// reached at beside DISPATCH_SERVER_URL's, each written scheme://host, which a broker token's
 	// proof may name in its 'htu' (proofOrigins). Empty, unset, adds none.

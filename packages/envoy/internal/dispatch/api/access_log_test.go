@@ -705,22 +705,28 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 
 // Each own write that dismisses its writer's thread names the count on its own line
 // (inbox_dismissed): every write of ownDismissInventory that a drive reaches, a write that
-// dismisses naming inbox_dismissed=1 and one that does not naming no field or 0. Beside them, a
-// reply under an Agent row whose root holds no unread reply and one under a root that holds two
-// each dismiss one thread and name 1, where the Agent statement's last insert counts reply rows,
-// 0 and 2; and a person's reply in a thread nobody else wrote in dismisses none and names 0, as
-// does a reply in a Reply thread and one under an Agent row the person had already dismissed,
-// whose thread stays dismissed: it was not in the Inbox. The write's line is the drive's last line
-// of a request that is no read: a drive's seeding writes come before its write, and its Inbox
-// reads are reads. No line carries an id or a text the test seeded.
+// dismisses naming inbox_dismissed=1, an own close that dismissed none (closesNone) naming
+// inbox_dismissed=0, and every other write, each comment and message among them, naming no such
+// field. Beside them, a reply under an Agent row whose root holds no unread reply and one under a
+// root that holds two each keep the row in the Inbox, read, and name no field; so does a person's
+// reply in a thread nobody else wrote in, which is in no Inbox; and a reply in a Reply thread and
+// one under an Agent row the person had already dismissed name none either and leave the thread
+// dismissed: a person's own write never brings it back. An answer to an ask whose thread the
+// person had already dismissed moves the mark to the answer and names 0: its thread was not in
+// the Inbox. The write's line is the drive's last line of a request that is no read: a drive's
+// seeding writes come before its write, and its Inbox reads are reads. No line carries an id or a
+// text the test seeded.
 func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	f := newOwnDismissFixture(t)
 	type ownWriteRow struct {
 		name  string
 		drive func(*testing.T) ownWrite
-		// want is the field the write's line names, and empty for no field or inbox_dismissed=0.
+		// want is the inbox_dismissed field the write's line names, and empty where it names
+		// none.
 		want string
+		// keeps is a person's own reply, which leaves its thread in their Inbox, read.
+		keeps bool
 		// dismissedBefore is a row whose thread the person dismissed before the write, which
 		// leaves it dismissed.
 		dismissedBefore bool
@@ -731,13 +737,16 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			continue
 		}
 		want := ""
-		if row.dismisses {
+		switch {
+		case row.dismisses:
 			want = "inbox_dismissed=1"
+		case row.closesNone:
+			want = "inbox_dismissed=0"
 		}
-		rows = append(rows, ownWriteRow{name: row.name, drive: row.drive, want: want})
+		rows = append(rows, ownWriteRow{name: row.name, drive: row.drive, want: want, keeps: row.keeps})
 	}
 	rows = append(rows,
-		ownWriteRow{name: "reply under an Agent row whose root holds no unread reply", want: "inbox_dismissed=1",
+		ownWriteRow{name: "reply under an Agent row whose root holds no unread reply", keeps: true,
 			drive: func(t *testing.T) ownWrite {
 				root, answer := agentThread(t, f.handler, "btw", "Can you rerun the flaky job?", "Rerunning it.")
 				read := dispatchRequest(t, f.handler, http.MethodPut, "/api/v1/me/agents/s1/state",
@@ -747,26 +756,26 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 				if row := replyRow(t, getMyReplies(t, f.handler, "alice", "?kind=agent&state=inbox"), root.ID); row.Unread || row.UnreadCount != 0 {
 					t.Fatalf("before alice's reply her Agent row is %#v, want no unread reply", row)
 				}
-				reply := ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", answer.ID, "Thanks, it passed.", "")
-				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt, agent: true}
+				ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", answer.ID, "Thanks, it passed.", "")
+				return ownWrite{person: "alice", rootID: root.ID, agent: true}
 			}},
-		ownWriteRow{name: "reply under an Agent row whose root holds two unread replies", want: "inbox_dismissed=1",
+		ownWriteRow{name: "reply under an Agent row whose root holds two unread replies", keeps: true,
 			drive: func(t *testing.T) ownWrite {
 				root, first := agentThread(t, f.handler, "btw", "Can you check the canary?", "Checking it now.")
 				requireOwnWriteStatus(t, replyTo(t, f.handler, root.ID, "The canary is green."), http.StatusCreated)
 				if row := replyRow(t, getMyReplies(t, f.handler, "alice", "?kind=agent&state=inbox"), root.ID); !row.Unread || row.UnreadCount != 2 {
 					t.Fatalf("before alice's reply her Agent row is %#v, want two unread replies", row)
 				}
-				reply := ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", first.ID, "Thanks for both updates.", "")
-				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt, agent: true}
+				ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", first.ID, "Thanks for both updates.", "")
+				return ownWrite{person: "alice", rootID: root.ID, agent: true}
 			}},
-		ownWriteRow{name: "a person's reply in a thread nobody else wrote in", want: "inbox_dismissed=0",
+		ownWriteRow{name: "a person's reply in a thread nobody else wrote in",
 			drive: func(t *testing.T) ownWrite {
 				root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Note to self: rerun the soak test."}, "alice")
-				reply := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "The soak test passed.", "reply_to": root.ID}, "alice")
-				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt}
+				createThreadComment(t, f.handler, f.issue, map[string]any{"body": "The soak test passed.", "reply_to": root.ID}, "alice")
+				return ownWrite{person: "alice", rootID: root.ID}
 			}},
-		ownWriteRow{name: "a person's reply in a Reply thread they had already dismissed", want: "inbox_dismissed=0", dismissedBefore: true,
+		ownWriteRow{name: "a person's reply in a Reply thread they had already dismissed", dismissedBefore: true,
 			drive: func(t *testing.T) ownWrite {
 				root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Is the rollback rehearsed?"}, "alice")
 				createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Rehearsed on Monday.", "reply_to": root.ID}, "bob")
@@ -774,18 +783,28 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 				if dismissed := dismissRows(t, f.handler, f.database, "alice", inboxDismissReplyPrefix+root.ID); dismissed != 1 {
 					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", root.ID, dismissed)
 				}
-				reply := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Good, then it can ship.", "reply_to": root.ID}, "alice")
-				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt}
+				createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Good, then it can ship.", "reply_to": root.ID}, "alice")
+				return ownWrite{person: "alice", rootID: root.ID}
 			}},
-		ownWriteRow{name: "a reply under an Agent row the person had already dismissed", want: "inbox_dismissed=0", dismissedBefore: true,
+		ownWriteRow{name: "a reply under an Agent row the person had already dismissed", dismissedBefore: true,
 			drive: func(t *testing.T) ownWrite {
 				root, answer := agentThread(t, f.handler, "btw", "Can you tag the release?", "Tagged it.")
 				f.requireInboxThread(t, root.ID)
 				if dismissed := dismissRows(t, f.handler, f.database, "alice", inboxDismissAgentPrefix+root.ID); dismissed != 1 {
 					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", root.ID, dismissed)
 				}
-				reply := ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", answer.ID, "Thanks, I saw the tag.", "")
-				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt, agent: true}
+				ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", answer.ID, "Thanks, I saw the tag.", "")
+				return ownWrite{person: "alice", rootID: root.ID, agent: true}
+			}},
+		ownWriteRow{name: "an answer to an ask whose thread the person had already dismissed", want: "inbox_dismissed=0", dismissedBefore: true,
+			drive: func(t *testing.T) ownWrite {
+				ask := f.createAsk(t, "bob", "v1")
+				f.seedAskWithReaderThread(t, f.issue, ask.ID)
+				if dismissed := dismissRows(t, f.handler, f.database, "alice", inboxDismissReplyPrefix+ask.ID); dismissed != 1 {
+					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", ask.ID, dismissed)
+				}
+				answerAskForChange(t, f.handler, ask.ID, "alice", "Ship", nil)
+				return f.answeredWrite(t, ask.ID)
 			}},
 	)
 	for _, row := range rows {
@@ -801,27 +820,31 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			if line == "" {
 				t.Fatalf("the drive wrote no access-log line of a write:\n%s", strings.Join(accessLines(t, logged), "\n"))
 			}
-			switch row.want {
-			case "":
-				if named := fieldsNamed(line, "inbox_dismissed"); len(named) > 1 || (len(named) == 1 && named[0] != "inbox_dismissed=0") {
-					t.Errorf("the write's line names inbox_dismissed as %q, want no field or inbox_dismissed=0: %s", named, line)
-				}
-			default:
+			if row.want == "" {
+				requireNoInboxFields(t, line, "inbox_dismissed")
+			} else {
+				requireInboxFields(t, line, row.want)
+			}
+			// The write is the person's own where it dismisses, keeps or meets a dismissed thread;
+			// an own close that dismissed none can be another person's (carol's answer), whose
+			// drive names the thread of the person it leaves alone.
+			if row.want == "inbox_dismissed=1" || row.keeps || row.dismissedBefore {
 				if fields := strings.Fields(line); !slices.Contains(fields, "caller_kind=user") || !slices.Contains(fields, "caller="+written.person) {
 					t.Fatalf("the drive's last write is not %s's own: %s", written.person, line)
 				}
-				switch {
-				case row.dismissedBefore:
-					if mark := projectedDismissal(t, f.database, written); mark == nil ||
-						slices.Contains(threadsInState(t, f.handler, written.person, myRepliesStateInbox), written.rootID) {
-						t.Errorf("%s's own write brought %s back into the Inbox (mark %v), want it still dismissed", written.person, written.rootID, mark)
-					}
-				case row.want == "inbox_dismissed=0":
-					requireNoOwnDismissal(t, f, written)
-				default:
-					requireOwnDismissal(t, f, written)
+			}
+			switch {
+			case row.dismissedBefore:
+				if mark := projectedDismissal(t, f.database, written); mark == nil ||
+					slices.Contains(threadsInState(t, f.handler, written.person, myRepliesStateInbox), written.rootID) {
+					t.Errorf("%s's own write brought %s back into the Inbox (mark %v), want it still dismissed", written.person, written.rootID, mark)
 				}
-				requireInboxFields(t, line, row.want)
+			case row.want == "inbox_dismissed=1":
+				requireOwnDismissal(t, f, written)
+			case row.keeps:
+				requireOwnReplyKeeps(t, f, written)
+			default:
+				requireNoOwnDismissal(t, f, written)
 			}
 			requireNoInboxFields(t, line, inboxFieldNames[1:]...)
 			requireLineCarriesNoSeededText(t, f.database, line)
@@ -1075,36 +1098,33 @@ func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 	}
 }
 
-// An own reply that waited for a restore of its thread names the dismissal it then wrote: its line
-// names inbox_dismissed=1, and the thread is dismissed at the reply's moment. Alice has dismissed a
-// Reply thread on an issue and her Agent row, and a restore of both, through POST
-// /api/v1/me/inbox/dismiss and through the filter form of PATCH /api/v2/me/marks, is held before
-// its commit: the test holds the owner lock of the issue's project, which the restore takes for
-// its Reply thread's event only once it has cleared that thread's mark and deleted the Agent
-// row's (commitInboxMarks). Her reply under the Agent row then waits inside its dismissal
-// statement, on the restore's transaction id: the restore holds her marks lock shared, as the
-// reply does, and no root lock. Her reply in the Reply thread waits before its dismissal
-// statement, on the issue's owner lock, which the restore holds shared. Each wait is read off the
-// reply's own backend (oneConnectionHandler). Once the restore commits, each reply dismisses the
-// thread the restore put back, and the restore's own line names inbox_dismissed=0. No line
-// carries an id or a text the test seeded.
-func TestAnOwnReplyThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
+// An own answer that waited for a restore of its thread names the dismissal it then wrote: its line
+// names inbox_dismissed=1, and the thread is dismissed at the answer's moment. Alice has dismissed
+// the thread of an ask on an issue, and a restore of it, through POST /api/v1/me/inbox/dismiss and
+// through the filter form of PATCH /api/v2/me/marks, is held before its commit: the test holds the
+// owner lock of the issue's project, which the restore takes for the thread's event only once it
+// has cleared the thread's mark (commitInboxMarks). Her answer then waits before its dismissal
+// statement, on the issue's owner lock, which the restore holds shared; the wait is read off the
+// answer's own backend (oneConnectionHandler). Once the restore commits, the answer dismisses the
+// thread the restore put back, and the restore's own line names inbox_dismissed=0. No line carries
+// an id or a text the test seeded.
+func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const project = "RSTR"
 	for _, row := range []struct {
 		name, method, route string
-		// body is the restore's, which puts back the Reply thread and the Agent row it is given,
-		// and restored how many threads the restore answers it changed.
-		body     func(thread, root string) map[string]any
+		// body is the restore's, which puts back the ask's thread it is given, and restored how
+		// many threads the restore answers it changed.
+		body     func(thread string) map[string]any
 		restored func(*testing.T, *httptest.ResponseRecorder) int
 	}{
 		{name: "a restore through the dismiss route", method: http.MethodPost, route: "/api/v1/me/inbox/dismiss",
-			body: func(thread, root string) map[string]any {
-				return map[string]any{"threads": []string{inboxDismissReplyPrefix + thread, inboxDismissAgentPrefix + root}, "restore": true}
+			body: func(thread string) map[string]any {
+				return map[string]any{"threads": []string{inboxDismissReplyPrefix + thread}, "restore": true}
 			},
 			restored: dismissedBy},
 		{name: "a restore through the marks route's filter form", method: http.MethodPatch, route: "/api/v2/me/marks",
-			body: func(string, string) map[string]any { return map[string]any{"set": map[string]any{"dismissed": false}} },
+			body: func(string) map[string]any { return map[string]any{"set": map[string]any{"dismissed": false}} },
 			restored: func(t *testing.T, response *httptest.ResponseRecorder) int {
 				return decodeBody[markUpdatesV2](t, response).Updated
 			}},
@@ -1115,84 +1135,64 @@ func TestAnOwnReplyThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
 			listener := sessionListener(t, &live, &sent)
 			testcleanup.Add(t, listener.Close)
 			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
-			issue := createInteractionIssue(t, handler, project, "Restores beside own replies", "A spec")
+			issue := createInteractionIssue(t, handler, project, "Restores beside own answers", "A spec")
+			assignIssue(t, handler, issue.Key, "bob")
 			f := &ownDismissFixture{handler: handler, database: database, issue: issue.Key}
-			thread := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Is the rollback rehearsed?"}, "alice")
-			createThreadComment(t, handler, issue.Key, map[string]any{"body": "Rehearsed on Monday.", "reply_to": thread.ID}, "bob")
-			root, sessionReply := agentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
-			f.requireInboxThread(t, thread.ID)
-			f.requireInboxThread(t, root.ID)
-			if dismissed := dismissRows(t, handler, database, "alice",
-				inboxDismissReplyPrefix+thread.ID, inboxDismissAgentPrefix+root.ID); dismissed != 2 {
-				t.Fatalf("alice's dismissal of her Reply thread and her Agent row changed %d threads, want 2", dismissed)
+			ask := f.createAsk(t, "bob", "v1")
+			f.seedAskWithReaderThread(t, issue.Key, ask.ID)
+			if dismissed := dismissRows(t, handler, database, "alice", inboxDismissReplyPrefix+ask.ID); dismissed != 1 {
+				t.Fatalf("alice's dismissal of the ask's thread changed %d threads, want 1", dismissed)
 			}
 			restoreHandler, restorePID := heldDismissalHandler(t, deps)
-			agentHandler, agentPID := oneConnectionHandler(t, deps)
-			commentHandler, commentPID := oneConnectionHandler(t, deps)
+			answerHandler, answerPID := oneConnectionHandler(t, deps)
 
 			hold := beginGateHold(t, database, "the project's owner lock")
 			if err := store.LockOwner(t.Context(), hold.tx, store.ProjectOwner(project)); err != nil {
 				t.Fatalf("hold %s's owner lock: %v", project, err)
 			}
 			logged := captureLog(t)
-			restore := serveRequest(t, restoreHandler, row.method, row.route, row.body(thread.ID, root.ID), "alice")
+			restore := serveRequest(t, restoreHandler, row.method, row.route, row.body(ask.ID), "alice")
 			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, restorePID, restore); early {
 				t.Fatalf("the restore answered %d %s before it queued behind %s's owner lock", response.Code, response.Body.String(), project)
 			}
-			agentReply := startOwnAgentReply(t, agentHandler, sessionReply.ID)
-			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, agentPID, agentReply); early {
-				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind the restore", response.Code, response.Body.String())
+			answer := serveRequest(t, answerHandler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+				map[string]any{"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt}, "alice")
+			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, answerPID, answer); early {
+				t.Fatalf("the answer answered %d %s before it queued behind the restore", response.Code, response.Body.String())
 			}
-			requireWaitsOnBackend(t, hold, agentPID, restorePID, "transactionid", "the reply under the Agent row")
-			commentReply := serveRequest(t, commentHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-				map[string]any{"body": "Good, then it can ship.", "reply_to": thread.ID}, "alice")
-			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, commentPID, commentReply); early {
-				t.Fatalf("the reply in the Reply thread answered %d %s before it queued behind the restore", response.Code, response.Body.String())
-			}
-			requireWaitsOnBackend(t, hold, commentPID, restorePID, "advisory", "the reply in the Reply thread")
+			requireWaitsOnBackend(t, hold, answerPID, restorePID, "advisory", "the answer")
 			hold.release()
 
 			restoreAnswer := awaitResponse(t, restore)
 			if restoreAnswer.Code != http.StatusOK {
 				t.Fatalf("the restore: status=%d body=%s, want 200", restoreAnswer.Code, restoreAnswer.Body.String())
 			}
-			if changed := row.restored(t, restoreAnswer); changed != 2 {
-				t.Fatalf("the restore answered it changed %d threads, want 2: the Reply thread and the Agent row", changed)
+			if changed := row.restored(t, restoreAnswer); changed != 1 {
+				t.Fatalf("the restore answered it changed %d threads, want 1: the ask's thread", changed)
 			}
-			agentAnswer := awaitResponse(t, agentReply)
-			requireOwnWriteStatus(t, agentAnswer, http.StatusCreated)
-			commentAnswer := awaitResponse(t, commentReply)
-			requireOwnWriteStatus(t, commentAnswer, http.StatusCreated)
+			requireOwnWriteStatus(t, awaitResponse(t, answer), http.StatusOK)
 
 			requireDismissedFieldAlone(t, database, oneRouteLine(t, logged, row.method, row.route), "inbox_dismissed=0")
 			requireDismissedFieldAlone(t, database,
-				oneRouteLine(t, logged, http.MethodPost, "/api/v1/agents/{session_id}/messages"), "inbox_dismissed=1")
-			requireDismissedFieldAlone(t, database,
-				oneRouteLine(t, logged, http.MethodPost, "/api/v1/issues/{key}/comments"), "inbox_dismissed=1")
-			requireOwnDismissal(t, f, ownWrite{
-				person: "alice", rootID: root.ID, at: decodeBody[model.Message](t, agentAnswer).CreatedAt, agent: true,
-			})
-			requireOwnDismissal(t, f, ownWrite{
-				person: "alice", rootID: thread.ID, at: decodeBody[model.Comment](t, commentAnswer).CreatedAt,
-			})
+				oneRouteLine(t, logged, http.MethodPost, "/api/v1/asks/{id}/answer"), "inbox_dismissed=1")
+			requireOwnDismissal(t, f, f.answeredWrite(t, ask.ID))
 		})
 	}
 }
 
-// A Dismiss that waited for the person's own reply under its Agent row names no dismissal on its
-// line: the reply took the thread out of the Inbox first, and the Dismiss only moved the reply's
-// mark. The test holds the session reply alice answers `for update`: her reply takes the thread's
-// root `for update` and then waits at its insert, whose foreign key takes that parent. A Dismiss
-// of the root, through POST /api/v1/me/inbox/dismiss and through the filter form of PATCH
+// A Dismiss that waited for the person's own reply under its Agent row names its dismissal, and the
+// reply names nothing: the reply marks the row's replies read and leaves the row in the Inbox. The
+// test holds the session reply alice answers `for update`: her reply takes the thread's root `for
+// update`, for its read marks, and then waits at its insert, whose foreign key takes that parent. A
+// Dismiss of the root, through POST /api/v1/me/inbox/dismiss and through the filter form of PATCH
 // /api/v2/me/marks, then waits at the root on the reply's transaction id
-// (inboxDismissLockAgentRoots), so the reply's dismissal commits before the Dismiss writes. Each
-// wait is read off the request's own backend (oneConnectionHandler, heldDismissalHandler). Once
-// the test lets go, the reply commits the thread's dismissal and names inbox_dismissed=1, and the
-// Dismiss passes its check and moves that mark to its own later moment: it answers that it changed
-// the thread, and its line names inbox_dismissed=0. The filter form's dismissed_through is read
-// once the reply has queued, so it is later than the reply's moment and the upsert moves the mark
-// rather than leaving it. No line carries an id or a text the test seeded.
-func TestADismissThatWaitedForAnOwnReplyNamesNoDismissal(t *testing.T) {
+// (inboxDismissLockAgentRoots). Each wait is read off the request's own backend
+// (oneConnectionHandler, heldDismissalHandler). Once the test lets go, the reply commits and its
+// line names no Inbox field, and the Dismiss passes its check and takes the row out of the Inbox
+// at its own moment, later than the reply's: it answers that it changed the thread, and its line
+// names inbox_dismissed=1. The filter form's dismissed_through is read once the reply has queued,
+// so it is later than the reply's moment. No line carries an id or a text the test seeded.
+func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	for _, row := range []struct {
 		name, method, route string
@@ -1251,7 +1251,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesNoDismissal(t *testing.T) {
 			dismissAnswer := awaitResponse(t, dismiss)
 			requireOwnWriteStatus(t, dismissAnswer, http.StatusOK)
 			if changed := row.dismissed(t, dismissAnswer); changed != 1 {
-				t.Fatalf("the Dismiss answered it changed %d threads, want 1: the Agent row whose mark it moved", changed)
+				t.Fatalf("the Dismiss answered it changed %d threads, want 1: the Agent row", changed)
 			}
 			if mark := agentThreadDismissal(t, database, "alice", root.ID); mark == nil || !mark.After(written.CreatedAt) {
 				t.Fatalf("alice's Agent row is dismissed at %v after the Dismiss committed, want later than the reply's moment %s",
@@ -1259,9 +1259,68 @@ func TestADismissThatWaitedForAnOwnReplyNamesNoDismissal(t *testing.T) {
 			}
 
 			requireDismissedFieldAlone(t, database,
-				oneRouteLine(t, logged, http.MethodPost, "/api/v1/agents/{session_id}/messages"), "inbox_dismissed=1")
-			requireDismissedFieldAlone(t, database, oneRouteLine(t, logged, row.method, row.route), "inbox_dismissed=0", marks...)
+				oneRouteLine(t, logged, http.MethodPost, "/api/v1/agents/{session_id}/messages"), "")
+			requireDismissedFieldAlone(t, database, oneRouteLine(t, logged, row.method, row.route), "inbox_dismissed=1", marks...)
 		})
+	}
+}
+
+// A Dismiss of an Agent row that waited at the row's root for another Dismiss of it names no
+// dismissal on its line, though it answers that it changed the row: the first Dismiss took the row
+// out of the Inbox, and the second only moved the row's mark to its own later moment
+// (inboxDismissMarkAgentThreads). The first Dismiss names a Reply thread beside the Agent row and
+// is held at that thread's row (holdGateThread) once it holds the Agent row's root; the second,
+// naming the Agent row alone, waits at that root. Once the test lets go, the first names
+// inbox_dismissed=2 and the second inbox_dismissed=0. No line carries an id or a text the test
+// seeded.
+func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	seed := seedHeldInboxRead(t)
+	first := dismissBody(t, seed.database, "alice", []string{
+		inboxDismissReplyPrefix + seed.document, inboxDismissAgentPrefix + seed.agent,
+	})
+	second := dismissBody(t, seed.database, "alice", []string{inboxDismissAgentPrefix + seed.agent})
+	held := holdGateThread(t, seed.database, seed.document)
+	logged := captureLog(t)
+	firstAnswer := serveRequest(t, seed.handler, http.MethodPost, "/api/v1/me/inbox/dismiss", first, "alice")
+	// When the first Dismiss queues on the Reply thread's row, it already holds the Agent root.
+	storetest.WaitForStatementBehind(t, seed.database, held.tx, inboxReadLockThreads)
+	secondAnswer := serveRequest(t, seed.handler, http.MethodPost, "/api/v1/me/inbox/dismiss", second, "alice")
+	awaitWaitersBehind(t, held.tx, 2, "both Dismisses", "the Reply thread's row", func() {
+		select {
+		case response := <-firstAnswer:
+			t.Fatalf("the first Dismiss answered %d %s before the second queued behind it", response.Code, response.Body.String())
+		case response := <-secondAnswer:
+			t.Fatalf("the second Dismiss answered %d %s without queuing at the root the first holds", response.Code, response.Body.String())
+		default:
+		}
+	})
+	held.release()
+
+	for _, answer := range []struct {
+		what     string
+		response <-chan *httptest.ResponseRecorder
+		changed  int
+	}{{"the first Dismiss", firstAnswer, 2}, {"the second Dismiss", secondAnswer, 1}} {
+		response := awaitResponse(t, answer.response)
+		requireOwnWriteStatus(t, response, http.StatusOK)
+		if changed := dismissedBy(t, response); changed != answer.changed {
+			t.Fatalf("%s answered it changed %d threads, want %d", answer.what, changed, answer.changed)
+		}
+	}
+	lines := routeLines(t, logged, http.MethodPost, "/api/v1/me/inbox/dismiss")
+	if len(lines) != 2 {
+		t.Fatalf("%d access-log lines name the dismiss route, want 2:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	var named []string
+	for _, line := range lines {
+		named = append(named, fieldsNamed(line, "inbox_dismissed")...)
+		requireNoInboxFields(t, line, inboxFieldNames[1:]...)
+		requireLineCarriesNoSeededText(t, seed.database, line)
+	}
+	slices.Sort(named)
+	if !slices.Equal(named, []string{"inbox_dismissed=0", "inbox_dismissed=2"}) {
+		t.Errorf("the two Dismisses name %q, want inbox_dismissed=2 for the first and inbox_dismissed=0 for the second", named)
 	}
 }
 

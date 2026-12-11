@@ -483,8 +483,8 @@
 //     project's rank allocation, a root's spec terms, a person's marks, the row of the message a
 //     delivery is accepted on (lockDeliveredMessage), the rows of the messages a stop withdraws
 //     (lockWithdrawnMessages), the row of the parent a reply names a block of
-//     (queueReplyParentMessageLock) and the root of the Agent thread a person's own reply dismisses
-//     (queueOwnAgentDismissalRootLock). Also the Inbox's rows, under its own 10 s: the Agent
+//     (queueReplyParentMessageLock) and the root of the Agent thread a person's own reply marks
+//     read (queueOwnAgentReplyRootLock). Also the Inbox's rows, under its own 10 s: the Agent
 //     threads' roots (lockInboxAgentRoots), the caller's dismissals of them (lockInboxAgentThreads)
 //     and the caller's threads (lockInboxThreads).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
