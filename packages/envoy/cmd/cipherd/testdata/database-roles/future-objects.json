@@ -1,0 +1,12 @@
+{
+  "first": [
+    {"name":"role_proof_first","kind":"table","serving":[],"source":"private first migration: defaults grant no premature serving access"},
+    {"name":"role_proof_first_seq","kind":"sequence","serving":[],"source":"private first migration: defaults grant no premature sequence access"},
+    {"name":"role_proof_first_function","kind":"function","arguments":"","serving":[],"source":"private first migration: global defaults revoke PUBLIC EXECUTE"}
+  ],
+  "next": [
+    {"name":"role_proof_next","kind":"table","serving":["SELECT","INSERT"],"source":"private next migration: real serving SELECT and INSERT witness"},
+    {"name":"role_proof_next_seq","kind":"sequence","serving":["USAGE"],"source":"private next migration: real serving nextval witness"},
+    {"name":"role_proof_next_function","kind":"function","arguments":"","serving":["EXECUTE"],"source":"private next migration: real serving function call witness"}
+  ]
+}

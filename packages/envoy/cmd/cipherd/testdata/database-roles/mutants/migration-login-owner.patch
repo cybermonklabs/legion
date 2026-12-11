@@ -1,0 +1,34 @@
+# check: processes
+# must fail: migration-identity
+# must fail: future-objects
+# must fail: exact-catalog
+# must fail: dev-launcher
+# must pass: compatible-operations
+# must pass: activation-order
+# must pass: restricted-operations
+# must pass: command-authority
+# must pass: audit-boundary
+# must pass: guard-before-listen
+# must pass: authority-matrix
+# must pass: catalog-matrix
+--- a/packages/envoy/internal/cipher/store/roles_bootstrap.go
++++ b/packages/envoy/internal/cipher/store/roles_bootstrap.go
+@@ -41,2 +41,2 @@
+-	preparedOpts[len(opts)] = migrationStartupRole(policy.MigrationRole)
++	preparedOpts[len(opts)] = migrationStartupRole("none")
+ 	execution, err := Open(ctx, databaseURL, preparedOpts...)
+@@ -129,4 +129,4 @@
+ 	guard := rightsGuard{policy}
+-	if err := checkRightsBoundary(ctx, tx, schema, policy, false); err != nil {
++	if err := checkRightsBoundary(ctx, tx, schema, policy, false); err != nil && !strings.Contains(err.Error(), "unexpected CREATE for "+login) {
+ 		return err
+ 	}
+--- a/packages/envoy/internal/cipher/store/store.go
++++ b/packages/envoy/internal/cipher/store/store.go
+@@ -254,5 +254,5 @@
+ 	if err := checkMigrationBootstrap(ctx, s, policy); err != nil {
+ 		return err
+ 	}
+-	return s.migrate(ctx, migrationFiles, &rightsGuard{policy})
++	return s.migrate(ctx, migrationFiles, nil)
+ }

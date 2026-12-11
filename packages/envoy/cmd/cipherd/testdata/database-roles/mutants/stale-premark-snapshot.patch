@@ -1,0 +1,27 @@
+# check: bootstrap
+# must fail: mark-composition
+# must pass: bootstrap-refusals
+# must pass: fixed-role-validation
+# must pass: prepared-migrate
+# must pass: storetest-bootstrap
+# must pass: fresh-bootstrap-smoke
+# must pass: dev-launcher
+# must pass: history-repair
+# must pass: census-placement
+# Restore whole-schema completeness inside the frozen pre-mark repair snapshot.
+# The current candidate policy knows the later mark; this historical writer does not.
+--- a/packages/envoy/internal/cipher/store/migrations/20261211084614_database_rights_repair.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/20261211084614_database_rights_repair.up.sql
+@@ -136,2 +136,12 @@
+ ) catalog(catalog_object);
++  for actual in select value from jsonb_array_elements(catalog_snapshot) loop
++    if actual->>'parent'='' and actual->>'extension'='' and not exists (
++      select from jsonb_array_elements(policy->'objects') expected
++      where expected->>'name'=actual->>'name'
++        and expected->>'kind'=actual->>'kind'
++        and coalesce(expected->>'arguments','')=actual->>'arguments'
++    ) then
++      raise exception 'cipher rights: unknown application % % in stale pre-mark snapshot',actual->>'kind',actual->>'identity';
++    end if;
++  end loop;
+   for object in select value from jsonb_array_elements(policy->'objects') loop

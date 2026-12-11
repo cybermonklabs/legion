@@ -1,0 +1,18 @@
+# check: bootstrap
+# must fail: history-repair
+# must pass: bootstrap-refusals
+# must pass: fixed-role-validation
+# must pass: prepared-migrate
+# must pass: storetest-bootstrap
+# must pass: fresh-bootstrap-smoke
+# must pass: dev-launcher
+# must pass: mark-composition
+# must pass: census-placement
+# Keep the original-identity declaration; only the actual forward ACL repair is gone.
+--- a/packages/envoy/internal/cipher/store/migrations/20261211084614_database_rights_repair.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/20261211084614_database_rights_repair.up.sql
+@@ -19,3 +19,4 @@
+ begin
++  return;
+   if schema_name not in ('public', 'broker_test') then
+     raise exception 'cipher rights: unsupported schema binding %', schema_name;
