@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -219,6 +221,29 @@ type planCorpusReads struct {
 	table   map[string]int
 	whole   map[string]int
 	buffers int
+	plan    []byte
+}
+
+// writePlan keeps a failing check's EXPLAIN JSON where CI retains undeclared test outputs.
+func (reads planCorpusReads) writePlan(t *testing.T, statement, role, mode, which string) {
+	t.Helper()
+	directory := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if directory == "" {
+		return
+	}
+	name := strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' ||
+			r == '.' || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, statement+"-"+role+"-"+mode+"-"+which+".json")
+	path := filepath.Join(directory, name)
+	if err := os.WriteFile(path, reads.plan, 0o600); err != nil {
+		t.Errorf("write EXPLAIN JSON %s: %v", path, err)
+		return
+	}
+	t.Logf("EXPLAIN JSON: %s", path)
 }
 
 // readPlanCorpusStatement runs statement under EXPLAIN (ANALYZE, BUFFERS), in its generic plan
@@ -261,7 +286,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, requests *s
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("decode the plan of %s: %v", name, err)
 	}
-	reads := planCorpusReads{table: map[string]int{}, whole: map[string]int{}, buffers: plans[0].Plan.SharedHit + plans[0].Plan.SharedRead}
+	reads := planCorpusReads{table: map[string]int{}, whole: map[string]int{}, buffers: plans[0].Plan.SharedHit + plans[0].Plan.SharedRead, plan: raw}
 	var walk func(node planCorpusNode)
 	walk = func(node planCorpusNode) {
 		own := node.SharedHit + node.SharedRead
@@ -303,6 +328,7 @@ type planCorpusNode struct {
 // statement without the tests reads it, provided it does not read more of it. Written as a coalesce
 // or a case, an access test is priced as passing half the rows, which can make the planner trade
 // owner reads by primary key for whole reads of issues, artifacts and embeddings.
+// A failing check writes the EXPLAIN JSON plans it compared to TEST_UNDECLARED_OUTPUTS_DIR when set.
 //
 // bob, who may not read VAULT, pays for nothing but the rows he may read: each statement reads, for
 // him, no more than a quarter more shared buffers, beside 64, than a reader of every project reads
@@ -366,14 +392,20 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 						if with.table[table] > bare.table[table]*5/4+64 {
 							t.Errorf("%s, %s plan: reads %d shared buffers of %s (%d scans of it whole), and %d (%d) without its access tests",
 								statement.name, label, with.table[table], table, with.whole[table], bare.table[table], bare.whole[table])
+							with.writePlan(t, statement.name, role, mode, "with-access")
+							bare.writePlan(t, statement.name, role, mode, "without-access")
 						}
 					}
 					if with.buffers > bare.buffers*5/4+64 {
 						t.Errorf("%s, %s plan: reads %d shared buffers, and %d without its access tests", statement.name, label, with.buffers, bare.buffers)
+						with.writePlan(t, statement.name, role, mode, "with-access")
+						bare.writePlan(t, statement.name, role, mode, "without-access")
 					}
 					if restrictedReads.buffers > readableReads.buffers*5/4+64 {
 						t.Errorf("%s, %s plan: reads %d shared buffers for bob, and %d for the reader of every project narrowed to bob's projects",
 							statement.name, label, restrictedReads.buffers, readableReads.buffers)
+						restrictedReads.writePlan(t, statement.name, role, mode, "bob")
+						readableReads.writePlan(t, statement.name, role, mode, "narrowed")
 					}
 					t.Logf("%s, %s plan: %d shared buffers, %d without its access tests, %d for bob, %d narrowed to bob's projects; whole scans %v, %v without",
 						statement.name, label, with.buffers, bare.buffers, restrictedReads.buffers, readableReads.buffers, with.whole, bare.whole)

@@ -1293,17 +1293,19 @@ func searchAsOfIssueProject(key string) string {
 		"join public.issues present_issue on present_issue.key = issue_address.key)"
 }
 
-// searchSeesEveryProject is the server viewer's complete-access fact (model.ServerViewer.All).
-// Every caller keeps explicit per-owner checks, even if it happens to see every project:
-// public.projects would expose only the request role's RLS-visible subset, and an open viewer
-// with no private project need not have a full-member people row.
-var searchSeesEveryProject = `(` + access.ViewerFlag(searchViewer, "all") + `)`
+// searchSeesEveryProject passes for the server viewer and, outside the request role, a viewer
+// who can read every present project. Under the request role it trusts only the server flag:
+// row security on public.projects would hide projects the viewer cannot read from
+// EveryProjectClause. The uncorrelated role and project checks are InitPlans, evaluated at most
+// once per statement.
+var searchSeesEveryProject = `(` + access.ViewerFlag(searchViewer, "all") +
+	` or ((select not dispatch_request_role()) and (select ` + access.EveryProjectClause(searchViewer) + `)))`
 
-// searchAsOfReadable is searchReadable of project behind the conservative complete-access fact
-// searchSeesEveryProject, for an arm at a cut whose project is an expression that reads a row to
-// answer - an issue's present row, a document's, the asks shadow - over every post of an item map
-// or every match of a kind. A case evaluates its else alone where its test fails, so only the
-// server viewer skips that owner read. It is written as searchPlanNeutral writes searchReadable.
+// searchAsOfReadable is searchReadable of project behind searchSeesEveryProject, for an arm at a
+// cut whose project expression reads an owner's row - an issue's present row, a document's, the
+// asks shadow - over every post of an item map or every match of a kind. A case evaluates its
+// else only when the test fails, so the server viewer, or a reader of every project outside the
+// request role, skips that owner read. It is written as searchPlanNeutral writes searchReadable.
 func searchAsOfReadable(project string) string {
 	return searchPlanNeutral(`(case when ` + searchSeesEveryProject + ` then true else ` + searchReadable(project) + ` end)`)
 }
