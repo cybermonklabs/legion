@@ -141,22 +141,22 @@ type readEntry struct {
 // TextWithTokenAndBlocks, Blocks and BlockPath, each through its readDocument).
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
 
-// asOfDescription is the paragraph that routes() adds to the description of each GET row, from
-// the row's read class (routeDecl.Read): how the row answers as_of and a read-only token that
-// carries a cut. It is written once here for every row of a kind, so the route index, the OpenAPI
-// document and each client generated from it say the same of each such row. The members that the
-// answer of a row can leave out at a cut are read from asof.AbsentFields, the table that the
-// answer's Dispatch-As-Of-Absent is held to (asof.WriteHeaders), so the description cannot name
-// another list. What a row of kind answers answers at a cut is the row's own sentence
-// (readEntry.AtACut).
+// asOfDescription is the paragraph that routes() adds to the description of each GET row whose
+// query the as_of gate reads (one that is not apiRoute.decoded), from the row's read class
+// (routeDecl.Read): how the row answers as_of and a read-only token that carries a cut. It is
+// written once here for every row of a kind, so the route index, the OpenAPI document and each
+// client generated from it say the same of each such row. The members that the answer of a row
+// can leave out at a cut are read from asof.AbsentFields, the table that the answer's
+// Dispatch-As-Of-Absent is held to (asof.WriteHeaders), so the description cannot name another
+// list. What a row of kind answers answers at a cut is the row's own sentence (readEntry.AtACut).
+// No row of kind asOfMemberReads reaches it: both mounts of the read of several records decode
+// their query, and their row's own description carries asOfMemberReadsDescription.
 func asOfDescription(name string, entry readEntry) string {
 	switch entry.AsOf {
 	case asOfAnswers:
 		return " " + strings.Join([]string{entry.AtACut, asOfAnswersDescription, asOfAbsentDescription(name), asOfCutErrorDescription}, " ")
 	case asOfCaller:
 		return " " + asOfCallerDescription
-	case asOfMemberReads:
-		return " " + asOfMemberReadsDescription
 	case asOfNoHistory:
 		if entry.Writes == readWritesState {
 			return " " + asOfNoHistoryWriteDescription

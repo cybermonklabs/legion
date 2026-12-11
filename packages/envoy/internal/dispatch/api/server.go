@@ -2131,7 +2131,9 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // tree) declares its query keys, and as_of is none of them: /api/v2 stands at main's freeze,
 // which answered no read at a past time (dispatch://INFRA-4071/spec R2). So the layer reads no
 // as_of of such a row's query, and the decoder refuses one 400 QUERY_KEY_UNKNOWN as it refuses
-// every key the row does not declare (R4). For every other caller on every other row:
+// every key the row does not declare (R4); both mounts of the read of several records
+// (asOfMemberReads) are such rows, at /api/v1 as at /api/v2. For every other caller on every
+// other row:
 //
 //   - A request sends as_of when a pair of its query names as_of: the pair's key, as sent or
 //     decoded, is as_of. That holds for a pair that url.ParseQuery cannot decode, which it and
@@ -2142,10 +2144,10 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 //   - A request with no as_of runs next as it always did, whatever else in its query does not
 //     decode. The layer reads no database and puts nothing on the context.
 //   - A request that sends as_of to a row that does not answer it (asOfNoHistory, asOfCaller,
-//     asOfMemberReads, and every row that is not a GET row) is answered 400 AS_OF_NOT_SERVED,
-//     naming the row, and next does not run. An as_of whose query does not decode gets the same
-//     answer: the row refuses every as_of whatever its value, and the answer tells the caller
-//     what to change, to send it no as_of.
+//     and every row that is not a GET row) is answered 400 AS_OF_NOT_SERVED, naming the row, and
+//     next does not run. An as_of whose query does not decode gets the same answer: the row
+//     refuses every as_of whatever its value, and the answer tells the caller what to change, to
+//     send it no as_of.
 //   - On a row that answers as_of (asOfAnswers), a query that names as_of and does not decode is
 //     answered 400 INVALID_AS_OF: the pair that url.ParseQuery drops can be the as_of, or a second
 //     one, so the layer cannot know which cut the caller asks for. Otherwise asof.ParseCut reads
