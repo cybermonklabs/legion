@@ -64,6 +64,13 @@ on:
     secrets:
       DISPATCH_RESULTS:
         required: false
+      # why: .github/ci-notes/ci-caches.md#the-remote-cache
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
     - cron: "37 16 * * *"

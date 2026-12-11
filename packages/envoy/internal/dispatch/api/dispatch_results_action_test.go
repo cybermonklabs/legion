@@ -584,14 +584,25 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		if callers != 1 {
 			t.Fatalf("large-pr-lanes.yaml holds %d jobs that call ci.yaml, want one", callers)
 		}
-		ci := read(t, "ci.yaml")
-		if call := ci.On.WorkflowCall; call == nil || len(call.Secrets) != 1 || call.Secrets["DISPATCH_RESULTS"].Required == nil || *call.Secrets["DISPATCH_RESULTS"].Required {
-			t.Errorf("ci.yaml's on.workflow_call is %+v, want the one secret DISPATCH_RESULTS, with required: false", call)
-		}
-		// The three secrets of the Bazel remote cache, which a job of ci.yaml passes by name to a
-		// called file whose jobs use the cache (.github/ci-notes/ci-caches.md#the-remote-cache), are
-		// that rule's; this one holds what a job passes beside them.
+		// The three secrets of the Bazel remote cache, which ci.yaml declares for workflow_call and
+		// a job of ci.yaml passes by name to a called file whose jobs use the cache
+		// (.github/ci-notes/ci-caches.md#the-remote-cache), are that rule's; this one holds what
+		// ci.yaml declares and a job passes beside them.
 		cacheSecrets := map[string]bool{"LEGION_CACHE_BUCKET": true, "LEGION_CACHE_REGION": true, "LEGION_CACHE_WRITER_ROLE": true}
+		ci := read(t, "ci.yaml")
+		declared := 0
+		if call := ci.On.WorkflowCall; call != nil {
+			for name, secret := range call.Secrets {
+				if !cacheSecrets[name] {
+					declared++
+				} else if secret.Required == nil || *secret.Required {
+					t.Errorf("ci.yaml declares the cache's secret %s for workflow_call as required, want required: false", name)
+				}
+			}
+		}
+		if call := ci.On.WorkflowCall; call == nil || declared != 1 || call.Secrets["DISPATCH_RESULTS"].Required == nil || *call.Secrets["DISPATCH_RESULTS"].Required {
+			t.Errorf("ci.yaml's on.workflow_call is %+v, want the one secret DISPATCH_RESULTS beside the cache's, with required: false", call)
+		}
 		// resultsSecrets is what a job's secrets: holds beside the cache's three: a mapping less
 		// those keys, nil where none is left, and any other value (`inherit`) as it is.
 		resultsSecrets := func(secrets any) any {
