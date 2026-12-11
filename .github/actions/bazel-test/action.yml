@@ -182,6 +182,11 @@ runs:
         select="$GITHUB_ACTION_PATH/../../../bazel/bazel-select.sh"
         out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
         mkdir -p "$out"
+        {
+          printf 'LEGION_TEST_RUNTIME_ID=%q\n' "$LEGION_TEST_RUNTIME_ID"
+          printf 'LEGION_SERVICE_IMAGES=%q\n' "$LEGION_SERVICE_IMAGES"
+          printf 'LEGION_SERVICE_SETTINGS=%q\n' "$LEGION_SERVICE_SETTINGS"
+        } > "$out/runtime.env"
         result=
         if [ -n "$CHANGES" ] && ! result=$(jq -er '.result | strings' <<<"$CHANGES" 2>/dev/null); then
           echo "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result, so this leg cannot tell whether the first job succeeded" >&2
@@ -408,12 +413,19 @@ runs:
           fi
         done
         [ "${#compare[@]}" -gt 0 ] || exit 0
-        runtime_inputs=$(python3 "$GITHUB_ACTION_PATH/../setup-bazel/runtime_inputs.py" services \
-          --services-json "$SERVICES_JSON" --images-json "$SERVICE_IMAGES_JSON" \
-          --settings-json "$SERVICE_SETTINGS_JSON")
-        while IFS='=' read -r name value; do export "$name=$value"; done <<<"$runtime_inputs"
-        LEGION_TEST_RUNTIME_ID=$(sha256sum -- "$WORKFLOW_FILE" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
-        export LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
+        if [ -f "$OUT/runtime.env" ]; then
+          set -a
+          # shellcheck disable=SC1091
+          . "$OUT/runtime.env"
+          set +a
+        else
+          runtime_inputs=$(python3 "$GITHUB_ACTION_PATH/../setup-bazel/runtime_inputs.py" services \
+            --services-json "${SERVICES_JSON:-}" --images-json "${SERVICE_IMAGES_JSON:-}" \
+            --settings-json "${SERVICE_SETTINGS_JSON:-}")
+          while IFS='=' read -r name value; do export "$name=$value"; done <<<"$runtime_inputs"
+          LEGION_TEST_RUNTIME_ID=$(sha256sum -- "$WORKFLOW_FILE" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
+          export LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
+        fi
         read -r -a startup <<<"$STARTUP_FLAGS"
         read -r -a flags <<<"$FLAGS"
         status=0
@@ -421,7 +433,6 @@ runs:
           --nocache_test_results --noremote_accept_cached --noremote_upload_local_results \
           --nozip_undeclared_test_outputs --build_event_json_file="$OUT/daily/fresh-bep.json" \
           --target_pattern_file="$OUT/daily/targets.txt" || status=$?
-        printf '%s\n' "$status" > "$OUT/daily/fresh-exit-code.txt"
         comparison=0
         bazel "${startup[@]}" run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \
           --cached-bep "$OUT/bep.json" --fresh-bep "$OUT/daily/fresh-bep.json" \

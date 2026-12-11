@@ -29,7 +29,7 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 Merge those fields into the target and put `--run_under=//bazel/tools:with_tools` in that suite's Bazel flags.
 The wrapper is not a global setting.
 The Go `go_test` and `go_test_part` macros also accept `tools = [...]` and merge those fields for the caller.
-Tool activation is per target, not inherited by a part that runs different tests or overrides its data.
+A part never inherits its base target's tool activation; it names its own `tools`.
 A browser or shell suite can use the same interface without changing the Go macros.
 The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 
@@ -57,4 +57,3 @@ The Go macros and shell `harness_test` and `step_test` macros accept the per-tar
 No target currently uses that opt-out.
 A later opt-out requires both target-owned service lifecycle from declared inputs and a matching scheduled comparison for the target's current configuration.
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
-

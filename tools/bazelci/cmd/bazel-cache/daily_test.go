@@ -628,20 +628,3 @@ func TestDailyRejectsUnsafeAndMissingFlags(t *testing.T) {
 		t.Fatalf("invalid arguments wrote artifacts: %v, %v", entries, err)
 	}
 }
-
-// nativePair is also used by ran and ran --diff tests, which still read invocation directories.
-func nativePair(t *testing.T, dir, bep, log string) {
-	t.Helper()
-	for src, name := range map[string]string{bep: "bep.json", log: "execution-log.binpb.zst"} {
-		data, err := os.ReadFile(src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-}

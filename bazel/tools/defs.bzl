@@ -42,6 +42,31 @@ def tool_attributes(tools):
     data.extend(path + files.values() + dirs.values())
     return struct(data = {native.package_relative_label(label): label for label in data}.values(), env = env)
 
+def merge_data(data, extra):
+    """Returns data plus labels from extra not already present, keyed by canonical label."""
+    seen = {native.package_relative_label(label): True for label in data}
+    merged = list(data)
+    for label in extra:
+        key = native.package_relative_label(label)
+        if key not in seen:
+            seen[key] = True
+            merged.append(label)
+    return merged
+
+def without_tool_env(env):
+    """Returns a copy of env without the variables written by tool_attributes."""
+    cleaned = dict(env)
+    variables = cleaned.get("LEGION_TOOL_FILES", "").split() + cleaned.get("LEGION_TOOL_DIRS", "").split()
+    for variable in variables + ["LEGION_TOOL_PATH", "LEGION_TOOL_FILES", "LEGION_TOOL_DIRS"]:
+        cleaned.pop(variable, None)
+    return cleaned
+
+def with_tool_env(env, declared):
+    """Returns a copy of env updated with declared.env."""
+    merged = dict(env)
+    merged.update(declared.env)
+    return merged
+
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])

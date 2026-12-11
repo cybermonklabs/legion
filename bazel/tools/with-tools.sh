@@ -57,8 +57,13 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
     fi
   done < "$deps/workspaces.txt"
   missing=false
+  had_existing=false
   for member in "${members[@]}"; do
-    if [ ! -e "$root/$member" ] && [ ! -L "$root/$member" ]; then missing=true; fi
+    if [ ! -e "$root/$member" ] && [ ! -L "$root/$member" ]; then
+      missing=true
+    else
+      had_existing=true
+    fi
   done
   if [ "$missing" = true ]; then
     staged=$(mktemp -d "$root/../.bun-checkout.XXXXXX")
@@ -72,15 +77,17 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
     rm -rf -- "$staged"
     trap - EXIT
   fi
-  # A marker cannot prove an existing install's contents. Re-archive all declared
-  # trees with the repository rule's canonical metadata, including extra entries,
-  # symlinks, modes and file bytes. A stale or modified install is never executed.
-  actual=$(LC_ALL=C TAR_OPTIONS= tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
-    -cf - -C "$root" -- "${members[@]}" | sha256sum)
-  read -r expected < "$deps/install.sha256"
-  if [ "${actual%% *}" != "$expected" ]; then
-    echo "with-tools.sh: checkout node_modules differ from the declared Bun install; refusing to run and leaving existing files untouched. Use a clean checkout or move your install aside." >&2
-    exit 2
+  if [ "$had_existing" = true ]; then
+    # A marker cannot prove an existing install's contents. Re-archive all declared
+    # trees with the repository rule's canonical metadata, including extra entries,
+    # symlinks, modes and file bytes. A stale or modified install is never executed.
+    actual=$(LC_ALL=C TAR_OPTIONS= tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
+      -cf - -C "$root" -- "${members[@]}" | sha256sum)
+    read -r expected < "$deps/install.sha256"
+    if [ "${actual%% *}" != "$expected" ]; then
+      echo "with-tools.sh: checkout node_modules differ from the declared Bun install; refusing to run and leaving existing files untouched. Use a clean checkout or move your install aside." >&2
+      exit 2
+    fi
   fi
   exec 9>&-
 fi

@@ -2,6 +2,7 @@
 """Encode runner bytes and effective service inputs, never connection coordinates."""
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -28,10 +29,10 @@ def identity(value):
     return "v1:sha256:" + hashlib.sha256(canonical(value)).hexdigest()
 
 
+@functools.cache
 def file_digest(path):
     with open(path, "rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
-
 
 def tree_bytes(root):
     """Stable relative names and bytes, including Git's helpers and templates."""
@@ -54,8 +55,12 @@ def output(args):
     return subprocess.check_output(args, text=True, stderr=subprocess.PIPE).strip()
 
 
+@functools.cache
 def resolved_libraries(program):
     """Resolve the loader's actual paths, not a package version or an ldd banner."""
+    with open(program, "rb") as source:
+        if source.read(4) != b"\x7fELF":
+            return {}
     result = subprocess.run(["ldd", str(program)], text=True, capture_output=True, check=False)
     libraries = {}
     for line in result.stdout.splitlines():
@@ -66,6 +71,11 @@ def resolved_libraries(program):
             path = Path(match[1]).resolve(strict=True)
             libraries[str(path)] = file_digest(path)
     return libraries
+
+
+def executable_inputs(path):
+    path = path.resolve(strict=True)
+    return {"bytes": file_digest(path), "libraries": resolved_libraries(path)}
 
 
 def compiler_inputs(gcc):
@@ -85,11 +95,7 @@ def compiler_inputs(gcc):
             path = Path(found)
             if not path.is_absolute():
                 path = Path(shutil.which(found) or found)
-            if path.is_file():
-                path = path.resolve(strict=True)
-                inputs[name] = {"bytes": file_digest(path), "libraries": resolved_libraries(path)}
-            else:
-                inputs[name] = None
+            inputs[name] = executable_inputs(path) if path.is_file() else None
     return inputs
 
 
@@ -97,11 +103,7 @@ def runner_inputs():
     tools = {}
     for name in RUNNER_TOOLS:
         found = shutil.which(name)
-        if found is None:
-            tools[name] = None
-        else:
-            path = Path(found).resolve(strict=True)
-            tools[name] = {"bytes": file_digest(path), "libraries": resolved_libraries(path)}
+        tools[name] = None if found is None else executable_inputs(Path(found))
     git = shutil.which("git")
     helpers = tree_bytes(output([git, "--exec-path"])) if git else None
     templates = tree_bytes(os.environ.get("GIT_TEMPLATE_DIR", "/usr/share/git-core/templates"))

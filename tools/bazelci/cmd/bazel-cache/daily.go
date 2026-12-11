@@ -138,7 +138,7 @@ func (o dailyOptions) compare(out io.Writer) error {
 	fresh := readDailyBEP(o.freshBEP, o.suite, o.targets, true)
 	var failures []error
 	for _, label := range o.targets {
-		c := compareDailyTarget(o.suite, label, cached[label], fresh[label])
+		c := compareDailyTarget(cached[label], fresh[label])
 		rel, _ := dailyTargetPath(label) // validate has already checked every expected label.
 		dir := filepath.Join(o.artifacts, o.suite, rel)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -210,7 +210,7 @@ func readDailyBEP(path, suite string, labels []string, fresh bool) map[string]*d
 	for _, c := range s.Configured {
 		if e := evidence[c.Label]; e != nil {
 			e.BEP.Configured = append(e.BEP.Configured, c)
-		} else if c.Aspect == "" && (c.TestSize != "" || strings.HasSuffix(c.TargetKind, "_test rule")) {
+		} else if c.Aspect == "" && isTestConfigured(&c) {
 			unexpected[c.Label] = true
 		}
 	}
@@ -336,9 +336,9 @@ func readDailyBEP(path, suite string, labels []string, fresh bool) map[string]*d
 	return evidence
 }
 
-func compareDailyTarget(suite, label string, cached, fresh *dailyEvidence) dailyComparison {
+func compareDailyTarget(cached, fresh *dailyEvidence) dailyComparison {
 	c := dailyComparison{
-		Suite: suite, Target: label, CachedConfiguration: cached.Configuration, FreshConfiguration: fresh.Configuration,
+		Suite: cached.Suite, Target: cached.Target, CachedConfiguration: cached.Configuration, FreshConfiguration: fresh.Configuration,
 		Problems: []string{},
 	}
 	for _, side := range []struct {
