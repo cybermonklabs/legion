@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -218,15 +219,16 @@ func watchTasks(t *testing.T, kv jetstream.KeyValue) jetstream.KeyWatcher {
 }
 
 // nextTaskUpdate is the watcher's next update, nil for the marker that it has delivered every key
-// it found.
+// it found. It waits until the test's deadline (testwait.Context), and fails at once when the
+// watch ends, whose close testwait.Receive would hand back as that nil.
 func nextTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher) jetstream.KeyValueEntry {
 	t.Helper()
 	select {
 	case entry, ok := <-watcher.Updates():
 		require.True(t, ok, "the watch ended")
 		return entry
-	case <-time.After(10 * time.Second):
-		t.Fatal("the watch delivered nothing within 10 s")
+	case <-testwait.Context(t).Done():
+		t.Fatal("the watch delivered nothing by the test's deadline")
 		return nil
 	}
 }

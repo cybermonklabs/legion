@@ -378,6 +378,9 @@ type Server struct {
 	// and so do the server's own client and monitoring listeners, which a client that knows their
 	// port could reach as well as the relay's.
 	host string
+	// keepShortFirstPing keeps the short first PING of a server with an auth callout on
+	// (KeepShortFirstPing), for every launch, Reload and restart of the server.
+	keepShortFirstPing bool
 	// name is the server_name StartCluster gives a member, "" for a lone server.
 	name string
 
@@ -578,7 +581,7 @@ func (s *Server) Reload(t testing.TB, config string) error {
 		t.Fatalf("write the new configuration: %v", err)
 	}
 	defer func() { _ = os.Remove(pending) }()
-	opts, err := serverOptions(pending, s.args, s.store, s.host)
+	opts, err := serverOptions(pending, s.args, s.store, s.host, s.keepShortFirstPing)
 	if err != nil {
 		return err
 	}
@@ -782,13 +785,14 @@ const hostOnlyConfig = "host: 127.0.0.1\n"
 // directory for temporary files (os.TempDir).
 func start(t testing.TB, config string, serverArgs []string) *Server {
 	t.Helper()
-	return startIn(t, "", config, serverArgs)
+	return startIn(t, "", config, serverArgs, startSettings{})
 }
 
 // startIn is start with the server's directory made in parent, or in the default directory for
 // temporary files when parent is "". It is the one place a server of this package is made: every
-// helper here is a call on it, through start but for StartOnMemoryFilesystem.
-func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
+// helper here is a call on it, through start but for StartOnMemoryFilesystem and StartConfig.
+// settings keeps the short first PING when the caller asks for it (KeepShortFirstPing).
+func startIn(t testing.TB, parent, config string, serverArgs []string, settings startSettings) *Server {
 	t.Helper()
 	if config == "" {
 		config = hostOnlyConfig
@@ -810,12 +814,13 @@ func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
 	}
 	address := listener.Addr().String()
 	server := &Server{
-		store:      filepath.Join(dir, "store"),
-		configPath: filepath.Join(dir, "nats.conf"),
-		args:       serverArgs,
-		log:        &logCapture{},
-		url:        "nats://" + address,
-		host:       listener.Addr().(*net.TCPAddr).IP.String(),
+		store:              filepath.Join(dir, "store"),
+		configPath:         filepath.Join(dir, "nats.conf"),
+		args:               serverArgs,
+		log:                &logCapture{},
+		url:                "nats://" + address,
+		host:               listener.Addr().(*net.TCPAddr).IP.String(),
+		keepShortFirstPing: settings.keepShortFirstPing,
 	}
 	server.relay = newRelay(tcpListener, server.address, true)
 	registerServer(address, server)
@@ -976,7 +981,7 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 // server would go on running while start's cleanup removes its store.
 func (s *Server) launch(t testing.TB) {
 	t.Helper()
-	opts, err := serverOptions(s.configPath, s.args, s.store, s.host)
+	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.keepShortFirstPing)
 	if err != nil {
 		t.Fatalf("read the NATS configuration: %v", err)
 	}
@@ -1075,8 +1080,10 @@ const (
 // client and monitoring listeners, a port for each the server picks, the test's own store, no
 // signal handlers, path as the configuration file, and the lame duck's timing when the
 // configuration sets none (rigLameDuck). serverArgs replace nats-server's defaults rather than add
-// to them, as the arguments after the image's own command do.
-func serverOptions(path string, serverArgs []string, store, host string) (*natsserver.Options, error) {
+// to them, as the arguments after the image's own command do. With keepShortFirstPing a server
+// with an auth callout keeps its short first PING (KeepShortFirstPing), which the rig otherwise
+// turns off on such a server.
+func serverOptions(path string, serverArgs []string, store, host string, keepShortFirstPing bool) (*natsserver.Options, error) {
 	flags := flag.NewFlagSet("nats-server", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	silent := func() {}
@@ -1108,8 +1115,9 @@ func serverOptions(path string, serverArgs []string, store, host string) (*natss
 	// service never answers is now and then sent a PING before its refusal, and nats.go fails the
 	// connect with "expected 'PONG', got 'PING'" rather than nats.ErrAuthorization, which a test
 	// that waits out the hub's timeout for the refusal reads as a failure. The rig turns the short
-	// first PING off on such a server, so its first PING waits for the ping interval, two minutes.
-	if opts.AuthCallout != nil {
+	// first PING off on such a server, so its first PING waits for the ping interval, two minutes,
+	// unless the test keeps it on because that PING racing the callout is what it checks.
+	if opts.AuthCallout != nil && !keepShortFirstPing {
 		opts.DisableShortFirstPing = true
 	}
 	return opts, nil
@@ -1277,13 +1285,53 @@ func startNkeyConfig(t testing.TB, config string) (*Server, string) {
 // command line after it (so -js for JetStream), shut down when the test ends (even when its start
 // fails). It returns the server with its client URL once it answers a client with no credential
 // (awaitAuth): with anonymous false, by refusing it; with anonymous true, by admitting it, as a
-// configuration naming a no_auth_user makes it.
-func StartConfig(t testing.TB, config string, serverArgs []string, anonymous bool) (*Server, string) {
+// configuration naming a no_auth_user makes it. options change that wait (AwaitSeed) or keep the
+// short first PING of a server with an auth callout (KeepShortFirstPing).
+func StartConfig(t testing.TB, config string, serverArgs []string, anonymous bool, options ...StartOption) (*Server, string) {
 	t.Helper()
-	server := start(t, config, serverArgs)
-	awaitAuth(t, server.URL(), anonymous)
+	var settings startSettings
+	for _, option := range options {
+		option(&settings)
+	}
+	server := startIn(t, "", config, serverArgs, settings)
+	if settings.seed != "" {
+		awaitSeed(t, server.URL(), settings.seed)
+	} else {
+		awaitAuth(t, server.URL(), anonymous)
+	}
 	return server, server.URL()
 }
+
+// StartOption is a setting of StartConfig.
+type StartOption func(*startSettings)
+
+type startSettings struct {
+	keepShortFirstPing bool
+	seed               string
+}
+
+// KeepShortFirstPing keeps the short first PING of a server with an auth callout on: nats-server
+// sends a client its first PING two seconds after the client connects, plus up to a fifth of
+// that, even while the callout service has not answered for the client yet. The rig turns it off
+// on such a server (serverOptions says why); a test of a callout answer that races that PING, as
+// the hub serves it, takes it.
+func KeepShortFirstPing() StartOption {
+	return func(settings *startSettings) { settings.keepShortFirstPing = true }
+}
+
+// AwaitSeed has StartConfig wait for the server to admit the nkey user whose seed is seed
+// (awaitSeed), in place of its probe with no credential, which it then does not make: a server
+// with an auth callout holds a client with no credential for its authorization timeout while it
+// waits for a service that answers nothing yet, so that probe could not tell it ready. Its
+// anonymous argument is then read by nothing.
+func AwaitSeed(seed string) StartOption {
+	return func(settings *startSettings) { settings.seed = seed }
+}
+
+// ServerVersion is the version of the nats-server this test binary links, as the build's Go
+// modules select it, or the release packages/envoy/scripts/forced-order.sh builds the binary
+// against (-server). A test whose rows differ by release reads it to label its run.
+func ServerVersion() string { return natsserver.VERSION }
 
 // awaitAuth waits for the server at uri to answer a connection with no credential the way its
 // configuration says: to admit it when admit is set, as a server with a no_auth_user does, and

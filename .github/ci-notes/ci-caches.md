@@ -768,15 +768,18 @@ holds the value of whichever leg ended last. envoy-infra-superseded keeps each f
 the entries it supersedes (this ref's go-envoy-infra entries of the same runner and Go with an older
 module-file hash), and runs only after a fill.
 
-What the envoy-infra job builds is what the host go of envoy-infra-build, envoy-infra-go and the
-release build builds: the vet with both live-test tags, for linux and for darwin, on both legs, and
+What the envoy-infra job builds is what the host go of envoy-infra-build and the release build
+builds: the vet with both live-test tags, for linux and for darwin, on both legs, and
 on ubuntu-24.04 the test binaries of release-envoy-infra.yaml's plain `go test ./...`, compiled and
 not run. envoy-infra-build's race step ("Vet and race-test envoy-infra", `ci-job-envoy-infra-go.yaml`)
-and envoy-infra-go's live step are Bazel runs, under `--config=race` and `--config=natslive`:
+and envoy-infra-go's natslive step are Bazel runs, under `--config=race` and `--config=natslive`:
 rules_go compiles their `go_test` targets into Bazel's own caches, not into the host go's build
-cache this entry holds, and no host go of either job builds with -race or builds a natslive test.
-So the fill makes neither build: of envoy-infra-build's steps only its two vet targets, which run
-the host go, read the entry, and of envoy-infra-go's the host go builds its live tests make.
+cache this entry holds.
+envoy-infra-go's step "Live tests of envoy-infra's in-process core rows on nats-server 2.15.3" does build with the host go.
+Its forced-order.sh builds core's natslive tests with `-race` and `-tags odatrace,natslive` against a hooked copy of nats-server 2.15.3.
+The fill makes none of these three builds: it builds only the vets and the plain test binaries above.
+Of envoy-infra-build's steps only its two vet targets, which run the host go, read the entry.
+Of envoy-infra-go's steps, the host go builds its natslive tests make and the 2.15.3 step's build read it.
 The darwin vet is in the fill because envoy-infra-build's `:go_vet_darwin` target runs it on the
 host go, and built cold it takes minutes of that job's 32.
 

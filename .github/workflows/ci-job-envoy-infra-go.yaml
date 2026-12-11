@@ -67,7 +67,8 @@ jobs:
     # ubuntu-24.04, whose entry was eleven days old and held no darwin objects. 1059 s and the
     # 206 s the race compile added at most come to 1265 s, about 21 minutes, and half again is
     # 1898 s, the 32 minutes here. No run has measured this half alone yet, so the limit stays
-    # the one it ran under.
+    # the one it ran under. No run has measured the nats-server 2.15.3 step below yet either, and
+    # the limit stays 32 minutes with it.
     timeout-minutes: 32
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -132,6 +133,18 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
+      - name: Ensure patch and jq are installed
+        run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
+      - name: Live tests of envoy-infra's in-process core rows on nats-server 2.15.3
+        run: ../scripts/forced-order.sh -C . -server 2.15.3 -tags natslive -run '^(TestAuthCalloutOnTheHubServer|TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient|TestDispatchPermissionsOnRealServers|TestRenderedAuthorizationOnRealServers|TestSubscribeDenyOnRealServers)$' ./core/
+        working-directory: packages/envoy/infra
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

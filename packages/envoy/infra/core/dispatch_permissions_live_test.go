@@ -23,6 +23,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -52,8 +54,6 @@ const (
 	// dispatchSessionUser is the NATS user of the session the agent stream checks play, holding
 	// SessionPermissions alone, as a deployment's sessions hold it.
 	dispatchSessionUser = "example-session"
-	// dispatchHealthWindow is how long Dispatch has to migrate its schema and answer /healthz.
-	dispatchHealthWindow = 120 * time.Second
 	// deliveryCreate is the delivery durable's filtered consumer create, the permission the
 	// negative control removes.
 	deliveryCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
@@ -62,86 +62,84 @@ const (
 func TestDispatchPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	dispatch := buildEnvoyCommand(t, "dispatch")
-	for _, image := range testnats.Images {
-		t.Run(image.Name, func(t *testing.T) {
+	t.Run(testnats.ServerVersion(), func(t *testing.T) {
+		t.Parallel()
+		t.Run("envoy-dispatch needs no refused permission", func(t *testing.T) {
 			t.Parallel()
-			t.Run("envoy-dispatch needs no refused permission", func(t *testing.T) {
-				t.Parallel()
-				live := startLiveDispatch(t, dispatch, image.Ref, core.DispatchPermissions(dispatchMachineID))
+			live := startLiveDispatch(t, dispatch, core.DispatchPermissions(dispatchMachineID))
 
-				requireConsumerPushBound(t, live.js, bus.DispatchDeliveryDurable)
-				requireConsumerPushBound(t, live.js, bus.DispatchJobDurable)
-				requireConsumerPushBound(t, live.js, bus.DispatchLegionStateDurable)
-				requireDurablesAcknowledge(t, live.js)
-				requireIssueEventPublished(t, live.process, live.conn, live.port)
-				requireCommentQuietPublished(t, live.process, live.conn, live.port)
-				requireAgentStreamRelayed(t, live.sessionConn, live.port)
-				requireWebhookRedeliveryBucket(t, live.conn, live.js, live.process, live.github)
+			requireConsumerPushBound(t, live.js, bus.DispatchDeliveryDurable)
+			requireConsumerPushBound(t, live.js, bus.DispatchJobDurable)
+			requireConsumerPushBound(t, live.js, bus.DispatchLegionStateDurable)
+			requireDurablesAcknowledge(t, live.js)
+			requireIssueEventPublished(t, live.process, live.conn, live.port)
+			requireCommentQuietPublished(t, live.process, live.conn, live.port)
+			requireAgentStreamRelayed(t, live.sessionConn, live.port)
+			requireWebhookRedeliveryBucket(t, live.conn, live.js, live.process, live.github)
 
-				// The server refused the session nothing: SessionPermissions holds the control
-				// subject it subscribed, the frame it published and the inbox it answered the
-				// replay on, and that frame came back through Dispatch, so a violation for any of
-				// them would have arrived by now.
-				select {
-				case err := <-live.sessionErrs:
-					require.NoError(t, err, "the server refused the session a call SessionPermissions holds")
-				default:
-				}
+			// The server refused the session nothing: SessionPermissions holds the control
+			// subject it subscribed, the frame it published and the inbox it answered the
+			// replay on, and that frame came back through Dispatch, so a violation for any of
+			// them would have arrived by now.
+			select {
+			case err := <-live.sessionErrs:
+				require.NoError(t, err, "the server refused the session a call SessionPermissions holds")
+			default:
+			}
 
-				// Dispatch's grant, built on the listener's, publishes every notification topic: a
-				// team topic it publishes over core NATS reaches a reader whose grant subscribes
-				// that family, the test client's host user, with no violation. No session is that
-				// reader: SessionPermissions subscribes a session's own relay subject alone, and
-				// the listener that relays its consumer is what carries it such a topic.
-				adhoc, err := live.conn.SubscribeSync("notifications.team.>")
-				require.NoError(t, err)
-				require.NoError(t, live.conn.Flush())
-				require.NoError(t, live.dispatchConn.Publish("notifications.team.deploy-squad", []byte("example ad-hoc message")))
-				require.NoError(t, live.dispatchConn.Flush())
-				team, err := adhoc.NextMsg(5 * time.Second)
-				require.NoError(t, err, "the ad-hoc publish under Dispatch's grant reached nobody")
-				require.Equal(t, "notifications.team.deploy-squad", team.Subject)
-				require.NoError(t, adhoc.Unsubscribe())
+			// Dispatch's grant, built on the listener's, publishes every notification topic: a
+			// team topic it publishes over core NATS reaches a reader whose grant subscribes
+			// that family, the test client's host user, with no violation. No session is that
+			// reader: SessionPermissions subscribes a session's own relay subject alone, and
+			// the listener that relays its consumer is what carries it such a topic.
+			adhoc, err := live.conn.SubscribeSync("notifications.team.>")
+			require.NoError(t, err)
+			require.NoError(t, live.conn.FlushWithContext(testnats.Context(t)))
+			require.NoError(t, live.dispatchConn.Publish("notifications.team.deploy-squad", []byte("example ad-hoc message")))
+			require.NoError(t, live.dispatchConn.FlushWithContext(testnats.Context(t)))
+			team, err := adhoc.NextMsgWithContext(testwait.Context(t))
+			require.NoError(t, err, "the ad-hoc publish under Dispatch's grant reached nobody")
+			require.Equal(t, "notifications.team.deploy-squad", team.Subject)
+			require.NoError(t, adhoc.Unsubscribe())
 
-				// Dispatch's own user holds no session entry: it is a direct publish to a session's
-				// frames that is refused. (A delivery-events consumer it creates can still deliver
-				// any payload onto them, and its _INBOX.> subscription receives every reply on the
-				// server, so the refusal narrows nothing of the seed's reach.)
-				frames := contracts.AgentStreamFramesSubject(dispatchSessionID)
-				require.NoError(t, live.dispatchConn.Publish(frames, []byte(`{"v":1,"kind":"message","seq":2}`)))
-				requireViolation(t, live.dispatchConn, live.dispatchErrs, `Publish to "`+frames+`"`)
+			// Dispatch's own user holds no session entry: it is a direct publish to a session's
+			// frames that is refused. (A delivery-events consumer it creates can still deliver
+			// any payload onto them, and its _INBOX.> subscription receives every reply on the
+			// server, so the refusal narrows nothing of the seed's reach.)
+			frames := contracts.AgentStreamFramesSubject(dispatchSessionID)
+			require.NoError(t, live.dispatchConn.Publish(frames, []byte(`{"v":1,"kind":"message","seq":2}`)))
+			requireViolation(t, live.dispatchConn, live.dispatchErrs, `Publish to "`+frames+`"`)
 
-				// Every allowed operation came first, so the two expected refusals are the only
-				// violations the server logged: the frames publish above and the test client's canary.
-				require.NoError(t, live.conn.Publish("outside.example", nil))
-				requireViolation(t, live.conn, live.errs, `Publish to "outside.example"`)
-				expected := []string{frames, "outside.example"}
-				violationsOnceLogged(t, live.server, frames)
-				for _, violation := range violationsOnceLogged(t, live.server, "outside.example") {
-					require.Contains(t, expected, violation[2], "the server refused what a grant needs: %s", violation[0])
-				}
-			})
-			t.Run("without the delivery consumer create Dispatch leaves only that intake unbound", func(t *testing.T) {
-				t.Parallel()
-				grant := core.DispatchPermissions(dispatchMachineID)
-				before := len(grant.Publish.Allow)
-				grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
-					return subject == deliveryCreate
-				})
-				require.Len(t, grant.Publish.Allow, before-1, "the grant does not hold %s", deliveryCreate)
-				live := startLiveDispatch(t, dispatch, image.Ref, grant)
-
-				requireConsumerMissing(t, live.js, bus.DispatchDeliveryDurable)
-				requireConsumerPushBound(t, live.js, bus.DispatchJobDurable)
-				requireConsumerPushBound(t, live.js, bus.DispatchLegionStateDurable)
-				want := strings.TrimSuffix(deliveryCreate, ">") + "notifications.github.>"
-				for _, violation := range violationsOnceLogged(t, live.server, want) {
-					require.Equal(t, []string{"Publish", want}, violation[1:], "the server refused something else: %s", violation[0])
-				}
-				require.Contains(t, live.process.Output.String(), "dispatch delivery: create NATS consumer")
-			})
+			// Every allowed operation came first, so the two expected refusals are the only
+			// violations the server logged: the frames publish above and the test client's canary.
+			require.NoError(t, live.conn.Publish("outside.example", nil))
+			requireViolation(t, live.conn, live.errs, `Publish to "outside.example"`)
+			expected := []string{frames, "outside.example"}
+			violationsOnceLogged(t, live.server, frames)
+			for _, violation := range violationsOnceLogged(t, live.server, "outside.example") {
+				require.Contains(t, expected, violation[2], "the server refused what a grant needs: %s", violation[0])
+			}
 		})
-	}
+		t.Run("without the delivery consumer create Dispatch leaves only that intake unbound", func(t *testing.T) {
+			t.Parallel()
+			grant := core.DispatchPermissions(dispatchMachineID)
+			before := len(grant.Publish.Allow)
+			grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
+				return subject == deliveryCreate
+			})
+			require.Len(t, grant.Publish.Allow, before-1, "the grant does not hold %s", deliveryCreate)
+			live := startLiveDispatch(t, dispatch, grant)
+
+			requireConsumerMissing(t, live.js, bus.DispatchDeliveryDurable)
+			requireConsumerPushBound(t, live.js, bus.DispatchJobDurable)
+			requireConsumerPushBound(t, live.js, bus.DispatchLegionStateDurable)
+			want := strings.TrimSuffix(deliveryCreate, ">") + "notifications.github.>"
+			for _, violation := range violationsOnceLogged(t, live.server, want) {
+				require.Equal(t, []string{"Publish", want}, violation[1:], "the server refused something else: %s", violation[0])
+			}
+			require.Contains(t, live.process.Output.String(), "dispatch delivery: create NATS consumer")
+		})
+	})
 }
 
 // liveDispatch is one envoy-dispatch process started under a grant: the NATS server holding three
@@ -174,16 +172,16 @@ type liveDispatch struct {
 // delivery settings in a fresh Postgres, starts envoy-dispatch against both, waits for it to
 // answer healthy, and connects the test client as its own user, the session as its own, and a
 // second connection as Dispatch's.
-func startLiveDispatch(t *testing.T, binary, image string, grant core.Permissions) liveDispatch {
+func startLiveDispatch(t *testing.T, binary string, grant core.Permissions) liveDispatch {
 	t.Helper()
-	seeds, server, uri := startDispatchServer(t, image, grant)
+	seeds, server, uri := startDispatchServer(t, grant)
 	databaseURL := testpg.URL(t)
 	seedDispatchDeliverySettings(t, databaseURL)
 	github := newDispatchGitHub(t)
 	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.server.URL)
-	requireHealthy(t, process, port, dispatchHealthWindow, dispatchHealthy)
+	requireHealthy(t, process, port, dispatchHealthy)
 	conn, errs := connect(t, uri, seeds.client)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	sessionConn, sessionErrs := connect(t, uri, seeds.session)
 	dispatchConn, dispatchErrs := connect(t, uri, seeds.dispatch)
@@ -196,11 +194,11 @@ func startLiveDispatch(t *testing.T, binary, image string, grant core.Permission
 // test client's and the session's.
 type dispatchSeeds struct{ dispatch, client, session string }
 
-// startDispatchServer runs image with three users: Dispatch's, holding grant with its seed, the
+// startDispatchServer runs a server with three users: Dispatch's, holding grant with its seed, the
 // test client's, holding testClientPermissions with a seed of its own, and the session's, holding
 // SessionPermissions with a third, as a session on a deployment holds it. It returns the three
 // seeds, the server and its client URL.
-func startDispatchServer(t *testing.T, image string, grant core.Permissions) (dispatchSeeds, natsServer, string) {
+func startDispatchServer(t *testing.T, grant core.Permissions) (dispatchSeeds, natsServer, string) {
 	t.Helper()
 	dispatchSeed, dispatchKey := testnats.User(t)
 	clientSeed, clientKey := testnats.User(t)
@@ -212,8 +210,9 @@ func startDispatchServer(t *testing.T, image string, grant core.Permissions) (di
 		{Name: dispatchSessionUser, NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe, HasSeed: true},
 	}}.Render(nil)
 	require.NoError(t, err)
-	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
-	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed}, server, uri
+	server, uri := testnats.StartConfig(t, config, hubServerArgs, false)
+	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed},
+		func(context.Context) (string, error) { return server.Log(), nil }, uri
 }
 
 // testClientPermissions is the grant of the live test's own NATS user: HostPermissions for a
@@ -302,21 +301,26 @@ func dispatchHealthy(status int, body string) bool {
 	return status == http.StatusOK && strings.Contains(body, `"schema_version":`)
 }
 
-// requireConsumerPushBound waits up to 20 s for the durable to exist with a push subscriber bound.
+// requireConsumerPushBound waits for the durable to exist with a push subscriber bound.
 func requireConsumerPushBound(t *testing.T, js natsgo.JetStreamContext, durable string) {
 	t.Helper()
-	require.Eventuallyf(t, func() bool {
-		info, err := js.ConsumerInfo(bus.Stream, durable)
-		return err == nil && info.PushBound
-	}, 20*time.Second, 100*time.Millisecond, "consumer %s was not push-bound within 20s", durable)
+	ctx := testnats.Context(t)
+	testwait.Until(t, fmt.Sprintf("consumer %s to be push-bound", durable), func() (string, bool) {
+		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
+		if err != nil {
+			return fmt.Sprintf("err=%v", err), false
+		}
+		return fmt.Sprintf("push_bound=%v", info.PushBound), info.PushBound
+	})
 }
 
 // requireConsumerMissing watches the durable for 20 s: every read must keep answering that no
-// such consumer exists.
+// such consumer exists. Each read waits at most 5 s for its answer, so a server that answers no
+// read fails the watch inside the 20 s.
 func requireConsumerMissing(t *testing.T, js natsgo.JetStreamContext, durable string) {
 	t.Helper()
 	require.Neverf(t, func() bool {
-		_, err := js.ConsumerInfo(bus.Stream, durable)
+		_, err := js.ConsumerInfo(bus.Stream, durable, natsgo.MaxWait(5*time.Second))
 		return !errors.Is(err, natsgo.ErrConsumerNotFound)
 	}, 20*time.Second, 100*time.Millisecond,
 		"consumer %s was created despite its missing permission, or its read failed", durable)
@@ -330,20 +334,24 @@ func requireConsumerMissing(t *testing.T, js natsgo.JetStreamContext, durable st
 // it. So each durable's $JS.ACK grant is exercised, and a missing one leaves its message pending.
 func requireDurablesAcknowledge(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
-	jobAck, err := js.Publish("notifications.github.acme.widgets.job.1.completed", []byte("not an envelope"))
+	ctx := testnats.Context(t)
+	jobAck, err := js.Publish("notifications.github.acme.widgets.job.1.completed", []byte("not an envelope"), natsgo.Context(ctx))
 	require.NoError(t, err)
-	stateAck, err := js.Publish(contracts.LegionStateSubject("example"), []byte("not an envelope"))
+	stateAck, err := js.Publish(contracts.LegionStateSubject("example"), []byte("not an envelope"), natsgo.Context(ctx))
 	require.NoError(t, err)
 	for durable, sequence := range map[string]uint64{
 		bus.DispatchDeliveryDurable:    jobAck.Sequence,
 		bus.DispatchJobDurable:         jobAck.Sequence,
 		bus.DispatchLegionStateDurable: stateAck.Sequence,
 	} {
-		require.Eventuallyf(t, func() bool {
-			info, err := js.ConsumerInfo(bus.Stream, durable)
-			return err == nil && info.AckFloor.Stream >= sequence && info.NumAckPending == 0
-		}, 20*time.Second, 100*time.Millisecond,
-			"consumer %s did not acknowledge stream sequence %d", durable, sequence)
+		testwait.Until(t, fmt.Sprintf("consumer %s to acknowledge stream sequence %d", durable, sequence), func() (string, bool) {
+			info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
+			if err != nil {
+				return fmt.Sprintf("err=%v", err), false
+			}
+			return fmt.Sprintf("ack_floor=%d num_ack_pending=%d", info.AckFloor.Stream, info.NumAckPending),
+				info.AckFloor.Stream >= sequence && info.NumAckPending == 0
+		})
 	}
 }
 
@@ -351,14 +359,13 @@ func requireIssueEventPublished(t *testing.T, process *cmdtest.Process, conn *na
 	t.Helper()
 	subscription, err := conn.SubscribeSync("notifications.dispatch.issue.>")
 	require.NoError(t, err)
-	require.NoError(t, conn.Flush())
-	client := &http.Client{Timeout: 10 * time.Second}
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	// Every project names the person its unowned work lands on, and the bearer these writes use
 	// acts for nobody, so the create names one itself; the login must be somebody who has signed
 	// in (internal/dispatch/api/projects.go, allowedLogin), which the dev sign-in records.
 	signInDispatchPerson(t, port)
-	postDispatchJSON(t, client, port, "/api/v1/projects", `{"key":"ACME","name":"Acme","default_assignee":"`+dispatchPerson+`","actor":{"kind":"session","id":"`+dispatchSessionID+`"}}`)
-	postDispatchJSON(t, client, port, "/api/v1/issues", `{"project":"ACME","title":"example","actor":{"kind":"session","id":"`+dispatchSessionID+`"}}`)
+	postDispatchJSON(t, port, "/api/v1/projects", `{"key":"ACME","name":"Acme","default_assignee":"`+dispatchPerson+`","actor":{"kind":"session","id":"`+dispatchSessionID+`"}}`)
+	postDispatchJSON(t, port, "/api/v1/issues", `{"project":"ACME","title":"example","actor":{"kind":"session","id":"`+dispatchSessionID+`"}}`)
 	envelope, _ := nextEnvelope(t, process, subscription)
 	require.True(t, strings.HasSuffix(envelope.Topic, ".issue.created"), "event topic %q", envelope.Topic)
 }
@@ -375,14 +382,12 @@ func signInDispatchPerson(t *testing.T, port int) http.CookieJar {
 			return http.ErrUseLastResponse
 		},
 	}
-	signinCtx, cancelSignin := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancelSignin()
-	signin, err := http.NewRequestWithContext(signinCtx, http.MethodGet, dispatchURL(port, "/auth/_dev/signin?login="+dispatchPerson), nil)
+	signin, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, dispatchURL(port, "/auth/_dev/signin?login="+dispatchPerson), nil)
 	require.NoError(t, err)
 	response, err := human.Do(signin)
 	require.NoError(t, err)
+	defer response.Body.Close()
 	require.Equal(t, http.StatusFound, response.StatusCode)
-	_ = response.Body.Close()
 	return jar
 }
 
@@ -402,9 +407,8 @@ func signInDispatchPerson(t *testing.T, port int) http.CookieJar {
 // published frame, not duplicate detection.
 func requireCommentQuietPublished(t *testing.T, process *cmdtest.Process, conn *natsgo.Conn, port int) {
 	t.Helper()
-	client := &http.Client{Timeout: 10 * time.Second}
 	actor := `"actor":{"kind":"session","id":"` + dispatchSessionID + `"}`
-	answer := postDispatchJSON(t, client, port, "/api/v1/issues", `{"project":"ACME","title":"quiet example","force":true,`+actor+`}`)
+	answer := postDispatchJSON(t, port, "/api/v1/issues", `{"project":"ACME","title":"quiet example","force":true,`+actor+`}`)
 	var created struct {
 		Key string `json:"key"`
 	}
@@ -415,8 +419,8 @@ func requireCommentQuietPublished(t *testing.T, process *cmdtest.Process, conn *
 	subscription, err := conn.SubscribeSync(topic)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	require.NoError(t, conn.Flush())
-	postDispatchJSON(t, client, port, "/api/v1/issues/"+created.Key+"/comments", `{"body":"example comment",`+actor+`}`)
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	postDispatchJSON(t, port, "/api/v1/issues/"+created.Key+"/comments", `{"body":"example comment",`+actor+`}`)
 
 	envelope, _ := nextEnvelope(t, process, subscription)
 	require.Equal(t, topic, envelope.Topic)
@@ -444,36 +448,41 @@ func requireAgentStreamRelayed(t *testing.T, session *natsgo.Conn, port int) {
 	control, err := session.SubscribeSync(contracts.AgentStreamControlSubject(dispatchSessionID))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = control.Unsubscribe() })
-	require.NoError(t, session.Flush())
+	require.NoError(t, session.FlushWithContext(testnats.Context(t)))
 
 	jar := signInDispatchPerson(t, port)
 
-	dialer := websocket.Dialer{Jar: jar, HandshakeTimeout: 10 * time.Second}
-	socket, _, err := dialer.DialContext(t.Context(), "ws://127.0.0.1:"+strconv.Itoa(port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil)
+	ctx := testwait.Context(t)
+	dialer := websocket.Dialer{Jar: jar}
+	socket, _, err := dialer.DialContext(ctx, "ws://127.0.0.1:"+strconv.Itoa(port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = socket.Close() })
-	require.NoError(t, socket.SetReadDeadline(time.Now().Add(10*time.Second)))
+	if deadline, ok := testwait.GiveUpAt(t); ok {
+		require.NoError(t, socket.SetReadDeadline(deadline))
+		require.NoError(t, socket.SetWriteDeadline(deadline))
+	}
 	require.NoError(t, socket.WriteJSON(map[string]any{
 		"type": "subscribe", "sub": "agent", "view": map[string]string{"kind": "agent", "session_id": dispatchSessionID},
 	}))
 
-	watch, err := control.NextMsg(10 * time.Second)
-	require.NoError(t, err, "Dispatch sent no agent stream control message within 10s")
+	watch, err := control.NextMsgWithContext(ctx)
+	require.NoError(t, err, "Dispatch sent no agent stream control message")
 	require.Equal(t, `{"v":1,"type":"watch"}`, string(watch.Data))
-	replay, err := control.NextMsg(10 * time.Second)
-	require.NoError(t, err, "Dispatch sent no agent stream control message within 10s")
+	replay, err := control.NextMsgWithContext(ctx)
+	require.NoError(t, err, "Dispatch sent no agent stream control message")
 	require.Equal(t, `{"v":1,"type":"replay"}`, string(replay.Data))
 	require.NoError(t, replay.Respond(nil))
 	requireAgentFrame(t, socket, "responder", `{"v":1,"responding":true}`)
 
 	frame := `{"v":1,"kind":"message","seq":1}`
 	require.NoError(t, session.Publish(contracts.AgentStreamFramesSubject(dispatchSessionID), []byte(frame)))
-	require.NoError(t, session.Flush())
+	require.NoError(t, session.FlushWithContext(testnats.Context(t)))
 	requireAgentFrame(t, socket, "frame", frame)
 }
 
 // requireAgentFrame reads the live socket past its heartbeats to the agent view's next frame, which
-// must be named event and carry data.
+// must be named event and carry data. Its reads take the socket's read deadline, which
+// requireAgentStreamRelayed sets at the test's give-up.
 func requireAgentFrame(t *testing.T, socket *websocket.Conn, event, data string) {
 	t.Helper()
 	for {
@@ -501,15 +510,21 @@ func requireWebhookRedeliveryBucket(t *testing.T, conn *natsgo.Conn, js natsgo.J
 	t.Helper()
 	process.WaitForOutput(t, "dispatch: redelivering the GitHub App webhook's failed deliveries")
 	github.requireCalled(t, "GET /app/hook/deliveries")
-	kv, err := bus.OpenKeyValue(context.Background(), conn, js, bus.WebhookRedeliveryBucket)
+	ctx := testnats.Context(t)
+	legacy, err := js.KeyValue(bus.WebhookRedeliveryBucket)
 	require.NoError(t, err)
+	streams, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	watchHandle, err := streams.KeyValue(ctx, bus.WebhookRedeliveryBucket)
+	require.NoError(t, err)
+	kv := bus.NewKeyValue(legacy, watchHandle, streams)
 	_, err = kv.Put("test", []byte("value"))
 	require.NoError(t, err)
 	entry, err := kv.Get("test")
 	require.NoError(t, err)
 	require.Equal(t, []byte("value"), entry.Value())
-	ctx, cancel := context.WithCancel(context.Background())
-	watch, err := kv.WatchKeys(ctx, "test")
+	watchCtx, cancel := context.WithCancel(ctx)
+	watch, err := kv.WatchKeys(watchCtx, "test")
 	if err != nil {
 		cancel()
 	}
@@ -517,26 +532,23 @@ func requireWebhookRedeliveryBucket(t *testing.T, conn *natsgo.Conn, js natsgo.J
 	t.Cleanup(func() {
 		_ = watch.Stop()
 		cancel()
+		bus.DrainWatcher(watch)
 	})
-	select {
-	case update := <-watch.Updates():
-		require.NotNil(t, update)
-		require.Equal(t, "test", update.Key())
-	case <-time.After(10 * time.Second):
-		t.Fatal("the redelivery bucket watch did not deliver its key")
-	}
+	update := testwait.Receive(t, "the redelivery bucket watch's delivery of its key", watch.Updates())
+	require.NotNil(t, update)
+	require.Equal(t, "test", update.Key())
 }
 
 // postDispatchJSON posts body to one of Dispatch's write routes as the session bearer and returns
 // what it answered. Every route it is used for creates something, so an answer that is not 201
 // fails the call with the body Dispatch gave.
-func postDispatchJSON(t *testing.T, client *http.Client, port int, path, body string) []byte {
+func postDispatchJSON(t *testing.T, port int, path, body string) []byte {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodPost, dispatchURL(port, path), strings.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, dispatchURL(port, path), strings.NewReader(body))
 	require.NoError(t, err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+dispatchToken)
-	response, err := client.Do(request)
+	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
 	defer response.Body.Close()
 	answer, err := io.ReadAll(response.Body)
@@ -608,9 +620,11 @@ func newDispatchGitHub(t *testing.T) *dispatchGitHub {
 
 func (f *dispatchGitHub) requireCalled(t *testing.T, want string) {
 	t.Helper()
-	require.Eventuallyf(t, func() bool {
+	testwait.Until(t, fmt.Sprintf("GitHub fake to receive %s", want), func() ([]string, bool) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		return slices.Contains(f.paths, want)
-	}, 20*time.Second, 100*time.Millisecond, "GitHub fake did not receive %s", want)
+		// Record only appends, so the paths this slice holds never change: the reading needs
+		// no copy.
+		return f.paths, slices.Contains(f.paths, want)
+	})
 }

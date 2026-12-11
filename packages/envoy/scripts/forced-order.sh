@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-tags <tags>] [-run <regexp>] [-timeout <duration>] <package>...
 #
-# Runs the forced-order tests of each package on the hooked nats-server: every test named
-# TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
+# By default, runs the forced-order tests of each package on the hooked nats-server: every test
+# named TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
 # carries the hold points internal/testnats/hooks.go drives. The hooks are no fork: the script
 # copies nats-server's module at that version out of the module cache, applies
 # packages/envoy/internal/testnats/testdata/hooked/v<server>/server.patch to the copy, adds the
@@ -37,18 +37,25 @@
 #                    holding there fails without it. A name no hook call of that version's hooks
 #                    passes is refused before the build, so a mistyped point cannot "fail" a test
 #                    on a compile error instead. Repeatable.
+#   -tags <tags>     build tags, comma-separated, added to odatrace: natslive for the rows behind
+#                    //go:build natslive.
+#   -run <regexp>    the tests to run in place of every TestForcedOrder…, as go test -run takes
+#                    them: the mode that runs a package's tests of another release in the test
+#                    process. Its top-level part (up to the first /) is what the list step checks
+#                    each package for.
 #   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
 #
-# It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
-# runs none (every one it declares skipped), so a step that names a package whose tests were
-# renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
-# line is printed as a FAIL line. The -timeout flag takes precedence over GO_TEST_TIMEOUT.
-# Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
-# The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
-# go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
-# never written. scripts/forced-order.test.sh holds it to these refusals.
+# It fails, naming the package, when a package it is given declares no TestForcedOrder test (no
+# test the -run selection names), or runs none (every one it declares skipped), so a step that
+# names a package whose tests were renamed, moved or skipped goes red rather than green with
+# nothing held; such a package's `ok` line is printed as a FAIL line. The -timeout flag takes
+# precedence over GO_TEST_TIMEOUT. Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting
+# to 10m if unset or empty. The CI jobs count that timeout in their time budgets.
+# The copies of go.mod and go.sum, or of go.work and go.work.sum, may gain the checksums the build
+# needs; the repository's own files are never written. scripts/forced-order.test.sh holds it to
+# these refusals.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
 # $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, or in its temporary
 # directory, removed on exit.
@@ -65,13 +72,15 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-tags <tags>] [-run <regexp>] [-timeout <duration>] <package>..." >&2
   exit 2
 }
 
 module="$envoy"
 server=""
 drops=()
+tags=""
+run=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -91,6 +100,18 @@ while [ $# -gt 0 ]; do
       drops+=("$2")
       shift 2
       ;;
+    -tags)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "-tags '' names no tag"
+      tags="$2"
+      shift 2
+      ;;
+    -run)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "-run '' names no test: it would run every test of the package"
+      run="$2"
+      shift 2
+      ;;
     -timeout)
       [ $# -ge 2 ] || usage
       [ -n "$2" ] || die "-timeout '' names no duration: give one in go's syntax, such as 25m, or leave -timeout out for go test's 10 minutes"
@@ -108,6 +129,22 @@ done
 [ $# -ge 1 ] || usage
 command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
+# The tests a run takes, and how the list and run steps name them: every TestForcedOrder… by
+# default, the -run selection otherwise. go test -list matches top-level names only, so it takes
+# the selection's top-level part.
+if [ -n "$run" ]; then
+  selection="$run"
+  listed_pattern="${run%%/*}"
+  list_line='^(Test|Fuzz|Example|Benchmark)'
+  ran_pattern='^[^/]+$'
+  named="test matching -run $run"
+else
+  selection='^TestForcedOrder'
+  listed_pattern="$selection"
+  list_line='^TestForcedOrder'
+  ran_pattern='^TestForcedOrder[^/]*$'
+  named="TestForcedOrder test"
+fi
 
 cd "$module"
 [ -f go.mod ] || die "$module holds no go.mod"
@@ -158,7 +195,7 @@ else
   modflags=(-modfile="$work/go.mod")
   build="a copy of $module/go.mod, with no workspace"
 fi
-flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -race)
+flags=(${modflags[@]+"${modflags[@]}"} -tags "odatrace${tags:+,$tags}" -race)
 # The version the build requires, and the module that replaces it, if any: for a replaced module
 # go list's .Version is the requirement, not what the build links, and the hooked copy's replace
 # below would take the replacement's place, so a module that replaces nats-server is refused.
@@ -239,19 +276,19 @@ else
 fi
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
 
-# Every package named must declare a forced-order test: go test -list prints each matching name,
+# Every package named must declare a test the run takes: go test -list prints each matching name,
 # then the package's own `ok` line, or a `?` line for a package with no test files.
-"${go_cmd[@]}" test "${flags[@]}" -list '^TestForcedOrder' "$@" >"$work/list" ||
+"${go_cmd[@]}" test "${flags[@]}" -list "$listed_pattern" "$@" >"$work/list" ||
   { cat "$work/list" >&2; die "go test -list failed"; }
-empty="$(awk '
-  /^TestForcedOrder/ { n++; next }
+empty="$(awk -v line="$list_line" '
+  $0 ~ line { n++; next }
   /^ok[ \t]/ { if (n == 0) print $2; n = 0; seen++; next }
   /^\?[ \t]/ { print $2; n = 0; seen++; next }
   END { if (seen == 0) print "UNKNOWN: go test -list named no package" }
 ' "$work/list")"
-[ -z "$empty" ] || die "no TestForcedOrder test in: $empty"
+[ -z "$empty" ] || die "no $named in: $empty"
 
-# Every package named must also run one. A package whose forced-order tests all skip would end
+# Every package named must also run one. A package whose tests the run takes all skip would end
 # in `ok`: the script prints a FAIL line instead and fails the run.
 events_dir="$work"
 if [ -n "${RUNNER_TEMP:-}" ]; then
@@ -261,7 +298,7 @@ fi
 # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
+  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run "$selection" "$@"
 }
 
 # Follow each package's events independently: another package's output may interrupt a line.
@@ -269,7 +306,7 @@ run_forced_order_tests() {
 {
   run_forced_order_tests "$@" |
     tee --output-error=exit "$events" |
-    jq --unbuffered -nRj '
+    jq --unbuffered -nRj --arg ran "$ran_pattern" --arg named "$named" '
       def start_line: if .open_source == null then "" else "\n" end;
 
       # The output of a package (source "" for an event with no Package) can leave a line open, and
@@ -294,18 +331,18 @@ run_forced_order_tests() {
               | ($event.Output // "") as $output
               | if $package == "" then emit($output; $package)
                 elif ($event.Action == "pass" or $event.Action == "fail")
-                  and ($event.Test // "" | test("^TestForcedOrder[^/]*$")) then
+                  and ($event.Test // "" | test($ran)) then
                   .ran[$package] = true | emit($output; $package)
                 elif $event.Action == "output" and $event.Test == null
                   and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
                   .refused += [$package]
-                  | emit("FAIL\t\($package)\t(forced-order.sh: every TestForcedOrder test of the package skipped, so none ran)\n"; null)
+                  | emit("FAIL\t\($package)\t(forced-order.sh: every \($named) of the package skipped, so none ran)\n"; null)
                 else emit($output; $package) end
             end
         end;
         if $line != null then .text
         elif .refused != [] then
-          (start_line + "forced-order.sh: no TestForcedOrder test ran in: \(.refused | join(" "))\n"),
+          (start_line + "forced-order.sh: no \($named) ran in: \(.refused | join(" "))\n"),
           ("" | halt_error(1))
         else empty end
       )

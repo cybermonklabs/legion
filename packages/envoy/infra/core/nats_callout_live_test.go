@@ -3,7 +3,6 @@
 package core_test
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -21,9 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests in this file run the rendered callout block on the hub's image (testnats.HubImage, the
-// nats-server the hub runs), with an auth service of their own. It admits a client presenting
-// sessionToken into the global account, $G, with one session's grant, and refuses every other.
+// The tests in this file run the rendered callout block on the nats-server this binary links,
+// with an auth service of their own. It admits a client presenting sessionToken into the global
+// account, $G, with one session's grant, and refuses every other.
 
 const (
 	// sessionToken is the one token the test's auth service admits.
@@ -103,13 +102,16 @@ func (r *calloutRig) render(t *testing.T, callout bool) string {
 // hubArgs is the hub's command line after its configuration: JetStream on.
 var hubArgs = []string{"-js"}
 
-// startOn runs the hub's image on config, with the rig's auth service, which targets publishing
+// startOn runs the hub's server on config, with the rig's auth service, which targets publishing
 // each answer at callback entry plus answerDelay, including preparation in that budget. It returns
-// the client URL once the service's user is connected. The container starts on config itself,
-// callout and all, with no restart (testnats.StartImageReady says why).
-func (r *calloutRig) startOn(t *testing.T, config string, answerDelay time.Duration) string {
+// the client URL once the service's user is connected. StartConfig waits for the service's user
+// (testnats.AwaitSeed), whom auth_users lists even in the configuration that takes the static user
+// out of it, so no callout holds that probe. A probe with no credential, or that static user,
+// would wait on a service that is not running yet. options go to StartConfig
+// (testnats.KeepShortFirstPing).
+func (r *calloutRig) startOn(t *testing.T, config string, answerDelay time.Duration, options ...testnats.StartOption) string {
 	t.Helper()
-	_, uri := testnats.StartImageReady(t, testnats.HubImage, config, hubArgs)
+	_, uri := testnats.StartConfig(t, config, hubArgs, false, append([]testnats.StartOption{testnats.AwaitSeed(r.serviceSeed)}, options...)...)
 	r.serve(t, uri, answerDelay)
 	return uri
 }
@@ -149,7 +151,7 @@ func (r *calloutRig) connectService(t *testing.T, server, queue string, answerDe
 	conn := connectWhenUp(t, server, r.serviceSeed, options...)
 	_, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", queue, r.answering(t, answerDelay))
 	require.NoError(t, err)
-	require.NoError(t, conn.Flush())
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 }
 
 // answering is the auth service's handler for t: it prepares each response immediately and targets
@@ -281,76 +283,43 @@ func (r *calloutRig) requireRequests(t *testing.T, want int64, why string) {
 	require.Equal(t, want, r.awaitAnswers(t, want, why), why)
 }
 
-// TestTheRigCountsARequestOnlyAfterItsAnswer: calloutRig.answer counts a request only after
-// Respond queues its prepared response successfully. Each row prepares a well-formed sealed
-// request whose answer cannot be published (unboundAuthorizationRequest), from a client it admits
-// and from one it refuses: answer returns that failure and counts nothing.
-//
-// Control: count the request before m.Respond; each row fails with "the rig counted a request it
-// did not answer".
-func TestTheRigCountsARequestOnlyAfterItsAnswer(t *testing.T) {
-	t.Parallel()
-	for name, token := range map[string]string{"an admitted client": sessionToken, "a refused client": "example-wrong-token"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newCalloutRig(t, false)
-			curveKey, err := rig.curve.PublicKey()
-			require.NoError(t, err)
-			issuerKey, err := rig.issuer.PublicKey()
-			require.NoError(t, err)
-
-			message := unboundAuthorizationRequest(t, issuerKey, curveKey, token)
-			sealed, err := rig.prepareAnswer(message)
-			require.NoError(t, err)
-			err = rig.answer(message, sealed)
-
-			require.EqualError(t, err, "answer the authorization request: "+natsgo.ErrMsgNotBound.Error(),
-				"the rig opened, decoded, signed and sealed the request, and returned only the answer it could not send")
-			require.Zero(t, rig.requests.Load(), "the rig counted a request it did not answer")
-		})
-	}
-}
-
-// The rendered callout block on the hub's image: the hub keeps its global account, so turning the
+// The rendered callout block on the hub's server: the hub keeps its global account, so turning the
 // callout on needs no move, and the server sends to the auth service exactly the clients that are
 // not its static users.
 func TestAuthCalloutOnTheHubServer(t *testing.T) {
 	t.Parallel()
-	// The callout is turned on over the same JetStream store: the first container is stopped and a
-	// fresh one starts on the store with the callout configured, on a fresh address, as an
-	// operator's rollout replaces the hub's task (testnats.ImageStore).
+	// The callout is turned on over the same JetStream store: the server is stopped and started
+	// again on the store with the callout configured (testnats.Server.Restart), as an operator's
+	// rollout replaces the hub's task.
 	t.Run("a stream written before the callout reads whole after it", func(t *testing.T) {
 		t.Parallel()
 		rig := newCalloutRig(t, false)
-		store := testnats.ImageStore(t)
-		ctr, uri := testnats.StartImageReady(t, testnats.HubImage, rig.render(t, false), hubArgs, store...)
-		// Every first connect of this rig goes through connectWhenUp, which retries; the second
-		// container's connects below follow the auth service's own, which does the same (serve).
+		server, uri := testnats.StartConfig(t, rig.render(t, false), hubArgs, false, testnats.AwaitSeed(rig.staticSeed))
+		// Every first connect of this rig goes through connectWhenUp, which retries; the restarted
+		// server's connects below follow the auth service's own, which does the same (serve).
 		conn := connectWhenUp(t, uri, rig.staticSeed)
-		js, err := conn.JetStream()
+		ctx := testnats.Context(t)
+		js, err := conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
-		_, err = js.AddStream(&natsgo.StreamConfig{Name: exampleStream, Subjects: []string{"example.>"}})
+		_, err = js.AddStream(&natsgo.StreamConfig{Name: exampleStream, Subjects: []string{"example.>"}}, natsgo.Context(ctx))
 		require.NoError(t, err)
 		for i := range streamMessages {
-			_, err := js.Publish("example.message", []byte{byte(i)})
+			_, err := js.Publish("example.message", []byte{byte(i)}, natsgo.Context(ctx))
 			require.NoError(t, err)
 		}
 		conn.Close()
-		stop := 10 * time.Second
-		require.NoError(t, ctr.Stop(context.Background(), &stop))
-
-		_, uri = testnats.StartImageReady(t, testnats.HubImage, rig.render(t, true), hubArgs, store...)
+		server.Restart(t, rig.render(t, true))
 		rig.serve(t, uri, 0)
 		conn, err = testnats.ConnectSeed(t, uri, rig.staticSeed)
 		require.NoError(t, err)
 		t.Cleanup(conn.Close)
-		js, err = conn.JetStream()
+		js, err = conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
-		info, err := js.StreamInfo(exampleStream)
+		info, err := js.StreamInfo(exampleStream, natsgo.Context(ctx))
 		require.NoError(t, err)
 		require.Equal(t, uint64(streamMessages), info.State.Msgs)
 		for seq := uint64(1); seq <= streamMessages; seq++ {
-			msg, err := js.GetMsg(exampleStream, seq)
+			msg, err := js.GetMsg(exampleStream, seq, natsgo.Context(ctx))
 			require.NoError(t, err)
 			require.Equal(t, []byte{byte(seq - 1)}, msg.Data)
 		}
@@ -368,12 +337,12 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 			rig.requireRequests(t, before+1, "a client that is no static user is sent to the callout")
 			sub, err := client.SubscribeSync(deliverS1)
 			require.NoError(t, err)
-			require.NoError(t, client.Flush())
+			require.NoError(t, client.FlushWithContext(testnats.Context(t)))
 
 			static, _ := connect(t, uri, rig.staticSeed)
 			require.NoError(t, static.Publish(deliverS1, []byte("for S1")))
-			require.NoError(t, static.Flush())
-			msg, err := sub.NextMsg(5 * time.Second)
+			require.NoError(t, static.FlushWithContext(testnats.Context(t)))
+			msg, err := sub.NextMsgWithContext(testwait.Context(t))
 			require.NoError(t, err, "the token client shares the static users' account, so it receives their messages")
 			require.Equal(t, "for S1", string(msg.Data))
 

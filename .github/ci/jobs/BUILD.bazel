@@ -927,6 +927,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_upload",
         ":action_pull_test_images",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",
@@ -937,8 +938,9 @@ job_steps_test(
         "//packages/envoy:go.sum",
         "//packages/envoy/infra:go.mod",
         "//packages/envoy/infra:go.sum",
-        "//packages/envoy/internal/testnats:nats.go",
+        "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testpg:testpg.go",
+        "//packages/envoy/scripts:forced-order.sh",
         "//tools:go.mod",
         "//tools:go.sum",
     ],

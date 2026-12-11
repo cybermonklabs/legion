@@ -781,7 +781,7 @@ both `BROKER_TEST_DATABASE_URL` and `DISPATCH_TEST_DATABASE_URL`.
 
 ## forced-order.sh
 
-Runs the forced-order tests of each package named, every `TestForcedOrder…` test, on a
+By default, runs the forced-order tests of each package named, every `TestForcedOrder…` test, on a
 nats-server whose own code carries hold points: places where a test parks the server's goroutine
 (`internal/testnats/hooks.go`, `testnats.Hook`) to force an order its scheduling would only
 sometimes produce — a consumer's state write held while a consumer of the same name is deleted
@@ -803,7 +803,7 @@ It copies nats-server's module at the version it runs out of the module cache, a
 `testdata/hooked/zz_measure.go` (the event, the hook and the reporting helpers) and that version's
 `zz_measure_write.go` (its consumer state writer, and on 2.15.1 and 2.15.3 the duplicate-window
 hooks, which read that version's own fields). It then runs
-`go test -tags odatrace -race -v -run '^TestForcedOrder'` with
+`go test -tags odatrace -race -v -run '^TestForcedOrder'` by default, with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
 absolute `use` paths, so every other module version is the one CI's own build links, except a
 module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`;
@@ -839,15 +839,27 @@ before the build, which is each test's control: a test holding at a dropped poin
 waiting for its hold, and with `-drop server.shutdown` the test that stops a held server
 fails at its own deadline, since the stop then waits for the parked goroutine. A name no hook of
 that version reports is refused before anything is built, so a mistyped point cannot fail a test
-on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
-test, or runs none because every one skipped. The script reads each package's verdict from its own
-events and replaces a skip-only package's `ok` with `FAIL`.
+on a compile error.
+
+`-tags <tags>` adds comma-separated build tags to `odatrace`.
+`-race` is enabled.
+`-run <regexp>` replaces the default `^TestForcedOrder` selection, using Go's `-run` syntax.
+The list step checks the selection's top-level part, before the first `/`, and the run uses the whole selection.
+Empty `-tags` and `-run` values are refused.
+Each package must declare a selected test, or the script refuses before running tests.
+Each package must also complete a selected top-level test with a pass or fail event.
+The script reads each package's events independently and replaces a skip-only package's `ok` with `FAIL`.
 
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
-`forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
-`ci.yaml`'s `envoy-go-race` job runs that test and three forced-order targets.
+`forced-order.test.sh` checks thirteen cases.
+Eight are refusals: a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, a workspace whose `go.work` replaces a module with a directory, and a `-run` selection that names no test.
+Four read a run's output: verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
+The remaining case is an explicit `-run` selection of one passing non-`TestForcedOrder` test in the temporary mixed fixture.
+That case requires the selected test's `PASS` and no `TestForcedOrder` run.
+Running all tests would fail on the fixture's `TestForcedOrderFails`.
+`ci.yaml`'s `envoy-go-race` job runs `forced-order.test.sh` and three forced-order targets.
 The refusal harness, linked-server target and v2.15.3 target can run concurrently; the exclusive v2.10.29 target runs alone after them.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/` and `./internal/dispatch/legion/`.
 The Legion package's two regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting` wait for an acknowledged message that the durable has not counted.
@@ -859,6 +871,17 @@ Its `daemon-go` job runs the script with `-C packages/daemon`, with no `-server`
 When `go.mod` moves to a nats-server with no hooks, both unversioned runs fail until the hooks are ported.
 The v2.10.29 target keeps the 10-minute deadline; the Envoy job also caps each complete target at 900 seconds and the job at 45 minutes.
 `.github/ci-notes/ci-job-envoy-go-race.md` explains the execution inputs, service and budget.
+
+The `envoy-infra-go` job also runs the five in-process `core` live tests on nats-server 2.15.3.
+Its preceding `natslive` step runs them on the linked release.
+From the repository root, the version-specific invocation is:
+
+```bash
+packages/envoy/scripts/forced-order.sh -C packages/envoy/infra -server 2.15.3 -tags natslive -run '^(TestAuthCalloutOnTheHubServer|TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient|TestDispatchPermissionsOnRealServers|TestRenderedAuthorizationOnRealServers|TestSubscribeDenyOnRealServers)$' ./core/
+```
+
+The workflow runs on `ubuntu-24.04-arm` with a 32-minute job limit and the script's default 10-minute Go timeout.
+The step sets no `GO*` environment variable.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes

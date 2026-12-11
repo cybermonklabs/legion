@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: eleven cases for refusals, events and verdicts.
-# Each refusal case requires a non-zero exit and its own message, with nothing printed past the
-# refusal. A stand-in that fails earlier must fail each refusal case. The summary and
-# interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
+# packages/envoy/scripts/forced-order.test.sh: thirteen cases for refusals, events, verdicts and
+# the -run mode. Each refusal case requires a non-zero exit and its own message, with nothing
+# printed past the refusal. A stand-in that fails earlier must fail each refusal case. The summary
+# and interleaved cases use a temporary Go module; the -run case reuses its mixed package.
+# Needs internal/testnats/hooktest/skiponly/.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
@@ -247,5 +248,25 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 11"
+# The -run mode selects one test in the temporary mixed package, not its forced-order tests.
+# Running them all would fail on TestForcedOrderFails.
+printf '\nfunc TestSelectedByRun(t *testing.T) {}\n' >>"$fixture/mixed/summary_test.go"
+status=0
+env -u RUNNER_TEMP GOWORK=off "$here/forced-order.sh" -C "$fixture" -run '^TestSelectedByRun$' \
+  ./mixed >"$out/run.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] &&
+  grep -q '^--- PASS: TestSelectedByRun ' "$out/run.log" &&
+  ! grep -q '^=== RUN   TestForcedOrder' "$out/run.log"; then
+  echo "PASS run: the -run mode ran the test its selection names and no TestForcedOrder test"
+else
+  echo "FAIL run: exit $status"
+  cat "$out/run.log"
+  failed=$((failed + 1))
+fi
+
+# A -run selection that names no test of a package fails, naming the package, before any run.
+refused run-names-no-test 'forced-order.sh: no test matching -run ^TestNoSuchTest$ in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly' \
+  '^=== RUN' -run '^TestNoSuchTest$' ./internal/testnats/hooktest/skiponly/
+
+echo "forced-order.test.sh: $failed failed of 13"
 [ "$failed" -eq 0 ]

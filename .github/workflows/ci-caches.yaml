@@ -870,10 +870,9 @@ jobs:
           echo "key-$arch=$KEY" >>"$GITHUB_OUTPUT"
           echo "filled-$arch=$FILLED" >>"$GITHUB_OUTPUT"
 
-      # The readers' host go builds, compiled and not run: both vets, and on the x86_64 leg the test
-      # binaries of release-envoy-infra.yaml's go test. envoy-infra-build's race tests and
-      # envoy-infra-go's natslive tests are Bazel runs, whose objects Bazel's caches hold.
-      - name: Build what envoy-infra-build and envoy-infra-go build
+      # For the readers' host go; the test binaries are those of release-envoy-infra.yaml's go test.
+      # Not filled: the readers' Bazel runs, and envoy-infra-go's nats-server 2.15.3 race build.
+      - name: Vet the infra module for linux and darwin, and on x86_64 build its test binaries without running them
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
         run: |
           flags=$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64)

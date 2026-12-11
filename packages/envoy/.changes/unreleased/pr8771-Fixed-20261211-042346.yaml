@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The task-bucket grant test waits for watch updates until the test gives up, rather than failing after ten seconds.
+  It still rejects a closed watch and accepts the nil catch-up marker.
+time: 2026-12-11T04:23:46Z
+custom:
+  Issue: pr8771

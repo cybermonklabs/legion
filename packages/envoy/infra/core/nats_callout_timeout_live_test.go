@@ -35,17 +35,25 @@ func renderedTimeout(t *testing.T, text string) int {
 	return seconds
 }
 
-// TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient guards the rendered authorization
-// timeout and the auth service's stated answer budget with a real nats.go client on the hub image.
-// The block leaves the server's default 2 s timeout in place. The client's handshake also rejects
-// the server's first PING, which can arrive from 2 s even while CONNECT waits for the callout.
+// TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient: a nats.go client is the client every
+// Go service of this repository connects with, and it is admitted only if the auth service's
+// answer reaches it inside the time the block lets the service take. The server sends a client its
+// first PING after firstClientPingInterval (2 s, plus up to 20%: server/client.go
+// setFirstPingTimer), also while the client's CONNECT still waits for the callout, and nats.go's
+// handshake reads anything but PONG as an error ("nats: expected 'PONG', got 'PING'"). nats-server
+// 2.15.1 reads no configuration key that lengthens that first ping (DisableShortFirstPing is
+// `json:"-"` in server/opts.go), and nats.go v1.55.0 keeps the unexpected-protocol refusal in
+// connection initialization (`nats.go:2942-3306`). So the block renders no timeout, the server's
+// default of 2 s stands, and the service's budget is 1.5 s.
 //
 // The rig includes response preparation in each row's callback-to-publish target: 0.5 s before
 // the rendered timeout, and at the stated 1.5 s budget. A rendered timeout of 3 s or more moves the
 // first row's target to 2.5 s or later, beyond the first-PING boundary. The rig logs its local
 // phases; only the successful client connection establishes that the server admitted the client.
+// The in-process rig turns the short first PING off on a server with a callout, so this test keeps
+// it on (testnats.KeepShortFirstPing) to preserve the race it checks.
 func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
-	// Not parallel: the 1.5 s answer must arrive inside nats-server's 2 s auth timeout on a one-CPU container.
+	// Not parallel: the 1.5 s answer must arrive inside nats-server's 2 s auth timeout under CPU load.
 	rig := newCalloutRig(t, false)
 	text := rig.render(t, true)
 	timeout := renderedTimeout(t, text)
@@ -57,7 +65,7 @@ func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
 		{"at the stated budget", calloutAnswerBudget},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			uri := rig.startOn(t, text, row.delay)
+			uri := rig.startOn(t, text, row.delay, testnats.KeepShortFirstPing())
 			before := rig.requests.Load()
 			start := time.Now()
 			conn, err := testnats.ConnectSeed(t, uri, "", natsgo.Token(sessionToken), natsgo.Timeout(time.Duration(timeout+5)*time.Second))

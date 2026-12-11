@@ -62,8 +62,8 @@ const (
 var monitorHTTP = &http.Client{Timeout: 2 * time.Second}
 
 // startHubOn runs the hub's image on config with its monitoring port open, on config itself
-// rather than on a configuration a probe could read and then again on config (calloutRig.startOn
-// says why). It returns the client URL and the monitoring endpoint.
+// rather than on a configuration a probe could read and then again on config
+// (testnats.StartImageReady says why). It returns the client URL and the monitoring endpoint.
 func startHubOn(t *testing.T, config string) (uri, monitor string) {
 	t.Helper()
 	ctr, uri := testnats.StartImageReady(t, testnats.HubImage, config, []string{"-js", "-m", "8222"})
@@ -112,7 +112,7 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	admitted := int64(0)
 	for i := range clientsAfterTheHang {
 		start := time.Now()
-		conn, err := testnats.ConnectSeed(t, uri, "", natsgo.Token(sessionToken), natsgo.Timeout(5*time.Second))
+		conn, err := testnats.ConnectSeed(t, uri, "", natsgo.Token(sessionToken))
 		if err != nil {
 			t.Logf("client %d refused after %s: %v", i, time.Since(start).Round(100*time.Millisecond), err)
 			outcome.refused = append(outcome.refused, err)
@@ -150,7 +150,7 @@ func stallAClient(t *testing.T, rig *calloutRig, config string) stallOutcome {
 	// A span of time that is the test's subject: the 15 s stall against the rendered ping tolerance.
 	time.Sleep(clientStall)
 	proxy.Restore()
-	err = conn.FlushTimeout(5 * time.Second)
+	err = conn.FlushWithContext(testnats.Context(t))
 	_, listed = connection(t, monitor, "open", stalledClient)
 	var outcome stallOutcome
 	outcome.kept = err == nil && !conn.IsClosed() && listed
