@@ -166,7 +166,7 @@ func (w *workflowRuntime) linkUnserved(ctx context.Context, repo ghrepo.Reposito
 	if answer.readError != "" {
 		return "", errors.New(answer.readError)
 	}
-	return w.repositories.entryOf(served.String()).webhookApp, nil
+	return answer.webhookApp, answer.webhookError
 }
 
 // unservedOnce is check (linkUnserved) answered once for each repository, lowercased, for the
