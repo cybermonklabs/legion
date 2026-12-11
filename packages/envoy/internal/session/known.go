@@ -1459,7 +1459,7 @@ func (s *KnownSessions) touchDue(ctx context.Context) {
 // one's included, moves the store's Refreshes counter (WithKnownSessionCounters) as it is sent.
 func (s *KnownSessions) touch(ctx context.Context, watcher *kvwatch.Watcher, listed ListedSession, now time.Time) error {
 	_, _, err := s.rewriteLastSeen(ctx, watcher, listed.SessionID, func(stored int64) (int64, bool) {
-		return max(stored, listed.UpdatedAt), now.UnixMilli()-stored >= knownSessionTouchAge.Milliseconds()
+		return now.UnixMilli(), now.UnixMilli()-stored >= knownSessionTouchAge.Milliseconds()
 	}, s.counters.Refreshes)
 	if err != nil {
 		return fmt.Errorf("session: touch the known-session record of %s: %w", listed.SessionID, err)

@@ -2717,7 +2717,6 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if loops.monitorDone != nil && !closedWithin(shutdownCtx, loops.monitorDone) {
 		logger.Warn("self-health monitor still running at shutdown")
 	}
-	parts.rewrites.close()
 	if loops.beforeKVLoopsWait != nil {
 		loops.beforeKVLoopsWait()
 	}
@@ -2738,6 +2737,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	// is left of the HTTP stop's budget, before the main client's drain closes the bucket's
 	// connection they write through. A rewrite still pending at that bound ends with its line,
 	// which names its session.
+	parts.rewrites.close()
 	parts.rewrites.await(shutdownCtx)
 	// The role lane drains before the main client: a delivery still in its handler, and each role
 	// forward, publishes through the main client and reads the caches stopped below. Core NATS
