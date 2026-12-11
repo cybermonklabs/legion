@@ -40,13 +40,13 @@ func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 // actingViewer is actingReader beside what the request's caller may read now: access.Resolve
-// over the live credential optionalActor resolved, which Recorded drops. The recorded actor is
-// what a read compares an item's author with (refs' visibility registry), and the viewer is the
-// projects the credential reads (access.ProjectClause), so a read that binds both answers no item
-// its author keeps to themselves and no item of a project the caller may not read. The viewer is
-// read with no cut (viewerOf), so a read at a past time holds its items to today's access. A
-// credential that does not resolve is refused as actingReader refuses it, and a viewer that
-// cannot be read is a failed read.
+// over the same live credential optionalActor resolved. The actor keeps that credential, as
+// actingReader's does, so a read binds the caller's person scope where a source's rule needs it
+// (refs' visibility registry), and the viewer is the projects the credential reads
+// (access.ProjectClause), so a read that binds both answers no item its author keeps to themselves
+// and no item of a project the caller may not read. The viewer is read with no cut (viewerOf), so a
+// read at a past time holds its items to today's access. A credential that does not resolve is
+// refused as actingReader refuses it, and a viewer that cannot be read is a failed read.
 func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -58,7 +58,7 @@ func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, model.Viewer{}, false
 	}
-	return actor.Recorded(), viewer, true
+	return actor, viewer, true
 }
 
 // callerViewer is the projects the caller of a request a gate already admitted may read now

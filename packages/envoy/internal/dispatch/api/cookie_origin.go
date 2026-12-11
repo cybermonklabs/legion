@@ -61,9 +61,9 @@ func canonicalOrigin(serverURL string) RequestOrigin {
 // (CSPReportsPath) passes whatever cookie, Origin or Sec-Fetch-Site it carries, at a former
 // address's host too: a browser sends a page's CSP report with or without the reader's cookie and
 // with an Origin of its own choice, and the route reads no credential and writes nothing as anyone
-// (routes: takeCSPReports). A refusal is 403 {"error": "invalid request origin"}, before the route
-// sees the request. A bearer, and a request with neither credential, pass through: a page on
-// another site cannot make a browser send either.
+// (routes: takeCSPReports). A refusal (refuseOrigin) is answered before the route sees the request.
+// A bearer, and a request with neither credential, pass through: a page on another site cannot
+// make a browser send either.
 //
 // It is the one check: routes.New wraps the whole server in it at the router's table (routes:
 // router.enforceCookieOrigin), and register wraps the route table the command bar calls in-process

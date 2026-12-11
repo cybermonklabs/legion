@@ -49,16 +49,15 @@ import (
 // hit's snippet is cut and marked into beside its text (scanSearchRows); the answerer's own
 // search reads a hit's title and href alone and asks for none.
 //
-// who is the credential the search acts for as the record of a write stores it
-// (model.Actor.Recorded), which every statement binds after its own values
-// (searchQueryArguments) so that no read answers a node reserved for an author who is not that
-// credential's (refs.VisibilityArg). The zero actor proves no author. viewer is what the live
-// caller may read now (access.Resolve over the request's credential, which who no longer
-// carries): every statement binds it after who (access.VisibilityArgument), as q's viewer, and
-// every arm holds its rows to the projects it sees before any candidate limit, count or rank
-// (searchReadable). A search at a cut reads it as it stands now too. Its zero value is not a
-// resolved viewer, so each search entry point refuses it (requireSearchViewer) rather than silently
-// returning no project results.
+// who is the actor the search acts for, which every statement binds after its own values
+// (searchQueryArguments), so no read answers a node reserved for another author
+// (refs.VisibilityArg). Routed searches keep the live credential, including its person scope
+// where a source's visibility rule needs it. The zero actor proves no author. viewer is what
+// the live caller may read now (access.Resolve): every statement binds it after who
+// (access.VisibilityArgument), as q's viewer, and every arm holds its rows to the projects it
+// sees before any candidate limit, count or rank (searchReadable). A search at a cut reads it
+// as it stands now too. Its zero value is not a resolved viewer, so each search entry point
+// refuses it (requireSearchViewer) rather than silently returning no project results.
 //
 // reading is text read as the words a person wrote and the operators around them
 // (readSearchQuery), taken once by whoever builds the parameters and handed to every reader of
