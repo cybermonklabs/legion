@@ -423,8 +423,8 @@ func TestAnOpenChangeReadsItsChecksAgainAfterAReadItCannotCount(t *testing.T) {
 	}
 }
 
-// A new version or an approval of the Verification document the newest read names asks for a read
-// of the checks of an issue whose next change is open, as it does in verifying
+// A new version or a person's approval of the Verification document the newest read names asks
+// for a read of the checks of an issue whose next change is open, as it does in verifying
 // (verificationChanged): a version can reword or drop a check whose fail is a reason the change
 // carries, and that reason resolves only at a fresh read (changeResolved). Here the change carries
 // check c-after's fail and stands in implementing, and after each event a close_read row stands due
@@ -438,7 +438,7 @@ func TestAVerificationChangeReadsTheChecksOfAnOpenChange(t *testing.T) {
 	changeInImplementing(t, rig)
 	for i, kind := range []intake.DispatchArtifactKind{intake.DispatchArtifactVersion, intake.DispatchArtifactApproved} {
 		rig.ranOut(waitRoot, "close_read")
-		rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: kind, Version: 2, Mark: record.EventMark{Seq: int64(10 + i)}})
+		rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: kind, Version: 2, Actor: askPerson, Mark: record.EventMark{Seq: int64(10 + i)}})
 		if reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(reads) != 1 || reads[0].nextAt.After(rig.now) {
 			t.Fatalf("the close_read rows after the Verification document's %s = %+v, want one due now, at %s", kind, reads, rig.now)
 		}
