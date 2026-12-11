@@ -85,7 +85,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressSendName:          36,
 		expertPressBlockAnswer:       49,
 		expertPressBlockAnswerChange: 54,
-		expertPressAskReply:          37,
+		expertPressAskReply:          36,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,
