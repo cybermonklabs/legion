@@ -974,7 +974,7 @@ async function runPreflight(flags: Flags): Promise<number> {
   }
   checks.push(search);
   const reads: [string, string, Credential][] = [
-    ["coverage", "/api/v1/search/coverage", bearer],
+    ["coverage", "/api/v1/search/coverage", person],
     ["inbox", "/api/v1/inbox?assignee=me", person],
   ];
   for (const [name, path, credential] of reads) {
@@ -2949,7 +2949,7 @@ async function runLoad(flags: Flags): Promise<number> {
   ) {
     throw new InputError("--revisions names no revision of every editable document");
   }
-  const personKinds: Kind[] = ["inbox", "inbox-read", "inbox-dismiss"];
+  const personKinds: Kind[] = ["coverage", "inbox", "inbox-read", "inbox-dismiss"];
   const person: Credential = personKinds.some((kind) => inputs.rates[kind] > 0)
     ? { cookie: await signIn(url, fixture.person) }
     : bearer;
@@ -3118,7 +3118,7 @@ async function runLoad(flags: Flags): Promise<number> {
       await send("coverage", index, scheduledUs, {
         method: "GET",
         path: "/api/v1/search/coverage",
-        credential: bearer,
+        credential: person,
       });
     },
     inbox: async (index, scheduledUs) => {

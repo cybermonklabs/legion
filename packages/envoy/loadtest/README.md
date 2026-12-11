@@ -5651,7 +5651,7 @@ pressure the measured window must read that index under; the refusal names the l
 1. The stub starts with the fixture's `query-vectors.json` (`-query-vectors`), a copy the drive
    checks against the sha256 `fixture.json` records, and `lib-baseline.sh` boots the server under
    test on the copy: a head build migrates the baseline's schema here. The preflight
-   (`preflight.json`) checks the `/healthz` commit, signs the Inbox's person in at the dev sign-in
+   (`preflight.json`) checks the `/healthz` commit, signs the fixture's person in at the dev sign-in
    route, and reads search, coverage, the Inbox and two editable documents, writing nothing; any
    failure stops the drive before the window, but one: a search the server answers `503
    SEARCH_TIMEOUT`, its meaning statement ended by the 15 s bound on the fixture's cold cache, is
@@ -5712,10 +5712,17 @@ so a request that waited for a slot or for its document shows that wait.
 | `edit` | `POST /api/v1/artifacts/{id}/edits`, replacing the document's revision line with the next, round-robin over the editable documents | 2/s |
 | `upload` | `GET /api/v1/artifacts/{id}/text`, then `POST /api/v1/issues/{key}/artifacts` of the whole document with the next revision and every heading's first word changed at its last letter (`changedWindowMarkdown`), under its document token. Paragraph windows retain their ids and vectors while their heading context hashes move; windows containing changed heading text may get new ids. The block index rewrites many retained embedded windows in that one document's window write | 0.2/s |
 | `search` | `GET /api/v1/search?q=<query>&limit=20`, round-robin over the fixture's queries | 0.5/s |
-| `coverage` | `GET /api/v1/search/coverage` | 0.2/s |
+| `coverage` | `GET /api/v1/search/coverage`, as the person | 0.2/s |
 | `inbox` | `GET /api/v1/inbox?assignee=me`, as the person | 0.2/s |
 | `inbox-read` | `POST /api/v1/me/inbox/read` with `read_through` now, one project at a time, as the person | 0.05/s |
 | `inbox-dismiss` | `POST /api/v1/me/inbox/dismiss` with `dismiss_through` now, one project at a time, as the person | 0 |
+
+The preflight and load read coverage with the same person's cookie as the Inbox, in both arms.
+The fixture's person is the seeded projects' default assignee and owner, so that browser sees
+every project, including the expert-press profile's two private projects.
+Coverage counts every project's items and refuses a credential that cannot see all projects.
+The shared agent bearer sees public projects only; search, document reads and agent writes keep
+using it.
 
 A document's edits and uploads go one at a time, so each knows the revision it replaces; an edit
 that fails, or gets no answer, is followed by a read of the document, recorded as `resync`, before
