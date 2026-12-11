@@ -168,7 +168,11 @@ func (h *projectionHarness) requireRunTransactions() (runs, fills int) {
 			}
 		}
 		n := len(tx)
-		if n >= 3 && tx[2].sql == runDeclare {
+		declare, labelled := "", false
+		if n >= 3 {
+			declare, labelled = projectionUnlabelledSQL(tx[2].sql)
+		}
+		if labelled && declare == runDeclare {
 			valid := n >= 6 && tx[0].sql == fillBegin && tx[1].sql == boundIdleSource &&
 				tx[n-2].sql == "close "+auditProjectionRunCursor && tx[n-1].sql == "commit"
 			for _, statement := range tx[3 : n-2] {
@@ -180,14 +184,30 @@ func (h *projectionHarness) requireRunTransactions() (runs, fills int) {
 			runs++
 			continue
 		}
-		valid := n >= 7 && tx[0].sql == fillBegin && tx[1].sql == boundIdleSource &&
-			tx[2].sql == "declare "+auditProjectionCursor+" scroll cursor without hold for "+auditProjectionSourceSQL
+		valid := n >= 7 && labelled && tx[0].sql == fillBegin && tx[1].sql == boundIdleSource &&
+			declare == "declare "+auditProjectionCursor+" scroll cursor without hold for "+auditProjectionSourceSQL
 		if !valid {
 			h.t.Fatalf("source transaction %d sent %q; want a run's or a per-row fill's", i+1, lines)
 		}
 		fills++
 	}
 	return runs, fills
+}
+
+// projectionUnlabelledSQL removes only the canonical numeric operation identity.
+// A missing or malformed suffix fails its original closed-list assertion.
+func projectionUnlabelledSQL(sql string) (string, bool) {
+	base, tail, found := strings.Cut(sql, " /* audit_projection_read ")
+	if !found || !strings.HasSuffix(tail, " */") {
+		return sql, false
+	}
+	readWord, fillWord, found := strings.Cut(strings.TrimSuffix(tail, " */"), " ")
+	read, readErr := strconv.ParseUint(readWord, 10, 64)
+	fill, fillErr := strconv.Atoi(fillWord)
+	if !found || readErr != nil || fillErr != nil || read == 0 || fill < 0 || projectionStatement(base, read, fill) != sql {
+		return sql, false
+	}
+	return base, true
 }
 
 // runFetched is the native rows the FETCHes of runs answered among the relay's statements from

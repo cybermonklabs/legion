@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 )
 
@@ -146,13 +147,16 @@ func TestAuditResourceRunSelectsEachRowOnce(t *testing.T) {
 		t.Errorf("two runs of the same rows read %+v, want both ok", reads)
 	}
 	// Row 7 is served and its run's cursor read row 8 after it; row 8's run ended with it.
-	if s, open := resourceRunServedOpen([]pgrelay.Transaction{served(rowSeven...)}, 7); !s || !open {
+	identity := func(id int64) audit.ProjectionIdentity {
+		return audit.ProjectionIdentity{AuditID: id, At: time.UnixMicro(resourcePostgresEpochMicros).UTC()}
+	}
+	if s, open := resourceRunServedOpen([]pgrelay.Transaction{served(rowSeven...)}, identity(7)); !s || !open {
 		t.Errorf("row 7 served %t with its run open %t, want both", s, open)
 	}
-	if s, open := resourceRunServedOpen([]pgrelay.Transaction{served(rowSeven...)}, 8); !s || open {
+	if s, open := resourceRunServedOpen([]pgrelay.Transaction{served(rowSeven...)}, identity(8)); !s || open {
 		t.Errorf("row 8 served %t with its run open %t, want served and no FETCH after it", s, open)
 	}
-	if s, _ := resourceRunServedOpen([]pgrelay.Transaction{served(rowSeven...)}, 9); s {
+	if s, _ := resourceRunServedOpen([]pgrelay.Transaction{served(rowSeven...)}, identity(9)); s {
 		t.Error("a row whose header no run answered is not served")
 	}
 	// A per-row fill moves back below a native row it already answered only on a replay.

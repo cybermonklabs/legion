@@ -15,6 +15,11 @@ body: |-
     Each archive create and GET has a 60-second deadline, including streamed response bodies.
     A timeout fails the export round for retry or makes the verifier report UNKNOWN.
     Per-row audit projection fills reuse one bounded, cleared payload buffer.
+    Safe read/fill identities join projection logs to native source operations without an extra
+    query or transaction ID. Reader-resource evidence keeps per-row reads, retries and fill
+    counts, the measured scalar's same-fill rewind, and complete-row backend costs.
+    Each member retains a shared run's full cost, including prefetch and later per-row fallback.
+    Missing, ambiguous or partial measurement attribution is UNKNOWN, never a count-only pass or zero cost.
     Projection v1 redacts detail and facts.raw by the grant-log's per-kind rules. A grant.used
     command keeps its first 32 arguments, each clipped to 256 bytes on a UTF-8 boundary,
     redacted with the command's credential-prefix rule at the cut, NUL replaced by U+FFFD, and

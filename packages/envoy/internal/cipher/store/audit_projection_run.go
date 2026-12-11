@@ -163,6 +163,8 @@ type AuditProjectionRun struct {
 	rows, left, fetches, windows int
 	bytes                        int64
 	last                         int64
+	readID                       uint64
+	pid                          uint32
 }
 
 // runRowState is how far a run has read one of its rows.
@@ -216,7 +218,7 @@ func NewAuditProjectionRun(st *Store, version uint32, identities []audit.Project
 	if _, err := audit.NewProjection(version, identities[0], &runSource{}); err != nil {
 		return nil, err
 	}
-	return &AuditProjectionRun{store: st, version: version, ids: identities}, nil
+	return &AuditProjectionRun{store: st, version: version, ids: identities, readID: projectionReads.Add(1)}, nil
 }
 
 // Row hands out identity's row, which must be the run's next: its Window serves the row's
@@ -257,8 +259,9 @@ func (r *AuditProjectionRun) Row(identity audit.ProjectionIdentity) (*AuditProje
 // Close ends the run: an open transaction closes its cursor and commits, or rolls back when ctx
 // has ended, and a row it had read only in part is dropped. Then it logs the run's one line,
 // "audit projection run", at INFO: its generation, first and last audit id, rows served and left,
-// FETCH statements, pure Window calls, bytes, why it ended and whether it succeeded. A second
-// Close does nothing. A row already handed out and read whole may still finish from its buffer.
+// FETCH statements, pure Window calls, bytes, why it ended and whether it succeeded.
+// It also records read, backend_pid and selected_rows, the selected safe row identities.
+// A second Close does nothing. A row already handed out and read whole may still finish from its buffer.
 func (r *AuditProjectionRun) Close(ctx context.Context) error {
 	if r.closed {
 		return nil
@@ -284,7 +287,10 @@ func (r *AuditProjectionRun) Close(ctx context.Context) error {
 			slog.Int("window_calls", r.windows),
 			slog.Int64("bytes", r.bytes),
 			slog.String("ended", r.ended),
-			slog.Bool("success", r.err == nil))
+			slog.Bool("success", r.err == nil),
+			slog.Uint64("read", r.readID),
+			slog.Uint64("backend_pid", uint64(r.pid)),
+			slog.Any("selected_rows", r.ids[:r.selected]))
 	}
 	return err
 }
@@ -371,6 +377,7 @@ func (r *AuditProjectionRun) open(ctx context.Context) error {
 		return err
 	}
 	f := newFill(ctx, conn, auditProjectionRunCursor)
+	r.pid = conn.Conn().PgConn().PID()
 	r.fill, r.opened, r.begun = f, true, time.Now()
 	r.arm(ctx)
 	tx, err := conn.BeginTx(f.statements, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
@@ -388,7 +395,7 @@ func (r *AuditProjectionRun) open(ctx context.Context) error {
 		generations[i] = pgtype.UUID{Bytes: identity.SourceGeneration, Valid: true}
 		ats[i], ids[i] = identity.At, identity.AuditID
 	}
-	_, err = tx.Exec(f.statements, "declare "+auditProjectionRunCursor+" no scroll cursor without hold for "+auditProjectionRunSourceSQL,
+	_, err = tx.Exec(f.statements, projectionStatement("declare "+auditProjectionRunCursor+" no scroll cursor without hold for "+auditProjectionRunSourceSQL, r.readID, 0),
 		pgx.QueryExecModeDescribeExec, generations, ats, ids)
 	return err
 }
@@ -648,6 +655,8 @@ type AuditProjectionRunRow struct {
 	done       bool
 	err        error
 	windows    int
+	readID     uint64
+	fills      int
 }
 
 // PureWindowCalls returns the cumulative number of pure audit.Projection.Window calls this row
@@ -659,6 +668,8 @@ func (w *AuditProjectionRunRow) PureWindowCalls() int { return w.windows }
 // the run's transaction, the row read whole, so no source transaction is open while the caller
 // writes the part out. On an error it clears dst and returns (0, false, err), and every later call
 // returns the same error.
+// Each call that starts a fill logs "audit projection run fill" at INFO with its safe row,
+// read/run/fill identity, backend_pid, Window count, bytes, done, success and left flags.
 func (w *AuditProjectionRunRow) Window(ctx context.Context, dst []byte) (n int, done bool, err error) {
 	if w.err != nil {
 		clear(dst)
@@ -672,6 +683,30 @@ func (w *AuditProjectionRunRow) Window(ctx context.Context, dst []byte) (n int, 
 		return 0, false, w.err
 	}
 	r := w.run
+	if w.readID == 0 {
+		w.readID = projectionReads.Add(1)
+	}
+	w.fills++
+	startWindows := w.windows
+	defer func() {
+		logger := slog.Default()
+		if logger.Enabled(ctx, slog.LevelInfo) {
+			id := r.ids[w.index]
+			logger.LogAttrs(ctx, slog.LevelInfo, "audit projection run fill",
+				slog.String("generation", audit.SourceGeneration(id.SourceGeneration).String()),
+				slog.Time("at", id.At),
+				slog.Int64("audit_id", id.AuditID),
+				slog.Uint64("read", w.readID),
+				slog.Uint64("run", r.readID),
+				slog.Int("fill", w.fills),
+				slog.Int("window_calls", w.windows-startWindows),
+				slog.Int("bytes", n),
+				slog.Bool("done", done),
+				slog.Bool("success", err == nil),
+				slog.Bool("left", errors.Is(err, ErrAuditProjectionRunLeft)),
+				slog.Uint64("backend_pid", uint64(r.pid)))
+		}
+	}()
 	if w.projection == nil {
 		if err := r.prepare(ctx, w.row); err != nil {
 			return w.fail(dst, err)
@@ -693,9 +728,8 @@ func (w *AuditProjectionRunRow) Window(ctx context.Context, dst []byte) (n int, 
 		}
 		w.projection = projection
 	}
-	before := w.windows
 	n, done, err = w.read(ctx, dst)
-	r.windows += w.windows - before
+	r.windows += w.windows - startWindows
 	if err != nil {
 		return w.fail(dst, err)
 	}

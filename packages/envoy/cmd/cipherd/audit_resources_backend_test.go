@@ -21,6 +21,11 @@ import (
 type backendOperation struct {
 	PID                                      uint32
 	Serial                                   int
+	Conn, DeclareOrdinal, CloseOrdinal       int
+	Read                                     uint64
+	Fill                                     int
+	Kind                                     string
+	Rows, Fetched                            []resourceRowIdentity
 	Begin, End                               time.Time
 	ResetOK                                  bool
 	BaselineRSS, VmHWM, AnonPeak, SharedPeak int64
@@ -43,6 +48,7 @@ type backendResources struct {
 	// log gained after it, as `docker logs --since` that moment would.
 	logFrom    int
 	tempBefore int64
+	boundary   resourceMeasurementBoundary
 }
 
 func startBackendResources(t *testing.T, ctx context.Context, dsn string, relay *pgrelay.Relay) *backendResources {
@@ -65,15 +71,16 @@ func startBackendResources(t *testing.T, ctx context.Context, dsn string, relay 
 	if e = conn.QueryRow(ctx, `select temp_bytes from pg_stat_database where datname=current_database()`).Scan(&r.tempBefore); e != nil {
 		t.Fatal(e)
 	}
+	r.boundary = resourceBackendBoundary(relay.Statements())
 	r.stop = relay.Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
 		q := sourceSQL(s.SQL)
 		// Each source operation is a per-row fill's portal or a run's, from its DECLARE to its
 		// CLOSE or ROLLBACK.
 		if strings.HasPrefix(q, "declare "+auditFillCursor+" ") || strings.HasPrefix(q, "declare "+auditRunCursor+" ") {
-			r.begin(s.PID)
+			r.begin(s)
 		}
 		if q == "close "+auditFillCursor || q == "close "+auditRunCursor || q == "rollback" {
-			r.end(ctx, s.PID)
+			r.end(ctx, s)
 		}
 		return pgrelay.Steering{}
 	})
@@ -112,7 +119,8 @@ func (r *backendResources) fail(why string) {
 // begin, status, sample and end run in the relay's hook and the sampler's goroutine, never the
 // test's, so each reports what it could not observe through fail, which Report answers, and none
 // fails r.t.
-func (r *backendResources) begin(pid uint32) {
+func (r *backendResources) begin(s pgrelay.StatementStart) {
+	pid := s.PID
 	if r.service == nil {
 		// startBackendResources recorded why.
 		return
@@ -126,7 +134,7 @@ func (r *backendResources) begin(pid uint32) {
 	ok := code == 0 && parseAuditClearRefs(raw)
 	r.mu.Lock()
 	index := len(r.operations)
-	r.operations = append(r.operations, backendOperation{PID: pid, Serial: index + 1, Begin: time.Now(), ResetOK: ok})
+	r.operations = append(r.operations, backendOperation{PID: pid, Serial: index + 1, Conn: s.Conn, DeclareOrdinal: s.Ordinal, Begin: time.Now(), ResetOK: ok})
 	r.current[pid] = index
 	r.mu.Unlock()
 	if !ok {
@@ -191,7 +199,8 @@ func (r *backendResources) sample(pid uint32) {
 		r.observe(pid, p)
 	}
 }
-func (r *backendResources) end(ctx context.Context, pid uint32) {
+func (r *backendResources) end(ctx context.Context, s pgrelay.StatementStart) {
+	pid := s.PID
 	r.mu.Lock()
 	_, open := r.current[pid]
 	r.mu.Unlock()
@@ -209,6 +218,7 @@ func (r *backendResources) end(ctx context.Context, pid uint32) {
 	r.mu.Lock()
 	if i, open := r.current[pid]; open {
 		r.operations[i].End = time.Now()
+		r.operations[i].CloseOrdinal = s.Ordinal
 		delete(r.current, pid)
 	}
 	r.mu.Unlock()
@@ -226,7 +236,7 @@ func (r *backendResources) Close() {
 	_ = r.db.Close(context.Background())
 	r.dbMu.Unlock()
 }
-func (r *backendResources) Report(ctx context.Context) (map[string]any, error) {
+func (r *backendResources) Report(ctx context.Context, attribution resourceAttribution) (map[string]any, error) {
 	r.mu.Lock()
 	reason := r.err
 	r.mu.Unlock()
@@ -258,31 +268,25 @@ func (r *backendResources) Report(ctx context.Context) (map[string]any, error) {
 	r.mu.Lock()
 	operations := append([]backendOperation(nil), r.operations...)
 	r.mu.Unlock()
-	for _, l := range logs {
-		chosen := -1
-		for i, op := range operations {
-			if op.PID == l.PID && !l.At.IsZero() && !l.At.Before(op.Begin) {
-				chosen = i
-			}
-		}
-		if chosen < 0 {
-			continue
-		}
-		if l.Kind == "temp" {
-			operations[chosen].TemporaryBytes += l.Bytes
-		} else {
-			operations[chosen].MemoryContexts = max(operations[chosen].MemoryContexts, l.Bytes)
-		}
+	unknown := func(err error) (map[string]any, error) {
+		return map[string]any{"operations": operations, "measurement_boundary": r.boundary, "row_attribution": "UNKNOWN"}, err
+	}
+	if err := resourceBackendLogCosts(operations, attribution.Sources, logs); err != nil {
+		return unknown(err)
 	}
 	if len(operations) == 0 {
-		return nil, fmt.Errorf("no source backend operation was measured")
+		return unknown(fmt.Errorf("no source backend operation was measured"))
 	}
 	var cumulativeTemp int64
 	for _, op := range operations {
 		if !op.ResetOK || op.End.IsZero() || op.MemoryContexts == 0 {
-			return nil, fmt.Errorf("backend %d operation %d lacks reset, end or memory-context observation", op.PID, op.Serial)
+			return unknown(fmt.Errorf("backend %d operation %d lacks reset, end or memory-context observation", op.PID, op.Serial))
 		}
 		cumulativeTemp += op.TemporaryBytes
+	}
+	operations, perRow, err := resourceBackendAttribution(operations, attribution, r.boundary)
+	if err != nil {
+		return unknown(err)
 	}
 	r.dbMu.Lock()
 	defer r.dbMu.Unlock()
@@ -334,5 +338,5 @@ func (r *backendResources) Report(ctx context.Context) (map[string]any, error) {
 	if code != 0 {
 		return nil, fmt.Errorf("database kernel/headroom observations unavailable")
 	}
-	return map[string]any{"operations": operations, "cumulative_backend_temp_bytes": cumulativeTemp, "database_temp_bytes": tempAfter - r.tempBefore, "settings": settings, "headroom_capture": "pg-kernel-and-headroom.txt", "residual_temp": tmp, "aggregate_verdict": "not-decided-here", "consumer": "the staging headroom check", "predicate": "sum(live RssAnon + temp) + sum(orphan RssAnon + temp for configured lifetime) + overlapping retries + shared_buffers once <= measured free database memory and temporary-storage headroom"}, nil
+	return map[string]any{"operations": operations, "measurement_boundary": r.boundary, "rows": perRow, "row_cost_rule": "full operation costs across all measured reads/retries; every selected run member includes the full SHARED cost, including prefetch/drop/fallback; overlapping row totals must not be added", "cumulative_backend_temp_bytes": cumulativeTemp, "database_temp_bytes": tempAfter - r.tempBefore, "settings": settings, "headroom_capture": "pg-kernel-and-headroom.txt", "residual_temp": tmp, "aggregate_verdict": "not-decided-here", "consumer": "the staging headroom check", "predicate": "sum(live RssAnon + temp) + sum(orphan RssAnon + temp for configured lifetime) + overlapping retries + shared_buffers once <= measured free database memory and temporary-storage headroom"}, nil
 }

@@ -931,7 +931,7 @@ func exportRunErrorCell(t *testing.T, x *exportRun, state string) {
 		n, _ := line["rows"].(float64)
 		projected = projected || n >= 1
 	}
-	perRow, _ := resourceRowPerRowServed(log, p.Identity.AuditID)
+	perRow, _ := resourceRowPerRowServed(log, p.Identity)
 	below := decoded <= exportRunRowBytes
 	empty := len(r.storage.inventory()) == 0
 	old := r.cursor(p.Cursor.Generation) == initial
@@ -978,7 +978,7 @@ func exportRunErrorCell(t *testing.T, x *exportRun, state string) {
 		earlierEqual = exportCompareBytes(r.storage, row, earlierReference.Bytes())
 	}
 	retryLog := r.brokers[0].p.Log()
-	retryPerRow, left := resourceRowPerRowServed(retryLog, p.Identity.AuditID)
+	retryPerRow, left := resourceRowPerRowServed(retryLog, p.Identity)
 	once := exportOccurrences(records, p.Cursor) == 1 && exportOccurrences(records, earlier.Cursor) == 1
 	x.judge("source-error-not-eof", caseName+"/byte-identical-retry", done && equal && earlierEqual && once && retryPerRow == 0 && !left,
 		"the retry reads the same immutable rows through a run and archives both once, byte for byte their independent references",

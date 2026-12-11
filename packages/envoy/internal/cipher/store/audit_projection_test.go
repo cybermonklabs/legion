@@ -756,7 +756,7 @@ func TestProjectionFillHasOneSelectedAuditRow(t *testing.T) {
 			selections += len(selectAudit.FindAllString(statement.sql, -1))
 		}
 		n := len(fill)
-		valid := n >= 7 && fill[0].sql == fillBegin && fill[1].sql == boundIdleSource && fill[2].sql == declare &&
+		valid := n >= 7 && fill[0].sql == fillBegin && fill[1].sql == boundIdleSource && fill[2].sql == projectionStatement(declare, p.readID, i+1) &&
 			fill[3].sql == "fetch absolute 1 from "+auditProjectionCursor && fill[n-2].sql == "close "+auditProjectionCursor && fill[n-1].sql == "commit"
 		for _, statement := range fill[4:max(4, n-2)] {
 			valid = valid && fillMiddle.MatchString(statement.sql)

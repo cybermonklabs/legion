@@ -840,6 +840,21 @@ The lint job's Gazelle check compares the full checked-out tree with Gazelle's o
 pull requests and merge groups, without reading a changed-package list
 (.github/ci-notes/ci-job-lint.md#the-full-tree-gazelle-check).
 
+The no-base fact, `CI_COMPARISON_KIND=none`, says that a run has no base to compare its change with, such as a contributor's run of a checker before a push.
+A run with a base sets no `CI_COMPARISON_KIND`, and with the variable unset each checker below finds its base, or the event it reads its base from, as its own header says.
+Each of them refuses `CI_COMPARISON_KIND` of any other value, the empty value and `NONE` among them, and names the value it refuses.
+Each that takes an explicit base also refuses the fact beside it: the daemon API contract check beside a `DAEMON_API_CONTRACT_BASE` that names a base, and the edited-migrations check, the clone gate and the pmdoc differential beside a `--base`, even an empty one.
+Under the fact no checker reads an event, a merge ref or a base, or fetches.
+Each still runs what it can judge from the head alone, and says that it compared nothing with a base.
+These checkers honour the fact, and each one's header says which of its rules run with no base:
+
+- the daemon API contract check, `.github/scripts/check-daemon-api-contract.sh`;
+- the edited-migrations check, `packages/envoy/internal/pgmigrate/cmd/edited-migrations/main.go`;
+- the choice of `check` or `check --exact` for the lint job's step "Dispatch reaches Envoy through public packages", `.github/scripts/dispatch-modules-mode.sh`;
+- dispatch-ui's clone gate, `packages/dispatch/web/scripts/clone-gate.ts`;
+- the pmdoc differential, `packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`;
+- the moves registry test, `tools/moves/registry/registry_test.go#TestRegistryMoves`.
+
 ## The commit main pointed at before the push the bypass check read
 
 The commit main pointed at before the push the bypass check read. It has two readers, and a
@@ -2801,12 +2816,13 @@ The test reads their export data with the host `go list -deps -export`, and Baze
 none into the host Go build cache, so the test compiles what the restored go-envoy cache lacks
 itself.
 
-Two of the job's Bazel targets hold pmdoc's generator:
+Three of the job's Bazel targets hold pmdoc's generator:
 `//packages/envoy/internal/dispatch/pmdoc/gen:check` runs gen.ts --check over the fixtures it
-writes, `testdata/engine-answers.json` among them, and
+writes, `testdata/engine-answers.json` among them,
 `//packages/envoy/internal/dispatch/pmdoc/gen:typecheck` typechecks every script under
 `packages/envoy/internal/dispatch/pmdoc/gen` against the proof editor's committed upstream
-declarations.
+declarations, and `//packages/envoy/internal/dispatch/pmdoc/gen:differential_test` runs the
+checkout's gen/differential.sh to its refusals of the no-base fact.
 The job installs Bun and the workspace for the step "Compare pmdoc's reading with the browser
 editor's" (gen/differential.sh).
 The differential reads pmdoc's Markdown corpus at the base and the head with Go and the editor,
@@ -3922,9 +3938,10 @@ single refusal. The steps, and why those hosts, are in the called file.
 GitHub refuses a run whose calling job grants less than the called workflow's jobs declare,
 whatever their `if:`
 (.github/ci-notes/release.md#why-the-worker-image-call-declares-every-scope-worker-imageyaml-names
-says the same): its workflow-level block
-(the build's packages: write, and the actions: read and checks: write of its ci-ok-report
-step) and its `attest` job's id-token and attestations: write. A merge-group run skips `attest`,
+says the same): its workflow-level block, which applies to the build (packages: write, the
+actions: read and checks: write of its ci-ok-report step, and attestations: read for its kept
+step's read of the image's attestations), and the id-token and attestations: write of the block
+its `attest` job declares for itself. A merge-group run skips `attest`,
 whose `if:` requires `github.event_name != 'merge_group'`
 (.github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing), and,
 passing no `attest_digest`, leaves it empty, so the build job runs.
@@ -4478,9 +4495,7 @@ In a job that restores a cache entry (actions/cache/restore, or the restore half
 the restore runs before every step that can write a path the restore names. For the Go module
 cache, `~/go/pkg/mod`, that is every step that can run a go command: a `go` line of the step's own,
 a script that runs one, or a test that starts one. A lookup (`lookup-only: true`) extracts nothing
-and is not held to it. The step that broke this was a test: lint's "Check every NATS server a
-script starts or installs is one the floor takes" runs `bun test scripts/e2e/lib/nats-image.test.ts`,
-and that file runs `go build ./natsversion/cmd/natsfloor` when it loads.
+and is not held to it.
 
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
 ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml

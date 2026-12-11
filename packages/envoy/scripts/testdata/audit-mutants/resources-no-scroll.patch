@@ -6,8 +6,8 @@
  	}
  	id := f.identity
  	f.sent++
--	if _, err := tx.Exec(f.statements, "declare "+auditProjectionCursor+" scroll cursor without hold for "+auditProjectionSourceSQL,
-+	if _, err := tx.Exec(f.statements, "declare "+auditProjectionCursor+" no scroll cursor without hold for "+auditProjectionSourceSQL,
+-	if _, err := tx.Exec(f.statements, projectionStatement("declare "+auditProjectionCursor+" scroll cursor without hold for "+auditProjectionSourceSQL, f.read, f.fill),
++	if _, err := tx.Exec(f.statements, projectionStatement("declare "+auditProjectionCursor+" no scroll cursor without hold for "+auditProjectionSourceSQL, f.read, f.fill),
  		pgx.QueryExecModeDescribeExec, pgtype.UUID{Bytes: id.SourceGeneration, Valid: true}, id.At, id.AuditID); err != nil {
  		return err
  	}
