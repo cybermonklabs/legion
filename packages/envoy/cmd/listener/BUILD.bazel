@@ -321,6 +321,7 @@ go_test(
         "relay_log_volume_live_test.go",
         "relay_moves_live_test.go",
         "relay_moves_test.go",
+        "relay_replies_test.go",
         "relay_socket_caller_test.go",
         "relay_socket_fixture_test.go",
         "relay_socket_fragments_test.go",

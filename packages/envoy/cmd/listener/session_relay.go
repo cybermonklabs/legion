@@ -2557,9 +2557,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
+	withheld, reason := relayAnswerOf(msg)
 	switch reply {
 	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
 	default:
+		m.outcomes().replied(reply, withheld)
 		return
 	}
 	m.framesMu.Lock()
@@ -2571,11 +2573,13 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	} else {
 		var known bool
 		if receipt, known = m.forgotten[token]; !known {
+			m.outcomes().replied(reply, withheld)
 			m.framesMu.Unlock()
 			return
 		}
 	}
 	if receipt.sessionID != sessionID {
+		m.outcomes().replied(reply, withheld)
 		now := m.clk().Now()
 		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
 		held := m.refusedHeld
@@ -2592,7 +2596,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
-	withheld, reason := relayAnswerOf(msg)
+	m.outcomes().replied(reply, withheld)
 	m.replyCountedLocked(receipt.relay, receipt.identity, reply, withheld, reason)
 	if !live {
 		m.framesMu.Unlock()

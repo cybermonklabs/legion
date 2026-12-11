@@ -95,9 +95,9 @@ func TestOnlyTheListenersSetsHoldTheCensusBucket(t *testing.T) {
 	}
 }
 
-// grantedConnection connects to uri as the nkey user whose seed is seed, and returns the
+// censusGrantedConnection connects to uri as the nkey user whose seed is seed, and returns the
 // connection and the asynchronous errors the server sends it, a permissions violation among them.
-func grantedConnection(t *testing.T, uri, seed string) (*natsgo.Conn, <-chan error) {
+func censusGrantedConnection(t *testing.T, uri, seed string) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 256)
 	conn, err := testnats.ConnectSeed(t, uri, seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
@@ -181,7 +181,7 @@ func TestTheCensusCheckpointGrantAllowsItsStoreButNoSessionWrite(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	for i, u := range allowed {
-		conn, errs := grantedConnection(t, uri, u.seed)
+		conn, errs := censusGrantedConnection(t, uri, u.seed)
 		store, err := censusstate.New(conn, censusstate.WithLogger(quiet), censusstate.WithOpenWait(10*time.Second))
 		require.NoError(t, err)
 		t.Cleanup(store.StopWatch)
@@ -219,7 +219,7 @@ func TestTheCensusCheckpointGrantAllowsItsStoreButNoSessionWrite(t *testing.T) {
 	}
 
 	for _, u := range refused {
-		conn, errs := grantedConnection(t, uri, u.seed)
+		conn, errs := censusGrantedConnection(t, uri, u.seed)
 		for _, subject := range censusSubjects {
 			if u.name == "Measure" && slices.Contains(measureCensusReads, subject) {
 				continue
@@ -228,7 +228,7 @@ func TestTheCensusCheckpointGrantAllowsItsStoreButNoSessionWrite(t *testing.T) {
 			require.NoError(t, conn.Flush())
 			requirePublishRefused(t, errs, subject)
 		}
-		opening, _ := grantedConnection(t, uri, u.seed)
+		opening, _ := censusGrantedConnection(t, uri, u.seed)
 		store, err := censusstate.New(opening, censusstate.WithLogger(quiet), censusstate.WithOpenWait(500*time.Millisecond), censusstate.WithServeWait(500*time.Millisecond))
 		require.NoError(t, err)
 		store.Open(testwait.Context(t))
