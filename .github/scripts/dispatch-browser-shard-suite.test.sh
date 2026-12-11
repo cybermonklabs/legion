@@ -99,10 +99,15 @@ case "$1" in
           fi
           ;;
         'fs.mkdir '*)
-          if [ "$MODE" = signal-preparation ]; then
+          if [ "$MODE" = signal-preparation ] || [ "$MODE" = preparation-timeout ]; then
             echo "$$" > "$CONTROL/preparation.pid"
+            "$REAL_TIMEOUT" 300 sleep 300 & nested=$!
+            echo "$nested" > "$CONTROL/nested.pid"
+            while ! kill -0 -- "-$nested" 2>/dev/null; do sleep 0.01; done
+            echo 'preparation diagnostic' >> "$RUNNER_TEMP/weed.log"
             : > "$CONTROL/preparation.ready"
-            exec sleep 300
+            : > "$CONTROL/readiness.ready"
+            wait "$nested"
           fi
           printf 'procesing name:"%s"\n' "${command##*/}" >> "$RUNNER_TEMP/weed.log"
           ;;
@@ -141,15 +146,6 @@ STANDIN
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$CONTROL/timeouts"
-if [ "$MODE" = launch-preparation ] && [ "${2:-}" = 180s ]; then
-  echo "$$" > "$CONTROL/launch.pid"
-  : > "$CONTROL/launch.ready"
-  exec sleep 300
-fi
-if [ "$MODE" = preparation-timeout ] && [ "${2:-}" = 180s ]; then
-  while [ ! -f "$CONTROL/store.ready" ]; do sleep 0.01; done
-  exit 124
-fi
 exec "$REAL_TIMEOUT" "$@"
 STANDIN
   cat > "$dir/bin/setsid" <<'STANDIN'
@@ -201,12 +197,27 @@ esac
 STANDIN
   # As in gh-read.test.sh, advance a stand-in clock at sleep rather than wait out a
   # real deadline. SECONDS is a shell variable, so this sleep must run in the wrapper.
-  # Only the wrapper's clock changes; the owned store remains a real process.
+  # Only the wrapper's clock changes; its owned processes remain real.
   cat > "$dir/clock.sh" <<'STANDIN'
+if [ "$MODE" = launch-preparation ] && [[ $0 == */dispatch-browser-wait-for-store.sh ]]; then
+  echo "$$" > "$CONTROL/launch.pid"
+  : > "$CONTROL/launch.ready"
+  exec sleep 300
+fi
 if [ -f "$CONTROL/wrapper.pid" ] && [ "$BASHPID" = "$(cat "$CONTROL/wrapper.pid")" ]; then
   unset SECONDS
   SECONDS=0
   sleep() {
+    if [ "$MODE" = preparation-timeout ] && [ ! -f "$CONTROL/readiness.deadline" ]; then
+      if [ -f "$CONTROL/readiness.ready" ] && [ -f "$CONTROL/readiness.advance" ]; then
+        SECONDS=181
+        printf '%s\n' "$SECONDS" > "$CONTROL/readiness.clock"
+        : > "$CONTROL/readiness.deadline"
+      else
+        command sleep "$@"
+      fi
+      return
+    fi
     if [ ! -f "$CONTROL/store.stopping" ]; then
       command sleep "$@"
       return
@@ -232,7 +243,9 @@ start_suite() {
   local dir=$1 mode=$2 lane=$3
   local legacy_env=() clock_env=()
   [ "$lane" != full ] || legacy_env=(DISPATCH_E2E_LEGACY_WEB_DIST="$dir/legacy")
-  case "$mode" in store-delayed* | store-stubborn*) clock_env=(BASH_ENV="$dir/clock.sh") ;; esac
+  case "$mode" in
+    preparation-timeout | launch-preparation | store-delayed* | store-stubborn*) clock_env=(BASH_ENV="$dir/clock.sh") ;;
+  esac
   (
     cd "$dir/repo/packages/dispatch"
     exec env -u DISPATCH_E2E_LEGACY_WEB_DIST --default-signal=INT,QUIT \
@@ -293,20 +306,19 @@ for lane in full pull-request references; do
     "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collection=dispatch-e2e-objects\nstatus=0')")"
   check 'uses the exact lane bucket' "$(is "$(cat "$dir/control/bucket")" "$bucket")"
   check 'probes that same bucket' "$(contains "$(cat "$dir/control/s3.calls")" "PUT http://127.0.0.1:18333/$bucket/readiness")"
-  check 'bounds readiness' "$(contains "$(cat "$dir/control/timeouts")" '--kill-after=5s 180s')"
   check 'bounds the final check' "$(contains "$(cat "$dir/control/timeouts")" '--kill-after=5s 120s')"
   check 'retains four workers and six shards' "$(contains "$(cat "$dir/control/browser.args")" '--shard=1/6 --workers 4')"
   check 'retains the volume and Raft settings' "$(contains "$(cat "$dir/control/store.args")" '-volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 -master.raftHashicorp -master.raftBootstrap')"
   check 'checks both readiness and completed-suite storage' "$(is "$(grep -c '^collection.list$' "$dir/control/store.commands")" 3)"
 done
 
-for mode in suite-failure growth failed-growth prepare-failure readiness-failure preparation-timeout dead-store store-dies; do
+for mode in suite-failure growth failed-growth prepare-failure readiness-failure dead-store store-dies; do
   echo "case: $mode fails without losing the original status or diagnostic log"
   dir=$(fixture "$mode")
   start_suite "$dir" "$mode" full
   finish_suite "$dir"
   expected=1
-  case "$mode" in suite-failure | failed-growth) expected=42 ;; preparation-timeout) expected=124 ;; esac
+  case "$mode" in suite-failure | failed-growth) expected=42 ;; esac
   check 'returns the expected failure' "$(is "$status" "$expected")"
   check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
   check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
@@ -319,11 +331,33 @@ for mode in suite-failure growth failed-growth prepare-failure readiness-failure
       ;;
     prepare-failure) check 'the real preparation rejects the missing rule' "$(contains "$out" 'the filer holds no rule')" ;;
     readiness-failure) check 'names the unanswered readiness request' "$(contains "$out" 'did not answer within 15 s')" ;;
-    preparation-timeout) check 'names the preparation bound' "$(contains "$out" '124 is the 180 s bound')" ;;
     dead-store) check 'refuses an unrelated responding endpoint' "$(contains "$out" 'stopped before readiness')" ;;
     store-dies) check 'refuses a store that died during the suite' "$(contains "$out" 'file store stopped during the browser run')" ;;
   esac
 done
+
+echo 'case: the 180 s readiness deadline stops preparation and its nested timeout group'
+dir=$(fixture readiness-deadline)
+start_suite "$dir" preparation-timeout full
+await_file "$dir/control/readiness.ready"
+await_file "$dir/control/sampler.pid"
+check 'reaches real in-flight preparation' "$(is "$(stopped "$dir/control/preparation.pid")" false)"
+check 'starts the real nested timeout descendant' "$(is "$(stopped "$dir/control/nested.pid")" false)"
+check 'the nested timeout leads its own process group' \
+  "$(is "$(proc_group "$(cat "$dir/control/nested.pid")")" "$(cat "$dir/control/nested.pid")")"
+: > "$dir/control/readiness.advance"
+finish_suite "$dir"
+check 'advances the wrapper clock past 180 s' "$(is "$(cat "$dir/control/readiness.clock")" 181)"
+check 'returns the readiness deadline status without the watchdog' "$(is "$status" 124)"
+check 'names the readiness deadline' "$(contains "$out" '124 is the 180 s bound')"
+check 'stops in-flight preparation at the deadline' "$(stopped "$dir/control/preparation.pid")"
+check 'stops the nested timeout descendant at the deadline' "$(stopped "$dir/control/nested.pid")"
+check 'stops its owned store at the deadline' "$(stopped "$dir/control/store.pid")"
+check 'stops its sampler at the deadline' "$(stopped "$dir/control/sampler.pid")"
+check 'keeps preparation diagnostics after the deadline' \
+  "$(contains "$(cat "$dir/outputs/dispatch-e2e-record/weed.log")" 'preparation diagnostic')"
+check 'keeps sampler diagnostics after the deadline' \
+  "$([ -s "$dir/outputs/dispatch-e2e-record/memory-samples.txt" ] && [ -s "$dir/outputs/dispatch-e2e-record/cpu-samples.txt" ] && echo true || echo false)"
 
 for phase in browser preparation; do
   for signal in TERM HUP INT; do
@@ -355,15 +389,16 @@ for phase in browser preparation; do
       check 'allows graceful browser teardown' "$(contains "$out" browser-interrupted)"
     else
       check 'stops in-flight preparation' "$(stopped "$dir/control/preparation.pid")"
+      check 'stops the nested timeout descendant' "$(stopped "$dir/control/nested.pid")"
     fi
     check 'keeps signal diagnostics in test outputs' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
   done
 done
 
-# These stand-ins stop before setsid/timeout can establish their groups. A group-only kill
-# misses the direct child and strands wait; the outer watchdog makes that regression finite.
+# These stand-ins stop before the browser or sampler establishes its group, or as
+# readiness starts. The outer watchdog makes a missed direct child finite.
 for phase in browser preparation sampler; do
-  echo "case: TERM at the $phase launch boundary stops the child before its group exists"
+  echo "case: TERM at the $phase launch boundary stops the owned direct child"
   dir=$(fixture "launch-$phase")
   start_suite "$dir" "launch-$phase" full
   await_file "$dir/control/launch.ready"

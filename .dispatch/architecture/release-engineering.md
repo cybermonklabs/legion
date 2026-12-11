@@ -58,7 +58,10 @@ The existing merge and merge-references row consumer refuses missing or empty le
 
 The shard targets declare Bun, the exact checkout install and PostgreSQL clients with `bazel/tools/defs.bzl`'s `tool_attributes`; their workflow flags select `//bazel/tools:with_tools`.
 The image's PostgreSQL 18 server, pgvector and pg_textsearch remain the existing harness's server provider.
-Before Bazel runs, the workflow prepares the pinned historical dashboard with `ensureLegacyPre6421WebDist` and hashes the actual supplied executables, executable modes, dashboard, contracts, generated API/OpenAPI files and historical dashboard.
+`jobs.shard` sets up Bazel and runs `bazel run --config=ci //bazel/tools:publish_bun_checkout` before it generates the API types and builds contracts; that step publishes into the checkout the same `@bun_checkout` archive that `//bazel/tools:with_tools` verifies.
+The publisher never overwrites or repairs an existing member; on a checkout that already holds some members, it may publish the missing ones before verification refuses the mismatched existing install.
+`jobs.dashboard` prepares the pinned historical dashboard once for `full` with `ensureLegacyPre6421WebDist`, and each `full` shard downloads that copy.
+Before the browser tests run, the shard job hashes the actual supplied executables, executable modes, dashboard, contracts, generated API/OpenAPI files and, for `full`, the historical dashboard.
 It uses the shared `runtime_inputs.py` byte readers and canonical encoding, and passes these browser-specific values to the shared `service-images` and `service-settings` inputs.
 The direct-by-name route calls that same shared runtime writer.
 

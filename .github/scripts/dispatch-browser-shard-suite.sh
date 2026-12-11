@@ -79,8 +79,8 @@ readiness=
 browser=
 reporter=
 
-# A signal can arrive before setsid or timeout creates the owned group. In that case signal
-# its direct child, too, and track both identities until the grace period ends before reaping.
+# A signal can arrive before setsid creates the owned group. In that case signal its
+# direct child, too, and track both identities until the grace period ends before reaping.
 stop_owned_group() {
   local pid=$1 signal=$2 grace=$3 label=$4 deadline
   kill -"$signal" -- "-$pid" 2>/dev/null || kill -"$signal" "$pid" 2>/dev/null || true
@@ -294,9 +294,17 @@ store_start=$(proc_start "$store")
 printf '%s %s\n' "$store" "${store_start:-gone}" > "$RUNNER_TEMP/weed.pid.tmp"
 mv -f "$RUNNER_TEMP/weed.pid.tmp" "$RUNNER_TEMP/weed.pid"
 ready_status=0
-(cd "$GITHUB_WORKSPACE" && exec timeout --kill-after=5s 180s "$scripts/dispatch-browser-wait-for-store.sh" "$store") &
+(cd "$GITHUB_WORKSPACE" && exec "$scripts/dispatch-browser-wait-for-store.sh" "$store") &
 readiness=$!
-wait "$readiness" || ready_status=$?
+ready_deadline=$((SECONDS + 180))
+while [ -n "$(proc_start "$readiness")" ] && [ "$SECONDS" -lt "$ready_deadline" ]; do sleep 0.1; done
+if [ -n "$(proc_start "$readiness")" ]; then
+  ready_status=124
+  stop_tree "$readiness" || true
+  wait "$readiness" 2>/dev/null || true
+else
+  wait "$readiness" || ready_status=$?
+fi
 readiness=
 if [ "$ready_status" -ne 0 ]; then
   echo "::error::the target's file-store readiness failed (exit $ready_status; 124 is the 180 s bound)"

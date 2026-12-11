@@ -106,7 +106,7 @@ jobs:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/web/dist
           if-no-files-found: error
-      - name: Prepare the pinned historical dashboard once for the full lane
+      - name: Prepare the historical dashboard
         if: inputs.lane == 'full'
         id: legacy-dashboard
         working-directory: packages/dispatch
@@ -200,7 +200,17 @@ jobs:
       - name: Make the downloaded binaries executable
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - &setup_bazel
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ inputs.job }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      - name: Publish the declared Bun checkout install
+        run: bazel run --config=ci //bazel/tools:publish_bun_checkout
       # visual-guard.e2e.ts reads the OpenAPI document assembled from the committed entries.
       # The job's sum counts it at its measured maximum, 2 s.
       - name: Generate Dispatch API types
@@ -232,79 +242,69 @@ jobs:
           fi
           mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - &setup_bazel
-        name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#shard-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
-      - name: Download the full lane's pinned historical dashboard
+      - name: Download the historical dashboard
         if: inputs.lane == 'full'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         timeout-minutes: 2
         with:
           name: ${{ inputs.job }}-legacy-dashboard
           path: packages/dispatch/out/dispatch-e2e-legacy-dashboard
-      - name: Declare the supplied historical dashboard path
+      - name: Declare the historical dashboard path
         if: inputs.lane == 'full'
         run: echo "DISPATCH_E2E_LEGACY_WEB_DIST=$GITHUB_WORKSPACE/packages/dispatch/out/dispatch-e2e-legacy-dashboard/web" >> "$GITHUB_ENV"
-      - name: Declare the prepared browser inputs through the shared runtime contract
+      - name: Declare the browser runtime inputs
         id: browser-inputs
         env:
-          CONNECTIONS: ${{ needs.binaries.outputs.connections }}
+          CONNECTIONS: &connections ${{ needs.binaries.outputs.connections }}
         run: python3 .github/scripts/dispatch-browser-runtime-inputs.py "${{ inputs.lane }}"
-      - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+      - name: &browser_step Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#shard-browser-budget
         timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 68 || 34 }}
-        uses: ./.github/actions/bazel-test
+        uses: &bazel_test ./.github/actions/bazel-test
         # why: .github/ci-notes/dispatch-browser.md#file-store-environment
-        env:
-          DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
+        env: &pg_connections
+          DISPATCH_E2E_PG_CONNECTIONS: *connections
         with:
-          workflow: ${{ job.workflow_file_path }}
-          job: ${{ inputs.job }}
-          changes: ${{ inputs.ci-ok-changes }}
+          workflow: &workflow ${{ job.workflow_file_path }}
+          job: &job ${{ inputs.job }}
+          changes: &changes ${{ inputs.ci-ok-changes }}
           unit: shard
-          leg: ${{ matrix.shard }}
-          service-images: ${{ steps.browser-inputs.outputs.images }}
-          service-settings: ${{ steps.browser-inputs.outputs.settings }}
-          daily-compare: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
-          daily-suite: dispatch-browser
+          leg: &leg ${{ matrix.shard }}
+          service-images: &images ${{ steps.browser-inputs.outputs.images }}
+          service-settings: &settings ${{ steps.browser-inputs.outputs.settings }}
+          daily-compare: &daily ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+          daily-suite: &daily_suite dispatch-browser
           daily-targets: ${{ env.BAZEL_TARGETS }}
           flags: >-
             --run_under=//bazel/tools:with_tools --test_env=DISPATCH_E2E_LEGACY_WEB_DIST
             --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
             --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
             --remote_download_outputs=all
-      - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+      - name: *browser_step
         if: inputs.ci-ok-changes != '' && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null
         # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
         timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 28 || 14 }}
-        uses: ./.github/actions/bazel-test
+        uses: *bazel_test
         # why: .github/ci-notes/dispatch-browser.md#file-store-environment
-        env:
-          DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
+        env: *pg_connections
         with:
-          workflow: ${{ job.workflow_file_path }}
-          job: ${{ inputs.job }}
-          changes: ${{ inputs.ci-ok-changes }}
+          workflow: *workflow
+          job: *job
+          changes: *changes
           unit: shard
-          leg: ${{ matrix.shard }}
-          service-images: ${{ steps.browser-inputs.outputs.images }}
-          service-settings: ${{ steps.browser-inputs.outputs.settings }}
-          daily-compare: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
-          daily-suite: dispatch-browser
+          leg: *leg
+          service-images: *images
+          service-settings: *settings
+          daily-compare: *daily
+          daily-suite: *daily_suite
           daily-targets: ${{ env.BAZEL_TARGETS_2 }}
-          flags: >-
+          flags: &pr_flags >-
             --run_under=//bazel/tools:with_tools
             --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
             --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
@@ -314,27 +314,27 @@ jobs:
         timeout-minutes: 34
         shell: bash
         env:
-          DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
-          SERVICE_IMAGES_JSON: ${{ steps.browser-inputs.outputs.images }}
-          SERVICE_SETTINGS_JSON: ${{ steps.browser-inputs.outputs.settings }}
+          DISPATCH_E2E_PG_CONNECTIONS: *connections
+          SERVICE_IMAGES_JSON: *images
+          SERVICE_SETTINGS_JSON: *settings
         run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}" "${{ inputs.lane }}"
-      - name: Restore the shard's reports and record from Bazel test outputs
-        if: always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
+      - name: Restore the shard's test outputs
+        if: &shard_ran always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
         run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" "${{ inputs.lane }}" "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-shard-${{ matrix.shard }}/bep.json"
       # why: .github/ci-notes/dispatch-browser.md#shard-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
+        if: *shard_ran
         with:
           name: ${{ inputs.job }}-blob-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
+        if: *shard_ran
         with:
           name: ${{ inputs.job }}-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dispatch-e2e-record
       # why: .github/ci-notes/dispatch-browser.md#shard-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
+        if: *shard_ran
         with:
           name: ${{ inputs.job }}-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/test-results
@@ -343,43 +343,38 @@ jobs:
       - name: Browser-test the reference rows (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         id: references
         if: ${{ !cancelled() && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null }}
-        continue-on-error: ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/main') }}
+        continue-on-error: &not_daily ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/main') }}
         timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 6 || 3 }}
-        uses: ./.github/actions/bazel-test
-        env:
-          DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
+        uses: *bazel_test
+        env: *pg_connections
         with:
-          workflow: ${{ job.workflow_file_path }}
-          job: ${{ inputs.job }}
-          changes: ${{ inputs.ci-ok-changes }}
+          workflow: *workflow
+          job: *job
+          changes: *changes
           unit: references
-          leg: ${{ matrix.shard }}
-          service-images: ${{ steps.browser-inputs.outputs.images }}
-          service-settings: ${{ steps.browser-inputs.outputs.settings }}
-          daily-compare: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
-          daily-suite: dispatch-browser
+          leg: *leg
+          service-images: *images
+          service-settings: *settings
+          daily-compare: *daily
+          daily-suite: *daily_suite
           daily-targets: ${{ env.BAZEL_TARGETS_3 }}
-          flags: >-
-            --run_under=//bazel/tools:with_tools
-            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
-            --remote_download_outputs=all
-      - name: Restore the reference rows' reports and record from Bazel test outputs
-        if: always() && steps.references.outcome != 'skipped'
-        continue-on-error: ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/main') }}
+          flags: *pr_flags
+      - name: Restore the reference rows' test outputs
+        if: &references_ran always() && steps.references.outcome != 'skipped'
+        continue-on-error: *not_daily
         run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" references "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-references-${{ matrix.shard }}/bep.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always() && steps.references.outcome != 'skipped'
+        if: *references_ran
         with:
           name: ${{ inputs.job }}-references-blob-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always() && steps.references.outcome != 'skipped'
+        if: *references_ran
         with:
           name: ${{ inputs.job }}-references-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dispatch-e2e-record
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always() && steps.references.outcome != 'skipped'
+        if: *references_ran
         with:
           name: ${{ inputs.job }}-references-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/test-results
@@ -1120,7 +1115,7 @@ jobs:
     if: ${{ !cancelled() && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5 # 240 + 37 = 277 s -> 5 min.
-    continue-on-error: true
+    continue-on-error: *not_daily
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait
     steps:

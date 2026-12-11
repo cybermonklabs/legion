@@ -595,6 +595,8 @@ job_steps_test(
         "//.github/scripts:fetch-main-history.sh",
         # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
+        # The shard job's step "Publish the declared Bun checkout install".
+        "//bazel/tools:all_files",
         "//packages/contracts:api_documents",
         "//packages/dispatch:e2e/legacy-web-dist.ts",
         # The multiprocess job's step "Find the retention pair the roll rows need".
@@ -633,6 +635,8 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-verdict.sh",
         # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
+        # The shard job's step "Publish the declared Bun checkout install".
+        "//bazel/tools:all_files",
         "//packages/contracts:api_documents",
         "//packages/dispatch:e2e/legacy-web-dist.ts",
         "//packages/envoy:go.mod",

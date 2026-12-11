@@ -220,7 +220,7 @@ The first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, ha
 `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast jobs Bazel reaches, and the merge queue runs each reached job against the queue's base.
 The jobs that run on pull requests but never in the merge queue are `dispatch-browser-pr`, `changelog-fragments` and `bazel-disk-superseded` (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
-`dispatch-browser-pr` also runs on scheduled main for its daily target pairs; `worker-image` runs in the queue alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
+`dispatch-browser-pr` also runs on scheduled main; `worker-image` runs in the queue alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 `ci-ok` fails when `changes` failed or reported `selector_failed=true`, or when a job `changes` selected did not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
@@ -953,12 +953,9 @@ ci-ok judges each job by one of four classes, and no list beside the jobs names 
 job's own `if:` says which (.github/scripts/ci-ok-classes.jq). A job CI_OK_EXEMPT does not
 name is selected by the one output of `changes` its `if:` tests for 'true', only where the run
 selects as a pull request when its `if:` also holds `needs.changes.outputs.pull_request == 'true'` (#a-dispatch-that-selects-as-a-pull-request).
-The grouped alternative `(needs.changes.outputs.pull_request == 'true' || github.event_name == 'schedule')` also admits scheduled runs.
-The classifier records those jobs in `pull_request_on_schedule`, and the verdict step and early report pass that exception as `PULL_REQUEST_ON_SCHEDULE`.
-On schedule, ci-ok requires their selected callers to succeed: skipped, failed, cancelled or absent callers fail the verdict.
-This exception admits no merge group, plain dispatch or pull-request-review run.
-A job whose `if:` tests no output runs on every change.
-A job whose `if:` also holds `github.event_name == 'merge_group'` is
+The grouped alternative `(needs.changes.outputs.pull_request == 'true' || github.event_name == 'schedule')` is recorded in `pull_request_on_schedule`.
+The verdict step and early report pass that scheduled-run exception as `PULL_REQUEST_ON_SCHEDULE`.
+A job whose `if:` tests no output runs on every change. A job whose `if:` also holds `github.event_name == 'merge_group'` is
 selected on a merge group only, which no other run, a dispatch that selects as a pull request among
 them, judges as one (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 A test that an output is not 'true' counts as a test of that output:
@@ -2752,13 +2749,11 @@ They run in the shard legs of dispatch-browser-pr, after that lane's own rows, o
 one binaries job, one dashboard job and six runners serve both selections. The second selection is a Playwright run of its
 own, so its rows, its row lists and its blob report stay apart from the lane's. Its Bazel unit is
 `dispatch-browser-pr/references`, whose leg `<n>` runs `e2e_references_shard_<n>` in a step that
-follows the lane's own uploads.
-Each target owns a fresh runtime directory, file-store process and four stacks, so the reference target reads none of the primary target's live store or logs.
-Its artifacts carry `references` after the caller's id
+follows the lane's own uploads; its artifacts carry `references` after the caller's id
 (`dispatch-browser-pr-references-blob-shard-<n>-<attempt>` and the like), which the lane's merge job's
-pattern `dispatch-browser-pr-blob-*` matches none of.
-The reference stacks keep their existing bucket names, `dispatch-e2e-files-references-worker-<n>`, in their own store (packages/dispatch/e2e/harness-pool.ts).
-The four-stack startup measurement was 13 to 17 s on a leg.
+pattern `dispatch-browser-pr-blob-*` matches none of; and its stacks make their buckets under their
+own prefix (`dispatch-e2e-files-references-worker-<n>`) (packages/dispatch/e2e/harness-pool.ts).
+The run starts its own four stacks, which took 13 to 17 s on a leg.
 
 What it costs: as a step of the pull-request legs, 64 to 92 s a leg over 18 legs (p90 90 s; 502 s
 in all in one run), with the merge job of their own below.
@@ -2776,10 +2771,6 @@ rows to no check that gates. A red here does not block a merge: it is a reading 
 the reviewer of the pull request. What gates these rows is the merge queue: every merge group whose
 change reaches them runs the dispatch-browser job on the full lane, whose shard targets read the
 same `:e2e_data` and which holds every one of them, and ci-ok needs that job.
-Scheduled main also runs `dispatch-browser-pr`, alongside the full caller, to give all eighteen shard targets their own matching daily pairs.
-Reference execution and output-restoration failures are not ignored on that scheduled guard.
-The caller admits the daily run by its `schedule` event, as the other scheduled ci.yaml jobs do: GitHub starts that event only on the default branch, main.
-It does not compare `github.ref` to a branch in an Actions expression, whose equality ignores case; the changes job's shell-derived `ref_is_main` remains the exact-ref convention where a caller must distinguish dispatched refs.
 
 Which changes start them. The unit's targets read what the lane's own do: every lane's shard
 targets name `:e2e_data` (packages/dispatch/BUILD.bazel), and `bazel query 'deps(//packages/dispatch:e2e_references_shard_1)
@@ -2788,23 +2779,18 @@ else, as the same query the other way round does. So the first job reaches both 
 same changes, and no change starts the reference rows without the pull-request lane: they have no
 output in `changes`, no job in this file, no class of ci-ok's and no list of paths of their own,
 which would be a selector the router does not have. A list of the files they read is their data,
-which Bazel holds to the sources (`packages/dispatch/web/src/features/refs/surface-lists.test.ts`
-holds each covered writing box's file to it, and the spec files the arm names to files that exist).
+which Bazel holds to the sources.
 
 Ordinary changes run the pull-request lane apart from the full lane: the merge queue's full lane holds these rows already, and a pull request that selects the full lane
 (`lane:dispatch_browser`) runs it in place of the pull-request lane
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane), whose `chromium` project
 holds every one of them.
-Scheduled main runs both callers for the daily comparison.
+Scheduled main runs both callers.
 
 Budget. On ordinary runs both lanes share the shard job's 56-minute ceiling: the full lane's browser step carries 34, and
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
 (.github/ci-notes/dispatch-browser.md#bazel-budgets has the sum).
-The historical full-lane sum was 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's was 39 minutes 26 seconds.
-Those figures predate target-owned store preparation and cleanup inside the browser step and the full lane's separate historical-artifact download, which has a 120 s bound.
-Scheduled main doubles the browser step guards to 68, 28 and 6 minutes; the full shard job allows 90 minutes and the pull-request shard job keeps 56.
-These guards are not new runtime measurements.
 `merge-references` carries `timeout-minutes: 5`.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
