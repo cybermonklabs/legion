@@ -342,16 +342,18 @@ func TestEachLossEndsItsBackendItsOwnWay(t *testing.T) {
 		if _, err := tx.Exec(ctx, "select set_config('idle_in_transaction_session_timeout', '"+row.bound+"', true)"); err != nil {
 			t.Fatal(err)
 		}
+		// The idle bound runs from the backend's last answer, the declare's, as the lost marker never
+		// runs: the clock starts before the declare is sent.
+		idleFrom := time.Now()
 		if _, err := tx.Exec(ctx, "declare relay_l_"+row.name+" scroll cursor for select repeat('y', 1000000) from generate_series(1, 64)"); err != nil {
 			t.Fatal(err)
 		}
-		lost := time.Now()
 		if _, err := tx.Exec(ctx, marker); err == nil {
 			t.Fatalf("%s: the statement whose client was lost answered", row.name)
 		}
 		stop()
 		gone := testwait.Until(t, row.name+": the backend of the lost client to end", func() (time.Duration, bool) {
-			return time.Since(lost), backendGone(t, ctx, admin, pid)
+			return time.Since(idleFrom), backendGone(t, ctx, admin, pid)
 		})
 		switch row.loss {
 		case LoseSilently:
