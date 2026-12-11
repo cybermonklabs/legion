@@ -8,8 +8,12 @@ import (
 
 // Memory is an in-process Source. The e2e harness runs Dispatch with NATS disabled, so a browser
 // test of the conversation view has no bus to take frames from; a test hook publishes into this
-// instead. It is mounted only where Deps.TestHooksEnabled is set, and it holds a session's
-// frames no longer than the session's viewers are attached.
+// instead. It is mounted only where Deps.TestHooksEnabled is set. It keeps no published frame: a
+// frame reaches the viewers attached when it is published, and no other. What a test seeds for a
+// session (its replay, its history pages, whether it responds, its interrupt answer) and what
+// Memory counts for it (its watches and the turns asked to stop) last until Reset, which the
+// quiesce hook runs on each reset of the harness between browser tests. A viewer stays attached
+// until its view ends, through a Reset too.
 type Memory struct {
 	mu            sync.Mutex
 	next          int
@@ -90,11 +94,22 @@ func (m *Memory) SetHistory(sessionID, before string, frame Frame) {
 	m.history[key] = frame
 }
 
-// ResetHistory removes all fixture history between browser tests.
-func (m *Memory) ResetHistory() {
+// Reset forgets what every test seeded and what Memory counted, so each session answers as one
+// that no test seeded: Replay, History and Interrupt answer ErrNoResponder, and Watches and
+// Interrupts read nothing. The e2e suite reuses fixed session ids, so without it a test that seeds
+// no replay for a session an earlier test seeded would read the earlier test's transcript.
+//
+// The viewers stay, and so does next: an attached view still receives what is published to its
+// session, and its unsubscribe deletes the id it was given, which a later Subscribe must not take.
+func (m *Memory) Reset() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	clear(m.replay)
 	clear(m.history)
+	clear(m.responder)
+	clear(m.interrupt)
+	clear(m.interruptSeen)
+	clear(m.watchSeen)
 }
 
 func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID string) (Frame, error) {
