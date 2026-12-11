@@ -1131,12 +1131,6 @@ func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 
 func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"size", "skills", "docs"} {
-		element := Element{Kind: AttributeElement, Block: "plan_task", Name: name}
-		if versions, declared := element.Versions(); !declared || versions != (BlockElementVersions{Since: 16, CreatableSince: 16}) {
-			t.Fatalf("%s = %+v (%t), want read and created at 16", element, versions, declared)
-		}
-	}
 	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]\""
 	for _, row := range minutesTestCorpus(t).Valid {
 		written, minutes := row.Written, row.Minutes

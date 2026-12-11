@@ -298,11 +298,11 @@ function parseAttribute(
 type TypedAttributeValue = string | boolean | number | readonly string[] | null | undefined;
 
 /**
- * The manifest version from which an attribute added with no default holds null where a block
- * names none (`writtenDefault`). The two attributes added before it with no default, plan_task's
- * `steps` (5) and check's `ci_check` (4), are still written as unset keys, as the documents stored
- * then and the fixtures frozen from them hold them; every build a deployment can roll back to
- * reads both.
+ * An attribute with no default introduced below this manifest version keeps its
+ * unset key (`writtenDefault`). One introduced at this version or later holds null
+ * when absent. y-prosemirror omits null attributes from new Yjs elements, so older
+ * readers receive no unknown keys. An older reader rejects an unknown attribute
+ * even when its key has no value.
  */
 const absentAsNullSince = 6;
 

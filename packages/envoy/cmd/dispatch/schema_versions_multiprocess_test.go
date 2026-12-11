@@ -118,7 +118,7 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, taskMetadataWriter); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []int{20261201193844, 20261203111020} {
+	for _, version := range []int{versionFifteenTypeMigration, askWaitsOnPersonMigration} {
 		text, err := store.MigrationText(version)
 		if err != nil {
 			t.Fatal(err)
