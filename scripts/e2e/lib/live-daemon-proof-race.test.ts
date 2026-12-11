@@ -14,11 +14,17 @@ host.describe("the live daemon driver", () => {
     const dir = scratch();
     writeFileSync(join(dir, "go"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n", { mode: 0o755 });
     const run = (race: boolean) => {
-      const result = Bun.spawnSync(["bash", "-c", `set -euo pipefail\nroot=/checkout\n${build}\nbuild_daemon_driver /driver`], {
-        env: { PATH: `${dir}:${process.env.PATH ?? ""}`, ...(race ? { LEGION_E2E_RACE: "1" } : {}) },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
+      const result = Bun.spawnSync(
+        ["bash", "-c", `set -euo pipefail\nroot=/checkout\n${build}\nbuild_daemon_driver /driver`],
+        {
+          env: {
+            PATH: `${dir}:${process.env.PATH ?? ""}`,
+            ...(race ? { LEGION_E2E_RACE: "1" } : {}),
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
       expect(result.exitCode).toBe(0);
       expect(result.stderr.toString()).toBe("");
       return result.stdout.toString().trim().split("\n");
