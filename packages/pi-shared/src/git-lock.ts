@@ -1,17 +1,57 @@
 import { lstat } from "node:fs/promises";
 
-/** Fixed text around lock paths in jj's git backend (gitoxide) and git's lockfile API.
- * Paths are unescaped and may contain quotes, line breaks, or the opening text. Scan the whole
- * output to the first closing at least one character after each opening, then try the full capture
- * before suffixes after nested openings. The first path whose lstat succeeds supplies the note and
- * its age. Stop when no closing remains so the report scan stays linear. The daemon's
- * gitLockReports and StaleGitLockNote (packages/daemon/internal/workspace/jjgit.go) use the same
- * algorithm. */
 type LockReport = readonly [opening: string, closing: string];
+/** Fixed text around lock paths in jj's git backend (gitoxide) and git's lockfile API. */
 const GIT_LOCK_REPORTS: readonly LockReport[] = [
   ["The lockfile at '", "' might need manual deletion"],
   ["Unable to create '", "': File exists"],
 ];
+
+/** Linux's PATH_MAX includes the terminating NUL byte. */
+const LOCK_PATH_LIMIT = 4096;
+
+/**
+ * Scan the whole output for report's captures, in order.
+ * Paths are unescaped and may contain quotes, line breaks, or the opening text.
+ * Each capture ends at the first closing after at least one byte of path text.
+ * Stop when no closing remains, rather than scanning the same tail for each nested opening.
+ * The daemon's lockPaths (packages/daemon/internal/workspace/jjgit.go) uses the same algorithm.
+ */
+export function lockPaths(output: string, [opening, closing]: LockReport): string[] {
+  const paths: string[] = [];
+  for (let from = 0; ; ) {
+    const start = output.indexOf(opening, from);
+    if (start < 0) break;
+    const captureStart = start + opening.length;
+    const end = output.indexOf(closing, captureStart + 1);
+    if (end < 0) break;
+    paths.push(output.slice(captureStart, end));
+    from = end + closing.length;
+  }
+  return paths;
+}
+
+/**
+ * Return the capture, then each suffix after a nested opening, from left to right.
+ * Trying the capture first preserves paths that hold the opening.
+ * A suffix after a nested opening handles a cut-off opening before another report.
+ * Skip empty candidates and candidates of at least 4096 UTF-8 bytes before returning or hashing them.
+ * For capture length L, candidate bytes total at most about L * (4095 / (2 * opening.length) + 1).
+ */
+export function lockCandidates(capture: string, opening: string): string[] {
+  const candidates: string[] = [];
+  for (let pos = 0; pos < capture.length; ) {
+    // UTF-16 length rejects oversized candidates before slicing. UTF-8 may need more bytes.
+    if (capture.length - pos < LOCK_PATH_LIMIT) {
+      const candidate = capture.slice(pos);
+      if (Buffer.byteLength(candidate, "utf8") < LOCK_PATH_LIMIT) candidates.push(candidate);
+    }
+    const idx = capture.indexOf(opening, pos);
+    if (idx < 0) break;
+    pos = idx + opening.length;
+  }
+  return candidates;
+}
 
 /** `ms` as Go prints a time.Duration rounded to the second: `31m4s`, `2h0m5s`, `45s`. */
 function age(ms: number): string {
@@ -42,18 +82,9 @@ function age(ms: number): string {
 export async function staleGitLockNote(output: string, now = Date.now()): Promise<string> {
   const seen = new Set<string>();
   const notes: string[] = [];
-  for (const [opening, closing] of GIT_LOCK_REPORTS) {
-    for (let from = 0; ; ) {
-      const start = output.indexOf(opening, from);
-      if (start < 0) break;
-      const captureStart = start + opening.length;
-      const end = output.indexOf(closing, captureStart + 1);
-      if (end < 0) break;
-      const capture = output.slice(captureStart, end);
-      from = end + closing.length;
-
-      let candidate = capture;
-      for (let pos = 0; candidate !== ""; ) {
+  for (const report of GIT_LOCK_REPORTS) {
+    for (const capture of lockPaths(output, report)) {
+      for (const candidate of lockCandidates(capture, report[0])) {
         if (seen.has(candidate)) break;
         const info = await lstat(candidate).catch(() => undefined);
         if (info !== undefined) {
@@ -63,10 +94,6 @@ export async function staleGitLockNote(output: string, now = Date.now()): Promis
           );
           break;
         }
-        const idx = capture.indexOf(opening, pos);
-        if (idx < 0) break;
-        pos = idx + opening.length;
-        candidate = capture.slice(pos);
       }
     }
   }

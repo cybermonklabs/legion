@@ -95,18 +95,66 @@ func RunCommand(ctx context.Context, start procgroup.Starter, budget time.Durati
 	return "", fmt.Errorf("Command failed (exit %d): %s\n%s", cmd.ProcessState.ExitCode(), command, report)
 }
 
+type lockReport struct {
+	opening, closing string
+}
+
 // gitLockReports are the fixed text around lock paths in jj's git backend (gitoxide) and git's
-// lockfile API. Paths are unescaped and may contain quotes, line breaks, or the opening text.
-// Scan the whole output to the first closing at least one character after each opening, then try
-// the full capture before suffixes after nested openings. The first path whose Lstat succeeds
-// supplies the note and its age. Stop when no closing remains so the report scan stays linear.
-// packages/pi-shared/src/git-lock.ts uses the same algorithm.
-var gitLockReports = []struct {
-	opening string
-	closing string
-}{
+// lockfile API.
+var gitLockReports = []lockReport{
 	{"The lockfile at '", "' might need manual deletion"},
 	{"Unable to create '", "': File exists"},
+}
+
+// lockPathLimit is Linux's PATH_MAX, including the terminating NUL byte.
+// Linux rejects a path of this many bytes or more with ENAMETOOLONG.
+const lockPathLimit = 4096
+
+// lockPaths scans the whole output for report's captures, in order.
+// Paths are unescaped and may contain quotes, line breaks, or the opening text.
+// Each capture ends at the first closing at least one byte after its opening.
+// Stop when no closing remains, rather than scanning the same tail for each nested opening.
+// packages/pi-shared/src/git-lock.ts uses the same algorithm.
+func lockPaths(output string, report lockReport) []string {
+	var paths []string
+	for from := 0; ; {
+		start := strings.Index(output[from:], report.opening)
+		if start < 0 {
+			break
+		}
+		captureStart := from + start + len(report.opening)
+		if captureStart == len(output) {
+			break
+		}
+		end := strings.Index(output[captureStart+1:], report.closing)
+		if end < 0 {
+			break
+		}
+		end += captureStart + 1
+		paths = append(paths, output[captureStart:end])
+		from = end + len(report.closing)
+	}
+	return paths
+}
+
+// lockCandidates returns the capture, then each suffix after a nested opening, from left to right.
+// Trying the capture first preserves paths that hold the opening.
+// A suffix after a nested opening handles a cut-off opening before another report.
+// Candidates must be non-empty and shorter than lockPathLimit before slicing, hashing, or Lstat.
+// For capture length L, candidate bytes total at most about L * (4095 / (2 * len(opening)) + 1).
+func lockCandidates(capture, opening string) []string {
+	var candidates []string
+	for pos := 0; pos < len(capture); {
+		if len(capture)-pos < lockPathLimit {
+			candidates = append(candidates, capture[pos:])
+		}
+		idx := strings.Index(capture[pos:], opening)
+		if idx < 0 {
+			break
+		}
+		pos += idx + len(opening)
+	}
+	return candidates
 }
 
 // staleGitLockNoteFile is the note's wording, held in a data file beside this one rather than in
@@ -147,25 +195,8 @@ func StaleGitLockNote(output string, now time.Time) string {
 	seen := make(map[string]struct{})
 	var notes []string
 	for _, report := range gitLockReports {
-		for from := 0; ; {
-			start := strings.Index(output[from:], report.opening)
-			if start < 0 {
-				break
-			}
-			captureStart := from + start + len(report.opening)
-			if captureStart == len(output) {
-				break
-			}
-			end := strings.Index(output[captureStart+1:], report.closing)
-			if end < 0 {
-				break
-			}
-			end += captureStart + 1
-			capture := output[captureStart:end]
-			from = end + len(report.closing)
-
-			candidate := capture
-			for pos := 0; candidate != ""; {
+		for _, capture := range lockPaths(output, report) {
+			for _, candidate := range lockCandidates(capture, report.opening) {
 				if _, noted := seen[candidate]; noted {
 					break
 				}
@@ -175,12 +206,6 @@ func StaleGitLockNote(output string, now time.Time) string {
 					notes = append(notes, fmt.Sprintf(staleGitLockNoteText, candidate, now.Sub(info.ModTime()).Round(time.Second)))
 					break
 				}
-				idx := strings.Index(capture[pos:], report.opening)
-				if idx < 0 {
-					break
-				}
-				pos += idx + len(report.opening)
-				candidate = capture[pos:]
 			}
 		}
 	}

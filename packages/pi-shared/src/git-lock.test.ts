@@ -69,8 +69,8 @@ test("says nothing of output that names no lock, or names one already gone", asy
 });
 
 // git and jj print paths without escaping quotes or line breaks. Each report ends at its first
-// fixed closing text, so two locks on one line remain separate. The full capture is tried before
-// suffixes after nested openings, so a cut-off opening can fall back to the next report.
+// fixed closing text, so two locks on one line remain separate. The suffix after the next opening
+// handles a cut-off opening. Trying the whole capture first preserves a path that holds the opening.
 type LockPair = { index: string; ref: string };
 const quotedCases: [string, (locks: LockPair) => string, (locks: LockPair) => string[]][] = [
   ["git's report", ({ index }) => gitLockFailure(index), ({ index }) => [index]],
@@ -131,6 +131,12 @@ for (const [name, opening, report] of reportCases) {
     const suffix = path.join(suffixDir, "index.lock");
     const lock = await staleLock(`checkout ${opening}${suffix}`, NOTE_AGE_MS);
     await expect(lstat(suffix)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await staleGitLockNote(report(lock), NOW)).toBe(daemonNote(lock, AGE_WORDS));
+  });
+
+  test(`names the longer lock when the suffix after its nested opening is a lock too: ${name}`, async () => {
+    const suffix = await staleLock("index.lock", NOTE_AGE_MS);
+    const lock = await staleLock(`checkout ${opening}${suffix}`, NOTE_AGE_MS);
     expect(await staleGitLockNote(report(lock), NOW)).toBe(daemonNote(lock, AGE_WORDS));
   });
 }

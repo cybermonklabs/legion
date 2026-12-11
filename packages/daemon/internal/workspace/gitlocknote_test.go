@@ -63,18 +63,16 @@ func noteForOneLock(t *testing.T, now time.Time) (string, string) {
 	return StaleGitLockNote(gitLockFailure(lock), now), lock
 }
 
-// wantNoteNaming fails t unless note is one line for each of locks, in order, each naming its lock
-// and its age (noteAge).
+// wantNoteNaming fails t unless note is the note for each of locks, in order,
+// with each lock's path and age (noteAge).
 func wantNoteNaming(t *testing.T, note string, locks ...string) {
 	t.Helper()
-	lines := strings.Split(note, "\n")
-	if len(lines) != len(locks) {
-		t.Fatalf("the note is %q, want one line for each of %q", lines, locks)
-	}
+	notes := make([]string, len(locks))
 	for i, lock := range locks {
-		if !strings.HasPrefix(lines[i], "git lock "+lock+" was last written "+ageWords+" ago") {
-			t.Errorf("line %d is %q, want it to name %s and its age", i, lines[i], lock)
-		}
+		notes[i] = fmt.Sprintf(staleGitLockNoteText, lock, ageWords)
+	}
+	if want := strings.Join(notes, "\n"); note != want {
+		t.Errorf("the note is %q, want %q", note, want)
 	}
 }
 
@@ -111,8 +109,8 @@ func TestStaleGitLockNoteNamesTheLockAndTellsTheRoleToRunTheCommandAgain(t *test
 }
 
 // git and jj print paths without escaping quotes or line breaks. Each report ends at its first
-// fixed closing text, so two locks on one line remain separate. The full capture is tried before
-// suffixes after nested openings, so a cut-off opening can fall back to the next report.
+// fixed closing text, so two locks on one line remain separate. The suffix after the next opening
+// handles a cut-off opening. Trying the whole capture first preserves a path that holds the opening.
 func TestStaleGitLockNoteNamesALockWhosePathHoldsASingleQuote(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -158,9 +156,7 @@ func TestStaleGitLockNoteNamesALockWhosePathHoldsALineBreak(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The newline belongs to the path, so compare the note without splitting it into lines.
-			if note, want := StaleGitLockNote(tc.report(lock), now), fmt.Sprintf(staleGitLockNoteText, lock, ageWords); note != want {
-				t.Errorf("the note is %q, want %q", note, want)
-			}
+			wantNoteNaming(t, StaleGitLockNote(tc.report(lock), now), lock)
 		})
 	}
 }
@@ -179,12 +175,15 @@ func TestStaleGitLockNoteNamesALockWhosePathHoldsTheReportsOpening(t *testing.T)
 	t.Parallel()
 	now := time.Now()
 	for _, tc := range []struct {
-		name    string
-		opening string
-		report  func(string) string
+		name         string
+		opening      string
+		report       func(string) string
+		suffixLocked bool
 	}{
-		{"git's report", "Unable to create '", gitLockFailure},
-		{"jj's report", "The lockfile at '", jjLockFailure},
+		{"git's report", "Unable to create '", gitLockFailure, false},
+		{"jj's report", "The lockfile at '", jjLockFailure, false},
+		{"git's report, with a lock at the suffix too", "Unable to create '", gitLockFailure, true},
+		{"jj's report, with a lock at the suffix too", "The lockfile at '", jjLockFailure, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -194,7 +193,9 @@ func TestStaleGitLockNoteNamesALockWhosePathHoldsTheReportsOpening(t *testing.T)
 				t.Fatal(err)
 			}
 			lock := plantedLock(t, lockDir, "index.lock", now)
-			if _, err := os.Lstat(suffix); !os.IsNotExist(err) {
+			if tc.suffixLocked {
+				plantedLock(t, dir, "index.lock", now)
+			} else if _, err := os.Lstat(suffix); !os.IsNotExist(err) {
 				t.Fatalf("the nested-opening suffix %q must not exist, got %v", suffix, err)
 			}
 			wantNoteNaming(t, StaleGitLockNote(tc.report(lock), now), lock)
