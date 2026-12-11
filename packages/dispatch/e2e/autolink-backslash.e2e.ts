@@ -21,8 +21,8 @@
  */
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type {} from "../web/src/features/doc/editor";
-import { createIssue, createPriority, createProject, getArtifactText, listPriorities } from "./api";
-import { engineDocument } from "./read-back";
+import { createPriority, createProject, listPriorities } from "./api";
+import { engineDocument, uploadedDocument } from "./read-back";
 import { expect, type Locator, test } from "./test";
 
 /** The addresses of the rows: one backslash at the end, one before a letter, two before a letter,
@@ -190,13 +190,6 @@ async function storedPriority(id: string) {
   return priorities?.find((one) => one.id === id);
 }
 
-/** `markdown` uploaded as a new issue's spec, which the server's reader parses and stores, read
- *  back with the tree it stored (`Dispatch-Trees: 1`). */
-async function uploadedDocument(markdown: string) {
-  const issue = await createIssue({ project: "CORE", spec: markdown, title: "Read back" });
-  return getArtifactText(issue.primary_artifact_id, { headers: { "Dispatch-Trees": "1" } });
-}
-
 // Each row loads its tree into the description's editor and takes `getMarkdown()` as the first
 // writing (step 1); holds that writing to the link as the browser's engine reads it and as Go's
 // reader stores it for an uploaded document (step 2); then leaves the editor, which saves the
@@ -256,7 +249,7 @@ for (const context of ["paragraph", "table"] as const) {
       // Step 2.
       const engineTree = engineDocument(first);
       await record("step 2: the browser engine's tree of getMarkdown()", engineTree);
-      const uploaded = await uploadedDocument(first);
+      const uploaded = await uploadedDocument(first, { headers: { "Dispatch-Trees": "1" } });
       const goTree = uploaded.markdown_tree as DocumentJSON | undefined;
       await record("step 2: the uploaded document as Go stored it", {
         markdown: uploaded.markdown,
@@ -285,12 +278,16 @@ for (const context of ["paragraph", "table"] as const) {
       });
       await page.reload();
       await heldEditor(editor);
+      let reloaded = { doc: tree, markdown: "" };
       await expect
-        .poll(async () => (await editorState(editor)).markdown, {
-          message: "the reloaded editor never holds the stored description",
-        })
+        .poll(
+          async () => {
+            reloaded = await editorState(editor);
+            return reloaded.markdown;
+          },
+          { message: "the reloaded editor never holds the stored description" }
+        )
         .not.toBe("");
-      const reloaded = await editorState(editor);
       await record("step 3: getMarkdown() after a reload", reloaded.markdown);
       await record("step 3: the editor's document after a reload", reloaded.doc);
       // The server's parser takes the stored text whole, so the reloaded editor takes it in as its

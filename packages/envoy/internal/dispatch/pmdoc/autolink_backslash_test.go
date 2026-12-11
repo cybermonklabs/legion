@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -43,8 +42,8 @@ const (
 // The byte controls pin the bytes each writer writes for links that a change to the autolink's
 // writing must leave as they are: a link with a title, one whose text is not its address, an
 // autolink inside strong, an email autolink, addresses holding a space, a `<` or a `>`, and an
-// address whose scheme holds a digit. The pipe row's bytes are pinned for a writer only where that
-// writing reads back.
+// address whose scheme holds a digit. The pipe row pins Go's bytes alone: the browser writers write
+// that link in a table cell in brackets, and its read-back rows hold those bytes.
 //
 // Two self-test rows hold the assertions to what they must reject: the read-back assertion
 // rejects each reader's reading of `<https://x.y/a\\>` for the address `https://x.y/a\`, and the
@@ -61,8 +60,6 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 			})
 		}
 	}
-	// The browser writers write the pipe row as `| <https://x.y/a|b> |`, which reads as two cells,
-	// so only Go's writing of it is pinned.
 	rows = append(rows, autolinkRow{
 		name:     "autolink-backslash: table https://x.y/a|b",
 		template: autolinkTable,
@@ -188,6 +185,10 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 	for _, control := range controls {
 		trees, docs = append(trees, control.tree), append(docs, control.doc)
 	}
+	engineRead := func(t *testing.T, _, markdowns []string) []*Node {
+		t.Helper()
+		return engineReadings(t, markdowns)
+	}
 	// Each writer runs in a subtest of its own, so that while gen/engine-answers.sh records the
 	// questions, a writer whose answers are not there yet skips alone and the others still ask
 	// theirs.
@@ -198,10 +199,7 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 				t.Helper()
 				return liveProofWritings(t, docs)
 			},
-			engineRead: func(t *testing.T, _, markdowns []string) []*Node {
-				t.Helper()
-				return engineReadings(t, markdowns)
-			},
+			engineRead: engineRead,
 		},
 		{
 			name: "the headless writer",
@@ -209,10 +207,7 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 				t.Helper()
 				return headlessProofWritings(t, docs)
 			},
-			engineRead: func(t *testing.T, _, markdowns []string) []*Node {
-				t.Helper()
-				return engineReadings(t, markdowns)
-			},
+			engineRead: engineRead,
 		},
 		{
 			name: "Go's Render",
@@ -354,9 +349,6 @@ type autolinkWriter struct {
 // cell's paragraph differ, and each inline node as its type, a text node's text, and each mark on
 // it, a link with its href and title. Block ids and other attributes are not compared.
 func autolinkReadsBack(tree, reading *Node) error {
-	if reading == nil {
-		return errors.New("there is no reading")
-	}
 	want, got := autolinkContent(tree), autolinkContent(reading)
 	for index := range max(len(want), len(got)) {
 		wanted, read := "nothing", "nothing"

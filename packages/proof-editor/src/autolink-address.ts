@@ -50,20 +50,24 @@ function formatLinkAsAutolink(node: Link, state: State): node is Link & { childr
   );
 }
 
-/** Whether `address`, written as an autolink where `state` writes, would hold a `|` in a table
- *  cell: bare, the pipe ends the cell, and escaped, it is part of the address. */
-function pipeInTableCell(address: string, state: State): boolean {
-  return address.includes("|") && state.stack.includes("tableCell");
+/** The address `node` is written with between `<` and `>`: the text of a link upstream writes as
+ *  an autolink, except one in a table cell whose text holds `|`, which no autolink keeps (bare,
+ *  the pipe ends the cell; escaped, the backslash is part of the address). Nothing for any other
+ *  link. */
+function autolinkAddress(node: Link, state: State): string | undefined {
+  if (!formatLinkAsAutolink(node, state)) return undefined;
+  const address = node.children[0].value;
+  return address.includes("|") && state.stack.includes("tableCell") ? undefined : address;
 }
 
 /** remark-stringify `link` handler: a link upstream writes as an autolink is written `<`, its text
- *  and `>`, the text as it is, except a text holding `|` in a table cell, which upstream writes in
- *  its bracketed form as it would with `resourceLink` set. Every other link is written by
- *  upstream's handler. */
+ *  and `>`, the text as it is (`autolinkAddress`), and one in a table cell whose text holds `|`
+ *  in upstream's bracketed form, as upstream writes it with `resourceLink` set. Every other link
+ *  is written by upstream's handler. */
 function linkHandler(node: Link, parent: Parent | undefined, state: State, info: Info): string {
+  const address = autolinkAddress(node, state);
+  if (address !== undefined) return state.createTracker(info).move(`<${address}>`);
   if (!formatLinkAsAutolink(node, state)) return defaultHandlers.link(node, parent, state, info);
-  const address = node.children[0].value;
-  if (!pipeInTableCell(address, state)) return state.createTracker(info).move(`<${address}>`);
   const resourceLink = state.options.resourceLink;
   state.options.resourceLink = true;
   try {
@@ -77,9 +81,7 @@ function linkHandler(node: Link, parent: Parent | undefined, state: State, info:
  *  bracketed form. The text before a link is escaped by it: a `!` before `[` would open an image,
  *  and before `<` opens nothing. */
 function linkPeek(node: Link, _parent: Parent | undefined, state: State): string {
-  return formatLinkAsAutolink(node, state) && !pipeInTableCell(node.children[0].value, state)
-    ? "<"
-    : "[";
+  return autolinkAddress(node, state) === undefined ? "[" : "<";
 }
 linkHandler.peek = linkPeek;
 

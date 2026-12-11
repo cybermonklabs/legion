@@ -3,7 +3,7 @@ package pmdoc
 // testdata/engine-answers.json holds the browser editor's answer to each question these tests ask:
 // markdown readings, readings of a markdown a test names (named-markdown, whose input is the JSON
 // text of {"name": …, "markdown": …}, so that a test of packages/proof-editor finds a Go writing
-// and its reading by that name), decodes, one edit, the entity names, the markdown the live Proof
+// by that name), decodes, one edit, the entity names, the markdown the live Proof
 // editor writes for a document's JSON (serialize) and the markdown its headless engine writes for
 // one (serialize-headless), each beside its input. gen.ts writes the fixture, and `bun run check`
 // (envoy-go-build's "Check pmdoc fixtures are up to date" step) fails when an answer is stale. No
@@ -11,12 +11,10 @@ package pmdoc
 // regeneration.
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 )
@@ -101,23 +99,13 @@ func answerEngineQuestions(t *testing.T, kind string, inputs ...string) []json.R
 // rows padded as Parse pads them.
 func engineReadings(t *testing.T, markdowns []string) []*Node {
 	t.Helper()
-	const kind = "markdown"
-	answers := answerEngineQuestions(t, kind, markdowns...)
-	readings := make([]*Node, len(markdowns))
-	for i, answer := range answers {
-		var reading diffReading
-		if err := json.Unmarshal(answer, &reading); err != nil {
-			t.Fatalf("engine %s answer for %.80q: %v", kind, markdowns[i], err)
-		}
-		readings[i] = diffTree(&reading)
-	}
-	return readings
+	return engineTreeReadings(t, "markdown", markdowns)
 }
 
 // engineNamedReadings reads the browser editor's answer for each markdown as engineReadings does,
 // asking it as a `named-markdown` question under the name of the same index: the JSON text of
 // {"name": …, "markdown": …}, `<`, `>` and `&` written as themselves as JSON.stringify writes them,
-// so that a test of packages/proof-editor finds the markdown and its reading by that name.
+// so that a test of packages/proof-editor finds the markdown by that name.
 func engineNamedReadings(t *testing.T, names, markdowns []string) []*Node {
 	t.Helper()
 	const kind = "named-markdown"
@@ -126,19 +114,24 @@ func engineNamedReadings(t *testing.T, names, markdowns []string) []*Node {
 	}
 	inputs := make([]string, len(markdowns))
 	for index, markdown := range markdowns {
-		var input bytes.Buffer
-		encoder := json.NewEncoder(&input)
-		encoder.SetEscapeHTML(false)
-		if err := encoder.Encode(struct {
+		input, err := exchangeJSON(struct {
 			Name     string `json:"name"`
 			Markdown string `json:"markdown"`
-		}{names[index], markdown}); err != nil {
+		}{names[index], markdown})
+		if err != nil {
 			t.Fatalf("engine %s question %q: %v", kind, names[index], err)
 		}
-		inputs[index] = strings.TrimSuffix(input.String(), "\n")
+		inputs[index] = string(input)
 	}
+	return engineTreeReadings(t, kind, inputs)
+}
+
+// engineTreeReadings decodes the engine's answer of kind for each input as the document it read,
+// with short table body rows padded as Parse pads them, or nil where the engine refused it.
+func engineTreeReadings(t *testing.T, kind string, inputs []string) []*Node {
+	t.Helper()
 	answers := answerEngineQuestions(t, kind, inputs...)
-	readings := make([]*Node, len(markdowns))
+	readings := make([]*Node, len(inputs))
 	for index, answer := range answers {
 		var reading diffReading
 		if err := json.Unmarshal(answer, &reading); err != nil {
