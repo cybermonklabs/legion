@@ -4049,10 +4049,9 @@ listener = envoy_infra.aws.WebhookListener(
     vpc_id=nats.vpc_id,
     subnet_ids=[nats.subnet_ids[0], nats.subnet_ids[1]],
     # This keeps today's rule, which admits the listener's port from the whole VPC. To admit only
-    # named callers, give `clients` or `ingress_cidr_blocks` instead; see
-    # [Safe defaults](#safe-defaults). A stack built from the earlier example keeps this line, not
-    # an `ingress_cidr_blocks` entry equal to the VPC CIDR: AWS refuses that new rule as a duplicate
-    # of the rule it replaces.
+    # named callers, give clients or ingress_cidr_blocks instead; see "Safe defaults" above. A
+    # stack built from the earlier example keeps this line, not an ingress_cidr_blocks entry equal
+    # to the VPC CIDR: AWS refuses that new rule as a duplicate of the rule it replaces.
     ingress_from_vpc_cidr=True,
     cluster_arn=nats.cluster_arn,
     cloud_map_namespace_id=nats.cloud_map_namespace_id,
