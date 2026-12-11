@@ -726,12 +726,15 @@ for (const level of [1, 2, 3]) {
 
 // A heading of hard breaks alone, all of them its final run, is written as the empty heading.
 for (const level of [1, 2, 3]) {
+  const empty = `${"#".repeat(level)}\n`;
+  test(`both writers write a heading of level ${level} holding nothing as the empty heading`, async () => {
+    const engine = await createHeadlessProof();
+    expect(await bothWritings(engine, headingDoc(level))).toEqual([empty, empty]);
+  });
   for (const count of [1, 2, 3]) {
     test(`both writers write a heading of level ${level} holding ${count} hard breaks alone as the empty heading`, async () => {
       const engine = await createHeadlessProof();
-      const empty = `${"#".repeat(level)}\n`;
       const breaks = Array.from({ length: count }, () => breakNode);
-      expect(await bothWritings(engine, headingDoc(level))).toEqual([empty, empty]);
       expect(await bothWritings(engine, headingDoc(level, breaks))).toEqual([empty, empty]);
     });
   }
@@ -777,7 +780,7 @@ for (const where of ["at the top level", "in a bullet list item", "in a quote"] 
     const engine = await createHeadlessProof();
     const tree = rowTree(engine, where, [
       textNode("Zed"),
-      { type: "hardbreak", attrs: { isInline: false } },
+      breakNode,
       textNode(" ", { type: "strong" }),
     ]);
     const written = writtenIn(where, "Zed\\\n**&#x20;**\n");
@@ -1257,9 +1260,6 @@ for (const markdown of ["*Use **Ctrl** **C** to copy*\n", "*`a` `b`*\n", "~~`a` 
     const engine = await createHeadlessProof();
     const tree = engine.parseMarkdown(markdown).toJSON() as DocumentJSON;
     expect(await bothWritings(engine, tree)).toEqual([markdown, markdown]);
-    expect(withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON)).toEqual(
-      withoutBlockIds(tree)
-    );
   });
 }
 

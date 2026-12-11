@@ -112,11 +112,9 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	}
 	// Full captures are for comparing revisions by hand, not for committing.
 	full := path != "" && !partial && os.Getenv("PMDOC_CAPTURE_ENCODINGS_FULL") == "1"
-	var inputs map[attributeEncodingRef][]byte
+	refs, inputs := attributeWireInputs(t)
 	var capture attributeEncodingCapture
 	if path != "" && !partial {
-		var refs []attributeEncodingRef
-		refs, inputs = attributeWireInputs(t)
 		capture.Command = fmt.Sprintf(attributeCaptureCommand, base)
 		capture.Base = &base
 		for _, ref := range refs {
@@ -129,7 +127,6 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 		} else {
 			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
 		}
-		_, inputs = attributeWireInputs(t)
 		if capture.Base == nil {
 			t.Fatalf("%s is missing its base field", attributeCapturePath)
 		}

@@ -37,14 +37,17 @@ function isListType(name: string | undefined): boolean {
   return name === "bullet_list" || name === "ordered_list";
 }
 
+/** `item` as a plain item holding `content`: its attributes and marks with `checked` cleared. */
+function asPlainItem(item: ProseMirrorNode, content = item.content): ProseMirrorNode {
+  return item.type.create({ ...item.attrs, checked: null }, content, item.marks);
+}
+
 /** `item` without its first child, the empty paragraph it opens with, written as a plain item if
  *  it was a task (`isEmptiedTaskBeforeBlock`). A sub-item can lose its empty paragraph before its
  *  own runner sees it (`withSpreadSubItemsOnMarkerLine`), so that path clears `checked` here. */
 function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
   const content = item.content.cut(item.child(0).nodeSize);
-  return item.attrs.checked == null
-    ? item.copy(content)
-    : item.type.create({ ...item.attrs, checked: null }, content, item.marks);
+  return item.attrs.checked == null ? item.copy(content) : asPlainItem(item, content);
 }
 
 /** Whether `item` is a task that holds another block after a first paragraph written as nothing:
@@ -282,9 +285,7 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
       toMarkdown: {
         ...spec.toMarkdown,
         runner(state, node) {
-          const item = isEmptiedTaskBeforeBlock(node)
-            ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
-            : node;
+          const item = isEmptiedTaskBeforeBlock(node) ? asPlainItem(node) : node;
           const written =
             writesSecondBlockOnMarkerLine(item) || opensListRightAfterTable(state, item)
               ? withoutEmptyParagraph(item)

@@ -608,7 +608,8 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		// interrupts the table, with no blank line before it.
 		{"two markers right after a table in an item (`*` marker)", "- | a |\n  | - |\n  | b |\n\n  * - X\n", spreadUnasserted, spreadUnasserted},
 		{"two markers right after a table in an item (ordered marker)", "- | a |\n  | - |\n  | b |\n\n  1. - X\n", spreadUnasserted, spreadUnasserted},
-		// Go writes the bare `-` there (bareDashAfterTable).
+		// For the `*` row Go writes the bare `-` there (bareDashAfterTable); for the ordered row it
+		// writes a blank line before the list (continuesTable), which reads back spread.
 		{"an empty item right after a table in an item (`*` marker)", "- | a |\n  | - |\n  | b |\n\n  * X\n", readsTight, readsSpread},
 		{"an empty item right after a table in an item (ordered marker)", "- | a |\n  | - |\n  | b |\n\n  1. X\n", readsSpread, readsSpread},
 		// Both writers write the code block's fence on the item's marker line.

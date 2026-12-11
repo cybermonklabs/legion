@@ -69,6 +69,8 @@ func TestTheWriterSpellsEveryTreeItReadsAsTheEngine(t *testing.T) {
 		// ends in such a line with no line feed after it, which an API write can carry.
 		{"indented code blocks whose whitespace lines the engine keeps", "> -\n>       code\n>       \n>       note\n>       \n>   \n\nBetween.\n\n- a\n\n          x\n        \n- b\n\nAfter.\n\n          y\n        \n       \nEnd.\n", "> - ```\n>   code\n>   \n>   note\n>   ```\n\nBetween.\n\n- a\n\n  ```\n      x\n    \n  ```\n- b\n\nAfter.\n\n```\n      y\n    \n   \n```\n\nEnd.\n"},
 		{"an indented code block ending in a whitespace line with no final line feed", "Before.\n\n    code\n    \n    ", "Before.\n\n```\ncode\n\n```\n"},
+		// The stored fused spelling reads as an italic space and a bold x; the writer writes that space with underscores.
+		{"a fused run after an escaped space", "*&#32;***&#120;**\n", "_&#32;_**x**\n"},
 		// A run no one spelling reads back, written in a spelling for each of its segments
 		// (TestARunNoOneSpellingReadsBackIsWrittenInOneForEachSegment).
 		{"a run written in a spelling for each segment", noOneSpelling, "p &#126;\\\\&#97;*&#126;* a*a*~~*&#126;*~~\n"},

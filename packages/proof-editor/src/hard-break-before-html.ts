@@ -143,12 +143,20 @@ function interruptsParagraph(html: string, alone: boolean): boolean {
 }
 
 /** The index of `node` among `parent`'s children: the top of `state.indexStack`, where
- *  `containerPhrasing` keeps the index of the child it writes, else found by search. */
-function indexIn(parent: Parent, node: Break | Html, state: State): number {
+ *  `containerPhrasing` keeps the index of the child it writes, or the index after it, the child
+ *  `containerPhrasing` peeks while that top still names the child before, else found by search. */
+export function indexIn(
+  parent: { readonly children?: readonly unknown[] },
+  node: unknown,
+  state: State
+): number {
+  const children = parent.children ?? [];
   const index = state.indexStack[state.indexStack.length - 1] ?? -1;
-  return parent.children[index] === node
+  return children[index] === node
     ? index
-    : (parent.children as readonly unknown[]).indexOf(node);
+    : children[index + 1] === node
+      ? index + 1
+      : children.indexOf(node);
 }
 
 /**

@@ -273,7 +273,6 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Before writing, it removes an empty text immediately before a space-only mark, which Milkdown can leave when it moves an outer mark's edge space, so no reference to a nonexistent character is written.
     The transformer keeps spaces and tabs inside every space-only mark, links and record marks included; marks that also hold words keep Milkdown's edge-space placement.
     Every other text and delimiter mark keeps its previous handler.
-    The module is the one text-handler place a later inline-writer repair reuses.
 
 75. A paragraph's lines, a task item's first paragraph, and source lines.
     `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack of the nodes around each paragraph.

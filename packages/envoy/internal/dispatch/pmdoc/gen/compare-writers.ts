@@ -49,10 +49,12 @@
 // becomes an empty first paragraph, and a list whose empty last item is given words ends in a
 // paragraph holding something, so the block after it is a block after a container. A block whose
 // writing differs between base and head is, for each writer:
-//   <shapes>  when it holds one or more shapes and its neutralized copy is written alike at base
-//             and head: the names of the shapes it holds, joined with "+" in the order above;
-//   other     when it holds none, or its neutralized copy differs too, which is what the
-//             comparison is there to catch.
+//   <shapes>  when it holds one or more shapes, the head writes Markdown for it and for its
+//             neutralized copy, and that copy is written alike at base and head: the names of the
+//             shapes it holds, joined with "+" in the order above (a base refusal the head writes
+//             is classed so too);
+//   other     when it holds none, the head refuses it or its neutralized copy, or that copy
+//             differs too, which is what the comparison is there to catch.
 // A block written alone does not show a writer's choice that rests on the block before it (the
 // marker of a list after a list, the lines between two blocks), so each entry's whole document is
 // compared too, by the same rule: a whole writing that fails it is listed as block "whole", class
@@ -623,13 +625,16 @@ for (const writer of writers) {
       continue;
     }
     const kind =
-      neutral !== undefined && show(base[neutral]) === show(head[neutral])
+      neutral !== undefined &&
+      "markdown" in head[doc] &&
+      "markdown" in head[neutral] &&
+      show(base[neutral]) === show(head[neutral])
         ? unit.shapes.join("+")
         : "other";
     // A whole document is listed only when it fails: each of its blocks that changed is listed.
     if (unit.block === "whole" && kind !== "other") continue;
     counts[writer].set(kind, (counts[writer].get(kind) ?? 0) + 1);
-    // A block holding a shape whose neutralized copy changed shows that copy's writing too.
+    // A block holding a shape that is other shows its neutralized copy's writings too.
     const neutralChange =
       neutral !== undefined && kind === "other"
         ? ` neutralized base ${show(base[neutral])} head ${show(head[neutral])}`

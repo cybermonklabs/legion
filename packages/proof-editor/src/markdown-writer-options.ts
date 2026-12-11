@@ -17,7 +17,6 @@
  * writer installs a handler for, so the directive-like-line escape (./directive-like-lines.ts)
  * keeps its `heading` and `paragraph` handlers.
  *
- * This is also the text handler a later inline-writer repair reuses; it adds no second handler.
  * A mark of spaces or tabs alone must reach these handlers intact: the @milkdown/transformer patch
  * keeps its spaces and tabs inside the mark while the editor's tree becomes mdast, before remark
  * writes it.
@@ -34,10 +33,13 @@ import { unicodePunctuation, unicodeWhitespace } from "micromark-util-character"
 import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
-import { hardBreakHandlers } from "./hard-break-before-html.js";
+import { hardBreakHandlers, indexIn } from "./hard-break-before-html.js";
 
 /** A text of U+0020 spaces or U+0009 tabs alone. */
 const spacesOrTabs = /^[ \t]+$/;
+
+/** The marks written with delimiter runs: strong, emphasis and delete. */
+const delimiterMarkTypes: Record<string, true> = { strong: true, emphasis: true, delete: true };
 
 /** Encode a whole astral neighbour before containerPhrasing can encode one UTF-16 unit of it.
  *  Its peek sees the reference too, so attention handlers see punctuation on both sides. */
@@ -68,7 +70,7 @@ function spaceTextHandler(previous: Handle): Handle {
     if (!spacesOrTabs.test(node.value)) return previous(node, parent, state, info);
     if (parent && hasOnlySpaceText(parent))
       return node.value.replaceAll(" ", "&#x20;").replaceAll("\t", "&#x9;");
-    if (parent?.type === "strong" || parent?.type === "emphasis" || parent?.type === "delete")
+    if (parent && delimiterMarkTypes[parent.type] === true)
       return previous(node, parent, state, info);
     return defaultHandlers.text(node, parent, state, info);
   };
@@ -88,7 +90,7 @@ function hasOnlySpaceText(node: InlineContent | undefined): boolean {
   if (!node) return false;
   if (node.type === "text") return spacesOrTabs.test(node.value ?? "");
   return (
-    (node.type === "strong" || node.type === "emphasis" || node.type === "delete") &&
+    delimiterMarkTypes[node.type] === true &&
     (node.children?.length ?? 0) > 0 &&
     (node.children ?? []).every(hasOnlySpaceText)
   );
@@ -304,8 +306,7 @@ function attentionDelimiters(handlers: Options["handlers"]) {
     info: Info
   ): string => {
     const siblings = parent.children ?? [];
-    const top = state.indexStack.at(-1) ?? -1;
-    const index = siblings[top] === node ? top : siblings.indexOf(node);
+    const index = indexIn(parent, node, state);
     const next = index < 0 ? undefined : siblings[index + 1];
     if (next === undefined) return info.after;
     const handle = (state.handlers as Record<string, PeekingHandle | undefined>)[next.type];
@@ -318,13 +319,13 @@ function attentionDelimiters(handlers: Options["handlers"]) {
   const handler = (type: "strong" | "emphasis"): PeekingHandle => {
     const standard = defaultHandlers[type] as PeekingHandle;
     const handle: PeekingHandle = (node, parent, state, info) => {
-      const siblings = parent as PhrasingNode | undefined;
-      selectLate(siblings, state, info);
+      const phrasingParent = parent as PhrasingNode | undefined;
+      selectLate(phrasingParent, state, info);
       const { delimiters, late } = writingOf(state);
       const write = hasOnlySpaceText(node) ? standard : previous[type];
       const around =
-        siblings !== undefined && late.has(siblings)
-          ? { ...info, after: nextCharacter(node, siblings, state, info) }
+        phrasingParent !== undefined && late.has(phrasingParent)
+          ? { ...info, after: nextCharacter(node, phrasingParent, state, info) }
           : info;
       const delimiter = delimiters.get(node);
       if (delimiter === undefined) return write(node, parent, state, around);

@@ -36,6 +36,17 @@ import (
 // for a hard break at the end of a block: a backslash there reads back as text, a heading of level
 // 1 or 2 that holds one is written setext, which then reads back as paragraphs, and one of level 3
 // to 6 writes it as a trailing space.
+// A list after a table among an item's blocks takes a blank line before it where its first item
+// holds only an empty paragraph: an ordered list always, or a bullet list when a paragraph holding
+// text stands right before the table (continuesTable). Its marker would otherwise read as one more
+// row or as that text's setext underline. The marker-alone rule keeps one exception: a first item
+// right after a table's last row keeps its list on its marker's line (listAfterTable), for the same
+// reason.
+// A strong or emphasis mark whose whole span holds spaces or tabs alone uses `__` or `_` beside
+// another `*` mark, rather than fuse their delimiter runs (spaceOnlyMark). A character past U+FFFF
+// beside a text under a space-only strong, emphasis or strikethrough mark is written as one
+// character reference (hasSpaceOnlyDelimiter), since the browser reads one UTF-16 unit for flanking
+// where Go reads a whole rune.
 //
 // Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
 //

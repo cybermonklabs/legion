@@ -516,7 +516,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// opened before it: the first writing wrote nothing and changed no state to take back.
 			bareHere := wwwBare
 			var next, following []Mark
-			var common int
+			var common, after int
 			var flankFirst bool
 			for {
 				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
@@ -536,12 +536,12 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				flankFirst = !flankingNeutral(firstRune(n.Text)) &&
 					(len(next) == common && closedUnderscore || afterRun && r.closesAfterPunctuation()) ||
 					index > 0 && firstRune(n.Text) > 0xffff && hasSpaceOnlyDelimiter(nodes, index-1)
+				// A space-only run beside another asterisk mark uses the other delimiter,
+				// rather than fusing the two runs into syntax neither reader can pair.
+				after = sharedMarks(next, following)
+				besideStars := common < len(active) && markDelimiter(active[common]) == '*' ||
+					after < len(next) && after < len(following) && markDelimiter(following[after]) == '*'
 				for depth, mark := range next[common:] {
-					// A space-only run beside another asterisk mark uses the other delimiter,
-					// rather than fusing the two runs into syntax neither reader can pair.
-					after := sharedMarks(next, following)
-					besideStars := common < len(active) && markDelimiter(active[common]) == '*' ||
-						after < len(next) && after < len(following) && markDelimiter(following[after]) == '*'
 					if markDelimiter(mark) == '*' && besideStars && spaceOnlyMark(nodes, index, mark) {
 						underscores |= 1 << (common + depth)
 						r.writeSyntax(underscoreMark(mark))
@@ -606,7 +606,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				paragraph:      context.paragraph,
 				marked:         len(next) > 0,
 				opener:         adjacentDelimiter(next[common:]),
-				closer:         adjacentDelimiter(next[sharedMarks(next, following):]),
+				closer:         adjacentDelimiter(next[after:]),
 				flankFirst:     flankFirst,
 				flankLast:      flankLast,
 				cuts:           cuts,
@@ -684,15 +684,19 @@ func underscoreMark(mark Mark) string {
 }
 
 // spaceOnlyMark reports whether the whole contiguous span of mark around nodes[index] holds
-// only spaces or tabs, including texts carrying other marks inside it.
+// only spaces or tabs, including texts carrying other marks inside it. It stops at the first
+// node of the span that holds anything else, on either side of nodes[index].
 func spaceOnlyMark(nodes []*Node, index int, mark Mark) bool {
-	start := index
-	for start > 0 && containsSameMark(nodes[start-1].Marks, mark) {
-		start--
+	spaces := func(node *Node) bool {
+		return node.Type == "text" && node.Text != "" && blankText(node.Text)
 	}
-	for ; start < len(nodes) && containsSameMark(nodes[start].Marks, mark); start++ {
-		node := nodes[start]
-		if node.Type != "text" || node.Text == "" || strings.Trim(node.Text, " \t") != "" {
+	for at := index - 1; at >= 0 && containsSameMark(nodes[at].Marks, mark); at-- {
+		if !spaces(nodes[at]) {
+			return false
+		}
+	}
+	for at := index; at < len(nodes) && containsSameMark(nodes[at].Marks, mark); at++ {
+		if !spaces(nodes[at]) {
 			return false
 		}
 	}
