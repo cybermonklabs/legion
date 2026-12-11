@@ -95,13 +95,12 @@ type GoingUndo struct {
 // /api/v2/going-actions serves to clients. The bar performs none of them: every GoingCaller the
 // server builds holds the /api/v1 catalogue (server.going). A /api/v1 row whose path the bar's own
 // plan fills (goingSendIssue) has no row here, since no call of the tool names that issue. It
-// names a subset of goingWriteTools: a write tool it does not name has no /api/v2 row and is served
-// no /api/v2 action. Where the v2 route is a state route its row carries the fixed part of its
-// body: the ask's resolve and retract are one v2 route picked by the state, so they are two rows
-// told apart by the tool's own `kind`. The document-edit rows of /api/v1 are one, the document's
-// own by id, since /api/v2 edits a document by its id alone; a call naming a document by slug
-// resolves it first, as a v1 call to the document's own row does. And dispatch_issue_update's rows
-// are one, PATCH /api/v2/issues/{key}, whose body takes the status-change options.
+// names a subset of goingWriteTools. Where the v2 route is a state route its row carries the fixed
+// part of its body: the ask's resolve and retract are one v2 route picked by the state, so they are
+// two rows told apart by the tool's own `kind`. The document-edit rows of /api/v1 are one, the
+// document's own by id, since /api/v2 edits a document by its id alone; a call naming a document by
+// slug resolves it first, as a v1 call to the document's own row does. And dispatch_issue_update's
+// rows are one, PATCH /api/v2/issues/{key}, whose body takes the status-change options.
 var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_issue": {{
 		Method: http.MethodPost, Pattern: "/api/v2/issues", Path: map[string]string{},

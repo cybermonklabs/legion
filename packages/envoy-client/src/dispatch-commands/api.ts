@@ -57,8 +57,6 @@ const ROUND_TRIP = "/api/v1/markdown/round-trip";
 /** The requests `dispatch api` may send while AskGate reviews Dispatch writes. */
 const ALLOWED_REQUESTS = `dispatch api sends only GET and POST ${ROUND_TRIP} with no query here`;
 
-/** What `call` still sends while AskGate reviews Dispatch writes: `dispatch api` also sends
- *  {@link ROUND_TRIP}, and a command whose spec binds its routes sends only GET. */
 function allowedRequests(call: string): string {
   return call === "dispatch api" ? ALLOWED_REQUESTS : `${call} sends only GET here`;
 }
