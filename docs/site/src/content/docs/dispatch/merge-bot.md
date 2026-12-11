@@ -123,8 +123,9 @@ Its create-only push accepts a retry only when the remote ref already points at 
 The worker does not consult the CI workflow-dispatch journal to recover a staging push.
 
 Ended staging refs become eligible for deletion after **6 hours**, measured from `ended_at` with
-database time. Only sent refs of those recorded stagings are deleted. A ref already absent counts
-as deleted; a failed deletion remains pending for another pass.
+database time. Every intended ref of those recorded stagings is checked for deletion, including
+a push whose send acknowledgement was lost. A ref already absent counts as deleted; a failed
+deletion remains pending for another pass.
 
 These rules are implemented by [startStaging, stagingRequest, tryStagingTransition and finishStagings](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 the worker's [repository.stage and parseStagingRef](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go),
