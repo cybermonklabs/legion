@@ -152,6 +152,21 @@ func (j *raceOnFirstUpdateJS) Update(ctx context.Context, key string, value []by
 	return j.KeyValue.Update(ctx, key, value, revision)
 }
 
+func (kv *touchWriteKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &touchWriteJS{KeyValue: inner, kv: kv}
+}
+
+// touchWriteJS is touchWriteKV's jetstream twin: its updates count, run before and are measured
+// for overlap with the wrapper's (touchWriteKV.update).
+type touchWriteJS struct {
+	jetstream.KeyValue
+	kv *touchWriteKV
+}
+
+func (j *touchWriteJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	return j.kv.update(key, func() (uint64, error) { return j.KeyValue.Update(ctx, key, value, revision) })
+}
+
 func (kv *raceOnFirstWrite) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &raceOnFirstWriteJS{KeyValue: inner, kv: kv}
 }

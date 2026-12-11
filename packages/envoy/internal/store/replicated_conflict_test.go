@@ -98,7 +98,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
 		useKV(t, reg, race)
 
-		deleted, err := reg.deleteInterestAt(ctx, sessionID, revision, kvchunk.Layout{})
+		deleted, err := reg.deleteInterestAt(ctx, sessionID, revision, kvchunk.Layout{}, nil)
 		if err != nil || deleted {
 			t.Fatalf("deleteInterestAt = %t, %v; want the record kept and no error", deleted, err)
 		}
@@ -117,7 +117,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
 		useKV(t, reg, race)
 
-		written, _, err := reg.putInterestAt(ctx, sessionID, row, value, revision, kvchunk.Layout{})
+		written, _, err := reg.putInterestAt(ctx, sessionID, row, value, revision, kvchunk.Layout{}, nil)
 		if err != nil || written.Stored {
 			t.Fatalf("putInterestAt took the write: %+v, %v; want it refused and no error", written, err)
 		}

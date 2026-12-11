@@ -45,7 +45,7 @@ func (r *Registry) deleteInterest(ctx context.Context, sessionID string) error {
 		return err
 	}
 	if layout, err := kvchunk.ReadLayout(read.Value); err == nil && layout.Chunked() && layout.Generation == held.layout.Generation {
-		r.deleteChunks(ctx, kv, sessionID, held.layout)
+		r.deleteChunks(ctx, kv, sessionID, held.layout, nil)
 	}
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision), read.Kind != bus.LeaderAbsent)
 	return nil
@@ -75,18 +75,22 @@ func rowOf(sessionID string) func(value []byte) bool {
 // of a deadline's timer stays under 100 ms. A delete ctx abandoned once sent may still land after
 // this answer, and that is safe: it deletes the one revision it names, so a write that landed
 // since is kept, and the chunks of the record it deleted are left to the reaper's collection.
+// sent counts each delete it sends, the row's inside its bus.BoundedOn call once the handle's own
+// preflight takes the key (kvchunk.SentDelete) and each chunk's: the reaper's delete passes its
+// Deleted counter, and every other caller nil.
 //
 // A revision of 0 fences nothing - nats.go sends no expected-last-sequence header for it, so the
 // bucket would take the delete over whatever it holds - and names no row a caller read, since a
 // bucket's revisions start at 1. It is the answer of a cache hit whose fence belongs to another
 // epoch (kvwatch.Copy.FenceFor). No delete is made for it: the row is reported kept, and the
 // caller reads the row's own revision from the bucket and asks again.
-func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revision uint64, layout kvchunk.Layout) (bool, error) {
+func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revision uint64, layout kvchunk.Layout, sent kvchunk.Sent) (bool, error) {
 	if revision == 0 {
 		return false, nil
 	}
 	kv, epoch := r.watcher.Handle()
 	_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
+		kvchunk.SentDelete(sent, kv, sessionID)
 		return struct{}{}, kv.DeleteWithin(ctx, sessionID, jetstream.LastRevision(revision))
 	})
 	if !answered {
@@ -98,7 +102,7 @@ func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revis
 	if err != nil {
 		return false, err
 	}
-	r.deleteChunks(ctx, kv, sessionID, layout)
+	r.deleteChunks(ctx, kv, sessionID, layout, sent)
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, revision, true)
 	return true, nil
 }
@@ -361,7 +365,7 @@ func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint6
 	if unchanged {
 		return cur.Interest, true, nil
 	}
-	written, epoch, err := r.putInterestAt(ctx, item.SessionID, merged, buf, revision, cur.layout)
+	written, epoch, err := r.putInterestAt(ctx, item.SessionID, merged, buf, revision, cur.layout, nil)
 	if err != nil {
 		return Interest{}, false, err
 	}
@@ -867,7 +871,7 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		}
 		item.Topics = dropPrivateStreamTopics(sessionID, roles, item.Topics)
 		if len(item.Topics) == 0 {
-			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout)
+			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, nil)
 			if err != nil || deleted {
 				return err
 			}
@@ -881,7 +885,7 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		if err != nil {
 			return err
 		}
-		written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, read.layout)
+		written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, read.layout, nil)
 		if err != nil {
 			return err
 		}

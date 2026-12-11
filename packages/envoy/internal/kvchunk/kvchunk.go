@@ -383,6 +383,33 @@ type Written struct {
 	Stored   bool
 }
 
+// Sent counts a bucket write when its path sends it: Write, Delete and Collect count each call
+// they make inside its bus.BoundedOn closure, the moment it is sent, before its answer and whether
+// or not one comes. A call whose key the handle refuses before sending anything - its own
+// preflight, bus.KeyValue.RefusesWrite for a create or an update and bus.KeyValue.RefusesDelete
+// for a delete - sends nothing and takes no count; the call is still made, and answers that
+// refusal. A nil Sent counts nothing and asks no preflight, and a nil *metrics.Counter counts
+// nothing.
+type Sent interface {
+	Inc(labels ...[2]string)
+}
+
+// sentWrite counts on sent the create or update of key that is about to go out through kv, unless
+// kv refuses the key before sending anything (bus.KeyValue.RefusesWrite).
+func sentWrite(sent Sent, kv bus.KeyValue, key string) {
+	if sent != nil && kv.RefusesWrite(key) == nil {
+		sent.Inc()
+	}
+}
+
+// SentDelete counts on sent the delete of key that is about to go out through kv, unless kv
+// refuses the key before sending anything (bus.KeyValue.RefusesDelete).
+func SentDelete(sent Sent, kv bus.KeyValue, key string) {
+	if sent != nil && kv.RefusesDelete(key) == nil {
+		sent.Inc()
+	}
+}
+
 // Write writes record under key through kv, laid out for the max payload the connection reads now:
 // its chunks first, each created, then its head - the record itself, or the manifest naming the
 // chunks - through head, the write the store makes of a whole record (a compare-and-swap, or a
@@ -411,7 +438,9 @@ type Written struct {
 // during a handshake that ctx ends first sends nothing and answers the error Bounded gives, which
 // names the reconnect. now is the store's clock, and WriteBound is read off its wall time, so a
 // host that slept between the chunks and the head counts the sleep. what names the record in the
-// line a chunk left behind logs (Delete).
+// line a chunk left behind logs (Delete). sent counts each write it sends (Sent): each chunk's
+// create, the head, and each delete of a chunk it leaves unnamed, the deletes after a refused head
+// included; nil counts none.
 //
 // view is the store's view of the record for a reader that does not join chunks - an earlier
 // build - which the manifest carries beside its layout (layOut): called only for a record past one
@@ -419,7 +448,7 @@ type Written struct {
 // that an earlier build reads as the same session, or a bus.ErrTooLarge that refuses the write
 // before anything is sent. nil carries no view.
 func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view func(room int) ([]byte, error), replaced Layout,
-	head func(ctx context.Context, value []byte) (uint64, error), now func() time.Time, log *slog.Logger, what string) (Written, error) {
+	head func(ctx context.Context, value []byte) (uint64, error), now func() time.Time, log *slog.Logger, what string, sent Sent) (Written, error) {
 	if IsChunkKey(key) {
 		return Written{}, ReservedKey(key)
 	}
@@ -434,46 +463,55 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 	started := now().Round(0)
 	keys := layout.Keys()
 	for index, chunk := range chunks {
-		_, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.CreateWithin(ctx, keys[index], chunk) })
+		_, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
+			sentWrite(sent, kv, keys[index])
+			return kv.CreateWithin(ctx, keys[index], chunk)
+		})
 		if !answered || err != nil {
 			if answered {
-				Delete(ctx, kv, keys[:index], log, what, key)
+				Delete(ctx, kv, keys[:index], log, what, key, sent)
 			}
 			return Written{}, fmt.Errorf("write chunk %d of %d of the %s %s: %w", index+1, len(chunks), what, key, err)
 		}
 	}
 	if took := now().Round(0).Sub(started); took > WriteBound {
-		Delete(ctx, kv, keys, log, what, key)
+		Delete(ctx, kv, keys, log, what, key, sent)
 		return Written{}, fmt.Errorf("write the %s %s: its %d chunks took %s, past the %s a write may take before its manifest",
 			what, key, len(chunks), took, WriteBound)
 	}
-	revision, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) { return head(ctx, value) })
+	revision, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
+		sentWrite(sent, kv, key)
+		return head(ctx, value)
+	})
 	if !answered {
 		return Written{}, fmt.Errorf("write the %s %s: %w", what, key, err)
 	}
 	if bus.IsCASConflict(err) {
-		Delete(ctx, kv, keys, log, what, key)
+		Delete(ctx, kv, keys, log, what, key, sent)
 		return Written{}, nil
 	}
 	if err != nil {
 		var refused *nats.APIError
 		if errors.As(err, &refused) || errors.Is(err, bus.ErrRefused) {
-			Delete(ctx, kv, keys, log, what, key)
+			Delete(ctx, kv, keys, log, what, key, sent)
 		}
 		return Written{}, err
 	}
-	Delete(ctx, kv, replaced.Keys(), log, what, key)
+	Delete(ctx, kv, replaced.Keys(), log, what, key, sent)
 	return Written{Revision: revision, Layout: layout, Stored: true}, nil
 }
 
 // Delete deletes chunks, chunks of the record under key that no record names any more, each within
 // ctx and the connection it went out on (bus.BoundedOn) and sent under ctx
-// (bus.KeyValue.DeleteWithin). A chunk it could not delete is logged at WARN, naming what and key,
-// and left to the store's collection: the write or delete that unnamed it has already landed, and
-// a chunk no record names is read by nothing.
-func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Logger, what, key string) {
+// (bus.KeyValue.DeleteWithin), and counts each delete it sends on sent (Sent). A chunk it could
+// not delete is logged at WARN, naming what and key, and left to the store's collection: the write
+// or delete that unnamed it has already landed, and a chunk no record names is read by nothing.
+func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Logger, what, key string, sent Sent) {
 	for _, chunk := range chunks {
-		_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) { return struct{}{}, kv.DeleteWithin(ctx, chunk) })
+		_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
+			SentDelete(sent, kv, chunk)
+			return struct{}{}, kv.DeleteWithin(ctx, chunk)
+		})
 		if !answered || err != nil {
 			log.Warn("chunks of a record are left to the store's collection",
 				slog.String("record", what), slog.String("key", key), slog.String("chunk", chunk), slog.String("error", fmt.Sprint(err)))
@@ -484,11 +522,14 @@ func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Log
 
 // Collect deletes chunks, the keys a store's collection found no record names (Chunks.Unnamed),
 // each within ctx and the connection it went out on (bus.BoundedOn) and sent under ctx
-// (bus.KeyValue.DeleteWithin), and reports how many it deleted. A delete that failed ends it with
-// that error.
-func Collect(ctx context.Context, kv bus.KeyValue, chunks []string) (int, error) {
+// (bus.KeyValue.DeleteWithin), counts each delete it sends on sent (Sent), and reports how many it
+// deleted. A delete that failed ends it with that error.
+func Collect(ctx context.Context, kv bus.KeyValue, chunks []string, sent Sent) (int, error) {
 	for collected, chunk := range chunks {
-		if _, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) { return struct{}{}, kv.DeleteWithin(ctx, chunk) }); !answered || err != nil {
+		if _, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
+			SentDelete(sent, kv, chunk)
+			return struct{}{}, kv.DeleteWithin(ctx, chunk)
+		}); !answered || err != nil {
 			return collected, fmt.Errorf("collect chunk %s: %w", chunk, err)
 		}
 	}

@@ -494,7 +494,7 @@ func TestAnInterestChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
 	written, err := kvchunk.Write(ctx, kv, id, record, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
 		manifest = head
 		return 0, nil
-	}, clock.Now, log, interestRecord)
+	}, clock.Now, log, interestRecord, nil)
 	if err != nil || !written.Layout.Chunked() {
 		t.Fatalf("stage a chunked record: %v, %v", written, err)
 	}
@@ -709,7 +709,7 @@ func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	written, _, err := reg.putInterestAt(t.Context(), gone, stale, raw, 0, kvchunk.Layout{})
+	written, _, err := reg.putInterestAt(t.Context(), gone, stale, raw, 0, kvchunk.Layout{}, nil)
 	if err != nil || !written.Stored || len(written.Layout.Keys()) == 0 {
 		t.Fatalf("store the chunked private record: %+v, %v", written, err)
 	}
@@ -717,7 +717,7 @@ func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 		t.Fatalf("read the chunked private record into the copy: %v", err)
 	}
 	clock.Set(clock.Now().Add(InterestReapAllowance(InterestReapGrace) + time.Minute))
-	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, InterestReapGrace)
+	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace)
 	if err != nil || sweep != (InterestSweep{Reaped: 1}) {
 		t.Fatalf("Reap = %+v, %v; want only the gone session's row deleted", sweep, err)
 	}
@@ -797,13 +797,13 @@ func TestAReaperPassCollectsChunksWhenItsReapFailed(t *testing.T) {
 	// a pass judges them by (collectInterestChunks).
 	useKV(t, reg, deleteFailingKeyValue{KeyValue: legacy, key: "ses_dead"})
 	fake.Advance(InterestReapAllowance(InterestReapGrace) + kvchunk.Grace)
-	if _, err := reg.Reap(func(string) (bool, error) { return false, nil }, InterestReapGrace); err == nil {
+	if _, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace); err == nil {
 		t.Fatal("the reap whose delete fails answered no error, so the pass below is not the failing one")
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	const interval = time.Minute
 	first := fake.Now().Add(interval)
-	done := reg.StartReaper(ctx, func(string) (bool, error) { return false, nil }, interval, InterestReapGrace)
+	done := reg.StartReaper(ctx, func(string) (bool, error) { return false, nil }, interestLastWrite(reg), interval, InterestReapGrace)
 	t.Cleanup(func() {
 		stop()
 		testwait.Receive(t, "the reaper loop's end after its context ended", done)
