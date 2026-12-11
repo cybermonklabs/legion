@@ -56,17 +56,19 @@ Each merge, the deletion of a merged branch and the records the daemon keeps of 
 ## The negative control, run by hand
 
 Arm one's check fails where the daemon's branch row makes the branch again after the issue's own merge, as a branch row that does not read the issue's merge makes it.
-To see it, run the same script over the head with the fix's own change of `packages/daemon/internal/daemon/outbox.go` reverted, from a checkout whose history holds the fix.
-The fix's commit is the first commit that added `recordedOwnMerge` to that file (`git log -S`), and the scratch clone of the head takes back that commit's change of the file alone.
-So the control works the same before the fix merges into main and after it, when main's own `outbox.go` already holds the fix.
+To see it, run the same script over the head with `packages/daemon/internal/daemon/outbox.go` taken from main before this change, from a checkout whose `origin/main` is fetched.
+Main before this change is the commit before main's own commit that added `recordedOwnMerge` to that file, once main holds it, and until then the main the head last merged (`git merge-base HEAD origin/main`).
+So the control works the same before the change merges and after it, and on a head that changed the file in more than one commit or merged main forward.
+The file is taken whole, so run the control from a head near that commit: a much later tree may no longer compile with it.
 
 ```sh
 head=$(git rev-parse HEAD)
-fix=$(git log --reverse --format=%H -S'recordedOwnMerge' -- packages/daemon/internal/daemon/outbox.go | head -n 1)
+landed=$(git log --first-parent --reverse --format=%H -S'recordedOwnMerge' origin/main -- packages/daemon/internal/daemon/outbox.go | head -n 1)
+before=$(if [ -n "$landed" ]; then git rev-parse "$landed^"; else git merge-base HEAD origin/main; fi)
 d=$(mktemp -d "${TMPDIR:-/tmp}/issue-branch-after-merge-control.XXXXXX")
 git clone --quiet --no-checkout . "$d/legion"
 git -C "$d/legion" checkout --quiet "$head"
-git diff "$fix^" "$fix" -- packages/daemon/internal/daemon/outbox.go | git -C "$d/legion" apply -R
+git show "$before:packages/daemon/internal/daemon/outbox.go" > "$d/legion/packages/daemon/internal/daemon/outbox.go"
 (cd "$d/legion" && bun install --frozen-lockfile &&
   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
     bash scripts/e2e/issue-branch-after-merge.sh)
