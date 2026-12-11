@@ -334,6 +334,7 @@ go_test(
         "conflict_second_read_test.go",
         "controller_launch_test.go",
         "controller_p0_publication_test.go",
+        "controller_registration_parity_test.go",
         "controller_role_topic_test.go",
         "controller_sandbox_test.go",
         "controller_session_test.go",

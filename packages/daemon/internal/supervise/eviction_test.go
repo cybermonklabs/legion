@@ -14,6 +14,9 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 		h := newHarness(t)
 		h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
 		h.wantState(StateRetired)
+		h.m.Wait()
+		quiescent := make(chan struct{}, 2)
+		h.m.OnQuiescent(func(*Machine) { quiescent <- struct{}{} })
 		entered, release := make(chan struct{}), make(chan struct{})
 		ctx := Standing(h.ctx, func(context.Context) (bool, error) {
 			close(entered)
@@ -40,6 +43,13 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 		close(release)
 		if err := <-done; err != nil {
 			t.Fatal(err)
+		}
+		for range 2 {
+			select {
+			case <-quiescent:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the decision and eviction retry did not both become quiescent")
+			}
 		}
 		if !h.m.Evict() {
 			t.Fatal("the idle retired machine was not evicted")

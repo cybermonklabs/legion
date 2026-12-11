@@ -105,8 +105,12 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not read the claim")
 			return
 		}
-		if found && c.State == supervise.StateRetired && c.Role != claim.RoleController {
-			if s.refusedDeploymentRole(w, r, c, launch, req.PluginContract) {
+		if found && c.State == supervise.StateRetired {
+			if c.Role == claim.RoleController && !s.controllerLaunched {
+				s.refuseOperatorControllerLaunch(w, r, launch, req.SessionID)
+				return
+			}
+			if c.Role != claim.RoleController && s.refusedDeploymentRole(w, r, c, launch, req.PluginContract) {
 				return
 			}
 			if refusal, retired := supervise.RetiredRegistrationRefusal(&c, launch.Generation, req.SessionID); retired {
@@ -119,10 +123,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	if m.Claim().Role == claim.RoleController {
 		if !s.controllerLaunched {
-			s.log.Warn("api: refused a launched controller's registration: this daemon leaves the controller to its operator",
-				"claim", launch.Claim, "generation", launch.Generation, "session", req.SessionID)
-			s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-				"%s is a launch of the daemon's own controller, and this daemon leaves the controller to its operator (controller: operator)", launch.Claim))
+			s.refuseOperatorControllerLaunch(w, r, launch, req.SessionID)
 			return
 		}
 		s.registerLaunchedController(w, r, req, launch, m)
@@ -165,6 +166,13 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		PromptAgents: s.promptAgentsList(),
 		Replaces:     replacedSession(c, req.SessionID),
 	})
+}
+
+func (s *server) refuseOperatorControllerLaunch(w http.ResponseWriter, r *http.Request, launch BootToken, session string) {
+	s.log.Warn("api: refused a launched controller's registration: this daemon leaves the controller to its operator",
+		"claim", launch.Claim, "generation", launch.Generation, "session", session)
+	s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
+		"%s is a launch of the daemon's own controller, and this daemon leaves the controller to its operator (controller: operator)", launch.Claim))
 }
 
 // refusedDeploymentRole answers the registration of c, the claim of launch, from a plugin of
