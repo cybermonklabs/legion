@@ -28,21 +28,20 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the way back of each migration
--- the store recorded and the target release does not hold, newest release first. Run this one
--- after 20261207224058_claim_process_lifetime's where the rollback runs it, and before every other
--- way back required for that target release. It touches only these two columns,
--- the keys startCommit and endCommit of each queued step_record row and of each kept start, and this
--- migration's schema_version row, which no other way back reads or writes (each way back that
--- strips a key of a queued row or a kept start strips its own), so it changes nothing any other way
--- back depends on. The first update takes the two keys off each queued step_record row that holds
--- either, and the second off each kept start that holds either; each leaves every other key, so the
--- release before then sends each record as it did. The drop and the delete go together: the delete
--- is what makes the version the store reports that release's own again, and the roll forward then
--- runs this file again, which adds the columns at their defaults. What the way back costs is the
--- commits of each run whose record had not reached Dispatch's commits route: Dispatch's read of the
--- issue's steps names no commit for that run, and nothing else of the record changes. A commit that
--- reached Dispatch before the rollback stays there. Each statement runs again with no error.
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes.md). It touches
+-- only these two columns, the keys startCommit and endCommit of each queued step_record row and of
+-- each kept start, and this migration's schema_version row, which no other way back reads or writes
+-- (each way back that strips a key of a queued row or a kept start strips its own), so it changes
+-- nothing any other way back depends on. The first update takes the two keys off each queued
+-- step_record row that holds either, and the second off each kept start that holds either; each
+-- leaves every other key, so the release before then sends each record as it did. The drop and the
+-- delete go together: the delete is what makes the version the store reports that release's own
+-- again, and the roll forward then runs this file again, which adds the columns at their defaults.
+-- What the way back costs is the commits of each run whose record had not reached Dispatch's
+-- commits route: Dispatch's read of the issue's steps names no commit for that run, and nothing
+-- else of the record changes. A commit that reached Dispatch before the rollback stays there. Each
+-- statement runs again with no error.
 --
 -- begin;
 -- update outbox set payload = payload - 'startCommit' - 'endCommit' where kind = 'step_record' and payload ?| array['startCommit', 'endCommit'];

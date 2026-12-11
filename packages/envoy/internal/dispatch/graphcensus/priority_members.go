@@ -30,11 +30,12 @@ func (d PriorityMemberDifference) censusFields() string {
 	return fmt.Sprintf("priority=%s issue=%s own=%t inherited=%t", d.PriorityID, d.IssueKey, d.Own, d.Inherited)
 }
 
-// PriorityMemberFields are the issue values priority_members stores on each row (migration
-// 20261206010100), as a row stores them or as its issue holds them: the project, the status,
-// when it closed, whether a session holds it (claimed_by is not null), its last_seq and its
-// newest-event pair (last_event_at, last_event_at_seq). A row written before that migration and
-// not yet filled holds them null.
+// PriorityMemberFields are the issue values priority_members stores on each row (migrations
+// 20261206010100 and 20261206095642), as a row stores them or as its issue holds them: the
+// project, the status, when it closed, whether a session holds it (claimed_by is not null), its
+// last_seq, its newest-event pair (last_event_at, last_event_at_seq), and the rank and the creation
+// time the listing orders by. A row written before those migrations and not yet filled holds them
+// null.
 type PriorityMemberFields struct {
 	Project        *string
 	Status         *string
@@ -43,17 +44,19 @@ type PriorityMemberFields struct {
 	LastSeq        *int64
 	LastEventAt    *time.Time
 	LastEventAtSeq *int64
+	Rank           *string
+	CreatedAt      *time.Time
 }
 
 func (f PriorityMemberFields) String() string {
-	return fmt.Sprintf("project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s",
+	return fmt.Sprintf("project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s rank=%s created_at=%s",
 		fieldText(f.Project), fieldText(f.Status), fieldText(f.ClosedAt), fieldText(f.Claimed),
-		fieldText(f.LastSeq), fieldText(f.LastEventAt), fieldText(f.LastEventAtSeq))
+		fieldText(f.LastSeq), fieldText(f.LastEventAt), fieldText(f.LastEventAtSeq), fieldText(f.Rank), fieldText(f.CreatedAt))
 }
 
 // scanTargets are f's targets in the order priorityMemberFieldsDifferingQuery answers them.
 func (f *PriorityMemberFields) scanTargets() []any {
-	return []any{&f.Project, &f.Status, &f.ClosedAt, &f.Claimed, &f.LastSeq, &f.LastEventAt, &f.LastEventAtSeq}
+	return []any{&f.Project, &f.Status, &f.ClosedAt, &f.Claimed, &f.LastSeq, &f.LastEventAt, &f.LastEventAtSeq, &f.Rank, &f.CreatedAt}
 }
 
 // fieldText is the value p points to as the census prints it, and null for none.
@@ -152,12 +155,12 @@ members_seed as (
 // no issue to differ from, and the pairs' census names it (only_in_table).
 const priorityMemberFieldsDifferingQuery = `
 	select m.priority_id, m.issue_key,
-	       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq,
-	       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq
+	       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq, m.rank, m.created_at,
+	       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at
 	from priority_members m
 	join issues i on i.key = m.issue_key
-	where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
-	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq)`
+	where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq, m.rank, m.created_at)
+	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at)`
 
 // CensusPriorityMembers compares priority_members against the recursive walk over priority_tuples
 // and issues on database (priorityMembersCensus), and the fields each of its rows stores against

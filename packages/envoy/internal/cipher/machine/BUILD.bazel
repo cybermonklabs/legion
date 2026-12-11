@@ -35,6 +35,7 @@ go_test(
     srcs = [
         "decision_timing_test.go",
         "device_test.go",
+        "issuers_test.go",
         "machine_test.go",
         "person_pod_login_test.go",
         "person_subject_test.go",
@@ -44,6 +45,9 @@ go_test(
         "unreadable_key_set_test.go",
     ],
     embed = [":machine"],
+    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/identity",

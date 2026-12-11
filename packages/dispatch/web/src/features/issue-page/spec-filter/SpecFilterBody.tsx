@@ -21,6 +21,7 @@ import {
   issueResultsQuery,
 } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
+import { abortOnReaderAct } from "../../../components/reader-acts";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   pageDecisionText,
@@ -50,6 +51,7 @@ import {
   parseNodeReference,
 } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
+import { focusIsLoose } from "../../shell/roving";
 import { agentRoleWord } from "../agent-role";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
@@ -84,7 +86,6 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { RowText, useOutOfTabOrder } from "../RowText";
-import { abortOnReaderAct } from "../reader-acts";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { specSummary } from "../spec-summary";
 import { treeContext } from "../target-naming";
@@ -92,7 +93,6 @@ import {
   type FocusedRowNote,
   focusedRowIn,
   focusedRowNote,
-  focusIsLoose,
   nearestRowIn,
   nodeRowSelectorOf,
   TAB_STOP_ROW,
@@ -183,10 +183,10 @@ export function SpecFilterBody({
   root,
   view,
 }: {
-  /** The reader's acts since they followed the address: a controller their first act aborts,
-   *  which the stage starts once for each following (`StageSlot`'s `ReaderActsWatch`) and the
-   *  landing reads, as the outline's does (`IssueTree`'s `addressActs`). None where the body is
-   *  drawn without the stage, which then lands as where the reader made no act. */
+  /** The original following's shared watch, started above the issue read by
+   *  `FollowingReaderActsProvider` and passed through the stage. Its keyed watcher lays out
+   *  before the page and views; see the module doc of `components/focus-place.ts`.
+   *  Absent when this body is mounted without the page host. */
   addressActs?: RefObject<AbortController | undefined>;
   /** The ids of the rows the filter draws only as context, drawn faint (R2, R32). */
   context: ReadonlySet<string>;
@@ -658,21 +658,11 @@ export function SpecFilterBody({
     zoom: undefined,
   });
 
-  // The tree's one tab stop: the row the focus last rested on (R9), else the row the address
-  // names once the reads have settled, where the reader has not acted since they followed the
-  // address, else the first statement. The address's row is the tab stop from the render that
-  // lands on it, as the Plan view's is: the stage gives a focus that rests on nothing to the
-  // tab-stop row as that render is drawn (`slots/stage.tsx`), before the landing's frame, and a
-  // landing whose row lost the focus to another row by then leaves the focus there
-  // (`landOnRow`). Whether the reader has acted since the following is read in the render that
-  // first finds the address's row in that following, and held for the rest of it, under the key
-  // the landing takes (the following and the row, `addressStop`): for a reader who acted the
-  // landing does nothing, but the stage still gives a focus they left on nothing - a turn of the
-  // wheel, or a key pressed on the page, before any statement was drawn - to the tab-stop row as
-  // the statements come, where the address's row would take it off screen; the first statement
-  // takes it instead. An act aborts `addressActs` and draws nothing, so a tab stop that read it
-  // at every render would move at whatever render came next. A row the reader moved to holds the
-  // tab stop itself (`stop`).
+  // The tab stop stays on the last focused row, else on the addressed statement when the reads
+  // settle before the reader acts, else on the first statement; see `components/focus-place.ts`'s
+  // module doc for the landing rule.
+  // Capturing the act once per following and row (`addressStop`) keeps a later render from moving
+  // the stop after an act that drew nothing.
   const { acted, following } = useAddressActed(addressActs);
   const addressed = readsSettled ? statements.find((node) => node.id === reveal) : undefined;
   const addressKey = addressed === undefined ? undefined : `${following}:${addressed.id}`;

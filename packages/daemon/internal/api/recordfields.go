@@ -40,8 +40,7 @@ const (
 )
 
 // BookkeepingReason is the one phrase every field withheld as bookkeeping carries, so a field
-// withheld for a reason of its own is told from the default at a glance and by the test
-// (ClaimRecordFields' DeathCharged is the one claim field taken out of it).
+// withheld for a reason of its own is told from the default at a glance.
 const BookkeepingReason = "bookkeeping a reader decides nothing on"
 
 // RecordFieldDecision is one field of a durable record, the column it stands in, the wire paths
@@ -83,7 +82,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "Handshake", Column: ColumnWithheld,
 		Reason: "no claim view carries it: the issue's own view serves its two times as `entryQueuedAt` and `entryConfirmedAt` (api.Issue.EntryQueuedAt), which for a tree's own root are its architect's whatever phase it stands in, and its entry and generation are only what the projection reads to decide which issue shows them"},
 	{Field: "ServingCheckLook", Column: ColumnWithheld, Reason: BookkeepingReason},
-	{Field: "ServingRetroRun", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "ServingRetroRun", Column: ColumnWithheld,
+		Reason: "the claimed issue record serves the derived completionRetroReport descriptor instead of the raw retro run number"},
 	{Field: "LastStartRow", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Start", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "DeliveredRows", Column: ColumnWithheld, Reason: BookkeepingReason},
@@ -283,18 +283,22 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "ReadmittedSeq", Column: ColumnWithheld,
 		Reason: "the sequence in the issue's Dispatch event log of the move back to todo that opened its generation, which names the re-admission its first starts carry to its claims, so each claim resets once for it: a reader acts on the issue's `status` and on the claims' `wake`, never on the fence itself"},
 	{Field: "Merge", Column: ColumnWithheld,
-		Reason: "the merge snapshot a next change bases its branch on (record.IssueBranchOf) and the close reads the Verification checks against; readers see production merges in productionChecks and close-wait.md"},
+		Reason: "the merge snapshot the close reads the Verification checks against and the merge a next change follows; readers see production merges in productionChecks and close-wait.md"},
 	{Field: "CloseWaitSince", Column: ColumnAgents, Keys: []string{"closeWait.since"},
 		Reason: "since when the issue's close waits, the merge's time or the time a request applied: a reader of an issue in verifying reads how long it has waited, as close-wait.md's first line says it"},
 	{Field: "CloseWait", Column: ColumnAgents,
-		Keys:   []string{"closeWait.beneath", "closeWait.openChildren", "closeWait.checks", "closeWait.production", "closeWait.productionChecks", "closeWait.defects", "closeWait.unapproved", "closeWait.unread"},
+		Keys:   []string{"closeWait.beneath", "closeWait.openChildren", "closeWait.pullRequests", "closeWait.checks", "closeWait.production", "closeWait.productionChecks", "closeWait.defects", "closeWait.unapproved", "closeWait.unread"},
 		Reason: "the stored wait, each item the close waits for with its state and since when: the owning architect acts on each item, and a role that reported a defect reads it there from its report on, before the merge too, as close-wait.md renders the same items"},
 	{Field: "ClosedOnChecksAt", Column: ColumnWithheld,
 		Reason: "the mark that the issue closed because the checks of its goal passed, which alone decides whether a fail recorded after the close tells the controller: the time of the close reaches a reader in the last version of close-wait.md, and a closed issue waits for nothing"},
 	{Field: "NextChange", Column: ColumnWithheld,
-		Reason: "the generation of the open next change, the guard that keeps a second change of the issue from starting while one is open and what starts its branch at the merge snapshot (record.IssueBranchOf): a reader sees the open change as the issue's own `generation` and `phase`, and close-wait.md names it with its reasons"},
+		Reason: "the generation of the open next change, the guard that keeps a second change of the issue from starting while one is open and what starts its branch at the merge it starts from (record.IssueBranchOf, `NextChangeStart`): a reader sees the open change as the issue's own `generation` and `phase`, and close-wait.md names it with its reasons"},
 	{Field: "NextChangeFollows", Column: ColumnWithheld,
 		Reason: "the number of the merged pull request the newest next change started from, which tells that change's own pull request from the merge it follows once a person merges the change's pull request before the issue reaches merging: it is the daemon's own record of the merge a change began at, and a reader is told which pull request a change merged as by close-wait.md"},
+	{Field: "NextChangeFollowsRepo", Column: ColumnWithheld,
+		Reason: "the repository of the merged pull request the newest next change started from, read with `NextChangeFollows` since a pull request is named by its repository and its number and the merge a change follows can be a linked pull request's in another repository: it is the daemon's own record of the merge a change began at, and a reader is told which pull request a change merged as by close-wait.md"},
+	{Field: "NextChangeStart", Column: ColumnWithheld,
+		Reason: "the merge of the issue's own repository the newest next change starts its branch from, its number, base and final head, read before that change's clear deleted the run's rows: it is the daemon's own record of where it moves the branch (record.IssueBranchOf) and starts the working copy, and a reader acts on the work on the branch and never on the merge it started from"},
 	{Field: "BranchStartedGeneration", Column: ColumnWithheld,
 		Reason: "the mark of the newest generation whose start of the working copy at the issue's branch has run, which every start of a phase worker on a next change reads to name that branch until the mark stands at the issue's generation: it is the daemon's own record of a start it has made, and a reader acts on the work on the branch and never on the mark"},
 	{Field: "NextChanges", Column: ColumnAgents, Keys: []string{"closeWait.nextChanges"},

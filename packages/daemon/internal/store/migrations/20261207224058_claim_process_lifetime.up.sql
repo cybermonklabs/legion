@@ -29,6 +29,7 @@
 -- until the restarted daemon's first report of that process marks it, and a launch the restart
 -- raises again (the boot's replay of a decided end, a relaunch of an unfinished launch, the next
 -- report of a displacement) is dated by that raise. It changes no outbox kind and no queued row.
+-- It changes none of the six columns removed by the phase-entry rollback.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
@@ -38,7 +39,8 @@
 -- start it dated, would outlive what that release did to the claim meanwhile, and after the
 -- roll-forward read a later launch of the claim by an earlier one. So the way back drops the eight
 -- columns and deletes this migration's row, and the roll-forward adds them again, empty on every
--- claim. Each statement runs again with no error.
+-- claim. Run this way back before those of older releases, whatever their migration stamps.
+-- Each statement runs again with no error.
 --
 -- begin;
 -- alter table claims drop column if exists process_ended_at, drop column if exists process_ended_generation, drop column if exists process_ended_incarnation, drop column if exists process_turn_start, drop column if exists process_turn_closed_at, drop column if exists process_turn_end_before, drop column if exists start_owed_since, drop column if exists start_owed_generation;

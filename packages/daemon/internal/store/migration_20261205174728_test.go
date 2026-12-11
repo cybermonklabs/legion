@@ -14,23 +14,6 @@ import (
 // releaseHoldsVersion is the version of the migration this file tests.
 const releaseHoldsVersion = 20261205174728
 
-// runTheReleaseHoldsWayBack runs this migration's way back, which deletes its version row alone,
-// on conn. A full rollback past an older migration first runs
-// 20261207224058_claim_process_lifetime's way back if the store recorded it and the destination
-// release lacks it. It next runs 20261208143936_step_commits, then 20261207052802_status_write_ids
-// under the same condition, then 20261206053940_sign_off_wake, then the three of
-// runTheClaimTokenWaysBack, then 20261207001429_production_check_of_each_merge and
-// 20261205212853_claim_launch_failure_times, before this one. This way back precedes
-// 20261205154717_claim_starting_since and the older ones. Each fixture keeps this relative order
-// among the steps it selects.
-func runTheReleaseHoldsWayBack(t *testing.T, conn *wayBackConn) {
-	t.Helper()
-	const release = "the release that holds claims for OpenAI's cyber-policy refusal"
-	if _, err := conn.run(t, wayBackOf(t, releaseHoldsVersion, release), ""); err != nil {
-		t.Fatalf("run the way back of %s: %v", release, err)
-	}
-}
-
 // heldFailure is the sentence the release before wrote for a claim it failed and held on OpenAI's
 // cyber-policy refusal.
 const heldFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
@@ -117,7 +100,7 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 		}; !reflect.DeepEqual(got, wantRows) {
 			t.Fatalf("run %d: the claims (token, state, failure, failure_cause, pending_cause, held_for, session) = %v, want %v", run+1, got, wantRows)
 		}
-		read, err := store.Claims(ctx)
+		read, err := everyStoredClaim(ctx, store)
 		if err != nil {
 			t.Fatalf("run %d: read the claims: %v", run+1, err)
 		}
@@ -148,7 +131,10 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 
 	// The way back deletes the version row alone and changes no row, so the roll-forward runs the
 	// file again over a hold the release before wrote meanwhile.
-	runTheReleaseHoldsWayBack(t, openWayBackConn(t, store))
+	const release = "the release that holds claims for OpenAI's cyber-policy refusal"
+	if _, err := openWayBackConn(t, store).run(t, wayBackOf(t, releaseHoldsVersion, release), ""); err != nil {
+		t.Fatalf("run the way back of %s: %v", release, err)
+	}
 	const version = `select count(*)::text from schema_version where version = $1`
 	if got := rowsAsText(t, store, version, releaseHoldsVersion); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the version rows of %d after the way back = %v, want none", releaseHoldsVersion, got)

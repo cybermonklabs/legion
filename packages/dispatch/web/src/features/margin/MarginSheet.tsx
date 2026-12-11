@@ -36,6 +36,7 @@ import { marginReplySendKey } from "./margin-context";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
 import type { CommentActionFailure } from "./useCommentActionQueue";
+import { useMarginDialogReturn } from "./useMarginDialogReturn";
 import type {
   DecisionMarginItem,
   MarginItemAction,
@@ -46,7 +47,11 @@ import type {
   Thread,
 } from "./useMarginItems";
 
+type MarginDialog = "review" | "thread";
+
 export interface MarginSheetModel {
+  /** A reader navigation closing a host in this commit, never an automatic address correction. */
+  readerNavigated: () => boolean;
   actions: {
     /** The composer's Close, Escape and Discard: the open compose ends unsaved, and a refusal the
      *  store holds for the document goes, its mark with it. */
@@ -119,14 +124,15 @@ export interface MarginSheetModel {
      *  margin holds that card (`useMarginSheet.ts`); undefined while the address names none. In
      *  the new issue page's Details, a closed drawer opens for it (`Margin.tsx`). */
     landedCard: string | undefined;
-    /** The item the address names where it is a node of the new issue page's outline rather
-     *  than a card beside an open document: marked, as the address's own landing, and never the
-     *  reader's pick, so it opens no Details (`Margin.tsx`). Undefined on every other page. */
+    /** The item marked by the address, distinguished from a reader's pick by `Margin.tsx`;
+     *  see the module doc of `components/focus-place.ts`. */
     routeMarkedItemId: string | undefined;
     selectedItemId: string | undefined;
     showResolved: boolean;
   };
   sheet: {
+    /** The accepted reader close, cleared by the next opening of that dialog. */
+    closedByReader: (dialog: MarginDialog) => boolean;
     /** Back and Escape: refused while the thread's reply is out, until the send's deadline.
      *  Otherwise they close the thread and discard no reply, draft or refusal, as a Conversation
      *  phone thread's Back does: a send past its deadline goes on, and opening the thread again
@@ -147,6 +153,10 @@ export interface MarginSheetModel {
     value: MarginTab;
   };
 }
+
+/** The document element's attribute that says a margin sheet stands expanded, which
+ *  `styles.css` docks the editor's selection bar by. */
+const SHEET_EXPANDED_ATTRIBUTE = "data-margin-sheet-expanded";
 
 interface MarginSheetProps {
   /** The desktop margin is collapsed to its rail: the sheet stays mounted, hidden, holding only
@@ -179,9 +189,10 @@ interface MarginSheetProps {
  *
  * Below `xl` the margin is a sheet fixed at the foot of the screen, collapsed to its toggle or
  * expanded as a modal dialog up to 85dvh; from `xl` up it is a sticky column beside the
- * document. While it is expanded it publishes its height as `--margin-sheet-height`, and the
- * editor's selection bar docks 12 px above the sheet's top edge (`styles.css`), so the bar
- * neither covers the sheet's controls nor leaves the reader's reach.
+ * document. While it is expanded it publishes its height as `--margin-sheet-height`, and marks
+ * the document element (`data-margin-sheet-expanded`), and below `80rem` the editor's selection
+ * bar docks 12 px above the sheet's top edge (`styles.css`), so the bar neither covers the
+ * sheet's controls nor leaves the reader's reach.
  */
 export function MarginSheet({
   collapsed = false,
@@ -233,24 +244,44 @@ export function MarginSheet({
   const compactSheet = isCompactViewport && !drawer;
   // Details is on screen only while it is open: a composer mounted in a closed Details takes the
   // focus once the drawer opens for it (`Margin.tsx`), not while it is hidden.
-  const drawerOpen = useMarginDrawer()?.open === true;
+  const marginDrawer = useMarginDrawer();
+  const drawerOpen = marginDrawer?.open === true;
   const sheetDragOrigin = useRef<number | undefined>(undefined);
   const sheetDragMoved = useRef(false);
+  const reviewOpen = sheet.expanded && compactSheet;
+  const restoreReview = useMarginDialogReturn(
+    reviewOpen,
+    COMPACT_VIEWPORT_QUERY,
+    () => sheet.closedByReader("review") || model.readerNavigated()
+  );
   const dialog = useDialog<HTMLElement>({
     onClose: () => sheet.toggle(false),
-    open: sheet.expanded && compactSheet,
+    open: reviewOpen,
+    restoreFocusTo: restoreReview,
   });
 
   const reviewToggleLabel = `${sheet.expanded ? "Close" : "Open"} review panel (${openAskCount} open ${
     openAskCount === 1 ? "ask" : "asks"
   })`;
-  const phoneThread = sheet.thread;
+  // The selected thread stays in the model, with its reply's send name and draft, while Details
+  // is closed. A hidden drawer hosts no phone modal.
+  const phoneThread = !drawer || drawerOpen ? sheet.thread : undefined;
   if (phoneThread !== undefined && visibleArtifact === undefined) {
     throw new Error("A phone margin thread requires its visible artifact.");
   }
+  const threadOpen = isPhoneViewport && phoneThread !== undefined;
+  const restoreThread = useMarginDialogReturn(
+    threadOpen,
+    PHONE_VIEWPORT_QUERY,
+    () =>
+      sheet.closedByReader("thread") ||
+      marginDrawer?.closedByReader() === true ||
+      model.readerNavigated()
+  );
   const threadDialog = useDialog<HTMLElement>({
     onClose: sheet.closeThread,
-    open: isPhoneViewport && phoneThread !== undefined,
+    open: threadOpen,
+    restoreFocusTo: restoreThread,
   });
   // What the margin's own tabs give way to: the rail it collapses to, or a phone margin thread.
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
@@ -284,6 +315,18 @@ export function MarginSheet({
       root.style.removeProperty("--margin-sheet-height");
     };
   }, [dialog.containerRef, modalSheet]);
+  // Whether a sheet stands expanded, on the document element, which `styles.css` reads to dock
+  // the editor's selection bar: by the sheet's own expanded state alone, in Details and the
+  // column as in the compact sheet, the state its `data-expanded` says. An attribute rather than
+  // a `:has()` search for the sheet: under one, every element the page adds would have the
+  // browser search the whole document for it again.
+  useLayoutEffect(() => {
+    if (!sheet.expanded) return;
+    document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
+    return () => {
+      document.documentElement.removeAttribute(SHEET_EXPANDED_ATTRIBUTE);
+    };
+  }, [sheet.expanded]);
 
   return (
     <>

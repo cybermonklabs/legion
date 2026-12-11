@@ -31,10 +31,8 @@ body: |-
     proved sign-off priority: ...`, with the issue, its generation, the merger's claim, the reason
     and `sinceBoot`, the count of such starts since the daemon booted. Each boot logs the count of
     such sign-offs still standing, zero included. A new sign-off of the same run ends that state. A
-    rollback to a release before it runs the way back in that migration's header after those of
-    `20261207224058_claim_process_lifetime`, then `20261208143936_step_commits`, then
-    `20261207052802_status_write_ids`, where they run, with every daemon of the database stopped; the roll
-    forward runs the migration again.
+    rollback to a release before it runs the way back in that migration's header, with every
+    daemon of the database stopped; the roll forward runs the migration again.
 time: 2026-12-06T05:39:40Z
 custom:
     Issue: INFRA-8036
