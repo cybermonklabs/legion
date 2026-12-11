@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -523,8 +522,7 @@ func TestAHundredPublishesSendNoJetStreamAPIRequest(t *testing.T) {
 // (newQuietKnownSessionRig). A route that must answer from memory asserts the probe took none of
 // its calls while it ran (callsBeforeControl).
 type jetStreamAPIProbe struct {
-	mu       sync.Mutex
-	observed []string
+	messages chan *natsgo.Msg
 	prefix   string
 }
 
@@ -537,21 +535,15 @@ const jetStreamAPIControlStream = "JETSTREAM_API_PROBE_CONTROL"
 
 // watchJetStreamAPI starts a probe of the JetStream API calls conn sends on subjects, over a
 // connection of its own to uri, and returns it ready: its subscriptions are flushed, so every call
-// conn sends after this returns is the probe's to see.
+// conn sends after this returns is the probe's to see. Every subscription feeds the same channel,
+// preserving wire receive order rather than the order separate asynchronous callbacks run.
 func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...string) *jetStreamAPIProbe {
 	t.Helper()
-	probe := &jetStreamAPIProbe{prefix: jetStreamInboxPrefix(t, conn)}
+	probe := &jetStreamAPIProbe{messages: make(chan *natsgo.Msg, 1<<16), prefix: jetStreamInboxPrefix(t, conn)}
 	watcher := testnats.Connect(t, uri)
 	t.Cleanup(watcher.Close)
 	for _, subject := range subjects {
-		subscription, err := watcher.Subscribe(subject, func(msg *natsgo.Msg) {
-			if !strings.HasPrefix(msg.Reply, probe.prefix) {
-				return
-			}
-			probe.mu.Lock()
-			probe.observed = append(probe.observed, msg.Subject)
-			probe.mu.Unlock()
-		})
+		subscription, err := watcher.ChanSubscribe(subject, probe.messages)
 		if err != nil {
 			t.Fatalf("watch %s: %v", subject, err)
 		}
@@ -565,8 +557,9 @@ func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...
 
 // callsBeforeControl sends the probe's control call through js, the watched connection's
 // JetStream context, waits for the probe to see it, and returns every call the probe took before
-// it. The server hands one connection's messages on in the order it took them, so once the control
-// call has arrived every call that connection sent before it has arrived too.
+// it, in wire receive order. The server hands one connection's messages on in the order it took
+// them, so once the control call has arrived every call that connection sent before it has arrived
+// too. The whole read keeps the same bound as the package's other waits (listenerWaitBound).
 func (p *jetStreamAPIProbe) callsBeforeControl(t *testing.T, js natsgo.JetStreamContext) []string {
 	t.Helper()
 	if _, err := js.StreamInfo(jetStreamAPIControlStream); !errors.Is(err, natsgo.ErrStreamNotFound) {
@@ -574,17 +567,22 @@ func (p *jetStreamAPIProbe) callsBeforeControl(t *testing.T, js natsgo.JetStream
 	}
 	subject := "$JS.API.STREAM.INFO." + jetStreamAPIControlStream
 	var before []string
-	testwait.Eventually(t, "the probe to see the control call on "+subject+", without which it watches nothing", func() bool {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		index := slices.Index(p.observed, subject)
-		if index < 0 {
-			return false
+	end := testwait.Now().Add(listenerWaitBound(t))
+	for {
+		msg, ok := testwait.Within(p.messages, end.Sub(testwait.Now()))
+		// Within can return a ready message after its timer expires. Traffic must not extend
+		// the whole read's deadline, even when the channel never empties.
+		if !ok || !testwait.Now().Before(end) {
+			t.Fatalf("the probe did not see the control call on %s, without which it watches nothing", subject)
 		}
-		before = slices.Clone(p.observed[:index])
-		return true
-	})
-	return before
+		if !strings.HasPrefix(msg.Reply, p.prefix) {
+			continue
+		}
+		if msg.Subject == subject {
+			return before
+		}
+		before = append(before, msg.Subject)
+	}
 }
 
 // jetStreamInboxPrefix is the prefix every response inbox conn puts on a request carries, which no
