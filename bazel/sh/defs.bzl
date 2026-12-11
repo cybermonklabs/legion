@@ -30,6 +30,7 @@ so every such target carries the tag quality (.bazelrc's test:quality).
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:graph_records.bzl", "GRAPH_AUDIT_COMMANDS")
 
 def test_tags(tags):
     """Tests with undeclared filesystem or remote inputs must run even after a cached pass."""
@@ -88,6 +89,28 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         data = [src] + data + ["//:bazel_pins"],
         args = runner_args + args,
         tags = test_tags(tags),
+        **kwargs
+    )
+
+def graph_audit_test(name, data, **kwargs):
+    """A graph checker over declared native answers, bound to the caller's HEAD."""
+    sh_test(
+        name = name,
+        srcs = ["//bazel/sh:graph-replay.sh"],
+        args = ["$(rlocationpath @graph_records//:root)"] + GRAPH_AUDIT_COMMANDS[name],
+        data = data + [
+            "//:bazel_pins",
+            "@graph_records//:root",
+            "@graph_records//:records",
+        ],
+        env = {
+            "BAZEL_PATTERNS_BACKEND": "replay",
+            "BAZEL_PATTERNS_RECORD": ".graph-audit-records",
+            "CHECK_CLASS": "quality",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
+        env_inherit = ["GRAPH_AUDIT_HEAD"],
+        tags = ["quality"],
         **kwargs
     )
 

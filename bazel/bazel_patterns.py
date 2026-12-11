@@ -72,6 +72,21 @@ class RecordInvalid(BackendUnusable):
 class RecordingFailed(BackendUnusable):
     """A live invocation could not be recorded completely and consistently."""
 
+    def __init__(self, reason):
+        # A checker can catch this exception or print a traceback; preparation must still know
+        # its answers are incomplete. A dot-entry also prevents repository publication.
+        if os.environ.get("BAZEL_PATTERNS_BACKEND") == "record":
+            staging = os.environ.get("BAZEL_PATTERNS_STAGING")
+            if staging and Path(staging).is_absolute():
+                try:
+                    root = Path(staging)
+                    root.mkdir(parents=True, exist_ok=True)
+                    with (root / ".recording-failed").open("a") as marker:
+                        marker.write(reason + "\n")
+                except OSError as error:
+                    reason += f" (cannot write recording failure marker: {error})"
+        super().__init__(reason)
+
 
 # Bazel 8.9.0: https://bazel.build/versions/8.9.0/run/scripts#exit-codes
 # Record only a completed answer about the queried tree:
@@ -115,7 +130,7 @@ def _request(tool, args, text):
 
 
 def _record_status(tool, status):
-    # A failed Git inventory supplies no tree answer; record only successful ls-files.
+    # Failed Git inventory or HEAD reads supply no tree answer; record only successful calls.
     return status in QUERY_RECORD_STATUSES if tool == "bazel" else status == 0
 
 
@@ -262,6 +277,11 @@ def _answer(tool, args, text):
                     (partial / "status").write_bytes(f"{answer.returncode}\n".encode("ascii"))
                     _publish(partial, root, request, key, tool)
             finally:
+                # The graph checks exhaust query()/query_lines() (closures walks every edge).
+                # An early close is incomplete, not an answer to replay. Do not drain a producer
+                # that may never finish: mark it before reaping, while live mode stays unchanged.
+                if mode == "record" and not reader.eof:
+                    RecordingFailed(f"stdout closed before EOF for {request.decode('ascii')} (key {key})")
                 output.close()
                 process.stdout.close()
                 if process.poll() is None:
@@ -323,7 +343,7 @@ def query_lines(text, output="label", options=()):
     """Yield non-empty stripped lines in native order, streaming even large query outputs.
 
     The exact expression is transported in a query file, without command-line length limits.
-    Close an unfinished iterator to reap its subprocess and discard its partial recording.
+    Close an unfinished iterator to reap its subprocess; record mode marks that run incomplete.
     """
     with closing(query_output(text, output=output, options=options)) as lines:
         for line in lines:
@@ -347,11 +367,24 @@ def git_ls_files():
     return text
 
 
+def git_head():
+    """Git's verified HEAD, as native text, through the live/record/replay boundary."""
+    args = ("rev-parse", "--verify", "HEAD")
+    with _answer("git", args, "") as answer:
+        with io.TextIOWrapper(answer.stdout) as stdout:
+            text = stdout.read()
+    if answer.returncode:
+        raise subprocess.CalledProcessError(answer.returncode, ["git", *args], text, answer.stderr)
+    return text
+
+
 def _main(argv):
     """Raw-byte shell interface. Only native exits can take the shell's refusal fallback."""
     try:
         if argv == ["ls-files"]:
             tool, args, text = "git", ("ls-files",), ""
+        elif argv == ["head"]:
+            tool, args, text = "git", ("rev-parse", "--verify", "HEAD"), ""
         elif argv and argv[0] == "query" and "--" in argv:
             separator = argv.index("--")
             flags, expressions = argv[1:separator], argv[separator + 1:]
@@ -366,7 +399,7 @@ def _main(argv):
                     options.append(flag)
             tool, args, text = "bazel", _query_args(output, options), expressions[0]
         else:
-            raise BackendUnusable("usage: bazel_patterns.py query [--output=FORMAT] [OPTION...] -- TEXT | ls-files")
+            raise BackendUnusable("usage: bazel_patterns.py query [--output=FORMAT] [OPTION...] -- TEXT | ls-files | head")
         with _answer(tool, args, text) as answer:
             shutil.copyfileobj(answer.stdout, sys.stdout.buffer)
             sys.stdout.buffer.flush()

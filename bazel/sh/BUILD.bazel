@@ -4,6 +4,7 @@
 exports_files(
     [
         "checkout.sh",
+        "graph-replay.sh",
         "harness.sh",
         "job-steps.sh",
         "python-unittest.sh",

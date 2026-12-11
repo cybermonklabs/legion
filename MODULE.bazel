@@ -74,3 +74,8 @@ bun_install(
     bun = "@bun//:bun",
     package_json = "//:package.json",
 )
+
+# Native graph answers are optional while loading queries; replay tests require a prepared set.
+graph_records = use_repo_rule("//bazel:graph_records.bzl", "graph_records")
+
+graph_records(name = "graph_records")

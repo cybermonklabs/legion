@@ -12,6 +12,7 @@ from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
+import io
 import os
 from pathlib import Path
 import shutil
@@ -124,6 +125,13 @@ class Boundary(unittest.TestCase):
         args = ["query", "--output=" + output, *options] if tool == "bazel" else ["ls-files"]
         request, key = identity(tool, args, text)
         return self.root / record / key, request
+
+    def assert_incomplete(self, record="records"):
+        root = self.root / record
+        self.assertEqual({path.name for path in root.iterdir()}, {".recording-failed"})
+        self.assertTrue((root / ".recording-failed").read_text().strip())
+        with self.backend("replay", record), self.assertRaises(boundary.RecordMissing):
+            boundary.query("//...")
 
     def test_rule_attribute_helpers(self):
         names = ("srcs", "data", "args")
@@ -271,11 +279,11 @@ class Boundary(unittest.TestCase):
                     boundary.query("//...")
                 self.assertIn(str(status), str(failed.exception))
                 self.assertNotIsInstance(failed.exception, (OSError, boundary.QueryFailed))
-                self.assertEqual(list((self.root / "records").iterdir()), [])
+                self.assert_incomplete()
         result = self.cli("query", "--", "//...", mode="record")
         self.assertEqual(result.returncode, 70)
         self.assertIn(b"unusable native exit 99", result.stderr)
-        self.assertEqual(list((self.root / "records").iterdir()), [])
+        self.assert_incomplete()
 
     def test_spawn_signal_and_write_failure_never_publish(self):
         self.env["BAZEL"] = str(self.root / "no-native")
@@ -284,12 +292,12 @@ class Boundary(unittest.TestCase):
         self.assertIsInstance(failed.exception.__cause__, OSError)
         with self.backend("record"), self.assertRaises(boundary.RecordingFailed):
             boundary.query("//...")
-        self.assertEqual(list((self.root / "records").iterdir()), [])
+        self.assert_incomplete()
         self.env["BAZEL"] = str(self.native)
         (self.fixture / "signal").write_text(str(signal.SIGTERM))
         with self.backend("record"), self.assertRaises(boundary.RecordingFailed):
             boundary.query("//...")
-        self.assertEqual(list((self.root / "records").iterdir()), [])
+        self.assert_incomplete()
         blocked = self.root / "not-a-directory"
         blocked.write_text("blocked")
         with self.backend("record", "not-a-directory/records"), self.assertRaises(boundary.RecordingFailed):
@@ -308,7 +316,8 @@ class Boundary(unittest.TestCase):
             lines.close()
         with self.assertRaises(ChildProcessError):
             os.waitpid(pid, os.WNOHANG)
-        self.assertEqual(list((self.root / "records").iterdir()), [])
+        self.assert_incomplete()
+        self.assertIn("stdout closed before EOF", (self.root / "records/.recording-failed").read_text())
 
     def test_backend_configuration(self):
         for values in ({"BAZEL_PATTERNS_BACKEND": "unknown"}, {"BAZEL_PATTERNS_BACKEND": "record"}, {"BAZEL_PATTERNS_BACKEND": "record", "BAZEL_PATTERNS_STAGING": "relative"}, {"BAZEL_PATTERNS_BACKEND": "replay"}, {"BAZEL_PATTERNS_BACKEND": "replay", "BAZEL_PATTERNS_RECORD": str(self.root)}, {"BAZEL_PATTERNS_BACKEND": "replay", "BAZEL_PATTERNS_RECORD": "a/../b"}, {"BAZEL_PATTERNS_BACKEND": "live", "BAZEL_PATTERNS_STAGING": str(self.root)}, {"BAZEL_PATTERNS_BACKEND": "live", "BAZEL_PATTERNS_RECORD": "records"}):
@@ -347,7 +356,83 @@ class Boundary(unittest.TestCase):
             boundary.git_ls_files()
         result = self.cli("ls-files", mode="record")
         self.assertEqual(result.returncode, 70)
-        self.assertEqual(list((self.root / "records").iterdir()), [])
+        self.assert_incomplete()
+
+    def test_verified_head_round_trip(self):
+        self.git("init", "--quiet")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "--quiet", "--allow-empty", "-m", "fixture")
+        expected = self.git("rev-parse", "--verify", "HEAD").stdout
+        with self.backend():
+            self.assertEqual(boundary.git_head().encode(), expected)
+        with self.backend("record"):
+            self.assertEqual(boundary.git_head().encode(), expected)
+        request, key = identity("git", ["rev-parse", "--verify", "HEAD"], "")
+        entry = self.root / "records" / key
+        self.assertEqual((entry / "request").read_bytes(), request)
+        self.assertEqual((entry / "stdout").read_bytes(), expected)
+        env = self.environment("replay")
+        env["PATH"] = str(self.root / "no-tools")
+        done = self.cli("head", env=env)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, expected, b""))
+        with self.backend("replay"):
+            self.assertEqual(boundary.git_head().encode(), expected)
+
+    def test_head_failure_marks_recording_incomplete(self):
+        with self.backend(), self.assertRaises(subprocess.CalledProcessError):
+            boundary.git_head()
+        with self.backend("record"), self.assertRaises(boundary.RecordingFailed):
+            boundary.git_head()
+        self.assert_incomplete()
+        done = self.cli("head", mode="record")
+        self.assertEqual(done.returncode, 70)
+        self.assertIn(b"unusable native exit", done.stderr)
+        self.assert_incomplete()
+
+    def test_failure_markers_for_repeat_validation_and_bytes(self):
+        for failure in ("invalid", "names", "bytes"):
+            record = "repeat-" + failure
+            with self.backend("record", record):
+                boundary.query("//...")
+            entry, _ = self.entry(record=record)
+            if failure == "invalid":
+                (entry / "status").write_bytes(b"99\n")
+            elif failure == "names":
+                self.answer(b"//:answer\n", b"ERROR: refusal\n", 7)
+            else:
+                self.answer(b"//:different\n")
+            with self.backend("record", record), self.assertRaises(boundary.RecordingFailed) as failed:
+                boundary.query("//...")
+            self.assertIn(str(failed.exception), (self.root / record / ".recording-failed").read_text())
+            self.assertEqual({path.name for path in (self.root / record).iterdir()},
+                             {entry.name, ".recording-failed"})
+            self.answer()
+
+    def test_short_write_and_publish_oserror_mark_incomplete(self):
+        class ShortSink:
+            def write(self, data):
+                return len(data) - 1
+
+        with self.backend("record"), self.assertRaises(boundary.RecordingFailed):
+            reader = boundary._RecordingReader(io.BufferedReader(io.BytesIO(b"native")), ShortSink())
+            reader.readinto(bytearray(32))
+        self.assert_incomplete()
+        with self.backend("record"), patch.object(boundary.os, "rename", side_effect=OSError("publish failed")), \
+                self.assertRaises(boundary.RecordingFailed):
+            boundary.query("//...")
+        self.assertIn("publish failed", (self.root / "records/.recording-failed").read_text())
+        self.assert_incomplete()
+
+    def test_live_early_close_reaps_without_recording(self):
+        (self.fixture / "hold").touch()
+        with self.backend():
+            lines = boundary.query_lines("//...")
+            self.assertEqual(next(lines), "//:answer")
+            pid = int((self.fixture / "pid").read_text())
+            lines.close()
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+        self.assertFalse((self.root / "records").exists())
 
     def checker_fixture(self, script):
         (self.root / "bazel").mkdir(exist_ok=True)

@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_script_test")
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/sh:defs.bzl", "graph_audit_test", "harness_test", "step_test")
 
 # The shell harnesses of .github/scripts: one harness_test per *.test.sh that a job runs, each
 # named after its file, its data what the harness's own lines source, run, copy or read (the
@@ -10,8 +10,8 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # scanner that ci_citations.py runs, not a package of a module.
 #
 # Not targets, each named in bazel/test-inventory.sh's EXCLUDED with the reason:
-# check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh, which no job runs;
-# ci-bazel-jobs.test.sh, which asks Bazel about the tree it runs in.
+# check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh, which no job runs.
+# ci-bazel-jobs.test.sh runs the selected cases of the graph-audit target below.
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
 # 10 and 12 to 19 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
@@ -232,6 +232,18 @@ harness_test(
         "workflow_paths.py",
         "//bazel:bazel_patterns.py",
     ],
+)
+
+# Graph replay: image contexts, workflow discovery and job-input diagnostics can read any
+# source file, so both targets declare the source tree rather than the current query's subset.
+graph_audit_test(
+    name = "check_image_trigger_paths",
+    data = ["//:tree"],
+)
+
+graph_audit_test(
+    name = "ci_bazel_jobs_graph",
+    data = ["//:tree"],
 )
 
 # Job test: the image build input check.
