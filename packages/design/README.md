@@ -269,6 +269,7 @@ The consumer's scripts run the same checks through `consumer/driver.ts`.
 
 The driver runs only in an authorized builds Job: it builds two apps and starts Chromium through Playwright.
 It runs from any directory, since each script changes to its own.
+Browser tooling loads only for browser-dependent checks.
 
 ```bash
 packages/design/consumer/run-driver.sh

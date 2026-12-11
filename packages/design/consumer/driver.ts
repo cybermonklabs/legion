@@ -24,9 +24,9 @@ import { checkOneDefinition } from "@legion/design/checks/one-definition";
 import { checkStylesPin } from "@legion/design/checks/styles-pin";
 import { checkTextOnBackground } from "@legion/design/checks/text-on-background";
 import { checkThemeTokens } from "@legion/design/checks/theme-tokens";
-import { judgeReading, measureSettledPage, pinFontFaces } from "@legion/design/layout/check";
 import { LAYOUT_WIDTHS } from "@legion/design/layout/measure";
-import { type Browser, chromium, expect, type Page } from "@playwright/test";
+// Defer browser tooling so importing moduleGraph does not initialize Playwright.
+import type { Browser, Page } from "@playwright/test";
 import ts from "typescript";
 import { designApp } from "./design-app";
 import { consumerFaults, runFaults } from "./faults";
@@ -227,6 +227,7 @@ function serve() {
   });
 }
 async function fontLoad(page: Page, url: string) {
+  const { expect } = await import("@playwright/test");
   const font = resolveBuiltFont(designApp.builtDir);
   const responses: { url: string; type: string; status: number }[] = [];
   page.on("response", (response) => {
@@ -264,6 +265,7 @@ async function fontLoad(page: Page, url: string) {
   console.log(`font-load: ${font}: ${JSON.stringify({ loaded, responses })}`);
 }
 async function layout(page: Page, width: number, scheme: string) {
+  const { judgeReading, measureSettledPage } = await import("@legion/design/layout/check");
   const reading = await measureSettledPage(page);
   // Twelve small fixture families, rather than Dispatch's full shell, still draw over 50 elements.
   const failures = judgeReading({ route: "consumer", state: scheme, width }, reading, {
@@ -277,6 +279,7 @@ async function layout(page: Page, width: number, scheme: string) {
   console.log(`layout: ${scheme} ${width}: ${JSON.stringify(reading)}`);
 }
 async function interactions(page: Page) {
+  const { expect } = await import("@playwright/test");
   const section = (name: string) =>
     page.getByRole("region", { name: `${name} family`, exact: true });
   const table = section("tables");
@@ -349,6 +352,8 @@ async function interactions(page: Page) {
   await expect(trigger).toBeFocused();
 }
 async function browserCheck(mode = "browser") {
+  const { chromium } = await import("@playwright/test");
+  const { pinFontFaces } = await import("@legion/design/layout/check");
   const server = serve();
   let browser: Browser | undefined;
   const evidence = process.env.DESIGN_EVIDENCE_DIR ?? join(designApp.builtDir, "evidence");
@@ -393,6 +398,7 @@ async function browserCheck(mode = "browser") {
 
 /** A browser reads the used custom property in each scheme, not an output-file hash. */
 async function tokenValues(built: string): Promise<Record<string, string>> {
+  const { chromium } = await import("@playwright/test");
   const css = [...builtStylesheets(built)].map(({ text }) => text).join("\n");
   const browser = await chromium.launch({ headless: true });
   const values: Record<string, string> = {};
