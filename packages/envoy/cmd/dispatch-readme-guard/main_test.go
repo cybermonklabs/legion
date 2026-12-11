@@ -40,7 +40,6 @@ type guardFixture struct {
 	migrationDiff  string
 	migrationCode  int
 	migrationCalls int
-	builds         int
 	baseTooOld     bool
 }
 
@@ -60,7 +59,6 @@ func newGuardFixture(t *testing.T) *guardFixture {
 // build records the base and head of each comparison, and fails one whose
 // base is failBuildOn.
 func (f *guardFixture) build(_, base, head, tmp string, _ commandRunner) error {
-	f.builds++
 	f.compared = append(f.compared, [2]string{base, head})
 	if base == f.failBuildOn {
 		return errors.New("build base envoy-dispatch: exit 1: the fixture's build fails")
@@ -155,8 +153,8 @@ func (f *guardFixture) check(wantCode int, wantText ...string) {
 func (f *guardFixture) checkWithoutBuild(wantCode int, wantText ...string) {
 	f.t.Helper()
 	f.check(wantCode, wantText...)
-	if f.builds != 0 {
-		f.t.Errorf("invoked the builder %d times, want 0", f.builds)
+	if len(f.compared) != 0 {
+		f.t.Errorf("invoked the builder %d times, want 0", len(f.compared))
 	}
 }
 
@@ -276,8 +274,8 @@ func TestNewMigrationWithoutREADMEEdit(t *testing.T) {
 func TestREADMEEditAlone(t *testing.T) {
 	f := newGuardFixture(t)
 	f.check(0, "ok")
-	if f.builds != 1 {
-		t.Errorf("invoked the builder %d times, want 1", f.builds)
+	if len(f.compared) != 1 {
+		t.Errorf("invoked the builder %d times, want 1", len(f.compared))
 	}
 }
 
@@ -423,16 +421,16 @@ func (f *guardFixture) merge(root, parent, subject string, editREADME bool) stri
 }
 
 // twoMergedChanges commits two merged changes onto a scratch repository's
-// base, as main holds them after a push of both, and answers that base: the
-// first adds a route, the second edits the README. Neither alone is refused;
-// the range holds both.
-func twoMergedChanges(t *testing.T, f *guardFixture) string {
+// base, as main holds them after a push of both, and answers the repository's
+// root and that base: the first change adds a route, the second edits the
+// README. Neither alone is refused; the range holds both.
+func twoMergedChanges(t *testing.T, f *guardFixture) (root, base string) {
 	t.Helper()
-	root, base := scratchMain(t)
+	root, base = scratchMain(t)
 	f.addRoute("v2", "get", "/api/v2/new-route", map[string]any{})
 	route := f.merge(root, base, "Add a route", false)
 	f.merge(root, route, "Edit the README", true)
-	return base
+	return root, base
 }
 
 var mainDispatch = githubRun("workflow_dispatch", "refs/heads/main")
@@ -456,7 +454,7 @@ func refusalOf(t *testing.T, commit, subject string, identities ...string) strin
 
 func TestMainDispatchJudgesEachMergedChangeAlone(t *testing.T) {
 	f := newGuardFixture(t)
-	base := twoMergedChanges(t, f)
+	_, base := twoMergedChanges(t, f)
 	assertRun(t, []string{"--base", base}, mainDispatch, gitWithFixtures(f), f.build, 0, "dispatch-readme-guard: ok")
 	// Only the README's commit builds: its first parent, and the checkout.
 	if want := [][2]string{{gitForTest(t, "", "rev-parse", "HEAD^"), ""}}; !slices.Equal(f.compared, want) {
@@ -506,16 +504,16 @@ func TestMainDispatchThatCannotCheckACommitExits2(t *testing.T) {
 // with no parent, and the guard judges no range it cannot read whole.
 func TestMainDispatchOfAShallowCheckoutExits2(t *testing.T) {
 	f := newGuardFixture(t)
-	base := twoMergedChanges(t, f)
+	root, base := twoMergedChanges(t, f)
 	head := gitForTest(t, "", "rev-parse", "HEAD")
-	shallow := filepath.Join(gitForTest(t, "", "rev-parse", "--show-toplevel"), ".git/shallow")
+	shallow := filepath.Join(root, ".git/shallow")
 	if err := os.WriteFile(shallow, []byte(head+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	assertRun(t, []string{"--base", base}, mainDispatch, gitWithFixtures(f), f.build, 2,
 		"dispatch-readme-guard: "+shortSHA(t, head)+" Edit the README: its first parent is not in this checkout")
-	if f.builds != 0 {
-		t.Errorf("invoked the builder %d times, want 0", f.builds)
+	if len(f.compared) != 0 {
+		t.Errorf("invoked the builder %d times, want 0", len(f.compared))
 	}
 }
 
@@ -532,7 +530,7 @@ func TestEveryOtherRunOfSeveralMergedChangesIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGuardFixture(t)
-			base := twoMergedChanges(t, f)
+			_, base := twoMergedChanges(t, f)
 			assertRun(t, []string{"--base", base}, tc.getenv, gitWithFixtures(f), f.build, 1, readme, "v2 GET /api/v2/new-route")
 		})
 	}
@@ -607,8 +605,8 @@ func TestUnreadableBase(t *testing.T) {
 	f := newGuardFixture(t)
 	scratchRepository(t)
 	assertRun(t, []string{"--base", "no-such-commit"}, noEvent, gitWithFixtures(f), f.build, 2, "no-such-commit")
-	if f.builds != 0 {
-		t.Errorf("invoked the builder %d times, want 0", f.builds)
+	if len(f.compared) != 0 {
+		t.Errorf("invoked the builder %d times, want 0", len(f.compared))
 	}
 }
 

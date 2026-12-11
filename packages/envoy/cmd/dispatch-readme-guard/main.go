@@ -64,10 +64,16 @@ func run(args []string, getenv environment, stdout, stderr io.Writer, command co
 		fmt.Fprintln(stderr, "usage: dispatch-readme-guard --base <commit>")
 		return 2
 	}
-	if getenv("GITHUB_EVENT_NAME") == "workflow_dispatch" && getenv("GITHUB_REF") == "refs/heads/main" {
-		return checkEachCommit(*base, stdout, stderr, command, build)
+	root, commit, err := readBase(*base, command)
+	if err != nil {
+		fmt.Fprintf(stderr, "dispatch-readme-guard: %v\n", err)
+		return 2
 	}
-	added, err := check(*base, stdout, command, build)
+	if getenv("GITHUB_EVENT_NAME") == "workflow_dispatch" && getenv("GITHUB_REF") == "refs/heads/main" {
+		return checkEachCommit(root, commit, stdout, stderr, command, build)
+	}
+	// Every other run judges the range from base to the checkout's tree as one change.
+	added, err := compare(root, commit, "", "", stdout, command, build)
 	if err != nil {
 		fmt.Fprintf(stderr, "dispatch-readme-guard: %v\n", err)
 		return 2
@@ -87,26 +93,12 @@ func refuse(stdout io.Writer, label string, added []string) {
 	}
 }
 
-// check judges the range from base to the checkout's tree as one change.
-func check(base string, stdout io.Writer, command commandRunner, build binaryBuilder) ([]string, error) {
-	root, commit, err := readBase(base, command)
-	if err != nil {
-		return nil, err
-	}
-	return compare(root, commit, "", "", stdout, command, build)
-}
-
-// checkEachCommit judges each first-parent commit from base to HEAD against
+// checkEachCommit judges each first-parent commit from commit to HEAD against
 // its own first parent, as one change each, and reports each refused commit by
 // its short sha and subject. It exits 2 when it could not check a commit,
 // whatever the others' verdicts, since the range was not judged whole; else 1
 // when it refused one.
-func checkEachCommit(base string, stdout, stderr io.Writer, command commandRunner, build binaryBuilder) int {
-	root, commit, err := readBase(base, command)
-	if err != nil {
-		fmt.Fprintf(stderr, "dispatch-readme-guard: %v\n", err)
-		return 2
-	}
+func checkEachCommit(root, commit string, stdout, stderr io.Writer, command commandRunner, build binaryBuilder) int {
 	out, detail, code := command("", "git", "-C", root, "rev-list", "--first-parent", "--reverse", "--no-commit-header", "--format=%H %P%x00%h %s", commit+"..HEAD")
 	if code != 0 {
 		fmt.Fprintf(stderr, "dispatch-readme-guard: %v\n", commandError("list the commits from "+commit+" to HEAD", detail, code))

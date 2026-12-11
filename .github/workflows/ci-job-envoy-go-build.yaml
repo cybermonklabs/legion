@@ -441,8 +441,10 @@ jobs:
   readme-guard:
     name: readme-guard-share
     runs-on: ubuntu-24.04-arm
-    # 20 minutes holds the checkout, setup-go, the cache restore and the guard's two server builds,
-    # with room for a slower runner.
+    # 20 minutes holds the checkout, setup-go, the cache restore and the guard's two server builds
+    # of one change, with room for a slower runner. The bypass check's run of main builds two for
+    # each of its commits that edits the README, so a push with several can pass the bound, and the
+    # job then fails rather than passes.
     timeout-minutes: 20
     env:
       JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -454,9 +456,10 @@ jobs:
       # The base the guard compares with, which the first job's migration-base step writes for its
       # own checks: what this run's tree lands onto
       # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
-      # --require-ancestor acts only on a dispatch that names migration-base, the bypass check's run
-      # on main: it deepens HEAD until every first-parent commit down to that base has its parent,
-      # since there the guard judges each of those commits against its own first parent.
+      # --require-ancestor acts on every dispatch that names migration-base, and refuses one whose
+      # base is not an ancestor of HEAD, as text-checks already does. The bypass check's run on main
+      # needs it: there it deepens HEAD until every first-parent commit down to that base has its
+      # parent, since the guard judges each of those commits against its own first parent.
       - id: base
         name: Write the base the README guard compares with
         env:
@@ -475,8 +478,13 @@ jobs:
           BASE: ${{ steps.base.outputs.base }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            if commits=$(git rev-list --first-parent "$BASE..HEAD" -- "$README"); then status=0; else status=2; fi
-            [ "$status" -ne 0 ] || [ -z "$commits" ] || status=1
+            if commits=$(git rev-list --first-parent "$BASE..HEAD" -- "$README"); then
+              status=0
+              [ -z "$commits" ] || status=1
+            else
+              status=$?
+              [ "$status" -gt 1 ] || status=2
+            fi
           elif git diff --quiet "$BASE" -- "$README"; then
             status=0
           else
