@@ -294,14 +294,21 @@ test("a review written by the default GitHub App has the App bot login", () => {
 });
 
 test.skipIf(withoutBwrap)("forwarded gh opens /tmp in the caller's mount namespace", async () => {
-  routed(sandboxed, [{ match: review, stdout: { id: 7002 } }]);
+  const comments = "repos/example/widgets/issues/702/comments";
+  routed(sandboxed, [
+    { match: review, stdout: { id: 7002 } },
+    { match: "^gh pr comment 702 ", keep: "comment" },
+    { match: `^gh api ${comments}$`, list: "comments", pull: 702, stdout: [] },
+  ]);
   const tmp = path.join(sandboxed, "tmp");
   mkdirSync(tmp);
   const json = '{"event":"APPROVE"}\n';
+  const comment = "A comment from the caller's private view.\n";
   writeFileSync(path.join(tmp, "review.json"), json);
+  writeFileSync(path.join(tmp, "comment.md"), comment);
   await withCommands(sandboxed, (commands) => {
     const gh = "/opt/legion/bin/gh";
-    const result = spawnWithin(SCRIPT_RUN, [
+    const view = [
       "bwrap",
       roBind,
       "/usr",
@@ -324,6 +331,9 @@ test.skipIf(withoutBwrap)("forwarded gh opens /tmp in the caller's mount namespa
       "/",
       "--",
       gh,
+    ];
+    const result = spawnWithin(SCRIPT_RUN, [
+      ...view,
       "api",
       "repos/example/widgets/pulls/702/reviews",
       "--input",
@@ -337,6 +347,18 @@ test.skipIf(withoutBwrap)("forwarded gh opens /tmp in the caller's mount namespa
     expect(JSON.parse(readFileSync(path.join(sandboxed, "calls.jsonl"), "utf8"))).toMatchObject({
       files: { "/tmp/review.json": json },
     });
+    const posted = spawnWithin(SCRIPT_RUN, [
+      ...view,
+      "pr",
+      "comment",
+      "702",
+      "-F",
+      "/tmp/comment.md",
+    ]);
+    expect(posted.exitCode).toBe(0);
+    const listed = spawnWithin(SCRIPT_RUN, [...view, "api", comments]);
+    expect(listed.exitCode).toBe(0);
+    expect(JSON.parse(listed.stdout.toString())).toMatchObject([{ body: comment }]);
   });
 });
 
