@@ -60,6 +60,43 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 	return CheckRun{ID: answer.ID, AppID: answer.App.ID, Name: answer.Name, HeadSHA: answer.HeadSHA}, nil
 }
 
+// CheckRunAnnotationMessages reads every annotation page for a job's check run.
+// Pagination stays on the API origin, under the caller's installation read token.
+func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, repo string, id int64) ([]string, error) {
+	if c == nil {
+		return nil, ErrNoAppKey
+	}
+	if id <= 0 {
+		return nil, errors.New("check run has no positive id")
+	}
+	target := c.base + RepoPath(owner, repo) + "/check-runs/" + strconv.FormatInt(id, 10) + "/annotations?per_page=100"
+	scope, authorization := c.TokenScope(token), "Bearer "+token
+	var messages []string
+	for target != "" {
+		body, status, header, err := c.doLimited(ctx, scope, http.MethodGet, target, authorization, PollResponseLimit)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, target, c.limitNow()); err != nil {
+			return nil, err
+		}
+		var page []struct {
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, fmt.Errorf("decode check-run annotations: %w", ShownErr(err))
+		}
+		for _, annotation := range page {
+			messages = append(messages, annotation.Message)
+		}
+		target, err = nextLink(header.Get("Link"), c.base)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return messages, nil
+}
+
 // CheckRunPost is a check run's commit, external identity, output and status. An empty status
 // means completed; in_progress omits the conclusion and completion time.
 type CheckRunPost struct {

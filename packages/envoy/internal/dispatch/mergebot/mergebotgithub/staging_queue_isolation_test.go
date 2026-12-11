@@ -48,7 +48,7 @@ func summarySetupEvidence(t *testing.T) mergebotgithub.Reads {
 
 func TestStagingFailedTargetsKeepsCIOKSetupClassification(t *testing.T) {
 	t.Parallel()
-	reads := summarySetupEvidence(t).ForStaging()
+	reads := summarySetupEvidence(t).ForStaging(nil)
 	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"})
 	if err != nil || len(failures.Jobs) != 1 || failures.Jobs[0].Name != mergebot.CIOKCheck || !failures.Jobs[0].SetupOnly || failures.Jobs[0].TargetsFile != nil {
 		t.Fatalf("ci-ok setup evidence was dropped or treated as test work: %+v %v", failures, err)

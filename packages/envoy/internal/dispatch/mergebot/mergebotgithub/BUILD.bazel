@@ -40,6 +40,7 @@ go_test(
         "removal_event_test.go",
         "staging_queue_isolation_test.go",
         "staging_reads_test.go",
+        "staging_timeouts_test.go",
         "unreadable_artifact_test.go",
     ],
     data = glob(["testdata/**"]),

@@ -47,7 +47,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	gate := api.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool)
 	reads := mergebotgithub.New(gitHub)
-	stagingReads := reads.ForStaging()
+	stagingReads := reads.ForStaging(slog.Default())
 	return &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,

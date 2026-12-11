@@ -107,6 +107,7 @@ go_test(
         "staging_half_obsolete_test.go",
         "staging_half_selection_test.go",
         "staging_head_intents_test.go",
+        "staging_job_timeout_test.go",
         "staging_lost_cas_test.go",
         "staging_pause_test.go",
         "staging_readiness_test.go",
