@@ -259,7 +259,7 @@ func (r *acksRig) writeNakTarget(t *testing.T) {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	if err := sessions.PutWithin(ctx, acksNakSession, session.SessionEntry{SelfSubscribed: true, MachineID: acksMachine}); err != nil {
+	if _, err := sessions.PutWithin(ctx, acksNakSession, session.SessionEntry{SelfSubscribed: true, MachineID: acksMachine}); err != nil {
 		t.Fatalf("write %s's record: %v", acksNakSession, err)
 	}
 	testwait.Until(t, "the listener to hold "+acksNakSession+"'s row and record", func() (string, bool) {

@@ -1,0 +1,84 @@
+#!/bin/sh
+# The work of the push step: /opt/legion/githooks/prepush-work, root's, beside prepush-check in the
+# root-owned directory no role can write (worker.Dockerfile). prepush-check runs it by its path, in
+# a session of its own under timeout, with git's update lines on standard input, its own three
+# arguments ($1 the remote's name, $2 the URL, $3 the remote-tracking ref of the destination's
+# default branch) and PREPUSH_DIR, the push's own directory, which prepush-check made. Once on each
+# pushed commit it runs that commit's own bazel/prepush.sh, as the contract in prepush-check's
+# header says, and prints the commit's verdict, and it exits 0 once each commit has one. It writes
+# what prepush-check reads back into PREPUSH_DIR: its session's id (sid), the pushed commits
+# (commits), those it started and ended (started, ended) and each one that failed (failed).
+# prepush-check then kills its session, reads what it wrote and gives the push its status.
+
+# The session's id, written as the work's first act: setsid can fork, so prepush-check's $! need
+# not be that id.
+ps -o sid= -p $$ | tr -d ' ' >"$PREPUSH_DIR/sid"
+# The work's own mark of the bound's first SIGTERM (bound), after which it starts no commit and
+# gives no verdict (at_bound).
+trap 'touch "$PREPUSH_DIR/bound"' TERM
+
+# After the bound's first signal the work starts no commit and gives no verdict: it waits for
+# timeout's kill, which timeout sends, to every process of its process group, only to a work that
+# has not ended.
+at_bound() {
+  [ -e "$PREPUSH_DIR/bound" ] && exec sleep infinity
+}
+
+# Prints the verdict line $1, which no line after the bound's first signal is. A FAIL names its
+# commit in $2, which is written to failed before the line is printed, so each FAIL the output
+# shows refuses the push.
+verdict() {
+  at_bound
+  [ -z "${2:-}" ] || echo "$2" >>"$PREPUSH_DIR/failed" || return
+  echo "$1"
+}
+
+tip=
+[ -z "${3:-}" ] || tip=$(git rev-parse -q --verify "$3")
+if [ -z "$tip" ]; then
+  verdict "prepush: no remote-tracking ref of the destination's default branch here, not checked"
+  exit 0
+fi
+top=$(git rev-parse --show-toplevel 2>/dev/null)
+if [ -z "$top" ] || ! cd "$top"; then
+  verdict "prepush: no working tree, not checked"
+  exit 0
+fi
+
+# Each line's local object, but a deletion's, peeled to its commit; each commit once, in the order
+# of its first line.
+{
+  awk '$2 != "" && $2 !~ /^0+$/ { print $2 }' |
+    while read -r oid; do
+      git rev-parse -q --verify "$oid^{commit}" 2>/dev/null || verdict "prepush $oid: names no commit, not checked" >&3
+    done |
+    awk '!seen[$0]++' >"$PREPUSH_DIR/commits"
+} 3>&1
+
+# Each commit's own bazel/prepush.sh, read out of the commit, in a directory of the commit's own.
+while read -r c; do
+  at_bound
+  echo "$c" >>"$PREPUSH_DIR/started"
+  run=$PREPUSH_DIR/scratch/$c
+  if ! git cat-file -e "$c:bazel/prepush.sh" 2>/dev/null; then
+    verdict "prepush $c: incomplete, the commit holds no bazel/prepush.sh"
+  elif ! mkdir -p "$run" || ! git cat-file blob "$c:bazel/prepush.sh" >"$run/prepush.sh"; then
+    verdict "prepush $c: incomplete, its bazel/prepush.sh could not be read"
+  else
+    env -u PREPUSH_DIR -u PREPUSH_EVIDENCE_DIR \
+      -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+      -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_CONFIG_PARAMETERS \
+      PREPUSH_SCRATCH_PARENT="$run" PREPUSH_FAILURE_MARKER="$run/native-failures" \
+      bash "$run/prepush.sh" "$c" "$3" </dev/null
+    st=$?
+    case $st in
+      0) verdict "prepush $c: pass" ;;
+      1) verdict "prepush $c: FAIL" "$c" ;;
+      3) verdict "prepush $c: incomplete" ;;
+      *) verdict "prepush $c: incomplete, bazel/prepush.sh ended with status $st" ;;
+    esac
+  fi
+  echo "$c" >>"$PREPUSH_DIR/ended"
+done <"$PREPUSH_DIR/commits"
+at_bound
+exit 0

@@ -29,6 +29,7 @@ go_library(
         "nkeys.go",
         "ordered_loss.go",
         "permission_violations.go",
+        "process.go",
         "procnet.go",
         "protocol_relay.go",
         "proxy.go",
@@ -290,8 +291,7 @@ go_test(
 )
 
 # The NATS image pin the jobs' pull-test-images steps read (its consts input), for their step
-# targets (//.github/ci/jobs), and that scripts/e2e/lib/claude-backend-choices.test.ts reads, itself
-# and through lib/nats-image.sh (//scripts/e2e/lib:bun_test).
+# targets (//.github/ci/jobs).
 # keep
 exports_files(
     [
@@ -299,6 +299,5 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
     ],
 )

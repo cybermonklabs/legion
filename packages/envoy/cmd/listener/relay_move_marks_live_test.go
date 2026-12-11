@@ -126,7 +126,7 @@ func rollingDeploy(t *testing.T, uri, machine, elsewhere, sessionID string) (p1,
 	return p1, p2, publisher
 }
 
-// T1, the review's trace. During a rolling deploy, a session whose entry names another machine
+// During a rolling deploy, a session whose entry names another machine
 // registers through P2, which does not hold the binding yet, while P1, which holds it, relays the
 // session. P2's relay loop is held at listener-before-ownership-drain from the registration's notice
 // until P1 has stopped and P2 has bound, so one pass of P2's takes the notice and the gain together.
