@@ -9,6 +9,11 @@
 # No bazel-* symlinks in the workspace: the tree holds the sources only.
 build --symlink_prefix=/
 
+# A test whose go_test starts services (bazel/go/defs.bzl) runs under rules_itest's svcinit, which
+# by default sets TMPDIR to TEST_TMPDIR for the test and its servers. With this flag it leaves the
+# TMPDIR the test was given (rules_itest's //:allow_configuring_tmpdir, which cmd/svcinit reads).
+build --@rules_itest//:allow_configuring_tmpdir
+
 # The two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to write the fixtures
 # of tools/bazelci/testdata, each with a MODULE.bazel of its own. --deleted_packages makes their
 # files plain files of //tools, so //... holds none of their targets (one fails and one times out on

@@ -15,7 +15,8 @@
 # and bazel/affected.sh's stdout, captured in the pod over scratch commits of this repository,
 # each changing one file. Bazel is a stand-in that answers `bazel query` over the test targets
 # the real query listed at that commit (bazel/testdata/select/tests.txt, and the two binaries
-# this file names), and logs each query, so a row can say that no query ran.
+# this file names; its # manual lines identify manual targets), and logs each query, so a row
+# can say that no query ran.
 #
 # No case reaches the network, starts a server or runs Bazel.
 #
@@ -33,11 +34,14 @@ work=$(mktemp -d)
 # One removal, of this harness's own root by its exact path.
 trap 'rm -rf "$work"' EXIT
 
-# The stand-in Bazel: `query --output=label --query_file=<file>` over the universe below, with
-# the target patterns the units write (//a/..., //a:all, //a:b) and the operators the script
-# builds a query of (+, -, tests(...), parentheses). STUB_FAIL makes every query fail. It logs
-# every call to STUB_LOG, a query's text or any other command's words (which it refuses), so an
-# empty log is a run that called no Bazel at all.
+# The stand-in Bazel: `[<startup flags>...] query [--output=...] (--query_file=<file> | <expr>)`
+# over a target universe (either STUB_KINDS tab-separated `<label>\t<kind>` plus optional
+# STUB_MANUAL, or STUB_TESTS with # manual lines). Evaluates target patterns (//...,
+# //a/..., //a:all, //a:b) and query operators (`let <var> = <expr> in <expr>`, `set(...)`,
+# `kind("<regex>", <expr>)`, `siblings(<expr>)`, `tests(<expr>)`, `attr(tags, "<manual>", ...)`,
+# `+`, `-`, `except`, parentheses). STUB_FAIL makes every query fail. It logs every query's text
+# to STUB_LOG (and startup flags to STUB_STARTUP_LOG when set), or any other command's words
+# (which it refuses), so an empty log is a run that called no Bazel at all.
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env python3
 import os
@@ -47,24 +51,98 @@ from pathlib import Path
 
 args = sys.argv[1:]
 log = Path(os.environ["STUB_LOG"])
+startup = []
+while args and args[0].startswith("-"):
+    startup.append(args.pop(0))
 if not args or args[0] != "query":
     with log.open("a") as handle:
-        handle.write(f"bazel {' '.join(args)}\n")
-    sys.exit(f"stand-in bazel: {args} is no query")
-text = Path(next(a for a in args if a.startswith("--query_file="))[len("--query_file="):]).read_text().strip()
+        handle.write(f"bazel {' '.join([*startup, *args])}\n")
+    sys.exit(f"stand-in bazel: {[*startup, *args]} is no query")
+
+query_args = args[1:]
+query_file = None
+positional = []
+for arg in query_args:
+    if arg.startswith("--query_file="):
+        query_file = Path(arg[len("--query_file="):])
+    elif arg.startswith("-"):
+        continue
+    else:
+        positional.append(arg)
+if query_file is not None:
+    text = query_file.read_text().strip()
+elif len(positional) == 1:
+    text = positional[0].strip()
+else:
+    sys.exit(f"stand-in bazel: query needs --query_file or one expression: {query_args}")
+
 with log.open("a") as handle:
     handle.write(text + "\n")
+if os.environ.get("STUB_STARTUP_LOG"):
+    with Path(os.environ["STUB_STARTUP_LOG"]).open("a") as handle:
+        handle.write(" ".join(startup) + "\n")
 if os.environ.get("STUB_FAIL"):
     sys.stderr.write("ERROR: the stand-in fails every query\n")
     sys.exit(7)
-tests = {l for l in Path(os.environ["STUB_TESTS"]).read_text().splitlines() if l and not l.startswith("#")}
-universe = tests | {"//packages/daemon/cmd/legion:legion", "//packages/envoy/cmd/dispatch:dispatch"}
-tokens = re.findall(r'"[^"]*"|tests\(|\(|\)|\+|-', text)
+
+kinds = {}
+if os.environ.get("STUB_KINDS"):
+    for line in Path(os.environ["STUB_KINDS"]).read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        label, kind = line.split("\t", 1)
+        kinds[label] = kind
+    tests = {label for label, kind in kinds.items() if re.search(r"_test\b", kind)}
+    universe = set(kinds)
+else:
+    tests = {l for l in Path(os.environ["STUB_TESTS"]).read_text().splitlines() if l and not l.startswith("#")}
+    universe = tests | {"//packages/daemon/cmd/legion:legion", "//packages/envoy/cmd/dispatch:dispatch"}
+    kinds = {label: "test rule" if label in tests else "binary rule" for label in universe}
+
+if os.environ.get("STUB_MANUAL"):
+    manual = {l for l in Path(os.environ["STUB_MANUAL"]).read_text().splitlines() if l and not l.startswith("#")}
+elif os.environ.get("STUB_TESTS"):
+    manual = {l.removeprefix("# manual ") for l in Path(os.environ["STUB_TESTS"]).read_text().splitlines()
+              if l.startswith("# manual ")}
+else:
+    manual = set()
+
+MANUAL_TAG = r"[\[ ]manual[,\]]"
+TOKEN = re.compile(
+    r'\s*(?:'
+    r'"([^"]*)"'
+    r"|'([^']*)'"
+    r'|(\$[A-Za-z_][A-Za-z0-9_]*)'
+    r'|([(),=+-])'
+    r'|([^\s(),=+]+)'
+    r')'
+)
+tokens = []
+pos = 0
+while pos < len(text):
+    if text[pos].isspace():
+        pos += 1
+        continue
+    match = TOKEN.match(text, pos)
+    if not match:
+        sys.exit(f"stand-in bazel: cannot tokenize {text[pos:]!r}")
+    pos = match.end()
+    if match.group(1) is not None:
+        tokens.append(("str", match.group(1)))
+    elif match.group(2) is not None:
+        tokens.append(("str", match.group(2)))
+    elif match.group(3) is not None:
+        tokens.append(("var", match.group(3)[1:]))
+    elif match.group(4) is not None:
+        tokens.append(("sym", match.group(4)))
+    else:
+        tokens.append(("word", match.group(5)))
 
 def package(label):
     return label[2:].split(":", 1)[0]
 
 def pattern(word):
+    word = word.removeprefix("@@").removeprefix("@")
     if word == "//...":
         return set(universe)
     if word.endswith("/..."):
@@ -75,25 +153,83 @@ def pattern(word):
     label = word if ":" in word else f"{word}:{word.rsplit('/', 1)[-1]}"
     return {label} & universe
 
-def parse(at):
-    left, at = term(at)
-    while at < len(tokens) and tokens[at] in "+-":
-        operator = tokens[at]
-        right, at = term(at + 1)
+def expect(at, kind, value=None):
+    if at >= len(tokens) or tokens[at][0] != kind or (value is not None and tokens[at][1] != value):
+        sys.exit(f"stand-in bazel: unexpected token at {at} in {text!r}: {tokens[at:at+3]!r}")
+    return tokens[at][1], at + 1
+
+def expect_text(at):
+    if at >= len(tokens) or tokens[at][0] not in ("str", "word"):
+        sys.exit(f"stand-in bazel: expected string at {at} in {text!r}: {tokens[at:at+3]!r}")
+    return tokens[at][1], at + 1
+
+def parse(at, env):
+    if at < len(tokens) and tokens[at] == ("word", "let"):
+        name, at = expect(at + 1, "word")
+        _, at = expect(at, "sym", "=")
+        bound, at = parse(at, env)
+        _, at = expect(at, "word", "in")
+        return parse(at, {**env, name: bound})
+    left, at = term(at, env)
+    while at < len(tokens) and tokens[at] in (("sym", "+"), ("sym", "-"), ("word", "except")):
+        operator = tokens[at][1]
+        right, at = term(at + 1, env)
         left = left | right if operator == "+" else left - right
     return left, at
 
-def term(at):
-    token = tokens[at]
-    if token == "tests(":
-        inner, at = parse(at + 1)
-        return inner & tests, at + 1
-    if token == "(":
-        inner, at = parse(at + 1)
-        return inner, at + 1
-    return pattern(token.strip('"')), at + 1
+def term(at, env):
+    if at >= len(tokens):
+        sys.exit(f"stand-in bazel: unexpected end of {text!r}")
+    tok_kind, val = tokens[at]
+    if tok_kind == "var":
+        if val not in env:
+            sys.exit(f"stand-in bazel: unbound variable ${val} in {text!r}")
+        return set(env[val]), at + 1
+    if tok_kind == "sym" and val == "(":
+        inner, at = parse(at + 1, env)
+        _, at = expect(at, "sym", ")")
+        return inner, at
+    if tok_kind == "word" and at + 1 < len(tokens) and tokens[at + 1] == ("sym", "("):
+        if val == "tests":
+            inner, at = parse(at + 2, env)
+            _, at = expect(at, "sym", ")")
+            return inner & tests, at
+        if val == "siblings":
+            inner, at = parse(at + 2, env)
+            _, at = expect(at, "sym", ")")
+            pkgs = {package(label) for label in inner}
+            return {label for label in universe if package(label) in pkgs}, at
+        if val == "set":
+            at += 2
+            items = set()
+            while at < len(tokens) and tokens[at] != ("sym", ")"):
+                item_val, at = expect_text(at)
+                items |= pattern(item_val)
+            _, at = expect(at, "sym", ")")
+            return items, at
+        if val == "kind":
+            pat, at = expect_text(at + 2)
+            _, at = expect(at, "sym", ",")
+            inner, at = parse(at, env)
+            _, at = expect(at, "sym", ")")
+            regex = re.compile(pat)
+            return {label for label in inner if regex.search(kinds.get(label, ""))}, at
+        if val == "attr":
+            attr_name, at = expect(at + 2, "word")
+            _, at = expect(at, "sym", ",")
+            pat, at = expect_text(at)
+            _, at = expect(at, "sym", ",")
+            inner, at = parse(at, env)
+            _, at = expect(at, "sym", ")")
+            if attr_name != "tags" or pat != MANUAL_TAG:
+                sys.exit(f"stand-in bazel: attr({attr_name}, {pat!r}, ...) is not supported")
+            return inner & manual, at
+        sys.exit(f"stand-in bazel: unknown function {val!r}")
+    if tok_kind in ("str", "word"):
+        return pattern(val), at + 1
+    sys.exit(f"stand-in bazel: unexpected token {tokens[at]!r} in {text!r}")
 
-result, end = parse(0)
+result, end = parse(0, {})
 if end != len(tokens):
     sys.exit(f"stand-in bazel: cannot read {text!r}")
 print("\n".join(sorted(result)))
@@ -940,6 +1076,16 @@ check "a build unit's whole file gives its patterns to leg 1" \
 printf '//a:b_test\n//a:c_test\n' > "$leg_dir/reached.txt"
 check "a reached file is the leg's targets as written" \
   "$(is "$("$select_script" leg "$leg_dir/reached.txt" 2 1 test | tr '\n' ' ')" "//a:b_test //a:c_test ")"
+
+echo "case: the leg verb leaves a whole unit's manual tests out: a go_test with services runs as its service_test"
+# //bazel/postgres:all holds two go_test targets with services (bazel/go/defs.bzl): each the
+# service_test <name> and the manual <name>_inner and <name>_run it runs inside, which tests()
+# keeps (the # manual lines of testdata/select/tests.txt) and bazel test would run by name.
+printf 'whole\n//bazel/postgres:all\n' > "$leg_dir/wrapped.txt"
+: > "$leg_dir/wrapped.log"
+wrapped_leg=$(BAZEL="$work/bazel" STUB_LOG="$leg_dir/wrapped.log" STUB_TESTS="$testdata/tests.txt" "$select_script" leg "$leg_dir/wrapped.txt" 1 1 test)
+check "a whole unit of //bazel/postgres:all runs its two service_tests and neither's _inner or _run" \
+  "$(is "$wrapped_leg" $'//bazel/postgres:part_test\n//bazel/postgres:server_test')"
 
 echo "case: the units verb: each unit as the answer reads it, with the runner, setup-bazel and bazel-test steps that run it"
 root=$(repo units)

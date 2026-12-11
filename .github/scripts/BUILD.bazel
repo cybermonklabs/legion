@@ -1301,7 +1301,6 @@ exports_files(
         "gh-read.sh",
         # The test job's step runs its real Runner.Worker case on the step's shell.
         "gh-read.test.sh",
-        "go-cpu-exec.py",
         "go-cpu-runner.py",
         "go-release-notices.sh",
         "go-tagged-tests.sh",
@@ -1342,6 +1341,13 @@ exports_files(
     ],
 )
 
+# The CPU record's wrapper, which a job's steps run (--run_under) and which the `<name>_run` target
+# of each go_test with services runs the Go test binary through (bazel/go/defs.bzl), in any package.
+exports_files(
+    ["go-cpu-exec.py"],
+    visibility = ["//visibility:public"],
+)
+
 # The library each harness sources, for the harnesses of other directories.
 exports_files(
     ["test-lib.sh"],
@@ -1349,6 +1355,7 @@ exports_files(
         "//.github/actions/architecture-check:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
+        "//bazel/postgres:__pkg__",
     ],
 )
 
