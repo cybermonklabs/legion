@@ -134,6 +134,56 @@ func TestTheBrokerBootstrapAsRendered(t *testing.T) {
 	}
 }
 
+// The bootstrap as the oracle renders it, with the oracle's own bootstrapSql, run against
+// PostgreSQL 17 by a master modelled as Aurora's: a SUPERUSER login with CREATEDB that is not the
+// bootstrap superuser, a member of an rds_superuser stand-in, and of nothing that reaches the
+// NOLOGIN rds_iam stand-in. A superuser's CREATE ROLE leaves it no creator membership, so the SQL's
+// check that the master does not reach rds_iam passes, and the run completes twice. A master that
+// is a member of rds_iam is refused, and the run leaves nothing behind.
+func TestTheBrokerBootstrapWithTheOraclesSQLOnAnAuroraMaster(t *testing.T) {
+	children := renderedBroker(t, nil)
+	bootstrap := renderedContainerOf(t, children, "agent-secrets-db-bootstrap-task", "agent-secrets-db-bootstrap")
+	oracle, _ := brokerArgsFromValues(t)
+	require.Contains(t, bootstrap.Command[0], strings.TrimRight(oracle.BootstrapSql, "\n"), "the bootstrap runs the oracle's bootstrapSql")
+	start := func(t *testing.T, inRdsIam bool) *rig {
+		t.Helper()
+		r := newRigOn(t, BrokerPostgresImage, BrokerPostgresImage, "", "")
+		r.sql(t, "postgres", "CREATE ROLE rds_iam NOLOGIN")
+		r.sql(t, "postgres", "CREATE ROLE rds_superuser NOLOGIN")
+		r.sql(t, "postgres", "CREATE ROLE "+brokerMaster+" LOGIN SUPERUSER CREATEDB PASSWORD '"+brokerMasterPassword+"' IN ROLE rds_superuser")
+		if inRdsIam {
+			r.sql(t, "postgres", "GRANT rds_iam TO "+brokerMaster)
+		}
+		r.sql(t, "postgres", "CREATE DATABASE "+brokerDatabase+" OWNER "+brokerMaster+" STRATEGY file_copy")
+		r.sql(t, "postgres", testdb.WithoutJIT(brokerDatabase))
+		r.stub(t, "psql", verifiedThroughTestCA("psql"))
+		return r
+	}
+	env := map[string]string{"AGENT_SECRETS_DB_HOST": "pg", "PGPASSWORD": brokerMasterPassword}
+
+	t.Run("an Aurora master", func(t *testing.T) {
+		r := start(t, false)
+		for _, run := range []string{"first", "second"} {
+			code, out := r.script(t, r.client, bootstrap, env)
+			require.Zero(t, code, "the %s run: %s", run, out)
+			require.Equal(t, strings.TrimRight(oracle.BootstrapSql, "\n")+"\n", r.read(t, r.client, "/work/psql-stdin"))
+		}
+		require.Equal(t, "agent_secrets_backup|t\nagent_secrets_broker|t", r.sql(t, "postgres",
+			"SELECT rolname, pg_has_role(rolname, 'rds_iam', 'MEMBER') FROM pg_roles WHERE rolname LIKE 'agent_secrets_b%' ORDER BY 1"))
+		require.Equal(t, "0", r.sql(t, "postgres", "SELECT count(*) FROM pg_auth_members WHERE member = '"+brokerMaster+"'::regrole AND roleid <> 'rds_superuser'::regrole"),
+			"the master holds no membership but rds_superuser (pg_has_role answers true for any superuser)")
+	})
+
+	t.Run("a master that is a member of rds_iam", func(t *testing.T) {
+		r := start(t, true)
+		code, out := r.script(t, r.client, bootstrap, env)
+		require.NotZero(t, code, out)
+		require.Contains(t, out, "the master would reach rds_iam; refusing")
+		require.Equal(t, "", r.sql(t, "postgres", "SELECT rolname FROM pg_roles WHERE rolname LIKE 'agent_secrets_b%'"),
+			"the refused run leaves nothing behind")
+	})
+}
+
 // brokerDataRig is a rig whose server the rendered bootstrap prepared, and the backup's three
 // rendered containers: the token mint, the dump and the upload.
 type brokerDataRig struct {
