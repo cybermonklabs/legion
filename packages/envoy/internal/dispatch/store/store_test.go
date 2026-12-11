@@ -227,6 +227,21 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 		})
 	}
 
+	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
+	// production's size.
+	const budget = 20
+	scaled, err := ScaledPoolSizes(budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withBudget, err := Open(context.Background(), withPoolSize.String(), WithPoolBudget(budget))
+	if err == nil {
+		testwait.Returns(t, "every connection of the pool the parameter and budget opened to come back, so the pool closes", withBudget.Pool.Close)
+	}
+	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), fmt.Sprintf("the selected pool ceiling is %d.", scaled.Shared)) {
+		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
+	}
+
 	// The refusal is specific: the same connection string without the parameter still opens.
 	store, err := Open(context.Background(), base)
 	if err != nil {
@@ -316,6 +331,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_grammar_owed",
 		"refs_forms_owed",
 		"refs_store_forms_owed",
+		"refs_result_forms_owed",
 		"refs_decisions_forms_owed",
 		"refs_decisions_forms_seed_owed",
 		"comment_blocks",
@@ -373,6 +389,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_grammar_owed_enqueued",
 		"refs_forms_owed_enqueued",
 		"refs_store_forms_owed_enqueued",
+		"refs_result_forms_owed_enqueued",
 		"refs_decisions_forms_owed_enqueued",
 		"refs_decisions_forms_seed_owed_enqueued",
 		"comment_blocks_node_id",
