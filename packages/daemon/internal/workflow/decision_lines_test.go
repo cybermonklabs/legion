@@ -58,7 +58,7 @@ func decodeLine(t *testing.T, line []byte) decodedLine {
 func renderedAs(t *testing.T, msg string, attrs []any) decodedLine {
 	t.Helper()
 	var buf bytes.Buffer
-	slog.New(slog.NewJSONHandler(&buf, redact.HandlerOptions(nil))).Info(msg, attrs...)
+	productionLog(&buf).Info(msg, attrs...)
 	return decodeLine(t, bytes.TrimSpace(buf.Bytes()))
 }
 
@@ -201,7 +201,7 @@ func TestAConflictRuleLineAtAMergeStateReadNamesEveryInputAsAnObject(t *testing.
 			Hold: &record.Hold{From: phase.Testing, Reason: record.HoldForChildren}},
 		walk: Walk{Task: "a", Line: []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing},
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
-		pr: &pr, read: &mergeStateAnswer{Head: headOne, Base: "main"}, rules: &record.BaseRules{}, greenComputed: true,
+		pr: &pr, read: &mergeStateAnswer{Head: headOne, Base: "main"}, rules: &record.BaseRules{},
 		reviewer: &record.PhaseRow{HandoffRecord: "review-1", Decision: &record.ReviewDecision{State: "approved", Head: headOne}},
 		lingers:  true, why: record.ConflictRequiresCurrent}))
 	line.wantKeys(t, "site", "project", "issue", "tree", "generation", "task", "phase", "heldFrom", "heldForChildren", "repo", "pullRequest",
@@ -238,11 +238,11 @@ func TestAPhaseEntryConflictLineNamesOnlyWhatTheWriteFound(t *testing.T) {
 		time.Date(2026, 12, 2, 8, 30, 0, 0, time.UTC)
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-1", Project: "LEGION", Phase: phase.Admitted, Generation: 1}
 
-	t.Run("a new record whose task has no pull request, and no entry", func(t *testing.T) {
-		line := renderedAs(t, PhaseEntryConflictLine, phaseEntryConflictAttrs(phaseEntryInputs{issue: issue}, enteredEntry{}))
-		line.wantKeys(t, "project", "issue", "tree", "generation", "phase", "heldForChildren", "line", "treeLingers")
-		line.wantValues(t, map[string]any{"msg": PhaseEntryConflictLine, "phase": "admitted", "heldForChildren": false, "line": []any{},
-			"treeLingers": false})
+	t.Run("a re-admission whose task has no pull request, and no entry", func(t *testing.T) {
+		line := renderedAs(t, PhaseEntryConflictLine, phaseEntryConflictAttrs(phaseEntryInputs{issue: issue, from: phase.Done}, enteredEntry{}))
+		line.wantKeys(t, "project", "issue", "tree", "generation", "phase", "from", "heldForChildren", "line", "treeLingers")
+		line.wantValues(t, map[string]any{"msg": PhaseEntryConflictLine, "phase": "admitted", "from": "done", "heldForChildren": false,
+			"line": []any{}, "treeLingers": false})
 	})
 
 	t.Run("a held issue whose start raised an entry, with a pull request", func(t *testing.T) {

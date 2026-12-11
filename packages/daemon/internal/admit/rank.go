@@ -162,12 +162,10 @@ func (a *Admission) closedRankAsk(ctx context.Context, state record.RankState) u
 	if taken, ok := store.Kept(ctx, takenRankKey{a.project}).(uint64); ok {
 		return taken
 	}
-	a.rank.mu.Lock()
-	defer a.rank.mu.Unlock()
-	if a.rank.decision == nil {
-		return 0
+	if accepted, decision := a.RankDecision(); decision != nil {
+		return accepted
 	}
-	return a.rank.accepted
+	return 0
 }
 
 // takenRankKey is the key the ask of the decision applyRankRead takes is kept under on its

@@ -27,9 +27,10 @@ const ConflictRuleLine = "workflow: the conflict rule was evaluated"
 // (WriteIssue, putStanding, logPhaseEntry), where a task of the issue has a pull request: where the
 // write left the issue, the phase entry the start that follows the write in its transaction raised,
 // and the conflict state the entered task's pull request holds (phaseEntryConflictAttrs). It
-// carries the moment of its commit (logOnCommitAt), as the line of the move does (`workflow: phase
-// changed`, phaseHeldLine, `workflow: a task is stopped`, `workflow: a parent is held before its
-// retro`), so a reader joins the two by the issue and that moment.
+// carries the moment of its commit (store.OnCommitAt, logPhaseEntry), as the line of the move does
+// (`workflow: phase changed`, phaseHeldLine, `workflow: a task is stopped`, `workflow: a parent is
+// held before its retro`, each written with logOnCommitAt), so a reader joins the two by the issue
+// and that moment.
 const PhaseEntryConflictLine = "workflow: the conflict state at a phase entry"
 
 // The sites of ConflictRuleLine: the read of GitHub's merge state that decides a confirmed
@@ -69,9 +70,9 @@ type baseRulesView struct {
 type mergeForwardView struct {
 	Head      string                      `json:"head"`
 	Base      string                      `json:"base"`
-	Role      string                      `json:"role,omitempty"`
-	Phase     string                      `json:"phase"`
-	Why       string                      `json:"why"`
+	Role      claim.Role                  `json:"role,omitempty"`
+	Phase     phase.Phase                 `json:"phase"`
+	Why       record.ConflictWhy          `json:"why"`
 	Checks    []string                    `json:"checks"`
 	AskedAt   time.Time                   `json:"askedAt,omitzero"`
 	Landed    string                      `json:"landed,omitempty"`
@@ -109,10 +110,9 @@ type conflictRuleInputs struct {
 	read *mergeStateAnswer
 	// rules is the base's rules passed to the rule, nil where none were.
 	rules *record.BaseRules
-	// green is the green contexts the call site computed, and greenComputed whether it computed
-	// them at all: a phase entry passes none.
-	green         []string
-	greenComputed bool
+	// green is the green contexts the call site computed, which only the merge-state read computes:
+	// the line names them at that site alone.
+	green []string
 	// reviewer is the reviewer's row the call site read, nil where it read none.
 	reviewer *record.PhaseRow
 	lingers  bool
@@ -142,7 +142,7 @@ func conflictRuleAttrs(in conflictRuleInputs) []any {
 		attrs = append(attrs, slog.String("checkedHead", pr.CheckedHead))
 	}
 	attrs = append(attrs, slog.Any("checkRuns", orEmpty(pr.CheckRuns)), slog.Any("statuses", orEmpty(pr.Statuses)))
-	if in.greenComputed {
+	if in.site == conflictSiteMergeStateRead {
 		attrs = append(attrs, slog.Any("green", orEmpty(in.green)))
 	}
 	attrs = conflictStateAttrs(attrs, pr)
@@ -173,10 +173,10 @@ type enteredEntry struct {
 type enteredKey struct{ issue string }
 
 // phaseEntryInputs is what PhaseEntryConflictLine names of one write that changed an issue's
-// phase: the issue as written, the phase the record held it in before (from, "" for a new record),
-// the task entered as its pull request names it (record.PullRequest.Task) and that task's walk, the
-// task's pull request (nil where it has none while another task of the issue has one), and whether
-// the issue's tree lingers.
+// phase: the issue as written, the phase the record held it in before (from), the task entered as
+// its pull request names it (record.PullRequest.Task) and that task's walk, the task's pull request
+// (nil where it has none while another task of the issue has one), and whether the issue's tree
+// lingers.
 type phaseEntryInputs struct {
 	issue   record.Issue
 	from    phase.Phase
@@ -193,9 +193,7 @@ func phaseEntryConflictAttrs(in phaseEntryInputs, entered enteredEntry) []any {
 	attrs := make([]any, 0, 24)
 	attrs = issueAttrs(attrs, in.issue, in.task)
 	attrs = append(attrs, slog.String("phase", string(in.issue.Phase)))
-	if in.from != "" {
-		attrs = append(attrs, slog.String("from", string(in.from)))
-	}
+	attrs = append(attrs, slog.String("from", string(in.from)))
 	attrs = holdAttrs(attrs, in.issue)
 	if entered.entry != 0 {
 		attrs = append(attrs, slog.Int64("entry", entered.entry), slog.Time("entryRaisedAt", entered.raisedAt))
@@ -250,8 +248,8 @@ func conflictStateAttrs(attrs []any, pr *record.PullRequest) []any {
 		attrs = append(attrs, slog.Any("conflictRead", pr.ConflictRead))
 	}
 	if m := pr.MergeForward; m != nil {
-		attrs = append(attrs, slog.Any("mergeForward", mergeForwardView{Head: m.Head, Base: m.Base, Role: string(m.Role), Phase: string(m.Phase),
-			Why: string(m.Why), Checks: orEmpty(m.Checks), AskedAt: m.AskedAt, Landed: m.Landed, Earlier: orEmpty(m.Earlier), Withdrawn: m.Withdrawn}))
+		attrs = append(attrs, slog.Any("mergeForward", mergeForwardView{Head: m.Head, Base: m.Base, Role: m.Role, Phase: m.Phase,
+			Why: m.Why, Checks: orEmpty(m.Checks), AskedAt: m.AskedAt, Landed: m.Landed, Earlier: orEmpty(m.Earlier), Withdrawn: m.Withdrawn}))
 	}
 	if !pr.StateReadAt.IsZero() {
 		attrs = append(attrs, slog.Time("stateReadAt", pr.StateReadAt))
@@ -260,10 +258,11 @@ func conflictStateAttrs(attrs []any, pr *record.PullRequest) []any {
 }
 
 // walkAttrs appends the walk's group of both lines: the line of phases the task walks, and where
-// it stands on it, left out for the zero place of a run with no plan rows.
+// it stands on it, left out where the task stands at no act (record.TaskPlace.Started), as a run
+// with no plan rows does.
 func walkAttrs(attrs []any, w Walk) []any {
 	attrs = append(attrs, slog.Any("line", orEmpty(w.Line)))
-	if w.Place == (record.TaskPlace{}) {
+	if !w.Place.Started() {
 		return attrs
 	}
 	place := placeView{Kind: w.Place.Kind}
@@ -299,35 +298,26 @@ func (e *Engine) logConflictRule(ctx context.Context, tx pgx.Tx, in conflictRule
 }
 
 // phaseChanged says whether a write of written over prior, the issue as the record held it before
-// the write (nil for a new record), changes the issue's phase: a new record, another phase, or a
-// hold from another phase.
-func phaseChanged(prior *record.Issue, written record.Issue) bool {
-	if prior == nil || prior.Phase != written.Phase {
-		return true
-	}
-	return written.Phase == phase.Held && heldFromOf(*prior) != heldFromOf(written)
-}
-
-// heldFromOf is the phase issue's hold is from, "" where it has none.
-func heldFromOf(issue record.Issue) phase.Phase {
-	if issue.Hold == nil {
-		return ""
-	}
-	return issue.Hold.From
+// the write, changes the issue's phase: another phase, or a hold from another phase
+// (record.PlacedAt).
+func phaseChanged(prior, written record.Issue) bool {
+	return prior.Phase != written.Phase || record.PlacedAt(prior) != record.PlacedAt(written)
 }
 
 // logPhaseEntry writes PhaseEntryConflictLine, once the fact commits and with the moment of its
 // commit (store.OnCommitAt), for a write of written over prior, the issue as the record held it
-// before the write (nil for a new record), that changes its phase (phaseChanged): on task, the task
-// entered as its pull request names it, and w, that task's walk. It keeps the write's entry on the
-// transaction (enteredKey), which the start of the role that works the phase entered fills in
-// (enter), and the line reads it when it runs, so it names the entry the record holds for the write
-// once it committed. Where no task of the issue has a pull request it writes no line, and where
-// task has none while another task has one the line names no pull request. Each read is a row read
-// in tx that nothing decides on, and a failed read fails the transaction. A write outside a
-// transaction's commit scope, a test's seed, has no commit to log, and reads and keeps nothing.
+// before the write, that changes its phase (phaseChanged): on task, the task entered as its pull
+// request names it, and w, that task's walk. It keeps the write's entry on the transaction
+// (enteredKey), which the start of the role that works the phase entered fills in (enter), and the
+// line reads it when it runs, so it names the entry the record holds for the write once it
+// committed. Where no task of the issue has a pull request it writes no line, and where task has
+// none while another task has one the line names no pull request. The record of a new issue (prior
+// nil) writes none: no pull request row can name an issue the record did not hold, since each
+// names its issue's row. Each read is a row read in tx that nothing decides on, and a failed read
+// fails the transaction. A write outside a transaction's commit scope, a test's seed, has no commit
+// to log, and reads and keeps nothing.
 func (e *Engine) logPhaseEntry(ctx context.Context, tx pgx.Tx, prior *record.Issue, written record.Issue, task string, w Walk) error {
-	if !phaseChanged(prior, written) || !store.CommitScoped(ctx) {
+	if prior == nil || !phaseChanged(*prior, written) || !store.CommitScoped(ctx) {
 		return nil
 	}
 	entered := &enteredEntry{}
@@ -349,10 +339,7 @@ func (e *Engine) logPhaseEntry(ctx context.Context, tx pgx.Tx, prior *record.Iss
 	if err != nil {
 		return err
 	}
-	in := phaseEntryInputs{issue: written, task: task, walk: w, pr: pr, lingers: lingers}
-	if prior != nil {
-		in.from = prior.Phase
-	}
+	in := phaseEntryInputs{issue: written, from: prior.Phase, task: task, walk: w, pr: pr, lingers: lingers}
 	store.OnCommitAt(ctx, func(at time.Time) { e.infoAt(at, PhaseEntryConflictLine, phaseEntryConflictAttrs(in, *entered)) })
 	return nil
 }

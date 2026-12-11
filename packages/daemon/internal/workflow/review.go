@@ -361,25 +361,23 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		return intake.Result{}, err
 	}
 	issue, w := &s.issue, s.walk
+	// reviewed is the reviewer's row where it was read, in reviewing alone: elsewhere the rule reads
+	// the zero row, which is no row, so the conflict-rule line names none (ConflictRuleLine).
 	var reviewer record.PhaseRow
+	var reviewed *record.PhaseRow
 	if issue.Phase == phase.Reviewing {
 		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 		if err != nil {
 			return intake.Result{}, err
 		}
+		reviewed = &reviewer
 	}
 	if decide {
 		green := classify.GreenContexts(*pr)
 		why := classify.ConflictNeedsMerge(*issue, w.Line, pr, &reviewer, fact.Rules, green)
-		// The reviewer's row is read only in reviewing (above): elsewhere the rule reads the zero
-		// row, which is no row, so the line names none.
-		var reviewed *record.PhaseRow
-		if issue.Phase == phase.Reviewing {
-			reviewed = &reviewer
-		}
 		if err := e.logConflictRule(ctx, tx, conflictRuleInputs{site: conflictSiteMergeStateRead, issue: *issue, task: s.pullRequestTask(), walk: w, pr: pr,
 			read:  &mergeStateAnswer{Head: fact.HeadSHA, Base: base, BaseSHA: fact.BaseSHA, ReadAt: fact.ReadAt},
-			rules: fact.Rules, green: green, greenComputed: true, reviewer: reviewed, why: why}); err != nil {
+			rules: fact.Rules, green: green, reviewer: reviewed, why: why}); err != nil {
 			return intake.Result{}, err
 		}
 		if why != "" {

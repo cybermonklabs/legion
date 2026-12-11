@@ -2387,7 +2387,8 @@ A time is RFC 3339 in UTC, to the nanosecond.
 | `reviewer` | the reviewer's phase row where the evaluation read one, in reviewing: `handoffRecord`, `handoffCommit` and `decision`, each absent where the row holds none |
 | `why` | the answer: the reason to merge the base forward now (`merge-next`, `base-rules-unread`, `base-requires-current` or `required-check-not-green`), or `none` |
 
-**`workflow: the conflict state at a phase entry`** is written at each write that changes the phase of an issue that has a pull request, whichever move makes it and whether or not the conflict rule runs at it: a move of the task's line, a failed claim's hold, the stop of a task, a wait on a person or on children and its end, and the record of an issue at `admitted`.
+**`workflow: the conflict state at a phase entry`** is written at each write that changes the phase of an issue that has a pull request, whichever move makes it and whether or not the conflict rule runs at it: a move of the task's line, a failed claim's hold, the stop of a task, a wait on a person or on children and its end, and a re-admission back to `admitted`.
+The record of a new issue writes none, since no pull request can name an issue before its record exists.
 Where the daemon also logs the move (`workflow: phase changed`, `workflow: a phase is held`, `workflow: a task is stopped`, `workflow: a parent is held before its retro`), the two lines carry the same log time, so a reader joins them by the issue and that time.
 The line reads the issue's row before each write, to know whether the write changes the phase, and at a write that does, the entered task's pull request, whether another task of the issue has one, and whether the tree lingers: each a read of the record in the write's own transaction, which no decision reads.
 
@@ -2395,7 +2396,7 @@ The line reads the issue's row before each write, to know whether the write chan
 | :--- | :--- |
 | `project`, `issue`, `tree`, `generation`, `task` | as above, `task` for the task the write stands for |
 | `phase` | the phase the issue entered: `held` where a hold stands, with `heldFrom` the phase it is held from |
-| `from` | the phase the issue stood in before the write; absent for the record of a new issue |
+| `from` | the phase the issue stood in before the write |
 | `entry`, `entryRaisedAt` | the number and the time of the phase entry the move's start raised for the role that works the phase entered; absent where the move raised none, as a move into `verifying` or `done`, a hold, or a start that waits for its agent |
 | `heldFrom`, `heldForChildren` | as above |
 | `repo`, `pullRequest`, `state`, `head`, `base` | the entered task's pull request as the record holds it at the write; absent where that task has none and another task of the issue has one |

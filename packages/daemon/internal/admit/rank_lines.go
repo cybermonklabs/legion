@@ -48,7 +48,7 @@ const (
 // a time where it is zero.
 type rankDecisionView struct {
 	Project      string              `json:"project"`
-	Setting      string              `json:"rank_order"`
+	Setting      record.RankSetting  `json:"rank_order"`
 	Bands        []record.RankBand   `json:"bands"`
 	First        string              `json:"first,omitempty"`
 	Holders      []record.RankHolder `json:"holders"`
@@ -67,7 +67,7 @@ func rankDecisionViewOf(d record.RankDecision) rankDecisionView {
 	for i, band := range d.Bands {
 		bands[i] = record.RankBand{Band: band.Band, Returned: orEmpty(band.Returned), Starting: orEmpty(band.Starting)}
 	}
-	return rankDecisionView{Project: d.Project, Setting: string(d.Setting), Bands: bands, First: d.First, Holders: orEmpty(d.Holders),
+	return rankDecisionView{Project: d.Project, Setting: d.Setting, Bands: bands, First: d.First, Holders: orEmpty(d.Holders),
 		ReadSet:      record.RankReadSet{Issues: orEmptyMap(d.ReadSet.Issues), Projects: orEmptyMap(d.ReadSet.Projects)},
 		HiddenInputs: d.HiddenInputs, ReadAt: d.ReadAt, RequestedAt: d.RequestedAt, Waiting: orEmpty(d.Waiting), Returned: orEmpty(d.Returned)}
 }
