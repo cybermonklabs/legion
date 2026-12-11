@@ -879,20 +879,24 @@ def from_run(directory, checkout):
 # ------------------------------------------------------------------- --from-graph, --from-bep
 
 
-def query_rules(text):
-    """{label: {kind, srcs, data, args}} of the rules a query names, from bazel query
-    --output=streamed_jsonproto read a line at a time (a line is a rule with all its
-    attributes; the whole graph's output is tens of megabytes)."""
+def query_rules(text, options=()):
+    """{label: {kind, srcs, data, args}} of the rules a query names, read a line at a time.
+
+    Required attribute objects include objects for legitimate empty native lists.
+    """
     rules = {}
     try:
-        for line in bazel_patterns.query_lines(text, output="streamed_jsonproto"):
+        for line in bazel_patterns.query_lines(text, output="streamed_jsonproto", options=options):
             target = json.loads(line)
             rule = target.get("rule")
             if target.get("type") != "RULE" or not rule:
                 continue
             attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
                           if a["name"] in ("srcs", "data", "args")}
-            rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args")}}
+            for name in ("srcs", "data", "args"):
+                if name not in attributes:
+                    raise Failed(f"{rule['name']}: query rule is missing required attribute object {name!r}")
+            rules[rule["name"]] = {"kind": rule.get("ruleClass"), **attributes}
     except bazel_patterns.QueryFailed as error:
         raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
     return rules

@@ -13,9 +13,16 @@ packages/envoy/scripts/database-skips-targets.py only its query and flag_value.
 BAZEL names the Bazel command (default: bazel).
 """
 
+from contextlib import ExitStack, closing, contextmanager
+import filecmp
+import hashlib
+import io
 import json
 import os
+from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -23,9 +30,11 @@ class QueryFailed(Exception):
     """A `bazel query` that gave no answer. `reason` is the last ERROR: line of its stderr, else its
     last line, else its exit status, or why Bazel did not start; the message names the query too."""
 
-    def __init__(self, text, reason):
+    def __init__(self, text, reason, returncode=None, stderr=b""):
         super().__init__(f"bazel query {text[:200]} failed: {reason}")
         self.reason = reason
+        self.returncode = returncode
+        self.stderr = stderr
 
 
 class UnitsFailed(Exception):
@@ -48,44 +57,321 @@ def read_units(cwd=None):
     return json.loads(done.stdout)
 
 
-def query_lines(text, output="label"):
-    """Yield each non-empty stripped line `bazel query --output=<output>` prints for the query text,
-    in Bazel's order, streaming stdout so large formats (`streamed_jsonproto`) are not buffered
-    whole. The text is passed in a --query_file, so no command line limits how long it is (a query
-    of every unit's patterns at once)."""
-    bazel = os.environ.get("BAZEL", "bazel")
-    with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
-        handle.write(text + "\n")
+class BackendUnusable(Exception):
+    """The query boundary cannot supply a native answer, not a native query refusal."""
+
+
+class RecordMissing(BackendUnusable):
+    """The record does not contain the requested native invocation."""
+
+
+class RecordInvalid(BackendUnusable):
+    """A published record is incomplete or does not describe the requested invocation."""
+
+
+class RecordingFailed(BackendUnusable):
+    """A live invocation could not be recorded completely and consistently."""
+
+
+# Bazel 8.9.0: https://bazel.build/versions/8.9.0/run/scripts#exit-codes
+# Record only a completed answer about the queried tree:
+#   0 success; 3 partial query success with BUILD errors; 7 command/query failure.
+# These describe a broken invocation, not a query refusal:
+#   1 build failure (not a query answer); 2 bad CLI/environment; 8 interruption;
+#   9 server lock; 32 external environment; 33 OOM; 36 local environment;
+#   37 internal error; 38/45 BES error; 39 remote-cache blob eviction.
+# Reserved codes (34/35, 41-44, 47, 49), signals and every unknown code are also
+# unusable. Live mode deliberately retains its historical QueryFailed behavior.
+QUERY_RECORD_STATUSES = frozenset((0, 3, 7))
+
+
+def _backend():
+    mode = os.environ.get("BAZEL_PATTERNS_BACKEND", "live")
+    staging = os.environ.get("BAZEL_PATTERNS_STAGING")
+    record = os.environ.get("BAZEL_PATTERNS_RECORD")
+    if mode not in ("live", "record", "replay"):
+        raise BackendUnusable(f"invalid BAZEL_PATTERNS_BACKEND: {mode!r}")
+    if staging is not None and mode != "record":
+        raise BackendUnusable("BAZEL_PATTERNS_STAGING is record-only")
+    if record is not None and mode != "replay":
+        raise BackendUnusable("BAZEL_PATTERNS_RECORD is replay-only")
+    if mode == "record":
+        if not staging or not Path(staging).is_absolute():
+            raise BackendUnusable("record mode requires an absolute BAZEL_PATTERNS_STAGING")
+        return mode, Path(staging)
+    if mode == "replay":
+        if not record or Path(record).is_absolute() or ".." in Path(record).parts:
+            raise BackendUnusable("replay mode requires a relative BAZEL_PATTERNS_RECORD without '..'")
+        return mode, Path(record)
+    return mode, None
+
+
+def _request(tool, args, text):
+    request = json.dumps(
+        {"tool": tool, "args": list(args), "input": text},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    ).encode("ascii")
+    return request, hashlib.sha256(request).hexdigest()
+
+
+def _record_status(tool, status):
+    # A failed Git inventory supplies no tree answer; record only successful ls-files.
+    return status in QUERY_RECORD_STATUSES if tool == "bazel" else status == 0
+
+
+def _record_entry(root, request, key, tool):
+    entry = root / key
+    description = f"{request.decode('ascii')} (key {key})"
     try:
-        with tempfile.TemporaryFile("w+") as errors:
+        if not entry.exists():
+            raise RecordMissing(f"{root}: missing native request {description}")
+        if not entry.is_dir():
+            raise RecordInvalid(f"{entry}: not a record directory for {description}")
+        if (entry / "request").read_bytes() != request:
+            raise RecordInvalid(f"{entry}: request differs from {description}")
+        status_bytes = (entry / "status").read_bytes()
+        status = int(status_bytes)
+        if status_bytes != f"{status}\n".encode("ascii") or not _record_status(tool, status):
+            raise RecordInvalid(f"{entry}: invalid native status for {description}")
+        expected = {"request", "status", "stdout"} | ({"stderr"} if status else set())
+        if {path.name for path in entry.iterdir()} != expected:
+            raise RecordInvalid(f"{entry}: incomplete or unexpected files for {description}")
+        stderr = (entry / "stderr").read_bytes() if status else b""
+        return entry, status, stderr
+    except (OSError, ValueError) as error:
+        raise RecordInvalid(f"{entry}: unreadable native record for {description}: {error}") from error
+
+
+def _publish(partial, root, request, key, tool):
+    entry = root / key
+    try:
+        os.rename(partial, entry)
+        return
+    except OSError:
+        if not entry.exists():
+            raise
+    # Another invocation may have published this request, but it must still have run live.
+    # Compare file contents in chunks, never buffer a whole-repository stdout.
+    try:
+        _record_entry(root, request, key, tool)
+    except BackendUnusable as error:
+        raise RecordingFailed(f"cannot repeat native request {key}: {error}") from error
+    names = {path.name for path in partial.iterdir()}
+    if {path.name for path in entry.iterdir()} != names:
+        raise RecordingFailed(f"native status/stderr changed for {request.decode('ascii')} (key {key})")
+    for name in names:
+        if not filecmp.cmp(partial / name, entry / name, shallow=False):
+            raise RecordingFailed(
+                f"native bytes changed in {name} for {request.decode('ascii')} (key {key})"
+            )
+
+
+class _RecordingReader(io.RawIOBase):
+    """Tee exact bytes as readers consume stdout; EOF distinguishes completion from close."""
+
+    def __init__(self, source, sink=None):
+        super().__init__()
+        self.source = source
+        self.sink = sink
+        self.eof = False
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        data = self.source.read1(len(buffer))
+        if not data:
+            self.eof = True
+            return 0
+        if self.sink is not None and self.sink.write(data) != len(data):
+            raise RecordingFailed("short write while recording native stdout")
+        buffer[:len(data)] = data
+        return len(data)
+
+
+class _Answer:
+    def __init__(self, stdout):
+        self.stdout = stdout
+        self.returncode = None
+        self.stderr = b""
+
+
+@contextmanager
+def _answer(tool, args, text):
+    mode, root = _backend()
+    request, key = _request(tool, args, text) if mode != "live" else (None, None)
+    try:
+        with ExitStack() as stack:
+            if mode == "replay":
+                entry, status, stderr = _record_entry(root, request, key, tool)
+                try:
+                    source = stack.enter_context((entry / "stdout").open("rb"))
+                except OSError as error:
+                    raise RecordInvalid(f"{entry}: unreadable stdout: {error}") from error
+                answer = _Answer(source)
+                yield answer
+                answer.returncode, answer.stderr = status, stderr
+                return
+
+            partial = None
+            sink = None
+            if mode == "record":
+                root.mkdir(parents=True, exist_ok=True)
+                partial = Path(stack.enter_context(tempfile.TemporaryDirectory(
+                    prefix=f".{key}.partial-", dir=root,
+                )))
+                (partial / "request").write_bytes(request)
+                sink = stack.enter_context((partial / "stdout").open("wb"))
+                errors = stack.enter_context((partial / "stderr").open("w+b"))
+            else:
+                errors = stack.enter_context(tempfile.TemporaryFile("w+b"))
+            command = [os.environ.get("BAZEL", "bazel") if tool == "bazel" else tool, *args]
+            if tool == "bazel":
+                handle = stack.enter_context(tempfile.NamedTemporaryFile("w", suffix=".query"))
+                handle.write(text + "\n")
+                handle.flush()
+                command.append(f"--query_file={handle.name}")
             try:
-                process = subprocess.Popen(
-                    [bazel, "query", f"--output={output}", f"--query_file={handle.name}"],
-                    stdout=subprocess.PIPE, stderr=errors, text=True,
-                )
+                process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors)
             except OSError as error:
-                raise QueryFailed(text, f"{bazel} does not run: {error}") from error
+                if mode == "record":
+                    raise RecordingFailed(f"{command[0]} does not run for request {key}: {error}") from error
+                if tool == "bazel":
+                    raise QueryFailed(text, f"{command[0]} does not run: {error}") from error
+                raise
+            reader = _RecordingReader(process.stdout, sink)
+            output = io.BufferedReader(reader)
+            answer = _Answer(output)
             try:
-                for line in process.stdout:
-                    stripped = line.strip()
-                    if stripped:
-                        yield stripped
+                yield answer
+                if not reader.eof:
+                    return
+                answer.returncode = process.wait()
+                if answer.returncode:
+                    errors.seek(0)
+                    answer.stderr = errors.read()
+                if mode == "record":
+                    if not _record_status(tool, answer.returncode):
+                        raise RecordingFailed(
+                            f"unusable native exit {answer.returncode} for "
+                            f"{request.decode('ascii')} (key {key})"
+                        )
+                    sink.close()
+                    errors.close()
+                    if not answer.returncode:
+                        (partial / "stderr").unlink()
+                    (partial / "status").write_bytes(f"{answer.returncode}\n".encode("ascii"))
+                    _publish(partial, root, request, key, tool)
             finally:
+                output.close()
                 process.stdout.close()
-                rc = process.wait()
-            if rc != 0:
-                errors.seek(0)
-                lines = [line for line in errors.read().splitlines() if line.strip()]
-                error_lines = [line for line in lines if line.startswith("ERROR:")]
-                raise QueryFailed(text, (error_lines or lines or [f"exit {rc}"])[-1])
-    finally:
-        os.unlink(handle.name)
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+    except OSError as error:
+        if mode == "record":
+            raise RecordingFailed(f"cannot record {request.decode('ascii')} (key {key}): {error}") from error
+        if mode == "replay":
+            raise RecordInvalid(f"cannot replay {request.decode('ascii')} (key {key}): {error}") from error
+        raise
 
 
-def query(text, output="label"):
-    """The lines `bazel query --output=<output>` prints for the query text, each stripped, blank
-    ones left out, in Bazel's order."""
-    return list(query_lines(text, output=output))
+def _query_args(output, options):
+    if isinstance(options, str):
+        raise BackendUnusable("query options must be a sequence of arguments, not a string")
+    options = tuple(options)
+    if any(not isinstance(option, str) for option in options):
+        raise BackendUnusable(f"invalid query options: {options!r}")
+    return ("query", f"--output={output}", *options)
+
+
+def _check_query(text, answer):
+    if answer.returncode:
+        with io.TextIOWrapper(io.BytesIO(answer.stderr)) as errors:
+            lines = [line for line in errors.read().splitlines() if line.strip()]
+        error_lines = [line for line in lines if line.startswith("ERROR:")]
+        raise QueryFailed(
+            text, (error_lines or lines or [f"exit {answer.returncode}"])[-1],
+            answer.returncode, answer.stderr,
+        )
+
+
+def query_output(text, output="label", options=()):
+    """Yield unstripped text lines, including empty root-package lines, with native refusals."""
+    with _answer("bazel", _query_args(output, options), text) as answer:
+        with io.TextIOWrapper(answer.stdout) as stdout:
+            yield from stdout
+    _check_query(text, answer)
+
+
+def query_lines(text, output="label", options=()):
+    """Yield non-empty stripped lines in native order, streaming even large query outputs.
+
+    The exact expression is transported in a query file, without command-line length limits.
+    Close an unfinished iterator to reap its subprocess and discard its partial recording.
+    """
+    with closing(query_output(text, output=output, options=options)) as lines:
+        for line in lines:
+            stripped = line.strip()
+            if stripped:
+                yield stripped
+
+
+def query(text, output="label", options=()):
+    """The stripped, non-empty query lines in Bazel's order, retaining duplicates."""
+    return list(query_lines(text, output=output, options=options))
+
+
+def query_text(text, output="label", options=()):
+    """The full text answer, without stripping blank lines; QueryFailed retains raw stderr."""
+    return "".join(query_output(text, output=output, options=options))
+
+
+def git_ls_files():
+    """Git's native quoted inventory, as text, through the same live/record/replay boundary."""
+    with _answer("git", ("ls-files",), "") as answer:
+        with io.TextIOWrapper(answer.stdout) as stdout:
+            text = stdout.read()
+    if answer.returncode:
+        raise subprocess.CalledProcessError(answer.returncode, ["git", "ls-files"], text, answer.stderr)
+    return text
+
+
+def _main(argv):
+    """Raw-byte shell interface. Only native exits can take the shell's refusal fallback."""
+    try:
+        if argv == ["ls-files"]:
+            tool, args, text = "git", ("ls-files",), ""
+        elif argv and argv[0] == "query" and "--" in argv:
+            separator = argv.index("--")
+            flags, expressions = argv[1:separator], argv[separator + 1:]
+            if len(expressions) != 1:
+                raise BackendUnusable("query requires one expression after '--'")
+            output = "label"
+            options = []
+            for flag in flags:
+                if flag.startswith("--output="):
+                    output = flag.split("=", 1)[1]
+                else:
+                    options.append(flag)
+            tool, args, text = "bazel", _query_args(output, options), expressions[0]
+        else:
+            raise BackendUnusable("usage: bazel_patterns.py query [--output=FORMAT] [OPTION...] -- TEXT | ls-files")
+        with _answer(tool, args, text) as answer:
+            shutil.copyfileobj(answer.stdout, sys.stdout.buffer)
+            sys.stdout.buffer.flush()
+        if answer.stderr:
+            sys.stderr.buffer.write(answer.stderr)
+            sys.stderr.buffer.flush()
+        if answer.returncode < 0:
+            raise BackendUnusable(f"native process died from signal {-answer.returncode}")
+        return answer.returncode
+    except KeyboardInterrupt:
+        print("bazel_patterns.py: native invocation interrupted", file=sys.stderr)
+        return 70
+    except Exception as error:
+        print(f"bazel_patterns.py: {error}", file=sys.stderr)
+        return 70
 
 
 def expression(patterns):
@@ -170,3 +456,7 @@ class Graph:
                 return None
             held = held - named if negative else held | named
         return held
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv[1:]))

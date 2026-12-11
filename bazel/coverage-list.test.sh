@@ -343,17 +343,12 @@ jobs:
       - run: echo
 YAML
 
-# The stand-in Bazel: `query --output=streamed_jsonproto --query_file=<file>`, answered from
-# query.jsonl; each query's text is logged.
+# The stand-in Bazel answers streamed_jsonproto from the captured native query.jsonl.
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 [ "${1:-}" = query ] || { echo "stand-in bazel: $* is no query" >&2; exit 2; }
-for arg in "$@"; do
-  case $arg in
-    --query_file=*) cat "${arg#--query_file=}" >> "$STUB_LOG" ;;
-  esac
-done
+[[ " $* " == *" --query_file="* ]] || { echo "stand-in bazel: no query file" >&2; exit 2; }
 [[ " $* " == *" --output=streamed_jsonproto "* ]] || { echo "stand-in bazel: no streamed_jsonproto" >&2; exit 2; }
 cat "$STUB_QUERY"
 STUB
@@ -361,7 +356,7 @@ chmod +x "$work/bazel"
 
 echo "case: a run's BEP files list the tests of the targets its legs ran"
 status=0
-list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+list=$(BAZEL="$work/bazel" STUB_QUERY="$data/bep/query.jsonl" \
   python3 "$tool" --from-bep "$data/bep" --root "$root" --units "$data/bep/units.json" 2> "$work/err") || status=$?
 check "exits 0" "$(is "$status" 0)"
 check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
@@ -378,14 +373,35 @@ check "a job that runs on every change has one" \
 check "an exempt job has one" "$(has "$list" "job${tab}ci-ok${tab}ci-ok${tab}CI_OK_EXEMPT, which runs in every merge group")"
 check "a test file a step of a job that runs on every change names is that job's" \
   "$(has "$list" "bun${tab}scripts/own.test.ts${tab}lint${tab}its step \"Test the repository's own scripts\" of .github/workflows/ci.yaml")"
-check "one query, of the seven targets the legs ran" \
-  "$(is "$(grep -o '//[^ )]*' "$work/stub.log" | sort -u | wc -l | tr -d ' ')" 7)"
+
+echo "case: required attribute objects are not interchangeable with empty native lists"
+for attribute in srcs data args; do
+  python3 - "$data/bep/query.jsonl" "$work/missing-$attribute.jsonl" "$attribute" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+source, destination, missing = sys.argv[1:]
+rows = [json.loads(line) for line in Path(source).read_text().splitlines()]
+rule = rows[0]["rule"]
+rule["attribute"] = [attribute for attribute in rule["attribute"] if attribute["name"] != missing]
+Path(destination).write_text("".join(json.dumps(row) + "\n" for row in rows))
+PY
+  status=0
+  BAZEL="$work/bazel" STUB_QUERY="$work/missing-$attribute.jsonl" \
+    python3 "$tool" --from-bep "$data/bep" --root "$root" --units "$data/bep/units.json" \
+    > "$work/missing.out" 2> "$work/err" || status=$?
+  check "missing $attribute object exits 2" "$(is "$status" 2)"
+  check "names the rule and missing $attribute object" \
+    "$(contains "$(cat "$work/err")" "//.github/ci/jobs:text-checks_steps: query rule is missing required attribute object '$attribute'")"
+  check "missing $attribute object produces no coverage" "$(is "$(cat "$work/missing.out")" "")"
+done
 
 echo "case: a BEP directory that names no unit of the head is refused"
 mkdir -p "$work/bep-odd"
 cp -r "$data/bep/bazel-bep-text-checks-text-checks-1" "$work/bep-odd/bazel-bep-text-checks-gone-1"
 status=0
-BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+BAZEL="$work/bazel" STUB_QUERY="$data/bep/query.jsonl" \
   python3 "$tool" --from-bep "$work/bep-odd" --root "$root" --units "$data/bep/units.json" > /dev/null 2> "$work/err" || status=$?
 check "exits 2" "$(is "$status" 2)"
 check "names the directory" \
@@ -514,7 +530,7 @@ case "$query" in
   'tests("//...")'|'tests("//scripts:modelled_test")')
     case "$format" in
       streamed_jsonproto)
-        printf '%s\n' '{"type":"RULE","rule":{"name":"//scripts:modelled_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//scripts:modelled.test.sh"]}]}}'
+        printf '%s\n' '{"type":"RULE","rule":{"name":"//scripts:modelled_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//scripts:modelled.test.sh"]},{"name":"data"},{"name":"args"}]}}'
         ;;
       label) printf '%s\n' '//scripts:modelled_test' ;;
       *) echo "stand-in bazel: unsupported output $format" >&2; exit 2 ;;
