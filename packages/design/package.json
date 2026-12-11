@@ -5,6 +5,26 @@
   "type": "module",
   "private": true,
   "exports": {
+    "./components/overlay-layer": {
+      "types": "./src/components/overlay-layer.tsx",
+      "bun": "./src/components/overlay-layer.tsx",
+      "default": "./src/components/overlay-layer.tsx"
+    },
+    "./components/Menu": {
+      "types": "./src/components/Menu.tsx",
+      "bun": "./src/components/Menu.tsx",
+      "default": "./src/components/Menu.tsx"
+    },
+    "./components/Popover": {
+      "types": "./src/components/Popover.tsx",
+      "bun": "./src/components/Popover.tsx",
+      "default": "./src/components/Popover.tsx"
+    },
+    "./components/Dialog": {
+      "types": "./src/components/Dialog.tsx",
+      "bun": "./src/components/Dialog.tsx",
+      "default": "./src/components/Dialog.tsx"
+    },
     "./components/Button": {
       "types": "./src/components/Button.tsx",
       "bun": "./src/components/Button.tsx",
