@@ -171,7 +171,10 @@ while :; do
   file=$out/insights-$page.json
   page_args=()
   if [ -n "$page_token" ]; then
-    page_args=(--data-urlencode "pageToken=$page_token")
+    # The page's cursor goes to curl from a file kept with the evidence, never as an argument.
+    cursor_file=$out/insights-$page.cursor
+    printf '%s' "$page_token" >"$cursor_file"
+    page_args=(--data-urlencode "pageToken@$cursor_file")
   fi
   curl -fsS --max-time 120 -G "https://monitoring.googleapis.com/v3/projects/$project/timeSeries" \
     -H @<(printf 'Authorization: Bearer %s\n' "$token") \

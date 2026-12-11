@@ -94,7 +94,16 @@ dispatch_transaction_proof() {
   log=$evidence/go-test.log
   status=0
   # export is a shell builtin: settings go in go's environment, never in a process's arguments.
-  export "${env_prefix}_DISPATCH_BIN=$dispatch_bin" "${env_prefix}_EVIDENCE=$evidence"
+  # Each proof's names are written out, so a scan of the drivers reads what each start sets.
+  case "$env_prefix" in
+    TRANSACTION_OBSERVER_E2E)
+      export TRANSACTION_OBSERVER_E2E_DISPATCH_BIN="$dispatch_bin" TRANSACTION_OBSERVER_E2E_EVIDENCE="$evidence"
+      ;;
+    CAUSE_PATHS_E2E)
+      export CAUSE_PATHS_E2E_DISPATCH_BIN="$dispatch_bin" CAUSE_PATHS_E2E_EVIDENCE="$evidence"
+      ;;
+    *) fail "no transaction-log proof reads the environment prefix $env_prefix" ;;
+  esac
   DISPATCH_TEST_DATABASE_URL="$dsn" TMPDIR="$work/tmp" \
     go -C "$proof_root/packages/envoy" test -tags e2e -count=1 -v -timeout 30m -run "^${test_name}\$" ./cmd/dispatch 2>&1 | tee "$log" || status=$?
   # The verdict is the test's own lines; a skip or a missing top-level PASS never passes.
