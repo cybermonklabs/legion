@@ -74,21 +74,23 @@ type SearchKeywordRebuildConfig struct {
 	clock clock.Clock
 }
 
-// RunSearchKeywordRebuild rebuilds each bm25 index of the keyword table's partitions
-// (store.KeywordIndexes) with REINDEX INDEX CONCURRENTLY on a fixed schedule until ctx ends, under
-// the hold store.SearchKeywordRebuildHold, so one process of all those serving the database
-// rebuilds at a time. It waits for cfg.Serving first.
+// RunSearchKeywordRebuild rebuilds each bm25 index of the keyword table's partitions and of the
+// public keyword table (store.KeywordIndexes) with REINDEX INDEX CONCURRENTLY on a fixed schedule
+// until ctx ends, under the hold store.SearchKeywordRebuildHold, so one process of all those
+// serving the database rebuilds at a time. It waits for cfg.Serving first.
 //
 // Each pass first drops the invalid indexes an unfinished rebuild left (store.KeywordLeftovers),
 // then brings search_keyword_rebuilds to the catalog (store.ObserveKeywordIndexes): an index seen
 // for the first time is due one interval later, since it was just built. Then it rebuilds each
 // index whose newest rebuild is an interval old, oldest first, one at a time, recording its start,
-// end and outcome; a failed one is due again searchKeywordRebuildRetry later. The holder waits
-// until the next index is due, or searchKeywordRebuildRecheck at most. The schedule counts from
-// the record, so a restart or another holder takes it up where it stood. Once the hold is lost
-// the rebuild in flight is cancelled and the process stands by. Where the keyword table does not
-// exist, every pass finds no index and does nothing. It answers an error only for a config it
-// cannot run with.
+// end and outcome; before an index of the public keyword table it deletes that table's rows of
+// every project that is not public now (store.PruneKeywordPublicRows). A failed one is due again
+// searchKeywordRebuildRetry later. The holder waits until the next index is due, or
+// searchKeywordRebuildRecheck at most. The schedule counts from the record, so a restart or
+// another holder takes it up where it stood. Once the hold is lost the rebuild in flight is
+// cancelled and the process stands by. Each table is read only where it exists: a pass finds no
+// index of a table that does not exist and does nothing for it, and does nothing at all where
+// neither exists. It answers an error only for a config it cannot run with.
 func RunSearchKeywordRebuild(ctx context.Context, cfg SearchKeywordRebuildConfig) error {
 	r, err := newSearchKeywordRebuilder(cfg)
 	if err != nil {

@@ -77,10 +77,15 @@ const keywordIndexesQuery = `select format('%I.%I', ni.nspname, ci.relname), for
    and i.indisvalid
  order by 1`
 
-// keywordLeftoversQuery lists the invalid indexes a REINDEX INDEX CONCURRENTLY that did not finish
-// left on the partitions of $1 or on the table $2: PostgreSQL names the index it builds
-// <index>_ccnew, with a digit after it where that name is taken, and leaves it invalid when the
-// rebuild fails or is cancelled.
+// keywordLeftoversQuery lists the invalid bm25 indexes a REINDEX INDEX CONCURRENTLY that did not
+// finish left on the partitions of $1 or on the table $2. PostgreSQL names the copy it builds
+// <index>_ccnew and, once it has swapped the copy in, the original <index>_ccold, each with a
+// number after it where that name is taken (_ccnew1, _ccold2). A rebuild that fails or is cancelled
+// before the swap leaves an invalid _ccnew beside the original, which stays valid and is rebuilt
+// again on schedule; one that fails after the swap, while dropping the original, leaves the
+// original as an invalid _ccold, and its rebuild proper succeeded. PostgreSQL's REINDEX page
+// ("Rebuilding Indexes Concurrently") recommends dropping either. A valid index, an index of any
+// other table and an index of another access method are never listed.
 const keywordLeftoversQuery = `select format('%I.%I', ni.nspname, ci.relname)
   from pg_index i
   join pg_class ci on ci.oid = i.indexrelid and ci.relkind = 'i'
@@ -88,7 +93,7 @@ const keywordLeftoversQuery = `select format('%I.%I', ni.nspname, ci.relname)
   join pg_am am on am.oid = ci.relam and am.amname = 'bm25'
  where (i.indrelid in (select h.inhrelid from pg_inherits h where h.inhparent = to_regclass($1))
         or i.indrelid = to_regclass($2))
-   and not i.indisvalid and ci.relname ~ '_ccnew[0-9]*$'
+   and not i.indisvalid and ci.relname ~ '_cc(new|old)[0-9]*$'
  order by 1`
 
 // KeywordIndexes lists the valid bm25 indexes of SearchKeywordTable's partitions and of
@@ -239,7 +244,8 @@ const (
 
 // RebuildKeywordIndex runs REINDEX INDEX CONCURRENTLY on index, a name KeywordIndexes answered,
 // on a connection of pool of its own: the statement runs in no transaction block, and its ctx
-// ending cancels it, which leaves an invalid <index>_ccnew for DropKeywordLeftover.
+// ending cancels it, which can leave an invalid <index>_ccnew, or after the swap an invalid
+// <index>_ccold, for DropKeywordLeftover (keywordLeftoversQuery).
 func RebuildKeywordIndex(ctx context.Context, pool *pgxpool.Pool, index string) error {
 	return onKeywordRebuildConn(ctx, pool, "reindex index concurrently "+index)
 }

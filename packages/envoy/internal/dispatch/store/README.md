@@ -240,7 +240,7 @@ The keyword indexes' scheduled rebuild (`api.RunSearchKeywordRebuild`) runs unde
 It rebuilds the physical `bm25` indexes of `SearchKeywordTable`'s partitions and `SearchKeywordPublicTable` with `REINDEX INDEX CONCURRENTLY`.
 Before rebuilding a public index, `PruneKeywordPublicRows` deletes the public table's rows of projects that are no longer public.
 An index's word statistics can count a departed row until its scheduled rebuild.
-The worker keeps one row per index in `search_keyword_rebuilds` (`20261210170000`).
+The scheduled rebuild keeps one row per index in `search_keyword_rebuilds` (`20261210170000`).
 Each row records when the index was first seen and its newest rebuild's start, end and outcome.
 The schedule and completion checks use that record (`KeywordIndexes`, `ObserveKeywordIndexes`, `RebuildKeywordIndex`).
 graphstore records an item's `keyword` mark when a node write changes only its visibility (`QueueSearchItemNodeMarks`).
