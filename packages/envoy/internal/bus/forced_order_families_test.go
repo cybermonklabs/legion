@@ -102,17 +102,26 @@ func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 	})
 }
 
-// streamConsumerNames is every consumer name of the stream.
+// streamConsumerNames returns every consumer name of the stream, sorted, or fails if the listing
+// cannot complete.
 func (r *forcedRig) streamConsumerNames(t *testing.T) []string {
 	t.Helper()
 	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
-	js, err := r.conn.JetStream(testnats.MaxWait(t))
+	js, err := jetstream.New(r.conn, testnats.RequestTimeout(t))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("list the consumers of %s: create the JetStream client: %v", Stream, err)
 	}
+	stream, err := js.Stream(ctx, Stream)
+	if err != nil {
+		t.Fatalf("list the consumers of %s: open the stream: %v", Stream, err)
+	}
+	lister := stream.ConsumerNames(ctx)
 	var names []string
-	for name := range js.ConsumerNames(Stream, natsgo.Context(ctx)) {
+	for name := range lister.Name() {
 		names = append(names, name)
+	}
+	if err := lister.Err(); err != nil {
+		t.Fatalf("list the consumers of %s: %v", Stream, err)
 	}
 	slices.Sort(names)
 	return names
