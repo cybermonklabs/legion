@@ -551,7 +551,7 @@ what changed is how long a silent bus can hold them.
 | `/webhook/github`, any other event | publishes | the request, the route's write deadline, and the bus's 5 s a publish | `503 service unavailable` |
 | `/webhook/slack` | publishes | 2.5 s from the handler's start (`webhook.SlackAnswerBudget`), inside the 3 s Slack waits | `503 service unavailable` |
 | `/healthz` | flush, each cache's KV ping, the durable consumer's info read | 3 s from the request's start, shared (`healthzBudget`) | `503 unhealthy` naming the dependency and `context deadline exceeded`, so the container health check fails, as it did when the 10 s wait outran it; a check that answered with a failure keeps its answer (`200 degraded` or `503 unhealthy`) |
-| `/healthz`, the KV watch rebuild | none: the stall the bus client recorded for its reconnect hooks (`bus.Client.HookStall`) | a minute of hooks due with no run that succeeded (`bus.RepairGrace`) | `200 degraded`, `KV watch rebuild unavailable: <last rewatch error> (no rebuild has succeeded for 1m0s)`, the stall alone when no run has failed behind it; deliberately not a refusal, since the ECS container health check and GKE's readiness probe both read `/healthz` on a single task, so refusing would replace or unroute the only listener and its replacement would rebuild into the same failing rewatch with caches that warm up empty, losing the fanout messages the running task's stale caches still place, and the state pages through the `<N>-reconnect-hooks-stalled` alarm on the bus's ERROR `envoy nats reconnect hooks have not succeeded` instead; a shorter stall keeps the answer the checks above gave, since the bus runs the hooks again within seconds of a failed run |
+| `/healthz`, the KV watch rebuild | none: the stall the bus client recorded for its reconnect hooks (`bus.Client.HookStall`) | a minute of hooks due with no run that succeeded (`bus.RepairGrace`) | `200 degraded`, `KV watch rebuild unavailable: <last rewatch error> (no rebuild has succeeded for 1m0s)`, the stall alone when no run has failed behind it; when the last failure is the fixed naming mode's read of the cutover marker (`bus.ErrMarkerRead`), whose hook runs after the rebuild, `cutover marker read unavailable: <the read's error> (no read has succeeded for 1m0s)` with `"bucket": "envoy_session_consumers"` and `"key": "envoy.bucket"`; deliberately not a refusal, since the ECS container health check and GKE's readiness probe both read `/healthz` on a single task, so refusing would replace or unroute the only listener and its replacement would rebuild into the same failing rewatch with caches that warm up empty, losing the fanout messages the running task's stale caches still place, and the state pages through the `<N>-reconnect-hooks-stalled` alarm on the bus's ERROR `envoy nats reconnect hooks have not succeeded` instead; a shorter stall keeps the answer the checks above gave, since the bus runs the hooks again within seconds of a failed run |
 | `/healthz`, the role claim repair | none: the time the role claim watcher's last whole read of the role bucket completed (`store.Registry.RoleClaimRepair`), a read it makes again one minute after each that completed (`roleClaimRepairInterval`) | 2 minutes since that read completed (`store.RoleClaimRepairBound`, a constant and no setting: the default 5-minute live window less two 90-second heartbeats) | `200 degraded`, `role claim repair unavailable: the last whole read of the role claims completed <age> ago, past the 2m0s bound`, with every field of the healthy answer kept, and judged only while the role claim view answers, since a view that cannot answer is reported as itself; before the first whole read completes the view cannot answer, so the answer then is the role claim view's `200 degraded`, `role claim view unavailable: ...`; deliberately not a refusal, since a readiness probe that runs `curl -f` against `/healthz` would take the listener out of service on a `503`, and `POST /v1/roles/set` refuses meanwhile to take a role held under the claimant's own session id |
 
 nats.go's KV calls take no context and wait out the JetStream MaxWait (10 s), so a CI write's KV
@@ -727,23 +727,33 @@ for the role's holder as it resolves it each time, until the lane is empty, a wa
 holder stops at a copy inside its hour, or three walks running make no progress at all; a walk
 that failed is waited out on a widening cadence while the holder is live. The role's cursor,
 `notifications.envoy.kept.cursor.<role>`, carries the lane's progress and one walk's claim of it,
-so two listeners walking one lane do not forward a copy twice. A handover this process lost - a
+so two listeners walking one lane do not forward a copy twice. A copy a walk ends in one cursor
+write with no claim - one it sends nothing for, or one whose dead letter the stream would refuse
+before its publish - carries an `end_id` of the walk's own in that write (`bus.KeptRoleCursor`).
+When the stream stores the write and its answer is lost, the walk reads back the one write stored
+after the cursor it wrote against, and reports the copy only when that write carries its own
+`end_id`; another walk's write there means that walk reports it. A handover this process lost - a
 restart, a rolling deploy - is picked up by a sweep every five minutes, which hands over every lane
 that holds copies after its cursor, whether the role has a live holder, a holder that is not live
 or no claim at all. Each listener sweeps at a phase of its own in each five minutes of the clock,
 read from a hash of its host name (in Kubernetes, the pod's name), so its first sweep comes within
 five minutes of its start and two listeners started together do not sweep together. A sweep's
-pass walks the kept copies of every role from where its last completed pass left off. It uses
-filtered stream info and the newest kept copy's sequence to bound the walk. It reads each copy
-through that sequence and the head and cursor of each lane it finds there. The walk makes no
-stored-message read for an empty kept prefix. Only the stream leader answers these reads. Each
+pass walks the kept copies of every role from where its last completed pass left off. It reads
+the stream's newest sequence as a common bound, then reads the default and keep-time copy
+families through that bound with separate filters, and the head and cursor of each lane it finds.
+An empty copy family costs no stored-message read. Only the stream leader answers these reads. Each
 read loads the file-store block that holds its message. Reading the head of every lane across the
 stream's 72 hours would load about the whole stream into the leader's memory. The next pass
 starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
-read. If there is none, the next pass starts after the last copy it walked. A copy waiting inside
-its hour keeps the walk about an hour and one interval behind the stream's end. The first pass
-of a listener process walks every kept copy the stream holds. So does a pass that reads a stream
-identity other than the last
+read, and that the stream still holds. A copy at the stream's 72-hour age limit can leave between
+the walk and its lane's head read and then read as past its lane's cursor, so a pass in which a
+lane holds the walk reads the stream's first sequence once, after its last lane-head read; no copy
+below it holds the walk, whatever its lane's cursor says, since it left at its age, no handover can
+end it, and a walk held at it would start again at the stream's oldest kept copies. If no copy
+holds the walk, the next pass starts after the last copy it walked. A copy waiting inside
+its keep window keeps the walk about that window and one interval behind the stream's end. The
+first pass of a listener process walks every kept copy the stream holds. So does a pass that reads
+a stream identity other than the last
 (`envoy_stream_id`), since a stream created again numbers its messages from 1; a pass that reads no
 identity; and a pass that reads back the newest message any completed pass since the last reset
 rested on - a copy a pass set the walk start by, or a drain cursor a lane-head read returned that
@@ -757,7 +767,10 @@ restore during the pass can still leave a copy the loop does not walk again.
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
 holds it back; a pass held at a copy an hour past the end of its keep, and never under two hours
 old, names the role whose lane holds it at WARN (`listener kept role sweep's walk is held back at a
-copy two hours old or older`, with the copy's `keep_window`). A walk that
+copy two hours old or older`, with the copy's `keep_window`).
+`envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk read
+through its bound and whose context did not end, so copies walked with no pass counted are walks
+that failed or were cut off. A walk that
 finds no live holder ends each copy whose keep ended and stops at the first copy inside its keep,
 which waits for the role's next live holder. The walk and the handover, the sweep's included, read
 who holds the role from its claim record in the role bucket, never from the listener's copy of the
@@ -811,7 +824,7 @@ hour when the role's live holder does not take its delivery mode, the walk tells
 expiry notice instead (below). Nor does a copy of a role publish that names a Dispatch post and
 that the publish route kept: at the same two ends, the walk stores the same expiry notice for
 Dispatch, naming the post. An expired one counts under `kept_by="listener"`. While a lane holds a
-copy the listener kept with at least twenty minutes of its hour left, and no live session holds
+copy the listener kept with at least twenty minutes of its keep window left, and no live session holds
 the role, each sweep raises the role's wake report again, at most once for a role in each
 five-minute interval across every listener. A sweep's report the bus refuses before it sends
 anything, while the deployed stream does not capture `notifications.legion.wake`, as a read of its
