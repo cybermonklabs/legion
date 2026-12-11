@@ -441,8 +441,8 @@ func TestPendingCursorKeepsApproverAndFilters(t *testing.T) {
 		if status != http.StatusInternalServerError || decode[wireError](t, body).Code != "INTERNAL" {
 			t.Fatalf("visibility failure became a terminal page: %d %s", status, body)
 		}
-		// Unmarked, a failed visibility read leaves rows out rather than failing the call, and the
-		// batch still selects 101 candidates, so the call is still refused, never answered short.
+		// Unmarked, the full batch is refused before any visibility question, also when
+		// Dispatch would fail it; it can never turn into a short complete answer.
 		requirePagingRequired(t, private, testApprover, "")
 	})
 	t.Run("group_anyone_and_other_approver_isolation", func(t *testing.T) {
@@ -646,7 +646,7 @@ func TestPendingReadsTheGenerationItsBuildReads(t *testing.T) {
 		complete := probe.readFor(t, pendingOtherApprover, states)
 		requireCompleteAnswer(t, pendingOtherApprover, states, complete.status, complete.body, other)
 		overflow := probe.read(t, states)
-		requirePagingRequiredAnswer(t, testApprover, states, overflow.status, overflow.body)
+		probe.requireOverflow(t, states, overflow)
 		before = append(before, answer{pendingOtherApprover, states, complete}, answer{testApprover, states, overflow})
 		empty := probe.readFor(t, hiddenOutsider, states)
 		requireCompleteAnswer(t, hiddenOutsider, states, empty.status, empty.body, nil)
@@ -702,14 +702,19 @@ func TestPendingRefusesWithoutAReadyGeneration(t *testing.T) {
 
 func TestPendingUsesTheBoundedPageOnceTheGenerationCommits(t *testing.T) {
 	t.Parallel()
-	probe := newSmallPendingProbe(t)
+	probe := newSmallPendingProbe(t, func(d *api.Deps) {
+		// Set the fault before api.Register constructs the handler, not on its first use:
+		// a process-start readiness cache must see unready and fail after the commit.
+		if _, err := d.Machine.Store.Pool.Exec(t.Context(), `update pending_membership_generations set ready=false where generation=1`); err != nil {
+			t.Fatal(err)
+		}
+	})
 	want := pendingCorpus(t, probe.ts, 101)
 	logged := &logtest.Recorder{}
 	probe.ts.machine.Log = slog.New(logged)
-	if _, err := probe.ts.Store.Pool.Exec(t.Context(), `update pending_membership_generations set ready=false where generation=1`); err != nil {
-		t.Fatal(err)
-	}
-	requireGenerationRefused(t, "&limit=100", probe.read(t, "&limit=100"))
+	// G2 proves the normal fault-query shape. A startup-cached control may issue no
+	// selector here; check its refusal without stopping before the post-commit call.
+	requireGenerationRefusedAnswer(t, "&limit=100", probe.answer(t, testApprover, "&limit=100"))
 	requireGenerationWarnings(t, logged, 1)
 	requireGenerationMetric(t, probe.ts, 1)
 	if _, err := probe.ts.Store.Pool.Exec(t.Context(), `update pending_membership_generations set ready=true where generation=1`); err != nil {
@@ -726,11 +731,19 @@ func TestPendingUsesTheBoundedPageOnceTheGenerationCommits(t *testing.T) {
 
 func requireGenerationRefused(t *testing.T, query string, call probeCall) {
 	t.Helper()
+	requireGenerationRefusedAnswer(t, query, call)
+	if call.loads != 0 || call.charged != 1 {
+		t.Fatalf("%q loads=%d statements=%d; want selection alone", query, call.loads, call.charged)
+	}
+}
+
+func requireGenerationRefusedAnswer(t *testing.T, query string, call probeCall) {
+	t.Helper()
 	_, listed := decode[map[string]json.RawMessage](t, call.body)["pending"]
 	if call.status != http.StatusServiceUnavailable || decode[wireError](t, call.body).Code != "PENDING_GENERATION_NOT_READY" ||
-		call.header.Get("Retry-After") != "60" || listed || call.loads != 0 || call.charged != 1 {
-		t.Fatalf("%q = %d %s, Retry-After=%q loads=%d statements=%d; want 503 PENDING_GENERATION_NOT_READY, Retry-After 60, no list and selection alone",
-			query, call.status, call.body, call.header.Get("Retry-After"), call.loads, call.charged)
+		call.header.Get("Retry-After") != "60" || listed {
+		t.Fatalf("%q = %d %s, Retry-After=%q; want 503 PENDING_GENERATION_NOT_READY, Retry-After 60 and no list",
+			query, call.status, call.body, call.header.Get("Retry-After"))
 	}
 }
 
@@ -897,11 +910,13 @@ var (
 )
 
 type probeCall struct {
-	status     int
-	body       []byte
-	header     http.Header
-	lists      []probedStatement
-	loads      int
+	status int
+	body   []byte
+	header http.Header
+	lists  []probedStatement
+	loads  int
+	// candidates is C: the distinct candidates the call's selection selected, hidden ones
+	// included, whether or not the call then loaded them.
 	candidates int
 	charged    int
 }
@@ -911,13 +926,72 @@ type probedStatement struct {
 	rows  int64
 }
 
-// statementBlocks runs EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) once and
-// answers exactly the Plan root's shared hit plus shared read blocks.
-func statementBlocks(t *testing.T, st *store.Store, statement tracedStatement) float64 {
+// pendingPlanModes are the prepared-plan modes Page accounting measures each statement of a call
+// in, each held to the budgets: auto, the default a fresh preparation runs, as the broker's first
+// executions of a statement do, and the custom and generic plans auto may settle on.
+var pendingPlanModes = append([]string{"auto"}, explaintest.PlanCacheModes...)
+
+// pendingWarmups is how many executions of the prepared statement precede the warmed auto
+// measurement. It reports the plan auto settles on after them and is held to no budget: it
+// stands for no particular state of the broker's own pooled connections.
+const pendingWarmups = 5
+
+// pageCost is one call's Page accounting in one plan mode: S, H and T.
+type pageCost struct{ selection, load, total float64 }
+
+func (c *pageCost) charge(phase string, envelope explaintest.Envelope) {
+	blocks := envelope.SharedBlocks()
+	c.total += blocks
+	switch phase {
+	case "selection":
+		c.selection += blocks
+	case "load":
+		c.load += blocks
+	}
+}
+
+// requireWithinBudget is the predicate used by the traced calls and its boundary
+// controls. Every charged statement has already passed through the shared Envelope.
+func (c pageCost) requireWithinBudget(t testing.TB, label string, candidates int) {
 	t.Helper()
-	plan := explaintest.AnalyzedPlanUnder(t, t.Context(), st.Pool, statement.sql, nil, statement.args...)
-	top := explaintest.Nodes(t, plan)[0]
-	return top.SharedHitBlocks + top.SharedReadBlocks
+	if candidates > probeVisible || c.selection >= 440 || c.load > float64(23*candidates) || c.total > 2762 {
+		t.Errorf("%s exceeds Page accounting: S=%.0f (<440), H=%.0f (<=23*C), C=%d (<=101), T=%.0f (<=2762)",
+			label, c.selection, c.load, candidates, c.total)
+	}
+}
+
+// These synthetic counter envelopes test the same parser, charging and predicate
+// as the route replays; they are boundary controls, not SQL performance evidence.
+// C stays at two supported candidates. Outside-root execution and serialization
+// accesses put each phase at its boundary; the much larger Planning is not charged.
+func TestPendingPageAccountingKeepsItsApprovedBoundaries(t *testing.T) {
+	t.Parallel()
+	const candidates = 2
+	for _, row := range []struct {
+		name                            string
+		selectionOutside, serialization int
+		refused                         bool
+	}{
+		{"S439_H46_passes", 1, 2, false},
+		{"S440_fails", 2, 2, true},
+		{"H47_fails", 1, 3, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			selection := explaintest.ReadEnvelope(t, []byte(fmt.Sprintf(`[{"Plan":{"Node Type":"Result","Shared Hit Blocks":438,"Shared Read Blocks":0},"Execution":{"Shared Hit Blocks":%d,"Shared Read Blocks":0},"Planning":{"Shared Hit Blocks":10000,"Shared Read Blocks":0}}]`, row.selectionOutside)))
+			load := explaintest.ReadEnvelope(t, []byte(fmt.Sprintf(`[{"Plan":{"Node Type":"Result","Shared Hit Blocks":44,"Shared Read Blocks":0},"Serialization":{"Format":"text","Shared Hit Blocks":%d,"Shared Read Blocks":0},"Planning":{"Shared Hit Blocks":10000,"Shared Read Blocks":0}}]`, row.serialization)))
+			var cost pageCost
+			cost.charge("selection", selection)
+			cost.charge("load", load)
+			t.Logf("synthetic boundary envelopes: C=%d S=%.0f H=%.0f T=%.0f selection=%s load=%s",
+				candidates, cost.selection, cost.load, cost.total, selection.Raw, load.Raw)
+			if row.refused {
+				explaintest.RequireControlFails(t, "Page accounting", row.name, "an allowed phase cost from one block above its bound", selection.Plan,
+					func(tb testing.TB) { cost.requireWithinBudget(tb, row.name, candidates) })
+			} else {
+				cost.requireWithinBudget(t, row.name, candidates)
+			}
+		})
+	}
 }
 
 // read measures every non-transaction statement of one complete route call.
@@ -930,27 +1004,46 @@ func (p *overflowProbe) readFor(t *testing.T, approver, query string) probeCall 
 	t.Helper()
 	route := "GET /v1/pending?approver=" + url.QueryEscape(approver) + query
 	var call probeCall
-	statements := p.tracer.trace(func() {
-		response, err := p.client.Do(p.ts.relayed(t, http.MethodGet, strings.TrimPrefix(route, "GET "), ""))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		call.status, call.header = response.StatusCode, response.Header.Clone()
-		call.body, err = io.ReadAll(response.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-	})
+	statements := p.tracer.trace(func() { call = p.answer(t, approver, query) })
 	p.account(t, route, statements, &call)
 	return call
 }
 
-// account charges each statement once: S for selection, H for loading C distinct
-// candidates (hidden included), and T for every non-transaction statement.
+// answer sends approver's list with query as Dispatch relays it and answers its status, headers
+// and body. Outside readFor's trace it records and measures no statement.
+func (p *overflowProbe) answer(t *testing.T, approver, query string) probeCall {
+	t.Helper()
+	response, err := p.client.Do(p.ts.relayed(t, http.MethodGet, "/v1/pending?approver="+url.QueryEscape(approver)+query, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return probeCall{status: response.StatusCode, header: response.Header.Clone(), body: body}
+}
+
+// account charges each statement of the call once, by its complete EXPLAIN envelope
+// (explaintest.Envelope.SharedBlocks: the Plan root's shared accesses plus, once, each reported
+// outside it, the serialization's included): S for selection, H for loading, and T for every
+// non-transaction statement. C is what the selection selected, hidden candidates included, not
+// what the call loaded or showed. Every statement is measured in each of pendingPlanModes, and
+// once warmed, in one read-only REPEATABLE READ transaction, so all of them read one snapshot;
+// the selection as EXPLAIN (ANALYZE, BUFFERS), every other statement with SERIALIZE TEXT, which
+// converts the whole answer, its TOAST included.
 func (p *overflowProbe) account(t *testing.T, route string, statements []tracedStatement, call *probeCall) {
 	t.Helper()
-	var selection, load, total float64
+	ctx := t.Context()
+	replay, err := p.ts.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("%s: begin the replay transaction: %v", route, err)
+	}
+	defer replay.Rollback(context.WithoutCancel(ctx))
+	costs := make([]pageCost, len(pendingPlanModes))
+	var warmed pageCost
+	var selected, loaded []string
 	for index, statement := range statements {
 		label := fmt.Sprintf("%s statement %d", route, index+1)
 		if statement.err != nil || statement.rows < 0 {
@@ -966,15 +1059,14 @@ func (p *overflowProbe) account(t *testing.T, route string, statements []tracedS
 			p.logged[hash] = true
 			t.Logf("statement sha256=%x:\n%s", hash, statement.sql)
 		}
-		blocks := statementBlocks(t, p.ts.Store, statement)
-		total += blocks
-		t.Logf("%s: sha256=%x rows=%d Plan-root blocks=%.0f arguments=%v", label, hash, statement.rows, blocks, statement.args)
+		t.Logf("%s: sha256=%x rows=%d arguments=%v", label, hash, statement.rows, statement.args)
 		if rowCount.MatchString(boundedCount.ReplaceAllString(statement.sql, "")) {
 			t.Errorf("%s counts rows outside the bounded candidate gate:\n%s", label, statement.sql)
 		}
+		phase, serialize := "other", "text"
 		switch {
 		case selectionStatement.MatchString(statement.sql):
-			selection += blocks
+			phase, serialize = "selection", "none"
 			parameter := listLimit.FindStringSubmatch(statement.sql)
 			if parameter == nil {
 				t.Fatalf("%s selection has no bound:\n%s", label, statement.sql)
@@ -988,9 +1080,14 @@ func (p *overflowProbe) account(t *testing.T, route string, statements []tracedS
 				t.Errorf("%s limit=%v rows=%d; want at most %d candidates", label, statement.args[at-1], statement.rows, probeVisible)
 			}
 			call.lists = append(call.lists, probedStatement{limit: limit, rows: statement.rows})
+			ids, rows := replaySelection(t, replay, label, statement)
+			if rows != statement.rows {
+				t.Errorf("%s answered the route %d rows and the replay %d; the replay would measure another selection", label, statement.rows, rows)
+			}
+			selected = append(selected, ids...)
 		case loadStatement.MatchString(statement.sql):
+			phase = "load"
 			call.loads++
-			load += blocks
 			if len(statement.args) != 1 {
 				t.Fatalf("%s load arguments=%v, want the candidate ids alone", label, statement.args)
 			}
@@ -998,28 +1095,98 @@ func (p *overflowProbe) account(t *testing.T, route string, statements []tracedS
 			if !ok {
 				t.Fatalf("%s candidate ids=%T, want []string", label, statement.args[0])
 			}
-			call.candidates = len(slices.Compact(slices.Sorted(slices.Values(ids))))
-			if call.candidates == 0 || call.candidates > probeVisible {
-				t.Errorf("%s loads C=%d candidates; want 1..%d", label, call.candidates, probeVisible)
-			}
+			loaded = append(loaded, ids...)
 		case listStatement.MatchString(statement.sql) && !listLimit.MatchString(statement.sql):
 			t.Errorf("%s ran the complete-list statement:\n%s", label, statement.sql)
 		}
+		measured := explaintest.Statement{SQL: statement.sql, Args: statement.args}
+		for i, mode := range pendingPlanModes {
+			e := explaintest.ExplainEnvelopeIn(t, ctx, replay, measured, mode, serialize, 0)
+			costs[i].charge(phase, e)
+			logEnvelope(t, label, phase, e)
+		}
+		e := explaintest.ExplainEnvelopeIn(t, ctx, replay, measured, "auto", serialize, pendingWarmups)
+		warmed.charge(phase, e)
+		logEnvelope(t, label+" diagnostic", phase, e)
 	}
-	t.Logf("%s Page accounting: S=%.0f H=%.0f C=%d T=%.0f; selections=%d loads=%d charged statements=%d",
-		route, selection, load, call.candidates, total, len(call.lists), call.loads, call.charged)
-	if len(call.lists) != 1 || call.loads > 1 || selection >= 370 || load > float64(21*call.candidates) || total > 2490 {
-		t.Errorf("%s exceeds Page accounting: S=%.0f (<370), H=%.0f (<=21*C), C=%d, T=%.0f (<=2490), selections=%d (1), loads=%d (<=1)",
-			route, selection, load, call.candidates, total, len(call.lists), call.loads)
+	candidates := slices.Compact(slices.Sorted(slices.Values(selected)))
+	call.candidates = len(candidates)
+	if loads := slices.Compact(slices.Sorted(slices.Values(loaded))); call.loads > 0 && !slices.Equal(loads, candidates) {
+		t.Errorf("%s loaded the candidates %v; want exactly the %d it selected, %v", route, loads, call.candidates, candidates)
 	}
+	if len(call.lists) != 1 || call.loads > 1 || call.candidates == 0 && call.loads != 0 {
+		t.Errorf("%s ran selections=%d loads=%d for C=%d; want one selection batch, at most one load, and none for C=0",
+			route, len(call.lists), call.loads, call.candidates)
+	}
+	for i, mode := range pendingPlanModes {
+		cost := costs[i]
+		t.Logf("%s Page accounting mode=%s: C=%d S=%.0f H=%.0f T=%.0f; selections=%d loads=%d charged statements=%d",
+			route, mode, call.candidates, cost.selection, cost.load, cost.total, len(call.lists), call.loads, call.charged)
+		cost.requireWithinBudget(t, route+" under "+mode, call.candidates)
+	}
+	t.Logf("%s diagnostic, auto after %d prepared executions, held to no budget: C=%d S=%.0f H=%.0f T=%.0f",
+		route, pendingWarmups, call.candidates, warmed.selection, warmed.load, warmed.total)
 	if call.status == http.StatusOK {
 		page := decode[wire.PendingResponse](t, call.body)
 		// A zero-candidate selection emits only its readiness sentinel. Empty
 		// terminal answers can also hide candidates, which still require a load.
-		if call.candidates == 0 && (len(page.Pending) != 0 || page.NextAfter != nil && *page.NextAfter != "" || call.loads != 0) {
-			t.Errorf("%s selected no candidate but loaded or answered a nonempty page: %s", route, call.body)
+		if call.candidates == 0 && (len(page.Pending) != 0 || page.NextAfter != nil && *page.NextAfter != "") {
+			t.Errorf("%s selected no candidate but answered a nonempty page: %s", route, call.body)
 		}
 	}
+}
+
+// replaySelection runs the route's selection again, its own SQL and arguments, in the replay
+// transaction, and answers the candidate ids it selects and the rows it answers. An empty or
+// unready selection answers one row, the readiness sentinel, whose record_id is null.
+func replaySelection(t *testing.T, tx pgx.Tx, label string, statement tracedStatement) ([]string, int64) {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), statement.sql, statement.args...)
+	if err != nil {
+		t.Fatalf("%s: replay the selection: %v", label, err)
+	}
+	defer rows.Close()
+	column := -1
+	for i, field := range rows.FieldDescriptions() {
+		if field.Name == "record_id" {
+			column = i
+		}
+	}
+	if column < 0 {
+		t.Fatalf("%s: the selection answers no record_id column", label)
+	}
+	var ids []string
+	var answered int64
+	for rows.Next() {
+		values, err := rows.Values()
+		if err != nil {
+			t.Fatalf("%s: read the replayed selection: %v", label, err)
+		}
+		answered++
+		switch id := values[column].(type) {
+		case nil: // The readiness sentinel is not a candidate.
+		case string:
+			ids = append(ids, id)
+		default:
+			t.Fatalf("%s: record_id=%T, want text or the null readiness sentinel", label, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s: replay the selection: %v", label, err)
+	}
+	return ids, answered
+}
+
+// logEnvelope reports one measured statement: its Plan-root count, what it charged outside the
+// root, the two together, its planning apart, its serialization format and its whole envelope.
+func logEnvelope(t *testing.T, label, phase string, e explaintest.Envelope) {
+	t.Helper()
+	format := e.SerializationFormat
+	if format == "" {
+		format = "none"
+	}
+	t.Logf("%s %s mode=%s warmups=%d serialization=%s root=%.0f outside_root=%.0f charged=%.0f planning=%.0f envelope=%s",
+		label, phase, e.Mode, e.Warmups, format, e.Root.SharedBlocks(), e.OutsideRoot.SharedBlocks(), e.SharedBlocks(), e.Planning.SharedBlocks(), e.Raw)
 }
 
 // serve points the broker's Dispatch at stand until the subtest t ends, and back at p.priv then.
@@ -1029,13 +1196,16 @@ func (p *overflowProbe) serve(t *testing.T, stand *projectaccesstest.Server) {
 	t.Cleanup(func() { p.access.Serve(p.priv) })
 }
 
-// requireOverflow checks the refusal, not the number of visible rows in a batch:
-// hidden candidates can require paging even when the complete visible list is short.
+// requireOverflow checks the refusal, not the number of visible rows in a batch: hidden
+// candidates can require paging even when the complete visible list is short. The refused batch
+// is full, C=101 from one selection limited to 101, and its refusal needs no payload and no
+// visibility answer, so the call loads none of it.
 func (p *overflowProbe) requireOverflow(t *testing.T, query string, call probeCall) {
 	t.Helper()
 	requirePagingRequiredAnswer(t, testApprover, query, call.status, call.body)
-	if len(call.lists) != 1 || call.lists[0].limit != probeVisible {
-		t.Errorf("unmarked %q selections=%+v; want one batch limited to 101", query, call.lists)
+	if len(call.lists) != 1 || call.lists[0].limit != probeVisible || call.lists[0].rows != probeVisible || call.candidates != probeVisible || call.loads != 0 {
+		t.Errorf("unmarked %q selections=%+v C=%d loads=%d; want one batch limited to 101 that selected 101 candidates, and no load",
+			query, call.lists, call.candidates, call.loads)
 	}
 }
 
@@ -1079,9 +1249,6 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 		for _, query := range pendingStateShapes {
 			call := probe.read(t, query)
 			probe.requireOverflow(t, query, call)
-			if len(call.lists) != 1 || call.lists[0].limit != probeVisible || call.lists[0].rows != probeVisible || call.candidates != probeVisible {
-				t.Errorf("unmarked %q ran list statements %+v and loaded C=%d; want exactly one, of limit %d, selecting and loading %d candidates", query, call.lists, call.candidates, probeVisible, probeVisible)
-			}
 			// Every record of that batch is visible: the first explicit page holds its
 			// first 100, and the page after it starts at its 101st rather than past it.
 			first := pendingPage(t, ts, "&limit=100"+query)

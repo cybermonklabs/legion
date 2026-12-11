@@ -39,14 +39,15 @@ type pendingResponse = wire.PendingResponse
 // (requests.Machine.PendingPageForApprover): a limit of zero, an empty one or one past 100 reads
 // 100, and the answer always carries next_after, "" once the list ends. A request that sends no
 // limit reads the same one candidate batch of at most 101 records (PendingProbeForApprover).
-// An empty continuation means that batch selected fewer than 101: its visible rows are the
-// complete list, answered 200 without next_after. Any other is 409 PENDING_PAGING_REQUIRED with
-// none of them, also when at most 100 of the candidates are visible: the caller pages rather
-// than take a first page for the whole list. The unmarked list keeps PendingForApprover's
-// visibility rules, leaving out a row Dispatch cannot answer for; a failed visibility read
-// fails an explicit page. Either read made before the membership generation this build reads
-// is ready is 503 PENDING_GENERATION_NOT_READY with Retry-After, its one WARN line and its
-// count written by the read itself, and no list.
+// When that batch selects fewer than 101, its visible rows are the complete list, answered 200
+// without next_after. When it selects 101, hidden candidates included, the read refuses before it
+// loads a record or asks Dispatch about one (requests.ErrPendingPagingRequired), and the answer is
+// 409 PENDING_PAGING_REQUIRED with none of them, also when at most 100 of the candidates are
+// visible: the caller pages rather than take a first page for the whole list. The unmarked list
+// keeps PendingForApprover's visibility rules, leaving out a row Dispatch cannot answer for; a
+// failed visibility read fails an explicit page. Either read made before the membership
+// generation this build reads is ready is 503 PENDING_GENERATION_NOT_READY with Retry-After, its
+// one WARN line and its count written by the read itself, and no list, never the 409.
 // A read of the records that failed because its caller went away first (context.Canceled) is 503
 // REQUEST_ENDED, writes no line and is counted cancelled, as a reread and a held read are: it
 // says nothing of the store. Any other failed read, one that passed the request bound
@@ -69,7 +70,6 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	var rows []requests.PendingSummary
 	var next *string
-	var beyond string
 	var err error
 	if explicit {
 		limit, ok := grantLogNumber(w, query.Get("limit"), "limit", requests.MaxPendingPage)
@@ -87,7 +87,11 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 			return
 		}
 	} else {
-		rows, beyond, err = s.deps.Machine.PendingProbeForApprover(r.Context(), approver, states)
+		rows, err = s.deps.Machine.PendingProbeForApprover(r.Context(), approver, states)
+		if errors.Is(err, requests.ErrPendingPagingRequired) {
+			writeError(w, http.StatusConflict, "PENDING_PAGING_REQUIRED", "more than 100 requests match; send limit, then send each next_after as after until next_after is empty")
+			return
+		}
 	}
 	if err != nil && errors.Is(r.Context().Err(), context.Canceled) {
 		answer.FromWriter(w).NoteCallerEnded()
@@ -103,10 +107,6 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	if err != nil {
 		writeInternal(w, "list pending requests", err)
-		return
-	}
-	if beyond != "" {
-		writeError(w, http.StatusConflict, "PENDING_PAGING_REQUIRED", "more than 100 requests match; send limit, then send each next_after as after until next_after is empty")
 		return
 	}
 	entries := make([]wire.PendingEntry, len(rows))

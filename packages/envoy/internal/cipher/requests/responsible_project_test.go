@@ -101,8 +101,8 @@ func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 }
 
 // Unavailable newer rows are left out, not a failure of the unmarked call. A
-// short candidate batch still returns every later visible row; a full batch
-// keeps a continuation even when it contains no visible row.
+// short candidate batch still returns every later visible row. A full batch is
+// refused before it loads a row, so it asks Dispatch nothing at all.
 func TestPendingProbeKeepsLenientVisibilityWithinOneBatch(t *testing.T) {
 	t.Parallel()
 	for _, hidden := range []int{7, 101} {
@@ -134,24 +134,28 @@ func TestPendingProbeKeepsLenientVisibilityWithinOneBatch(t *testing.T) {
 				captureRecords(m)
 				ctx, cancel := fake.WithTimeout(t.Context(), 4*time.Second)
 				defer cancel()
-				type page struct {
-					rows  []PendingSummary
-					after string
-				}
-				got := testwait.Receive(t, "the unmarked probe's one candidate batch", onItsOwn(func() (page, error) {
-					rows, after, err := m.PendingProbeForApprover(ctx, insider, states)
-					return page{rows: rows, after: after}, err
+				got := testwait.Receive(t, "the unmarked probe's one candidate batch", onItsOwn(func() ([]PendingSummary, error) {
+					return m.PendingProbeForApprover(ctx, insider, states)
 				}))
 				var ids []string
-				for _, row := range got.value.rows {
+				for _, row := range got.value {
 					ids = append(ids, row.RecordID)
 				}
-				full := hidden >= 101
-				if full {
-					want = nil // The older visible rows lie beyond this one batch.
+				if hidden >= 101 {
+					// The batch is full, so no visibility answer changes the refusal.
+					if !errors.Is(got.err, ErrPendingPagingRequired) || len(ids) != 0 {
+						t.Errorf("PendingProbeForApprover = %v, %v; want ErrPendingPagingRequired and no rows", ids, got.err)
+					}
+					if n := asked.Load(); n != 0 {
+						t.Errorf("the refused probe asked %d project questions; want none", n)
+					}
+					if n := kinds.Load(); n != 0 {
+						t.Errorf("the refused probe read the member kind %d times; want none", n)
+					}
+					return
 				}
-				if got.err != nil || (got.value.after != "") != full || !slices.Equal(ids, want) {
-					t.Errorf("PendingProbeForApprover = %v, %q, %v; want %v, continuation=%v", ids, got.value.after, got.err, want, full)
+				if got.err != nil || !slices.Equal(ids, want) {
+					t.Errorf("PendingProbeForApprover = %v, %v; want %v", ids, got.err, want)
 				}
 				if n := asked.Load(); n != 1 {
 					t.Errorf("the probe asked %d project questions; want one failed question for the call", n)
@@ -165,7 +169,8 @@ func TestPendingProbeKeepsLenientVisibilityWithinOneBatch(t *testing.T) {
 }
 
 // The first fallback question crosses the fake's 2 s clock. One WARN counts
-// every row that clock leaves off this batch, whether terminal or continuing.
+// every row that clock leaves off a terminal batch. A full batch is refused
+// before it loads a row: it asks Dispatch nothing, so its clock cuts nothing.
 func TestPendingProbeCountsFallbackCutsWithinOneBatch(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{100, 101} {
@@ -188,27 +193,32 @@ func TestPendingProbeCountsFallbackCutsWithinOneBatch(t *testing.T) {
 				}}
 				capture := captureRecords(m)
 				ctx := t.Context()
-				type page struct {
-					rows  []PendingSummary
-					after string
-				}
-				got := testwait.Receive(t, "the unmarked probe's fallback batch", onItsOwn(func() (page, error) {
-					rows, after, err := m.PendingProbeForApprover(ctx, insider, states)
-					return page{rows: rows, after: after}, err
+				got := testwait.Receive(t, "the unmarked probe's fallback batch", onItsOwn(func() ([]PendingSummary, error) {
+					return m.PendingProbeForApprover(ctx, insider, states)
 				}))
-				if got.err != nil || len(got.value.rows) != 0 || (got.value.after != "") != (count == 101) {
-					t.Fatalf("PendingProbeForApprover = %d rows, %q, %v; want no rows, continuation=%v", len(got.value.rows), got.value.after, got.err, count == 101)
-				}
 				cut := linesOf(capture, fallbackCutMessage)
 				t.Logf("fallback cut lines: %v; project questions %d, member-kind reads %d", cut, asked.Load(), kinds.Load())
-				if len(cut) != 1 || cut[0]["rows"] != strconv.Itoa(count) || cut[0]["reader"] != insider || cut[0]["level"] != "WARN" {
-					t.Errorf("fallback cut lines = %v; want one WARN counting all %d selected rows for %s", cut, count, insider)
-				}
-				if n := asked.Load(); n != 1 {
-					t.Errorf("the probe asked %d project questions; want only the first, before the fallback clock ended", n)
-				}
-				if n := kinds.Load(); n != 1 {
-					t.Errorf("the probe read the member kind %d times; want once", n)
+				if count == 101 {
+					if !errors.Is(got.err, ErrPendingPagingRequired) || len(got.value) != 0 {
+						t.Fatalf("PendingProbeForApprover = %d rows, %v; want ErrPendingPagingRequired and no rows", len(got.value), got.err)
+					}
+					if len(cut) != 0 || asked.Load() != 0 || kinds.Load() != 0 {
+						t.Errorf("the refused probe wrote cut lines %v, asked %d project questions and read the member kind %d times; want none of them",
+							cut, asked.Load(), kinds.Load())
+					}
+				} else {
+					if got.err != nil || len(got.value) != 0 {
+						t.Fatalf("PendingProbeForApprover = %d rows, %v; want no rows", len(got.value), got.err)
+					}
+					if len(cut) != 1 || cut[0]["rows"] != strconv.Itoa(count) || cut[0]["reader"] != insider || cut[0]["level"] != "WARN" {
+						t.Errorf("fallback cut lines = %v; want one WARN counting all %d selected rows for %s", cut, count, insider)
+					}
+					if n := asked.Load(); n != 1 {
+						t.Errorf("the probe asked %d project questions; want only the first, before the fallback clock ended", n)
+					}
+					if n := kinds.Load(); n != 1 {
+						t.Errorf("the probe read the member kind %d times; want once", n)
+					}
 				}
 				if armed := fake.Armed(); len(armed) != 0 {
 					t.Errorf("the completed probe left clocks armed: %v", armed)

@@ -477,11 +477,16 @@ func routes() []apiRoute {
 		// one, from the kind the broker keeps, and is listed as while it answers. It works for at
 		// most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits, so a store that
 		// does not answer is 500 INTERNAL before Dispatch gives up.
-		// With no limit, at most 100 visible matches are the complete answer, in the page order
-		// below and with no next_after; more than 100 are 409 PENDING_PAGING_REQUIRED, holding none
-		// of them, so the caller sends limit and then each next_after as after until next_after is
+		// With no limit, the route reads one batch of at most 101 candidates, hidden ones
+		// included. When it selects fewer than 101, their visible records are the complete
+		// answer, in the page order below and with no next_after. When it selects 101 the answer
+		// is 409 PENDING_PAGING_REQUIRED, holding none of them, also when at most 100 of them are
+		// visible, and the broker loads no record of that batch and asks Dispatch nothing about
+		// one; the caller sends limit and then each next_after as after until next_after is
 		// empty. Presence of limit selects explicit keyset pages: zero means 100, positive values
-		// clamp to 100, and negative or nonnumeric values are 400 PAGE_INVALID. Send a nonempty
+		// clamp to 100, and negative or nonnumeric values are 400 PAGE_INVALID. Each explicit page
+		// reads one batch of at most limit+1 candidates, so candidates hidden from the person can
+		// make a page short or empty while its next_after is still nonempty. Send a nonempty
 		// next_after as after with the same approver and states. Every explicit response includes
 		// string next_after: empty ends traversal, even on a full final page. Its absence on an
 		// explicit request's answer means an older broker's complete response, replacing any
@@ -490,7 +495,9 @@ func routes() []apiRoute {
 		// After without limit or a malformed or differently scoped cursor is 400 PAGE_INVALID.
 		// A failed visibility read fails an explicit page, never a successful truncation. The
 		// unmarked answer keeps the complete list's rule: a row whose visibility Dispatch cannot
-		// answer for is left out of it, and the rest are listed.
+		// answer for is left out of it, and the rest are listed. Before the membership generation
+		// this build reads is ready, a request with or without limit is 503
+		// PENDING_GENERATION_NOT_READY with Retry-After, never a list and never the 409.
 		{http.MethodGet, "/v1/pending", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).listPending))},
 		// Approve a pending machine login as the named person, who must type its code: the broker
 		// takes the person's name on the caller's word, from a listed service's ServiceAccount

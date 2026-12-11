@@ -70,6 +70,7 @@ go_test(
         "airlock_variables_test.go",
         "approvers_test.go",
         "azurelogin_test.go",
+        "baseline_generated_test.go",
         "baseline_queries_test.go",
         "both_credentials_read_test.go",
         "bounded_reads_test.go",
@@ -180,6 +181,8 @@ go_test(
     ],
     data = [
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
+        # baseline_generated_test.go reads ../store/pending_membership.go, a source of store.
+        "//packages/envoy/internal/cipher/store:go_files",  # keep
     ] + glob(["testdata/**"]),
     embed = [":requests"],
     deps = [

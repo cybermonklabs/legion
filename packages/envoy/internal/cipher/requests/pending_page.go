@@ -28,6 +28,11 @@ const MaxPendingPage = 100
 // ErrPendingCursor means after is malformed or belongs to another list scope.
 var ErrPendingCursor = errors.New("pending cursor does not match this approver and these states")
 
+// ErrPendingPagingRequired means an unmarked list's one batch selected a page and
+// its lookahead, hidden candidates included, so no answer of it is the complete
+// list. The read refuses before it loads a payload or asks Dispatch about a row.
+var ErrPendingPagingRequired = errors.New("more than 100 pending candidates match; read the list in explicit pages")
+
 // PendingGenerationUnreadyMessage is the WARN line of each pending read refused
 // because the membership generation this build reads is not committed ready.
 // The line names the generation.
@@ -279,17 +284,22 @@ func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, s
 }
 
 // PendingProbeForApprover reads an unmarked list's one batch of at most 101
-// candidates. An empty continuation means the batch selected fewer than 101, so
-// the rows are the complete list; any other means the caller must page. It keeps
-// PendingForApprover's visibility rules: a row Dispatch cannot answer for is left
-// out, and the rest are listed. It is refused as PendingPageForApprover is.
-func (m *Machine) PendingProbeForApprover(ctx context.Context, approver string, states PendingStates) ([]PendingSummary, string, error) {
-	return m.pendingPage(ctx, approver, states, MaxPendingPage, "", false)
+// candidates. When it selects fewer than 101, it loads them and answers the
+// complete list, keeping PendingForApprover's visibility rules: a row Dispatch
+// cannot answer for is left out, and the rest are listed. When it selects 101,
+// it is refused ErrPendingPagingRequired, whatever their visibility, before any
+// payload is loaded or any visibility question asked. Before the generation this
+// build reads is ready, it is refused as PendingPageForApprover is, first.
+func (m *Machine) PendingProbeForApprover(ctx context.Context, approver string, states PendingStates) ([]PendingSummary, error) {
+	rows, _, err := m.pendingPage(ctx, approver, states, MaxPendingPage, "", false)
+	return rows, err
 }
 
-// pendingPage is both route paths' one selection batch and one load; strict
-// makes a failed visibility read fail the page instead of leaving its row out.
-func (m *Machine) pendingPage(ctx context.Context, approver string, states PendingStates, limit int, after string, strict bool) ([]PendingSummary, string, error) {
+// pendingPage is both route paths' one selection batch and at most one load. An
+// explicit page fails a visibility read instead of leaving its row out, and its
+// continuation resumes past the batch; an unmarked read refuses a batch of more
+// than limit candidates before loading it, so it never answers a continuation.
+func (m *Machine) pendingPage(ctx context.Context, approver string, states PendingStates, limit int, after string, explicit bool) ([]PendingSummary, string, error) {
 	login := record.CanonicalLogin(approver)
 	key, err := decodePendingCursor(after, login, states)
 	if err != nil {
@@ -323,6 +333,12 @@ func (m *Machine) pendingPage(ctx context.Context, approver string, states Pendi
 		}
 		return []PendingSummary{}, "", nil
 	}
+	if !explicit && len(candidates) > limit {
+		if err := tx.Commit(ctx); err != nil {
+			return nil, "", err
+		}
+		return nil, "", ErrPendingPagingRequired
+	}
 	ids := make([]string, len(candidates))
 	for i, c := range candidates {
 		ids[i] = c.id
@@ -331,7 +347,7 @@ func (m *Machine) pendingPage(ctx context.Context, approver string, states Pendi
 	if states != (PendingStates{}) {
 		load = pendingStatesLoadQuery
 	}
-	visible, err := m.pendingRows(ctx, login, states, load, []any{ids}, &pendingScan{tx: tx, strict: strict})
+	visible, err := m.pendingRows(ctx, login, states, load, []any{ids}, &pendingScan{tx: tx, strict: explicit})
 	if err != nil {
 		return nil, "", err
 	}

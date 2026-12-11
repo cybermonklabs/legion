@@ -4,12 +4,12 @@
 # must pass: unmarked-bound
 --- a/packages/envoy/internal/cipher/api/handlers_ui_pending.go
 +++ b/packages/envoy/internal/cipher/api/handlers_ui_pending.go
-@@ -80,3 +80,8 @@
+@@ -89,3 +89,8 @@
  	} else {
 +		_, err = s.deps.Machine.PendingForApprover(r.Context(), approver, states)
 +		if err != nil {
 +			writeInternal(w, "list pending requests", err)
 +			return
 +		}
- 		rows, beyond, err = s.deps.Machine.PendingProbeForApprover(r.Context(), approver, states)
- 	}
+ 		rows, err = s.deps.Machine.PendingProbeForApprover(r.Context(), approver, states)
+ 		if errors.Is(err, requests.ErrPendingPagingRequired) {

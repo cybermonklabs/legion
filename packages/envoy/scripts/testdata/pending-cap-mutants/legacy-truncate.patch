@@ -2,11 +2,15 @@
 # binary: broker
 # must fail: unmarked-bound
 # must pass: unmarked-statements
---- a/packages/envoy/internal/cipher/api/handlers_ui_pending.go
-+++ b/packages/envoy/internal/cipher/api/handlers_ui_pending.go
-@@ -92,4 +92,4 @@
--	if beyond != "" {
-+	if beyond != "" && false {
- 		writeError(w, http.StatusConflict, "PENDING_PAGING_REQUIRED", "more than 100 requests match; send limit, then send each next_after as after until next_after is empty")
- 		return
+--- a/packages/envoy/internal/cipher/requests/pending_page.go
++++ b/packages/envoy/internal/cipher/requests/pending_page.go
+@@ -335,9 +335,3 @@
  	}
+-	if !explicit && len(candidates) > limit {
+-		if err := tx.Commit(ctx); err != nil {
+-			return nil, "", err
+-		}
+-		return nil, "", ErrPendingPagingRequired
+-	}
+ 	ids := make([]string, len(candidates))
+ 	for i, c := range candidates {
