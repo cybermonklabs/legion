@@ -52,14 +52,19 @@ The run writes its reusable evidence to `packages/envoy/out/e2e/`:
   status and `time_total`
 - `bus-down-client-error.json` — the `EnvoySendUnconfirmedError` the real client raised for it
 
-The OS chooses the NATS and listener ports, and each URL is built from the port
-its own process reports. `E2E_NATS_PORT` or `E2E_PORT` sets a port explicitly:
-it is used as given, and one already in use fails the run with `address already
-in use`. The session opens no port: it registers with none, which a listener
-now refuses above 0, and takes its messages from its own NATS consumer. The
-NATS server is a process of this checkout's own build, stopped on exit with the
-listener and the two fake clients. CI runs it as the `envoy-e2e-local` job of
-`.github/workflows/ci.yaml` on every change its `envoy_e2e_local` filter matches.
+The OS chooses the NATS and listener ports, and each URL is built from the address
+its own process reports. natsd listens on a loopback address it claims for itself
+(a `127.a.b.c` other than 127.0.0.1 on Linux, 127.0.0.1 elsewhere), so no client of
+another stack on the machine reaches it. `E2E_NATS_PORT` or `E2E_PORT` sets a port
+explicitly: it is used as given. An `E2E_PORT` already in use fails the run with
+`address already in use`. An `E2E_NATS_PORT` another program holds on 127.0.0.1
+does not stop the run on Linux, where natsd serves that port on its own address;
+off Linux it fails the same way. The session opens no port: it registers with
+none, which a listener now refuses above 0, and takes its messages from its own
+NATS consumer. The NATS server is a process of this checkout's own build,
+stopped on exit with the listener and the two fake clients. CI runs it as the
+`envoy-e2e-local` job of `.github/workflows/ci.yaml` on every change that reaches
+a file the run reads (`//.github/ci/jobs:envoy-e2e-local_steps` holds them).
 
 ## e2e-refill.sh
 
@@ -137,12 +142,18 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
 Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, or
 `INVALID <reason>` when the run missed the window it was there to observe (no poll inside the read,
 a scan that finished before the interruption, a read that began before the bucket was filled, a
-self-health tick inside the read of `recreate-live`), which is never a pass. `recreate-live` runs an
-`INVALID` shape again, up to three attempts (above). It exits 0 when every verdict passes, 1 on a
-`FAIL`, and 4 on an `INVALID` with no `FAIL`. `--listener-bin` and `--natsd-bin` run other builds,
-such as the merge base's for a negative control. The evidence (each scenario's listener and NATS
-logs and every poll, one JSON line each) goes to `--out` (default `$TMPDIR/envoy-e2e-refill`).
+self-health tick inside the read of `recreate-live`), which is never a pass.
+`recreate-live` runs an `INVALID` shape again, up to three attempts (above).
+It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
+`--listener-bin` and `--natsd-bin` run other builds, such as the merge base's listener for a negative control.
+A natsd given with `--natsd-bin` must honor `-a` and `-p`:
+the run claims its address, passes it with `-a` at each start, and refuses a server that reports another host.
+The evidence (each scenario's listener and NATS logs and every poll, one JSON line each) goes to `--out`
+(default `$TMPDIR/envoy-e2e-refill`).
 `E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the ports.
+NATS listens on a loopback address the run claims for itself
+(`lib/nats-host.sh`: a `127.a.b.c` on Linux, 127.0.0.1 elsewhere) and is restarted on that address,
+so its URLs in the output name that address.
 
 A record's set and variant are in what the listener keeps of it: the session id names the set, a
 session row's title (`refill <set> <index> v<n>`) and an interest row's directory

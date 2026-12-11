@@ -29,7 +29,7 @@ go_test(
     name = "testpg_test",
     srcs = ["textsearch_test.go"],
     embed = [":testpg"],
-    # TestTheTestPostgresLoadsPgTextsearch starts Postgres containers through testcontainers.
+    # Its tests start Postgres containers through testcontainers (testpg.go).
     tags = [
         "no-sandbox",
         "requires-network",
