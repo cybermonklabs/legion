@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `TestARoleClaimScanThatNeverCompletesFailsTheStart` (`internal/store`) and
+  `TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing` (`internal/dispatch/api`)
+  capture their fake-clock timestamps before counting each read, so advancing the
+  test clock after observing that count cannot change the returned timestamp.
+  Runtime behavior is unchanged.
+time: 2026-12-11T17:50:07Z
+custom:
+  Issue: test-clock-snapshots
