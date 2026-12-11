@@ -2,13 +2,17 @@ package main
 
 import (
 	"bytes"
+	"flag"
 	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -16,12 +20,38 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// go test parses its flags inside m.Run, so an explicit -parallel still wins.
+const migrationLocksTestParallelism = 20
+
 func TestMain(m *testing.M) {
 	if err := guardEnvironment(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch-migration-locks tests: %v\n", err)
 		os.Exit(1)
 	}
-	os.Exit(cmdtest.Main(m))
+	if err := flag.Set("test.parallel", strconv.Itoa(migrationLocksTestParallelism)); err != nil {
+		panic("set this package's default -parallel: " + err.Error())
+	}
+	os.Exit(cmdtest.Run(func() int {
+		code := m.Run()
+		shared := &sharedReleaseBase
+		if shared.server != nil {
+			if err := shared.server.close(); err != nil {
+				fmt.Fprintf(os.Stderr, "dispatch-migration-locks tests: drop the shared release fixture's databases: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+		}
+		if shared.scratchDir != "" {
+			if err := os.RemoveAll(shared.scratchDir); err != nil {
+				fmt.Fprintf(os.Stderr, "dispatch-migration-locks tests: remove the shared release fixture's directory: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+		}
+		return code
+	}))
 }
 
 // wrapperGit is the Legion image's git wrapper, which leads a pod's PATH and is on no PATH of CI.
@@ -89,7 +119,12 @@ type fixtureRepo struct {
 
 func newFixtureRepo(t *testing.T) *fixtureRepo {
 	t.Helper()
-	r := &fixtureRepo{t: t, dir: t.TempDir()}
+	return newFixtureRepoAt(t, t.TempDir())
+}
+
+func newFixtureRepoAt(t *testing.T, dir string) *fixtureRepo {
+	t.Helper()
+	r := &fixtureRepo{t: t, dir: dir}
 	r.git("init", "--quiet", "--initial-branch=main")
 	return r
 }
@@ -177,11 +212,16 @@ var releaseCode = files(
 // answers the repository and the commits by name.
 func releaseFixture(t *testing.T, head ...map[string]string) (*fixtureRepo, map[string]string) {
 	t.Helper()
+	return releaseFixtureAt(t, t.TempDir(), head...)
+}
+
+func releaseFixtureAt(t *testing.T, dir string, head ...map[string]string) (*fixtureRepo, map[string]string) {
+	t.Helper()
 	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "build-dispatch-build.sh"))
 	if err != nil {
 		t.Fatalf("read the release script: %v", err)
 	}
-	r := newFixtureRepo(t)
+	r := newFixtureRepoAt(t, dir)
 	commits := map[string]string{}
 	floor := map[string]string{releaseScript: string(script)}
 	for path, text := range baseFiles {
@@ -212,6 +252,73 @@ func releaseFixture(t *testing.T, head ...map[string]string) (*fixtureRepo, map[
 	}
 	commits["HEAD"] = r.git("rev-parse", "HEAD")
 	return r, commits
+}
+
+// releaseFixtureBase keeps the fixture's inputs immutable after once finishes. Each judge takes
+// its own database copy; TestMain owns the server and directory until every test has ended.
+type releaseFixtureBase struct {
+	once       sync.Once
+	server     *server
+	template   string
+	baseSet    fstest.MapFS
+	release    releaseSource
+	list       everyPageList
+	scratchDir string
+	err        error
+}
+
+var sharedReleaseBase releaseFixtureBase
+
+// sharedReleaseFixtureBase builds no fixture until a database test asks for one.
+func sharedReleaseFixtureBase(t *testing.T) *releaseFixtureBase {
+	t.Helper()
+	ctx := testwait.Context(t)
+	rawURL := serverURL(t)
+	shared := &sharedReleaseBase
+	shared.once.Do(func() {
+		// A fixture helper can end this test with Fatal; later callers must fail too.
+		shared.err = fmt.Errorf("the shared release fixture's setup in %s did not finish", t.Name())
+		var err error
+		if shared.server, err = openServer(ctx, rawURL); err != nil {
+			shared.err = err
+			return
+		}
+		if shared.list, err = readEveryPageList(everyPageTablesJSON); err != nil {
+			shared.err = err
+			return
+		}
+		if shared.scratchDir, err = os.MkdirTemp("", "dispatch-migration-locks-shared-"); err != nil {
+			shared.err = err
+			return
+		}
+		r, commits := releaseFixtureAt(t, shared.scratchDir)
+		release, _, err := resolveRelease(ctx, r.dir)
+		if err != nil {
+			shared.err = err
+			return
+		}
+		if shared.release, err = readReleaseSource(ctx, r.dir, release); err != nil {
+			shared.err = err
+			return
+		}
+		var migrations []pgmigrate.Migration
+		if shared.baseSet, migrations, err = readBaseSet(ctx, r.dir, commits["base"]); err != nil {
+			shared.err = err
+			return
+		}
+		var out bytes.Buffer
+		c := &checker{applyBinary: applyBinary(t), runnerTimeout: pgmigrate.LockTimeout,
+			out: &out, list: shared.list, server: shared.server, release: shared.release, scratch: shared.scratchDir}
+		if shared.template, err = c.buildBase(ctx, commits["base"], shared.baseSet, migrations); err != nil {
+			shared.err = fmt.Errorf("%w\n%s", err, out.String())
+			return
+		}
+		shared.err = nil
+	})
+	if shared.err != nil {
+		t.Fatalf("build the shared release fixture: %v", shared.err)
+	}
+	return shared
 }
 
 // twoAddedMigrations is a head that adds two forward migrations out of their versions' order,

@@ -32,9 +32,9 @@ func TestTheStatementsHookMatchesTheLiveSocketRoute(t *testing.T) {
 		{"a_trailing_slash", "/ws/live/", http.StatusNotFound},
 		{"a_dot_segment", "/ws/./live", http.StatusTemporaryRedirect},
 		{"an_escaped_separator", "/ws%2flive", http.StatusNotFound},
-		{"the_canonical_path", "/ws/live", http.StatusSwitchingProtocols},
-		{"an_escaped_first_segment", "/%77s/live", http.StatusSwitchingProtocols},
-		{"an_escaped_second_segment", "/ws/l%69ve", http.StatusSwitchingProtocols},
+		{"the_canonical_path", "/ws/live?web_build=/assets/index-statements-route.js", http.StatusSwitchingProtocols},
+		{"an_escaped_first_segment", "/%77s/live?web_build=/assets/index-statements-route.js", http.StatusSwitchingProtocols},
+		{"an_escaped_second_segment", "/ws/l%69ve?web_build=/assets/index-statements-route.js", http.StatusSwitchingProtocols},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			wantCode := ""

@@ -40,8 +40,9 @@ const (
 type releasePolicy int
 
 const (
-	// releaseAtExit keeps the holders through every attempt of the child, until it exits, or
-	// until a wait with no known bound has outlived every attempt a known bound allows (patience).
+	// releaseAtExit keeps the holders until the child exits and its failed-attempt state is
+	// checked, or until the holder watchdog fires after the production retry budget and one final
+	// attempt at the largest known bound. A watchdog release never proves retry exhaustion.
 	releaseAtExit releasePolicy = iota
 	// releaseAfterObserved ends them once a wait and the probes queued behind it are recorded, or
 	// observationWindow after the child starts: a concurrent build's safety run.
@@ -114,7 +115,7 @@ func (o runOptions) label() string {
 
 // childAttempt is one timed-out attempt the runner logged: its log key (migration, or table for a
 // step on its version table), the name, the attempt's number, the bound it waited under as the
-// runner logged it, the runner's error and the phase that error names (attemptPhase).
+// runner logged it, the runner's error and phase, and the shared retry-budget evidence.
 type childAttempt struct {
 	Key         string
 	Name        string
@@ -122,6 +123,11 @@ type childAttempt struct {
 	LockTimeout string
 	Reason      string
 	Phase       string
+	Message     string
+	Spent       time.Duration
+	Budget      time.Duration
+	Pause       time.Duration
+	BudgetValid bool
 }
 
 // childRun is one apply child: its exit, the attempts it logged and its final error.
@@ -130,22 +136,107 @@ type childRun struct {
 	Application       string
 	IndexBuildTimeout time.Duration
 	Exit              int
+	Elapsed           time.Duration
+	Interrupted       string
 	Attempts          []childAttempt
 	Error             string
 	Output            string
 }
 
-// migrationAttempts are the attempts of the migration itself, not of the runner's version table.
+// migrationAttempts are distinct numbered attempts of the migration itself, not version-table
+// steps or a terminal log that repeats the last attempt after a pause overshot the budget.
 func (c childRun) migrationAttempts(name string) []childAttempt {
-	return slices.DeleteFunc(slices.Clone(c.Attempts), func(a childAttempt) bool { return a.Key != "migration" || a.Name != name })
+	var attempts []childAttempt
+	for _, a := range c.Attempts {
+		if a.Key == "migration" && a.Name == name && !slices.ContainsFunc(attempts, func(previous childAttempt) bool {
+			return previous.Attempt == a.Attempt
+		}) {
+			attempts = append(attempts, a)
+		}
+	}
+	return attempts
 }
 
-// exhaustedAttempts says the child failed because the migration's lock waits timed out on every
-// attempt the runner makes.
+// These are the production runner's two terminal budget refusals and its nonterminal retry log
+// (pgmigrate.Locking.retryLockTimeouts). A cancelled pause returns the same last lock error without
+// either terminal message, so the final error or an attempt count alone proves no exhaustion.
+const (
+	retryPauseMessage     = "pgmigrate: a migration gave up waiting for a lock; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget"
+	retryBudgetMessage    = "pgmigrate: a migration gave up waiting for a lock on its last attempt; the next pause would take the run's timed-out attempts and pauses past its retry budget, so the runner fails"
+	retryOvershootMessage = "pgmigrate: a migration gave up waiting for a lock on its last attempt; the pause after it took the run's timed-out attempts and pauses past its retry budget, so the runner fails"
+)
+
+// exhaustedAttempts requires the runner's own budget refusal, valid production-budget readings,
+// at least three distinct target attempts, and the same lock failure in the final process error.
+// A watchdog, caller cancellation or incomplete observation cannot provide that proof.
 func (c childRun) exhaustedAttempts(name string) bool {
-	return c.Exit != 0 && len(c.migrationAttempts(name)) == pgmigrate.LockTimeoutAttempts &&
-		strings.Contains(c.Error, fmt.Sprintf("after %d attempts", pgmigrate.LockTimeoutAttempts)) &&
-		strings.Contains(c.Error, "SQLSTATE "+lockNotAvailable)
+	attempts := c.migrationAttempts(name)
+	if c.Exit <= 0 || c.Interrupted != "" || len(attempts) < 3 || len(c.Attempts) == 0 {
+		return false
+	}
+	last := c.Attempts[len(c.Attempts)-1]
+	if last.Key != "migration" || last.Name != name ||
+		!strings.HasSuffix(c.Error, fmt.Sprintf("after %d attempts: %s", last.Attempt, last.Reason)) {
+		return false
+	}
+	pause := pgmigrate.LockTimeoutRetryPause
+	var spent time.Duration
+	number := 0
+	for i, a := range c.Attempts {
+		bound, err := time.ParseDuration(a.LockTimeout)
+		// Cleanup of an INVALID index wraps the same target migration's lock failure.
+		reason := a.Reason
+		if a.Key != "migration" || a.Name != name || !a.BudgetValid ||
+			a.Budget != pgmigrate.LockTimeoutRetryBudget || a.Spent < spent ||
+			err != nil || bound <= 0 || !strings.Contains(reason, "migration "+name+" gave up waiting for ") {
+			return false
+		}
+		lockFailure := strings.Contains(reason, "SQLSTATE "+lockNotAvailable)
+		if !lockFailure {
+			lockFailure = strings.Contains(reason, "when the lock watch cancelled the wait, which would have taken the run's timed-out attempts and pauses past its retry budget of "+a.Budget.String()) &&
+				strings.Contains(reason, "the run's retry budget is spent") && strings.Contains(reason, "SQLSTATE 57014")
+		}
+		if !lockFailure {
+			return false
+		}
+		terminal := i == len(c.Attempts)-1
+		if a.Attempt == number {
+			// Only a pause overshoot can log the same failed attempt twice. The runner rounds
+			// spent to milliseconds, so a true overshoot past the whole-millisecond budget rounds
+			// to at least budget.
+			if !terminal || a.Message != retryOvershootMessage || i == 0 {
+				return false
+			}
+			previous := c.Attempts[i-1]
+			if previous.Message != retryPauseMessage || a.Reason != previous.Reason ||
+				a.LockTimeout != previous.LockTimeout || a.Spent < a.Budget {
+				return false
+			}
+		} else {
+			if a.Attempt != number+1 {
+				return false
+			}
+			number = a.Attempt
+			switch a.Message {
+			case retryPauseMessage:
+				// budget - pause is a whole number of milliseconds, so true spent <= budget - pause
+				// always rounds to at most budget - pause.
+				if terminal || a.Pause != pause || a.Spent+pause > a.Budget {
+					return false
+				}
+			case retryBudgetMessage:
+				// True spent > budget - pause always rounds to at least budget - pause.
+				if !terminal || a.Spent+pause < a.Budget {
+					return false
+				}
+			default:
+				return false
+			}
+			pause = min(2*pause, pgmigrate.LockTimeoutRetryPauseMax)
+		}
+		spent = a.Spent
+	}
+	return number == len(attempts)
 }
 
 // attemptPhases are the distinct phases of attempts, in their order.
@@ -213,7 +304,6 @@ func (t *target) absentDropWithoutEffects() bool {
 
 // child is a started apply process.
 type child struct {
-	cmd  *exec.Cmd
 	done chan struct{}
 	run  childRun
 }
@@ -236,9 +326,14 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start the apply child %s: %w", label, err)
 	}
-	ch := &child{cmd: cmd, done: make(chan struct{}), run: childRun{Label: label, Application: application, IndexBuildTimeout: indexTimeout}}
+	started := time.Now()
+	ch := &child{done: make(chan struct{}), run: childRun{Label: label, Application: application, IndexBuildTimeout: indexTimeout}}
 	go func() {
 		err := cmd.Wait()
+		ch.run.Elapsed = time.Since(started)
+		if ctx.Err() != nil {
+			ch.run.Interrupted = ctx.Err().Error()
+		}
 		ch.run.Exit = cmd.ProcessState.ExitCode()
 		if err != nil && ch.run.Exit == 0 {
 			ch.run.Exit = -1
@@ -261,28 +356,48 @@ func readChildLog(output string) ([]childAttempt, string) {
 	scanner := bufio.NewScanner(strings.NewReader(output))
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
-		var line map[string]any
+		var line struct {
+			Message     string          `json:"msg"`
+			Error       string          `json:"error"`
+			Migration   string          `json:"migration"`
+			Table       string          `json:"table"`
+			Attempt     int             `json:"attempt"`
+			LockTimeout string          `json:"lock_timeout"`
+			Reason      string          `json:"reason"`
+			Spent       json.RawMessage `json:"spent"`
+			Budget      json.RawMessage `json:"budget"`
+			Pause       json.RawMessage `json:"pause"`
+		}
 		if json.Unmarshal(scanner.Bytes(), &line) != nil {
 			continue
 		}
-		if message, _ := line["msg"].(string); message == applyFailed {
-			final, _ = line["error"].(string)
+		if line.Message == applyFailed {
+			final = line.Error
 			continue
 		}
-		number, ok := line["attempt"].(float64)
-		if !ok {
+		if line.Attempt <= 0 {
 			continue
 		}
-		a := childAttempt{Attempt: int(number)}
-		if name, ok := line["migration"].(string); ok {
-			a.Key, a.Name = "migration", name
-		} else if name, ok := line["table"].(string); ok {
-			a.Key, a.Name = "table", name
+		a := childAttempt{Attempt: line.Attempt, LockTimeout: line.LockTimeout, Reason: line.Reason,
+			Phase: attemptPhase(line.Reason), Message: line.Message}
+		if line.Migration != "" {
+			a.Key, a.Name = "migration", line.Migration
+		} else if line.Table != "" {
+			a.Key, a.Name = "table", line.Table
 		}
-		a.LockTimeout, _ = line["lock_timeout"].(string)
-		a.Reason, _ = line["reason"].(string)
-		a.Phase = attemptPhase(a.Reason)
+		var spent, budget, pause time.Duration
+		if len(line.Spent) > 0 && json.Unmarshal(line.Spent, &spent) == nil &&
+			len(line.Budget) > 0 && json.Unmarshal(line.Budget, &budget) == nil {
+			a.Spent, a.Budget = spent, budget
+			a.BudgetValid = a.Spent > 0 && a.Budget > 0
+		}
+		if len(line.Pause) > 0 && json.Unmarshal(line.Pause, &pause) == nil {
+			a.Pause = pause
+		}
 		attempts = append(attempts, a)
+	}
+	if scanner.Err() != nil {
+		return attempts, ""
 	}
 	return attempts, final
 }
@@ -595,12 +710,13 @@ func (p *probes) results(polls []observation) []probeResult {
 
 // watched is one child as its observer saw it.
 type watched struct {
-	child   childRun
-	polls   []observation
-	probes  []probeResult
-	notes   []string
-	waitAt  time.Time
-	observe error
+	child    childRun
+	polls    []observation
+	probes   []probeResult
+	notes    []string
+	waitAt   time.Time
+	watchdog bool
+	observe  error
 }
 
 // watch runs one apply child on database under observation every pollInterval, until it exits
@@ -618,8 +734,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 		return w
 	}
 	defer observer.Close(context.WithoutCancel(ctx))
-	c.children++
-	application := fmt.Sprintf("%s_a%d", c.server.prefix, c.children)
+	application := c.server.nextName("a")
 	childCtx, cancel := context.WithTimeout(ctx, childDeadline)
 	defer cancel()
 	started := time.Now()
@@ -628,7 +743,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 		w.observe = err
 		return w
 	}
-	patience := holderPatience(t.Statements, o.Relation.Name, c.runnerTimeout)
+	patience := holderPatience(t.Statements, o.Relation.Name, c.runnerTimeout, o.IndexBuildTimeout)
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	queuedFor := map[transactionKey]bool{}
@@ -706,7 +821,8 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 				w.notes = append(w.notes, fmt.Sprintf("%s: holders released %s after the first observed wait", label, time.Since(w.waitAt).Round(time.Millisecond)))
 			case o.Policy == releaseAtExit && time.Since(started) > patience:
 				h.release()
-				w.notes = append(w.notes, fmt.Sprintf("%s: holders released after %s, longer than every attempt a known lock bound allows: a wait with no bound", label, patience))
+				w.watchdog = true
+				w.notes = append(w.notes, fmt.Sprintf("%s: holder watchdog released holders after %s, longer than the production retry budget and one final attempt at the largest known bound: a wait with no bound", label, patience))
 			}
 		}
 	}
@@ -723,17 +839,13 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	return w
 }
 
-// holderPatience is how long a run keeps its holders through a child's attempts before it decides
-// the migration waits with no bound: every attempt at the largest bound the migration's requests on
-// relation have, or the runner's, and both pauses between them, and ten seconds more. A request with
-// an unknown or zero bound already fails the write bound; this only lets its run end.
-func holderPatience(statements []pgmigrate.StatementLock, relation string, runner time.Duration) time.Duration {
-	bound := max(largestKnownBound(statements, relation, runner), pgmigrate.FirstLockTimeout)
-	patience := time.Duration(pgmigrate.LockTimeoutAttempts)*bound + 10*time.Second
-	for n := 1; n < pgmigrate.LockTimeoutAttempts; n++ {
-		patience += pgmigrate.LockTimeoutRetryPause << (n - 1)
-	}
-	return patience
+// holderPatience is how long a releaseAtExit run keeps its holders before the holder watchdog
+// decides the migration waits with no bound: the production retry budget, one final attempt at the
+// largest known bound on relation (or the runner's), and overhead for holder diagnosis and
+// rollback. A watchdog release is recorded separately and never proves retry exhaustion.
+func holderPatience(statements []pgmigrate.StatementLock, relation string, runner, indexTimeout time.Duration) time.Duration {
+	bound := max(largestKnownBound(statements, relation, runner), pgmigrate.FirstLockTimeout, indexTimeout)
+	return pgmigrate.LockTimeoutRetryBudget + bound + 30*time.Second
 }
 
 // run makes one run of t's migration on a fresh file copy of the progressing schema: it installs
@@ -746,8 +858,7 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	fail := func(format string, args ...any) {
 		result.Failures = append(result.Failures, label+": "+fmt.Sprintf(format, args...))
 	}
-	c.clones++
-	database := c.server.name(fmt.Sprintf("c%d", c.clones))
+	database := c.server.nextName("c")
 	result.Database = database
 	if err := c.server.create(ctx, database, t.Template); err != nil {
 		fail("%v", err)
@@ -813,10 +924,18 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		fail("the runner's step on its version table %s timed out %d times: the holders blocked the runner's preparation, not the migration", attempts[0].Name, len(attempts))
 	}
 	switch {
+	case first.child.Interrupted != "":
+		fail("the child was interrupted, not exhausted: %s", first.child.Interrupted)
+	case first.watchdog && o.ExpectRetries:
+		fail("the holder watchdog ended the holders on %s before the runner exhausted its retry budget", o.Relation.Name)
 	case first.child.Exit == 0 && o.ExpectRetries:
 		fail("the holders (%s on %s) did not block the migration: the child applied it on its first attempts", strings.Join(o.Holders, ", "), o.Relation.Name)
-	case first.child.Exit != 0 && !first.child.exhaustedAttempts(name):
+	case first.child.Exit != 0 && (h == nil || !slices.ContainsFunc(first.child.Attempts, func(a childAttempt) bool {
+		return a.Key == "migration" && a.Name == name
+	})):
 		fail("the migration failed for another reason than a lock wait: %s", first.child.Error)
+	case first.child.Exit != 0 && (first.watchdog || h.released || !first.child.exhaustedAttempts(name)):
+		fail("the migration failed without a proven terminal retry-budget refusal under the holders: %s", first.child.Error)
 	case first.child.Exit != 0:
 		retry := readRetry(t, o, first.child)
 		result.Retry = &retry
@@ -885,6 +1004,10 @@ type retryEvidence struct {
 	Relation     string
 	Holders      []string
 	Attempts     int
+	Exhausted    bool
+	Distinct     []childAttempt
+	Terminal     childAttempt
+	Elapsed      time.Duration
 	Phases       []string
 	Bounds       []phaseBound
 	RunnerLogged []string
@@ -914,7 +1037,10 @@ func (b phaseBound) String() string {
 // readRetry reads the retry evidence of child, the first child of a run under o's holders.
 func readRetry(t *target, o runOptions, child childRun) retryEvidence {
 	attempts := child.migrationAttempts(t.Migration.Name)
-	e := retryEvidence{Migration: t.Migration.Name, Relation: o.Relation.Name, Holders: o.Holders, Attempts: len(attempts), Phases: attemptPhases(attempts), Exit: child.Exit}
+	e := retryEvidence{Migration: t.Migration.Name, Relation: o.Relation.Name, Holders: o.Holders, Attempts: len(attempts), Exhausted: child.exhaustedAttempts(t.Migration.Name), Distinct: attempts, Phases: attemptPhases(attempts), Exit: child.Exit, Elapsed: child.Elapsed}
+	if len(child.Attempts) > 0 {
+		e.Terminal = child.Attempts[len(child.Attempts)-1]
+	}
 	for _, a := range attempts {
 		e.RunnerLogged = append(e.RunnerLogged, a.LockTimeout)
 	}
@@ -967,6 +1093,18 @@ func (e retryEvidence) note(label string) string {
 	}
 	note := fmt.Sprintf("%s: migration %s blocked by the %s holder on %s: %d attempts, each timed out, in its %s; the runner's log names lock_timeout %s for them (its own setting for the phase, which a migration's SET LOCAL replaces for its SQL); the child exited %d",
 		label, e.Migration, strings.Join(e.Holders, " and "), e.Relation, e.Attempts, strings.Join(bounds, "; "), strings.Join(slices.Compact(slices.Clone(e.RunnerLogged)), ", "), e.Exit)
+	note += fmt.Sprintf("; terminal reason: %s; timed-out attempts, diagnoses and pauses spent %s of %s (remaining %s); elapsed wall time %s",
+		e.Terminal.Message, e.Terminal.Spent, e.Terminal.Budget, max(time.Duration(0), e.Terminal.Budget-e.Terminal.Spent), e.Elapsed.Round(time.Millisecond))
+	for _, a := range e.Distinct {
+		var effective []string
+		for _, b := range e.Bounds {
+			if b.Phase == a.Phase {
+				effective = append(effective, b.String())
+			}
+		}
+		note += fmt.Sprintf("; distinct attempt %d in %s: effective bounds %s, runner lock_timeout %s, spent %s, remaining %s of %s",
+			a.Attempt, a.Phase, strings.Join(effective, "; "), a.LockTimeout, a.Spent, max(time.Duration(0), a.Budget-a.Spent), a.Budget)
+	}
 	if slices.Equal(e.Phases, []string{phaseFirstLock}) {
 		note += "; the runner's SHARE UPDATE EXCLUSIVE first lock timed out before the runner sent the migration's SQL, which ran in none of these attempts"
 	}
@@ -1012,6 +1150,9 @@ func (c *checker) restart(ctx context.Context, t *target, result *runResult, con
 			fail("the failed child left no original concurrent-drop target %s (oid %d); a fresh IF EXISTS drop would prove nothing", drop.Name, t.Dropped.OID)
 			return
 		}
+	}
+	if len(result.Failures) != failures {
+		return
 	}
 	h.release()
 	restarted := c.watch(ctx, t, result.Database, label+" restart", nil, nil, runOptions{})

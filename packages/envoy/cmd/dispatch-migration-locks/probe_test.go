@@ -24,7 +24,7 @@ const probeTable = "create table control_probe (id bigint primary key, kind text
 // deadline of its own, its request's bound plus 1.5 s. TestTheHoldBracket covers the lock-state
 // changes used to time grants and holds.
 func TestProbeLifecycle(t *testing.T) {
-	// Not parallel: the rows hold locks and time waits in real time.
+	t.Parallel()
 	ctx := testwait.Context(t)
 	var out bytes.Buffer
 	c := testChecker(t, "", &out)
@@ -37,6 +37,7 @@ func TestProbeLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the probes' base: %v\n%s", err, out.String())
 	}
+	// These subtests share a checker and template, so they stay sequential.
 	for i, row := range []struct {
 		name  string
 		sql   string
@@ -107,8 +108,8 @@ func TestProbeLifecycle(t *testing.T) {
 			runs: []controlRun{{kind: "holder", relation: "control_probe", holders: []string{holdRead}, policy: releaseAtExit}},
 			check: func(t *testing.T, got judged) {
 				r := got.runs[0]
-				if r.Retry == nil || r.Retry.Attempts != pgmigrate.LockTimeoutAttempts || !r.Retried {
-					t.Fatalf("the run's retry evidence %+v, retried %t; want %d attempts that timed out under the reader, then a fresh child that completed", r.Retry, r.Retried, pgmigrate.LockTimeoutAttempts)
+				if r.Retry == nil || r.Retry.Attempts < 3 || !r.Retry.Exhausted || !r.Retried {
+					t.Fatalf("the run's retry evidence %+v, retried %t; want distinct attempts through genuine production-budget refusal under the reader, then a fresh child that completed", r.Retry, r.Retried)
 				}
 				rolledBack := 0
 				for _, tx := range r.Transactions {
@@ -123,8 +124,8 @@ func TestProbeLifecycle(t *testing.T) {
 						t.Errorf("the writer probes against attempt %s's held SHARE %+v; want the first timed out at its 500 ms, and more after it, the last granted once the rollback released the lock", tx.Transaction, writers)
 					}
 				}
-				if rolledBack != pgmigrate.LockTimeoutAttempts {
-					t.Errorf("%d rolled-back attempts held SHARE, want %d: %+v", rolledBack, pgmigrate.LockTimeoutAttempts, r.Transactions)
+				if rolledBack != r.Retry.Attempts {
+					t.Errorf("%d rolled-back attempts held SHARE, want %d distinct timed-out attempts: %+v", rolledBack, r.Retry.Attempts, r.Transactions)
 				}
 			},
 		},

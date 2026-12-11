@@ -1,7 +1,5 @@
 package store
 
-//ci:builds packages/envoy ./internal/dispatch/store/testdata/migrateset TestMigrateSetIndexTimeoutIsPerInvocation builds the standalone helper with cmdtest.BuildCommand
-
 import (
 	"bytes"
 	"context"
@@ -24,11 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withOwedTrigger is censusBase plus a pending 0002 that adds a row trigger to things: a function and
+// withOwedTrigger is thingsBase plus a pending 0002 that adds a row trigger to things: a function and
 // a create trigger, which takes SHARE ROW EXCLUSIVE on things and so waits behind an open write.
 func withOwedTrigger() fstest.MapFS {
 	return fstest.MapFS{
-		"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"],
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
 		"migrations/0002_things_owed.up.sql": {Data: []byte(
 			"create function owe() returns trigger language plpgsql as $$ begin return null; end $$;\n" +
 				"create trigger things_owed after insert on things for each row execute function owe();")},
@@ -59,7 +57,8 @@ func holdWrite(t *testing.T, store *Store) (pgx.Tx, uint32) {
 
 // A migration queued behind an open write gives up at its lock_timeout, rolls back, holding
 // nothing while it pauses, and tries again; once the writer commits, the next attempt applies it.
-// The timed-out attempt is logged with the lock, the writer and the writer's diagnosis.
+// The timed-out attempt is logged with the lock, the writer, the writer's diagnosis and the
+// budget it is retried within, production's pgmigrate.LockTimeoutRetryBudget.
 //
 // The store runs under production's Timeout, 5 s, on a fake clock: the logged lock and writer are
 // what the lock watch read, and its reading must land inside the wait (watchReadsTheWait). Under a
@@ -105,7 +104,7 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 	out := logs.String()
 	holder := "pid " + strconv.FormatUint(uint64(pid), 10)
 	for _, want := range []string{
-		"the runner tries it again", "migration=0002_things_owed.up.sql", "attempt=1", "attempts=3",
+		"the runner tries it again", "migration=0002_things_owed.up.sql", "attempt=1", "budget=" + pgmigrate.LockTimeoutRetryBudget.String(),
 		"gave up waiting for ShareRowExclusiveLock on things", holder, "diagnosis of " + holder,
 	} {
 		if !strings.Contains(out, want) {
@@ -118,7 +117,7 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 }
 
 // A migration whose lock wait outlasts its lock_timeout on every attempt fails the runner after
-// pgmigrate.LockTimeoutAttempts attempts, applies nothing, and its error names the writer it was
+// three attempts under threeAttempts, applies nothing, and its error names the writer it was
 // queued behind with the writer's diagnosis. Each attempt is logged.
 //
 // The store runs under production's Timeout on a fake clock: the error's writer is what the lock
@@ -127,6 +126,7 @@ func TestMigrateFailsNamingTheWriterOnceEveryAttemptTimesOut(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read and count the runner's attempt lines.
 	ctx := context.Background()
 	store, _ := migratedToOne(t)
+	store.locking = threeAttempts
 	fake := underLocking(store, 0)
 	logs := captureLogs(t)
 	_, pid := holdWrite(t, store)
@@ -153,10 +153,10 @@ func TestMigrateFailsNamingTheWriterOnceEveryAttemptTimesOut(t *testing.T) {
 		t.Errorf("schema version = %d, want 1: the migration must not apply", got)
 	}
 	out := logs.String()
-	if n := strings.Count(out, "migration=0002_things_owed.up.sql"); n != pgmigrate.LockTimeoutAttempts {
-		t.Errorf("logged %d timed-out attempts, want %d:\n%s", n, pgmigrate.LockTimeoutAttempts, out)
+	if n := strings.Count(out, "migration=0002_things_owed.up.sql"); n != threeAttemptCount {
+		t.Errorf("logged %d timed-out attempts, want %d:\n%s", n, threeAttemptCount, out)
 	}
-	if !strings.Contains(out, "on its last attempt; the runner fails") {
+	if !strings.Contains(out, "on its last attempt; the next pause would take the run's timed-out attempts and pauses past its retry budget, so the runner fails") {
 		t.Errorf("logs lack the last attempt:\n%s", out)
 	}
 }
@@ -201,7 +201,7 @@ func TestMigrateSetIndexTimeoutIsPerInvocation(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	base := censusBase["migrations/0001_things.up.sql"]
+	base := thingsBase["migrations/0001_things.up.sql"]
 	transactional := &fstest.MapFile{Data: []byte("create table proof_transaction_timeout as select current_setting('lock_timeout') as lock_timeout")}
 	proofSet := fstest.MapFS{
 		"migrations/0001_things.up.sql":        base,
@@ -245,51 +245,100 @@ func TestMigrateSetIndexTimeoutIsPerInvocation(t *testing.T) {
 		return cmdtest.Start(t, name, command)
 	}
 	held, _ := holdWrite(t, store)
+	began := time.Now()
 	failed := start("one-second proof followed by an ordinary call",
 		invocation{Directory: proofDirectory, IndexBuildTimeout: proofTimeout},
 		invocation{Directory: ordinaryDirectory})
-	failed.WaitExit(t, "all three proof attempts and the ordinary-call control")
+	failed.WaitExit(t, "the production retry budget to refuse another proof attempt and the ordinary-call control to complete")
+	t.Logf("failed proof process, including its ordinary-call control, elapsed wall time: %s", time.Since(began))
 	output := failed.Output.String()
 	t.Logf("retry proof process:\n%s", output)
 	if code := failed.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Fatalf("proof exit = %d, want 1:\n%s", code, output)
 	}
+	const retryMessage = "pgmigrate: a migration gave up waiting for a lock; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget"
+	const budgetMessage = "pgmigrate: a migration gave up waiting for a lock on its last attempt; the next pause would take the run's timed-out attempts and pauses past its retry budget, so the runner fails"
+	const overshootMessage = "pgmigrate: a migration gave up waiting for a lock on its last attempt; the pause after it took the run's timed-out attempts and pauses past its retry budget, so the runner fails"
 	type timeoutAttempt struct {
 		Time        time.Time
+		Message     string `json:"msg"`
+		Error       string
 		Migration   string
 		Attempt     int
-		Attempts    int
 		LockTimeout string `json:"lock_timeout"`
+		Spent       *time.Duration
+		Budget      *time.Duration
 		Pause       time.Duration
 		Reason      string
 	}
 	var attempts []timeoutAttempt
+	var logs []timeoutAttempt
+	var finalError string
 	for line := range strings.SplitSeq(strings.TrimSpace(output), "\n") {
 		var record timeoutAttempt
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatalf("decode child log %q: %v", line, err)
 		}
+		if record.Message == "migration invocations failed" {
+			finalError = record.Error
+		}
 		if record.Migration == indexFile && record.Attempt != 0 {
-			attempts = append(attempts, record)
+			logs = append(logs, record)
 		}
 	}
-	if len(attempts) != pgmigrate.LockTimeoutAttempts {
-		t.Fatalf("timed-out attempts = %d, want %d:\n%s", len(attempts), pgmigrate.LockTimeoutAttempts, output)
+	if len(logs) == 0 {
+		t.Fatalf("no target-migration retry evidence:\n%s", output)
+	}
+	var spent time.Duration
+	for i, record := range logs {
+		if record.Spent == nil || record.Budget == nil || *record.Spent <= 0 ||
+			*record.Budget != pgmigrate.LockTimeoutRetryBudget || *record.Spent < spent ||
+			record.LockTimeout != "1000ms" || !strings.Contains(record.Reason, "migration "+indexFile+" gave up waiting for ") ||
+			!strings.Contains(record.Reason, "SQLSTATE 55P03") {
+			t.Fatalf("invalid production-budget lock failure at log %d: %+v:\n%s", i+1, record, output)
+		}
+		spent = *record.Spent
+		if len(attempts) > 0 && record.Attempt == attempts[len(attempts)-1].Attempt {
+			previous := logs[i-1]
+			if i != len(logs)-1 || record.Message != overshootMessage || previous.Message != retryMessage ||
+				record.Reason != previous.Reason || record.LockTimeout != previous.LockTimeout || spent < *record.Budget {
+				t.Fatalf("a repeated log is not a genuine terminal pause overshoot: %+v:\n%s", record, output)
+			}
+			continue
+		}
+		if record.Attempt != len(attempts)+1 {
+			t.Fatalf("attempt numbering is not distinct and consecutive: %+v:\n%s", record, output)
+		}
+		attempts = append(attempts, record)
+		pause := retryPause(record.Attempt)
+		switch record.Message {
+		case retryMessage:
+			if i == len(logs)-1 || record.Pause != pause || spent+pause > *record.Budget {
+				t.Fatalf("invalid nonterminal retry evidence: %+v:\n%s", record, output)
+			}
+		case budgetMessage:
+			if i != len(logs)-1 || spent+pause < *record.Budget {
+				t.Fatalf("the terminal refusal still permits its next pause: %+v:\n%s", record, output)
+			}
+		default:
+			t.Fatalf("no genuine retry-budget decision: %+v:\n%s", record, output)
+		}
+	}
+	terminal := logs[len(logs)-1]
+	if len(attempts) < 3 || !strings.HasSuffix(finalError, "after "+strconv.Itoa(terminal.Attempt)+" attempts: "+terminal.Reason) {
+		t.Fatalf("the failed process lacks three distinct attempts and a terminal-matched final error: attempts=%d, final=%q:\n%s", len(attempts), finalError, output)
 	}
 	for i, attempt := range attempts {
-		if attempt.Attempt != i+1 || attempt.Attempts != 3 || attempt.LockTimeout != "1000ms" ||
-			!strings.Contains(attempt.Reason, "SQLSTATE 55P03") {
-			t.Errorf("attempt %d = %+v, want a one-second lock timeout", i+1, attempt)
-		}
-		if i < len(attempts)-1 && attempt.Pause != retryPause(i+1) {
-			t.Errorf("attempt %d pause = %s, want %s", i+1, attempt.Pause, retryPause(i+1))
-		}
+		t.Logf("distinct attempt %d: effective index-build timeout=%s spent=%s remaining=%s budget=%s",
+			attempt.Attempt, attempt.LockTimeout, *attempt.Spent, max(time.Duration(0), *attempt.Budget-*attempt.Spent), *attempt.Budget)
 		if i > 0 {
 			if elapsed, minimum := attempt.Time.Sub(attempts[i-1].Time), retryPause(i)+proofTimeout; elapsed < minimum {
 				t.Errorf("attempt %d followed the previous timeout by %s, short of the real pause and next wait %s", i+1, elapsed, minimum)
 			}
 		}
 	}
+	t.Logf("terminal budget refusal: %s; spent=%s remaining=%s budget=%s; failed exit=1",
+		terminal.Message, *terminal.Spent, max(time.Duration(0), *terminal.Budget-*terminal.Spent), *terminal.Budget)
 	var applied int
 	if err := store.Pool.QueryRow(ctx, "select count(*) from schema_migrations where version = 3").Scan(&applied); err != nil {
 		t.Fatal(err)

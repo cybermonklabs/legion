@@ -114,9 +114,9 @@ func readChange(ctx context.Context, dir string) (change, error) {
 	return c, nil
 }
 
-// readTree reads every file of dir at commit, by name, as the existing edited-migrations check
-// reads a base's migrations: listed with git ls-tree and read from git's objects, never from the
-// working tree, which may have deleted or edited them.
+// readTree reads every file of dir at commit except historical .census.sql companions, which
+// pgmigrate.Load no longer accepts. Like edited-migrations, it lists names with git ls-tree and
+// reads git's objects, never the working tree, which may have deleted or edited them.
 func (r repository) readTree(ctx context.Context, commit, dir string) (map[string][]byte, error) {
 	listing, err := r.git(ctx, "ls-tree", "-z", "--name-only", commit+":"+dir)
 	if err != nil {
@@ -124,6 +124,9 @@ func (r repository) readTree(ctx context.Context, commit, dir string) (map[strin
 	}
 	var names []string
 	for _, name := range strings.Split(strings.TrimRight(string(listing), "\x00"), "\x00") {
+		if strings.HasSuffix(name, ".census.sql") {
+			continue
+		}
 		if name != "" {
 			names = append(names, name)
 		}

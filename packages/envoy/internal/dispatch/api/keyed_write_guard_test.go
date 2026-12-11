@@ -8,6 +8,8 @@ package api
 import (
 	"fmt"
 	"go/ast"
+	"go/parser"
+	"go/token"
 	"go/types"
 	"maps"
 	"os"
@@ -170,15 +172,16 @@ func writingCallOf(functions []string) *regexp.Regexp {
 // graph (TestCopyLockComesBeforeEveryPendingRowAndEvent says how a call is resolved) through
 // everything the handler runs while its commit step is live: its own calls, a go statement's, and
 // the functions it hands a Go method (errgroup, WaitGroup) or anything else, since a handler that
-// waits for them runs them inside its request. Only work handed to the server's background tracker
-// (backgroundWork.goDetached) runs after the handler's commit step has stopped and is no write of
-// the request's. In every function it reaches, a write statement - its SQL read as the other static
-// guards read it, through the caller that names it when the function takes it as a parameter, and
-// a statement that calls a SQL function a migration defines to write counted as one - run on the
-// shared pool itself or on any other pool or connection is refused, and so is a transaction begun
-// on one of those others, which the commit step never joins, unless it is read-only. A statement
-// whose SQL it cannot read at all is refused too, since it cannot be told from a write.
-// keyedWriteGuardStops and keyedWriteGuardAllowed name, with their reasons, what it leaves.
+// waits for them runs them inside its request. Only work handed to the server's goDetached
+// helper runs after the handler's commit step has stopped and is no write of the request's.
+// In every function it reaches, a write statement - its SQL read as the
+// other static guards read it, through the caller that names it when the function takes it as a
+// parameter, and a statement that calls a SQL function a migration defines to write counted as
+// one - run on the shared pool itself or on any other pool or connection is refused, and so is a
+// transaction begun on one of those others, which the commit step never joins, unless it is
+// read-only. A statement whose SQL it cannot read at all is refused too, since it cannot be told
+// from a write. keyedWriteGuardStops and keyedWriteGuardAllowed name, with their reasons, what it
+// leaves.
 func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 	t.Parallel()
 	var offences []string
@@ -256,6 +259,88 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	}
 	if statement := "select search_text($1), title_lexemes($2)"; guard.writes(statement) {
 		t.Errorf("the guard reads %q, a select of SQL functions that write nothing, as a write", statement)
+	}
+}
+
+// TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes holds the guard to the
+// mention sender's lane worker, which a keyed comment or delivery route starts through the sender's
+// own duty.Work (queueLocked, unpark). Only the server's background tracker (server.detached) runs
+// its work after the handler's commit step has ended, so the guard follows the Go of every other
+// Work.
+func TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes(t *testing.T) {
+	t.Parallel()
+	guard := newKeyedWriteGuard(t)
+	guard.offences()
+	if !guard.reaches("api.mentionSender.serve") {
+		t.Error("the guard does not follow a keyed handler into the mention sender's lane worker " +
+			"(api.mentionSender.serve): it skips every duty.Work's Go, not only server.detached's")
+	}
+}
+
+// Both guards distinguish the real background helper from unrelated same-name methods. The
+// keyed-write guard still follows callbacks a handler waits for, even when the copy-lock graph
+// treats their locks as another goroutine's.
+func TestTheBackgroundWorkGuardsKeepTheCallbacksTheyGuard(t *testing.T) {
+	t.Parallel()
+	const source = `package api
+type server struct{}
+type unrelated struct{}
+type waitGroup struct{}
+func (*server) goDetached(work func()) { go work() }
+func (*unrelated) goDetached(work func()) { work() }
+func (*waitGroup) Go(work func()) { work() }
+func detachedWrite() {}
+func unrelatedWrite() {}
+func waitedWrite() {}
+func handler(s *server, other *unrelated, group *waitGroup) {
+	s.goDetached(func() { detachedWrite() })
+	other.goDetached(func() { unrelatedWrite() })
+	group.Go(func() { waitedWrite() })
+}
+`
+	for _, pkgPath := range []string{"github.com/sjawhar/envoy/internal/dispatch/api", "unrelated/api"} {
+		t.Run(pkgPath, func(t *testing.T) {
+			positions := token.NewFileSet()
+			file, err := parser.ParseFile(positions, "guard.go", source, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := &types.Info{
+				Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
+				Selections: map[*ast.SelectorExpr]*types.Selection{},
+			}
+			pkg, err := (&types.Config{}).Check(pkgPath, positions, []*ast.File{file}, info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			graph := newLockGraph("", &moduleImporter{
+				info: info, checked: map[string]*types.Package{pkgPath: pkg},
+				sources: []moduleSource{{path: "guard.go", file: file, positions: positions}},
+			}, nil)
+			guard := &keyedWriteGuard{graph: graph, reached: map[*lockFunction]bool{}}
+			handler := graph.named["api.handler"]
+			guard.walk(handler)
+			realServer := pkgPath == "github.com/sjawhar/envoy/internal/dispatch/api"
+			for _, row := range []struct {
+				name string
+				want bool
+			}{
+				{"api.detachedWrite", !realServer},
+				{"api.unrelatedWrite", true},
+				{"api.waitedWrite", true},
+			} {
+				if guard.reaches(row.name) != row.want {
+					t.Errorf("keyed-write guard reaches %s = %t, want %t", row.name, guard.reaches(row.name), row.want)
+				}
+			}
+			for i, call := range ownCalls(handler) {
+				literal := call.Args[0].(*ast.FuncLit)
+				want := i == 1 || i == 0 && !realServer
+				if got := slices.Contains(graph.callees(call), graph.literals[literal]); got != want {
+					t.Errorf("copy-lock guard follows callback %d = %t, want %t", i, got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -468,9 +553,9 @@ func (g *keyedWriteGuard) walk(fn *lockFunction) {
 // says it runs on its caller's goroutine, and every function it is passed, whatever it does with
 // it. The copy-lock guard leaves out a function handed to a Go method or time.AfterFunc, whose
 // locks are another goroutine's; but a handler that waits for its errgroup or WaitGroup runs that
-// work inside its request, where a write commits while the mark is live. Only goDetached is
-// presumed to run after the handler (detached), so a bare write anywhere else - a timer's callback
-// included - is named, and moves into a transaction or onto goDetached.
+// work inside its request, where a write commits while the mark is live. Only the server's
+// goDetached is presumed to run after the handler (detached), so a bare write anywhere else - a
+// timer's callback included - is named, and moves into a transaction or onto goDetached.
 func (g *keyedWriteGuard) callees(call *ast.CallExpr) []*lockFunction {
 	return g.graph.calleesAndPassed(call)
 }
@@ -491,16 +576,12 @@ func ownCalls(fn *lockFunction) []*ast.CallExpr {
 	return calls
 }
 
-// detached reports whether call hands its work to the server's background tracker
-// (backgroundWork.goDetached), which runs it on a goroutine of its own after the handler's commit
-// step has ended: the one way a keyed handler starts work that is not the request's.
+// detached reports whether call hands its work to the server's goDetached helper, whose work
+// runs after the handler's commit step has ended. Package and receiver identity keep unrelated
+// methods, errgroup/WaitGroup callbacks and other duty.Work lanes inside the guard's walk.
 func (g *keyedWriteGuard) detached(call *ast.CallExpr) bool {
-	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
-	selection, ok := g.graph.info.Selections[selector]
-	return ok && selection.Obj().Name() == "goDetached"
+	fn, _ := g.method(call)
+	return serverDetached(fn)
 }
 
 func (g *keyedWriteGuard) reaches(name string) bool {
@@ -608,17 +689,27 @@ func readOnly(call *ast.CallExpr) bool {
 // poolMethod is the receiver type and the method call names, when it is a method of one of
 // poolStatementReceivers.
 func (g *keyedWriteGuard) poolMethod(call *ast.CallExpr) (receiver, method string) {
+	fn, receiver := g.method(call)
+	if fn == nil || !poolStatementReceivers[receiver] {
+		return "", ""
+	}
+	return receiver, fn.Name()
+}
+
+// method is the method call selects and its receiver's type, named by its package's path and the
+// type's name (sharedPool's form), or nil when call selects no method of a named type.
+func (g *keyedWriteGuard) method(call *ast.CallExpr) (*types.Func, string) {
 	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	if !ok {
-		return "", ""
+		return nil, ""
 	}
 	selection, ok := g.graph.info.Selections[selector]
 	if !ok {
-		return "", ""
+		return nil, ""
 	}
 	fn, ok := selection.Obj().(*types.Func)
 	if !ok || fn.Signature().Recv() == nil {
-		return "", ""
+		return nil, ""
 	}
 	recv := fn.Signature().Recv().Type()
 	if pointer, isPointer := recv.(*types.Pointer); isPointer {
@@ -626,11 +717,7 @@ func (g *keyedWriteGuard) poolMethod(call *ast.CallExpr) (receiver, method strin
 	}
 	named, ok := recv.(*types.Named)
 	if !ok || named.Obj().Pkg() == nil {
-		return "", ""
+		return nil, ""
 	}
-	name := named.Obj().Pkg().Path() + "." + named.Obj().Name()
-	if !poolStatementReceivers[name] {
-		return "", ""
-	}
-	return name, fn.Name()
+	return fn, named.Obj().Pkg().Path() + "." + named.Obj().Name()
 }

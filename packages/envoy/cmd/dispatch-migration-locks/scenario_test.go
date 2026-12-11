@@ -21,7 +21,7 @@ import (
 // Here the migration takes SHARE on things and people, both of which the release's code reaches,
 // and ACCESS EXCLUSIVE on gadgets, which only the head's first migration created.
 func TestEachKeptTableGetsAHolderRunAndAnUnheldRun(t *testing.T) {
-	// Not parallel: the runs hold locks and time waits in real time.
+	t.Parallel()
 	ctx := testwait.Context(t)
 	r, _ := releaseFixture(t,
 		files(migration("20261207110000_gadgets.up.sql"), "create table gadgets (id bigserial primary key, name text);\n"),
@@ -111,7 +111,7 @@ func TestEachKeptTableGetsAHolderRunAndAnUnheldRun(t *testing.T) {
 }
 
 func TestConcurrentDropUsesTheExactQualifiedTarget(t *testing.T) {
-	// Not parallel: the existing-target row holds a writer through real retry bounds and pauses.
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		absent bool
@@ -120,6 +120,7 @@ func TestConcurrentDropUsesTheExactQualifiedTarget(t *testing.T) {
 		{"existing_quoted_target", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
 			const index = `"Drop.Schema"."1.index""part"`
 			const namesake = `"1.index""part"`
@@ -210,7 +211,7 @@ func TestConcurrentDropLogUsesItsInvocationBound(t *testing.T) {
 }
 
 func TestAbsentConcurrentDropStillRunsItsEventTriggerEffects(t *testing.T) {
-	// Not parallel: the retry proof holds a real lock through the runner's bounds and pauses.
+	t.Parallel()
 	ctx := testwait.Context(t)
 	const target = "missing_trigger_target"
 	setup := `create function absent_drop_effect() returns event_trigger language plpgsql as $effect$
@@ -248,7 +249,7 @@ func TestAbsentConcurrentDropStillRunsItsEventTriggerEffects(t *testing.T) {
 		proof.Options.Relation.Name != "things" || !slices.Equal(proof.Options.Holders, []string{holdAccessExclusive}) {
 		t.Fatalf("no successful retry proof blocked the event trigger's own SQL: %+v", proof)
 	}
-	if proof.Retry == nil || proof.Retry.Attempts != pgmigrate.LockTimeoutAttempts ||
+	if proof.Retry == nil || proof.Retry.Attempts < 3 || !proof.Retry.Exhausted ||
 		!slices.Equal(proof.Retry.Phases, []string{phaseConcurrentDrop}) || len(proof.Retry.Bounds) != 1 ||
 		!proof.Retry.Bounds[0].Known || proof.Retry.Bounds[0].Bound != proofIndexBuildTimeout {
 		t.Errorf("the event trigger's retries = %+v; want all attempts in the concurrent-drop invocation under one second", proof.Retry)
@@ -291,7 +292,7 @@ func TestAbsentConcurrentDropStillRunsItsEventTriggerEffects(t *testing.T) {
 // constant (a read of it) can wait: a session whose transaction stays open, and may roll back,
 // can hold a lock on that relation that conflicts with the effect's. So the runner's bounded retry
 // is proven on that exact relation, never on a table, which a constant's materialized view does not
-// read: a holder on it keeps a fresh child's three attempts waiting for the effect's own lock there
+// read: a holder on it keeps every budget-permitted attempt waiting for the effect's own lock there
 // until each times out, the child exits non-zero, and once the holder is released a fresh child on
 // that same database completes. Every safety rule passes, and the progressing schema records the
 // version once, with the sequence or materialized view still in place.
@@ -303,7 +304,7 @@ func TestAbsentConcurrentDropStillRunsItsEventTriggerEffects(t *testing.T) {
 //     index that does not exist fires a DROP INDEX event trigger with that same effect, so the
 //     attempts time out in the concurrent-drop phase under the failed child's one-second bound.
 func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
-	// Not parallel: each row's proof holds a real lock through the runner's bounds and pauses.
+	t.Parallel()
 	const (
 		sequence = "retry_effect_sequence"
 		view     = "retry_effect_view"
@@ -396,6 +397,7 @@ func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
 			effectKind := relationInfo{Kind: row.kind}.kindName()
 			result, c, template, added := judgeAddedWithSetup(t, files(migration(row.file), row.sql), row.setup)
@@ -428,8 +430,8 @@ func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
 				t.Fatalf("the proof on %s held %v, failed %v, retried %t; want a holder, no failure and a retry", row.effect, proof.Options.Holders, proof.Failures, proof.Retried)
 			}
 			retry := proof.Retry
-			if retry == nil || retry.Relation != row.effect || retry.Attempts != pgmigrate.LockTimeoutAttempts || retry.Exit == 0 || !slices.Equal(retry.Phases, []string{row.phase}) {
-				t.Fatalf("the failed child's retry evidence is %+v; want %d attempts held on %s, each timed out in its %s phase, and a non-zero exit", retry, pgmigrate.LockTimeoutAttempts, row.effect, row.phase)
+			if retry == nil || retry.Relation != row.effect || retry.Attempts < 3 || !retry.Exhausted || retry.Exit == 0 || !slices.Equal(retry.Phases, []string{row.phase}) {
+				t.Fatalf("the failed child's retry evidence is %+v; want distinct attempts through genuine production-budget refusal held on %s in its %s phase and a non-zero exit", retry, row.effect, row.phase)
 			}
 			if !slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool { return b.Phase == row.phase && b.Known && b.Bound == row.bound }) {
 				t.Errorf("the attempts' effective bounds are %v, want %s in the %s phase", retry.Bounds, row.bound, row.phase)
@@ -450,8 +452,8 @@ func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
 					waited[tx.Transaction] = true
 				}
 			}
-			if len(waited) < pgmigrate.LockTimeoutAttempts {
-				t.Errorf("%d of the proof's transactions were seen waiting for %s on %s, want one for each of the %d attempts: %+v", len(waited), modeName(row.mode), row.effect, pgmigrate.LockTimeoutAttempts, proof.Transactions)
+			if len(waited) < retry.Attempts {
+				t.Errorf("%d of the proof's transactions were seen waiting for %s on %s, want one for each of the %d distinct attempts: %+v", len(waited), modeName(row.mode), row.effect, retry.Attempts, proof.Transactions)
 			}
 			exits := make([]string, len(proof.Children))
 			for i, child := range proof.Children {

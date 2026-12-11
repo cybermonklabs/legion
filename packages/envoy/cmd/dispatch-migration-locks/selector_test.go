@@ -137,16 +137,16 @@ func TestTheSelectorKeepsTouchedRelationsTheReleaseUses(t *testing.T) {
 		migration("4_pick_integer.up.sql"), "create function pick(integer) returns bigint language sql stable as $$ select count(*) from pick_one $$;\ndrop function pick(integer);\n",
 		"packages/envoy/internal/dispatch/api/picks.go", "package api\n\nconst picks = `select pick($1::bigint), pick($2::text), other.pick(), \"other.pick\"()`\n",
 	))
-	// Nine functions each name a column and a table by constants of the same names, which the
-	// reader folds together: 81 possible texts, more than it lists.
-	var overflowGo strings.Builder
-	overflowGo.WriteString("package api\n")
+	// Nine build-specific files give cross-file package constants 81 possible texts, more than
+	// the reader lists. Function-local constants do not form alternatives across scopes.
+	overflowFiles := files(
+		"packages/envoy/internal/dispatch/api/overflow.go", "package api\nfunc overflowRead() string { return \"select \" + column + \" from \" + table }\n",
+	)
 	for i := range 9 {
-		fmt.Fprintf(&overflowGo, "\nfunc read%d() string {\n\tconst column, table = \"c_%d\", \"overflow_%d\"\n\treturn \"select \" + column + \" from \" + table\n}\n", i, i, i)
+		overflowFiles[fmt.Sprintf("packages/envoy/internal/dispatch/api/overflow_%d.go", i)] =
+			fmt.Sprintf("//go:build variant%d\n\npackage api\nconst column, table = \"c_%d\", \"overflow_%d\"\n", i, i, i)
 	}
-	overflow := later("overflow", "a release whose Go folds more texts than the reader lists", files(
-		"packages/envoy/internal/dispatch/api/overflow.go", overflowGo.String(),
-	))
+	overflow := later("overflow", "a release whose Go folds more texts than the reader lists", overflowFiles)
 	qualified := later("qualified", "a release whose Go formats a relation's name into SQL after its schema", files(
 		"packages/envoy/internal/dispatch/api/count_public.go", "package api\n\nimport \"fmt\"\n\nfunc countPublic(table string) string { return fmt.Sprintf(\"select count(*) from public.%s\", table) }\n",
 	))
@@ -275,6 +275,155 @@ func TestTheSelectorKeepsTouchedRelationsTheReleaseUses(t *testing.T) {
 				}) {
 					t.Errorf("the selector's log does not say whether it kept %s:\n%s", name, strings.Join(selected.Lines, "\n"))
 				}
+			}
+		})
+	}
+}
+
+// Folding follows lexical bindings, including bindings in the file that defines an imported
+// constant. A runtime value never borrows a same-name constant from another scope or package.
+func TestReleaseGoConstantsRespectLexicalBindings(t *testing.T) {
+	t.Parallel()
+	const apiDir = "packages/envoy/internal/dispatch/api/"
+	const otherDir = "packages/envoy/internal/dispatch/other/"
+	for _, row := range []struct {
+		name      string
+		code      []string
+		dynamic   bool
+		folded    string
+		notFolded string
+	}{
+		{
+			name: "parameter_shadows_package_constant",
+			code: []string{`package api
+const table = "alpha"
+func query(table string) string { return fmt.Sprintf("select * from %s", table) }`},
+			dynamic: true,
+		},
+		{
+			name: "local_variable_shadows_constant_in_another_file",
+			code: []string{`package api
+func query(input string) string { table := input; return fmt.Sprintf("select * from %s", table) }`,
+				`package api; const table = "alpha"`},
+			dynamic: true,
+		},
+		{
+			name: "nested_scope_shadows_local_constant",
+			code: []string{`package api
+func query(input string) string {
+	const table = "alpha"
+	if input != "" { table := input; return fmt.Sprintf("select * from %s", table) }
+	return fmt.Sprintf("select * from %s", table)
+}`},
+			dynamic: true,
+		},
+		{
+			name: "field_is_not_a_package_constant",
+			code: []string{`package api
+const Table = "alpha"
+func query(row struct{ Table string }) string { return fmt.Sprintf("select * from %s", row.Table) }`},
+			dynamic: true,
+		},
+		{
+			name: "shadowed_import_alias",
+			code: []string{`package api
+import alias "github.com/sjawhar/envoy/internal/dispatch/other"
+func query(alias struct{ Table string }) string { return fmt.Sprintf("select * from %s", alias.Table) }`,
+				"", `package other; const Table = "alpha"`},
+			dynamic: true,
+		},
+		{
+			name: "function_local_constants_do_not_leak",
+			code: []string{`package api
+func query(table string) string { return fmt.Sprintf("select * from %s", table) }`,
+				`package api
+func another() { const table = "alpha"; _ = table }`},
+			dynamic: true,
+		},
+		{
+			name: "package_and_local_constants",
+			code: []string{`package api
+func query() string { const table = prefix + "table"; return fmt.Sprintf("select * from %s", table) }`,
+				`package api; const prefix = "scoped_"`},
+			folded: "scoped_table",
+		},
+		{
+			name: "nested_constants_keep_their_bindings",
+			code: []string{`package api
+func query() string {
+	const prefix = "outer_"
+	{ const prefix = "inner_"; const table = prefix + "table"; _ = fmt.Sprintf("select * from %s", table) }
+	const table = prefix + "table"
+	return fmt.Sprintf("select * from %s", table)
+}`},
+			folded: "outer_table",
+		},
+		{
+			name: "local_constant_does_not_join_a_namesake_in_another_file",
+			code: []string{`package api
+func query() string { const table = prefix + "table"; return fmt.Sprintf("select * from %s", table) }`,
+				`package api
+const prefix = "package_"
+func another() { const prefix = "unrelated_"; _ = prefix }`},
+			folded: "package_table", notFolded: "unrelated_table",
+		},
+		{
+			name: "imported_constants_keep_the_defining_package",
+			code: []string{`package api
+import alias "github.com/sjawhar/envoy/internal/dispatch/other"
+const prefix = "caller_"
+func query() string { return "select * from " + alias.Table }`,
+				"", `package differentlynamed
+const prefix = "imported_"
+const Table = prefix + "table"
+func another() { const Table = "unrelated_"; _ = Table }`},
+			folded: "imported_table", notFolded: "caller_table",
+		},
+		{
+			name: "default_import_uses_the_package_name",
+			code: []string{`package api
+import "github.com/sjawhar/envoy/internal/dispatch/other"
+func query() string { return fmt.Sprintf("select * from %s", differentlynamed.Table) }`,
+				"", `package differentlynamed; const Table = "default_" + "table"`},
+			folded: "default_table",
+		},
+		{
+			name: "package_constant_alternatives_across_files",
+			code: []string{`package api
+func query() string { return "select * from " + prefix + "table" }`,
+				`package api; const prefix = "first_"`, "",
+				`package api; const prefix = "second_"`},
+			folded: "second_table",
+		},
+		{
+			name: "runtime_package_alternative_is_not_a_constant",
+			code: []string{`package api
+func query() string { return fmt.Sprintf("select * from %s", table) }`,
+				`package api; const table = "alpha"`, "",
+				`package api; var table string`},
+			dynamic: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			paths := []string{apiDir + "query.go", apiDir + "constants.go", otherDir + "constants.go", apiDir + "alternative.go"}
+			var texts [][]byte
+			var included []string
+			for i, code := range row.code {
+				if code != "" {
+					included = append(included, paths[i])
+					texts = append(texts, []byte(code))
+				}
+			}
+			source := releaseSource{Words: map[string]bool{}}
+			source.readGo(included, texts)
+			if got := len(source.Dynamic) != 0; got != row.dynamic {
+				t.Errorf("unresolved relation = %t, want %t: %v", got, row.dynamic, source.Dynamic)
+			}
+			if row.folded != "" && !source.Words[row.folded] {
+				t.Errorf("folded strings omit %q: %v", row.folded, source.Texts)
+			}
+			if row.notFolded != "" && source.Words[row.notFolded] {
+				t.Errorf("folded strings include %q from another binding: %v", row.notFolded, source.Texts)
 			}
 		})
 	}

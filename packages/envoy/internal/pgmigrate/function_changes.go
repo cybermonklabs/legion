@@ -20,14 +20,14 @@ type FunctionChange struct {
 	Definition     string
 }
 
-// FunctionChanges reads the function definitions and drops of sql, in order, through the census's
-// parseTree and statementsOf readers, without collecting treeNames. Text the parser or statement
-// reader cannot read is refused, and a parser trap refuses every later text in this process.
+// FunctionChanges reads the function definitions and drops of sql, in order, through the shared
+// parseTree and parsedStatementsOf readers, without collecting treeNames. Text the parser or
+// statement reader cannot read is refused, and a parser trap refuses every later text in this process.
 func FunctionChanges(sql string) ([]FunctionChange, error) {
 	var statements []statement
 	ok := false
 	if tree, err := parseTree(sql); err == nil {
-		statements, ok = statementsOf(sql, tree)
+		statements, ok = parsedStatementsOf(sql, tree)
 	}
 	if !ok {
 		return nil, fmt.Errorf("read function definitions: cannot parse %q", firstLine(sql))

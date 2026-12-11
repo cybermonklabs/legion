@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -10,47 +12,55 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// judgeAdded judges the one forward migration head adds, as the check does: on the base's schema
-// built from empty, with the newest release's reach, through every run. It answers the judgement,
-// the checker and the progressing schema's database, which holds the migration once it passed.
-func judgeAdded(t *testing.T, head map[string]string) (migrationResult, *checker, string, pgmigrate.Migration) {
-	t.Helper()
-	return judgeAddedWithSetup(t, head, "")
-}
-
-// judgeAddedWithSetup runs setupSQL on the built template before any judged run copies it.
+// judgeAddedWithSetup runs setupSQL on a private template before any judged run copies it.
 func judgeAddedWithSetup(t *testing.T, head map[string]string, setupSQL string) (migrationResult, *checker, string, pgmigrate.Migration) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	r, _ := releaseFixture(t, head)
-	ch, err := readChange(ctx, r.dir)
-	if err != nil {
-		t.Fatal(err)
+	shared := sharedReleaseFixtureBase(t)
+	progress := maps.Clone(shared.baseSet)
+	for path, sql := range head {
+		name, ok := strings.CutPrefix(path, migrationsDir+"/")
+		if !ok || sql == "" || !strings.HasSuffix(name, ".up.sql") {
+			continue
+		}
+		key := "migrations/" + name
+		if _, base := shared.baseSet[key]; !base {
+			progress[key] = &fstest.MapFile{Data: []byte(sql)}
+		}
 	}
-	if len(ch.Added) != 1 {
-		t.Fatalf("the fixture adds %d migrations, want 1", len(ch.Added))
+	migrations, err := pgmigrate.Load(progress, "migrations")
+	if err != nil {
+		t.Fatalf("load the fixture's forward migrations: %v", err)
+	}
+	var added pgmigrate.Migration
+	count := 0
+	for _, m := range migrations {
+		if _, base := shared.baseSet["migrations/"+m.Name]; !base {
+			added = m
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("the fixture adds %d migrations, want 1", count)
 	}
 	var out bytes.Buffer
-	c := testChecker(t, r.dir, &out)
-	release, _, err := resolveRelease(ctx, ch.Root)
-	if err != nil {
+	c := &checker{applyBinary: applyBinary(t), runnerTimeout: pgmigrate.LockTimeout,
+		out: &out, list: shared.list, server: shared.server, release: shared.release, scratch: t.TempDir()}
+	template := shared.server.nextName("t")
+	if err := shared.server.create(ctx, template, shared.template); err != nil {
 		t.Fatal(err)
 	}
-	if c.release, err = readReleaseSource(ctx, ch.Root, release); err != nil {
-		t.Fatal(err)
-	}
-	set, migrations, err := readBaseSet(ctx, ch.Root, ch.Base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	template, err := c.buildBase(ctx, ch.Base, set, migrations)
-	if err != nil {
-		t.Fatalf("%v\n%s", err, out.String())
-	}
+	t.Cleanup(func() {
+		if err := shared.server.drop(context.WithoutCancel(ctx), template); err != nil {
+			t.Errorf("drop the test's template: %v", err)
+		}
+	})
 	if setupSQL != "" {
 		conn, err := c.server.connect(ctx, template)
 		if err != nil {
@@ -62,9 +72,6 @@ func judgeAddedWithSetup(t *testing.T, head map[string]string, setupSQL string) 
 			t.Fatalf("prepare the judged template: %v", err)
 		}
 	}
-	added := ch.Added[0]
-	progress := maps.Clone(set)
-	progress["migrations/"+added.Name] = &fstest.MapFile{Data: []byte(added.SQL)}
 	dir, err := writeSet(c.scratch, "set-1", progress)
 	if err != nil {
 		t.Fatal(err)
@@ -76,8 +83,9 @@ func judgeAddedWithSetup(t *testing.T, head map[string]string, setupSQL string) 
 	return result, c, template, added
 }
 
-// The runner's bounded retry: a session holds a lock through all three of a fresh child's
-// attempts, each of which times out, so the child exits non-zero having recorded no row; once the
+// The runner's bounded retry: a session holds a lock through at least three distinct attempts and
+// every further attempt the shared production budget permits, until its own terminal refusal,
+// so the child exits non-zero having recorded no row; once the
 // session is released, a fresh child on that same failed-attempt database, neither copied nor
 // reset, runs the migration's SQL, commits it and records exactly one complete row. Each row names
 // the phase the attempts timed out in and its effective bound, apart from the lock_timeout the
@@ -96,14 +104,14 @@ func judgeAddedWithSetup(t *testing.T, head map[string]string, setupSQL string) 
 //     child, under production's bound, drops any INVALID leftover and builds the index, which the
 //     index audit reads finished once, and checkApplied finds one complete row and no index left
 //     INVALID.
-//   - concurrent_index_drop: a writer on messages, a table every page reads, blocks all three
-//     attempts under the failed child's one-second bound in the concurrent-drop phase. The fresh
+//   - concurrent_index_drop: a writer on messages, a table every page reads, blocks every
+//     budget-permitted attempt under the failed child's one-second bound in the concurrent-drop phase. The fresh
 //     child drops the index, records the version in one transaction and passes every safety rule.
 //
 // Every safety run keeps production's settings: no child sets an index build bound but the proof's
 // failed child, and that only where a row names one (a concurrent-index proof, one second).
-func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T) {
-	// Not parallel: each row's runs hold locks and wait out the runner's real bounds and pauses.
+func TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes(t *testing.T) {
+	t.Parallel()
 	replaced := pgmigrate.Identity{Name: "20261207130000_things_vacuum.up.sql", Checksum: strings.Repeat("a", 64)}
 	for _, row := range []struct {
 		name, file, sql string
@@ -183,7 +191,7 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 				auditTable, auditTable, versionTable),
 			proof:             "retry proof messages",
 			holder:            holdWrite,
-			phase:             "concurrent-drop",
+			phase:             phaseConcurrentDrop,
 			bound:             proofIndexBuildTimeout,
 			logged:            fmt.Sprintf("%dms", proofIndexBuildTimeout.Milliseconds()),
 			indexBuildTimeout: proofIndexBuildTimeout,
@@ -191,6 +199,7 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
 			result, c, template, added := judgeAddedWithSetup(t, files(migration(row.file), row.sql), row.setupSQL)
 			if row.dropped != "" {
@@ -225,9 +234,14 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 				t.Fatalf("the proof held %v, failed %v, retried %t; want the %s holder, no failure and a retry", proof.Options.Holders, proof.Failures, proof.Retried, row.holder)
 			}
 			retry := proof.Retry
-			if retry == nil || retry.Attempts != pgmigrate.LockTimeoutAttempts || retry.Exit == 0 || !slices.Equal(retry.Phases, []string{row.phase}) {
-				t.Fatalf("the first child's retry evidence is %+v; want %d attempts, each timed out in its %s phase, and a non-zero exit", retry, pgmigrate.LockTimeoutAttempts, row.phase)
+			if retry == nil || retry.Attempts < 3 || !retry.Exhausted || retry.Exit == 0 || !slices.Equal(retry.Phases, []string{row.phase}) {
+				t.Fatalf("the first child's retry evidence is %+v; want at least three distinct attempts through genuine production-budget refusal in its %s phase and a non-zero exit", retry, row.phase)
 			}
+			if retry.Elapsed <= 0 || len(retry.Distinct) != retry.Attempts || retry.Terminal.Budget != pgmigrate.LockTimeoutRetryBudget {
+				t.Errorf("retry evidence lacks elapsed wall time, distinct numbered attempts or the production budget: %+v", retry)
+			}
+			t.Logf("bounded retry %s elapsed wall time: %s; terminal spent=%s budget=%s reason=%s",
+				row.name, retry.Elapsed, retry.Terminal.Spent, retry.Terminal.Budget, retry.Terminal.Message)
 			if !slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool { return b.Phase == row.phase && b.Known && b.Bound == row.bound }) {
 				t.Errorf("the attempts' effective bounds are %v, want %s in the %s phase", retry.Bounds, row.bound, row.phase)
 			}
@@ -293,7 +307,7 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 }
 
 func TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors(t *testing.T) {
-	// Not parallel: the proof holds its blocker through all three attempts and their pauses.
+	t.Parallel()
 	setupSQL := `
 		alter table things add column person_email text references people (email);
 		create table alpha_child (thing_id bigint references things (id));
@@ -341,9 +355,9 @@ func TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors(t *testing.T) {
 			proof.Database, proof.Failures, proof.Retried)
 	}
 	retry := proof.Retry
-	if retry == nil || retry.Relation != "things" || retry.Attempts != 3 || retry.Exit == 0 ||
+	if retry == nil || retry.Relation != "things" || retry.Attempts < 3 || !retry.Exhausted || retry.Exit == 0 ||
 		!slices.Equal(retry.Phases, []string{phaseSQL}) {
-		t.Fatalf("the first child's retry evidence is %+v; want three timed-out migration-SQL attempts blocked on things and a non-zero exit", retry)
+		t.Fatalf("the first child's retry evidence is %+v; want distinct migration-SQL attempts through genuine production-budget refusal blocked on things and a non-zero exit", retry)
 	}
 	if len(retry.Bounds) == 0 || slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool {
 		return b.Phase != phaseSQL || !b.Known || b.Bound != 500*time.Millisecond
@@ -369,5 +383,250 @@ func TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors(t *testing.T) {
 		return a.Version == int64(added.Version) && (a.PID != recorded.PID || a.Transaction != recorded.Transaction)
 	}) {
 		t.Errorf("the proof's version %d was not recorded by one fresh-child transaction: %+v", added.Version, proof.Audit)
+	}
+}
+
+// retryBudgetRecords models production's logged duration fields, not a runtime clock or budget
+// override. The overshoot case repeats the last actual attempt after a late pause.
+func retryBudgetRecords(overshoot bool) []map[string]any {
+	const name = "20261207150000_things_kind.up.sql"
+	reason := (&pgmigrate.LockTimeoutError{
+		Migration: name, NonTransactional: true, Timeout: time.Second,
+		Err: &pgconn.PgError{Code: "55P03", Message: "canceling statement due to lock timeout"},
+	}).Error()
+	var records []map[string]any
+	pause := pgmigrate.LockTimeoutRetryPause
+	var spent time.Duration
+	for number := 1; ; number++ {
+		spent += time.Second
+		record := map[string]any{
+			"msg": retryPauseMessage, "migration": name, "attempt": number,
+			"lock_timeout": "1000ms", "reason": reason, "spent": spent,
+			"budget": pgmigrate.LockTimeoutRetryBudget,
+		}
+		if spent+pause > pgmigrate.LockTimeoutRetryBudget {
+			if overshoot {
+				record = maps.Clone(records[len(records)-1])
+				record["msg"], record["spent"] = retryOvershootMessage, pgmigrate.LockTimeoutRetryBudget+time.Second
+				delete(record, "pause")
+			} else {
+				record["msg"] = retryBudgetMessage
+			}
+			records = append(records, record)
+			return append(records, map[string]any{
+				"msg":   applyFailed,
+				"error": fmt.Sprintf("after %d attempts: %s", record["attempt"], reason),
+			})
+		}
+		record["pause"] = pause
+		records = append(records, record)
+		spent += pause
+		pause = min(2*pause, pgmigrate.LockTimeoutRetryPauseMax)
+	}
+}
+
+func childFromRetryRecords(t *testing.T, records []map[string]any) childRun {
+	t.Helper()
+	var output bytes.Buffer
+	for _, record := range records {
+		if err := json.NewEncoder(&output).Encode(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attempts, final := readChildLog(output.String())
+	return childRun{Exit: 1, Attempts: attempts, Error: final, Output: output.String()}
+}
+
+func TestRetryBudgetExhaustionCountsDistinctAttempts(t *testing.T) {
+	t.Parallel()
+	const name = "20261207150000_things_kind.up.sql"
+	for _, row := range []struct {
+		name          string
+		overshoot     bool
+		transactional bool
+		runDeadline   bool
+		cleanup       bool
+	}{
+		{name: "non_transactional_budget_refusal"},
+		{name: "non_transactional_pause_overshoot", overshoot: true},
+		{name: "non_transactional_cleanup_wrap", cleanup: true},
+		{name: "non_transactional_cleanup_wrap_pause_overshoot", cleanup: true, overshoot: true},
+		{name: "transactional_execute_wrap", transactional: true},
+		{name: "run_deadline_budget_cut", transactional: true, runDeadline: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			records := retryBudgetRecords(row.overshoot)
+			if row.cleanup {
+				for i := 1; i < len(records)-1; i++ {
+					records[i]["reason"] = `drop the INVALID index "public"."things_kind" of this migration's own name, left by a build that failed or is still running: ` + records[i]["reason"].(string)
+				}
+				last := records[len(records)-2]
+				records[len(records)-1]["error"] = fmt.Sprintf("apply migration 1: after %d attempts: %s", last["attempt"], last["reason"])
+			}
+			if row.transactional {
+				for i := range len(records) - 1 {
+					records[i]["reason"] = "execute migration: " + records[i]["reason"].(string)
+				}
+				if row.runDeadline {
+					cutReason := "execute migration: " + (&pgmigrate.LockTimeoutError{
+						Migration: name, Timeout: pgmigrate.LockTimeout, RunDeadline: true, RetryBudget: pgmigrate.LockTimeoutRetryBudget,
+						Err: &pgconn.PgError{Code: "57014", Message: "canceling statement due to user request"},
+					}).Error()
+					last := records[len(records)-2]
+					last["reason"] = cutReason
+					last["spent"] = pgmigrate.LockTimeoutRetryBudget
+				}
+				last := records[len(records)-2]
+				records[len(records)-1]["error"] = fmt.Sprintf("apply migration 1: after %d attempts: %s", last["attempt"], last["reason"])
+			}
+			child := childFromRetryRecords(t, records)
+			if !child.exhaustedAttempts(name) {
+				t.Fatalf("the production-budget refusal was not recognized: %+v", child)
+			}
+			distinct := child.migrationAttempts(name)
+			want := len(child.Attempts)
+			if row.overshoot {
+				want--
+			}
+			if len(distinct) != want || len(distinct) < 3 {
+				t.Fatalf("%d distinct attempts, want %d: %+v", len(distinct), want, distinct)
+			}
+			for i, attempt := range distinct {
+				if attempt.Attempt != i+1 || !attempt.BudgetValid || attempt.Budget != pgmigrate.LockTimeoutRetryBudget {
+					t.Errorf("distinct attempt %d has incomplete evidence: %+v", i+1, attempt)
+				}
+			}
+		})
+	}
+	records := retryBudgetRecords(false)
+	first := maps.Clone(records[0])
+	first["msg"], first["spent"] = retryBudgetMessage, pgmigrate.LockTimeoutRetryBudget
+	repeated := childFromRetryRecords(t, []map[string]any{first, first, first, {
+		"msg": applyFailed, "error": fmt.Sprintf("after 1 attempt: %s", first["reason"]),
+	}})
+	if len(repeated.migrationAttempts(name)) != 1 || repeated.exhaustedAttempts(name) {
+		t.Fatalf("repeated terminal lines manufactured distinct attempts: %+v", repeated)
+	}
+	twoAndRepeat := childFromRetryRecords(t, []map[string]any{
+		records[0], records[1],
+		func() map[string]any {
+			over := maps.Clone(records[1])
+			over["msg"], over["spent"] = retryOvershootMessage, pgmigrate.LockTimeoutRetryBudget+time.Second
+			delete(over, "pause")
+			return over
+		}(),
+		{"msg": applyFailed, "error": fmt.Sprintf("after 2 attempts: %s", records[1]["reason"])},
+	})
+	if len(twoAndRepeat.migrationAttempts(name)) != 2 || twoAndRepeat.exhaustedAttempts(name) {
+		t.Fatalf("two distinct attempts plus a repeated overshoot line proved three attempts: %+v", twoAndRepeat)
+	}
+}
+
+func TestRetryBudgetExhaustionRejectsCancellation(t *testing.T) {
+	t.Parallel()
+	const name = "20261207150000_things_kind.up.sql"
+	records := retryBudgetRecords(false)
+	cancelled := childFromRetryRecords(t, append(records[:3:3], map[string]any{
+		"msg": applyFailed, "error": fmt.Sprintf("after 3 attempts: %s", records[2]["reason"]),
+	}))
+	if len(cancelled.migrationAttempts(name)) != 3 || cancelled.Attempts[2].Spent >= pgmigrate.LockTimeoutRetryBudget {
+		t.Fatalf("the cancellation control does not have three attempts with budget remaining: %+v", cancelled)
+	}
+	if cancelled.exhaustedAttempts(name) {
+		t.Fatal("a cancelled pause with its last SQLSTATE 55P03 error proved exhaustion")
+	}
+	for _, why := range []string{"context canceled", "context deadline exceeded", "observer failed"} {
+		child := childFromRetryRecords(t, retryBudgetRecords(false))
+		child.Interrupted = why
+		if child.exhaustedAttempts(name) {
+			t.Errorf("%s proved exhaustion", why)
+		}
+	}
+	child := childFromRetryRecords(t, retryBudgetRecords(false))
+	child.Exit = -1
+	if child.exhaustedAttempts(name) {
+		t.Fatal("watchdog signal termination proved exhaustion")
+	}
+	if patience := holderPatience(nil, "things", pgmigrate.LockTimeout, proofIndexBuildTimeout); patience <= pgmigrate.LockTimeoutRetryBudget {
+		t.Errorf("holderPatience = %s, must exceed production retry budget %s", patience, pgmigrate.LockTimeoutRetryBudget)
+	}
+}
+
+func TestRetryBudgetExhaustionMatchesTheTerminalFailure(t *testing.T) {
+	t.Parallel()
+	const name = "20261207150000_things_kind.up.sql"
+	for _, change := range []string{"target", "final_error", "repeated_failure", "not_a_lock_failure"} {
+		t.Run(change, func(t *testing.T) {
+			records := retryBudgetRecords(change == "repeated_failure")
+			last := records[len(records)-2]
+			switch change {
+			case "target":
+				last["migration"] = "another.up.sql"
+			case "final_error":
+				records[len(records)-1]["error"] = "after 18 attempts: another migration failed with SQLSTATE 55P03"
+			case "repeated_failure":
+				last["reason"] = strings.ReplaceAll(last["reason"].(string), "things_kind", "another")
+				records[len(records)-1]["error"] = fmt.Sprintf("after %d attempts: %s", last["attempt"], last["reason"])
+			case "not_a_lock_failure":
+				for _, record := range records[:len(records)-1] {
+					record["reason"] = "migration " + name + " gave up waiting for a lock: context canceled"
+				}
+				records[len(records)-1]["error"] = fmt.Sprintf("after %d attempts: %s", last["attempt"], last["reason"])
+			}
+			if child := childFromRetryRecords(t, records); child.exhaustedAttempts(name) {
+				t.Fatalf("mismatched %s proved exhaustion: %+v", change, child)
+			}
+		})
+	}
+}
+
+func TestRetryBudgetExhaustionRequiresValidBudgetEvidence(t *testing.T) {
+	t.Parallel()
+	const name = "20261207150000_things_kind.up.sql"
+	for _, change := range []string{
+		"missing_spent", "missing_budget", "invalid_spent", "invalid_budget", "negative_spent",
+		"short_budget", "backwards_spent", "budget_remaining", "nonterminal_over_budget",
+		"missing_terminal", "invalid_timeout", "overshoot_with_budget_remaining",
+	} {
+		t.Run(change, func(t *testing.T) {
+			records := retryBudgetRecords(change == "overshoot_with_budget_remaining")
+			last := records[len(records)-2]
+			switch change {
+			case "missing_spent":
+				delete(last, "spent")
+			case "missing_budget":
+				delete(last, "budget")
+			case "invalid_spent":
+				last["spent"] = "not a duration"
+			case "invalid_budget":
+				last["budget"] = "not a duration"
+			case "negative_spent":
+				last["spent"] = -time.Second
+			case "short_budget":
+				for _, record := range records[:len(records)-1] {
+					record["budget"] = time.Second
+				}
+			case "backwards_spent":
+				last["spent"] = time.Second
+			case "budget_remaining":
+				last["spent"] = pgmigrate.LockTimeoutRetryBudget - pgmigrate.LockTimeoutRetryPauseMax - time.Millisecond
+			case "nonterminal_over_budget":
+				records[0]["spent"] = pgmigrate.LockTimeoutRetryBudget
+			case "missing_terminal":
+				last["msg"] = retryPauseMessage
+			case "invalid_timeout":
+				last["lock_timeout"] = "invalid"
+			case "overshoot_with_budget_remaining":
+				last["spent"] = pgmigrate.LockTimeoutRetryBudget - time.Millisecond
+			}
+			child := childFromRetryRecords(t, records)
+			if child.exhaustedAttempts(name) {
+				t.Fatalf("invalid %s evidence proved exhaustion: %+v", change, child)
+			}
+			if (change == "invalid_spent" || change == "invalid_budget") &&
+				(len(child.Attempts) != len(records)-1 || child.Attempts[len(child.Attempts)-1].BudgetValid) {
+				t.Errorf("%s dropped or validated the malformed attempt line: %+v", change, child.Attempts)
+			}
+		})
 	}
 }

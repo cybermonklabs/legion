@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -88,15 +89,15 @@ type replayFollowUpsKey struct{}
 
 // replayFollowUpsOf is the follow-ups of the replay ctx belongs to, and nil for a context no replay
 // derives.
-func replayFollowUpsOf(ctx context.Context) *backgroundWork {
-	followUps, _ := ctx.Value(replayFollowUpsKey{}).(*backgroundWork)
+func replayFollowUpsOf(ctx context.Context) *duty.Work {
+	followUps, _ := ctx.Value(replayFollowUpsKey{}).(*duty.Work)
 	return followUps
 }
 
 // statementsReplay is one call's replay: what it records and the work it waits for.
 type statementsReplay struct {
 	recorder  *store.StatementRecorder
-	followUps *backgroundWork
+	followUps *duty.Work
 }
 
 // context is ctx carrying the replay's recorder and follow-ups.
@@ -133,19 +134,19 @@ func (s *server) readRequestStatements(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	replay := statementsReplay{recorder: &store.StatementRecorder{}, followUps: &backgroundWork{}}
+	replay := statementsReplay{recorder: &store.StatementRecorder{}, followUps: &duty.Work{}}
 	base, end := replayBase(r.Context(), s.lifetime)
 	defer end()
 	answer := statementsHookAnswer{Method: input.Method, Path: input.Path}
 	var err error
 	if socket {
-		answer.Status, answer.ErrorCode, err = s.replayLiveSocket(base, replay, r, input.Path, frames)
+		answer.Status, answer.ErrorCode, err = s.replayLiveSocket(base, replay, router.handler, r, input.Path, frames)
 	} else {
 		answer.Status, answer.ErrorCode = replayRequest(replay.context(base), router.handler, r, input.Path)
 	}
 	// Whatever the replay handed on runs to its end before the recording does, a failed replay's
 	// included, so nothing it started is left recording or running past this call.
-	replay.followUps.wait()
+	replay.followUps.Wait()
 	answer.Statements = replay.recorder.Seal()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -164,7 +165,7 @@ func (s *server) readRequestStatements(w http.ResponseWriter, r *http.Request) {
 // statementsReplayTarget judges the request input names: a GET of a path on this server with its
 // query, never a URL, a scheme-relative //host, a fragment or this hook itself at either of its
 // paths; GET /ws/live is a socket the frames are sent on, and no other path takes frames. It
-// selects the replay's transport, not a route: the socket replay's mux still matches the original
+// selects the replay's transport, not a route: the real router still matches the original
 // escaped path before entering the socket's chain. It answers whether to use that transport, or
 // the refusal's message.
 func statementsReplayTarget(input statementsHookInput) (socket bool, refusal string) {
@@ -345,27 +346,24 @@ func liveReplayFrames(frames []string) ([]liveReplayFrame, string) {
 const liveReplayWait = 30 * time.Second
 
 // replayLiveSocket opens GET target as a live socket on a loopback listener of its own, served by
-// the same GET mount and chain as register (liveSocketHandler(serveLiveSocket)), with the replay's
-// recorder and follow-ups put on the request the listener receives: a Go context does not cross a
-// connection, so the receiving side is where they go. The dial carries the hook's own credentials,
-// its Origin and its Host (replayedHeader), so the upgrade admits the caller and holds the page's
-// origin as it holds the page's. It sends each of frames, waits for each subscription's first
-// answer, then closes the socket, waits for the socket's handler to return, and closes the listener.
+// the real router and its live socket chain, with the replay's recorder and follow-ups put on
+// the request the listener receives: a Go context does not cross a connection, so the receiving
+// side is where they go. The dial carries the hook's credentials, Origin and Host (replayedHeader),
+// and the receiving request keeps its remote address and TLS state, so the outer middleware and
+// the upgrade judge the original request rather than the loopback transport. It sends each of
+// frames, waits for each subscription's first answer, then closes the socket, waits for the
+// socket's handler to return, and closes the listener.
 //
 // It answers the upgrade's status (101 once it opened) and the code of a refusal: the upgrade's
 // JSON error body's, or the error frame a subscription was answered, which ends the wait. A socket
 // that failed in any other way (no answer to the dial, a subscription ended before its first
 // answer, no answer within liveReplayWait) is the error.
-func (s *server) replayLiveSocket(base context.Context, replay statementsReplay, hook *http.Request, target string, frames []liveReplayFrame) (status int, code string, err error) {
+func (s *server) replayLiveSocket(base context.Context, replay statementsReplay, router http.Handler, hook *http.Request, target string, frames []liveReplayFrame) (status int, code string, err error) {
 	listener, err := (&net.ListenConfig{}).Listen(base, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return 0, "", fmt.Errorf("listen for the live socket's replay: %w", err)
 	}
 	serving := &replaySocketServing{}
-	mux := http.NewServeMux()
-	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.serveLiveSocket))
-	// An unmatched path keeps the real router's refusal, including its JSON error code.
-	mux.Handle("/", s.replayRouter.Load().handler)
 	listening := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !serving.enter() {
@@ -373,7 +371,8 @@ func (s *server) replayLiveSocket(base context.Context, replay statementsReplay,
 				return
 			}
 			defer serving.leave()
-			mux.ServeHTTP(w, r.WithContext(replay.context(r.Context())))
+			r.RemoteAddr, r.TLS = hook.RemoteAddr, hook.TLS
+			router.ServeHTTP(w, r.WithContext(replay.context(r.Context())))
 		}),
 		BaseContext:       func(net.Listener) context.Context { return base },
 		ReadHeaderTimeout: liveReplayWait,

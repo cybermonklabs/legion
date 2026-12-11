@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -10,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -249,7 +249,7 @@ func putRecord(t *testing.T, s *Store, h head, edit func(st *State)) {
 func startedRig(t *testing.T, conn *natsgo.Conn, options ...Option) *heldRig {
 	t.Helper()
 	store := openStore(t, conn, options...)
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	return &heldRig{
 		t:      t,
 		store:  store,

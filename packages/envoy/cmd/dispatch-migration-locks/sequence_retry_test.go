@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -17,7 +16,7 @@ import (
 // A catalog snapshot whose owner changed before the holder ran must fail closed with PostgreSQL's
 // error and the effective holder role.
 func TestRetryProofHoldsTheActualSequence(t *testing.T) {
-	// Not parallel: each row's proof holds a real lock through the runner's attempts and pauses.
+	t.Parallel()
 	const (
 		sequence = "retry_read_sequence"
 		linked   = "retry_linked"
@@ -55,6 +54,7 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
 			setup := "create sequence " + sequence + ";\n"
 			if row.refused {
@@ -84,8 +84,8 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 				t.Fatalf("the proof on %s failed %v, retried %t; want no failure and a retry", sequence, proof.Failures, proof.Retried)
 			}
 			retry := proof.Retry
-			if retry == nil || retry.Attempts != pgmigrate.LockTimeoutAttempts || retry.Exit == 0 || !slices.Equal(retry.Phases, []string{phaseSQL}) {
-				t.Fatalf("the failed child's retry evidence is %+v; want %d attempts, each timed out in its %s phase, and a non-zero exit", retry, pgmigrate.LockTimeoutAttempts, phaseSQL)
+			if retry == nil || retry.Attempts < 3 || !retry.Exhausted || retry.Exit == 0 || !slices.Equal(retry.Phases, []string{phaseSQL}) {
+				t.Fatalf("the failed child's retry evidence is %+v; want distinct attempts through genuine production-budget refusal in its %s phase and a non-zero exit", retry, phaseSQL)
 			}
 			if len(retry.Bounds) == 0 || slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool { return b.Phase != phaseSQL || !b.Known || b.Bound != bound }) {
 				t.Errorf("the attempts' effective bounds are %v, want the migration's own %s in the %s phase", retry.Bounds, bound, phaseSQL)
@@ -102,8 +102,8 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 					waited[tx.Transaction] = true
 				}
 			}
-			if len(waited) < pgmigrate.LockTimeoutAttempts {
-				t.Errorf("%d transactions waited for %s on %s, want one per attempt: %+v", len(waited), modeName(mode), sequence, proof.Transactions)
+			if len(waited) < retry.Attempts {
+				t.Errorf("%d transactions waited for %s on %s, want one per distinct attempt (%d): %+v", len(waited), modeName(mode), sequence, retry.Attempts, proof.Transactions)
 			}
 			if len(proof.Children) != 2 || proof.Children[0].Exit == 0 || proof.Children[1].Exit != 0 ||
 				proof.Children[0].Application == proof.Children[1].Application {
@@ -207,6 +207,7 @@ func TestACreateTableWhoseDefaultComputesItsSequenceNeedsNoRetryProof(t *testing
 }
 
 func TestSettingAComputedSequenceDefaultDoesNotExecuteIt(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	result, c, template, added := judgeAddedWithSetup(t, files(migration("20261208160000_change_sequence_default.up.sql"),
 		"set local lock_timeout = '200ms';\nalter table things alter column id set default nextval(format('%s','alternate_default_seq')::regclass);\n"),

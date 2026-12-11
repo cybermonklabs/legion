@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,6 +27,8 @@ const requiredMajor = 18
 // connection to the database --database-url names. Every database it creates carries prefix,
 // which is this invocation's own, and it drops only those.
 type server struct {
+	mu      sync.Mutex
+	seq     atomic.Int64
 	url     *url.URL
 	admin   *pgx.Conn
 	prefix  string
@@ -64,6 +68,11 @@ func openServer(ctx context.Context, rawURL string) (*server, error) {
 // name is the name of one of this invocation's databases.
 func (s *server) name(part string) string { return s.prefix + "_" + part }
 
+// nextName names a database or apply child uniquely across every checker sharing this server.
+func (s *server) nextName(kind string) string {
+	return fmt.Sprintf("%s_%s%d", s.prefix, kind, s.seq.Add(1))
+}
+
 // databaseURL is the server's URL naming database, with each key=value of set added in place of
 // any pair of its key (application_name for a child's sessions).
 func (s *server) databaseURL(database string, set ...string) string {
@@ -99,14 +108,33 @@ func (s *server) create(ctx context.Context, name, template string) error {
 	if template != "" {
 		from = pgx.Identifier{template}.Sanitize()
 	}
-	if _, err := s.admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" template "+from+" strategy file_copy"); err != nil {
-		return fmt.Errorf("create the database %s: %w", name, err)
+	query := "create database " + pgx.Identifier{name}.Sanitize() + " template " + from + " strategy file_copy"
+	var last error
+	for range 20 {
+		s.mu.Lock()
+		_, err := s.admin.Exec(ctx, query)
+		if err == nil {
+			s.created = append(s.created, name)
+			_, err = s.admin.Exec(ctx, WithoutJIT(name))
+			s.mu.Unlock()
+			if err != nil {
+				return fmt.Errorf("turn JIT off in %s: %w", name, err)
+			}
+			return nil
+		}
+		s.mu.Unlock()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "55006" {
+			return fmt.Errorf("create the database %s: %w", name, err)
+		}
+		last = err
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("create the database %s: %w (last refusal: %v)", name, ctx.Err(), last)
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
-	s.created = append(s.created, name)
-	if _, err := s.admin.Exec(ctx, WithoutJIT(name)); err != nil {
-		return fmt.Errorf("turn JIT off in %s: %w", name, err)
-	}
-	return nil
+	return fmt.Errorf("create the database %s: template still in use after 20 attempts: %w", name, last)
 }
 
 // WithoutJIT is the statement that turns JIT off for every session of database name, as Cloud
@@ -124,14 +152,18 @@ func (s *server) drop(ctx context.Context, name string) error {
 	}
 	var last error
 	for range 20 {
+		s.mu.Lock()
 		if _, err := s.admin.Exec(ctx, "select pg_terminate_backend(pid) from pg_stat_activity where datname = $1 and backend_type = 'client backend' and pid <> pg_backend_pid()", name); err != nil {
+			s.mu.Unlock()
 			return fmt.Errorf("end the sessions of %s: %w", name, err)
 		}
 		_, err := s.admin.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize())
 		if err == nil {
 			s.created = slices.DeleteFunc(s.created, func(n string) bool { return n == name })
+			s.mu.Unlock()
 			return nil
 		}
+		s.mu.Unlock()
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "55006" {
 			return fmt.Errorf("drop %s: %w", name, err)
@@ -152,12 +184,17 @@ func (s *server) close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	var errs []error
-	for _, name := range slices.Backward(slices.Clone(s.created)) {
+	s.mu.Lock()
+	created := slices.Clone(s.created)
+	s.mu.Unlock()
+	for _, name := range slices.Backward(created) {
 		if err := s.drop(ctx, name); err != nil {
 			errs = append(errs, err)
 		}
 	}
+	s.mu.Lock()
 	errs = append(errs, s.admin.Close(ctx))
+	s.mu.Unlock()
 	return errors.Join(errs...)
 }
 

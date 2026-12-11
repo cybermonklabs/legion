@@ -324,8 +324,8 @@ func TestTheHoldBracket(t *testing.T) {
 			t.Errorf("bracket starts %v, hold %v; want 400 ms and an upper bound of 211 ms", lock.GrantAfter.Sub(syntheticBase), lock.Hold)
 		}
 		probes := []probeResult{
-			{Run: "holder things", Relation: "things", Kind: "reader", Trigger: "queued", LockTimeout: 2 * time.Second, Took: 590 * time.Millisecond, ObservedWaiting: true},
-			{Run: "holder things", Relation: "things", Kind: "writer", Trigger: "queued", LockTimeout: writeBound, Took: writeBound, TimedOut: true, ObservedWaiting: true},
+			{Run: "holder things", Relation: "things", Kind: holdRead, Trigger: "queued", LockTimeout: 2 * time.Second, Took: 590 * time.Millisecond, ObservedWaiting: true},
+			{Run: "holder things", Relation: "things", Kind: holdWrite, Trigger: "queued", LockTimeout: writeBound, Took: writeBound, TimedOut: true, ObservedWaiting: true},
 		}
 		report := judge(judgementOf(reduced, probes))
 		if !report.HoldTimer.passed() || !report.ReadProbe.passed() || report.WriteBound.passed() {
@@ -417,11 +417,9 @@ func TestTheHoldBracket(t *testing.T) {
 // every-page list, under one ACCESS EXCLUSIVE request bounded at 500 ms.
 func judgementOf(reduced []reducedTransaction, probes []probeResult) judgement {
 	cat := catalog{byOID: map[uint32]relationInfo{thingsOID: {OID: thingsOID, Name: "things", Kind: "r"}}, byName: map[string]relationInfo{}}
-	timeout := pgmigrate.EffectiveLockTimeout{Known: true, Duration: 500 * time.Millisecond}
 	return judgement{
-		Migration: "synthetic.up.sql",
-		Statements: []pgmigrate.StatementLock{{Text: "alter table things add column c text", Timeout: timeout,
-			Requests: []pgmigrate.RelationLockRequest{{Relation: "things", Mode: "AccessExclusiveLock", Timeout: timeout}}}},
+		Migration:     "synthetic.up.sql",
+		Statements:    []pgmigrate.StatementLock{statementOf("alter table things add column c text", "things", "AccessExclusiveLock", 500*time.Millisecond)},
 		RunnerTimeout: pgmigrate.LockTimeout,
 		Kept:          map[string]bool{"things": true},
 		List:          everyPageList{"messages": {Relation: "messages", Source: "test"}},

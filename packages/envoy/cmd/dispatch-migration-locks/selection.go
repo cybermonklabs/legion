@@ -148,9 +148,12 @@ func (s *releaseSource) add(text string) {
 func (s *releaseSource) readGo(paths []string, texts [][]byte) {
 	files := token.NewFileSet()
 	parsed := make([]*ast.File, len(paths))
-	f := folder{local: map[string]map[string][]ast.Expr{}, global: map[string][]ast.Expr{}}
+	f := folder{
+		local: map[string]map[string][]foldedConstant{}, bound: map[*ast.Object][]foldedConstant{},
+		imports: map[*ast.File]map[string]string{},
+	}
 	for i, p := range paths {
-		file, err := parser.ParseFile(files, p, texts[i], parser.SkipObjectResolution)
+		file, err := parser.ParseFile(files, p, texts[i], 0)
 		if err != nil {
 			s.add(string(texts[i]))
 			continue
@@ -158,30 +161,79 @@ func (s *releaseSource) readGo(paths []string, texts [][]byte) {
 		parsed[i] = file
 		dir := path.Dir(p)
 		if f.local[dir] == nil {
-			f.local[dir] = map[string][]ast.Expr{}
+			f.local[dir] = map[string][]foldedConstant{}
 		}
 		ast.Inspect(file, func(node ast.Node) bool {
 			declaration, ok := node.(*ast.GenDecl)
 			if !ok || declaration.Tok != token.CONST {
 				return true
 			}
+			var values []ast.Expr
 			for _, spec := range declaration.Specs {
 				value := spec.(*ast.ValueSpec)
+				if len(value.Values) > 0 {
+					values = value.Values
+				}
 				for j, name := range value.Names {
-					if j < len(value.Values) {
-						f.local[dir][name.Name] = append(f.local[dir][name.Name], value.Values[j])
-						f.global[name.Name] = append(f.global[name.Name], value.Values[j])
+					if j < len(values) {
+						definition := foldedConstant{value: values[j], dir: dir, file: file}
+						if file.Scope.Lookup(name.Name) == name.Obj {
+							f.local[dir][name.Name] = append(f.local[dir][name.Name], definition)
+						} else {
+							f.bound[name.Obj] = []foldedConstant{definition}
+						}
 					}
 				}
 			}
 			return true
 		})
 	}
+	// Imports are file-scoped. Only a real import qualifier can name another package's
+	// constants; a parameter or local variable with that spelling cannot.
+	packageNames := map[string]string{}
+	for i, file := range parsed {
+		if file != nil {
+			packageNames[path.Dir(paths[i])] = file.Name.Name
+		}
+	}
+	for i, file := range parsed {
+		if file == nil {
+			continue
+		}
+		// A build-specific variable or other nonconstant declaration is an unresolved
+		// alternative, not permission to borrow a namesake constant from another file.
+		definitions := f.local[path.Dir(paths[i])]
+		for name, object := range file.Scope.Objects {
+			if object.Kind != ast.Con && len(definitions[name]) > 0 {
+				definitions[name] = append(definitions[name], foldedConstant{})
+			}
+		}
+		f.imports[file] = map[string]string{}
+		for _, imported := range file.Imports {
+			name, err := strconv.Unquote(imported.Path.Value)
+			if err != nil {
+				continue
+			}
+			relative, ok := strings.CutPrefix(name, "github.com/sjawhar/envoy/")
+			if !ok {
+				continue
+			}
+			dir := path.Join("packages/envoy", relative)
+			alias := packageNames[dir]
+			if imported.Name != nil {
+				alias = imported.Name.Name
+			}
+			if alias != "" && alias != "_" && alias != "." {
+				f.imports[file][alias] = dir
+			}
+		}
+	}
 	for i, file := range parsed {
 		if file == nil {
 			continue
 		}
 		f.dir = path.Dir(paths[i])
+		f.file = file
 		ast.Inspect(file, func(node ast.Node) bool {
 			switch node := node.(type) {
 			case *ast.BinaryExpr:
@@ -293,19 +345,27 @@ func (s *releaseSource) readFormat(files *token.FileSet, f folder, call *ast.Cal
 	}
 }
 
-// folder folds Go string constant expressions: literals, the + of two, and constants by name,
-// the package's own (local, by directory, at dir) or, for a qualified name, any package's (global).
-// A name several constants share answers each of their values.
+// foldedConstant keeps a declaration's lexical context when another file or package follows it.
+type foldedConstant struct {
+	value ast.Expr
+	dir   string
+	file  *ast.File
+}
+
+// folder folds Go string constant expressions through AST bindings. Package constants can have
+// alternatives across build-specific files; function-local constants stay with their objects.
+// Qualified constants are read only through the current file's unshadowed package imports.
 type folder struct {
-	local  map[string]map[string][]ast.Expr
-	global map[string][]ast.Expr
-	dir    string
+	local   map[string]map[string][]foldedConstant
+	bound   map[*ast.Object][]foldedConstant
+	imports map[*ast.File]map[string]string
+	dir     string
+	file    *ast.File
 }
 
 // The most values the folder lists for one expression, and the most constant names it follows
-// from one expression (a name a constant of an inner scope shares with its own value's can make a
-// chain without end). Past either, the expression overflows: its values are not listed, and never
-// cut short.
+// from one expression. Past either bound, including a cyclic declaration chain, the expression
+// overflows: its values are not listed, and never cut short.
 const (
 	maxFoldedValues = 64
 	maxFoldedNames  = 32
@@ -328,9 +388,25 @@ func (f folder) values(e ast.Expr, names int) (values []string, constant, overfl
 	case *ast.ParenExpr:
 		return f.values(e.X, names)
 	case *ast.Ident:
+		if e.Obj != nil {
+			if e.Obj.Kind != ast.Con {
+				return nil, false, false
+			}
+			if f.file.Scope.Lookup(e.Name) != e.Obj {
+				return f.constant(f.bound[e.Obj], names)
+			}
+		}
 		return f.constant(f.local[f.dir][e.Name], names)
 	case *ast.SelectorExpr:
-		return f.constant(f.global[e.Sel.Name], names)
+		qualifier, ok := ast.Unparen(e.X).(*ast.Ident)
+		if !ok || qualifier.Obj != nil {
+			return nil, false, false
+		}
+		dir, imported := f.imports[f.file][qualifier.Name]
+		if !imported {
+			return nil, false, false
+		}
+		return f.constant(f.local[dir][e.Sel.Name], names)
 	case *ast.BinaryExpr:
 		if e.Op != token.ADD {
 			return nil, false, false
@@ -358,7 +434,7 @@ func (f folder) values(e ast.Expr, names int) (values []string, constant, overfl
 }
 
 // constant is each value of the constants definitions, by values.
-func (f folder) constant(definitions []ast.Expr, names int) ([]string, bool, bool) {
+func (f folder) constant(definitions []foldedConstant, names int) ([]string, bool, bool) {
 	if len(definitions) == 0 {
 		return nil, false, false
 	}
@@ -367,7 +443,8 @@ func (f folder) constant(definitions []ast.Expr, names int) ([]string, bool, boo
 	}
 	var values []string
 	for _, definition := range definitions {
-		v, constant, overflow := f.values(definition, names+1)
+		f.dir, f.file = definition.dir, definition.file
+		v, constant, overflow := f.values(definition.value, names+1)
 		if !constant || overflow {
 			return nil, constant, overflow
 		}
@@ -551,9 +628,9 @@ func (u releaseUse) all() bool { return len(u.Reasons) > 0 }
 
 // readReleaseUse resolves what source reaches in the database conn is connected to, the schema the
 // migration runs on. Each relation the release names is read and written, so its views, triggers
-// and foreign keys are followed; each function it names, each trigger function of a relation it
-// names, and each function its own migrations define is called, by its own qualified name: the
-// base catalog's bodies and every release definition of that name, all overloads, are followed.
+// and foreign keys are followed. Each function the source names, including a selected relation's
+// trigger function, is followed through the base catalog's bodies and the release's definitions
+// of that qualified name, with every overload kept.
 func readReleaseUse(ctx context.Context, conn *pgx.Conn, cat catalog, source releaseSource) (releaseUse, error) {
 	u := releaseUse{Reached: map[string]bool{}}
 	for _, reason := range source.UnreadableFunctionFiles {

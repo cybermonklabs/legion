@@ -16,17 +16,16 @@ import (
 )
 
 // errNotUTF8 is the error parseTree answers for a text that is not valid UTF-8, wherever the bad
-// byte is, a comment included: PostgreSQL refuses such a text, and the census refuses it too.
+// byte is, a comment included: PostgreSQL refuses such a text too.
 var errNotUTF8 = errors.New("the text is not valid UTF-8")
 
 // errParserPanicked is the error guardedParse answers when its parsing callback panics.
 var errParserPanicked = errors.New("the parser panicked")
 
-// trappedLine is the firstLine of the text from the first recorded panic in guarded SQL or
-// PL/pgSQL parsing in this process, nil until one is recorded. go-pgquery turns a wasm trap into a
-// panic and puts the trapped instance back into its pool, where later parses on it answer wrong
-// or trap again. Later guardedParse calls refuse the text before calling either parser, as
-// tableSizeExemption's doc comment states for a failure of the parser.
+// trappedLine is the firstLine of the first text whose SQL or PL/pgSQL parse panicked in this
+// process, nil until one has. go-pgquery turns a wasm trap into a panic and puts the trapped
+// instance back into its pool, where later parses on it answer wrong or trap again; so the runner
+// refuses every later text as a text that does not parse.
 var trappedLine atomic.Pointer[string]
 
 // parserTrappedError is the error guardedParse answers once a parsing panic is recorded in this
@@ -95,12 +94,30 @@ func firstLine(sql string) string {
 	return chosen[:end]
 }
 
+// statementsOf checks the parser's statement locations and returns their nodes. ok is false for
+// a statement node with no member (a member these generated types do not declare lands in the
+// node's unknown bytes) and for a location below 0, above its end, or an end above len(sql).
+func statementsOf(sql string, tree *pg_query.ParseResult) ([]*pg_query.Node, bool) {
+	statements := make([]*pg_query.Node, len(tree.GetStmts()))
+	for i, s := range tree.GetStmts() {
+		location := int(s.GetStmtLocation())
+		end := len(sql)
+		if s.GetStmtLen() > 0 {
+			end = location + int(s.GetStmtLen())
+		}
+		if s.GetStmt().GetNode() == nil || location < 0 || location > end || end > len(sql) {
+			return nil, false
+		}
+		statements[i] = s.GetStmt()
+	}
+	return statements, true
+}
+
 // statement is one statement of a migration: the type of its parse node, the node's typed parse
-// tree, and the statement's own text, where the parser places it in the migration (boundedWrites
-// reads the tables each statement touches from it). node is the name of the member's message
-// descriptor, which is libpg_query's JSON key ("InsertStmt"), so a refusal that prints a node name
-// prints libpg_query's name for it. names and namesOK are treeNamesOf's answer for tree, which
-// parseStatements reads once, for Census's read-ahead and for takesLaterExemptions.
+// tree, and the statement's own text, where the parser places it in the migration. node is the
+// name of the member's message descriptor, which is libpg_query's JSON key ("InsertStmt").
+// names and namesOK are treeNamesOf's answer for tree, which parseStatements reads once for the
+// statement lock readers.
 type statement struct {
 	node    string
 	tree    *pg_query.Node
@@ -109,14 +126,12 @@ type statement struct {
 	namesOK bool
 }
 
-// statementsOf reads the statements of a parsed tree, ok false where it gives a tree the census
-// cannot read. A statement's text is the bytes the parser gives it: from StmtLocation for StmtLen
-// bytes, where StmtLen 0 means to the end of the text; the comments and the space before the
-// statement are among them, and its semicolon is not. ok is false for a top-level node that nodeOf
-// does not read, and for a location below 0, above its end, or an end above len(sql). A text that
-// holds no statement answers a non-nil slice of length 0 and true, so census.go tells it from a
-// text that does not parse.
-func statementsOf(sql string, tree *pg_query.ParseResult) ([]statement, bool) {
+// parsedStatementsOf reads the statements of a parsed tree, ok false where it gives an unreadable
+// tree. A statement's text is the bytes the parser gives it: from StmtLocation for StmtLen bytes,
+// where StmtLen 0 means to the end of the text; the comments and the space before the statement
+// are among them, and its semicolon is not. ok is false for a top-level node that nodeOf does not
+// read, and for a location below 0, above its end, or an end above len(sql).
+func parsedStatementsOf(sql string, tree *pg_query.ParseResult) ([]statement, bool) {
 	statements := make([]statement, len(tree.GetStmts()))
 	for i, s := range tree.GetStmts() {
 		node, _, ok := nodeOf(s.GetStmt())
@@ -134,15 +149,14 @@ func statementsOf(sql string, tree *pg_query.ParseResult) ([]statement, bool) {
 }
 
 // parseStatements reads sql with Postgres's own parser into its statements, ok false where the
-// parser refuses the text, fails itself, or gives a tree the census cannot read. Any error from
-// parseTree answers nil, false. It reads each statement's treeNames here, once, for the census;
-// concurrentIndex reads no name, so it calls statementsOf and walks no tree.
+// parser refuses the text, fails itself, or gives an unreadable tree. Any error from parseTree
+// answers nil, false. It reads each statement's treeNames once for the statement lock readers.
 func parseStatements(sql string) ([]statement, bool) {
 	tree, err := parseTree(sql)
 	if err != nil {
 		return nil, false
 	}
-	statements, ok := statementsOf(sql, tree)
+	statements, ok := parsedStatementsOf(sql, tree)
 	if !ok {
 		return nil, false
 	}
@@ -175,7 +189,6 @@ func nodeOf(n *pg_query.Node) (kind string, m protoreflect.Message, ok bool) {
 // false where the node is of another kind or sets a field outside the list, so that a field a
 // later libpg_query adds to the grammar is refused until someone reads it.
 type fieldList struct {
-	use    string
 	kind   string
 	fields []string
 }
@@ -204,39 +217,11 @@ func (l *fieldList) admits(m protoreflect.Message) bool {
 	return true
 }
 
-// The census's field allow-lists: one for each use, their words named by
-// FieldDescriptor.JSONName(), libpg_query's JSON keys. A node a caller passes its own list, so a
-// field is refused on one use and admitted on another.
+// The statement lock reader's field allow-lists, named by FieldDescriptor.JSONName().
 var (
-	addedColumnFields     = &fieldList{use: "added column", kind: "ColumnDef", fields: []string{"colname", "typeName", "is_local", "location", "constraints", "collClause", "compression", "storage_name"}}
-	defaultCallFields     = &fieldList{use: "default call", kind: "FuncCall", fields: []string{"funcname", "funcformat", "location"}}
-	constantFields        = &fieldList{use: "constant", kind: "A_Const", fields: []string{"ival", "fval", "sval", "bsval", "boolval", "isnull", "location"}}
-	typeNameFields        = &fieldList{use: "type name", kind: "TypeName", fields: []string{"names", "typemod", "typmods", "arrayBounds", "location"}}
-	writtenTableFields    = &fieldList{use: "written table", kind: "RangeVar", fields: []string{"catalogname", "schemaname", "relname", "inh", "relpersistence", "alias", "location"}}
-	tableAliasFields      = &fieldList{use: "table alias", kind: "Alias", fields: []string{"aliasname"}}
-	insertFields          = &fieldList{use: "insert", kind: "InsertStmt", fields: []string{"relation", "cols", "selectStmt", "onConflictClause", "override", "returningList", "withClause"}}
-	insertColumnFields    = &fieldList{use: "insert column", kind: "ResTarget", fields: []string{"name", "location"}}
-	onConflictFields      = &fieldList{use: "on conflict", kind: "OnConflictClause", fields: []string{"action", "infer", "location"}}
-	conflictTargetFields  = &fieldList{use: "conflict target", kind: "InferClause", fields: []string{"indexElems", "whereClause", "conname", "location"}}
-	valuesQueryFields     = &fieldList{use: "VALUES query", kind: "SelectStmt", fields: []string{"valuesLists", "limitOption", "op"}}
-	listItemsFields       = &fieldList{use: "list items", kind: "List", fields: []string{"items"}}
-	updateFields          = &fieldList{use: "update", kind: "UpdateStmt", fields: []string{"relation", "targetList", "whereClause", "fromClause", "returningList", "withClause"}}
-	setColumnFields       = &fieldList{use: "set column", kind: "ResTarget", fields: []string{"name", "val", "location"}}
-	keyConjunctionFields  = &fieldList{use: "key conjunction", kind: "BoolExpr", fields: []string{"boolop", "args", "location"}}
-	keyComparisonFields   = &fieldList{use: "key comparison", kind: "A_Expr", fields: []string{"kind", "name", "lexpr", "rexpr", "location"}}
-	keyRowFields          = &fieldList{use: "key row", kind: "RowExpr", fields: []string{"args", "row_format", "location"}}
-	columnReferenceFields = &fieldList{use: "column reference", kind: "ColumnRef", fields: []string{"fields", "location"}}
-	keyCastFields         = &fieldList{use: "key cast", kind: "TypeCast", fields: []string{"arg", "typeName", "location"}}
+	updateFields    = &fieldList{kind: "UpdateStmt", fields: []string{"relation", "targetList", "whereClause", "fromClause", "returningList", "withClause"}}
+	setColumnFields = &fieldList{kind: "ResTarget", fields: []string{"name", "val", "location"}}
 )
-
-// fieldLists holds each allow-list once, in the table's order, so a test can hold the reader's
-// registry to exactly these lists by their use.
-var fieldLists = []*fieldList{
-	addedColumnFields, defaultCallFields, constantFields, typeNameFields, writtenTableFields,
-	tableAliasFields, insertFields, insertColumnFields, onConflictFields, conflictTargetFields,
-	valuesQueryFields, listItemsFields, updateFields, setColumnFields, keyConjunctionFields,
-	keyComparisonFields, keyRowFields, columnReferenceFields, keyCastFields,
-}
 
 // names is a qualified name in the parse tree, as a list of String parts gives it: each part's
 // sval, folded or unquoted as the parser reads it, and "" for a part that is not a String (an
@@ -257,21 +242,8 @@ type rangeVar struct {
 	Relname     string
 }
 
-// sanitized is the name with every part quoted, as Catalog read 4 takes it and as the words of
-// takesLaterExemptions give it.
-func (r rangeVar) sanitized() string {
-	var name pgx.Identifier
-	for _, part := range [...]string{r.Catalogname, r.Schemaname, r.Relname} {
-		if part != "" {
-			name = append(name, part)
-		}
-	}
-	return name.Sanitize()
-}
-
 // rangeVarOf reads a RangeVar node's three name parts, the zero rangeVar for nil. Equality stays
-// the equality of the three strings (catalogOnlyIndex's slices.Contains), never of the messages,
-// which also hold a location.
+// the equality of the three strings, never of the messages, which also hold a location.
 func rangeVarOf(r *pg_query.RangeVar) rangeVar {
 	return rangeVar{Catalogname: r.GetCatalogname(), Schemaname: r.GetSchemaname(), Relname: r.GetRelname()}
 }
@@ -300,24 +272,21 @@ func walk(m protoreflect.Message, visit func(protoreflect.Message)) {
 	})
 }
 
-// treeNames are what takesLaterExemptions reads of a statement's whole parse tree, for itself
-// and for keepsReadsOn: each relation name it gives, once, and whether it calls set_config.
+// treeNames are the relation names in a statement's whole parse tree, each once, and whether it
+// calls set_config.
 type treeNames struct {
 	relations []rangeVar
 	setConfig bool
 }
 
 // treeNamesOf reads the treeNames of a statement's parse node, ok false where the node cannot be
-// read. ok is also false where n itself or any message walk meets carries unknown bytes, as the
-// allow-list refuses such a node (fieldList.admits): a relation or a function name in a field these
-// generated types do not declare lands in unknown bytes, which walk cannot range over. walk meets
-// the fields of a node in an order the reflection does not fix, so treeNamesOf sorts the relation
-// names: the refusal then names the same relation of a statement on every census
-// (takesLaterExemptions). Each RangeVar met by walk is a relation, added once by its three strings.
-// The last part of the Funcname of each FuncCall, CreateFunctionStmt, CreateTrigStmt or
-// CreateEventTrigStmt met at any depth, folded with strings.ToLower, sets setConfig where it is
-// set_config: a FuncCall holds a call wherever it stands, and a CREATE FUNCTION, a CREATE TRIGGER
-// or a CREATE EVENT TRIGGER holds one for the function it names, which only refuses more.
+// read. ok is also false where n itself or any message walk meets carries unknown bytes: a
+// relation or a function name in a field these generated types do not declare lands in unknown
+// bytes, which walk cannot range over. walk meets the fields of a node in an order the reflection
+// does not fix, so treeNamesOf sorts the relation names. Each RangeVar met by walk is a relation,
+// added once by its three strings. The last part of the Funcname of each FuncCall,
+// CreateFunctionStmt, CreateTrigStmt or CreateEventTrigStmt met at any depth, folded with
+// strings.ToLower, sets setConfig where it is set_config.
 func treeNamesOf(n *pg_query.Node) (treeNames, bool) {
 	_, m, ok := nodeOf(n)
 	if !ok || len(n.ProtoReflect().GetUnknown()) > 0 {

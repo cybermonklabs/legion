@@ -155,8 +155,8 @@ func unconfirmedDropHold(o observation, droppedOID uint32) bool {
 	})
 }
 
-// auditTable, auditFunction, indexAuditFunction and dropAuditFunction are the objects installAudit
-// makes in a scenario's database. They are the job's own, so their locks are never the migration's.
+// auditTable, auditFunction, indexAuditFunction and dropAuditFunction are the objects auditSQL
+// creates in a scenario's database. They are the job's own, so their locks are never the migration's.
 const (
 	auditTable         = "dispatch_migration_locks_audit"
 	auditFunction      = "dispatch_migration_locks_audit"

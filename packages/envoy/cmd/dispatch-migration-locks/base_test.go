@@ -139,7 +139,7 @@ func TestBaseMigrationsAreSetupAndNeverJudged(t *testing.T) {
 // the base and the added migrations before it leave: the second, added first, alters the table the
 // first creates and references the table of a base file the head deletes, and is judged after it.
 func TestEachAddedForwardMigrationIsJudgedOnceInVersionOrder(t *testing.T) {
-	// Not parallel: the check's runs hold locks and time waits in real time.
+	t.Parallel()
 	r, commits := releaseFixture(t, twoAddedMigrations...)
 	code, output := runCheckCommand(t, r.dir, serverURL(t))
 	if code == 2 {

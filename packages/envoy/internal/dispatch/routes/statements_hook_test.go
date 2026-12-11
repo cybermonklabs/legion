@@ -48,9 +48,10 @@ type statementsAnswer struct {
 // (identity.CookieIdentity), as a deployment and the browser suite's server do, and the cookie of
 // statementsPerson, who has signed in.
 type statementsRig struct {
-	database *store.Store
-	handler  http.Handler
-	cookie   *http.Cookie
+	database      *store.Store
+	handler       http.Handler
+	cookie        *http.Cookie
+	replayThrough func(http.Handler)
 }
 
 // newStatementsRig builds the rig, with configure's change to its options where it is not nil.
@@ -88,7 +89,7 @@ func newStatementsRig(t *testing.T, configure func(*AppContextOptions)) statemen
 	if err != nil {
 		t.Fatalf("parse the session cookie: %v", err)
 	}
-	return statementsRig{database: database, handler: handler, cookie: cookie}
+	return statementsRig{database: database, handler: handler, cookie: cookie, replayThrough: background.ReplayThrough}
 }
 
 // serve sends method target with body as JSON, where it is not nil, as the signed-in person's page
@@ -412,6 +413,35 @@ func TestTheStatementsHookRecordsLiveSocketReplay(t *testing.T) {
 			t.Errorf("a refused subscription's replay answered %d %q, want 101 INVALID_FRAME", answer.Status, answer.ErrorCode)
 		}
 	})
+}
+
+// An outer host fence can admit the hook but refuse the socket it replays. That refusal must
+// precede the live socket's authentication and subscription reads.
+func TestTheStatementsHookReplaysTheLiveSocketThroughTheHostFence(t *testing.T) {
+	t.Parallel()
+	rig := newStatementsRig(t, nil)
+	router := rig.handler
+	rig.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == statementsHookPath {
+			router.ServeHTTP(w, r)
+			return
+		}
+		requireHost("another.test", router).ServeHTTP(w, r)
+	})
+	// Install the same outer handler for replays, as routes.New does.
+	rig.replayThrough(rig.handler)
+	const target = "/ws/live?web_build=/assets/index-statements-fence.js"
+	direct := rig.serve(testwait.Context(t), http.MethodGet, target, nil, nil)
+	if direct.Code != http.StatusMisdirectedRequest || errorCodeOf(t, direct) != "HOST_MISMATCH" {
+		t.Fatalf("the outer host fence answered %d %s, want 421 HOST_MISMATCH", direct.Code, direct.Body.String())
+	}
+	answer := rig.replay(t, replayOf(target), nil)
+	if answer.Status != http.StatusMisdirectedRequest || answer.ErrorCode != "HOST_MISMATCH" {
+		t.Fatalf("the socket's replay answered %d %q, want 421 HOST_MISMATCH", answer.Status, answer.ErrorCode)
+	}
+	if len(answer.Statements) != 0 || len(answer.Relations) != 0 || len(answer.Reasons) != 0 {
+		t.Errorf("the refused socket recorded SQL: statements=%v relations=%v reasons=%v", answer.Statements, answer.Relations, answer.Reasons)
+	}
 }
 
 // A delivery view's subscription reads its snapshot, the body GET /api/v1/issues/{key}/legion

@@ -47,6 +47,10 @@ func TestFoldedFormatAlternativesKeepEveryPotentiallyUsedTable(t *testing.T) {
 		{"continuing_constant_part", `func formatted() string { const query = "select count(*) from public.%s_used"; return fmt.Sprintf(query, "format") }`, true},
 		{"whole_constant_table", `func formatted() string { const query = "select count(*) from public.%s"; return fmt.Sprintf(query, "format_used") }`, false},
 		{"runtime_value", `func formatted(id int64) string { const query = "select count(*) from format_used where id = %d"; return fmt.Sprintf(query, id) }`, false},
+		{"parameter_shadows_constant", `const table = "format_used"; func formatted(table string) string { return fmt.Sprintf("select count(*) from %s", table) }`, true},
+		{"variable_shadows_constant", `const table = "format_used"; func formatted(input string) string { table := input; return fmt.Sprintf("select count(*) from %s", table) }`, true},
+		{"field_shares_a_constant_name", `const Table = "format_used"; func formatted(row struct{ Table string }) string { return fmt.Sprintf("select count(*) from %s", row.Table) }`, true},
+		{"nested_constant", `func formatted() string { const table = "format_used"; { const table = "format_" + "used"; return fmt.Sprintf("select count(*) from %s", table) } }`, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			source := releaseSource{Words: map[string]bool{}}

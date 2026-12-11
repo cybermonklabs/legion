@@ -322,12 +322,9 @@ codex plugin marketplace add cybermonklabs/legion
 codex plugin add codex-envoy@legion-plugins
 ```
 
-The package's `bin/dispatch` is the `dispatch` command for a terminal of your own, and its npm
-`bin`. Run there what the plugin's `dispatch` tool does not run: the tool ends a command after
-120 s, and it refuses `dispatch proxy`, which starts a command of the caller's on the host, and
-`dispatch login`, which replaces the sign-in every session of the machine trades; the device login
-of a machine with no identity of its own, `dispatch login --device --person <address>`, also waits
-until that person approves its code. Run it from the installed plugin, or from npm:
+The package's `bin/dispatch` is the `dispatch` command for a terminal of your own, and its npm `bin`.
+Run there what the plugin's `dispatch` tool does not run: the tool ends a command after 13 min 20 s, room for a write Dispatch is still running to settle, and it refuses `dispatch proxy`, which starts a command of the caller's on the host, and `dispatch login`, which replaces the sign-in every session of the machine trades; the device login of a machine with no identity of its own, `dispatch login --device --person <address>`, also waits until that person approves its code.
+Run it from the installed plugin, or from npm:
 
 ```bash
 "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/legion-plugins/codex-envoy/<version>/bin/dispatch login --device --person <address>
@@ -475,8 +472,17 @@ and does not register.
 
 ### Native Codex checks
 
-`tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a
-stand-in model; it skips without one, and nothing in CI installs Codex.
+`tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a stand-in model.
+CI's ARM64 `claude-envoy-share` lane installs the default release in the repository root's `.codex-pin` through `.github/actions/install-codex`, which checks the downloaded tarball against the integrity committed there before it extracts or runs anything.
+`.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both.
+Only that lane passes `LEGION_TEST_CODEX` into its Bazel tests.
+Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
+Run it from the repository root with the package's `test` script; `/path/to/codex` is the native Codex binary:
+
+```bash
+cd packages/claude-envoy
+LEGION_TEST_CODEX=/path/to/codex bun run test tests/codex-real.test.ts
+```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
 Set `LEGION_TEST_PG_DSN` to a test Postgres server.
@@ -607,7 +613,7 @@ After release, `scripts/smoke-codex-shared.sh` checks the published plugin with 
 Install the requested Codex binary on `PATH`.
 The smoke accepts six environment inputs:
 
-- `CODEX_SMOKE_VERSION`: required binary version, default `0.171.0`.
+- `CODEX_SMOKE_VERSION`: required binary version, default the version in the repository root's `.codex-pin`.
 - `CODEX_SMOKE_MODEL`: model for both terminals, the resumed thread and `codex agents`, default `gpt-5.5`.
 - `CODEX_SMOKE_CONFIG`: optional path to a readable, valid Codex `config.toml` for your provider and authentication.
 - `CODEX_ENVOY_VERSION`: optional `@sjawhar/codex-envoy` npm release to install instead of the published marketplace plugin.

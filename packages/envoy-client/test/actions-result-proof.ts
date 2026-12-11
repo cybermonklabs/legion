@@ -35,6 +35,8 @@ const CALLED = ".github/workflows/formal-models-deep-called.yaml";
 const OTHER = ".github/workflows/formal-models-other-manual.yaml";
 const COMMIT = /^[0-9a-f]{40}$/;
 const DECIMAL = /^[1-9][0-9]*$/;
+/** A host label as Dispatch's weborigin.Parse takes one: a lowercase DNS label. */
+const ORIGIN_LABEL = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
 const OBSERVED =
   "Intentionally failing result-proof fixture. This is a transport probe, not model proof.";
 const PERSON = "probe@example.com";
@@ -78,7 +80,7 @@ export interface ProofOptions {
   readonly check: string;
   readonly context: ProbeContext;
   readonly receipt: string;
-  readonly audience: string;
+  readonly audience?: string;
   readonly defaultBranch: string;
   readonly negativeRef?: string;
   readonly negativeCommit?: string;
@@ -103,7 +105,8 @@ Other options:
   --default-branch <branch>  Expected real default branch (default: main)
   --negative-ref <ref>       Real refs/heads/... for nonancestor, offdefault and checkrun-mismatch
   --negative-commit <sha>    Pinned head of that real ref, not an invented commit
-  --audience <audience>      Proof-only OIDC audience (default: dispatch-actions-result-proof)
+  --audience <audience>      OIDC audience (default: the candidate's DISPATCH_SERVER_URL);
+                             an http(s) origin is also passed as DISPATCH_SERVED_ORIGINS
   --local-forged            Forged-token smoke only, with explicitly marked fixture run claims
   --help                    Print this text without starting processes
 
@@ -169,8 +172,7 @@ export function proofOptions(args: string[]): ProofOptions | undefined {
     check: required("check"),
     context: context as ProbeContext,
     receipt: path.resolve(required("receipt")),
-    audience:
-      typeof values.audience === "string" ? values.audience : "dispatch-actions-result-proof",
+    ...(typeof values.audience === "string" ? { audience: values.audience } : {}),
     defaultBranch: typeof values["default-branch"] === "string" ? values["default-branch"] : "main",
     ...(typeof values["negative-ref"] === "string" ? { negativeRef: values["negative-ref"] } : {}),
     ...(typeof values["negative-commit"] === "string"
@@ -190,8 +192,8 @@ export function proofOptions(args: string[]): ProofOptions | undefined {
     throw new Error("--repository must be owner/name");
   if (options.sandboxCommit === options.checkedAncestor)
     throw new Error("A must be strictly older than B");
-  if (options.audience === "" || options.defaultBranch === "")
-    throw new Error("audience and default branch must not be empty");
+  if (options.audience === "") throw new Error("audience must not be empty");
+  if (options.defaultBranch === "") throw new Error("default branch must not be empty");
   if (options.localForged && context !== "forged-token")
     throw new Error("--local-forged is only for forged-token");
   if (["nonancestor", "offdefault", "checkrun-mismatch"].includes(context)) {
@@ -207,15 +209,67 @@ export function proofOptions(args: string[]): ProofOptions | undefined {
   return options;
 }
 
+/**
+ * audience as an http(s) origin, one trailing slash trimmed, where Dispatch's weborigin.Parse takes
+ * it: no path, user, query or fragment, lowercase DNS labels, and the browser's spelling (a
+ * lowercase scheme and host, no default port). Anything else is no origin.
+ */
+function audienceOrigin(audience: string): string | undefined {
+  const origin = audience.endsWith("/") ? audience.slice(0, -1) : audience;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  if (parsed.origin !== origin || parsed.port === "0") return undefined;
+  const labels = parsed.hostname.split(".");
+  return labels.every(
+    (label) =>
+      label.length <= 63 &&
+      ORIGIN_LABEL.test(label) &&
+      (label.slice(2, 4) !== "--" || label.startsWith("xn--"))
+  )
+    ? origin
+    : undefined;
+}
+
+/**
+ * The candidate settings an explicit audience adds. A candidate that reads
+ * DISPATCH_RESULTS_OIDC_AUDIENCE takes it there. A candidate that takes a token minted for its
+ * DISPATCH_SERVER_URL or a served origin takes an http(s) origin through DISPATCH_SERVED_ORIGINS.
+ * Without an audience the driver adds neither: the token's audience is DISPATCH_SERVER_URL.
+ */
+export function audienceEnvironment(audience: string | undefined): Record<string, string> {
+  if (audience === undefined) return {};
+  const origin = audienceOrigin(audience);
+  return origin === undefined
+    ? { DISPATCH_RESULTS_OIDC_AUDIENCE: audience }
+    : { DISPATCH_RESULTS_OIDC_AUDIENCE: origin, DISPATCH_SERVED_ORIGINS: origin };
+}
+
+/**
+ * The audience the token carries: an explicit one as audienceEnvironment passes it to the
+ * candidate, else serverUrl, the candidate's own DISPATCH_SERVER_URL.
+ */
+export function proofAudience(audience: string | undefined, serverUrl: string): string {
+  return audience === undefined ? serverUrl : (audienceOrigin(audience) ?? audience);
+}
+
 /** Only equality/presence booleans leave the token decoder. The candidate still verifies it. */
-export function claimChecks(options: ProofOptions, claims: RunClaims): Record<string, boolean> {
+export function claimChecks(
+  options: ProofOptions,
+  claims: RunClaims,
+  audience: string
+): Record<string, boolean> {
   const ref =
     options.context === "offdefault" ? options.negativeRef : `refs/heads/${options.defaultBranch}`;
   const caller = options.context === "other-workflow" ? OTHER : DEEP;
   const job = options.context === "reusable" ? CALLED : caller;
   return {
     issuer_is_github: claims.iss === GITHUB_ACTIONS_ISSUER,
-    audience_matches: claims.aud === options.audience,
+    audience_matches: claims.aud === audience,
     repository_matches: claims.repository === options.repository,
     event_is_manual: claims.event_name === "workflow_dispatch",
     ref_matches_context: claims.ref === ref,
@@ -427,6 +481,7 @@ async function runnerToken(
 
 async function localForgedClaims(
   options: ProofOptions,
+  audience: string,
   stopped: AbortSignal
 ): Promise<{ token: string; claims: RunClaims; kid: string }> {
   // Select a genuine published key id: signature verification, not a missing-key shortcut, must refuse it.
@@ -465,7 +520,7 @@ async function localForgedClaims(
   const workflow = `${options.repository}/${DEEP}@${ref}`;
   const claims = ClaimsSchema.parse({
     iss: GITHUB_ACTIONS_ISSUER,
-    aud: options.audience,
+    aud: audience,
     sub: `repo:${options.repository}:ref:${ref}`,
     iat: now,
     nbf: now,
@@ -699,7 +754,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
         GOFLAGS: "-mod=readonly -buildvcs=true",
       },
       env: {
-        DISPATCH_RESULTS_OIDC_AUDIENCE: options.audience,
+        ...audienceEnvironment(options.audience),
         DISPATCH_GITHUB_API_BASE: github.url,
         DISPATCH_APP_CLIENT_ID: "Iv1.probefixture",
         DISPATCH_APP_PEM_B64: String(appKey),
@@ -708,6 +763,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     });
     const candidate = stack;
     releases.push(() => candidate.stop());
+    const audience = proofAudience(options.audience, stack.url);
     // The build must not change either source tree. A cached binary from another checkout is never selected.
     await Promise.all([
       confirmCheckout(options.candidateCheckout, options.candidateCommit, stopped.signal),
@@ -731,11 +787,11 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     });
     receipt.stage = "job identity";
     const identity = await (options.localForged
-      ? localForgedClaims(options, stopped.signal)
-      : runnerToken(options.audience, stopped.signal));
+      ? localForgedClaims(options, audience, stopped.signal)
+      : runnerToken(audience, stopped.signal));
     const { claims } = identity;
     checkRunId = claims.check_run_id;
-    receipt.claims = claimChecks(options, claims);
+    receipt.claims = claimChecks(options, claims, audience);
     receipt.commits.reporting = claims.sha;
     receipt.commits.workflow = claims.workflow_sha;
     receipt.commits.job_workflow = claims.job_workflow_sha;

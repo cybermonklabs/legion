@@ -83,8 +83,8 @@ func passingJudgement() judgement {
 			Locks: []observedLock{grantedLock("things", "AccessExclusiveLock", 100*time.Millisecond)},
 		}},
 		Probes: []probeResult{
-			{Run: "unheld things", Relation: "things", Kind: "reader", Trigger: "granted", LockTimeout: 2 * time.Second, Took: 100 * time.Millisecond},
-			{Run: "unheld things", Relation: "things", Kind: "writer", Trigger: "granted", LockTimeout: writeBound, Took: 100 * time.Millisecond},
+			{Run: "unheld things", Relation: "things", Kind: holdRead, Trigger: "granted", LockTimeout: 2 * time.Second, Took: 100 * time.Millisecond},
+			{Run: "unheld things", Relation: "things", Kind: holdWrite, Trigger: "granted", LockTimeout: writeBound, Took: 100 * time.Millisecond},
 		},
 	}
 }

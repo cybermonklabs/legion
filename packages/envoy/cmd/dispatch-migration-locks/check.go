@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing/fstest"
 	"time"
 
@@ -17,10 +18,13 @@ import (
 )
 
 // proofIndexBuildTimeout is the per-invocation bound of a concurrent build or drop's retry proof
-// alone: one second, so three attempts under a held writer take seconds, not production's three
-// five-minute waits. The proof shows the attempts, the failed exit and the restart; it does not
-// measure the production bound, which every safety run keeps.
+// alone: one second per lock wait, so the unchanged production retry budget can hold at least three
+// distinct attempts. The proof uses the real clock and does not measure production's five-minute
+// lock wait, which every safety run keeps.
 const proofIndexBuildTimeout = time.Second
+
+// maxConcurrentRuns bounds the independent holder and unheld runs on their own database copies.
+const maxConcurrentRuns = 6
 
 // checker is one check of a change: its inputs, the server its databases live on and its output.
 type checker struct {
@@ -35,8 +39,6 @@ type checker struct {
 	server        *server
 	release       releaseSource
 	scratch       string
-	children      int
-	clones        int
 }
 
 // migrationResult is one added migration's judgement, with what its verdicts read.
@@ -188,8 +190,7 @@ func (c *checker) buildBase(ctx context.Context, base string, set fstest.MapFS, 
 
 // applyOnce runs one fresh apply child of set on database, with no observer, to its exit.
 func (c *checker) applyOnce(ctx context.Context, database, set, label string) (childRun, error) {
-	c.children++
-	ch, err := c.startChild(ctx, label, database, fmt.Sprintf("%s_a%d", c.server.prefix, c.children), set, 0)
+	ch, err := c.startChild(ctx, label, database, c.server.nextName("a"), set, 0)
 	if err != nil {
 		return childRun{}, err
 	}
@@ -338,11 +339,30 @@ func (c *checker) runAll(ctx context.Context, t *target, statements []pgmigrate.
 	if t.Migration.NonTransactional {
 		policy = releaseAfterObserved
 	}
-	for _, kept := range result.Selection.Kept {
-		record(c.run(ctx, t, runOptions{Kind: "holder", Relation: kept.Info, Holders: []string{holdRead, holdWrite}, Probes: true, Policy: policy}))
-		record(c.run(ctx, t, runOptions{Kind: "unheld", Relation: kept.Info, Probes: true}))
+	keptRuns := make([]runResult, 2*len(result.Selection.Kept))
+	semaphore := make(chan struct{}, maxConcurrentRuns)
+	var wg sync.WaitGroup
+	for i, kept := range result.Selection.Kept {
+		for k, options := range [2]runOptions{
+			{Kind: "holder", Relation: kept.Info, Holders: []string{holdRead, holdWrite}, Probes: true, Policy: policy},
+			{Kind: "unheld", Relation: kept.Info, Probes: true},
+		} {
+			semaphore <- struct{}{}
+			wg.Add(1)
+			go func(idx int, options runOptions) {
+				defer wg.Done()
+				defer func() { <-semaphore }()
+				keptRuns[idx] = c.run(ctx, t, options)
+			}(2*i+k, options)
+		}
 	}
-	if proof, note := c.retryProof(ctx, t, result); proof != nil {
+	wg.Wait()
+	for _, r := range keptRuns {
+		record(r)
+	}
+	if proven := slices.IndexFunc(keptRuns, func(r runResult) bool { return r.Retried }); proven >= 0 {
+		j.Evidence = append(j.Evidence, fmt.Sprintf("retry proof: %s (the holders kept through every attempt; a fresh child on the same database ran the migration's SQL and committed once they were released)", keptRuns[proven].Options.label()))
+	} else if proof, note := c.retryProof(ctx, t, result); proof != nil {
 		record(*proof)
 	} else {
 		j.Evidence = append(j.Evidence, note)
@@ -364,8 +384,9 @@ func (c *checker) runAll(ctx context.Context, t *target, statements []pgmigrate.
 }
 
 // retryProof proves the runner's bounded retry once for the migration, with a session still holding
-// a lock: three attempts, a failed exit, no partial row, and a fresh process on the same database
-// running the migration's SQL and committing its version once the lock is released. A concurrent
+// a lock: at least three distinct target attempts through the production budget's terminal refusal,
+// a failed exit, no partial row, and a fresh process on the same database running the migration's
+// SQL and committing its version once the lock is released. A concurrent
 // build or existing concurrent drop always has its own proof, under a one-second index build
 // bound, holding a writer on its table. An absent index keeps the statement's other effects: a
 // holder blocks their SQL on an existing touched relation instead (retryBlocker). A transactional
@@ -421,11 +442,6 @@ func (c *checker) retryProof(ctx context.Context, t *target, result migrationRes
 		proof.Notes = append(proof.Notes, fmt.Sprintf("retry proof %s: safety_index_timeout=%s proof_index_timeout=%s (the proof's alone; every safety run keeps production's bound, and this does not measure it)",
 			table.Name, pgmigrate.IndexBuildLockTimeout, proofIndexBuildTimeout))
 		return &proof, ""
-	}
-	for _, r := range result.Runs {
-		if r.Retried {
-			return nil, fmt.Sprintf("retry proof: %s (the holders kept through every attempt; a fresh child on the same database ran the migration's SQL and committed once they were released)", r.Options.label())
-		}
 	}
 	if index, ok := renamedIndex(t, result.Runs); ok {
 		proof := c.run(ctx, t, runOptions{Kind: "lock proof", Relation: index, Holders: []string{holdCatalogRow}, ExpectRetries: true, ExpectPhase: phaseSQL})
@@ -539,14 +555,26 @@ func runLines(r runResult) []string {
 		if child.IndexBuildTimeout != 0 {
 			line += fmt.Sprintf(", index build timeout %s", child.IndexBuildTimeout)
 		}
-		line += fmt.Sprintf(") exited %d", child.Exit)
+		line += fmt.Sprintf(") exited %d; elapsed wall time %s", child.Exit, child.Elapsed.Round(time.Millisecond))
+		if child.Interrupted != "" {
+			line += "; interrupted: " + child.Interrupted
+		}
 		lines = append(lines, line)
 		for _, a := range child.Attempts {
 			phase := ""
 			if a.Key == "migration" {
 				phase = " in its " + a.Phase + " phase"
 			}
-			lines = append(lines, fmt.Sprintf("run %s: attempt %d of %d of %s %s timed out%s (the runner's log names lock_timeout %s)", r.Options.label(), a.Attempt, pgmigrate.LockTimeoutAttempts, a.Key, a.Name, phase, a.LockTimeout))
+			if a.Message == retryOvershootMessage {
+				lines = append(lines, fmt.Sprintf("run %s: pause after attempt %d of %s %s exceeded retry budget (not a new attempt; the runner's log names lock_timeout %s); spent %s, remaining %s of retry budget %s; runner reason: %s",
+					r.Options.label(), a.Attempt, a.Key, a.Name, a.LockTimeout, a.Spent, max(time.Duration(0), a.Budget-a.Spent), a.Budget, a.Message))
+			} else {
+				lines = append(lines, fmt.Sprintf("run %s: attempt %d of %s %s timed out%s (the runner's log names lock_timeout %s); spent %s, remaining %s of retry budget %s; runner reason: %s",
+					r.Options.label(), a.Attempt, a.Key, a.Name, phase, a.LockTimeout, a.Spent, max(time.Duration(0), a.Budget-a.Spent), a.Budget, a.Message))
+			}
+		}
+		if child.Error != "" {
+			lines = append(lines, fmt.Sprintf("run %s: child %s final error: %s", r.Options.label(), child.Label, child.Error))
 		}
 	}
 	lines = append(lines, fmt.Sprintf("run %s: %d observations, %d transactions, %d probes", r.Options.label(), r.Polls, len(r.Transactions), len(r.Probes)))

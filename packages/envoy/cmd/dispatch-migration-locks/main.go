@@ -35,11 +35,12 @@
 // Each existing relation the migration touches and the release's code reaches gets a holder run, a
 // READ COMMITTED reader holding ACCESS SHARE and writer holding ROW EXCLUSIVE before the migration
 // starts, and an unheld run, each in a fresh apply child. With a session holding a lock through
-// every attempt, the check also proves the runner's three bounded attempts, naming the phase each
-// timed out in (the runner's first lock, before any of the migration's SQL is sent; the
-// migration's SQL; a concurrent build; or a concurrent drop) and its effective bound, its failed
-// exit, no partial row, and a fresh process running the migration's SQL and committing it on the
-// same database once the lock is released.
+// every attempt, the check also proves at least three distinct target attempts and every further
+// attempt the shared production retry budget allows, through the runner's terminal budget refusal.
+// It names each attempt's phase (the runner's first lock, before any migration SQL is sent; the
+// migration's SQL; a concurrent build; or a concurrent drop), effective bound, spent and remaining
+// budget, elapsed wall time, failed exit, and no partial row, then requires a fresh ordinary process
+// to run the migration's SQL and commit it on that same database after holder release.
 // It reads nothing of any production deployment: production can lag the base, drift from it or
 // serve another build, which stay the rollout's checks.
 //
