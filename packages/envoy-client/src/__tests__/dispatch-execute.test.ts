@@ -19911,12 +19911,20 @@ describe("executeDispatchTool", () => {
         ref: `dispatch://DSP-50/comment/${theirComment}`,
       },
     } satisfies Record<string, FixtureNode>;
+    type EdgeIn = {
+      kind: string;
+      direction: string;
+      node: FixtureNode;
+      excerpt: { readonly block_id?: string; readonly text: string };
+      created_at: string;
+      source_seq: null;
+    };
     const edgeIn = (
       kind: string,
       node: FixtureNode,
       excerpt: { readonly block_id?: string; readonly text: string },
       at: string
-    ) => ({ kind, direction: "in", node, excerpt, created_at: at, source_seq: null });
+    ): EdgeIn => ({ kind, direction: "in", node, excerpt, created_at: at, source_seq: null });
 
     // The edges into the issue node, as `GET /api/v1/references?to=dispatch://DSP-42` answers
     // them, each beside its line as the read prints an edge (`edgeLine`): two documents that
@@ -20014,11 +20022,14 @@ describe("executeDispatchTool", () => {
     ];
 
     /** `dispatch read --issue DSP-42` against a Dispatch whose references route gives
-     *  `references`, and whose graph read of the issue node lists `edgesInto` into it and its
-     *  `child_of` to its parent out of it: the paths it requested, and the read from
-     *  `References:` to its end. */
-    async function readIssue(references: () => Response, edgesInto: readonly unknown[] = edgesIn) {
+     *  `references`, and whose graph read of the issue node lists `edgesInto` into it, those of
+     *  the kinds its `kind` names where it names any, as the server keeps them, and its
+     *  `child_of` to its parent out of it: the paths it requested, the `kind` of each graph read
+     *  into the issue node ("" for none: every edge), and the read from `References:` to its
+     *  end. */
+    async function readIssue(references: () => Response, edgesInto: readonly EdgeIn[] = edgesIn) {
       const requests: string[] = [];
+      const graphIn: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         requests.push(target.pathname);
@@ -20089,7 +20100,13 @@ describe("executeDispatchTool", () => {
         }
         if (target.pathname === "/api/v1/references") {
           if (target.searchParams.get("to") === "dispatch://DSP-42") {
-            return response({ node: issueNode, edges: edgesInto });
+            const kinds = target.searchParams.get("kind");
+            graphIn.push(kinds ?? "");
+            const asked = kinds?.split(",");
+            const edges = edgesInto.filter(
+              (edge) => asked === undefined || asked.includes(edge.kind)
+            );
+            return response({ node: issueNode, edges });
           }
           if (target.searchParams.get("from") === "dispatch://DSP-42") {
             return response({
@@ -20121,6 +20138,7 @@ describe("executeDispatchTool", () => {
       });
       return {
         requests,
+        graphIn,
         sections: result.text.slice(result.text.indexOf("\nReferences:\n") + 1),
       };
     }
@@ -20131,7 +20149,9 @@ describe("executeDispatchTool", () => {
     // issue, prints once, under `References:`. `Referenced by:` prints no edge whose source is the
     // issue's own content (its spec's mention, its documents' `attached_to`), and no mention the
     // rows of `linked_from` already name. A one-hop read reaches no 8th hop, so no line says one
-    // was cut, though the answer says `truncated`.
+    // was cut, though the answer says `truncated`. The graph read into the issue node asks for the
+    // two structural kinds alone, the only edges in that it prints beside `linked_from`: every edge
+    // in would have the server read and name each block that mentions the issue, to be dropped.
     test("prints each node the issue links to under References and each node that links to it under Referenced by, each once", async () => {
       const answer: ReferencesAnswer = {
         members: [
@@ -20144,7 +20164,7 @@ describe("executeDispatchTool", () => {
         linked_from: linkedFrom,
       };
 
-      const { sections } = await readIssue(() => response(answer));
+      const { graphIn, sections } = await readIssue(() => response(answer));
 
       expect(sections).toBe(
         [
@@ -20162,6 +20182,7 @@ describe("executeDispatchTool", () => {
           ...linksSection,
         ].join("\n")
       );
+      expect(graphIn).toEqual(["child_of,blocked_by"]);
     });
 
     // The answer's type lets either list be null, which this build never writes: a null reads as a
@@ -20275,7 +20296,8 @@ describe("executeDispatchTool", () => {
 
     // A Dispatch from before the change answers `members` and `truncated` alone. The read prints
     // what it printed before (spec R3): each member with its depth, the line that says the walk
-    // was cut, and every edge of the graph read into the issue node, its own content's among them.
+    // was cut, and every edge of the graph read into the issue node, its own content's among them,
+    // which it reads whole once the answer shows it needs them.
     test("prints an answer without links as before: members with their depth, the cut walk's line and every edge in", async () => {
       const answer: ReferencesAnswer = {
         members: [
@@ -20285,7 +20307,7 @@ describe("executeDispatchTool", () => {
         truncated: true,
       };
 
-      const { sections } = await readIssue(() => response(answer));
+      const { graphIn, sections } = await readIssue(() => response(answer));
 
       expect(sections).toBe(
         [
@@ -20299,20 +20321,22 @@ describe("executeDispatchTool", () => {
           ...linksSection,
         ].join("\n")
       );
+      expect(graphIn).toEqual(["child_of,blocked_by", ""]);
     });
 
     // A references read cut at the server's 2 s bound answers 503 REFERENCES_TIMEOUT. The issue
     // read still answers: `References:` names the refusal in one line, and `Referenced by:`
     // prints the graph read's edges into the issue node as before, or says none (spec R2 and R4,
-    // plan D16). The client asks the route once: asking again would load the database again.
-    const refusedCases: [string, readonly unknown[], readonly string[]][] = [
+    // plan D16), read whole once the refusal shows it needs them. The client asks the route
+    // once: asking again would load the database again.
+    const refusedCases: [string, readonly EdgeIn[], readonly string[]][] = [
       ["edges into the issue", edgesIn, edgesInLines],
       ["no edge into the issue", [], ["- none"]],
     ];
     test.each(refusedCases)(
       "after a refused references read prints the refusal and Referenced by from the graph read (%s), asking the route once",
       async (_case, edgesInto, referencedBy) => {
-        const { requests, sections } = await readIssue(
+        const { graphIn, requests, sections } = await readIssue(
           () => response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503),
           edgesInto
         );
@@ -20330,6 +20354,7 @@ describe("executeDispatchTool", () => {
         expect(requests.filter((path) => path === "/api/v1/issues/DSP-42/references")).toEqual([
           "/api/v1/issues/DSP-42/references",
         ]);
+        expect(graphIn).toEqual(["child_of,blocked_by", ""]);
       }
     );
   });

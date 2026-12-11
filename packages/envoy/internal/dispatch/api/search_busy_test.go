@@ -179,7 +179,7 @@ func requireEmbedded(t *testing.T, e *heldSearchEmbedder, what, words string) {
 // (meaningSlotWaitBound), no embedding, and the status wantStatus.
 func requireKeywordBusyRecord(t *testing.T, srv *server, database *store.Store, what, id, wantStatus string) {
 	t.Helper()
-	srv.detached.wait()
+	srv.detached.Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", id)
 	if record.Shape != searchShapeKeywordBusy || record.Status != wantStatus || record.FallbackReason != nil ||
 		record.Embedder != nil || record.EmbedUS != nil {
@@ -257,7 +257,7 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 		t.Errorf("a keyword-only search answered degraded %q, want none: it asked for the words alone", answer.Degraded)
 	}
 	// It took no slot, which its record's steps show rather than how long it took.
-	srv.detached.wait()
+	srv.detached.Wait()
 	if record := oneSearchRecord(t, database, "id = $1::uuid", keywordsOnlyID); record.Shape != searchShapeKeyword ||
 		slices.Contains(searchStepNames(record.Steps), searchStepMeaningSlot) {
 		t.Errorf("the keyword-only search's record has shape %q and steps %v, want shape %q and no %s step: it takes no meaning slot",
@@ -309,7 +309,7 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 		response := serveSearch(handler, searchAs(path+"?q=astrolabe", "alice", ""))
 		requireBusy(t, path, response)
 		requireNoEmbedding(t, e, path, "astrolabe")
-		srv.detached.wait()
+		srv.detached.Wait()
 		record := oneSearchRecord(t, database, "words = 'astrolabe' and source = $1", path)
 		requireKeywordBusyRecord(t, srv, database, path, record.ID, searchOutcomeFailed)
 	}
@@ -359,7 +359,7 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	if answer := decodeBody[displaymodel.SearchResponse](t, response); answer.Degraded != "" {
 		t.Errorf("the search that took a freed slot answered degraded %q, want a meaning search", answer.Degraded)
 	}
-	srv.detached.wait()
+	srv.detached.Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", id)
 	names := searchStepNames(record.Steps)
 	slot, embed := slices.Index(names, searchStepMeaningSlot), slices.Index(names, searchStepEmbed)

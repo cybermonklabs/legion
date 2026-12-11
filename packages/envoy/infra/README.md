@@ -1431,7 +1431,7 @@ An `envoyImage` whose `envoy-dispatch` predates the two settings ignores them, a
 It renders `DISPATCH_TRUSTED_PROXY_RANGES` on the app's container, the entries comma-joined in the order given, in every mode that runs the app, after `DISPATCH_SERVER_URL`, the two address lists, `DISPATCH_OUTSIDE_ORIGIN` and `DISPATCH_SIGNIN_PASSKEY` where those render.
 For a request whose connection comes from inside a listed range, Dispatch takes the client address that the proxy appended, the second entry from the right of the one `X-Forwarded-For` line, and an IPv6 client by its /64.
 That address keys the broker token's introspection limit and is the `address` of the request's log line.
-A request from such a proxy whose header the proxy could not have written is answered `400 FORWARDED_FOR_INVALID` (`packages/envoy/cmd/dispatch/README.md`, `DISPATCH_TRUSTED_PROXY_RANGES`).
+A request from such a proxy whose header the proxy could not have written is answered `400 FORWARDED_FOR_INVALID` (see [`DISPATCH_TRUSTED_PROXY_RANGES`](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/#dispatch_trusted_proxy_ranges)).
 Every other connection keeps the rightmost entry.
 Each entry is a CIDR written as the network it names (`10.0.0.0/8`, not `10.0.0.1/8`), with a prefix longer than `/0`, as Dispatch refuses to start on any other.
 An IPv4-mapped IPv6 prefix (`::ffff:10.129.0.0/119`) is refused too: Dispatch reads each peer's address as the IPv4 address it holds, so no peer is ever inside one; write it as an IPv4 prefix.
@@ -1442,7 +1442,7 @@ An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `conversationFrameOrigins`, unset by default, lists the sites that may frame an issue's conversation page (`/issues/<key>/conversation`), such as a dashboard that shows that page in a panel.
 It renders `DISPATCH_CONVERSATION_FRAME_ORIGINS` on the app's container, the entries comma-joined in the order given with one trailing slash trimmed, in every mode that runs the app, right after `DISPATCH_TRUSTED_PROXY_RANGES`, or after the last of Dispatch's address settings where no range renders.
-That page then answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`, and every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the input holds (`packages/envoy/cmd/dispatch/README.md`, `DISPATCH_CONVERSATION_FRAME_ORIGINS`).
+That page then answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`, and every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the input holds (the `DISPATCH_CONVERSATION_FRAME_ORIGINS` row of `packages/envoy/cmd/dispatch/settings_server.go`).
 Each entry is an `https` origin written as a browser writes it, on a host of none of Dispatch's own addresses (the canonical address, the front door's name, `servedOrigins` and `formerOrigins`, compared by name at any port), as Dispatch refuses to start on any other.
 Each refusal names `conversationFrameOrigins` and the entry's index, and `clusterOnly` refuses the input.
 Unset, it renders nothing, and the conversation page carries no frame protection, as before the input existed.
@@ -4246,6 +4246,67 @@ the one output format. The listener's first filter, for a listener named `exampl
 }
 ```
 
+## `envoy-infra topology`
+
+`envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
+existing stores with their declared settings.
+The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
+`envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`.
+The revisions stream uses interest retention, file storage, three replicas and discard new.
+It has no age limit: its byte limit is a capacity budget, not an expiry.
+Its durable must exist before publication starts, because interest retention keeps no revision
+when no consumer wants it.
+
+```sh
+envoy-infra topology apply --servers nats://hub.internal.example:4222 \
+  --token-file /var/run/secrets/topology/token --admit-wait 15m
+envoy-infra topology check --servers nats://hub.internal.example:4222 \
+  --token-file /var/run/secrets/topology/token
+```
+
+The token identifies a service listed as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
+The broker must know the `topology` kind before it can admit the Job.
+On a hub without an auth callout, replace `--token-file` with `--seed-file <path>` and give the
+seeded user a copy of `natsgrant.Topology()` as its permissions.
+Exactly one credential flag is required.
+Both commands use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
+
+`check` reads the configuration of each declared stream and of the durable as nats-server returns it, and compares every key of it.
+A key the table declares differs from its declared value.
+Any other key differs where the hub holds a value other than the one nats-server gives a create that omits it.
+The only keys it skips are the metadata keys that start `_nats.`, which the server sets itself.
+`check` sends no create, update or delete and prints one line per difference, naming the key by its JSON name (`max_bytes`, `allow_msg_ttl`, `metadata.<key>`).
+A source, mirror, republish or subject transform is a difference, and so is a key that `check` has no rule for.
+
+`apply` prints one line per item it creates and per key it changes.
+It moves each differing key to its declared value, or to the server's default where the table declares none, and keeps every other key as the hub holds it.
+It changes nothing when the hub matches the table and never deletes a store or consumer.
+It refuses to lower a byte limit, message limit, bucket history, age, replica count or a consumer's limit of unacknowledged deliveries.
+An unlimited byte, message or age limit counts as greater than a finite one.
+It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
+It prints each refusal on its own line and exits 1.
+
+Both commands read `ENVOY_CONSUMER_NAMES` once.
+Unset or `fixed` selects fixed names: `apply` creates the declared durable when absent.
+With `fresh`, Dispatch creates its durable under a fresh name and records that selection.
+The topology command creates no consumer in that mode.
+`check` still compares an existing fixed-name durable.
+When it is absent, `check` prints one line saying it is owed to its fresh-mode creator, Dispatch,
+without counting it as a difference.
+Publication must wait for Dispatch's durable in this mode.
+Any other setting value is a usage error.
+A value containing an nkey seed is refused without printing the value.
+
+`--admit-wait <duration>` defaults to `0`.
+On an authorization refusal, the command logs the refusal and its time.
+With a positive wait, it retries every 10 seconds until admission or the wait expires.
+At the bound it exits with the last refusal.
+Any other connection error ends the command immediately, and cancellation ends an admission wait.
+Exit `0` means apply succeeded or check found no difference.
+Exit `1` means drift, a refused change, a failed request or failed admission.
+Exit `2` means a usage error, including both credential flags, neither credential flag or an
+invalid consumer-name mode.
+
 ## The listener's sender limit
 
 Each component that runs a listener takes two optional inputs, `senderMessagesPerMinute` and
@@ -5604,14 +5665,17 @@ client on the server gets, other listeners' durable push deliveries included. Th
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
 
-Six grants have no static set, since no hub renders a user for them: the auth service alone
-answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread`,
-`stepdown`, `ossv-find` and `ossv-find-consumers`. The first two are each listed once, as
-`operator/-/*=<account>` and `probe/-/*=<account>`, `jsread` once for each account the
-deployment's Legion pods run under, as `jsread/-/*=<account>`, `stepdown` once for each account
-the operator's step-down command runs under, as `stepdown/-/*=<account>`, and `ossv-find` and
-`ossv-find-consumers` each for the one account of the OSS Verify find-index runner and of the Job
-that makes its consumer, as `ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>`.
+Seven grants have no static set on a hub with the auth callout, since no such hub renders a user
+for them: the auth service alone answers them, to the `BROKER_NATS_SERVICES` entries of kinds
+`operator`, `probe`, `jsread`, `stepdown`, `ossv-find`, `ossv-find-consumers` and `topology`. The
+first two are each listed once, as `operator/-/*=<account>` and `probe/-/*=<account>`, `jsread`
+once for each account the deployment's Legion pods run under, as `jsread/-/*=<account>`,
+`stepdown` once for each account the operator's step-down command runs under, as
+`stepdown/-/*=<account>`, `ossv-find` and `ossv-find-consumers` each for the one account of the
+OSS Verify find-index runner and of the Job that makes its consumer, as `ossv-find/-/*=<account>`
+and `ossv-find-consumers/-/*=<account>`, and `topology` once for each account of the provisioning
+Job that runs `envoy-infra topology apply`, as `topology/-/*=<account>`; that account holds no
+other entry for the user `service`, so the Job runs under an account of its own.
 A client asks for a `stepdown` entry with the CONNECT user
 `stepdown` (`natscred.StepDownUser`, which `natscred.StepDown` presents) and for an entry of every
 other kind with the user `service`, so one account may be named in a `stepdown` entry and in one
@@ -5763,6 +5827,34 @@ a list of projects at its start, naming the entry. One account is named in one o
 both are asked for by the user `service`, and two entries of one account for that user are
 refused at the broker's start, naming both. A broker older than this release refuses to start on
 either entry, as an entry of an unknown kind.
+
+`natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
+checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
+below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
+`envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`. Its lists are built from that
+table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
+publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
+`$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
+by the stream's exact name; and for each declared consumer,
+`$JS.API.CONSUMER.INFO.<stream>.<durable>`, `$JS.API.CONSUMER.CREATE.<stream>.<durable>` and
+`$JS.API.CONSUMER.CREATE.<stream>.<durable>.>`, the last because nats.go sends the create of a
+consumer with one filter subject on the subject that ends in that filter. It subscribes its own
+inbox prefix alone, `_INBOX_envoy._topology.>` (`natsgrant.TopologyInbox`, under the reply root),
+so the commands connect with that prefix, never `_INBOX.>`; it has no deny list. It names no
+wildcard over a stream or a consumer and nothing of `ENVOY_NOTIFICATIONS`, and it holds no pull,
+no acknowledgement, no delete of a stream or a consumer, no stored-message get and no direct get.
+What its names do not hold back: a stream create or update carries a configuration of the caller's
+choosing, whose source or republish can read any stream of the account (`released`, above), and a
+consumer create carries one too, so while `dispatch-ci-revisions` is absent a holder can create it
+as a push consumer that delivers each revision to a subject of its choosing. NATS checks no
+request's body, so only the provisioning Job's service account holds the kind, and its token
+reaches no serving process; on a hub with no auth callout the same reach is a static user's
+long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every grant that holds
+a JetStream API request, it can have the server publish a JetStream answer on a reply subject of
+its choosing (`released`, above). The table holds every project's revisions, so the grant cannot
+be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
+one with a machine id or with `-` at its start, naming the entry. A broker older than this release
+refuses to start on a `topology` entry, as an entry of an unknown kind.
 
 **The operator's clocks.** Every `envoy-infra hold` command signs the row it writes with its own
 machine's clock, and the broker refuses a row signed more than five minutes

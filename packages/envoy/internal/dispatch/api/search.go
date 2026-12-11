@@ -41,6 +41,7 @@ import (
 )
 
 const (
+	searchMinLimit     = 1
 	searchDefaultLimit = 20
 	searchMaxLimit     = 50
 	// searchFusionK is the fusion constant: a row's legs contribute their own weighted scores,
@@ -1070,9 +1071,11 @@ func (s *server) searchFallbackAllowance() time.Duration {
 	return cmp.Or(s.searchFallbackBudget, searchTimeoutFallbackBudget)
 }
 
+const searchClientConnectionCheckInterval = time.Second
+
 // searchClientConnectionCheck is the connection check both scans set (searchMeaningScan says
 // what it is for).
-const searchClientConnectionCheck = `set local client_connection_check_interval = '1s'`
+var searchClientConnectionCheck = `set local client_connection_check_interval = '` + searchClientConnectionCheckInterval.String() + `'`
 
 // searchStatementEnded reports whether err is Postgres ending a search statement itself - a
 // meaning statement, or the keyword one - rather than answering it: SQLSTATE 57014,
@@ -1967,9 +1970,9 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	}
 
 	limit := searchDefaultLimit
-	if parsed, present, valid := parseQueryInt(query, "limit", 1, searchMaxLimit); present {
+	if parsed, present, valid := parseQueryInt(query, "limit", searchMinLimit, searchMaxLimit); present {
 		if !valid {
-			writeError(w, r, apicode.InvalidLimit, "limit must be an integer from 1 to 50")
+			writeError(w, r, apicode.InvalidLimit, fmt.Sprintf("limit must be an integer from %d to %d", searchMinLimit, searchMaxLimit))
 			return
 		}
 		limit = parsed

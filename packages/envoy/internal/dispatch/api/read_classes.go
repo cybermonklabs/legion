@@ -180,13 +180,15 @@ func asOfAbsentDescription(name string) string {
 		" header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null."
 }
 
-// asOfCallerDescription is what GET /api/v1/whoami (asOfCaller) says of as_of and of a read-only
-// token that carries a cut (asOfGate, refuseLimitedToken).
+// asOfCallerDescription is what the two reads of kind asOfCaller say of as_of and of a
+// read-only token that carries a cut (asOfGate, refuseLimitedToken).
 const asOfCallerDescription = "This route describes the caller now and keeps no history. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +
 	"It answers a read-only token that carries a cut, and its cut member names that cut. " +
 	"A route that answers as_of answers such a token as of its cut. " +
-	"Every other read of the read class, and GET /ws/live, refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + "."
+	"GET /api/v1/whoami and GET /api/v2/me both report the caller's current identity for this token. " +
+	"Other GET routes that do not write or serve history refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + ". " +
+	"GET /ws/live also returns that refusal."
 
 // asOfNoHistoryDescription is what a read (readWritesNothing) that holds no history
 // (asOfNoHistory) says of as_of and of a read-only token that carries a cut (asOfGate,

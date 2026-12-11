@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -48,7 +49,8 @@ type Store struct {
 	// retry budget and attempt cut across its steps. Timeout bounds transactional lock waits,
 	// closeAndDrop and the search index watch's pool wait; IndexBuildTimeout bounds concurrent
 	// index build and drop lock waits. RetryBudget bounds time spent in timed-out attempts and
-	// pauses. Clock drives the runner's timers, watch, diagnosis and build settings restore, the
+	// pauses. Deadline bounds holder diagnosis and the restore of build or drop session settings.
+	// Clock drives the runner's timers, watch, diagnosis and build settings restore, the
 	// advisory-key polling, the search index watch's pool wait and the fill timers. closeAndDrop
 	// instead uses the wall clock. A store returned by Open uses pgmigrate's zero Locking:
 	// LockTimeout, IndexBuildLockTimeout, retries within LockTimeoutRetryBudget and the real clock.
@@ -490,17 +492,21 @@ const (
 	KeyPollMaxPause   = time.Second
 )
 
+// migrationLockBackoff is the shared schedule for both advisory-key polls.
+var migrationLockBackoff = retry.Backoff{Base: KeyPollFirstPause, Cap: KeyPollMaxPause}
+
 // NextKeyPollPause is the pause after pause in a poll for a session-level advisory key: twice
-// pause, and at most KeyPollMaxPause.
-func NextKeyPollPause(pause time.Duration) time.Duration { return min(2*pause, KeyPollMaxPause) }
+// pause, at most KeyPollMaxPause, or KeyPollFirstPause when pause is not positive.
+func NextKeyPollPause(pause time.Duration) time.Duration { return migrationLockBackoff.Next(pause) }
 
 // lockMigrations takes migrationLockKey on conn, session-level, by polling: one
 // pg_try_advisory_lock statement, and, while another runner holds the key, a sleep on the store's
-// clock (clk) with nothing open on the connection before the next try. The wait is unbounded, as
-// a boot's wait for a migration it must not run twice has to be; it ends when the key is granted
-// or when ctx does, and a boot that waits at all says so in the log, because a silent unbounded
-// wait tells an operator nothing. The span the log gives is read on the wall clock: it is the
-// boot's own, for an operator, and no test reads it.
+// clock (clk) with nothing open on the connection before the next try, the pause doubling from
+// the first to the longest (migrationLockBackoff). The wait is unbounded, as a boot's wait for a
+// migration it must not run twice has to be; it ends when the key is granted or when ctx does,
+// and a boot that waits at all says so in the log, because a silent unbounded wait tells an
+// operator nothing. The span the log gives is read on the wall clock: it is the boot's own, for an
+// operator, and no test reads it.
 //
 // The try goes with pgx.QueryExecModeExec, one round trip with no named statement: the reset
 // that ends each locked transaction (unlockMigrations, pgmigrate.ResetSession) empties the pooled
@@ -518,7 +524,7 @@ func NextKeyPollPause(pause time.Duration) time.Duration { return min(2*pause, K
 // holder's build sees it out at once.
 func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	started := time.Now()
-	pause := KeyPollFirstPause
+	pause := migrationLockBackoff.Next(0)
 	waited := false
 	for {
 		var granted bool
@@ -537,12 +543,10 @@ func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 			slog.Info("dispatch: another runner holds the migration advisory lock; waiting for it",
 				"key", migrationLockKey)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-s.clk().After(pause):
+		if err := s.clk().Sleep(ctx, pause); err != nil {
+			return err
 		}
-		pause = NextKeyPollPause(pause)
+		pause = migrationLockBackoff.Next(pause)
 	}
 }
 

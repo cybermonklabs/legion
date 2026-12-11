@@ -130,10 +130,10 @@ function positiveWholeNumber(text: string): number | undefined {
  *  If an installation's postgresql.conf.sample lacks this preload, its server may start, but
  *  Dispatch's migrations fail. */
 const settings = [
-  // pg_textsearch's segment compression, off as production's Cloud SQL flag sets it and as the
-  // images' sample sets it, so a stack started from an installation whose sample lacks it runs the
-  // same: 1.5.1 cannot read a compressed posting block near a segment's end, and an index holding
-  // one refuses every search that reads it until REINDEX (timescale/pg_textsearch#584).
+  // pg_textsearch's segment compression, off as production's Cloud SQL flag sets it. The
+  // harness sets it for every stack even when an image's sample leaves it on: 1.5.1 cannot read
+  // a compressed posting block near a segment's end, and an index holding one refuses every
+  // search that reads it until REINDEX (timescale/pg_textsearch#584).
   "pg_textsearch.compress_segments=off",
   // Crash safety. Nothing here survives the run, so a cluster that dies loses nothing anyone
   // reads: a real database would lose committed transactions (`synchronous_commit`) or the
