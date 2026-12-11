@@ -6,3 +6,5 @@ body: |-
   reconciled. While the active declaration remains, its history, file storage, replica count
   and lack of an age limit are preserved without restoring the removed task-value API.
 time: 2026-12-11T11:19:42Z
+custom:
+  Issue: pr6707
