@@ -37,9 +37,12 @@ import (
 //     answer (noTurn): the agent's silence. A prompt that failed with an answer is charged
 //     nothing, because an agent that answers is live and a live worker is not stopped for prompt
 //     failures: the agent refusing it, before or after its acknowledgement, or running no turn
-//     for it; the shim refusing to adopt the working copy ahead of it; the busy answer of Oh My Pi
-//     or of the Claude Code bridge. So is a prompt lost to the transport or not sent for want of a
-//     connection. Each is re-queued. The sites that handle an answer ask no charge of it, whatever
+//     for it; the shim refusing to adopt the working copy or start it at the issue's branch; the
+//     busy answer of Oh My Pi or of the Claude Code bridge. A refused start counts as an answered
+//     failure (answeredFailure), as a refused adoption does. A prompt lost to the transport, not
+//     sent for want of a connection or an App identity, or held by an unreadable or unwritable
+//     branch-start mark is also uncharged, but counts as no answered failure: none reached the
+//     agent. Each is re-queued. The sites that handle an answer ask no charge of it, whatever
 //     outcome it carries, a refusal with no code among them; which events charge this budget where
 //     it is asked, and the other two, is one policy's (Charges, outcome.go). Reset by a started
 //     turn and by an answer (answeredLive), so a run of charges that stops the claim is one in

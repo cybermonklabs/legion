@@ -2543,10 +2543,8 @@ func (m *Machine) recordBusyTurn(ctx context.Context) error {
 // pinned Oh My Pi counts a session as streaming from a prompt's admission through its turn,
 // pre-turn work such as a memory recall included — so the claim is in a turn this daemon has not
 // seen begin, and sendPending's first guard holds the task for that turn's end rather than
-// sending, adopting or starting again at every trigger. Left ready, the claim was sent the task
-// again at every sweep, hello and fenced acknowledgement, and answered busy each time, about every
-// 2.5 seconds for the length of the turn (dispatch://INFRA-3276 R4). A claim already working is in
-// the turn the stream showed it, and nothing is recorded.
+// sending, adopting or starting again at every trigger. A claim already working is in the turn
+// the stream showed it, and nothing is recorded.
 //
 // The agent's word that comes while an earlier prompt of the task is still outstanding
 // (Machine.outstanding) is recorded the same way. The turn the agent is preparing or running is
@@ -3581,9 +3579,9 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // the wait kept goes with that wait (Machine.waitAnswer), so the wait the re-send arms reads none.
 //
 // A phase task's agent is asked whether it is streaming here, before sendPending's hold of a task
-// that adopts the working copy or starts it at the issue's branch can apply (adoptionHeld). At the
-// pin a session streams from a prompt's admission, so one that says it is has admitted the parked
-// prompt and is in its pre-turn work: the held entry stays outstanding and the claim is recorded
+// that adopts the working copy can apply (adoptionHeld). At the pin a session streams from a
+// prompt's admission, so one that says it is has admitted the parked prompt and is in its pre-turn
+// work: the held entry stays outstanding and the claim is recorded
 // working for that prompt's turn (recordAgentTurn), whose start confirms the task and whose result
 // settles it, and nothing is adopted or started at the branch under it. Otherwise the prompt never
 // arrived, or the agent cannot say: the held entry goes, so no turn that starts while a hold keeps

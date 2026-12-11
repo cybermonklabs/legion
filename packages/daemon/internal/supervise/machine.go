@@ -1191,8 +1191,7 @@ type ClaimView struct {
 	// behind is already rewriting the working copy the issue's roles share. So a reader deciding
 	// who may adopt that working copy, or start it at the issue's branch, counts a send in flight
 	// as a turn (the daemon's claimInTurn, supervise's Deps.IssueInTurn): two roles of one issue
-	// that each read the other as idle would otherwise adopt it at the same moment
-	// (dispatch://INFRA-314).
+	// that each read the other as idle would otherwise adopt it at the same moment.
 	SendInFlight bool
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
