@@ -1855,3 +1855,21 @@ for (const [before, carets, after, items, typed] of [
     });
   }
 }
+
+// `[X]` asks for no task in the editor: it holds `- [X] ` alone on its marker line as the words
+// `[X]`, and its Enter at the end of those words splits the item, the words staying on the first
+// item and the paragraph after the blank line going to the new one. GFM reads the editor's items
+// after the key, and `Zed` typed at the caret joins the paragraph, as difference (3) says.
+for (const at of [5, 6]) {
+  test(`the newline key after an uppercase box alone before a blank line and a paragraph splits the words as the editor does: at ${at}`, () => {
+    const { caret, text } = pressNewline("- [X] \n\n  more", at);
+    expect(gfmItems(text)).toEqual([
+      ["[X]", null, 1, null],
+      ["more", null, 1, null],
+    ]);
+    expect(gfmItems(typeZed(text, caret))).toEqual([
+      ["[X]", null, 1, null],
+      ["Zed\nmore", null, 1, null],
+    ]);
+  });
+}

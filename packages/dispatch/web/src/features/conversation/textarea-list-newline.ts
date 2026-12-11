@@ -768,14 +768,16 @@ function rowsOutsideTables(
  *  the link (`endWordsAt`). A caret in the closing delimiter of a mark that goes on past the line,
  *  as a link whose title or destination does, stands after the mark (`splitMarks`), on the line
  *  it ends on: the split is on that line, so the mark stays whole in the item. On a blank marker
- *  line, nothing after the marker but maybe a task's box, of an item that holds more but no words
- *  on a later line, the line keeps a plain empty item, as at the start of the marker line's words
- *  where the box stood alone, and the new item takes the box as it is: the editor holds a box alone
- *  on its marker line as an empty task, whose Enter leaves the item empty and makes a new task of
- *  what it held. Blank lines and a paragraph after that box stay as they are under it, like any
- *  later block, and the plain empty item goes above the box: Markdown cannot write the editor's
- *  new task, which holds that paragraph after an empty first one, and the box, which GFM reads as
- *  words until words follow it after a space, then reads as that task. Right after a task's box
+ *  line, nothing after the marker but maybe a task's box, `[ ]` or `[x]`, of an item that holds
+ *  more but no words on a later line, the line keeps a plain empty item, as at the start of the
+ *  marker line's words where the box stood alone, and the new item takes the box as it is: the
+ *  editor holds a box alone on its marker line as an empty task, whose Enter leaves the item empty
+ *  and makes a new task of what it held. Blank lines and a paragraph after that box stay as they
+ *  are under it, like any later block, and the plain empty item goes above the box: Markdown cannot
+ *  write the editor's new task, which holds that paragraph after an empty first one, and the box,
+ *  which GFM reads as words until words follow it after a space, then reads as that task. `[X]`
+ *  there asks for no task (`taskFromBox`): GFM and the editor read it as the item's words, which
+ *  the key splits as any others. Right after a task's box
  *  that words follow, as in `[x]Zed`, which GFM reads as words, the editor's Enter makes the item
  *  the task the box asks for, so the key puts in the space after which GFM reads a task's words.
  *  The lines the item reads lazily right after its marker line,
@@ -869,24 +871,34 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     nodes,
     unitEdge(text, nodes, offset, lineEndAt(text, offset))
   );
+  // Where the item's words open on the line after its marker line, past a task's box alone on that
+  // line (`openingWords`).
+  const opening = openingWords(text, found.item, head, original);
+  // `[X]` alone on the marker line where the item's first paragraph ends on that line: GFM reads it
+  // as words there, and so does the editor, whose Enter makes the item a task right after `[ ]` or
+  // `[x]` (`taskFromBox` in the Proof editor) but splits `[X]` as any other words. So the key reads
+  // it as the item's words, on a marker line that is not blank. Before words that open on the next
+  // line, GFM reads it as a checked task's box, as the editor does.
+  const boxWords =
+    head.empty && opening === undefined && /^\[X\]/.test(text.slice(words, head.end));
   // The caret stands on a marker line that holds nothing after the marker but maybe a task's box,
   // of an item that holds more, but no words that open on a later line: where it holds such words,
   // the caret stands at their start (`newlineItem`), and the split is in them, as anywhere else in
   // an item's words.
-  const blankMarkerLine = head.empty && place <= head.end;
+  const blankMarkerLine = head.empty && !boxWords && place <= head.end;
   // A task's box. With words after it, it gives a new item an empty box, one whose words start on
   // a later line too; alone on a blank marker line, it goes on to the new item, and the line left
   // is a plain empty item (`emptied`).
-  const box = (head.empty ? /^\[[ xX]\]([ \t]*)/ : /^\[[ xX]\]([ \t]+)/).exec(
-    text.slice(words, head.end)
-  );
+  const box = boxWords
+    ? null
+    : (head.empty ? /^\[[ xX]\]([ \t]*)/ : /^\[[ xX]\]([ \t]+)/).exec(text.slice(words, head.end));
   const emptyBox = box === null ? "" : `[ ]${box[1] || " "}`;
   // Where the item's words start, after a task's box.
   const boxEnd = words + (box?.[0].length ?? 0);
   // Where a task's box stands alone on its marker line and the words open on the next line
-  // (`openingWords`), a split at their start takes the box with them to the new item, and the line
+  // (`opening`), a split at their start takes the box with them to the new item, and the line
   // left is a plain empty item (`emptied`).
-  const movesBox = box !== null && place === openingWords(text, found.item, head, original);
+  const movesBox = box !== null && place === opening;
   const inner = marks.at(-1);
   const closers = marks
     .map((mark) => mark.close)
