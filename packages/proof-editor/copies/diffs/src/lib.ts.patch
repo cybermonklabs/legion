@@ -124,7 +124,6 @@
 +import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 +import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 +import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
-+import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 +import remarkParse from "remark-parse";
 +import { unified } from "unified";
 +import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
@@ -216,6 +215,7 @@
 +  type ProsemirrorMapping,
 +  readThePage,
 +} from "./progressive-build";
++import { proofMarkHandler } from "./proof-mark-writer";
 +import { recordMarkHistoryPlugin } from "./record-mark-history";
 +import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 +import {
@@ -931,7 +931,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +890,115 @@ export async function createProofEditor(
+@@ -304,49 +890,116 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1004,6 +1004,7 @@
 +          // Text and the delimiter-run marks write a character beside a run that would keep it
 +          // from opening or closing as a character reference (./inline-attention.ts).
 +          ...liveInlineHandlers,
++          // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
            proofMark: proofMarkHandler,
            dispatchMark: dispatchMarkHandler,
 +          // A hard break keeps its line ending before inline HTML, and after a backslash is two
@@ -1058,7 +1059,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1006,218 @@ export async function createProofEditor(
+@@ -354,91 +1007,218 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1320,7 +1321,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1227,147 @@ export async function createProofEditor(
+@@ -448,16 +1228,147 @@ export async function createProofEditor(
        }
        return null;
      },

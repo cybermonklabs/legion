@@ -90,7 +90,6 @@ import { taskCheckboxesPlugin } from "proof-sdk-upstream/src/editor/plugins/task
 import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
-import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
@@ -172,6 +171,7 @@ import {
   type ProsemirrorMapping,
   readThePage,
 } from "./progressive-build";
+import { proofMarkHandler } from "./proof-mark-writer";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
@@ -953,6 +953,7 @@ async function theConstruction(
           // Text and the delimiter-run marks write a character beside a run that would keep it
           // from opening or closing as a character reference (./inline-attention.ts).
           ...liveInlineHandlers,
+          // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
           proofMark: proofMarkHandler,
           dispatchMark: dispatchMarkHandler,
           // A hard break keeps its line ending before inline HTML, and after a backslash is two

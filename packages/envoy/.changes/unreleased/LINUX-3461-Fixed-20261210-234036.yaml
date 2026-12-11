@@ -13,7 +13,7 @@ body: |-
   it writes the character itself, so the text survives where the mark cannot. The browser
   editor's writer writes with `*` a mark held with `_` that cannot open or close where it stands,
   so two touching marks a person typed with `_` are no longer written `__Zed___More_`, which read
-  back as text. The renderer version is now 8, so Dispatch renders a stored rendering of an
+  back as text. The renderer version is now 9, so Dispatch renders a stored rendering of an
   earlier version again when it reads it.
 time: 2026-12-10T23:40:36Z
 custom:
