@@ -1139,6 +1139,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
+            - pkg: github.com/sjawhar/envoy/poolguard$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
@@ -1315,6 +1316,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - github.com/sjawhar/envoy/internal/dispatch/asof$
+            - github.com/sjawhar/envoy/poolguard$
             - github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - github.com/sjawhar/envoy/dispatchbody$
             - github.com/sjawhar/envoy/internal/dispatch/access$
@@ -1459,6 +1461,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
+            - pkg: github.com/sjawhar/envoy/poolguard$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
@@ -1645,6 +1648,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
+            - pkg: github.com/sjawhar/envoy/poolguard$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
@@ -1688,6 +1692,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
+            - '**/packages/envoy/poolguard/**.go'
             - '!**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '!**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '!$test'
@@ -2161,6 +2166,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
+            - '**/packages/envoy/poolguard/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
@@ -2308,6 +2314,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
+            - '**/packages/envoy/poolguard/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'

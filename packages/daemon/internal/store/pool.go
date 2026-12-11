@@ -27,9 +27,7 @@ func noRelease() {}
 // its own, always a fresh one, and no commit scope. A worker that takes a connection — a
 // transaction, a cursor — marks only itself, so its siblings are still free to take theirs, and
 // the pool still refuses each worker a second connection of its own. A goroutine that runs beside
-// others and reaches this pool takes one. A caller that takes none is one the guard cannot see,
-// since a context nothing marked holds no connection as far as poolguard can tell. The sandbox
-// launcher's frame loop is such a caller: it applies a memory-kill report on a background context.
+// others and reaches this pool takes one. The guard cannot see a caller whose context has no mark.
 //
 // It differs from poolguard.WithTransactionTracking by never reusing ctx's mark: that form hands
 // back the mark ctx already carries, which siblings sharing it would set and
@@ -364,7 +362,7 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 // mark, however the transaction ends. It is never nil: the mark's part does nothing for a
 // transaction on a context the pool cannot see, and a savepoint, which ends inside the transaction
 // that holds the connection, releases nothing. Callers commit and then run a deferred rollback;
-// the release absorbs that second call (pgxpool.Conn.Release and hold each ignore it).
+// the release absorbs that second call (pgxpool.Conn.Release and poolguard.Hold's release each ignore it).
 //
 // handedOut is the moment the pool handed the transaction its first connection (BeginTx), which a
 // bounded transaction's write bound counts from (BoundAfterAcquire), so a BEGIN tried again on

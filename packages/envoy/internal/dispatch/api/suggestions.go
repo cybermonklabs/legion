@@ -488,16 +488,16 @@ func (s *server) runRelatedCheck(
 			read, crossErr := poolguard.ForConcurrentRead(meaningCtx)
 			if crossErr != nil {
 				// The leg is dropped, and the check's own record names no reason, because a
-				// contained failure of the leg records none (INFRA-2337, R3). The store logs
-				// its own error, with a stack, only the first time a call site is refused
-				// (logRefusal in store/pool.go), so this line is what says, at every refusal,
+				// contained failure of the leg records none (INFRA-2337, R3). The guard logs
+				// its own error, with a stack, only the first time a caller is refused
+				// (poolguard.ForConcurrentRead), so this line is what says, at every refusal,
 				// that a check offered nothing of another project because the store refused
 				// the leg's connection, and not because no other project held a qualifying
 				// answer.
 				slog.Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", "the store refused a connection for the leg", "error", crossErr)
 			}
-			// ForConcurrentRead returns a nil context with its error (store/pool.go), so a
+			// ForConcurrentRead returns a nil context with its error, so a
 			// refusal leaves crossRead nil and relatedMeaningStage does not run the leg.
 			crossRead = read
 		}
