@@ -258,18 +258,18 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	o.storeTracer = trace
 	type bootResult struct {
 		supervisor *supervisor
-		reads      []claimsRead
+		reads      []tracedStatement
 	}
 	booted := make(chan bootResult, 1)
 	o.bootSupervisor = func(s *supervisor) {
-		booted <- bootResult{s, claimsReads(t, trace.since(0))}
+		booted <- bootResult{s, trace.since(0)}
 	}
 	restarted := startDaemon(t, cfg, o)
 	boot := <-booted
 	if _, ok := boot.supervisor.Machine(retired); ok {
 		t.Fatalf("boot restored retired claim %s", retired)
 	}
-	if live := countReads(boot.reads, "internal/store Store.LiveClaimsTx 1"); live != 1 {
+	if live := countReads(claimsReads(t, boot.reads), "internal/store Store.LiveClaimsTx 1"); live != 1 {
 		t.Errorf("boot read live claims in %d statements, want one", live)
 	}
 	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {

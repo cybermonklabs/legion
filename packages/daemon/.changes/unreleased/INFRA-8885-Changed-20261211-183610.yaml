@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The daemon restores live claims at boot and removes retired claims from its supervisor. Operations
+  on a retired claim load its stored session and failure details when needed.
+time: 2026-12-11T18:36:10Z
+custom:
+  Issue: INFRA-8885

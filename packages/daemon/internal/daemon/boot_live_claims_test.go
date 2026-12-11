@@ -21,13 +21,13 @@ func TestABootBuildsMachinesForLiveClaimsOnly(t *testing.T) {
 	trace := &claimsTrace{}
 	type bootResult struct {
 		supervisor *supervisor
-		reads      []claimsRead
+		reads      []tracedStatement
 	}
 	ready := make(chan bootResult, 1)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.storeTracer = trace
 	o.bootSupervisor = func(s *supervisor) {
-		ready <- bootResult{s, claimsReads(t, trace.since(0))}
+		ready <- bootResult{s, trace.since(0)}
 	}
 	startDaemon(t, cfg, o)
 	boot := <-ready
@@ -40,7 +40,7 @@ func TestABootBuildsMachinesForLiveClaimsOnly(t *testing.T) {
 			t.Errorf("boot did not supervise live claim %s", c.Token)
 		}
 	}
-	reads := boot.reads
+	reads := claimsReads(t, boot.reads)
 	if n := countReads(reads, "internal/store Store.LiveClaimsTx 1"); n != 1 {
 		t.Errorf("boot made %d live-claim reads, want one", n)
 	}
