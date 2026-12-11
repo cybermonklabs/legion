@@ -787,13 +787,14 @@ function rowsOutsideTables(
  *  blanks widen the padding, they and the item's later lines at or past its content column move
  *  right by as much, so all of them stay in the new item. Where blank lines
  *  follow the item's marker line and the item goes on after them, a new marker line with no
- *  words goes after them, right before that content. Where that content is a sublist whose first
- *  item cannot interrupt a paragraph (`newItemPlace`), an empty item or one numbered other than
- *  1, the new marker line instead takes that item's marker, in place of the blank lines, right
- *  after the new marker and the item's own padding, at the new item's content column, as in
- *  `- - `, which is how the editor writes an item that opens with a sublist, and the caret ends
- *  before that marker, where words typed go on the new item's line and that marker moves under
- *  them (`listTypingEdit`). Each item of the sublist moves to that column with its lines, as
+ *  words goes after them, right before that content. A task's new box keeps an empty first
+ *  paragraph, with a blank line between the box and that content. Where that content is a sublist
+ *  whose first item cannot interrupt a paragraph (`newItemPlace`), an empty item or one numbered
+ *  other than 1, the new marker line instead takes that item's marker, in place of the blank
+ *  lines, right after the new marker and the item's own padding, at the new item's content
+ *  column, as in `- - `, which is how the editor writes an item that opens with a sublist, and the
+ *  caret ends before that marker, where words typed go on the new item's line and that marker moves
+ *  under them (`listTypingEdit`). Each item of the sublist moves to that column with its lines, as
  *  Shift+Tab moves the items it adopts, so the sublist keeps its items and theirs, wherever each
  *  was written, and the blocks after it stay where they are but for a wider number's move, at the
  *  new item's content column, so they stay in the new item.
@@ -1086,6 +1087,13 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     } else {
       const line = blankMarkerLine ? newMarker : `${newMarker}${emptyBox}`;
       edits.push({ end: split, start: split, text: line });
+      // A task's new box keeps an empty first paragraph. Where its marker goes after the blank
+      // lines, keep a blank line after the box too, so words typed there cannot join the later
+      // paragraph. The caret stays on the box's line, before this added blank line.
+      if (box !== null && split > lineEnd) {
+        const at = split + 1;
+        edits.push({ end: at, start: at, text: quotedBlankLine(text, start, head) });
+      }
       // The caret ends at the end of the new marker line, after the box a blank marker line
       // passes on.
       lineCaret = (blankMarkerLine ? head.end : split) + blank.length + closed + line.length;

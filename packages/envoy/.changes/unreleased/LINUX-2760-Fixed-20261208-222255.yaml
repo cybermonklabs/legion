@@ -38,7 +38,9 @@ body: |-
   content is a sublist whose first item is empty or numbered other than 1, the sublist's first
   marker goes on the new item's line, as in `- - `, with the cursor before it, so the new item
   holds the sublist as in a document; after a task, the new item's line, with its empty box, goes
-  before the blank line instead, and the new task holds the sublist. One undo
+  before the blank line instead, and the new task holds the sublist.
+  A task's new empty box keeps a blank line before a later paragraph, so words typed after it
+  stay in a separate paragraph. One undo
   restores the text before the key, including words just typed. The newline key is Shift+Enter in
   the agent live view's message box and the box at the bottom of the new issue page, where Enter
   still sends. In every other box, each box of the default issue page included, the newline key

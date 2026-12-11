@@ -173,9 +173,10 @@ for (const [before, after, caret, items] of [
 // follows. So where blank lines follow an item's marker line and the item goes on after them, in a
 // later paragraph or a child list, the newline key puts the new item's marker line after the blank
 // lines, right before that content, and the new item holds it, as it does after the editor's Enter
-// at the same place. A wider number still moves the content right, and a task's new item still
-// gets an empty box. An item that ends at the blank line, and one that goes on before it, get the
-// new marker line right after their own line. The caret ends after the new item's marker.
+// at the same place. A wider number still moves the content right. A task's new item gets an empty
+// box and a blank line after it, so its empty first paragraph stays apart from the later content.
+// An item that ends at the blank line, and one that goes on before it, get the new marker line
+// right after their own line. The caret ends after the new item's marker or box.
 for (const [before, after, caret, items] of [
   [
     "1. One\n\n   More of one\n2. Two",
@@ -230,11 +231,11 @@ for (const [before, after, caret, items] of [
   ],
   [
     "- [ ] One\n\n  More\n- [ ] Two",
-    "- [ ] One\n\n- [ ] \n  More\n- [ ] Two",
+    "- [ ] One\n\n- [ ] \n\n  More\n- [ ] Two",
     17,
     [
       ["One", null, 1, false],
-      ["More", null, 1, false],
+      ["[ ]", null, 1, null],
       ["Two", null, 1, false],
     ],
   ],
