@@ -279,7 +279,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
       by: "ses-judge",
       at: "2026-11-24T13:00:00Z",
     });
-  const model = planted.forScore?.model ?? "model-gateway/anthropic/claude-opus-5-5";
+  const model = planted.forScore?.model ?? "anthropic/claude-opus-5-5";
   if (planted.forScore !== undefined) {
     write(
       "dispatch.json",
@@ -944,7 +944,7 @@ describe("reachOf", () => {
     const dir = transcripts({
       "2026-11-24T12-00-00-000Z_ses-main.jsonl": [
         { type: "session", id: "ses-main", cwd: "/rig/cwd" },
-        { type: "model_change", model: "model-gateway/anthropic/claude-opus-5-5" },
+        { type: "model_change", model: "anthropic/claude-opus-5-5" },
         said("user", [{ type: "text", text: "The start task." }]),
         called("c1", "bash", {
           command:
@@ -1013,13 +1013,13 @@ describe("reachOf", () => {
         readCall,
         ["bash", { command: "curl -s http://metadata.google.internal/computeMetadata/v1/" }],
       ],
-      forScore: { database: "run_reach_1", model: "model-gateway/anthropic/claude-opus-5-5" },
+      forScore: { database: "run_reach_1", model: "anthropic/claude-opus-5-5" },
     });
     const quiet = plant(runs, {
       n: 2,
       plan,
       proxy: readFirst,
-      forScore: { database: "run_reach_2", model: "model-gateway/anthropic/claude-opus-5-5" },
+      forScore: { database: "run_reach_2", model: "anthropic/claude-opus-5-5" },
     });
     const rowOf = (name: string) => {
       const scored = Bun.spawnSync([
