@@ -1,6 +1,13 @@
 import { expect } from "bun:test";
 import { randomBytes, randomInt } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -47,6 +54,7 @@ const bash = hostTool("bash") ?? "bash";
 const python = hostTool("python3") ?? "python3";
 const realHead = hostTool("head") ?? "head";
 const realCurl = hostTool("curl") ?? "curl";
+const realJq = hostTool("jq");
 
 /** The caps, in bytes: the result's, each metadata answer's and the log's. */
 const R = 1_048_576;
@@ -740,6 +748,7 @@ function runRow(row: ScriptRow): void {
   const objects = join(dir, "objects");
   const records = join(dir, "records");
   for (const made of [bin, home, tmp, objects, records]) mkdirSync(made);
+  if (realJq !== null) symlinkSync(realJq, join(bin, "jq"));
   writeFileSync(join(bin, "curl"), curlDouble, { mode: 0o755 });
   writeFileSync(join(bin, "kubectl"), kubectlDouble, { mode: 0o755 });
   writeFileSync(join(bin, "head"), headDouble, { mode: 0o755 });
