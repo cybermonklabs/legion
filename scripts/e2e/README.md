@@ -49,6 +49,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
 
+## [shared-review-kind.sh](docs/shared-review-kind.md)
+
 ## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
 ## [issue-pod-start-kind.sh](docs/issue-pod-start-kind.md)
@@ -146,6 +148,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [step-models-check.sh](docs/step-models-check.md)
 
 ## [review-range.sh](docs/review-range.md)
+
+## [review-head-relaunch.sh](docs/review-head-relaunch.md)
 
 ## [owner-steps.sh](docs/owner-steps.md)
 

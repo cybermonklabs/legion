@@ -1610,8 +1610,12 @@ func (g *doneByChecksGitHub) thePullRequest(r *http.Request) (doneByChecksPullRe
 	return g.pullRequest(number)
 }
 
+// pullAnswer includes the current base commit for recorded-head review (readReviewBase).
+// The caller holds g.mu while reading the refs.
 func (g *doneByChecksGitHub) pullAnswer(pull *doneByChecksPullRequest) map[string]any {
-	return pull.answer(g.options.pullTitle, g.options.pullLabels)
+	answer := pull.answer(g.options.pullTitle, g.options.pullLabels)
+	answer["base"].(map[string]any)["sha"] = g.refs[pull.base]
+	return answer
 }
 
 // pullsRoute is GET /repos/{repo}/pulls: the pull requests of the state the query names (open
@@ -1647,7 +1651,10 @@ func (g *doneByChecksGitHub) pullRequestRoute(w http.ResponseWriter, r *http.Req
 		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		return
 	}
-	g.write(w, http.StatusOK, g.pullAnswer(&pull))
+	g.mu.Lock()
+	answer := g.pullAnswer(&pull)
+	g.mu.Unlock()
+	g.write(w, http.StatusOK, answer)
 }
 
 // pullCommits is the pull request's one commit, its head, written when it opened.
