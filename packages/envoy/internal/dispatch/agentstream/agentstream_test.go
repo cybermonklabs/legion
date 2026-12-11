@@ -57,6 +57,13 @@ func TestResetAnswersLeavesNoSessionAnswering(t *testing.T) {
 	if interrupt, err := m.Interrupt(ctx, ctx, "s1", "turn-1"); !errors.Is(err, agentstream.ErrNoResponder) {
 		t.Errorf("Interrupt after reset = %q, %v; want ErrNoResponder", interrupt, err)
 	}
+
+	// A responder the next row seeds without a replay answers with no frame, not the one the
+	// reset cleared.
+	m.SetResponder("s1", true)
+	if replay, err := m.Replay(ctx, "s1"); err != nil || len(replay) != 0 {
+		t.Errorf("Replay(s1) after reset and a new responder = %q, %v; want an empty answer and no error", replay, err)
+	}
 }
 
 // controlResponder is a session on its control subject, answering every replay request with
