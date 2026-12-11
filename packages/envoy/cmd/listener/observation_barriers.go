@@ -114,6 +114,9 @@ const (
 	observationPullRequest = "pull-request"
 	// observationRunExit: a run finished its relay accounting and exit bookkeeping.
 	observationRunExit = "run-exit"
+	// observationBindHolderRead: an acquisition read found another process holding the binding,
+	// after advancing the marks' epoch and before releasing the lock a mark snapshots it under.
+	observationBindHolderRead = "bind-holder-read"
 )
 
 // observationPoint is what a barrier is reached for, and what a hold selects reaches by: the

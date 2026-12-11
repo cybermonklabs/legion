@@ -3851,14 +3851,15 @@ func (d *listenerDeps) registerPass(
 	// (session.SessionRegistry.PutWithin), so a registration never clears a mark no frame has
 	// carried, also one another listener set after this listener's copy last read the entry.
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects)
-	if err := d.sessions.PutWithin(ctx, body.SessionID, entry); err != nil {
+	revision, err := d.sessions.PutWithin(ctx, body.SessionID, entry)
+	if err != nil {
 		// The row is stored and nothing tells another reader the session is here, so the
 		// registration travels as this error alone and no caller is handed it. The pass
 		// answers nothing: the error is the registration's, and the caller's switch over it
 		// returns it rather than planning again.
 		return registeredSession{}, false, nil, &sessionEntryWriteError{cause: err}
 	}
-	notice.recorded(outcome.toldResume)
+	notice.recorded(outcome.toldResume, revision)
 	move.recorded()
 	if outcome.relayed() {
 		// The write stands whatever the client does with the answer, so the consumer this

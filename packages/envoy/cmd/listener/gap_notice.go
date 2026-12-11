@@ -46,19 +46,37 @@ const (
 //	pending     the run sends a frame with Envoy-Gap                  0      frame told
 //	pending     the 200 answer is written                             +1     answered
 //	frame told  the 200 answer is written                             +1     none
-//	answered    the run sends its next frame, with or without the gap 0      none
+//	answered    the next frame, with or without gap, same epoch      0      none
+//	answered    the next frame with gap, after a later holder read   +1     none
+//	answered    a pass rejects the answer's entry or a later one      0      none
 //	pending     the registration answers anything but 200             0      none
 //	frame told  the registration answers anything but 200             +1     none
 //	none        a frame with Envoy-Gap, or the edge's repository mark +1     none
 //
 // A frame with Envoy-Gap sent while the frame told mark stands is a further notice, which counts
-// at once. A mark that stands as answered waits for the session's next frame, however long. The
-// zero gapNotices counts on no delivery; delivery is set before any registration or relay run.
+// at once. A mark that stands as answered waits for the session's next frame, however long, under
+// the same bind rule as a machine mark (relayMoveMarks): it stands on the bind epoch at the answer
+// (sessionRelays.bindEpoch), which advances on each actual acquisition read that finds another
+// holder. A later such read makes the next frame's gap a notice of its own, since that process may
+// have sent the session the answer's pair. A read before the answer does not invalidate its mark.
+// It also stands on the revision of the session's entry the answering registration wrote, and a
+// relay loop pass that rejects that entry or a later one retires it (notWanted). The zero
+// gapNotices counts on no delivery; delivery is set before any registration or relay run.
 type gapNotices struct {
 	mu    sync.Mutex
-	marks map[string]gapMark
+	marks map[string]gapNotice
+	// epoch reads the bind epoch of the relay set that keeps the marks (sessionRelays.bindEpoch);
+	// startSessionRelays sets it before any registration, and nil reads 0.
+	epoch func() uint64
 	// delivery's outcomes count each notice (deliveryOutcomes, outcomeGap).
 	delivery *sessionDelivery
+}
+
+// gapNotice is a session's mark. An answered mark also records the entry revision and bind epoch
+// it pairs the next frame under.
+type gapNotice struct {
+	mark            gapMark
+	revision, epoch uint64
 }
 
 // count counts one gap notice.
@@ -68,16 +86,25 @@ func (n *gapNotices) count() {
 	}
 }
 
-// setLocked records mark as sessionID's, forgetting the session at gapNone.
+// bindEpoch is the current bind epoch, 0 for marks of no relay set.
+func (n *gapNotices) bindEpoch() uint64 {
+	if n.epoch == nil {
+		return 0
+	}
+	return n.epoch()
+}
+
+// setLocked records mark as sessionID's, forgetting the session at gapNone, and what an earlier
+// answered mark stood on.
 func (n *gapNotices) setLocked(sessionID string, mark gapMark) {
 	if mark == gapNone {
 		delete(n.marks, sessionID)
 		return
 	}
 	if n.marks == nil {
-		n.marks = map[string]gapMark{}
+		n.marks = map[string]gapNotice{}
 	}
-	n.marks[sessionID] = mark
+	n.marks[sessionID] = gapNotice{mark: mark}
 }
 
 // answerFound is a pass of a registration of sessionID that computed an answer gap: the mark is
@@ -88,29 +115,55 @@ func (n *gapNotices) answerFound(sessionID string) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if mark := n.marks[sessionID]; mark != gapPending && mark != gapFrameTold {
+	if mark := n.marks[sessionID].mark; mark != gapPending && mark != gapFrameTold {
 		n.setLocked(sessionID, gapPending)
 	}
 }
 
 // answered is the answer of the registration that set sessionID's mark: ok for a 200, which tells
 // the gap, and false for any other, which tells none. Either way it counts a frame's notice the
-// mark holds.
-func (n *gapNotices) answered(sessionID string, ok bool) {
+// mark holds. A 200 leaves the mark answered, standing on revision, that of the entry the
+// registration wrote, and on the bind epoch now.
+func (n *gapNotices) answered(sessionID string, ok bool, revision uint64) {
 	if n == nil {
 		return
 	}
+	var epoch uint64
+	if ok {
+		epoch = n.bindEpoch()
+	}
 	n.mu.Lock()
-	mark := n.marks[sessionID]
+	mark := n.marks[sessionID].mark
 	switch {
 	case mark == gapPending && ok:
-		n.setLocked(sessionID, gapAnswered)
+		n.marks[sessionID] = gapNotice{mark: gapAnswered, revision: revision, epoch: epoch}
 	case mark == gapPending, mark == gapFrameTold:
 		n.setLocked(sessionID, gapNone)
 	}
 	n.mu.Unlock()
 	if mark == gapFrameTold || (mark == gapPending && ok) {
 		n.count()
+	}
+}
+
+// notWanted is a relay loop pass that found sessionID not this listener's to relay
+// (sessionRelays.apply), for why, its read of the cache having taken revision, the revision of the
+// session's newest record there (session.SessionRegistry.GetRevision). An answered mark goes where
+// the pass rejected the entry the answer stands on, or a later one: the session moved to another
+// listener or left consumer delivery (relayCancelNotOurs), or its record is gone
+// (relayCancelSessionGone), whose revision is the delete's, or the lapsed entry's own. A pass that
+// read an older entry leaves the mark, as one does that read the cache before the answering
+// registration's write and settles after its 200; and so does a loss of the binding
+// (relayCancelBindingLost), since the next frame is still this process's to send, under the bind
+// rule. A pending or frame told mark stays for its registration's answer.
+func (n *gapNotices) notWanted(sessionID string, why relayCancelReason, revision uint64) {
+	if n == nil || (why != relayCancelNotOurs && why != relayCancelSessionGone) {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if notice := n.marks[sessionID]; notice.mark == gapAnswered && notice.revision <= revision {
+		n.setLocked(sessionID, gapNone)
 	}
 }
 
@@ -122,9 +175,9 @@ func (n *gapNotices) frameSent(sessionID string, gap bool) {
 		return
 	}
 	n.mu.Lock()
-	mark := n.marks[sessionID]
+	notice := n.marks[sessionID]
 	counts := false
-	switch mark {
+	switch notice.mark {
 	case gapNone:
 		counts = gap
 	case gapPending:
@@ -134,6 +187,9 @@ func (n *gapNotices) frameSent(sessionID string, gap bool) {
 	case gapFrameTold:
 		counts = gap
 	case gapAnswered:
+		// A holder read after the answer advanced the epoch: that process may have sent the
+		// session the answer's pair, so this frame's gap is a notice of its own.
+		counts = gap && notice.epoch != n.bindEpoch()
 		n.setLocked(sessionID, gapNone)
 	}
 	n.mu.Unlock()
@@ -143,15 +199,17 @@ func (n *gapNotices) frameSent(sessionID string, gap bool) {
 }
 
 // registrationGap is one registration's part in its session's gap mark (gapNotices): whether a
-// pass of it computed an answer gap, which set the mark, and the resume point its entry write
-// recorded as told (session.SessionEntry.ToldResumeGap). subscribeHandler makes one for each
-// registration and settles it once: answerRegistration where it writes the 200, and the handler's
-// deferred settle on every other answer.
+// pass of it computed an answer gap, which set the mark, the resume point its entry write
+// recorded as told (session.SessionEntry.ToldResumeGap), and the revision of the entry it wrote,
+// which an answered mark stands on. subscribeHandler makes one for each registration and settles
+// it once: answerRegistration where it writes the 200, and the handler's deferred settle on every
+// other answer.
 type registrationGap struct {
 	notices   *gapNotices
 	sessionID string
 	marked    bool
 	told      *session.ToldResumePoint
+	revision  uint64
 	settled   bool
 }
 
@@ -174,12 +232,17 @@ func (g *registrationGap) found() {
 	g.notices.answerFound(g.sessionID)
 }
 
-// recorded is the registration's entry write, which recorded told as the resume point whose gap
-// its answer tells.
-func (g *registrationGap) recorded(told *session.ToldResumePoint) {
-	if g != nil && told != nil {
+// recorded is the registration's entry write, which has taken effect at revision and recorded told
+// as the resume point whose gap its answer tells. The revision is the successful PutWithin's own,
+// not a later cache read that another write could have changed.
+func (g *registrationGap) recorded(told *session.ToldResumePoint, revision uint64) {
+	if g == nil {
+		return
+	}
+	if told != nil {
 		g.told = told
 	}
+	g.revision = revision
 }
 
 // answeredOK is the registration's 200, about to be written: its answer's gap counts here.
@@ -189,7 +252,7 @@ func (g *registrationGap) answeredOK() {
 	}
 	g.settled = true
 	if g.marked {
-		g.notices.answered(g.sessionID, true)
+		g.notices.answered(g.sessionID, true, g.revision)
 	}
 }
 
@@ -204,7 +267,7 @@ func (g *registrationGap) refused(logger *logging.Logger) {
 	}
 	g.settled = true
 	if g.marked {
-		g.notices.answered(g.sessionID, false)
+		g.notices.answered(g.sessionID, false, 0)
 	}
 	if g.told != nil {
 		logger.Warn("listener refused a registration whose entry records its resume point's gap as told; no answer told the session the gap",

@@ -989,15 +989,18 @@ func (r *SessionRegistry) WatchErr() error {
 	return r.watcher.Err()
 }
 
-// Put is PutWithin with no deadline of its own, for a caller that answers no request.
+// Put is PutWithin with no deadline of its own and without its revision, for a caller that answers
+// no request.
 func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
-	return r.PutWithin(context.Background(), sessionID, entry)
+	_, err := r.PutWithin(context.Background(), sessionID, entry)
+	return err
 }
 
-// PutWithin writes entry as sessionID's registration, each bucket call waiting no longer than ctx
-// (bus.BoundedOn): an HTTP route passes its request's own context. While nats.go reconnects the
-// bucket's connection a call waits for it within ctx, and a ctx that ends first fails it as
-// bus.ErrReconnecting with nothing sent, so it never lands after this answer. Several live
+// PutWithin writes entry as sessionID's registration and returns the revision the bucket stored it
+// at, or 0 on error. Each bucket call waits no longer than ctx (bus.BoundedOn): an HTTP route passes
+// its request's own context. While nats.go reconnects the bucket's connection a call waits for it
+// within ctx, and a ctx that ends first fails it as bus.ErrReconnecting with nothing sent, so it
+// never lands after this answer. Several live
 // processes can hold the same session (shared on-disk state) - a harness can keep a session's
 // state on shared disk - and each heartbeats a claim of its own. The route follows whichever wrote
 // last: the write stamps the entry with the moment it was made (stampClaim), so StateOf judges
@@ -1017,7 +1020,7 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // reads, writes through PutClearingGap, which keeps that rule. An entry naming no machine is
 // refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
 // while this registry's own copy held it until its watcher delivered it (write).
-func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry) error {
+func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry) (uint64, error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		return stampClaim(sessionID, cur, found, entry, now)
 	})
@@ -1069,7 +1072,7 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 // read no registration and landed after a deregistration's delete would bring the entry back. The
 // write reaches the cache through the handle's epoch (kvwatch.Copy.Put), so a write made through a
 // handle on a bucket since recreated is dropped rather than fencing out the new bucket's rows.
-func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry) error {
+func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry) (uint64, error) {
 	kv, epoch := r.watcher.Handle()
 	cur, revision, found := r.cachedEntry(epoch, sessionID)
 	read, fromLeader := !found, false
@@ -1077,13 +1080,13 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		if read {
 			var err error
 			if cur, revision, found, err = r.readStored(ctx, kv, epoch, sessionID, fromLeader); err != nil {
-				return err
+				return 0, err
 			}
 		}
 		entry := merge(cur, found, r.now().UnixMilli())
 		entry.SessionID = sessionID
 		if entry.MachineID == "" {
-			return fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
+			return 0, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 		}
 		entry.RepositoryGap = ""
 		if found {
@@ -1092,16 +1095,16 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		if entry.ToldResumeGap == nil && found {
 			entry.ToldResumeGap = cur.ToldResumeGap
 		}
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision)
+		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision)
 		if err != nil {
-			return fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
+			return 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
 		if !lost {
-			return nil
+			return written, nil
 		}
 		read, fromLeader = true, true
 	}
-	return fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+	return 0, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
 }
 
 // cachedEntry is sessionID's live cached registration and the revision the copy's fence holds for
@@ -1465,6 +1468,29 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
+}
+
+// GetRevision is Get with the revision of the newest record of sessionID this cache took: its
+// entry's; or, where it holds no entry, the delete or purge marker's that removed the entry, or the
+// removed row's own where the cache removed it at its deadline; and 0 where the cache retains no
+// revision, or its read of a recreated bucket has not begun yet (kvwatch.Copy.FenceFor). The entry and the
+// revision come from one read of the cache, so a caller that judged the entry compares the revision
+// of the very entry it judged: cmd/listener's relay loop holds a session's answered gap mark to the
+// entry a pass rejected by it.
+func (r *SessionRegistry) GetRevision(sessionID string) (SessionEntry, uint64, error) {
+	var epoch uint64
+	if r.watcher != nil {
+		epoch = r.watcher.Epoch()
+	}
+	now := r.now()
+	r.mu.RLock()
+	cs, ok := r.cache.Get(sessionID)
+	revision := r.cache.FenceFor(epoch, sessionID)
+	r.mu.RUnlock()
+	if !ok || cs.expired(now) {
+		return SessionEntry{}, revision, nats.ErrKeyNotFound
+	}
+	return cs.entry, revision, nil
 }
 
 // Lookup answers sessionID's record and the state that record puts its session in (StateOf):

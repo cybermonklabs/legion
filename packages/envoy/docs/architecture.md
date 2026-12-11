@@ -568,12 +568,12 @@ A new run of the same relay counts none, so a reconnect to the same listener cou
   A registration (`registerPass`) reads the session's previous entry from this listener's session cache before it writes the new one, and an entry that names consumer delivery on another machine id sets a pending mark before the entry's write, since the cache's watch can start the run before the handler answers; once the write has taken effect, the registration stamps its mark with the process's bind epoch, where no later mark replaced it.
   This process's session cache, when it applies a change whose previous entry names consumer delivery on another machine id and whose new entry names this machine, sets a mark stamped at once, so the process that relays the session judges its move also where another process of the machine served the registration, as during a rolling deploy; an entry the cache first loads, with no previous entry, sets none.
   A later mark of a session replaces an earlier one, so one hand-over counts once.
-  The bind epoch starts at 0 and changes only at a bind whose reads of the durable found another process holding the binding; a loss, a first bind and a rebind that read no other holder leave it as it is, and a process stamps with it whether or not it holds the binding.
+  The bind epoch starts at 0 and advances on each actual acquisition read that finds another process holding the binding; losing the binding or completing a bind does not change it, and a process stamps with it whether or not it holds the binding.
   The relay's first successful start takes the mark: a pending mark, or one stamped with the current epoch, counts the move, and any other is dropped, since another process of the machine may have relayed the session since it was stamped.
   So a mark is kept until a relay start takes it, under a bind of this process none of whose reads found another holder after the mark was made.
   No relay loop pass that finds the session not this process's to relay retires a mark, since the entry write that brings the session here can still be in flight.
   A registration answered anything but 200 clears its own mark where no relay took it and no later mark replaced it, and a session whose record leaves the cache drops a stamped mark and keeps a pending one, whose write is still in flight.
-  A cache that trails the bucket reads an older entry, and can miss a `machine` move.
+  The mark uses this process's view of the previous entry and of other holders, not a record of which listener relayed the session; the estimate's windows are listed below.
 
 - `binding`: the session's previous relay ran in another process of the same machine, whose binding this process took, as each rolling deploy of the in-cluster listener does.
   Only the process that holds the machine's durable binding starts relays, and a process judges a `binding` move by what it read when it bound.
@@ -587,6 +587,17 @@ A `machine` mark takes precedence over a `binding` judgment, so one start counts
 The bind's read of the durable (`listenerDurable`) found another holder when it answered push-bound with a deliver subject other than the one this process subscribes on.
 An "already bound" refusal alone is no such evidence, since this process's own earlier attempt can cause it, and the first read of one acquisition that found a holder stands through that acquisition's retries.
 The process's start is the timestamp of the stream info answer the listener reads after it connects and before `/v1` opens (`jetstream.StreamInfo.TimeStamp`): the server's clock, never the operating system's.
+
+The `machine` count is an estimate in two classes of windows:
+
+- This process does not act on each value of the session in turn.
+  The bucket keeps one value for each session, so the watch can skip a value or a delete, first load a session with no previous entry, or apply a move only after this process took the binding from the process that relayed the session.
+  The relay loop acts only on a session's newest value when several changes reach it together, so a session that left and came back while its relay here ran on ends no relay and counts no move.
+- A mark rests on the session's previous entry and on reads of holders, not on which process or machine relayed the session.
+  The previous entry can name a machine whose listener never started the session's relay: it was unbound, or the session moved back before a relay started there.
+  A holder this process read after the mark was made may never have relayed the session; a holder it never read, or read only before the mark was made, may have relayed it.
+
+The rate of these errors has not been measured; a reading states the `machine` count as an estimate.
 
 The `binding` count is an estimate, because no listener reads a record of which process last relayed a session: such a record would add a NATS write on the delivery path at each consumer's first relay.
 It is wrong in five windows:
@@ -682,12 +693,24 @@ The listener counts the pair once, through a mark it keeps by session, set befor
 | pending | the run sends a frame with `Envoy-Gap` | 0 | frame told |
 | pending | the 200 answer is written | +1 | answered |
 | frame told | the 200 answer is written | +1 | none |
-| answered | the run sends its next frame, with or without `Envoy-Gap` | 0 | none |
+| answered | the run sends its next frame under the answer's bind epoch, with or without `Envoy-Gap` | 0 | none |
+| answered | the next frame carries `Envoy-Gap`, after a later read found another holder | +1 | none |
+| answered | a `session_not_ours` or `session_gone` pass rejects the answer's entry or a later one | 0 | none |
 | pending | the registration answers anything but 200 | 0 | none |
 | frame told | the registration answers anything but 200 | +1, the frame's notice | none |
 | none | a frame with `Envoy-Gap`, or the edge's repository mark | +1 | none |
 
-So each notice counts once, whatever the order of the answer and the frame, and the listener writes no log line for a gap.
+The listener pairs the answer and the next frame once, whatever their order, and writes no log line for a gap.
+An answered mark records the revision returned by the registration's own entry write.
+A pass that finds the session not this listener's to relay retires that mark only for `relayCancelNotOurs` or `relayCancelSessionGone`, and only where the revision the pass read is at least the answer's revision.
+For a missing entry, the pass compares the cache's retained fence revision: the delete or purge marker's, or the lapsed entry's own; a cache with no retained revision supplies 0, which cannot retire a mark of a later write.
+A pass that read an older entry before the registration's write and settles after its gap answer leaves that newer mark alone.
+A `relayCancelBindingLost` pass retires nothing, and pending and frame told marks stay for their registration's answer.
+
+Across a binding hand-over, an answered mark follows the same bind rule as a move mark.
+It remains valid unless an acquisition read after the answer found another process holding the binding; an earlier holder read cannot invalidate it when the bind completes later.
+Where the binding passes between processes of the machine between the answer and the next frame, this process-local pairing can be off by one: the pair can count as two notices, or the pairing can join notices the session shows apart.
+The session shows one notice when the answer comes first, and two when a gapped frame arrives before the answer.
 
 A gap does not see two removals.
 One is an unframed message deleted inside the stream, which moves neither the stream's first sequence nor a consumer's floor.

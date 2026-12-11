@@ -63,6 +63,8 @@ const (
 	EventPullRequest = "pull-request"
 	// EventRunExit: a run finished its relay accounting and exit bookkeeping (Reason).
 	EventRunExit = "run-exit"
+	// EventBindHolderRead: an acquisition read found another process holding the binding.
+	EventBindHolderRead = "bind-holder-read"
 )
 
 // Point is what a barrier is reached for, and Selector what a hold catches reaches by: each field a

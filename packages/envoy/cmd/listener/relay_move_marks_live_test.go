@@ -130,10 +130,9 @@ func rollingDeploy(t *testing.T, uri, machine, elsewhere, sessionID string) (p1,
 // registers through P2, which does not hold the binding yet, while P1, which holds it, relays the
 // session. P2's relay loop is held at listener-before-ownership-drain from the registration's notice
 // until P1 has stopped and P2 has bound, so one pass of P2's takes the notice and the gain together.
-// P2's start of the session counts a binding move, as the bind that read P1 holding the binding
-// judges it, and no machine move: that bind moved P2's bind epoch past the one the mark of P2's
-// registration and cache was stamped with, since P1 may have relayed the session meanwhile, as it
-// did.
+// P1 stays bound until the control stream reports P2 actually reading it as holder after the
+// registration's answer. That read advances P2's epoch past the mark's. P2's later relay start
+// counts binding and no machine move, since P1 relayed the session meanwhile.
 func TestAGainAfterAnotherProcessRelayedTheSessionCountsABindingMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -144,6 +143,9 @@ func TestAGainAfterAnotherProcessRelayedTheSessionCountsABindingMove(t *testing.
 	registerMoveSession(t, p2, sessionID)
 	p2.Control.AwaitReached(t, seq, drain)
 	awaitRelayPull(t, p1, relayed, sessionID)
+	p2.Control.Await(t, p2.Control.Seq(t), "P2 to read P1 holding the binding after the registration", func(event listenertest.Event) bool {
+		return event.Kind == listenertest.EventBindHolderRead
+	})
 	stopMoveListener(t, p1, publisher, machine)
 	awaitRelaying(t, p2, []bool{true})
 	seq = p2.Control.Seq(t)
@@ -155,8 +157,9 @@ func TestAGainAfterAnotherProcessRelayedTheSessionCountsABindingMove(t *testing.
 // T5, a machine move during a rolling deploy. A session whose entry names another machine
 // registers through P2, which does not hold the binding yet, while P1 holds it. P1, which relays
 // the session, counts its machine move: its session cache applied P2's write, a change from the
-// other machine's entry to this machine's, which marked the session. P2's start of the session,
-// once P1 has stopped and P2 has bound, counts a binding move and no machine move.
+// other machine's entry to this machine's, which marked the session. P1 stays bound until the
+// control stream reports P2 reading it as holder after the registration's answer. P2's start of
+// the session, once P1 has stopped and P2 has bound, counts binding and no machine move.
 func TestTheProcessThatRelaysASessionCountsItsMachineMoveWhicheverProcessServedIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -166,6 +169,9 @@ func TestTheProcessThatRelaysASessionCountsItsMachineMoveWhicheverProcessServedI
 	registerMoveSession(t, p2, sessionID)
 	awaitRelayPull(t, p1, relayed, sessionID)
 	requireProcessMoves(t, p1, 1, 0)
+	p2.Control.Await(t, p2.Control.Seq(t), "P2 to read P1 holding the binding after the registration", func(event listenertest.Event) bool {
+		return event.Kind == listenertest.EventBindHolderRead
+	})
 	seq := p2.Control.Seq(t)
 	stopMoveListener(t, p1, publisher, machine)
 	awaitRelayPull(t, p2, seq, sessionID)

@@ -42,9 +42,9 @@ var relayMoveKinds = []string{moveMachine, moveBinding}
 // previous entry named consumer delivery on another machine id. A mark is pending from its making
 // until the entry write that moves the session here has taken effect, and is then stamped with the
 // relay set's bind epoch at that moment (sessionRelays.bindEpoch), whether or not this process
-// holds the binding then. The epoch changes only at a bind whose acquisition read another process
-// holding the binding (bindEvidence.issuesEpoch), so a mark is kept until a relay start takes it
-// under a bind of this process none of whose reads found another holder after the mark was made.
+// holds the binding then. Each actual acquisition read that finds another process holding the
+// binding advances the epoch (bindEvidenceHolder.holderEpoch). A mark is kept until a relay start
+// takes it under a bind none of whose reads found another holder after the mark was made.
 //
 // A registration sets a pending mark before its entry write (registrationMove.marked), since that
 // write can start the session's relay through the cache's watch before the registration tells the
@@ -57,8 +57,8 @@ var relayMoveKinds = []string{moveMachine, moveBinding}
 //
 // The relay's first successful consumer start takes the session's mark (take): a pending one, or one
 // stamped with the current epoch, counts the move (judgeMove), and any other is dropped. A mark
-// stamped under an earlier epoch is no move of the relay starting now: a bind since read another
-// process of the machine holding the binding, which may have relayed the session between. No pass
+// stamped under an earlier epoch is no move of the relay starting now: a read since found another
+// process holding the binding, which may have relayed the session between. No pass
 // that finds the session not this process's to relay retires a mark, since its entry write can
 // still be in flight. A registration answered anything but 200 clears its own mark where no relay
 // took it and no later mark replaced it (registrationMove.refused), and a session whose record
@@ -326,14 +326,6 @@ func (e *bindEvidence) branch() string {
 	return bindBranchNone
 }
 
-// issuesEpoch reports whether the bind e issues a new bind epoch (sessionRelays.epoch): its
-// acquisition read another process holding the binding, which may have relayed any session since a
-// mark was stamped. Every other bind, a first bind or a rebind, keeps the epoch, and so does a nil
-// e, a bind with no evidence.
-func (e *bindEvidence) issuesEpoch() bool {
-	return e != nil && e.holder != nil
-}
-
 // countsMove reports whether a relay of the gain e started takes its session over from another
 // process of this machine, by the session's consumer as the relay's first start read it before it
 // kept or recreated it: created, the server's time of its creation, and delivered, how many
@@ -364,6 +356,10 @@ func (e *bindEvidence) countsMove(created time.Time, delivered uint64) bool {
 type bindEvidenceHolder struct {
 	log *relayLog
 	mu  sync.Mutex
+	// epoch advances on each acquisition read that finds another holder, under mu. Machine marks
+	// and answered-gap marks snapshot it when made: a later bind alone changes nothing, so an
+	// earlier holder read cannot invalidate a mark made after it (holderEpoch).
+	epoch uint64
 	// processStart is the server's time at the process's start (started).
 	processStart time.Time
 	// acquiring is the acquisition under way, nil until the first attempt after a successful bind;
@@ -413,6 +409,17 @@ func (h *bindEvidenceHolder) evidence() *bindEvidence {
 	return h.latest
 }
 
+// holderEpoch is the count of acquisition reads that found another process holding the binding.
+// A mark and a later holder read are ordered under mu; completing a bind does not move it.
+func (h *bindEvidenceHolder) holderEpoch() uint64 {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.epoch
+}
+
 // bindAcquisition is one acquisition of the machine's binding: the attempts to bind from the last
 // successful bind until the next one succeeds. A nil acquisition keeps nothing.
 type bindAcquisition struct {
@@ -428,7 +435,9 @@ type bindAcquisition struct {
 // read takes info, a read of the durable an attempt of the acquisition made, whose answer the
 // server wrote at at, own being the subject of this process's subscription then: the acquisition's
 // first read that found another process holding the binding is kept as its evidence, and every
-// read as its latest.
+// read as its latest. Each holder read advances the marks' epoch at the read, not at the eventual
+// bind, and reports the observation build's bind-holder-read under the same lock, so a test can
+// distinguish a holder read before a mark from one after it.
 func (a *bindAcquisition) read(info *nats.ConsumerInfo, at time.Time, own string) {
 	if a == nil || info == nil {
 		return
@@ -437,8 +446,12 @@ func (a *bindAcquisition) read(info *nats.ConsumerInfo, at time.Time, own string
 	a.holder.mu.Lock()
 	defer a.holder.mu.Unlock()
 	a.last = read
-	if a.held == nil && heldElsewhere(info, own) {
-		a.held = read
+	if heldElsewhere(info, own) {
+		a.holder.epoch++
+		if a.held == nil {
+			a.held = read
+		}
+		observeBindHolderRead(a.ordinal)
 	}
 }
 
