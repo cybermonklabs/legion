@@ -219,8 +219,8 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # daemon, which, under that setting, reads the check at it and pushes it to the launcher, and the
 # launcher installs it under the issue's scratch before any role's agent starts
 # (packages/daemon/internal/leakguard's
-# Source and InstallServed). R5 of dispatch://INFRA-1527 requires the newest
-# `leak-check-v<n>` tag at the time the pin is written, never a number a spec fixed, read with
+# Source and InstallServed). The pin is the newest
+# `leak-check-v<n>` tag at the time it is written, never a number a spec fixed, read with
 # `gh api --paginate repos/example-org/deployment/git/matching-refs/tags/leak-check-v`; a bump
 # reads that list again. The runtime stage exports it as
 # LEGION_LEAK_CHECK_TAG, which
