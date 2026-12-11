@@ -32,8 +32,11 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 		t.Fatalf("scratch issue %s is not in daemon project %s", issue, r.cfg.Project)
 	}
 	implementer, tester, merger := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleMerger)
-	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
+	missingIssue := r.cfg.Project + "-999999"
+	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."},
+		rigSeed{issue: missingIssue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the planted issue."})
 	seedFirstMessagePlan(t, r, issue, implementer)
+	seedFirstMessagePlan(t, r, missingIssue, r.token(missingIssue, claim.RoleImplementer))
 	assertFirstMessageClaimVisible(t, r, implementer)
 	r.boot()
 	r.awaitReady(implementer)
