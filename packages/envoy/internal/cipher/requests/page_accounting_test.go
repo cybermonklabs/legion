@@ -718,8 +718,8 @@ func accountingCheckBounds(t testing.TB, label string, c int, selection, loading
 
 func accountingCheckBudgetCounts(t testing.TB, label string, c int, s, h float64) {
 	t.Helper()
-	if c > 101 || s >= 454 || h > 41*float64(c) || s+h > 4594 || c == 0 && h != 0 {
-		t.Errorf("%s C=%d S=%.0f H=%.0f T=%.0f; want C<=101 S<454 H<=41*C T<=4594 and H=0 at C=0", label, c, s, h, s+h)
+	if c > 101 || s >= 457 || h > 41*float64(c) || s+h > 4597 || c == 0 && h != 0 {
+		t.Errorf("%s C=%d S=%.0f H=%.0f T=%.0f; want C<=101 S<457 H<=41*C T<=4597 and H=0 at C=0", label, c, s, h, s+h)
 	}
 }
 
@@ -1042,6 +1042,7 @@ func accountingControls(t *testing.T, f *accountingFixture, large bool) {
 	t.Helper()
 	// Exact boundary counts test the shared validator, not PostgreSQL plans.
 	// Keep these supplementary controls separate from the executed SQL controls.
+	// Selection boundaries keep C=2; C=0/no-loading controls remain separate.
 	t.Run("supplementary_numeric_boundaries", func(t *testing.T) {
 		for _, row := range []struct {
 			name   string
@@ -1049,13 +1050,15 @@ func accountingControls(t *testing.T, f *accountingFixture, large bool) {
 			s, h   float64
 			refuse bool
 		}{
-			{"selection_below_ceiling", 0, 453, 0, false},
-			{"strict_selection_ceiling_454", 0, 454, 0, true},
+			{"selection_below_ceiling_C2", 2, 456, 0, false},
+			{"strict_selection_ceiling_457_C2", 2, 457, 0, true},
+			{"zero_candidates_no_loading", 0, 0, 0, false},
+			{"zero_candidates_with_loading", 0, 0, 1, true},
 			{"loading_at_allowance_C1", 1, 0, 41, false},
 			{"strict_loading_allowance_41C_plus_1_C1", 1, 0, 42, true},
 			{"loading_at_allowance_C2", 2, 0, 82, false},
 			{"strict_loading_allowance_41C_plus_1_C2", 2, 0, 83, true},
-			{"maximum_derived_total", 101, 453, 4141, false},
+			{"maximum_derived_total", 101, 456, 4141, false},
 			{"candidate_count_above_101", 102, 0, 0, true},
 		} {
 			t.Run(row.name, func(t *testing.T) {
