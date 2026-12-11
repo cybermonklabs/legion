@@ -149,7 +149,7 @@ The go-source stage copies only `tools/moves/cmd` and `tools/moves/internal` fro
 The context excludes tools' `_test.go` files, every `testdata` directory, and `internal/testrepo` and `internal/splittest`.
 Only tests import those two helper packages.
 The moves registry and README are not image inputs.
-The separate proxy-replay stage copies `tools/go.mod`, `tools/proxyreplay/*.go` and `tools/proxyreplay/cmd/proxy-replay`, and builds with no workspace or network.
+The separate proxy-replay stage copies the tools module's `go.mod`, the Go files at the top of `tools/proxyreplay` and its `cmd/proxy-replay` directory, and builds with no workspace or network.
 The TypeScript bridge, its manifest and its lockfile remain inputs under `internal/tsbridge`.
 The image target holds `//tools:go.mod`, `//tools:go.sum` and the `context_files` of `tools/moves/cmd/legion-carry` and of each of the eight `tools/moves/internal` packages the context keeps.
 The target also holds `//tools/proxyreplay:context_files` and `//tools/proxyreplay/cmd/proxy-replay:context_files`, and the two shared apt installer scripts that its locked package transactions bind.

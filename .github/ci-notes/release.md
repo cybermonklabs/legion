@@ -132,9 +132,10 @@ what it fails on.
 
 The list also includes `tools/moves/cmd/` and `tools/moves/internal/`, beside the `tools/go.mod` and `tools/go.sum` it holds because the root go.work uses `./tools`.
 The worker image compiles `legion-carry` from those paths and those module files, though the daemon binary does not link it.
-A tools-only fix must release a new legion version so `worker_image_release` names its image on a release and the pin route can deliver it.
-No check verifies that `LEGION_VERSION_ARGS` covers the carry's source files.
-When the carry build gains an input, add it to that list by hand.
+The list also names `tools/proxyreplay/*.go` (with `:(glob)`, so it keeps out `cmd/proxy-record`) and `tools/proxyreplay/cmd/proxy-replay/`, from which the worker image's proxy-replay stage builds its build-only replay command, and `scripts/apt-install-locked.sh` and `scripts/apt-lock-lib.sh`, which its locked Debian installs run.
+A tools-only or installer-only fix must release a new legion version so `worker_image_release` names its image on a release and the pin route can deliver it.
+No check verifies that `LEGION_VERSION_ARGS` covers the carry's, the replay command's or the installers' source files.
+When one of those builds gains an input, add it to that list by hand.
 `.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, the checks of the image target and release push paths, and the carry's dependency and embed reading.
 
 The push paths name the tools module files separately because tools is the one module go.work uses outside their other patterns (packages/envoy/** includes packages/envoy/infra).

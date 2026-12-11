@@ -30,6 +30,9 @@ on:
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
       - "tools/moves/cmd/**"
       - "tools/moves/internal/**"
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
+      - "tools/proxyreplay/*.go"
+      - "tools/proxyreplay/cmd/proxy-replay/**"
       - "!tools/**/*_test.go"
       - "!tools/**/testdata/**"
       - "!tools/moves/internal/testrepo/**"
@@ -59,6 +62,8 @@ on:
       - ".bun-version"
       - ".dockerignore"
       - ".github/workflows/worker-image.yaml"
+      - "scripts/apt-install-locked.sh"
+      - "scripts/apt-lock-lib.sh"
   workflow_dispatch:
 
 # why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-stages-a-release-waits-for
@@ -136,10 +141,11 @@ env:
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlstimeout/
     packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
     tools/go.mod tools/go.sum go.work go.work.sum
-    tools/moves/cmd/ tools/moves/internal/
+    tools/moves/cmd/ tools/moves/internal/ :(glob)tools/proxyreplay/*.go tools/proxyreplay/cmd/proxy-replay/
     :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**
     :(exclude)tools/moves/internal/testrepo :(exclude)tools/moves/internal/splittest
     scripts/go-third-party-notices.sh scripts/go-licenses/go.mod scripts/go-licenses/go.sum
+    scripts/apt-install-locked.sh scripts/apt-lock-lib.sh
     scripts/assemble-third-party-notices.sh .github/go-release-targets.json
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
