@@ -400,11 +400,12 @@ func (r *outbox) claimWaitEnded(key string, cause error) bool {
 // launchWait is waiting, the wait of a row of a kind that waits for its role
 // (record.OutboxKind.WaitsForRole) for a launch of token's claim still to come, as the row's event
 // wait for any change of that claim (record.WaitForClaim): the launch its own run's wake asked of
-// the released role (wakeForDelivery), the start queued that brings the role back, the launch the
-// wake pacing holds over no process (parkedWait), a reviewer's relaunch at the head its record
-// holds (reviewerAtRecordedHead), or a reviewer's relaunch in the pod that replaces its issue pod
-// below the contract floor (deliverHeld, reviewerPods.waits). That launch, its registration and its
-// ready are each a change of the claim the machine tells (supervise.Deps.ClaimChanged), so each
+// the released role (wakeForDelivery), a try of which the machine makes again at its probe
+// interval while it waits for what its spec reads (supervise.ErrLaunchWaits), the start queued that
+// brings the role back, the launch the
+// wake pacing holds over no process (parkedWait), or a reviewer's relaunch at the head its record
+// holds (reviewerAtRecordedHead). That launch, its registration and its ready are each a change of
+// the claim the machine tells (supervise.Deps.ClaimChanged), so each
 // makes the row due at once, and its ready finds the row however far its backoff has climbed.
 // Such a wait that names its moment (wait.Until) keeps it, so the row runs then at the latest.
 func launchWait(token claim.Token, waiting error) error {

@@ -347,7 +347,7 @@ func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 // that ran no prompt of the daemon's is judged from its report, as a prompt's turn is from its
 // result (supervise's turnOutcome): a refusal whose status cannot clear fails the claim at once,
 // and so does one the producer classed as OpenAI's cyber-policy refusal (`code`), whatever its
-// status. The answer says what the run now is and whether this report failed the claim.
+// status. The answer is {refusedRun, failed}: the run now and whether this report failed the claim.
 //
 // The caller is the claim's, proved one of two ways. An Oh My Pi session's pi-legion holds the
 // registration's secret and names the claim with it, as the ready and the exit do. The Claude
@@ -406,7 +406,12 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 		HTTPStatus: status, Unprompted: req.Unprompted, Code: code,
 	})
 	if err != nil {
-		s.claimFailure(w, r, "turn outcome", token, err)
+		var refused *supervise.RefusedError
+		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
+			s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim is retired; the report was not recorded")
+		} else {
+			s.claimFailure(w, r, "turn outcome", token, err)
+		}
 		return
 	}
 	s.writeAnswer(w, r, AnswerTurnOutcome, http.StatusOK, claim.TurnOutcomeResponse{RefusedRun: answer.RefusedRun, Failed: answer.Failed})
@@ -470,7 +475,7 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 	}
 	m, _, ok := s.authenticated(caller.ClaimToken, caller.Secret)
 	if !ok {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+		s.refuseReportClaim(w, r, caller.ClaimToken)
 		return "", nil, false
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
@@ -488,10 +493,12 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 // recorded is dropped rather than written. It is written onto the launch whose secret
 // authenticated it — the generation read with the capability check — and nowhere else.
 //
-// It refuses exactly as its siblings do — a blank field with the field's name, a claim this
-// daemon does not hold or a wrong secret with claim.InvalidSecret, a stale plugin with the
-// stale-contract 409 — and answers 204, as ready and exit do. A relaunch can move the claim on
-// after the check, while the report is on its way to the store, and what the report is answered
+// A retired claim answers 409 CLAIM_RETIRED, even after its machine has left memory. Retirement
+// clears the capability, so after authentication fails the machine's state decides the refusal,
+// or the stored claim does when no machine exists. Other unknown claims and wrong secrets answer
+// claim.InvalidSecret; a stale plugin gets the stale-contract 409. A successful report answers
+// 204, as ready and exit do. A relaunch can move the claim on after the check, while the report
+// is on its way to the store, and what it is answered
 // then depends on when the store's statement began (store.Store.PutClaimActivity). One that began
 // after the launch's write committed finds no row at its launch and is refused with
 // claim.InvalidSecret too, since its secret was that launch's. One whose update waited behind the
@@ -513,7 +520,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	}
 	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+		s.refuseReportClaim(w, r, req.ClaimToken)
 		return
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
@@ -535,6 +542,31 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+const claimRetired = "CLAIM_RETIRED"
+
+// refuseReportClaim names a retired claim after a report's authentication fails. A live
+// machine's state takes precedence over the row; a machine absent from memory is read from the
+// store. Neither report records anything on this path.
+func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) {
+	var retired bool
+	if machine, found := s.supervisor.Machine(token); found {
+		retired = machine.Claim().State == supervise.StateRetired
+	} else {
+		c, found, err := s.supervisor.ClaimOfProject(r.Context(), token)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: could not read the claim of a report", "claim", token)
+			s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the report")
+			return
+		}
+		retired = found && c.State == supervise.StateRetired
+	}
+	if retired {
+		s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim is retired; the report was not recorded")
+		return
+	}
+	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 }
 
 // ReleaseRecord is one release of an issue pod as a reader of the records sees it: the run it
@@ -696,8 +728,8 @@ func recordedAt(at time.Time) string {
 
 // authenticated is the claim's machine, with the claim as it stood when secret was checked
 // against it, when secret is the one its registration was issued. A claim the daemon does not
-// supervise, one no agent has registered on, and a wrong secret all answer the same: nothing
-// about the claim is told to a caller that cannot prove it holds it.
+// supervise, one no agent has registered on, and a wrong secret return false. Each route decides
+// what to answer: activity and turn outcome name a retired claim even without its secret.
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {

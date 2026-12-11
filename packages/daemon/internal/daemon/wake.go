@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -356,7 +357,11 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 // ran a moment before the machine's own timer — is the backoff's (retry). A released claim this
 // call resumes answers no turn, even where the resume parks: the row waits for that launch, made due
 // by any change of the claim (launchWait) or else at its backoff, and its next attempt reads the
-// park.
+// park. The row waits so too where the resume's launch waits for what its spec reads
+// (supervise.ErrLaunchWaits: a reviewer's GitHub read of its pull request that got no answer, or
+// that names another head than the record's): nothing started and nothing failed, and the machine
+// tries the same launch again at its probe interval, each try a launch of the claim at its next
+// generation, so that wait is one for any change of the claim (launchWait), not the wake's failure.
 //
 // A released claim is not woken while any release of its issue still stands, whether or not that
 // release has recorded this role (store.Store.TakeDeliveryWake). The resume here runs in process,
@@ -537,7 +542,9 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 		reason = "a wake for " + detail + ", whose resume the record already held open"
 		r.logRefusedByOpenResume(issue.Key, held.Role, detail, took)
 	}
-	if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason}); errors.Is(err, supervise.ErrLaunchWaits) {
+		return false, time.Time{}, launchWait(token, fmt.Errorf("wake claim %s for %s: %w", token, detail, err))
+	} else if err != nil {
 		return false, time.Time{}, fmt.Errorf("wake claim %s for %s: %w", token, detail, err)
 	}
 	return true, time.Time{}, nil

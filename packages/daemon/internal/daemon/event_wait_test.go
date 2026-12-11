@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -321,9 +320,9 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 
 // R6: each listed wait for an event of the daemon's own (E5 to E20, with E6 and E6b covering both
 // waits of stopInLeftTree, and E19 to E19d covering a notice behind an earlier notice's finish,
-// refused finish and delete; E21 and E22, reviewerAtRecordedHead; E23, deliverHeld's hold of a
-// reviewer in a pod below the contract floor; E24, a notice whose architect's start is queued),
-// makes its row wait for
+// refused finish and delete; E21 and E22, reviewerAtRecordedHead; E24, a notice whose architect's
+// start is queued; E25, a held message whose wake's launch of a released reviewer waits for what
+// its spec reads), makes its row wait for
 // that event's key on the capped backoff, and the event makes the row due at once, at its first
 // outbox run after it. Each wait whose end the daemon does not record (O1 to O9) keeps its backoff.
 // E1, a start behind its claim's pending delivery,
@@ -363,9 +362,8 @@ func TestEventWaitListed(t *testing.T) {
 		{"E20 a suspend waits for the turn its suspension is held for", eventWaitSuspendHeld},
 		{"E21 a held message to a reviewer waits for its relaunch at the record's head", eventWaitReviewerAtAnotherHead},
 		{"E22 a held message to a reviewer waits for its machine's lock", eventWaitReviewerMachineBusy},
-		{"E23 a held message to a reviewer in a pod below the floor waits for its relaunch in the pod that replaces it", eventWaitReviewerBelowTheFloor},
-		{"E23b a held message to a released reviewer whose pod is below the floor waits for its relaunch in the pod that replaces it", eventWaitReleasedReviewerBelowTheFloor},
 		{"E24 a notice waits for its architect whose start is queued", eventWaitArchitectComing},
+		{"E25 a held message to a released reviewer whose launch waits for its spec's reads waits for the launch's retry", eventWaitReviewerLaunchWaits},
 		{"O1 a write waits for a Dispatch that serves its route", eventWaitNoRoute},
 		{"O2 a claim release waits for Dispatch to apply it", eventWaitClaimRelease},
 		{"O3 a fresh session waits for the Envoy listener to free its role", eventWaitForgetsForRole},
@@ -1340,125 +1338,66 @@ func eventWaitReviewerMachineBusy(t *testing.T) {
 	h.toldTheReviewer(reviewer, landed, told)
 }
 
-// E23: a merge forward's message held for a reviewer whose process runs in an issue pod below the
-// contract floor waits while that pod's update round replaces it (deliverHeld,
-// supervise.Deps.DeliveryWaits, reviewerPods.waits), for the reviewer's claim's change
-// (launchWait), and the pod is recorded as the one the issue's reviewer waits on, so the sweep
-// opens its round at once (waitsFor). The round ends with the reviewer's process ending with its
-// pod and the reviewer relaunched in the pod that replaced it (supervise's displaced), then
-// registered and ready there, each a change of the claim: the relaunch makes the row due, and its
-// run waits for the launch to register its session (roleWaitGate); the ready in the new pod makes
-// the row due again, and that run publishes the message.
-func eventWaitReviewerBelowTheFloor(t *testing.T) {
+// E25: a merge forward's message held for a reviewer that an idle release released wakes it
+// (wakeForDelivery), and the resume's launch waits for what its spec reads
+// (supervise.ErrLaunchWaits), as a reviewer's launch does while GitHub does not answer for its pull
+// request: nothing starts, nothing is charged, and the machine tries the launch again at its probe
+// interval. The row waits for the reviewer's claim's change from that run on (deliveryWake's
+// launchWait), not on a backoff that no event cuts short. Once the read answers, the probe's retry
+// launches the reviewer, a change of the claim that makes the row due; that run waits for the
+// launch to register its session (roleWaitGate), and the ready makes the row due again, whose run
+// publishes the message.
+func eventWaitReviewerLaunchWaits(t *testing.T) {
 	h := newEventWaitHarness(t, "LEGION-208")
+	// The machine's retry of a launch whose spec waits is a timer, which this clock fires when the
+	// test says so.
+	h.sup.deps.Clock = h.clock
 	h.issue("LEGION-208", phase.Reviewing, "in_progress", nil)
-	// The issue's live pod is pod-a, made at contract 295 below the floor 296, until the round
-	// replaces it with pod-b, made at this daemon's contract.
-	var replaced atomic.Bool
-	pods := newReviewerPods(nil, sandbox.Contracts{Daemon: 300, Floor: 296, FirstFloor: 293}, quietLogger())
-	pods.pods = func(string) (sandbox.PodContract, bool) {
-		if replaced.Load() {
-			return sandbox.PodContract{Pod: "pod-b", Recorded: "300", Present: true}, true
-		}
-		return sandbox.PodContract{Pod: "pod-a", Recorded: "295", Present: true}, true
-	}
-	h.sup.deps.DeliveryWaits = pods.waits
-	reviewer := launchedClaim(t, h.sup, "LEGION-208", "LEGION-208", claim.RoleReviewer)
-	machine := h.machine(reviewer)
+	specs := &launchWaitsSpecs{}
+	specs.waits.Store(true)
+	h.sup.deps.Specs = specs
+	machine := releasedClaim(t, h.sup, claim.RoleReviewer)
+	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
 	landed, told := h.landedForTheReviewer()
 	publisher := h.runner.notices.(*outboxPublisher)
 
 	told.waitsOnToTheCap(record.WaitForClaim(reviewer))
 	if published := publisher.publishes(); len(published) != 0 {
-		t.Fatalf("while the reviewer ran in the pod below the floor the row published %+v, want nothing", published)
+		t.Fatalf("while the reviewer's spec waited the row published %+v, want nothing", published)
 	}
-	if !pods.waitsFor("LEGION-208", "pod-a") {
-		t.Fatal("the reviewer's pod below the floor is not recorded as the one its reviewer waits on, want the sweep to open its round")
+	if launched := len(h.rt.CallsOf("Resume")) + len(h.rt.CallsOf("Spawn")); launched != 0 {
+		t.Fatalf("while the reviewer's spec waited the runtime was asked for %d processes, want none", launched)
+	}
+	if c := machine.Claim(); c.State != supervise.StateLaunching || c.Locator != nil {
+		t.Fatalf("the woken reviewer whose spec waits is %s with process %+v, want it launching with none", c.State, c.Locator)
 	}
 	told.dueAtItsEvent(func() {
-		replaced.Store(true)
-		ended := machine.Claim().Locator
-		if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
-			Locator: *ended, Kind: runtime.Gone, At: h.clock.Now(), Displaced: true,
-		}}); err != nil {
-			t.Fatalf("the reviewer's process ending with its replaced pod: %v", err)
+		specs.waits.Store(false)
+		if fired := h.clock.fire(h.sup.deps.Timeouts.Probe); fired == 0 {
+			t.Fatal("no retry of the reviewer's waiting launch was armed")
 		}
 		machine.Wait()
 	})
-	if got := machine.Claim(); got.Generation != 2 || !supervise.Unregistered(got.State) {
-		t.Fatalf("after its pod was replaced the reviewer is %s at launch %d, want its relaunch at launch 2 coming up", got.State, got.Generation)
-	}
 	if got := told.state(); !got.queued || got.key != record.WaitForClaim(reviewer) {
-		t.Fatalf("after its run at the relaunch the row waits for %q (queued %t), want it waiting for %q", got.key, got.queued, record.WaitForClaim(reviewer))
+		t.Fatalf("after its run at the launch the row waits for %q (queued %t), want it waiting for %q", got.key, got.queued, record.WaitForClaim(reviewer))
 	}
 	if published := publisher.publishes(); len(published) != 0 {
-		t.Fatalf("the row published %+v before the relaunched reviewer came up, want nothing", published)
+		t.Fatalf("the row published %+v before the launched reviewer came up, want nothing", published)
 	}
 	told.dueAtItsEvent(func() { comesUp(t, machine, true) })
 	h.toldTheReviewer(reviewer, landed, told)
 }
 
-// E23b: the merge forward's message of E23, held for a reviewer that an idle release released
-// while its issue's live pod is below the contract floor. The row goes through the design gate and
-// wakes the reviewer (wakeForDelivery), whose resume the Sandbox runtime refuses for want of that
-// pod's round (runtime.ErrAwaitingPodRound), so the claim's launch waits on the pod. The row then
-// waits, as E23's does, for the reviewer's claim's change (deliverHeld's reviewerWait, launchWait),
-// not on the outbox's backoff. Once the round has replaced the pod, the claim's own retry of the
-// refused launch (supervise's podRoundRetry) comes up in the pod that replaced it, a change of the
-// claim that makes the row due; that run waits for the launch to register its session
-// (roleWaitGate), and the ready in the new pod makes the row due again, whose run publishes it.
-func eventWaitReleasedReviewerBelowTheFloor(t *testing.T) {
-	h := newEventWaitHarness(t, "LEGION-208")
-	// The machine's retry of a launch the runtime refused for want of a round is a timer, which
-	// this clock fires when the test says so.
-	h.sup.deps.Clock = h.clock
-	h.issue("LEGION-208", phase.Reviewing, "in_progress", nil)
-	var replaced atomic.Bool
-	pods := newReviewerPods(nil, sandbox.Contracts{Daemon: 300, Floor: 296, FirstFloor: 293}, quietLogger())
-	pods.pods = func(string) (sandbox.PodContract, bool) {
-		if replaced.Load() {
-			return sandbox.PodContract{Pod: "pod-b", Recorded: "300", Present: true}, true
-		}
-		return sandbox.PodContract{Pod: "pod-a", Recorded: "295", Present: true}, true
-	}
-	h.sup.deps.DeliveryWaits = pods.waits
-	machine := releasedClaim(t, h.sup, claim.RoleReviewer)
-	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
-	refuse := func(method string) func(context.Context) error {
-		return func(context.Context) error {
-			if replaced.Load() {
-				return nil
-			}
-			launches := h.rt.CallsOf(method)
-			return awaitingRound(reviewer, "pod-a", launches[len(launches)-1].Spec.Generation)
-		}
-	}
-	h.rt.OnResume, h.rt.OnSpawn = refuse("Resume"), refuse("Spawn")
-	landed, told := h.landedForTheReviewer()
-	publisher := h.runner.notices.(*outboxPublisher)
+// launchWaitsSpecs builds every launch as outboxSpecs does, but while waits holds its read has not
+// caught up (supervise.ErrLaunchWaits), as a reviewer's read of its pull request has not while
+// GitHub does not answer.
+type launchWaitsSpecs struct{ waits atomic.Bool }
 
-	told.waitsOnToTheCap(record.WaitForClaim(reviewer))
-	if published := publisher.publishes(); len(published) != 0 {
-		t.Fatalf("while the reviewer's pod was below the floor the row published %+v, want nothing", published)
+func (s *launchWaitsSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	if s.waits.Load() {
+		return runtime.SpawnSpec{}, errors.Join(errors.New("read pull request #86: GitHub did not answer"), supervise.ErrLaunchWaits)
 	}
-	if resumes := h.rt.CallsOf("Resume"); len(resumes) == 0 {
-		t.Fatal("the row never woke the released reviewer, want its wake before it waits for the pod's round")
-	}
-	if c := machine.Claim(); c.Released() || c.AwaitsPod == nil {
-		t.Fatalf("the woken reviewer is %s by %s waiting on %+v, want its launch waiting on the pod below the floor", c.State, c.SuspendedBy, c.AwaitsPod)
-	}
-	told.dueAtItsEvent(func() {
-		replaced.Store(true)
-		if fired := h.clock.fire(podRoundRetry); fired == 0 {
-			t.Fatal("no retry of the reviewer's refused launch was armed")
-		}
-		machine.Wait()
-	})
-	if got := told.state(); !got.queued || got.key != record.WaitForClaim(reviewer) {
-		t.Fatalf("after its run at the relaunch the row waits for %q (queued %t), want it waiting for %q", got.key, got.queued, record.WaitForClaim(reviewer))
-	}
-	told.dueAtItsEvent(func() { comesUp(t, machine, true) })
-	h.toldTheReviewer(reviewer, landed, told)
+	return outboxSpecs{}.SpawnSpec(ctx, c)
 }
 
 // eventWaitBackoffRuns is how many runs an out-of-scope row is held to the outbox's backoff for:
