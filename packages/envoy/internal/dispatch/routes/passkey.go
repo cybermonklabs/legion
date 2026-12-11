@@ -68,8 +68,7 @@ func (r *router) passkeyHere(next http.HandlerFunc) http.HandlerFunc {
 			writeNoRoute(w, req)
 			return
 		}
-		origin := req.Header.Get("Origin")
-		if origin != r.ctx.hosts.publicOrigin(req) && (origin != "" || req.Header.Get("Sec-Fetch-Site") != "same-origin") {
+		if !r.sameBrowserOrigin(req) {
 			writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
 			return
 		}

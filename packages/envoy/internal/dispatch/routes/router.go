@@ -1528,16 +1528,23 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			next.ServeHTTP(w, req)
 			return
 		}
-		if origin := req.Header.Get("Origin"); origin != "" && origin == r.ctx.hosts.publicOrigin(req) {
-			next.ServeHTTP(w, req)
+		if !r.sameBrowserOrigin(req) {
+			writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
 			return
 		}
-		if req.Header.Get("Origin") == "" && req.Header.Get("Sec-Fetch-Site") == "same-origin" {
-			next.ServeHTTP(w, req)
-			return
-		}
-		writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
+		next.ServeHTTP(w, req)
 	})
+}
+
+// sameBrowserOrigin reports whether req carries the Origin of its own Host
+// (hostOrigins.publicOrigin), or carries no Origin while the browser marks it
+// same-origin via Sec-Fetch-Site. Both enforceCookieOrigin and passkeyHere use it
+// behind their own deployment and former-address gates.
+func (r *router) sameBrowserOrigin(req *http.Request) bool {
+	if origin := req.Header.Get("Origin"); origin != "" {
+		return origin == r.ctx.hosts.publicOrigin(req)
+	}
+	return req.Header.Get("Sec-Fetch-Site") == "same-origin"
 }
 
 // takesCSPReport reports whether req is a CSP report, POST /api/csp-reports.
