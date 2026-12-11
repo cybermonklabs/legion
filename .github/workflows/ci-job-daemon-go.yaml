@@ -29,7 +29,10 @@ name: CI job daemon-go
 # test lands in some target with no edit (each package's last group). No two of the job's four
 # units share a target, so nothing orders the jobs. ci-ok reads them through the caller's result,
 # which GitHub makes out of every job of this file: a leg that failed or was cancelled fails it,
-# so no job here waits for the legs only to pass their result on.
+# so no job here waits for the legs only to pass their result on. The one job that waits for
+# daemon-go-legs, unit-workflow-regression, runs no test: it judges the legs' own Bazel artifacts
+# for the workflow regression's stable check
+# (.github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers).
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 #
 # Everything here is what those steps need and nothing else, each kind of leg taking its own part,
@@ -65,10 +68,10 @@ name: CI job daemon-go
 # (//:bun_install_inputs): a change to one skill runs the plugin-pack tests and no test of this
 # job, and a change to bun.lock runs the plugin-pack tests and Stage 1.
 #
-# Each job's last step reports ci-ok for the caller: when that job's own result decides a
-# merge-group run at the front of the queue, it posts the failing ci-ok at once
-# (.github/actions/ci-ok-report, which says when it posts nothing), as every job of ci.yaml ends,
-# so a failure of one leg does not wait for the others to end.
+# Each test-running job's last step reports ci-ok for the caller: when that job's own result
+# decides a merge-group run at the front of the queue, it posts the failing ci-ok at once
+# (.github/actions/ci-ok-report, which says when it posts nothing), so one leg need not wait for
+# the others. The native proof job's failure reaches ci-ok through the caller's combined result.
 # `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
@@ -116,6 +119,11 @@ jobs:
     # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
     # step, so no leg needs more.
     timeout-minutes: 88
+    # Whether this run selected //packages/daemon/internal/workflow:workflow_test, for the job
+    # `unit-workflow-regression` below. Every leg reads the same plan, so any leg's answer is the
+    # run's. A change that reaches no such target plans no proof, and that job is then skipped.
+    outputs:
+      workflow_regression: ${{ steps.workflow-regression-plan.outputs.state }}
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -262,6 +270,17 @@ jobs:
           unit: legs
           leg: ${{ matrix.leg }}
           flags: --test_timeout=900 --test_env=LEGION_RUN_FUZZ_ITERS --test_env=LEGION_E2E_PG_DSN
+      # Read the selector's plan for whether it selected the workflow regression's target. An
+      # unreadable or invalid plan returns refused and fails this producer job.
+      # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+      - id: workflow-regression-plan
+        name: Read whether this run selected the workflow regression's target
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          proof: workflow-regression
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -269,6 +288,34 @@ jobs:
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The stable result of the workflow regression proof: one check, named for the proof, that
+  # passes only when every planned leg of the unit daemon-go/legs ran and passed and
+  # //packages/daemon/internal/workflow:workflow_test reported every case of
+  # WORKFLOW_REGRESSION_CASES as passed. It is skipped, and so proves nothing, when the change did
+  # not select that target. It posts no check, and its checkout and its downloads of this run's
+  # artifacts need only the read of the repository.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-workflow-regression:
+    name: unit daemon-go/workflow-regression
+    needs: daemon-go-legs
+    if: ${{ !cancelled() && needs.daemon-go-legs.outputs.workflow_regression == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          proof: workflow-regression
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.daemon-go-legs.result }}
 
   # The race unit's legs, each over its share of the unit's reached targets, beside the plain
   # legs: three, each running a group of internal/daemon's tests (its test_groups.bzl, one

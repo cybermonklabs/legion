@@ -1667,21 +1667,22 @@ A `ci_check` that needs those steps waits for the matching stable aggregate in t
 ## The stable proof names and what each one covers
 
 A job named for a runner share (`<job>-share`) reads a result for whichever tests its change selected, so no check may name one as proof of a fixed set of tests.
-Two native jobs give the OpenAPI comparison and the complete component-input tests a name that does not move.
+Three native jobs give the OpenAPI comparison, the complete component-input tests and the daemon's workflow regression a name that does not move.
 Each job's display name is `unit <workflow>/<unit>`.
 The canonical check name is `<ci.yaml caller> / unit <workflow>/<unit>`, without a `[n]` leg count.
 Here `<workflow>/<unit>` names the proof subject, not necessarily a declared `BAZEL_UNIT`.
 
 OpenAPI has no Bazel unit.
-The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`.
+The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`, and the workflow-regression subject the declared unit `daemon-go/legs`.
 `.github/scripts/ci_unit_results.py` decides each result as a step of that job.
-The component job runs it through `.github/actions/ci-unit-result`, and the OpenAPI job runs its `openapi` subcommand after it downloads the receipt artifact.
-Neither posts a check run: the job's own check is the result, in the suite of its own run.
+The component and workflow-regression jobs run it through `.github/actions/ci-unit-result`, each naming its proof of `PROOFS`, and the OpenAPI job runs its `openapi` subcommand after it downloads the receipt artifact.
+None posts a check run: the job's own check is the result, in the suite of its own run.
 
 | Check | It passes only when | Source command or targets |
 | --- | --- | --- |
 | `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
 | `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case of `COMPONENT_CASES` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
+| `daemon-go / unit daemon-go/workflow-regression` | every planned leg of the unit `daemon-go/legs` passed, and `//packages/daemon/internal/workflow:workflow_test` reported every case of `WORKFLOW_REGRESSION_CASES` as passed: the same-read regression, each of its subtests and the ten lifecycle controls beside it | the unit `.github/workflows/ci-job-daemon-go.yaml#daemon-go/legs` |
 
 OpenAPI's `needs: envoy-go-build` waits until the producer can upload its receipt.
 The producer's overall result is not native evidence.
@@ -1691,7 +1692,7 @@ The producer must execute again in the consumer's attempt.
 So when `unit envoy-go-build/openapi` fails while `envoy-go-build-share` passed, as when its download of `ci-unit-openapi` failed, "Re-run failed jobs" and `gh run rerun --failed` re-run only the consumer, which then refuses the earlier attempt's receipt.
 To recover, re-run `envoy-go-build-share` together with the consumer, or the whole run.
 `ci-ok` reads `needs.envoy-go-build.result`, the called workflow's combined result, so it stays red until then.
-Both stable jobs skip cancelled workflows, but still evaluate evidence after a failed dependency.
+The stable jobs skip cancelled workflows, but still evaluate evidence after a failed dependency.
 
 A result has one of four states.
 `proven`: the job succeeds.
@@ -1704,8 +1705,8 @@ A selector that failed cannot prove a unit either.
 A native receipt from another run or attempt is refused.
 So are unfinished commands and receipts whose commands do not together check both API versions.
 
-`absent`: the unit was not selected, or the selection omitted a required component target.
-The component job is skipped when its plan is absent.
+`absent`: the unit was not selected, or the selection omitted a target the named proof requires.
+The component and workflow-regression jobs are skipped when their plan is absent.
 A skipped check carries no pass, and it fails nothing.
 
 A plan step reports `planned` or `absent` without judging execution, and succeeds for both.
@@ -1719,7 +1720,7 @@ A successful whole-unit leg with an empty `targets.txt` and no BEP contributes n
 An empty non-whole leg, an empty leg with BEP, or a unit whose legs are all empty cannot prove a unit.
 A target's result counts as the same pass whether Bazel executed it or reused it, and the result keeps which.
 
-The component proof's guarantee is its case list: every case of `COMPONENT_CASES` must pass, so a test-name filter can drop only tests outside the list.
+A named proof's guarantee is its case list: every case of its list (`COMPONENT_CASES`, `WORKFLOW_REGRESSION_CASES`) must pass, so a test-name filter can drop only tests outside the list.
 Its command-line check closes only the filter spellings it names.
 They are `--test_filter`, a `--test_arg` whose flag is `test.run` or `test.skip` after its leading dashes, and a `--test_env` of `TESTBRIDGE_TEST_ONLY` alone or with a nonempty value, which rules_go's wrapper turns into `-test.run`.
 A go_test's `args` attribute, where `bazel/go/defs.bzl#go_test_part` passes `-test.run` or `-test.skip`, never reaches the command line, so that check cannot see it.
@@ -1734,10 +1735,11 @@ It proves test units only: each nonempty leg must contain a successful Bazel `te
 The action's `state` output reports the plan state in plan mode and the evaluation state in evaluate mode.
 Evaluate mode succeeds only for `proven`.
 
-What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove neither name.
-A new test of the component's packages is outside the proof until its name is added to `.github/scripts/ci_unit_results.py#COMPONENT_CASES`.
-A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, in each run that selects both targets, until its entry there is changed.
-A change to the test files of only one of the two packages selects only that package's target, so the change's own run skips the proof and can pass, and the failure comes in the next run that selects both: a later pull request's or merge group's, or the daily scheduled run, which selects every job whole.
+What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove no name.
+A new test of a named proof's packages is outside the proof until its name is added to its list in `.github/scripts/ci_unit_results.py`.
+A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, in each run that selects the proof's targets, until its entry there is changed.
+A change to the test files of only one of the component's two packages selects only that package's target, so the change's own run skips the component proof and can pass, and the failure comes in the next run that selects both: a later pull request's or merge group's, or the daily scheduled run, which selects every job whole.
+The workflow regression has one target, so each run that selects it judges its whole list.
 The refusal names the list and its file.
 
 ## The two-build job builds the previous release and runs both halves against
@@ -3008,8 +3010,9 @@ waits for a runner of its own on the run's critical path.
 `envoy-go-race-api-database-skips` still waits for its modelled legs to count their combined
 database skips, because the package's tests can fall in several selected legs.
 The native `envoy-go` unit legs count their own complete packages directly.
-`.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits only
-the modelled unit-presence and existing fail-open conditions inside a split workflow.
+The native `unit-workflow-regression` job waits for daemon-go's planned artifacts and judges their required cases, rather than restating a leg's result.
+It skips when `changes` fails, because no selector plan then establishes a proof, while the test-running legs retain their fail-open behavior.
+`.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits only modelled unit-presence conditions, existing fail-open conditions and native consumers tied to their matching proof plan.
 It also hands ci-ok.sh
 each caller's result as GitHub would make it: a failed caller fails ci-ok and names it, a failed
 caller whose leg the platform killed reads as a runner shutdown, and a caller that succeeded

@@ -2,14 +2,15 @@
 """Evaluate selected CI work from the selector's plan and Bazel's own evidence.
 
 No selector, pass cache or check-run API lives here. plan and evaluate judge one selector unit's
-planned legs, and the component-inputs proof judges its required cases after that unit's
-evaluation; .github/actions/ci-unit-result runs both as steps of a workflow job. record-openapi
-runs the OpenAPI command and writes its receipt, and openapi judges the receipts. plan exits
+planned legs, and a named proof (PROOFS) judges its required cases after its unit's evaluation;
+.github/actions/ci-unit-result runs both as steps of a workflow job. record-openapi runs the
+OpenAPI command and writes its receipt, and openapi judges the receipts. plan exits
 non-zero only for a refused plan, and evaluate and openapi exit 0 only for proven. For each
 result's meaning, see .github/ci-notes/ci.md, "The stable proof names and what each one covers".
 """
 
 import argparse
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -112,13 +113,177 @@ COMPONENT_CASES = {
         "TestSchemaServesTheDispatchComponentWithItsSecrets",
     ),
 }
-# Where a refusal of a listed case says the list lives, so that a renamed test finds its entry.
-CASE_LIST = "COMPONENT_CASES in .github/scripts/ci_unit_results.py"
-# The named component proof's check name and the declared unit whose legs it judges. A generic
-# --unit caller/unit is named `<caller> / unit <caller>/<unit>`, and the OpenAPI proof has no unit.
-COMPONENT = "component-inputs"
-COMPONENT_NAME = "envoy-infra-build / unit envoy-infra-build/component-inputs"
-COMPONENT_UNIT = "envoy-infra-build/envoy-infra-build"
+WORKFLOW = "//packages/daemon/internal/workflow:workflow_test"
+# The daemon's same-read regression, each of its subtests, and the ten lifecycle controls beside
+# it. Each subtest is named, so that a passing parent cannot stand in for a case that never ran.
+WORKFLOW_REGRESSION_CASES = {
+    WORKFLOW: (
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J01_resolved_A_new_B",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J02_failing_A_new_B",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J03_repeated_results",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J03_repeated_results/different_deciding_result_standing_reason",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J03_repeated_results/same_deciding_result_new_read",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J04_same_check",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J04_same_check/result-c-after",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J04_same_check/result-c-after-new",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J05_nonfailing_B",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J05_nonfailing_B/no_no_result",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J05_nonfailing_B/unknown",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J05_nonfailing_B/yes",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J06_explicit_no_result",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J07_live_unknown",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J07_live_unknown/deploy_not_merged",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J07_live_unknown/no_deploy",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J07_live_unknown/no_result_from_deploy",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J07_live_unknown/program_not_named",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J08_other_unknown",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J08_other_unknown/empty_answer_and_reason",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J08_other_unknown/empty_reason",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J08_other_unknown/not_placed",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J08_other_unknown/pass_and_fail",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J08_other_unknown/read_failed",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J08_other_unknown/unrecognized_answer",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J08_other_unknown/unrecognized_reason",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J09_unread",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J09_unread/absent",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J09_unread/at_entry",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J09_unread/before_entry",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J09_unread/failed",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J09_unread/nil_answer",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J09_unread/undecodable_shape",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J09a_unstorable_answer_bytes",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J09a_unstorable_answer_bytes/empty_bytes",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J09a_unstorable_answer_bytes/malformed_JSON",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J10_unfresh_basis",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J10_unfresh_basis/absent",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J10_unfresh_basis/empty_list",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J10_unfresh_basis/empty_merge_commit",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J10_unfresh_basis/older_merge",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J10_unfresh_basis/unrecognized_class",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J11_check_classes",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J11_check_classes/after_merge",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J11_check_classes/before_merge_at_merge_head",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J11_check_classes/before_merge_subject",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J11_check_classes/default_branch",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J12_omitted_check",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J12_omitted_check/no_document",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J12_omitted_check/omitted_carried_A",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J12_omitted_check/zero_checks",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J13_resolved_and_repeated",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J14_merged_predecessor",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J15_own_pull_request",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J15_own_pull_request/closed",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J15_own_pull_request/first_task_open_merging_task_has_no_PR",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J15_own_pull_request/first_task_predecessor_merging_task_open",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J15_own_pull_request/merged",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J15_own_pull_request/open",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_direct_accepting",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_direct_admitted",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_direct_awaiting_children",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_direct_awaiting_person",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_direct_implementing",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_direct_planning",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_direct_reviewing",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_direct_step",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_direct_testing",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_held_from_accepting",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_held_from_admitted",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_held_from_implementing",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_held_from_planning",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_held_from_reviewing",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_held_from_step",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_held_from_testing",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J16_held_without_From",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J17_direct_merging",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J17_direct_retro",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J17_held_for_children_from_implementing",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J17_held_for_children_from_merging",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J17_held_from_merging",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/J17_held_from_retro",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/accepting",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/admitted",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/awaiting_children",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/awaiting_person",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/done",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/held",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/implementing",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/merging",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/planning",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/retro",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/reviewing",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/step",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/testing",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J16_J17_lifecycle/phase_All_inventory_guard/verifying",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J18_persistent_reason",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J18_persistent_reason/defect",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J18_persistent_reason/request",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J19_held_result",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J19_held_result/ended_change",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J19_held_result/merged_change",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J19_held_result/open_change",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J20_two_new_checks",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J21_duplicate_event",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J22_initial_read_and_record_errors",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J22_initial_read_and_record_errors/Defects",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J22_initial_read_and_record_errors/NewestCheckRead",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J22_initial_read_and_record_errors/PutDefect",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J23_refresh_errors",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J23_refresh_errors/NewestCheckRead",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J23_refresh_errors/OpenDefects",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J23_refresh_errors/ProductionChecksOf",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J23_refresh_errors/TreeIssues",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J23_refresh_errors/external_child_Issue",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J24_join_errors",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J24_join_errors/CarryDefects",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J24_join_errors/join_notice",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J25_post_join_read_error",
+        "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J26_competing_event",
+        "TestAChangeDoesNotEndOnACheckWithNoResult",
+        "TestAChangeEndsWithNoPullRequestWhenTheMergeItFollowsComesBack",
+        "TestAChangeWhosePullRequestMergesInItsRetroEndsAtItsMerge",
+        "TestAChangeWithNoPullRequestEndsWhenItsCheckPasses",
+        "TestAMergedChangesOldFailStartsNoThirdChange",
+        "TestANextChangeNeverStartsWhileOneIsOpen",
+        "TestANextChangesFirstTaskNamesEachReasonItCarries",
+        "TestAPassWhileTheNextChangeIsOpenClosesNothing",
+        "TestAReasonAfterTheLastStepWaitsForTheChangeAfter",
+        "TestASecondFailOfTheSameCheckJoinsTheOpenChange",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class Proof:
+    """A named proof: its check name, the declared unit whose legs it judges, its required cases
+    by target, where a refusal says that list lives, and each --test_env variable that disables
+    one of its assertions, with why. A generic --unit caller/unit is named
+    `<caller> / unit <caller>/<unit>`, and the OpenAPI proof has no unit."""
+
+    name: str
+    unit: str
+    cases: dict[str, tuple[str, ...]]
+    case_list: str
+    refused_env: dict[str, str] = field(default_factory=dict)
+
+
+PROOFS = {
+    "component-inputs": Proof(
+        "envoy-infra-build / unit envoy-infra-build/component-inputs",
+        "envoy-infra-build/envoy-infra-build",
+        COMPONENT_CASES,
+        "COMPONENT_CASES in .github/scripts/ci_unit_results.py",
+        {"PRODUCTION_RENDER_OUT": "PRODUCTION_RENDER_OUT disables golden comparison"},
+    ),
+    "workflow-regression": Proof(
+        "daemon-go / unit daemon-go/workflow-regression",
+        "daemon-go/legs",
+        WORKFLOW_REGRESSION_CASES,
+        "WORKFLOW_REGRESSION_CASES in .github/scripts/ci_unit_results.py",
+    ),
+}
 OPENAPI_NAME = "envoy-go-build / unit envoy-go-build/openapi"
 
 
@@ -230,11 +395,11 @@ def sets_env(value, variable):
     return value == variable or (value.startswith(variable + "=") and value != variable + "=")
 
 
-def reject_component_filter(events):
+def reject_test_filter(events, proof):
     canonical = [e["structuredCommandLine"] for e in events
                  if e.get("structuredCommandLine", {}).get("commandLineLabel") == "canonical"]
     if len(canonical) != 1:
-        raise Refused("component evidence has no unique canonical Bazel command line")
+        raise Refused("proof evidence has no unique canonical Bazel command line")
     options = [option for section in canonical[0].get("sections", [])
                for option in section.get("optionList", {}).get("option", [])]
     for option in options:
@@ -244,32 +409,33 @@ def reject_component_filter(events):
         if ((name == "test_filter" and value)
                 or (name == "test_arg" and value.lstrip("-").startswith(("test.run", "test.skip")))
                 or (name == "test_env" and sets_env(value, "TESTBRIDGE_TEST_ONLY"))):
-            raise Refused("component evidence uses a test-name filter instead of the complete assertions")
-        if name == "test_env" and sets_env(value, "PRODUCTION_RENDER_OUT"):
-            raise Refused("PRODUCTION_RENDER_OUT disables golden comparison")
+            raise Refused("proof evidence uses a test-name filter instead of the complete assertions")
+        for variable, why in proof.refused_env.items():
+            if name == "test_env" and sets_env(value, variable):
+                raise Refused(why)
 
 
 def xml_cases(folder, result):
     outputs = [o for o in result.get("testActionOutput", []) if o.get("name") == "test.xml"]
     if len(outputs) != 1:
-        raise Refused("component result has no unique test.xml output")
+        raise Refused("proof result has no unique test.xml output")
     uri = urlparse(outputs[0]["uri"])
     if uri.scheme != "file" or "/testlogs/" not in uri.path:
-        raise Refused("component test.xml has no local testlogs path")
+        raise Refused("proof test.xml has no local testlogs path")
     relative = PurePosixPath(unquote(uri.path.split("/testlogs/", 1)[1]))
     if relative.is_absolute() or ".." in relative.parts:
-        raise Refused("component test.xml escapes its artifact")
+        raise Refused("proof test.xml escapes its artifact")
     root = ET.parse(Path(folder) / "testlogs" / relative).getroot()
     if root.tag != "testsuites":
-        raise Refused("component test.xml is not rules_go's testsuites report")
+        raise Refused("proof test.xml is not rules_go's testsuites report")
     cases = {}
     for case in root.iter("testcase"):
         name = case.get("name")
         if not name or name in cases:
-            raise Refused("component test.xml has an unnamed or repeated testcase")
+            raise Refused("proof test.xml has an unnamed or repeated testcase")
         cases[name] = not any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))
     if not cases:
-        raise Refused("component test.xml contains no assertions")
+        raise Refused("proof test.xml contains no assertions")
     return cases
 
 
@@ -313,9 +479,9 @@ def evaluate_leg(folder, whole, planned):
     return rows, events, results
 
 
-def component_missing(plan):
-    """The component targets that the plan does not select."""
-    required = set(COMPONENT_CASES)
+def proof_missing(plan, proof):
+    """The proof's required targets that the plan does not select."""
+    required = set(proof.cases)
     covered = set()
     for leg, (whole, planned) in plan.items():
         if whole:
@@ -330,41 +496,41 @@ def component_missing(plan):
     return required - covered
 
 
-def component_assertions(legs):
+def proof_assertions(legs, proof):
     """Judge the listed cases of the judged legs, each its folder, BEP events and test results:
-    every leg ran with no test-name filter, and both targets reported every listed case as passed.
-    Return each target's listed cases."""
+    every leg ran with no test-name filter, and every required target reported every listed case
+    as passed. Return each target's listed cases."""
     assertions = {}
     for folder, events, results in legs:
         if events:
-            reject_component_filter(events)
-        for label in sorted(set(COMPONENT_CASES) & set(results)):
-            cases, passing = set(COMPONENT_CASES[label]), set()
+            reject_test_filter(events, proof)
+        for label in sorted(set(proof.cases) & set(results)):
+            cases, passing = set(proof.cases[label]), set()
             for _, payload in results[label]:
                 reported = xml_cases(folder, payload)
                 if any(not passed and name in cases for name, passed in reported.items()):
-                    raise Refused(f"{label}: a required assertion of {CASE_LIST} was skipped or failed")
+                    raise Refused(f"{label}: a required assertion of {proof.case_list} was skipped or failed")
                 passing.update(name for name, passed in reported.items() if passed)
             if cases - passing:
-                raise Refused(f"{label}: missing passing assertions of {CASE_LIST}: " + ", ".join(sorted(cases - passing)))
+                raise Refused(f"{label}: missing passing assertions of {proof.case_list}: " + ", ".join(sorted(cases - passing)))
             assertions[label] = sorted(cases)
-    if set(COMPONENT_CASES) - set(assertions):
-        raise Refused("a required component target was planned but omitted from execution")
+    if set(proof.cases) - set(assertions):
+        raise Refused("a required target of the proof was planned but omitted from execution")
     return assertions
 
 
-def verdict(name, unit, changes, reached, component, evidence, producer):
-    """Judge one selector unit: read its plan, which for the component proof must select both
-    component targets, else the result is absent. Given evidence, judge every planned leg's
-    artifact, after its producing job's result, and then the component proof's listed cases. With
-    no evidence this is plan mode: the plan alone is read."""
+def verdict(name, unit, changes, reached, proof, evidence, producer):
+    """Judge one selector unit: read its plan, which for a named proof must select every target
+    the proof requires, else the result is absent. Given evidence, judge every planned leg's
+    artifact, after its producing job's result, and then the named proof's listed cases. With no
+    evidence this is plan mode: the plan alone is read."""
     result = new_result(name, unit)
     try:
         plan, state, reasons = selected_plan(unit, read_json(changes) if changes else {}, reached)
-        if component and state == "planned":
-            missing = component_missing(plan)
+        if proof and state == "planned":
+            missing = proof_missing(plan, proof)
             if missing:
-                state, reasons = "absent", ["not selected for complete component coverage: " + ", ".join(sorted(missing))]
+                state, reasons = "absent", ["not selected for every target the proof requires: " + ", ".join(sorted(missing))]
         result.update(planned_legs=list(plan), state=state, reasons=reasons)
         if state == "absent" or evidence is None:
             return result
@@ -383,8 +549,8 @@ def verdict(name, unit, changes, reached, component, evidence, producer):
             legs.append((folder, events, results))
         if not seen:
             raise Refused("empty selected work cannot produce a successful proof")
-        if component:
-            result["assertions"] = component_assertions(legs)
+        if proof:
+            result["assertions"] = proof_assertions(legs, proof)
         result["state"] = "proven"
     except FAULTS as error:
         refuse(result, error)
@@ -472,7 +638,7 @@ def main():
     evaluate = commands.add_parser("evaluate", help="judge every planned leg's artifact: proven, absent or refused")
     for sub in (plan, evaluate):
         identity = sub.add_mutually_exclusive_group(required=True)
-        identity.add_argument("--proof", choices=[COMPONENT])
+        identity.add_argument("--proof", choices=sorted(PROOFS))
         identity.add_argument("--unit", help="an existing selector unit, caller/unit without [legs]")
         sub.add_argument("--changes", type=Path)
         sub.add_argument("--reached", type=Path, default=Path("bazel-reached"))
@@ -491,14 +657,15 @@ def main():
         result = openapi_verdict(args.receipts, args.run_id, args.run_attempt)
         outputs, passed = [], result["state"] == "proven"
     else:
-        if args.proof:
-            name, unit = COMPONENT_NAME, COMPONENT_UNIT
+        proof = PROOFS[args.proof] if args.proof else None
+        if proof:
+            name, unit = proof.name, proof.unit
         else:
             unit = args.unit
             if unit.count("/") != 1 or "[" in unit or any(not p for p in unit.split("/")):
                 parser.error("--unit must be caller/unit without [legs]")
             name = f"{unit.split('/', 1)[0]} / unit {unit}"
-        result = verdict(name, unit, args.changes, args.reached, bool(args.proof), args.evidence, args.result)
+        result = verdict(name, unit, args.changes, args.reached, proof, args.evidence, args.result)
         outputs = [f"state={result['state']}"]
         if args.mode == "plan":
             # The download steps of .github/actions/ci-unit-result/action.yml read these.

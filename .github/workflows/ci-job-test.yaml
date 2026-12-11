@@ -243,6 +243,11 @@ jobs:
       - name: Test the search-measure helpers
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
+      - name: Test the stable proof evaluator
+        run: python3 -m unittest -v ci_unit_results_test
+        working-directory: .github/scripts
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
 
       # Native fixture builds use this Go toolchain.
       - id: setup-go

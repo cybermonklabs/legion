@@ -1188,19 +1188,27 @@ PY
 }
 echo "case: when changes did not succeed, the fail-open jobs' sub-jobs run, on every leg"
 # .github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken: ci.yaml
-# starts daemon-go and text-checks when changes did not succeed, and each of their sub-jobs and
-# gated steps tests its unit in bazel_units, which such a changes did not write; so each carries
-# the same term, and .github/actions/bazel-test then runs the unit whole (bazel/bazel-select.test.sh).
+# starts daemon-go and text-checks when changes did not succeed. Their test-running sub-jobs and
+# unit-gated prerequisites carry the fail-open term, and bazel-test runs each unit whole.
+# A native proof consumer instead skips without a successful selector plan.
 failed=$(jobs_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
-check "daemon-go: all three of its sub-jobs run" \
-  "$(is "$(sub_jobs "$failed" | tr '\n' ' ')" "daemon-go-legs=true daemon-go-race-legs=true daemon-go-race-rest=true ")"
+for sub in daemon-go-legs daemon-go-race-legs daemon-go-race-rest; do
+  check "daemon-go: $sub still runs after changes fails" "$(is "$(value "$failed" "$sub")" true)"
+done
+check "  a failed changes job supplies no native workflow proof" \
+  "$(is "$(value "$failed" unit-workflow-regression)" false)"
 for sub in daemon-go-legs daemon-go-race-legs; do
   check "  $sub's matrix lists every leg its BAZEL_UNIT names" \
     "$(is "$(value "$failed" "$sub.matrix.leg")" "$(unit_legs ci-job-daemon-go.yaml "$sub")")"
 done
 gated=$(steps_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
-check "  every step its units gate runs" "$(is "$(grep -cv '=true$' <<<"$gated" || true)" 0)"
-check "  and there are some to run" "$(is "$(($(running "$gated" | grep -c . || true) > 0))" 1)"
+proof_plan="Read whether this run selected the workflow regression's target"
+check "  the native proof plan is not read after changes fails" \
+  "$(is "$(value "$gated" "$proof_plan")" false)"
+unit_steps=$(grep -v -F "$proof_plan=" <<<"$gated")
+check "  every unit-gated test and prerequisite still runs" \
+  "$(is "$(grep -cv '=true$' <<<"$unit_steps" || true)" 0)"
+check "  and there are some to run" "$(is "$(($(running "$unit_steps" | grep -c . || true) > 0))" 1)"
 check "text-checks: its sub-job runs" \
   "$(is "$(jobs_of "$ci" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks=true)"
 check "with changes succeeded and no unit of theirs in bazel_units, no sub-job of either runs" \

@@ -608,10 +608,10 @@ check "keeps it a failure" \
 # leg's result reaches ci-ok whole when the legs are jobs of the called file and the one `if:` a
 # job of that file carries is its own units' presence in `bazel_units` (the first job lists every
 # unit that has a reached target, and a job skipped by that test has nothing to fail:
-# .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel). No job of the
-# file waits for the legs to pass their result on: such a job's only work
-# is a test of `needs.*.result`, and it costs a second wait for a runner between the last leg and
-# ci-ok (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
+# .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel). A native proof
+# consumer may instead wait for its producer's plan and judge that producer's artifacts with
+# ci-unit-result. It runs no tests, and a skipped plan supplies no proof. No job of the file waits
+# for the legs only to pass their result on.
 # Each case below takes one caller as ci.yaml calls it, the classes ci-ok-classes.sh reads off
 # ci.yaml, and two legs of the file, named as GitHub names their check runs.
 # gate_facts <caller> <legs job> <removed job>: one line of facts read off ci.yaml and the file the
@@ -642,6 +642,27 @@ def own_if(job):
     condition = condition.removeprefix("${{").removesuffix("}}").strip()
     if not condition:
         return False
+    # A native consumer judges artifacts, not another job's status alone. Its plan output must
+    # come from the matching plan step, and no test-running step may hide behind this condition.
+    match = re.fullmatch(r"!cancelled\(\) && needs\.([\w-]+)\.outputs\.([\w_]+) == 'planned'", condition)
+    steps = job.get("steps") or []
+    if match and job.get("needs") == match[1] and steps:
+        consumer = steps[-1]
+        values = consumer.get("with") or {}
+        producer = called.get(match[1]) or {}
+        plan = re.fullmatch(r"\$\{\{ steps\.([\w-]+)\.outputs\.state \}\}",
+                            str((producer.get("outputs") or {}).get(match[2], "")))
+        plans = [step for step in producer.get("steps") or [] if plan and step.get("id") == plan[1]]
+        if (consumer.get("uses") == "./.github/actions/ci-unit-result"
+                and values.get("result") == "${{ needs." + match[1] + ".result }}"
+                and values.get("proof")
+                and all(str(step.get("uses", "")).startswith("actions/checkout@")
+                        or step is consumer for step in steps)
+                and len(plans) == 1
+                and plans[0].get("uses") == "./.github/actions/ci-unit-result"
+                and (plans[0].get("with") or {}).get("mode") == "plan"
+                and (plans[0].get("with") or {}).get("proof") == values["proof"]):
+            return False
     own = units(job)
     rest = UNIT_TERM.sub(lambda m: "" if m[1] == caller and m[2] in own else m[0], condition)
     if rest == condition:
@@ -702,7 +723,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "no job of that file carries an if: but its own units' presence and the fail-open term, which only adds runs, so none ends skipped while it has a unit to run" \
+  check "jobs use only their own units' presence, fail-open conditions or native proof plans" \
     "$(contains "$facts" '|if=none|')"
   check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'
