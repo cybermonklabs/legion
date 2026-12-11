@@ -15,7 +15,7 @@ export const orderHow: Readonly<Record<OrderId, string>> = {
   "b-offline":
     "B steps with its frames held both ways; sever B's connections, which leaves its held frames never sent, and wait for B to reconnect, still held; release A's frames and wait for A's process's append, or make the API write; then release B's outgoing frames, wait for the room's SyncStep2 on B's new connection, release B's incoming frames and wait for B's process's append",
   "both-local":
-    "take the document's advisory lock on a dedicated database session, release both outgoing frame queues, observe each room's own update and absence of the other's update, assert the stored head is unchanged, then commit the lock-holder transaction and release incoming frames",
+    "take the document's advisory lock on a dedicated database session, release both outgoing frame queues, prove each room's state vector and delete set equal the seed's with every update its own writer's release sent, and record both comparisons and whether the other writer's updates are a deletion-only overlap, assert the stored head is unchanged, then commit the lock-holder transaction and release incoming frames",
   "page-before-api":
     "arm the API process's after-first-append pause, start the API write and await its parked state, release the page's outgoing frames and observe its room update, release the pause, await every API replace, then release the page's incoming frames",
 };

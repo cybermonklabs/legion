@@ -80,7 +80,9 @@ import {
   containsUpdate,
   contentUpdates,
   docOf,
+  exactStateOf,
   mergedOf,
+  overlapOf,
   readStored,
   type StoredState,
   sameStored,
@@ -380,19 +382,41 @@ async function offlineTypist(driving: Driving): Promise<void> {
   );
 }
 
+/** The updates `frames` carry, in order: every one a release sends, a derived-only one that the
+ *  content barrier (`contentUpdates`) leaves out of `Driving.held` included. */
+function updatesOf(frames: readonly WireFrame[]): Uint8Array[] {
+  return frames.flatMap((entry) => updateOf(entry.frame) ?? []);
+}
+
 /** `both-local`: under the document's lock, both outgoing queues released, each room must hold
- *  its own writer's updates and not all of the other's while storage stays at the seed. */
+ *  exactly the seed and its own writer's held updates while storage stays at the seed. Before the
+ *  lock holder's transaction commits, each room's state vector and its delete set are compared
+ *  with those of the seed and the updates its own writer's release sent, and both comparisons are
+ *  recorded: the other writer's structs in a room, or a deletion of the other writer's that the
+ *  room's own updates do not make, fails the row. Yjs merges delete sets by union, so where the
+ *  other writer's updates insert nothing and delete only what the room's own updates delete, they
+ *  change nothing in the room whether they reached it or not: that deletion-only overlap is
+ *  recorded (`overlapOf`) and lets the order through. Other updates no room's state could show
+ *  cannot be proven absent, and fail the order before the lock. */
 async function bothLocal(driving: Driving): Promise<void> {
   const seed = driving.seed;
   if (seed === undefined) throw new Error("no seed was stored before the lock");
   const a = driving.held.get("A") ?? [];
   const b = driving.held.get("B") ?? [];
   const baseline = Y.encodeStateAsUpdate(seed.doc);
-  const alike = (own: readonly Uint8Array[], other: readonly Uint8Array[]) =>
-    other.every((update) => containsUpdate(docOf([baseline, ...own]), update));
-  if (alike(a, b) || alike(b, a)) {
+  const queued = {
+    A: driving.pages.get("A")?.wire.queued("out") ?? [],
+    B: driving.pages.get("B")?.wire.queued("out") ?? [],
+  };
+  const held = { A: updatesOf(queued.A), B: updatesOf(queued.B) };
+  const overlap = {
+    A: overlapOf(baseline, held.A, held.B),
+    B: overlapOf(baseline, held.B, held.A),
+  };
+  if (overlap.A === "indistinguishable" || overlap.B === "indistinguishable") {
     throw new Error(
-      "the both-local schedule cannot be proven: one writer's held updates contain the other's"
+      "the both-local schedule cannot be proven: a room's exact state would not show the other " +
+        `writer's held updates, which are no deletion-only overlap: ${JSON.stringify(overlap)}`
     );
   }
   const gate = await holdDocumentLock(driving.artifactId, driving.deadline);
@@ -400,33 +424,38 @@ async function bothLocal(driving: Driving): Promise<void> {
   note(driving, "took the document's advisory lock", { gate: gate.events });
   release(driving, "A", "out");
   release(driving, "B", "out");
+  const sent = {
+    A: updatesOf(queued.A.filter((entry) => entry.fate === "released")),
+    B: updatesOf(queued.B.filter((entry) => entry.fate === "released")),
+  };
   const roomA = probeOf(driving, "A");
   const roomB = probeOf(driving, "B");
   await expect
-    .poll(() => holdsAll(roomA, a) && holdsAll(roomB, b), {
+    .poll(() => holdsAll(roomA, sent.A) && holdsAll(roomB, sent.B), {
       intervals: [50, 100, 250, 500],
       message: "each room held its own writer's updates while the lock held storage",
       timeout: remaining(driving, 30_000),
     })
     .toBe(true);
-  const observed = {
-    aHoldsB: holdsAll(roomA, b),
-    aHoldsOwn: holdsAll(roomA, a),
-    bHoldsA: holdsAll(roomB, a),
-    bHoldsOwn: holdsAll(roomB, b),
+  const rooms = {
+    A: { overlap: overlap.A, ...exactStateOf(roomA.state(), [baseline, ...sent.A]) },
+    B: { overlap: overlap.B, ...exactStateOf(roomB.state(), [baseline, ...sent.B]) },
   };
   const locked = await readStored(driving.artifactId);
   const storedAtSeed = sameStored(seed, locked);
   note(driving, "observed both rooms under the lock", {
-    ...observed,
     lockedHead: locked.head,
     lockedRows: locked.rows.length,
+    rooms,
     seedHead: seed.head,
     seedRows: seed.rows.length,
     storedAtSeed,
   });
-  if (observed.aHoldsB || observed.bHoldsA || !storedAtSeed) {
-    const why = JSON.stringify({ ...observed, storedAtSeed });
+  const inexact = (["A", "B"] as const).filter(
+    (writer) => !rooms[writer].stateVector.equal || !rooms[writer].deleteSet.equal
+  );
+  if (inexact.length > 0 || !storedAtSeed) {
+    const why = JSON.stringify({ inexact, storedAtSeed });
     throw new Error(`the both-local schedule was not exercised: ${why}`);
   }
   await gate.commit();

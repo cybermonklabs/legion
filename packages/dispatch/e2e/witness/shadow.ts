@@ -15,13 +15,17 @@
  *  and no schema check, so a tree outside the schema is read as it stands. y-prosemirror is not
  *  a dependency of this package, and its entries reach the browser suite's Node process only
  *  through `@legion/proof-editor`'s TypeScript, which Node does not load, so `treeOf` is that
- *  function written over the `Y` `@legion/proof-editor/sync-wire` hands Node. */
+ *  function written over the `Y` `@legion/proof-editor/sync-wire` hands Node.
+ *
+ *  A room's state is compared with the state it must hold exactly by its state vector and by its
+ *  delete set, each apart (`exactStateOf`), and another writer's updates by whether that
+ *  comparison can show them (`overlapOf`): the `both-local` order's proof in `run.ts`. */
 
 import type { DocumentJSON, DocumentMarkJSON } from "@legion/proof-editor/document-json";
 import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
 
 import { sql } from "../psql";
-import { updateOf, type WireFrame } from "./doc-wire";
+import { type DeletedRange, updateOf, type WireFrame } from "./doc-wire";
 
 /** The fragment Dispatch's editor binds (`packages/proof-editor/src/lib.ts`). */
 export const FRAGMENT = "prosemirror";
@@ -121,6 +125,99 @@ export function contentUpdates(baseline: Uint8Array, frames: readonly WireFrame[
  *  own effect, a deletion-only one's included, which a state vector alone cannot show. */
 export function containsUpdate(doc: Y.Doc, update: Uint8Array): boolean {
   return Y.snapshotContainsUpdate(Y.snapshot(doc), update);
+}
+
+/** One client's entry in a state vector: the clock below which the document holds all its
+ *  structs. */
+export interface ClientClock {
+  readonly client: number;
+  readonly clock: number;
+}
+
+/** One comparison of a room's state with the state it must hold: whether they are equal, and both
+ *  values, so a record shows what differs. */
+export interface Compared<T> {
+  readonly equal: boolean;
+  readonly room: readonly T[];
+  readonly expected: readonly T[];
+}
+
+/** A room's state beside the state it must hold exactly, compared twice: the state vector, which
+ *  shows every struct the room holds, and the delete set, which shows every deletion, one that
+ *  inserts no struct included. Both are read from each document's own structs, as `Y.snapshot`
+ *  reads them, so a range deleted in parts, or collected as garbage in the room, reads as the one
+ *  merged range of every deleted clock. */
+export interface ExactState {
+  readonly stateVector: Compared<ClientClock>;
+  readonly deleteSet: Compared<DeletedRange>;
+}
+
+function clocksOf(snapshot: Y.Snapshot): ClientClock[] {
+  const clocks = [...snapshot.sv].map(([client, clock]) => ({ client, clock }));
+  return clocks.sort((a, b) => a.client - b.client);
+}
+
+function deletionsOf(snapshot: Y.Snapshot): DeletedRange[] {
+  const ranges: DeletedRange[] = [];
+  for (const [client, items] of snapshot.ds.clients) {
+    for (const item of items) ranges.push({ client, clock: item.clock, length: item.len });
+  }
+  return ranges.sort((a, b) => a.client - b.client || a.clock - b.clock);
+}
+
+/** `room`, a room's state as one update, beside the document `expected` makes in order. */
+export function exactStateOf(room: Uint8Array, expected: readonly Uint8Array[]): ExactState {
+  const held = docOf([room]);
+  const made = docOf(expected);
+  try {
+    const roomSnapshot = Y.snapshot(held);
+    const madeSnapshot = Y.snapshot(made);
+    const clocks = { expected: clocksOf(madeSnapshot), room: clocksOf(roomSnapshot) };
+    const sameClocks = JSON.stringify(clocks.room) === JSON.stringify(clocks.expected);
+    return {
+      deleteSet: {
+        equal: Y.equalDeleteSets(roomSnapshot.ds, madeSnapshot.ds),
+        expected: deletionsOf(madeSnapshot),
+        room: deletionsOf(roomSnapshot),
+      },
+      stateVector: { equal: sameClocks, ...clocks },
+    };
+  } finally {
+    held.destroy();
+    made.destroy();
+  }
+}
+
+/** How another writer's updates would show in a room that holds exactly `baseline` and its own
+ *  writer's updates, `own`:
+ *
+ *  - `distinguishable`: applying them too changes the room's state vector or delete set, so a room
+ *    whose state is exactly `baseline` and `own` shows that they never reached it;
+ *  - `deletion-only`: they insert no struct, and every clock they delete that `baseline` has not
+ *    deleted, `own` deletes. Yjs merges delete sets by union, so they change nothing there: the
+ *    room holds what its own writer made and nothing else whether they reached it or not;
+ *  - `indistinguishable`: there are none, or they would leave the room's state as it is without
+ *    being a deletion-only overlap, so the room's state cannot show them. */
+export type Overlap = "distinguishable" | "deletion-only" | "indistinguishable";
+
+/** How `other` would show in a room that holds exactly `baseline` and `own` (`Overlap`). */
+export function overlapOf(
+  baseline: Uint8Array,
+  own: readonly Uint8Array[],
+  other: readonly Uint8Array[]
+): Overlap {
+  const alone = docOf([baseline, ...own]);
+  const reached = docOf([baseline, ...own, ...other]);
+  try {
+    if (!Y.equalSnapshots(Y.snapshot(alone), Y.snapshot(reached))) return "distinguishable";
+    const deletionOnly = other.every(
+      (update) => Y.decodeUpdate(update).structs.length === 0 && containsUpdate(alone, update)
+    );
+    return other.length > 0 && deletionOnly ? "deletion-only" : "indistinguishable";
+  } finally {
+    alone.destroy();
+    reached.destroy();
+  }
 }
 
 /** One element, text or other content an update inserted or deleted. */

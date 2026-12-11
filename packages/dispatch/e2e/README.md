@@ -518,6 +518,11 @@ The witness reads only the routes, test hooks and tables the server already has 
 Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
 The stored state is read as a document load reads it (`e2e/witness/shadow.ts`).
 The order that holds storage at the seed takes the document's advisory lock on a psql of its own (`e2e/witness/store-gate.ts`).
+Under that lock `both-local` releases both outgoing queues and proves, before the lock holder's transaction commits, that each room holds exactly the stored seed and every update its own writer's release sent (`exactStateOf`, `e2e/witness/shadow.ts`).
+That expected state takes a derived-only update the release sent too, though the content barrier above leaves it out of the writer's content updates.
+It compares the room's state vector and its delete set with those of that state, each on its own, records both comparisons in the order's events, and fails the row where either differs: the other writer's structs in a room, or a deletion of the other writer's that the room's own updates do not make.
+Yjs merges delete sets by union, so where the other writer's updates insert nothing and delete only clocks the room's own updates delete, they change nothing in that room whether they reached it or not.
+The record names that overlap `deletion-only` (`overlapOf`), and it lets the order through; updates that no room's state could show otherwise fail the order before the lock.
 
 A later check uses it in one of three ways:
 
