@@ -15,7 +15,8 @@ export function addressBounds(key: string) {
   return {
     at: addressAtBytes(key, ADDRESS_BOUND),
     over: addressAtBytes(key, OVER_ADDRESS_BOUND),
-    longArtifactKey: "b".repeat(ARTIFACT_KEY_BOUND),
+    // The bound covers the whole reference key, including its owner and separator.
+    longArtifactKey: "b".repeat(ARTIFACT_KEY_BOUND - key.length - 1),
   };
 }
 

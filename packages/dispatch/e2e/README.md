@@ -506,6 +506,42 @@ bun run build:web
 bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
 ```
 
+## Redesigned issue-page fixtures
+
+`e2e/issue-page-redesign.e2e.ts` uses `e2e/redesign/public-source.ts` to seed synthetic records through supported product routes.
+Each fixture name gets its own project within a scenario, and repeated loads of that name reuse its fixture.
+
+`DISPATCH_E2E_CAPABILITY_EVIDENCE` names a JSON file of capability evidence for the serving provider.
+When unset, the source supplies no capability evidence, so guarded cases remain pending.
+An unreadable file, malformed JSON or an invalid shape fails setup instead of treating the capability as absent.
+The file is an object keyed by positive decimal capability-ledger row numbers; each value has exactly these fields:
+
+- `path`: the live product read to probe, starting with `/`.
+- `property`: an array of property keys to follow in the probe's JSON answer; an empty array selects the whole answer.
+- `expected`: the required JSON value, including `null` where that is the expected answer.
+- `carryingCommits`: an array of lowercase, 40-character commit hashes for the provider changes.
+- `readyCases`: an array of nonempty case-name strings recording the independent ready-path proof.
+- `testedHead`: the lowercase, 40-character commit hash the provider served during that proof.
+
+`requireCapability` still probes the live `path` and reads `/healthz`.
+The selected value must match `expected`, `/healthz`'s `commit` must match `testedHead`, and `carryingCommits` and `readyCases` must both be nonempty.
+Use the serving provider's commit for `testedHead`, not the separately selected frontend commit.
+The evidence file alone does not make a capability ready.
+
+Without `PLAYWRIGHT_BASE_URL`, the source identifies the harness stack as `isolated`.
+With `PLAYWRIGHT_BASE_URL`, it defaults to `production`, which refuses fault-injection scenarios.
+Set `DISPATCH_E2E_STACK=isolated` only when that external URL names an isolated test stack and fault injection is permitted there.
+This declaration does not change capability readiness.
+
+The `decisions` fixture builds 19 of the 22 `DI-02` variants through supported product routes, then fails setup explicitly for the three it cannot write:
+
+- `agent-reserved` needs the native visibility writer from capability rows 2 and 3.
+- `no-author` needs legacy or unproven actor state that supported writers cannot create.
+- `no-text-sum` needs legacy keep state that supported writers cannot create.
+
+These are fixture-setup gaps, not product-assertion failures or passing browser proof.
+The fixture uses neither SQL nor a substitute writer to create those states.
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,

@@ -162,7 +162,8 @@ export const li05: Scenario = async (page, source) => {
   }
   await expect(row(page, uncovered.id)).toContainText("Prevented by nothing");
   for (const checkId of covered.checks) {
-    const block = checkId.slice(checkId.lastIndexOf("#b-") + 3);
+    const block = fixture.checks.find((check) => check.id === checkId)?.block;
+    if (!block) throw new Error(`preventing check ${checkId} has no stored block id`);
     await expect(row(page, covered.id)).toContainText(block);
   }
 };
@@ -431,6 +432,7 @@ export const li14: Scenario = async (page, source) => {
   await press(source, page.getByRole("menuitem").first());
   const created = rows(page).and(page.locator('[data-node-type="lens"]')).last();
   await onScreen(page, created);
+  // onScreen awaited the created lens; its stored node identity is fixed for this row.
   const id = await created.getAttribute("data-node-id");
   expect(id).toBeTruthy();
   if (id !== null) {
@@ -629,6 +631,7 @@ export const li18: Scenario = async (page, source) => {
     expect(text, `Details references must not expose raw token ${raw.source}`).not.toMatch(raw);
   }
   if (fixture.detailsBaseline !== undefined && source.surface.width === 1440) {
+    // Details and its references are visible; measure the established sidebar width.
     const box = await details.first().boundingBox();
     expect(box).not.toBeNull();
     if (box !== null) {

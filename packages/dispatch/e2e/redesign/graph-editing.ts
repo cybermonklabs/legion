@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, type Request } from "@playwright/test"
 import { baseUrl } from "../api";
 import { HELD_OUTCOMES } from "../fixtures/redesign/held-outcomes";
 import { withIssuePage } from "../issue-page-option";
+import { settledValue } from "../settled";
 import { signIn } from "../users";
 import {
   drawnIds,
@@ -125,7 +126,7 @@ async function treeMatches(
   expectedIds: readonly (string | null)[] = []
 ) {
   const stored = await nodes(source, graph);
-  const drawn = await drawnIds(page);
+  const drawn = await settledValue("native Graph placements", () => drawnIds(page));
   for (const id of expectedIds) {
     if (stored.some((node) => node.id === id && node.state !== "gone")) expect(drawn).toContain(id);
   }
@@ -223,6 +224,8 @@ export const ge04: Scenario = async (page, source) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await openMenu(page, graph.prose.id);
     await press(source, item(page, "Retype"));
+    await expect(page.getByRole("menu")).toHaveCount(2);
+    // Both menus are mounted; enumerate these settled panels for the viewport assertions.
     for (const panel of await page.getByRole("menu").all()) {
       const box = await panel.boundingBox();
       expect(box).not.toBeNull();

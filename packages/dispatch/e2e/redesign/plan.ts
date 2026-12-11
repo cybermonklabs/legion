@@ -80,6 +80,9 @@ export const pl01: Scenario = async (page, source) => {
     blockCount: blocks.length,
     stepTaskCount: steps.tasks.length,
   });
+  const taskBlocks = new Map([...plan.tasks, plan.descendant].map((task) => [task.id, task.block]));
+  const statements = [...fixture.statements, ...(fixture.canonical?.criteria ?? [])];
+  const statementBlocks = new Map(statements.map((node) => [node.id, node.block]));
   await openView(page, fixture, "plan");
   await recordInput(page, source);
   for (const task of plan.tasks.slice(0, 10)) {
@@ -89,11 +92,13 @@ export const pl01: Scenario = async (page, source) => {
     await expect(target).toBeVisible();
     await wholeText(words(target), task.words);
     for (const need of task.needs) {
-      const needBlock = need.slice(need.lastIndexOf("#b-") + 3);
+      const needBlock = taskBlocks.get(need);
+      if (!needBlock) throw new Error(`needed task ${need} has no stored block id`);
       await expect(target).toContainText(needBlock);
     }
     for (const served of task.serves) {
-      const servedBlock = served.slice(served.lastIndexOf("#b-") + 3);
+      const servedBlock = statementBlocks.get(served);
+      if (!servedBlock) throw new Error(`served statement ${served} has no stored block id`);
       await expect(target).toContainText(servedBlock);
     }
     const stepRecord = steps.tasks.find((item) => item.task === task.block);
@@ -475,6 +480,7 @@ export const pl13: Scenario = async (page, source) => {
   const dependentBar = plannedBar(row(page, dependent.id).or(stepRow(page, dependent)).first());
   await expect(blockerBar).toHaveCount(1);
   await expect(dependentBar).toHaveCount(1);
+  // Both planned bars are rendered after reload; read their derived timing attributes together.
   const blockerEnd = Number(await blockerBar.getAttribute("data-to"));
   const dependentStart = Number(await dependentBar.getAttribute("data-from"));
   expect(Number.isFinite(blockerEnd) && Number.isFinite(dependentStart)).toBe(true);

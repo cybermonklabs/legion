@@ -239,6 +239,7 @@ export function canonicalFixture(fixture: ScenarioFixture): CanonicalFixture {
 export async function onScreen(page: Page, target: Locator): Promise<void> {
   await expect(target).toBeFocused();
   await expect(target).toBeInViewport();
+  // Focus and viewport assertions have settled; sample the rendered target's current box.
   const box = await target.boundingBox();
   expect(box, "focused node has a rendered box").not.toBeNull();
   if (box === null) throw new Error("focused node has no box");

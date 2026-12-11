@@ -257,11 +257,13 @@ export const of11: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
   await openView(page, fixture, "conversation");
   const controls = root(page).locator("[data-filter-row] [data-view]");
+  const expected = ["conversation", "spec", "verification", "decisions", "documents", "graph"];
+  if (source.capabilities[1]?.readyCases.includes("OR-09")) expected.splice(3, 0, "plan");
+  await expect(controls).toHaveCount(expected.length);
+  // All expected controls have rendered; snapshot their identifiers to verify the built order.
   const built = await controls.evaluateAll((nodes) =>
     nodes.map((node) => node.getAttribute("data-view"))
   );
-  const expected = ["conversation", "spec", "verification", "decisions", "documents", "graph"];
-  if (source.capabilities[1]?.readyCases.includes("OR-09")) expected.splice(3, 0, "plan");
   expect(built).toEqual(expected);
   expect(new Set(built).size).toBe(built.length);
   await expect(controls.last().locator("[data-filter-count]")).toHaveCount(0);
@@ -454,8 +456,10 @@ export const of16: Scenario = async (page, source) => {
     // filled to the share done.
     const bar = direct.locator('[aria-hidden="true"]').locator("span");
     await expect(bar).toHaveCount(2);
-    const track = await bar.first().boundingBox();
-    const fill = await bar.last().boundingBox();
+    const { track, fill } = await settledValue("folded children progress bar", async () => ({
+      track: await bar.first().boundingBox(),
+      fill: await bar.last().boundingBox(),
+    }));
     if (track === null || fill === null) throw new Error("folded children section draws no bar");
     expect(track.width).toBeGreaterThan(0);
     expect(
@@ -543,6 +547,7 @@ export const of20: Scenario = async (page, source) => {
   ]) {
     await page.goto(path);
     await expect(page.getByRole("main")).toBeVisible();
+    // Main is visible; this evaluation awaits font readiness before sampling its font families.
     const fonts = await page.evaluate(async () => {
       await document.fonts.ready;
       return {
@@ -568,28 +573,30 @@ export const of21: Scenario = async (page, source) => {
   expect(frame?.width).toBeLessThan(900);
   const packets = rows(page);
   await expect(packets.first()).toBeVisible();
-  const measurements = await packets.evaluateAll((nodes) =>
-    nodes.map((node, index) => {
-      const text = node.querySelector("[data-node-words]")?.getBoundingClientRect();
-      const attribution = node.querySelector("[data-node-attribution]")?.getBoundingClientRect();
-      const status = node.querySelector("[data-node-state]")?.getBoundingClientRect();
-      const next = nodes[index + 1]?.querySelector("[data-node-words]")?.getBoundingClientRect();
-      const context = [...node.querySelectorAll("[data-node-context-line]")].map(
-        (element) => element.getBoundingClientRect().bottom
-      );
-      return {
-        id: node.getAttribute("data-node-id"),
-        complete: text !== undefined && attribution !== undefined && status !== undefined,
-        edge: text && attribution ? Math.abs(text.left - attribution.left) : Infinity,
-        bylineGap: text && attribution ? attribution.top - text.bottom : Infinity,
-        nextGap: attribution && next ? next.top - attribution.bottom : Infinity,
-        statusAfter:
-          status && attribution
-            ? status.top >= Math.max(attribution.bottom, ...context) - 1
-            : false,
-        separation: status && next ? next.top - status.bottom : null,
-      };
-    })
+  const measurements = await settledValue("reserved row attribution and status lines", () =>
+    packets.evaluateAll((nodes) =>
+      nodes.map((node, index) => {
+        const text = node.querySelector("[data-node-words]")?.getBoundingClientRect();
+        const attribution = node.querySelector("[data-node-attribution]")?.getBoundingClientRect();
+        const status = node.querySelector("[data-node-state]")?.getBoundingClientRect();
+        const next = nodes[index + 1]?.querySelector("[data-node-words]")?.getBoundingClientRect();
+        const context = [...node.querySelectorAll("[data-node-context-line]")].map(
+          (element) => element.getBoundingClientRect().bottom
+        );
+        return {
+          id: node.getAttribute("data-node-id"),
+          complete: text !== undefined && attribution !== undefined && status !== undefined,
+          edge: text && attribution ? Math.abs(text.left - attribution.left) : Infinity,
+          bylineGap: text && attribution ? attribution.top - text.bottom : Infinity,
+          nextGap: attribution && next ? next.top - attribution.bottom : Infinity,
+          statusAfter:
+            status && attribution
+              ? status.top >= Math.max(attribution.bottom, ...context) - 1
+              : false,
+          separation: status && next ? next.top - status.bottom : null,
+        };
+      })
+    )
   );
   expect(measurements.length).toBeGreaterThan(2);
   for (const item of measurements) {
@@ -660,7 +667,11 @@ export const of22: Scenario = async (page, source) => {
 
 export const outlineFoldCases: readonly ScenarioCase[] = [
   { id: "OF-01", run: of01, base: "fails on automatic folds and clipped text" },
-  { id: "OF-02", run: of02, base: "passes as retained fold controls and keys" },
+  {
+    id: "OF-02",
+    run: of02,
+    base: "fails at 33c09deb: Fold kept child visible on chromium; Unfold timed out on iphone",
+  },
   { id: "OF-03", run: of03, base: "fails on the 100-character folded summary" },
   { id: "OF-04", run: of04, base: "passes as retained load-local reader folds" },
   { id: "OF-05", run: of05, base: "passes as retained reader-waiting question focus" },

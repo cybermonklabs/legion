@@ -152,6 +152,8 @@ export const gv05: Scenario = async (page, source) => {
   await expect(row(page, rootPost.id), "breadcrumb returns to the ancestor scope").toHaveCount(1);
 
   const link = row(page, nested.id).locator('a[href*="#"], [data-copy-ref] a').first();
+  await expect(link).toBeVisible();
+  // The node link is visible; read its current address before navigating to it.
   const href = await link.getAttribute("href");
   expect(href, "node exposes a direct node link").toBeTruthy();
   if (href !== null) {

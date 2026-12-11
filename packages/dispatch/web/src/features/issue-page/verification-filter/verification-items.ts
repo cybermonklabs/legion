@@ -24,6 +24,7 @@ import {
 } from "../page-words";
 import { withoutDirectiveLines } from "../RowText";
 import {
+  type CheckStateReads,
   checkStanding,
   namedCommit,
   standsAsEvidence,
@@ -58,7 +59,8 @@ export interface VerificationCheckItem {
   readonly childIssue: { readonly issueKey: string; readonly href: string } | undefined;
   readonly otherParents: readonly VerificationParent[];
   readonly results: readonly VerificationResultItem[];
-  /** Undefined until this read included the check's results, never a client-invented pass. */
+  /** Undefined when results or required check classification are unavailable, never an
+   * invented pass. */
   readonly state: CheckState | undefined;
   readonly atCommit: CheckState | undefined;
   readonly standsOn: string | undefined;
@@ -121,14 +123,6 @@ function passStanding(node: OutlineNode): CheckBlock["pass_stands"] | undefined 
   return value as CheckBlock["pass_stands"];
 }
 
-/** What a check runs when, as its node's attributes say it, and before the merge where they say
- * nothing: the server declares `when` for every check, and `checkStanding` reads it with
- * `subject` to tell a check of the live deploy from a check of the code. */
-function checkWhen(node: OutlineNode): string {
-  const when = node.attributes.when;
-  return typeof when === "string" ? when : "before_merge";
-}
-
 function checkSubject(node: OutlineNode): CheckBlock["subject"] {
   const subject = node.attributes.subject;
   return subject === "code" || subject === "production" || subject === "graph"
@@ -177,21 +171,20 @@ export function projectVerificationItems(source: OutlineSource): VerificationIte
         )
     );
   }
-  const reads = new Map(
-    [...source.nodes.values()]
-      .filter((node) => outlineKind(node) === "check")
-      .map((node) => [
-        node.id,
-        {
-          results: (resultsByCheck.get(node.id) ?? []).flatMap((result) =>
-            result.record === undefined ? [] : [result.record]
-          ),
-          pass_stands: passStanding(node),
-          subject: checkSubject(node),
-          when: checkWhen(node),
-        },
-      ])
-  );
+  const reads = new Map<string, CheckStateReads>();
+  for (const node of source.nodes.values()) {
+    if (outlineKind(node) !== "check") continue;
+    const when = node.attributes.when;
+    if (typeof when !== "string") continue;
+    reads.set(node.id, {
+      results: (resultsByCheck.get(node.id) ?? []).flatMap((result) =>
+        result.record === undefined ? [] : [result.record]
+      ),
+      pass_stands: passStanding(node),
+      subject: checkSubject(node),
+      when,
+    });
+  }
   // D4 names a commit from this issue's results, as main's results read does. A descendant's
   // own comparison basis does not replace the parent's named-commit context.
   const commit = resultsRead

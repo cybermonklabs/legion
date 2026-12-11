@@ -87,6 +87,7 @@ export const ns03: Scenario = async (page, source) => {
     '[data-node-chip][data-node-state="proposed"], ' +
       '[data-node-parent-line][data-node-state="proposed"]'
   );
+  // Each proposed node's word and shape have settled; inspect the rendered placement marks.
   for (const mark of await placements.all()) await wordAndShape(mark, "Proposed");
 };
 
@@ -324,10 +325,10 @@ export const ns11: Scenario = async (page, source) => {
   const fixture = await source.load("node-states");
   const statement = fixture.statements[1];
   if (statement === undefined) throw new Error("state fixture has no statement to overtake");
+  if (!statement.reference) throw new Error("state fixture statement has no authored reference");
   await source.request(
     "POST",
-    `/api/v1/issues/${fixture.key}/nodes/` +
-      `${encodeURIComponent(`dispatch://${fixture.key}/artifact/${statement.id}`)}/state`,
+    `/api/v1/issues/${fixture.key}/nodes/${encodeURIComponent(statement.reference)}/state`,
     { state: "overtaken" }
   );
   for (const view of ["spec", "verification"] as const) {
@@ -412,6 +413,7 @@ export const ns13: Scenario = async (page, source) => {
       await page.keyboard.press(key);
       const focused = rows(page).and(page.locator(":focus"));
       await expect(focused).toHaveCount(1);
+      // Keyboard navigation settled on one focused row; read that row's stored identity.
       const id = await focused.getAttribute("data-node-id");
       if (id !== null) visited.add(id);
     }
@@ -544,6 +546,7 @@ export const ns17: Scenario = async (page, source) => {
       target.locator("[data-node-state]").first(),
       node.state === "proposed" ? "Proposed" : "Overtaken"
     );
+    // The node's state word and shape are visible; inspect its currently rendered labels.
     for (const label of await target
       .locator("[data-node-state], [data-node-visibility]")
       .allTextContents()) {

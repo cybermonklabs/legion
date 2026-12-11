@@ -181,11 +181,13 @@ export const mt02: Scenario = async (page, source) => {
     expect(cardBox.owner, "wide threads are outside outline rows").toBeNull();
     expect(cardBox.x).toBeGreaterThan((markBox?.x ?? Infinity) + (markBox?.width ?? 0));
     expect(Math.abs(cardBox.y - (markBox?.y ?? Infinity))).toBeLessThanOrEqual(1);
-    const cards = await page.locator("[data-margin-item]").evaluateAll((elements) =>
-      elements
-        .map((element) => element.getBoundingClientRect())
-        .filter((rect) => rect.width > 0 && rect.height > 0)
-        .map((rect) => ({ top: rect.top, bottom: rect.bottom }))
+    const cards = await settledValue("wide margin-thread stack", () =>
+      page.locator("[data-margin-item]").evaluateAll((elements) =>
+        elements
+          .map((element) => element.getBoundingClientRect())
+          .filter((rect) => rect.width > 0 && rect.height > 0)
+          .map((rect) => ({ top: rect.top, bottom: rect.bottom }))
+      )
     );
     for (let index = 1; index < cards.length; index += 1) {
       expect(cards[index]?.top).toBeGreaterThanOrEqual(cards[index - 1]?.bottom ?? Infinity);
@@ -221,8 +223,9 @@ export const mt04: Scenario = async (page, source) => {
   await openView(page, fixture, "verification");
   const check = fixture.checks.find((node) => node.serves.length > 1);
   if (!check) throw new Error("thread placement fixture has no multi-serves check");
+  if (!check.artifactId) throw new Error("thread placement check has no product artifact UUID");
   const made = await createComment(fixture.key, {
-    anchor: { artifact: check.id.split("#")[0] ?? "", quote: check.words },
+    anchor: { artifact: check.artifactId, quote: check.words },
     body: "Birch thread at the check's stored parent.",
   });
   await page.reload();
@@ -506,6 +509,8 @@ export const mt15: Scenario = async (page, source) => {
     await press(source, composer(page).getByRole("button", { name: /discard|cancel/i }));
     const second = root(page).locator("[data-node-row]").nth(1);
     await expect(second).toHaveCount(1);
+    await expect(words(second)).toBeVisible();
+    // The second text surface is visible; capture this exact cross-node selection endpoint.
     const next = await words(second).elementHandle();
     if (next === null) throw new Error("cross-node selection fixture lacks its second text");
     await words(target).evaluate((element, next) => {
@@ -901,6 +906,8 @@ export const mt23: Scenario = async (page, source) => {
   await openView(page, fixture, "spec");
   const target = row(page, expected.node);
   await target.focus();
+  await expect(target).toBeFocused();
+  // The target is focused; snapshot its main-column stops before sending any Tab input.
   const mainStops = await root(page)
     .locator('[data-main-column] a, [data-main-column] button, [data-main-column] [tabindex="0"]')
     .evaluateAll(

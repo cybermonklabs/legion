@@ -235,10 +235,16 @@ export interface FolderUse {
 }
 
 export interface ExpectedNode {
+  /** Canonical store identity, never a document URL or a document-local block id. */
   id: string;
   kind: string;
   words: string;
   parent?: string;
+  /** Stored document block id, separate from the store identity and authored reference. */
+  block?: string;
+  /** Actual document UUID from a product receipt or artifact metadata read. */
+  artifactId?: string;
+  /** Authored Dispatch URL; never reconstructed from the store identity. */
   reference?: string;
   author?: string;
   time?: string;

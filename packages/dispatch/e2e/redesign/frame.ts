@@ -1,28 +1,31 @@
 import { expect } from "@playwright/test";
+import { settledValue } from "../settled";
 import { openView, recordInput, requireCapability, root, row, wholeText, words } from "./page";
 import { type Scenario, type ScenarioCase, VIEWS } from "./scenario-types";
 
 async function frameReading(page: Parameters<Scenario>[0]) {
-  return page.evaluate(() => {
-    const rect = (element: Element | null) => {
-      if (element === null) return null;
-      const { x, y, width, height } = element.getBoundingClientRect();
-      return { x, y, width, height };
-    };
-    const firstWords = document.querySelector("[data-issue-page] [data-node-words]");
-    return {
-      window: { width: innerWidth, height: innerHeight },
-      frame: rect(document.querySelector('[data-testid="issue-column"]')),
-      contents: rect(document.querySelector('[data-testid="issue-contents"]')),
-      details: rect(document.querySelector('[data-testid="desktop-margin-shell"]:not([hidden])')),
-      words: rect(firstWords),
-      fontSize: getComputedStyle(document.documentElement).fontSize,
-      threadPlacement:
-        document.querySelector("[data-margin-item]")?.closest("[data-node-row]") === null
-          ? "side"
-          : "inline",
-    };
-  });
+  return settledValue("allocated body frame", () =>
+    page.evaluate(() => {
+      const rect = (element: Element | null) => {
+        if (element === null) return null;
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return { x, y, width, height };
+      };
+      const firstWords = document.querySelector("[data-issue-page] [data-node-words]");
+      return {
+        window: { width: innerWidth, height: innerHeight },
+        frame: rect(document.querySelector('[data-testid="issue-column"]')),
+        contents: rect(document.querySelector('[data-testid="issue-contents"]')),
+        details: rect(document.querySelector('[data-testid="desktop-margin-shell"]:not([hidden])')),
+        words: rect(firstWords),
+        fontSize: getComputedStyle(document.documentElement).fontSize,
+        threadPlacement:
+          document.querySelector("[data-margin-item]")?.closest("[data-node-row]") === null
+            ? "side"
+            : "inline",
+      };
+    })
+  );
 }
 
 export const bf01: Scenario = async (page, source) => {

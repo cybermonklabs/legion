@@ -214,6 +214,8 @@ export const or05: Scenario = async (page, source) => {
   const earlier = new Set<string>();
   for (const view of ["conversation", "spec", "verification", "decisions"] as const) {
     await openView(page, fixture, view);
+    await expect(rows(page).first()).toBeVisible();
+    // The view's rows are visible; snapshot their identities before navigating to another view.
     for (const id of await drawnIds(page)) if (id !== null) earlier.add(id);
   }
   expect(earlier.size).toBeGreaterThan(0);
@@ -563,7 +565,10 @@ export const or15LaterPageFailed: Scenario = async (page, source) => {
   await requireCapability(page, source, 1);
   const fixture = await source.load("paging");
   await openView(page, fixture, "conversation");
+  await expect(nextPage(page)).toBeVisible();
+  // Visible paging confirms the initial page arrived; preserve its currently drawn identities.
   const before = await drawnIds(page);
+  // The initial page is settled; capture its displayed remainder before holding the next request.
   const remainder = await nextPage(page).innerText();
   const pattern = outlinePattern(fixture.key, true);
   const failed = (route: Route) => route.abort("failed");

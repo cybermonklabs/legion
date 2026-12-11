@@ -1,3 +1,4 @@
+import type { components } from "@legion/contracts/dispatch-api";
 import { expect, type Route } from "@playwright/test";
 import {
   canonicalFixture,
@@ -180,16 +181,24 @@ export const cr08: Scenario = async (page, source) => {
   const canonical = canonicalFixture(fixture);
   const childCheck = canonical.childChecks[0];
   if (childCheck === undefined) throw new Error("native fixture has no child check");
-  const coverage = await source.request<{ requirements?: { block_id: string; checks: number }[] }>(
+  const coverage = await source.request<components["schemas"]["IssueCoverage"]>(
     "GET",
     `/api/v1/issues/${fixture.key}/coverage`
   );
+  if (coverage.spec_artifact_id !== fixture.spec.id || !Array.isArray(coverage.requirements)) {
+    throw new Error("coverage fixture has no requirements for its recorded Spec artifact");
+  }
+  const statements = [...fixture.statements, ...canonical.criteria];
   await openView(page, fixture, "verification");
   for (const served of childCheck.serves) {
-    const blockId = served.slice(served.lastIndexOf("#b-") + 3);
-    const expected = coverage.requirements?.find((item) => item.block_id === blockId);
+    const statement = statements.find((node) => node.id === served);
+    if (!statement?.block) throw new Error(`served statement ${served} has no stored block id`);
+    const expected = coverage.requirements.find((item) => item.block_id === statement.block);
     expect(expected).toBeDefined();
-    await expect(row(page, served)).toContainText(new RegExp(`${expected?.checks} check`));
+    if (expected === undefined) {
+      throw new Error(`coverage has no requirement for stored block ${statement.block}`);
+    }
+    await expect(row(page, served)).toContainText(new RegExp(`${expected.checks} check`));
   }
   const childSection = root(page).locator(`[data-child-row=${JSON.stringify(childCheck.issue)}]`);
   await expect(childSection.locator(`[data-node-id=${JSON.stringify(childCheck.id)}]`)).toHaveCount(

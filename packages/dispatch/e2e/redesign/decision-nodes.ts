@@ -1,6 +1,7 @@
 import type { components } from "@legion/contracts/dispatch-api";
 import { expect, type Page, type Route } from "@playwright/test";
-import { editArtifact } from "../api";
+import { parseDispatchReference, referenceHref } from "../../web/src/features/refs/routes";
+import { baseUrl, editArtifact } from "../api";
 import { asFixtureAgent } from "../fixtures/redesign/shape";
 import { settledState } from "../settled";
 import {
@@ -149,8 +150,13 @@ export const dn04: Scenario = async (page, source) => {
   await requireCapability(page, source, 1);
   const fixture = await source.load("decision-nodes");
   const restated = variants(fixture).restating;
-  const [slug, block] = restated.id.split("#");
-  await page.goto(`/issues/${fixture.key}/artifacts/${slug}?issue_page=new#${block}`);
+  if (!restated.reference) throw new Error("restating fixture has no authored reference");
+  const reference = parseDispatchReference(restated.reference);
+  const href = reference === undefined ? undefined : referenceHref(reference);
+  if (href === undefined) throw new Error("restating fixture reference has no document route");
+  const target = new URL(href, baseUrl);
+  target.searchParams.set("issue_page", "new");
+  await page.goto(target.href);
   await onScreen(page, row(page, restated.ask));
   await expect(row(page, restated.ask)).toContainText(/restates|restated/i);
   await expect(row(page, restated.id)).toHaveCount(0);

@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../../api/client";
-import type { CheckBlock } from "../../../api/types";
+import type { CheckBlock, CheckResult } from "../../../api/types";
 import { stubViewport } from "../../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
@@ -30,6 +30,7 @@ import {
 import {
   projectVerificationItems,
   verificationItemsReading,
+  verificationResultRecord,
   verificationWindow,
 } from "../verification-filter/verification-items";
 import { projectConversation } from "./conversation-model";
@@ -253,6 +254,81 @@ describe("Verification's canonical items", () => {
     expect(unread?.map((check) => check.state)).toEqual([undefined, undefined]);
     expect(projectVerificationItems(checksOnly).checkCount).toBe(2);
   });
+
+  test.each([
+    ["production", "after_merge", "unknown", "unmarked", "Cannot tell"],
+    ["graph", "default_branch", "unknown", "unmarked", "Cannot tell"],
+    ["production", "after_merge", "yes", "passed", "Passed"],
+    ["graph", "default_branch", "yes", "passed", "Passed"],
+    ["code", "after_merge", "unknown", "passed", "Passed"],
+    ["production", undefined, "yes", undefined, undefined],
+    ["production", null, "yes", undefined, undefined],
+    ["production", 42, "yes", undefined, undefined],
+    ["production", false, "yes", undefined, undefined],
+    ["production", {}, "yes", undefined, undefined],
+  ] as const)(
+    "%s check when=%p with pass_stands=%s preserves its served state",
+    (subject, when, answer, state, word) => {
+      const page = captured();
+      const own = required(page.nodes.find((node) => node.id === OWN));
+      const observation = required(
+        page.nodes.find((node) => node.kind === "result" && node.parent?.id === OWN)
+      );
+      const record = required(verificationResultRecord(observation));
+      const atBasis: CheckResult = { ...record, commit_stands: { answer: "at_basis" } };
+      expect(atBasis.verdict).toBe("pass");
+      const attributes: Record<string, unknown> = { ...own.attributes, subject };
+      delete attributes.when;
+      if (when !== undefined) attributes.when = when;
+      const check = own.check;
+      if (check === null || typeof check !== "object")
+        throw new Error("The captured own check has no check record.");
+      const passStands: CheckBlock["pass_stands"] = {
+        answer,
+        ...(answer === "unknown" ? { reason: "no_deploy" } : { results: [record.id] }),
+      };
+      const source = projectOutline(
+        [
+          {
+            ...page,
+            nodes: page.nodes.map((node) =>
+              node.id === OWN
+                ? { ...node, attributes, check: { ...check, pass_stands: passStands } }
+                : node.id === observation.id
+                  ? { ...node, result: atBasis }
+                  : node
+            ),
+          },
+        ],
+        "verification"
+      );
+      const model = projectVerificationItems(source);
+      const checks = model.statements.flatMap((statement) =>
+        statement.checks.filter((item) => item.nodeId === OWN)
+      );
+      expect(checks).toHaveLength(2);
+      expect(model.checkCount).toBe(2);
+      expect(model.commit).toBe(state === undefined ? undefined : atBasis.commit_sha);
+      for (const item of checks) {
+        expect(item.node).toBe(required(source.nodes.get(OWN)));
+        expect(item.results).toHaveLength(1);
+        expect(item.results[0]?.record).toBe(atBasis);
+        expect(item.state).toBe(state);
+        if (item.state !== undefined)
+          expect(NODE_STATE_WORDS.check[item.state]).toBe(required(word));
+        expect(item.atCommit).toBe(state);
+        expect(item.standsOn).toBe(state === "passed" ? record.id : undefined);
+      }
+      const reading = verificationItemsReading(model);
+      for (const item of reading.statements.flatMap((statement) =>
+        statement.checks.filter((item) => item.node.id === OWN)
+      )) {
+        expect(item.state).toBe(state);
+        expect(item.results.map((result) => result.id)).toEqual([record.id]);
+        expect(item.standsOn).toBe(state === "passed" ? record.id : undefined);
+      }
+    }
+  );
 
   test("an incomplete result page never creates a Passed standing or a named commit", () => {
     const page = captured();

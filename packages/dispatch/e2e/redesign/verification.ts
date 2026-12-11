@@ -1,3 +1,5 @@
+import type { components } from "@legion/contracts/dispatch-api";
+import { encodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { expect } from "@playwright/test";
 import { openView, parentOf, press, root, row, wholeText, words } from "./page";
 import type { Scenario, ScenarioCase } from "./scenario-types";
@@ -13,8 +15,11 @@ export const vt01: Scenario = async (page, source) => {
       "fixture includes multiple immutable observations"
     ).toBeGreaterThan(1);
     for (const statement of check.serves) {
+      const block = fixture.statements.find((node) => node.id === statement)?.block;
+      if (!block) throw new Error(`served statement ${statement} has no stored block id`);
+      const fragment = `#b-${encodeBlockId(block)}`;
       const placed = row(page, check.id).filter({
-        has: page.locator(`[data-node-parent-line] [href*="${statement.split("#")[1]}"]`),
+        has: page.locator(`[data-node-parent-line] [href*=${JSON.stringify(fragment)}]`),
       });
       await expect(row(page, statement)).toHaveCount(1);
       await expect(row(page, check.id)).toHaveCount(check.serves.length);
@@ -87,20 +92,25 @@ export const vt04: Scenario = async (page, source) => {
 
 export const vt05: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
-  const coverage = await source.request<{ requirements?: { block_id: string; checks: number }[] }>(
+  const coverage = await source.request<components["schemas"]["IssueCoverage"]>(
     "GET",
     `/api/v1/issues/${fixture.key}/coverage`
   );
+  if (coverage.spec_artifact_id !== fixture.spec.id || !Array.isArray(coverage.requirements)) {
+    throw new Error("coverage fixture has no requirements for its recorded Spec artifact");
+  }
   await openView(page, fixture, "verification");
   for (const check of fixture.checks)
     await expect(row(page, check.id)).toHaveCount(check.serves.length);
   for (const statement of fixture.statements) {
-    const expected = coverage.requirements?.find((item) =>
-      statement.id.endsWith(`#b-${item.block_id}`)
-    );
+    if (!statement.block) throw new Error(`statement ${statement.id} has no stored block id`);
+    const expected = coverage.requirements.find((item) => item.block_id === statement.block);
     expect(expected).toBeDefined();
+    if (expected === undefined) {
+      throw new Error(`coverage has no requirement for stored block ${statement.block}`);
+    }
     await expect(
-      row(page, statement.id).getByText(new RegExp(`${expected?.checks} check`))
+      row(page, statement.id).getByText(new RegExp(`${expected.checks} check`))
     ).toHaveCount(1);
   }
 };
