@@ -226,6 +226,7 @@ go_test(
         "issuer_down_test.go",
         "keyed_kill_multiprocess_test.go",
         "legion_facts_build_multiprocess_test.go",
+        "legion_observations_process_test.go",
         "lens_kind_add_test.go",
         "live_events_wait_test.go",
         "main_test.go",
@@ -495,6 +496,7 @@ go_test(
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
     ],
 )
 
