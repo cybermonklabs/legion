@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,36 +16,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ownerDoesAStepExtract is this package's copy of the statements
-// docs/rollbacks/20261128211638_step_owner_told.md gives under "Rolling back below the release
-// whose owner does a step". No migration header carries those statements on the queued rows the
-// release before cannot read, so that page is where an operator reads them. This file reads the
-// copy alone.
-const ownerDoesAStepExtract = "owner_does_a_step_way_back_extract.txt"
+// ownerToldVersion is 20261128211638_step_owner_told, whose header carries the way back of the
+// release whose owner does a step, and ownerToldRelease names that release in a failure.
+const (
+	ownerToldVersion = 20261128211638
+	ownerToldRelease = "the release whose owner does a step"
+)
 
-// ownerDoesAStepWayBack is the block ownerDoesAStepExtract carries, with <PROJECT> for the project
-// that rolls back: every byte under the blank line that ends the file's `#` header. A copy with no
-// blank line under its header, or with nothing under it, stops the test by name, since a block this
-// cannot read is a block the test would pass while running nothing.
+// ownerDoesAStepWayBack is block A of the way back the header of ownerToldVersion carries, with
+// <PROJECT> for the project that rolls back: the statement that runs once for each project that
+// rolls back, before block B. A way back of another shape stops the test by name, since a block
+// this cannot read is a block the test would pass while running nothing.
 func ownerDoesAStepWayBack(t *testing.T) string {
 	t.Helper()
-	text, err := os.ReadFile(ownerDoesAStepExtract)
-	if err != nil {
-		t.Fatalf("read %s: %v", ownerDoesAStepExtract, err)
+	block := wayBackOf(t, ownerToldVersion, ownerToldRelease)
+	blockA, _, found := strings.Cut(block, "\n-- Block B:")
+	if !found || !strings.HasPrefix(blockA, "-- Block A:") {
+		t.Fatalf("the way back of %s is not block A then block B:\n%s", ownerToldRelease, block)
 	}
-	body := string(text)
-	for strings.HasPrefix(body, "#") {
-		_, body, _ = strings.Cut(body, "\n")
-	}
-	body, ended := strings.CutPrefix(body, "\n")
-	if !ended {
-		t.Fatalf("%s carries no blank line under its `#` header: that line is what ends the header, and every byte under it is the block", ownerDoesAStepExtract)
-	}
-	if block := strings.TrimRight(body, "\n"); block != "" {
-		return block
-	}
-	t.Fatalf("%s carries nothing under its header: its copy of the guide's block is gone", ownerDoesAStepExtract)
-	return ""
+	return blockA
 }
 
 // refusedBeforeOwnerDoesAStep is why the release before the one whose owner does a step refuses
@@ -77,7 +65,7 @@ func decodedRow(t *testing.T, row record.OutboxRow) record.OutboxPayload {
 // owner-step notices. Another project's owner-step rows stand as they are, and so does every row
 // the release before reads, of either project: a phase-finished notice, a task-stopped notice and
 // a suspend. The rows are queued for LEGION, which rolls back, and OTHER, which does not, and the
-// block runs as the guide gives it (ownerDoesAStepExtract), as one exec, with <PROJECT> LEGION.
+// block runs as the migration's header gives it (block A of its way back), as one exec, with <PROJECT> LEGION.
 // Then each row of LEGION left takes the release before's decode, and each row left, of either
 // project, takes this release's decode with the payload it was queued with. The test queues outbox
 // rows alone, for each project: an owner-step notice beside a task-stopped notice, a
@@ -127,7 +115,7 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !tc.otherKept && unscoped == scoped {
-				t.Fatalf("the block of %s holds no %q to take off: no statement of it names the project that rolls back", ownerDoesAStepExtract,
+				t.Fatalf("block A of the way back of %s holds no %q to take off: no statement of it names the project that rolls back", ownerToldRelease,
 					ownerStepsProjectPredicate)
 			}
 			store := migratedStore(t)
@@ -158,7 +146,7 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 			}
 
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
-				t.Fatalf("run the statements %s gives: %v", ownerDoesAStepExtract, err)
+				t.Fatalf("run block A of the way back of %s: %v", ownerToldRelease, err)
 			}
 
 			for _, q := range rows {

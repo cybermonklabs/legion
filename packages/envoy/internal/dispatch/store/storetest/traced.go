@@ -35,10 +35,11 @@ func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config
 }
 
 // Reopened is a store on database's own database whose pool reopenedPool opens with configure's
-// change to its configuration.
+// change to its configuration. The store ends the settings restore and the lock-holder diagnosis
+// of its migrations at t's give-up (withTestDeadline).
 func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) *store.Store {
 	t.Helper()
-	return &store.Store{Pool: reopenedPool(t, database.Pool, configure)}
+	return withTestDeadline(t, &store.Store{Pool: reopenedPool(t, database.Pool, configure)})
 }
 
 // SingleConnection is a Reopened store of one connection, which every read on it takes, so a test

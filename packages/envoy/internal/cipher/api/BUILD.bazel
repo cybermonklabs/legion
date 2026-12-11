@@ -113,6 +113,7 @@ go_test(
         "limits_test.go",
         "machine_logins_test.go",
         "machine_redecide_test.go",
+        "marked_log_helpers_test.go",
         "member_kind_test.go",
         "metadata_paths_test.go",
         "metadata_test.go",
@@ -174,6 +175,10 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":api"],
+    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    # api_backend_count_test takes these tags.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",

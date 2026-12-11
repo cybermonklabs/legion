@@ -13,6 +13,10 @@
 -- the session sent them, so the reason a hold records reads the same every time.
 -- activity_next_reminder_at is when the phase reminder armed in that session is due, null when no
 -- armed reminder was live. No backfill: every live claim reports again at its next turn.
+--
+-- It carries no way back: the idle release it came with changes no table the earlier release
+-- reads, beyond the check 20261101201850_claim_suspended_by_released widens, so the database needs
+-- no restore to roll that release back.
 alter table claims add column activity_at timestamptz;
 alter table claims add column activity_background boolean not null default false;
 alter table claims add column activity_kinds text not null default '';

@@ -134,6 +134,15 @@ filegroup(
 )
 
 filegroup(
+    name = "action_install_codex",
+    srcs = [
+        ":ci_tools",
+        "//:.codex-pin",
+        "//.github/actions/install-codex:all_files",
+    ],
+)
+
+filegroup(
     name = "action_install_crane",
     srcs = [
         ":ci_tools",
@@ -509,6 +518,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_claude_code",
+        ":action_install_codex",
         ":action_install_zsh",
         ":action_private_names_packed_plugin",
         ":action_pull_test_images",
@@ -840,6 +850,8 @@ job_steps_test(
 # .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs); and its migration lint
 # reads .squawk.toml from the checkout. The walk does not reach those directories, OpenAPI entries
 # or configuration, so they are named here.
+# The full Envoy tree below holds the declarations that the link gate reads and the Go closure of
+# the server the README guard's job builds, so an unlinked operating_limits.go selects the job.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
@@ -860,7 +872,9 @@ job_steps_test(
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:github_workflows",
+        "//:go_work",
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
+        "//packages/envoy:tree",
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:tree",
@@ -1349,7 +1363,8 @@ job_steps_test(
 # temurin-jre and apalache rows). It also holds the filegroup of each action its steps use, and of
 # each other action that names a file outside its own directory (architecture-check, bazel-test,
 # ci-unit-result, go-cpu-report, go-cpu-start, spec-check), since job-steps.sh holds every action of
-# the target to the files it names.
+# the target to the files it names. The script also reads MODULE.bazel for the rows a Bazel
+# repository rule reads (its `row = "<row>",` lines), so this target holds that file too.
 job_steps_test(
     name = "tool-fallback_steps",
     data = [
@@ -1372,6 +1387,7 @@ job_steps_test(
         ":action_setup_bun",
         ":action_spec_check",
         ":ci_tools_proof",
+        "//:MODULE.bazel",
         "//.github/actions:tree",
         "//.github/scripts:check-ci-tools.sh",
         "//.github/scripts:disk_watch.py",

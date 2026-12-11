@@ -89,7 +89,7 @@ func TestThePlanWayBacksRunOnceForEachProjectOfADatabase(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	givers := wayBackOf(t, planEarlierGiversVersion, "the givers of a plan version")
-	plans := ownerStepsWayBack(t)
+	plans := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
 	for _, project := range []string{"LEGION", "OTHER"} {
 		for _, block := range []struct{ name, sql string }{
 			{"the way back of the givers of a plan version", givers},

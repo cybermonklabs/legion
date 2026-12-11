@@ -7,11 +7,14 @@ A tmux server socket has the same limit (`File name too long`).
 `t.TempDir()` puts the test's name, cut to 64 bytes, in its path, under `GOTMPDIR` or else `TMPDIR`.
 With a long test name and a socket under it, or under a directory made from it (an `XDG_RUNTIME_DIR`, `HOME` or state directory a test sets to `t.TempDir()`), a temporary directory of about 20 bytes is enough to pass the limit, as on a dev box whose `TMPDIR` is on a data disk.
 
-- Take a test's socket directory from the module's `internal/testtmp`, the one helper every test that binds a socket calls (`packages/daemon/internal/testtmp`, and the same file in `packages/envoy`).
+- Take a test's socket directory from the module's `internal/testtmp`, the one helper every test that binds a socket calls (`packages/daemon/internal/testtmp` and `packages/envoy/internal/testtmp`).
+  The two packages copy `Dir`, `Socket`, `MaxSocketPath` and their shared implementation, except for `Dir`'s module-specific caller notes.
   `testtmp.Dir(t, longest)` is a fresh directory of the test's own, removed when the test ends, where `longest` is the longest path the test puts inside it, written relative to the directory (`"g9/.s.PGSQL.5432"`);
   `testtmp.Socket(t, name)` is the path of a socket named `name` in such a directory.
   `Dir` makes the directory under `TMPDIR` and measures what `longest` would come to there;
   only when that passes the system's limit (`maxSocketPath`: 107 bytes on Linux, 103 on macOS and on every other system), or `TMPDIR` holds no directory at all, does it fall back to `/tmp`, and it says so with `t.Logf` when it does.
+  `Without`, `WithoutAccepting` and their character-selection helpers exist only in `packages/envoy/internal/testtmp`, where tests need paths that omit characters their tools cannot take.
+  The daemon copy has no caller for those helpers and does not include them.
   Each module's `internal/testtmp` keeps a test that fails a new `os.TempDir()`, or a new `os.MkdirTemp` whose first argument is a string literal naming a directory, anywhere in that module's tests.
   It reads no other shape: a directory named by a variable or a constant, or an `os.CreateTemp`, is left to review.
 

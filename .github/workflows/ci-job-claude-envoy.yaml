@@ -49,6 +49,9 @@ jobs:
       # endpoint and Dispatch, and refuses on GitHub Actions without one. The pin is read from
       # .claude-code-pin, the repository's one copy of it (.github/actions/install-claude-code).
       - uses: ./.github/actions/install-claude-code
+      # tests/codex-real.test.ts needs the native Codex to exercise the legacy hooks and inbox.
+      # Install .codex-pin here so those rows run in this lane instead of skipping.
+      - uses: ./.github/actions/install-codex
       - name: Pre-pull the NATS image the reply-grant row runs
         uses: ./.github/actions/pull-test-images
         with:
@@ -76,6 +79,7 @@ jobs:
           job: claude-envoy
           changes: ${{ inputs.ci-ok-changes }}
           unit: claude-envoy
+          flags: --test_env=LEGION_TEST_CODEX
       # A reused pass keeps its tarball too, so the helper fails a selected pack target with no
       # result, and a result, executed or reused, with no tarball, rather than skip the
       # private-name check.
