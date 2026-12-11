@@ -931,22 +931,26 @@ func (k searchKinds) candidateKinds() searchKinds {
 // bound (SearchStatementBound). So every meaning statement of the present, search's in each
 // project scope and the related-item check's, leaves those two arms out
 // (buildSearchMeaningBody), and finds documents and comments by their keyword arms alone until
-// those kinds have an index of their own. A search of the present whose kinds are those alone has
-// nothing for its meaning half to read, so on a server with an embedder runSearch answers it by
-// its keyword statement, unstamped and with no embedding call, and searchKinds.statements builds
-// such a set no meaning text: a meaning statement with no arm names the query's vector, the floor
-// and the embedder's identity without reading them, which Postgres cannot type and refuses to
-// prepare. A search at a cut reads their windows by walks of its own (searchAsOfMeaningBody) and
-// keeps both arms. An index of their own for those two kinds, a binary HNSW graph of each kind's
-// vectors alone, removes every use of this set at once: the mask in buildSearchMeaningBody,
-// runSearch's keyword route for a set that readsMeaning refuses, and the empty meaning texts
-// searchKinds.statements leaves such a set. Restoring the arms alone would leave a search of
-// comments or documents alone answered by keywords for good.
+// those kinds have an index of their own: a document or comment that shares no word with the
+// query is not found at the present. Each document and comment its kind's keyword arm keeps takes
+// the meaning of its own windows instead, read through embeddings_window_owner within a window
+// budget of each kind (searchOwnWindowLegs). So a search of the present whose kinds are those
+// alone still runs a meaning statement, which reads the query's vector, the floor and the
+// embedder's identity in those windows alone; since it runs no meaning arm, runSearch gives it a
+// meaning slot only if one is free, and with none answers it by its keyword statement, unmarked
+// and with no embedding call, as the search with keywords_only answers (searchKinds.hasMeaningArm,
+// takeMeaningSlot), where any other search is refused 503 SEARCH_BUSY. A search at a cut reads
+// their windows by walks of its own (searchAsOfMeaningBody) and keeps both arms. An index of their
+// own for those two kinds, a binary HNSW graph of each kind's vectors alone, removes every use of
+// this set at once: the mask in buildSearchMeaningBody, the own-window legs that stand in for the
+// arms, and the keyword answer a set with no other arm takes when every slot is held. Restoring
+// the arms alone would give a keyword-matched document or comment two meaning rows, its arm's and
+// its own windows', and count its meaning twice.
 const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
 
-// readsMeaning reports whether the meaning statement of the present over this set reads any
-// window: whether the set ranks a kind outside searchMeaningUnindexedKinds.
-func (k searchKinds) readsMeaning() bool {
+// hasMeaningArm reports whether the meaning statement of the present over this set runs a
+// meaning arm: whether it ranks a kind outside searchMeaningUnindexedKinds.
+func (k searchKinds) hasMeaningArm() bool {
 	return k|searchMeaningUnindexedKinds != searchNoKind
 }
 
@@ -1001,7 +1005,7 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 func (k searchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
 	pair.once.Do(func() {
-		exclude, readsMeaning := k.exclusion(), k.readsMeaning()
+		exclude := k.exclusion()
 		k = k.candidateKinds()
 		one := buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchSince, k)
 		several := buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchSince, k)
@@ -1013,9 +1017,6 @@ func (k searchKinds) statements() *searchStatements {
 			searchQueryBody(oneUntil, searchFusedSQL, exclude, searchSeenParamUntil)
 		pair.keywordSeveralUntil = searchQOpenerIn(9, searchUntil, false) +
 			searchQueryBody(severalUntil, searchFusedSQL, exclude, searchSeenParamUntil)
-		if !readsMeaning { // No meaning text for this set (searchMeaningUnindexedKinds).
-			return
-		}
 		meaning := func(legs string, scope meaningProjectScope) string {
 			return searchQOpener(12, true) +
 				buildSearchMeaningBody(legs, searchFusedSQL, exclude, searchMeaningSeenParam, scope, searchSince, k)
@@ -1616,7 +1617,7 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
 	arms := kinds | searchMeaningUnindexedKinds // the present leaves those kinds' arms out
 	return joinMeaningSearchArms(arms, [...]string{issue, document, comment, ask, message}) +
-		searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms)
+		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen))
 }
 
 // searchMeaningCandidates keeps an HNSW walk's fast path and exact-sort candidate reach.
@@ -1734,8 +1735,15 @@ var searchMeaningAskOwnerRule = `
 	access.ItemOwnerClause("issue_key", "coalesce(artifact_id, block_artifact_id)", searchViewer) + `)`
 
 // searchMeaningRankedPage joins the selected keyword and meaning arms, then ranks and pages
-// their results. seen is the parameter for the acting credential.
+// their results. seen is the parameter for the acting credential. A search at a cut runs it: its
+// legs are each list's first $7 rows (searchRankedLegs).
 func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds) string {
+	return searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown, seen, kinds, searchRankedLegs)
+}
+
+// searchMeaningRankedPageOver is searchMeaningRankedPage over legs, the CTE that hands fused and
+// legs_unique their rows from ranked: searchRankedLegs, or at the present searchOwnWindowLegs.
+func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds, legs string) string {
 	var arms strings.Builder
 	arms.WriteString(keywordLegs)
 	for index, kind := range searchIndexedKinds {
@@ -1748,10 +1756,7 @@ func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, s
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
 ),
-legs as (
-  select * from ranked where pos <= $7
-),
-` + fused + `legs_unique as (
+` + legs + fused + `legs_unique as (
   select distinct on (kind, id) kind, issue_key, owner_artifact_id, artifact_id, id, block_id, covers,
          issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at
     from legs
@@ -1762,6 +1767,219 @@ totals as (
          (select count(*) from fused) as reachable
 ),
 ` + searchPageAndTailReading("legs_unique", texts, shown, seen)
+}
+
+// searchRankedLegs is the legs CTE of a meaning statement whose every list is an arm of kinds:
+// each list's first $7 rows, as ranked numbers them.
+const searchRankedLegs = `legs as (
+  select * from ranked where pos <= $7
+),
+`
+
+// searchOwnWindowKind is a kind whose keyword candidates searchOwnWindowLegs can rank with the
+// meaning of their own windows, and what its leg reads (searchOwnWindowLeg).
+type searchOwnWindowKind struct {
+	// kind is the kind's place in searchIndexedKinds.
+	kind int
+	// windowKind is its windows' kind in embeddings, and ownerKey writes a window's owner key from
+	// the candidate row l (refs.ItemKind.WindowOwnerKey).
+	windowKind, ownerKey string
+	// blockKind and blockOwner name a covered block's node as the store keys it: blockKind, and
+	// blockOwner joined to the block's id by '#', from the candidate row and join's own columns.
+	blockKind, blockOwner, join string
+	// budget is the kind's window budget.
+	budget int
+}
+
+// searchOwnWindowKinds is each kind an own-window leg can read. searchOwnWindowLegs reads only
+// those searchMeaningUnindexedKinds holds, the kinds whose meaning arms the present leaves out, so
+// that constant switches a kind's arm off and its leg on together
+// (TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg).
+var searchOwnWindowKinds = [...]searchOwnWindowKind{
+	{kind: searchDocumentKind, windowKind: refs.DocumentWindowKind, ownerKey: "l.id",
+		blockKind: refs.BlockNodeKind, blockOwner: "ar.ref_key", join: "\n    join artifacts ar on ar.id = l.artifact_id",
+		budget: searchOwnWindowDocumentWindows},
+	{kind: searchCommentKind, windowKind: refs.ItemComment.WindowKind(), ownerKey: "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id",
+		blockKind: refs.ItemComment.BlockKind(), blockOwner: "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id",
+		budget: searchOwnWindowCommentWindows},
+}
+
+// searchOwnWindowLegs is the legs CTE of a meaning statement of the present over kinds, the set
+// the statement leaves out: each list's first $7 rows (ranked_legs), and, for each kind of
+// searchOwnWindowKinds that searchMeaningUnindexedKinds holds and the set ranks, a meaning row for
+// each of the kind's keyword candidates there, its keyword list's $7 rows, that fits the kind's
+// budget, read from that item's own windows (searchOwnWindowLeg). Which candidates are read
+// depends on the corpus, the query and the reader alone, never on offset or limit, so consecutive
+// pages of one query over an unchanged corpus walk one order
+// (TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits). A set that ranks no such kind has
+// searchRankedLegs.
+//
+// The meaning row holds the item's own columns as its keyword row carries them; its nearest window
+// the reader may see at or above the floor, by the meaning arms' similarity and the query
+// embedder's model ($9, $10, $11); that window's id and covers, which legs_unique prefers to the
+// keyword row's and the page names a block of (searchPageAndTailSQL); and its place among the
+// kind's meaning rows in ranked's order, which the related-item check's fused reads
+// (relatedFusedSQL). An item no keyword arm keeps has no meaning row: it is found at a cut, and not
+// at the present.
+//
+// Each read is bounded by the item's own windows, reached through embeddings_window_owner keyed on
+// the item's owner key: never a read of every window of the kind
+// (TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner). Each kind's budget
+// (searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows) bounds the vectors read and the
+// visible windows counted for the kind, not every window row inspected: a window the reader may not
+// see is tested and rejected before the count's limit, and tested again by the nearest-window read,
+// so its row and its covered blocks' checks are work outside the budget. A candidate whose windows
+// do not fit in the budget, and every later candidate of its kind, keeps its keyword score alone.
+//
+// A window counts, for the term and for the budget, only where the acting person, bound at seen,
+// may see every block it covers, by the registry's own predicate over the block's node that the
+// page names a covered block by (searchPageAndTailReading, refs.VisibleEnd over searchBlockKinds):
+// a visible document's window can cover a block its author keeps to themselves, and its cosine or
+// its count would let text that reader may not read change their results
+// (TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning,
+// TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget).
+func searchOwnWindowLegs(kinds searchKinds, seen int) string {
+	var legs, names strings.Builder
+	for _, own := range searchOwnWindowKinds {
+		if searchMeaningUnindexedKinds&(1<<own.kind) == 0 || kinds&(1<<own.kind) != 0 {
+			continue
+		}
+		visible := refs.VisibleEnd(searchBlockKinds, "'"+own.blockKind+"'",
+			own.blockOwner+" || '#' || covered.block_id", true, searchParam(seen))
+		legs.WriteString(searchOwnWindowLeg(own, visible))
+		names.WriteString("\n  union all select * from " + searchOwnWindowLegName(own))
+	}
+	if names.Len() == 0 {
+		return searchRankedLegs
+	}
+	return `ranked_legs as (
+  select * from ranked where pos <= $7
+),
+` + legs.String() + `legs as (
+  select * from ranked_legs` + names.String() + `
+),
+`
+}
+
+// searchOwnWindowDocumentWindows and searchOwnWindowCommentWindows are each kind's window budget
+// in one meaning statement of the present (searchOwnWindowLeg). The kind's keyword candidates are
+// taken in keyword-rank order, and a candidate takes its meaning row only if its windows the reader
+// may see and every earlier candidate's fit, so it is read whole or not at all, and the first that
+// does not fit ends the kind's term: no later candidate is read. The statement reads at most the
+// budget's vectors of the kind, and counts at most one visible window more than the budget to
+// decide which candidates fit, since each count stops at the visible windows left and the walk at
+// the first candidate past them. Those are the bounds, of vectors and of visible windows, not of
+// rows: a window the reader may not see is tested and not counted, so it spends none of the budget
+// and its vector is never read (TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget), but the count
+// and the nearest-window read each inspect its row and check its covered blocks before rejecting
+// it, and nothing bounds how many such rows a candidate holds. A window read is an out-of-line
+// vector(1536): about five buffers and 12 µs from shared buffers, and about 1.2 ms when none of its
+// pages is cached (measured on the load corpus after a restart that emptied shared buffers). Cold
+// is the normal case where the table is far larger than its buffers - production's embeddings are
+// 99.6 GB against 17 GB of shared buffers - so the budgets hold a statement to about 300 cold
+// vector reads, a few hundred milliseconds, beside its hidden rows; a search that matches nothing
+// and runs again for its rarest words (runSearch) spends the budget again. On production's shape
+// (documents 29.7 windows on average, comments 1.9) that gives the term to about the first eight
+// keyword documents and the first 26 comments.
+// TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment budget,
+// TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget the count, and
+// TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner the reads through the owner.
+// The numbers are contracts' (SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS and
+// SEARCH_OWN_WINDOW_COMMENT_WINDOWS), so the tools' account of them and the routes' descriptions
+// (searchOwnWindowBudgetDescription) read the same two.
+const (
+	searchOwnWindowDocumentWindows = contracts.SearchOwnWindowDocumentWindows
+	searchOwnWindowCommentWindows  = contracts.SearchOwnWindowCommentWindows
+)
+
+// searchOwnWindowLegName is the name of own's meaning CTE; its candidates that fit are the CTE of
+// that name with _fit after it.
+func searchOwnWindowLegName(own searchOwnWindowKind) string {
+	return "own_window_" + searchIndexedKinds[own.kind]
+}
+
+// searchOwnWindowLeg is own's two CTEs: its candidates that fit (searchOwnWindowLegName, _fit),
+// over the kind's keyword rows in ranked_legs, and its meaning rows. The _fit CTE walks the
+// candidates one at a time in keyword-rank order (their pos, 1 to $7), counting each one's windows
+// the reader may see, the windows of own.windowKind whose owner key, as own.ownerKey writes it from
+// the row (refs.ItemKind.WindowOwnerKey), is the item's and whose every covered block visible, the
+// predicate over a covered block's node (covered.block_id), is true of, up to the windows the
+// budget has left and one more, and adding them to the windows counted before it (reach); a
+// candidate whose reach passes the budget ends the walk, and it and every later candidate are left
+// out. The walk is a recursive query inside the _fit CTE, so the statement's own opener stays as
+// it is. The meaning CTE then reads, for each candidate that fits, its nearest window at or above
+// the floor of those the reader may see. own.join joins what visible reads beside the candidate,
+// in the walk and in the meaning CTE alike. The window kind is a literal, so the planner proves
+// embeddings_window_owner's partial predicate (refs.WindowKinds), and both reads are that index's
+// own key, the kind and split_part(id, '#', 1). The window is the nearest by the meaning arms' own
+// projection, the highest similarity first, then the lowest window id
+// (searchMeaningDocumentProjection), and the row's order is ranked's, own being false for every
+// row.
+//
+// A window with no vector is left out by its similarity, which is null: it sorts after every
+// window that has one (nulls last) and fails the floor. Written as a condition, `embedding is not
+// null` proves the predicate of embeddings_vector_model, an index of every kind's embedded rows
+// by model, and with it the planner of
+// TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner's fixture read a comment's
+// windows by `model = $11` - every embedded row of the model, once for each candidate - rather
+// than by its owner key.
+func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
+	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
+	// seen is true of a window of alias the reader may see: every block it covers passes visible.
+	seen := func(alias string) string {
+		return `not exists (
+           select from unnest(` + alias + `.covers) covered(block_id)
+            where (` + visible + `) is not true
+         )`
+	}
+	count := func(limit string) string {
+		return `cross join lateral (
+        select count(*) as windows
+          from (select from embeddings c
+                 where c.kind = '` + windowKind + `' and split_part(c.id, '#', 1) = ` + ownerKey + `
+                   and ` + seen("c") + `
+                 limit ` + limit + `) c
+      ) n`
+	}
+	within, past := strconv.Itoa(own.budget), strconv.Itoa(own.budget+1)
+	keyword := `l.kind = '` + searchIndexedKinds[own.kind] + `' and l.list = 'keyword'`
+	return name + `_fit as (
+  with recursive walk(pos, reach) as (
+    select l.pos, n.windows
+      from ranked_legs l` + join + `
+      ` + count(past) + `
+     where ` + keyword + ` and l.pos = 1
+    union all
+    select l.pos, w.reach + n.windows
+      from walk w
+      join ranked_legs l on ` + keyword + ` and l.pos = w.pos + 1` + join + `
+      ` + count(past+" - w.reach") + `
+     where w.reach <= ` + within + `
+  )
+  select l.*
+    from walk w
+    join ranked_legs l on ` + keyword + ` and l.pos = w.pos
+   where w.reach <= ` + within + `
+),
+` + name + ` as (
+  select l.kind, 'meaning' as list, l.issue_key, l.owner_artifact_id, l.artifact_id, l.id, l.block_id,
+         w.window_id, w.covers,
+         l.issue_title, l.issue_status, l.owner_project, l.owner_slug, l.owner_name, l.updated_at,
+         false as own, w.r,
+         row_number() over (order by w.r desc, l.updated_at desc, l.id) as pos
+    from ` + name + `_fit l` + join + `
+    cross join lateral (
+      select e.id as window_id, e.covers, 1 - (e.embedding <=> $9::vector) as r
+        from embeddings e
+       where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
+         and e.model = $11
+         and ` + seen("e") + `
+       order by r desc nulls last, window_id
+       limit 1
+    ) w
+   where w.r >= $10
+),
+`
 }
 
 // searchMeaningIssueArm is searchQueryMeaningBody's issue arm. Under a joined scope it is
@@ -2051,10 +2269,10 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 
 // The shapes a search's request line names as search_shape (noteShape): the statement the search
 // chose, noted before it runs, so a line that ends in 503 or 499 names it too: keyword is
-// searchQuery for a request that asked for keywords alone, or for a set runSearch answers by its
-// keyword statement (searchKinds.readsMeaning), keyword-degraded is
-// searchQuery because no embedder answered, and the three meaning shapes name
-// meaningStatementFor's three statements.
+// searchQuery for a request that asked for keywords alone, or for a search of the present whose
+// kinds are comments, documents or both, answered by keywords while every meaning slot is held
+// (takeMeaningSlot); keyword-degraded is searchQuery because no embedder answered; and the three
+// meaning shapes name meaningStatementFor's three statements.
 // A search at a cut names the same two keyword shapes for the keyword statement at the cut
 // (searchAsOfQuery), and for meaningStatementAtACut's two statements, which it runs in place of
 // meaningStatementFor's three, meaning-as-of for searchAsOfMeaningQuery and meaning-as-of-scoped for
@@ -2456,21 +2674,18 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		run = s.runKeywordsOnly
 	case s.deps.Embedder == nil:
 		trace.noteNoEmbedder()
-	case parameters.versions == nil && !parameters.kinds.readsMeaning(): // searchMeaningUnindexedKinds
-		run = s.runKeywordsOnly
 	default:
 		// Reserve a slot before calling the embedder, so an overloaded request neither
 		// waits for an embedding nor sends another expensive statement to the database.
-		slots := s.meaningSearchSlots()
-		if parameters.waitForMeaning {
-			if err := slots.waitForAnswerer(ctx); err != nil {
-				return displaymodel.SearchResponse{}, err
-			}
-		} else if refusal := slots.admitInteractive(); refusal != nil {
-			parameters.noteShape(ctx, searchShapeBusy)
-			return displaymodel.SearchResponse{}, refusal
+		held, err := s.takeMeaningSlot(ctx, parameters)
+		if err != nil {
+			return displaymodel.SearchResponse{}, err
 		}
-		defer slots.release()
+		if !held {
+			run = s.runKeywordsOnly
+			break
+		}
+		defer s.meaningSearchSlots().release()
 		// embedQuery records its own step and why the search fell back where it did.
 		vector, err := s.embedQuery(ctx, parameters.text)
 		if err != nil {
@@ -3224,6 +3439,30 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		return displaymodel.SearchResponse{}, err
 	}
 	return response, nil
+}
+
+// takeMeaningSlot takes the meaning slot a search holds while it embeds its query and runs its
+// meaning statement, and says whether it took one. The question answerer waits for one within its
+// deadline (meaningSlots.waitForAnswerer). A search of the present whose set runs no meaning arm
+// takes one only if one is free, and with none answers by its keyword statement
+// (searchMeaningUnindexedKinds). Any other search with none free is refused 503 SEARCH_BUSY, and
+// its request line names the busy shape (meaningSlots.admitInteractive).
+func (s *server) takeMeaningSlot(ctx context.Context, parameters searchParameters) (bool, error) {
+	slots := s.meaningSearchSlots()
+	switch {
+	case parameters.waitForMeaning:
+		if err := slots.waitForAnswerer(ctx); err != nil {
+			return false, err
+		}
+		return true, nil
+	case parameters.versions == nil && !parameters.kinds.hasMeaningArm():
+		return slots.tryTake(), nil
+	}
+	if refusal := slots.admitInteractive(); refusal != nil {
+		parameters.noteShape(ctx, searchShapeBusy)
+		return false, refusal
+	}
+	return true, nil
 }
 
 // embedQuery embeds q for meaning search (embed.InputQuery - Cohere's embed-v4 asymmetric mode

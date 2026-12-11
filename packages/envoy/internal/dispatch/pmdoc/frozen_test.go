@@ -458,12 +458,14 @@ func FuzzFindAllRunesMatchesFrozen(f *testing.F) {
 
 // imageAltSeeds are alt texts the writer must write alike: the ones escape_test.go's
 // TestRenderKeepsImageAltText holds, a cell's pipe from render_table_test.go, alts that hold no
-// punctuation at all, and line endings, which end a heading and a table row.
+// punctuation at all, line endings, which end a heading and a table row, and the character
+// references of a carriage return and a line feed, one of them behind a backslash.
 var imageAltSeeds = []string{
 	"a[b", "[a]", "a\\", "a\\[b", "*a*", "`a`", "a&amp;b", "<b>", "a[b](u)",
 	"a\n- b", "a\nb", "a\r\nb", "one|two", "one\\|two",
 	"", "a plain alt", "plain words and spaces", "naïve café 𝔸lpha 😀",
 	"![nested](u)", "a ~b~~ c", "a <span data-proof=\"comment\">b</span> c", "#", "a # b",
+	"a&#13;b", "a\\&#13;b", "a&#10;b",
 }
 
 // imageAlt writes what the base implementation wrote, whatever alt text and wherever it is
