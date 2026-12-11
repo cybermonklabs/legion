@@ -10,33 +10,6 @@ const CHIP_EXCEPTIONS = [
     reason: "The contents panel's Focus branch switch is a switch with a knob, not a chip.",
   },
 ] as const;
-const API_QUERY_EXCEPTIONS = [
-  {
-    file: "features/artifacts/ArtifactHeader.tsx",
-    text: `\`\${url}?download=true\``,
-    reason: "The artifact version download requests the Dispatch API, not a page.",
-  },
-  {
-    file: "features/issue/GitHubLink.tsx",
-    text: `api.githubRest(\`\${path}\${separator}per_page=\${pageSize}&page=\${page}\`)`,
-    reason: "The pagination parameters belong to a GitHub API request, not a page.",
-  },
-  {
-    file: "features/issue/GitHubLink.tsx",
-    text: `\`\${repositoryPath}/actions/runs?head_sha=\${headSHA}\``,
-    reason: "The workflow runs path is a GitHub API request URL, not a page.",
-  },
-] as const;
-const ADDRESS_FEATURES = [
-  "agents",
-  "architecture",
-  "artifacts",
-  "delivery",
-  "inbox",
-  "priorities",
-  "project",
-  "search",
-];
 const localSwatch = (symbol: string) => ({
   file: join(source, "theme/palette.ts"),
   symbol,
@@ -65,8 +38,6 @@ export const designApp: DesignApp = {
     // callout text in dark, so it needs no third contrast registration.
     pairs: ["errorCodeBlockText|errorCodeBlockBg"],
     chip: CHIP_EXCEPTIONS,
-    apiQueries: API_QUERY_EXCEPTIONS,
-    addressFeatures: ADDRESS_FEATURES,
     controlRoots: [join(source, "features")],
     swatchModules: [join(source, "theme/palette.ts")],
     structural: [

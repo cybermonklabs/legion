@@ -32,8 +32,6 @@ export interface DesignApp {
     readonly textIdentifiers?: readonly string[];
     readonly pairs?: readonly string[];
     readonly chip?: readonly MarkException[];
-    readonly apiQueries?: readonly MarkException[];
-    readonly addressFeatures?: readonly string[];
     readonly controlRoots?: readonly string[];
     readonly swatchModules?: readonly string[];
     readonly structural?: readonly {

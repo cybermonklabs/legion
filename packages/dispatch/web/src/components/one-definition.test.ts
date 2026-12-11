@@ -4,6 +4,8 @@ import {
   checkOneDefinition,
   controlFiles,
   createDefinitionCheck,
+  type Mark,
+  markScan,
 } from "@legion/design/checks/one-definition";
 import { stripComments } from "@legion/design/checks/strip-comments";
 import { CONTROL } from "@legion/design/components/control-names";
@@ -15,16 +17,145 @@ const CHIP_EXCEPTIONS = designApp.exemptions.chip;
 if (CHIP_EXCEPTIONS === undefined) {
   throw new Error("Dispatch DesignApp invariant: chip exceptions are not configured.");
 }
-const {
-  refusals,
-  codeRefusals,
-  handJoinedQueryRefusals,
-  codeOf,
-  HAND_BUILT_CHIP,
-  HAND_JOINED_QUERY,
-  SHARED_MARKS,
-  ADDRESS_MARKS,
-} = createDefinitionCheck(designApp);
+const check = createDefinitionCheck(designApp);
+const { codeOf, HAND_BUILT_CHIP, SHARED_MARKS } = check;
+
+/** The queries joined by hand that are requests to an API rather than addresses of the app, each
+ *  excepted as its one expression. */
+const API_QUERY_EXCEPTIONS = [
+  {
+    file: "features/artifacts/ArtifactHeader.tsx",
+    text: `\`\${url}?download=true\``,
+    reason: "The artifact version download requests the Dispatch API, not a page.",
+  },
+  {
+    file: "features/issue/GitHubLink.tsx",
+    text: `api.githubRest(\`\${path}\${separator}per_page=\${pageSize}&page=\${page}\`)`,
+    reason: "The pagination parameters belong to a GitHub API request, not a page.",
+  },
+  {
+    file: "features/issue/GitHubLink.tsx",
+    text: `\`\${repositoryPath}/actions/runs?head_sha=\${headSHA}\``,
+    reason: "The workflow runs path is a GitHub API request URL, not a page.",
+  },
+] as const;
+
+const HAND_JOINED_QUERY: Mark = {
+  what: "writes a query parameter by hand — use `lib/page-address.ts`'s `copyAddress` and `addressPath`, or `URL`",
+  // A query separator can start a string, follow a path literal, or follow a template
+  // interpolation with or without a path suffix. The separator and the parameter name can
+  // each be supplied by an interpolation.
+  pattern:
+    /(?:(?:["'`](?:(?:https?:\/\/|\/)[\w./~%:-]*)?|\}[\w./~%:-]*)[?&](?:[\w.-]+|\$\{[^}\n]+\})|\}\$\{[^}\n]+\}[\w.-]*)=/,
+  exceptions: API_QUERY_EXCEPTIONS,
+};
+
+function handJoinedQueryRefusals(relativePath: string, code: string): string[] {
+  const { lines, stale } = markScan(relativePath, code, HAND_JOINED_QUERY);
+  return [...stale, ...lines.map((line) => `${relativePath}:${line} ${HAND_JOINED_QUERY.what}`)];
+}
+
+/** The features whose pages read and write the address through `lib/page-address.ts` alone. */
+const ADDRESS_FEATURES = [
+  "agents",
+  "architecture",
+  "artifacts",
+  "delivery",
+  "inbox",
+  "priorities",
+  "project",
+  "search",
+];
+
+/** The marks only those eight carry: a direct read or write of the page address, by the names
+ *  the pages used before one module owned it, and the hooks and the redirect the router offers. */
+const ADDRESS_MARKS: readonly Mark[] = [
+  {
+    what: "reads the address directly (`useSearchParams`) — read it through `lib/page-address.ts`",
+    pattern: /\buseSearchParams\b/,
+  },
+  {
+    what: "reads the address directly (`useCappedSearchParam`) — `lib/page-address.ts`'s `useCappedAddressParam`",
+    pattern: /\buseCappedSearchParam\b/,
+  },
+  {
+    what: "reads the address directly (`useRepeatableSearchParams`) — `lib/page-address.ts`'s `useRepeatableAddressParams`",
+    pattern: /\buseRepeatableSearchParams\b/,
+  },
+  {
+    what: "writes the address directly (`useSearchParamsUpdate`) — `lib/page-address.ts`'s `useAddressUpdate`",
+    pattern: /\buseSearchParamsUpdate\b/,
+  },
+  {
+    what: "reads the router's location (`useLocation`) — `lib/page-address.ts`'s `usePageAddress` hands back the `pathname` and `search` a route parser takes, and `useNavigationState` what a navigation carried",
+    pattern: /\buseLocation\b/,
+  },
+  {
+    what: "builds the address directly (`new URLSearchParams`) — `lib/page-address.ts`'s `copyAddress`",
+    pattern: /new (?:window\.|globalThis\.)?URLSearchParams\b/,
+  },
+  {
+    what: "navigates with a query of its own — `lib/page-address.ts`'s `useAddressNavigate`",
+    // A path holding `?`, or an object naming `search` among its own keys: the lookbehind takes
+    // `search` only where a key can stand, so `state: search` and `hash: x.search` are values
+    // and not a query. A key of an object nested in it is not the query either, and a
+    // template's `${…}` inside it is skipped whole.
+    pattern: /navigate\(\s*(?:["'`][^"'`]*\?|\{(?:[^{}]|\{[^{}]*\})*?(?<=[{,]\s*)search\s*[:,}])/,
+  },
+  {
+    what: "builds a link's query by hand (a `<Link>` to a query) — `lib/page-address.ts`'s `copyAddress` and `addressPath`",
+    // A `<Link>` or `<NavLink>` whose `to` is a query string, a template query, or an object
+    // naming `search`: the router's own link carrying an address the page joined for itself.
+    pattern: /<(?:Link|NavLink)\b[^>]*\bto=(?:["'`]\?|\{\s*`\?|\{\{\s*search\b)/,
+  },
+  {
+    what: "redirects with the router's own `<Navigate>` — `lib/page-address.ts`'s `AddressRedirect`",
+    pattern:
+      /<Navigate\b|\bNavigate\s+as\s+\w|<[A-Za-z_$][\w$]*\.Navigate\b|\bcreateElement\(\s*Navigate\b/,
+  },
+  {
+    what: "reads or writes the address through the browser's own location (`window.location`) — `lib/page-address.ts`'s `usePageAddress` to read it, `useAddressUpdate` or `useAddressNavigate` to write it",
+    // `self`, `top` and `parent` name this window as `window` does; each is matched only as a
+    // name of its own, so an object's own `parent.location` is not one.
+    pattern:
+      /(?:\b(?:window|document|globalThis)|(?<![\w$.])(?:self|top|parent))(?:\??\.(?:self|top|parent))?(?:\??\.location\b|\[["']location["']\])|\bdocument\.URL\b/,
+  },
+  {
+    what: "reads the browser's own location through the bare global (`location.search`) — `lib/page-address.ts`'s `usePageAddress`, under a name of its own, since a bare `location` is the browser's",
+    pattern: /(?<![\w$.])location(?:\??\.[A-Za-z_$]|!\.[A-Za-z_$]|\[["'])/,
+  },
+  {
+    what: "takes the browser's own location whole (`const { search } = location`) — `lib/page-address.ts`'s `usePageAddress`, under a name of its own, since a bare `location` is the browser's",
+    // The global bound to a name or destructured, which reads the address just as `location.x`
+    // does: the `=` is an assignment or a default, never a comparison (`==`, `===`, `!==`), and
+    // `location` is taken whole, not through a member (`location!.x`, `location["x"]`), which the
+    // bare-global mark above answers.
+    pattern: /(?<![=!<>])=\s*location\s*(?![\w$.?(![])/,
+  },
+  {
+    what: "writes the address through the browser's own history (`history.pushState` / `history.replaceState`), behind the router's back — `lib/page-address.ts`'s `useAddressUpdate` or `useAddressNavigate`",
+    pattern:
+      /\bhistory(?:\??\.(?:pushState|replaceState)\b|\[["'](?:pushState|replaceState)["']\])/,
+  },
+];
+
+/** The marks a file earns beyond the package's shared ones: the address marks for a page of one
+ *  of `ADDRESS_FEATURES`, none elsewhere. */
+function addressMarksOf(relativePath: string): readonly Mark[] {
+  return ADDRESS_FEATURES.some((feature) => relativePath.startsWith(`features/${feature}/`))
+    ? ADDRESS_MARKS
+    : [];
+}
+
+/** The package's `codeRefusals`, with the address marks scanned beside the shared ones. */
+function codeRefusals(relativePath: string, code: string): string[] {
+  return check.codeRefusals(relativePath, code, addressMarksOf(relativePath));
+}
+
+/** The package's `refusals` of a file as it stands on disk, with the address marks too. */
+function refusals(relativePath: string, source: string): string[] {
+  return check.refusals(relativePath, source, addressMarksOf(relativePath));
+}
 
 describe("no page builds a control or an address of its own", () => {
   test("scans every source file under features/", () => {

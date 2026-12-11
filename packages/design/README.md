@@ -213,8 +213,8 @@ Dispatch's is `packages/dispatch/web/scripts/design-app.ts`, and the consumer's 
   `rawColorDirectories` excludes directories from the raw-colour scan.
   `literalFiles` permits source colour literals in named files, and `tokenExcludeRoots` excludes trees from the theme-token scan.
   `textIdentifiers` excludes named recipes from text/background classification, and `pairs` excuses `textIdentifier|backgroundIdentifier` pairs.
-  `chip` and `apiQueries` excuse exact source elements or expressions by file, matching text and reason.
-  `addressFeatures` enables the address rules for named feature directories, and `controlRoots` selects the one-definition scan's roots.
+  `chip` excuses exact source elements by file, matching text and reason.
+  `controlRoots` selects the one-definition scan's roots.
   `swatchModules` adds the app's swatches to the stylesheet pin check.
   `structural` approves a structural match by its app file, its original package file and a reason.
 
