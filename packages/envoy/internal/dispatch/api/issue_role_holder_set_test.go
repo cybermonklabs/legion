@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"testing"
 )
@@ -61,8 +60,8 @@ func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 			t.Fatalf("holder %d = %+v, want %+v", i, got, holder)
 		}
 	}
-	if read := readRoleHolderSessionSet(t, handler, issue); len(read.Holders) != 3 || read.Holders[1].Session != "ses-keyed" || !read.Holders[1].WorksStep {
-		t.Fatalf("the GET answered %+v, want the three holders by session with the keyed tester working the step", read.Holders)
+	if read := readRoleHolderSessionSet(t, handler, issue); !sameRoleHolderSetAnswer(read, published) {
+		t.Fatalf("the GET answered %+v, want all published sessions, claims, steps and times %+v", read, published)
 	}
 
 	// The /api/v1 set is the fold: the tester's keyed session, which works the step, and no claim.
@@ -86,6 +85,9 @@ func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 	moved := publishRoleHolderSessionSet(t, handler, issue, flipped)
 	if moved.Holders[1].Session != "ses-keyed" || moved.Holders[1].WorksStep {
 		t.Fatalf("after the flip the keyed tester = %+v, want works_step false", moved.Holders[1])
+	}
+	if read := readRoleHolderSessionSet(t, handler, issue); !sameRoleHolderSetAnswer(read, moved) {
+		t.Fatalf("after the flip the GET answered %+v, want all stored fields %+v", read, moved)
 	}
 	// The fold now names the tester's own session, which works the step.
 	if v1 := readRoleHolders(t, handler, issue); v1.Holders[1].Session != "ses-own" {
@@ -125,29 +127,34 @@ func TestV2RoleHolderSessionSetRefusesABadClaim(t *testing.T) {
 
 // role-holder-set's no-op check reads the by-session set, so a role-holder-set PUT equal to the
 // one-session-per-role fold, but not to the whole by-session set, is a change: it clears a session
-// the fold hides. Here two testers are published by session, ses-a working the step (the fold's
-// winner) and ses-b not (the fold drops it); the role-holder-set PUT of ses-a alone, which equals
-// the fold, removes ses-b. A check reading only issue_role_holders answers 200 and leaves
-// ses-b.
+// the fold hides. Both testers have no claim and do not work the step; ses-b wins the session
+// tie-break, so publishing ses-b alone changes no visible fold member or claim metadata but must
+// still remove ses-a. A check that compares the fold alone leaves ses-a.
 func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)
-	tok := claimTokenOf(issue, "tester")
 	publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
-		{Role: "tester", Session: "ses-a", Claim: tok, WorksStep: true},
+		{Role: "tester", Session: "ses-a"},
 		{Role: "tester", Session: "ses-b"},
 	})
-	requireHeldRole(t, database, issue, "ses-b", "tester")
+	requireHeldRole(t, database, issue, "ses-a", "tester")
+	before := readRoleHolders(t, handler, issue)
+	if len(before.Holders) != 1 || before.Holders[0].Session != "ses-b" {
+		t.Fatalf("before the lossy publication the fold holds %+v, want ses-b", before.Holders)
+	}
 
 	response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set",
-		map[string]any{"holders": []issueRoleHolder{{Role: "tester", Session: "ses-a"}}, "actor": daemonSessionOf("ACME")})
+		map[string]any{"holders": []issueRoleHolder{{Role: "tester", Session: "ses-b"}}, "actor": daemonSessionOf("ACME")})
 	if response.Code != http.StatusOK {
 		t.Fatalf("role-holder-set of the fold: status=%d body=%s", response.Code, response.Body.String())
 	}
-	requireHeldRole(t, database, issue, "ses-b", "")
-	if set := readRoleHolderSessionSet(t, handler, issue); len(set.Holders) != 1 || set.Holders[0].Session != "ses-a" {
-		t.Fatalf("after the role-holder-set the by-session set holds %+v, want ses-a alone", set.Holders)
+	if answer := decodeBody[issueRoleHolders](t, response); !sameRoleHolderAnswer(answer, before) {
+		t.Fatalf("the lossy publication answered %+v, want the unchanged visible fold %+v", answer, before)
+	}
+	requireHeldRole(t, database, issue, "ses-a", "")
+	if set := readRoleHolderSessionSet(t, handler, issue); len(set.Holders) != 1 || set.Holders[0].Session != "ses-b" {
+		t.Fatalf("after the role-holder-set the by-session set holds %+v, want ses-b alone", set.Holders)
 	}
 }
 
@@ -171,58 +178,148 @@ func TestRoleHolderSetRefusesADoubledRole(t *testing.T) {
 	}
 }
 
-// A mixed roll can drift the fold from the by-session set: a by-session publication stores
-// {architect ses-k (claim, works_step), architect ses-o} and the fold stores ses-k; then a write
-// of the release before removes ses-k from issue_role_holders, and the mirror trigger's DELETE arm
-// removes ses-k from the by-session set too, leaving ses-o there alone and the fold with no
-// architect. Both v2 routes' checks for an unchanged set compare the body with the by-session set
-// and the stored fold with the fold of that set, so a PUT of {architect ses-o}, equal to the
-// by-session set, is a change that rewrites the fold to name ses-o. Control: a check that compares
-// the by-session set alone answers 200 and leaves the fold with no architect.
-func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
+// Every holder route works while the legacy table is inaccessible by its production name. The
+// test renames it before the first publication, so no prepared holder statement can retain it.
+// The owner-lock fixture distinguishes a genuine v2 no-op from a successful rewrite.
+func TestV1RoleHoldersReadAndWriteTheTableBySessionAlone(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		route string
-		body  any
-	}{
-		{"role-holder-set", "/role-holder-set", []issueRoleHolder{{Role: "architect", Session: "ses-o"}}},
-		{"role-holder-session-set", "/role-holder-session-set", []issueRoleHolderSetEntry{{Role: "architect", Session: "ses-o"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			handler, database, _ := newTestServer(t, testServerOptions{})
-			issue := roleHolderIssue(t, handler)
-			// ses-k works the step by its claim (the fold's winner); ses-o holds none (the fold drops it).
-			publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
-				{Role: "architect", Session: "ses-k", Claim: claimTokenOf(issue, "architect"), WorksStep: true},
-				{Role: "architect", Session: "ses-o"},
-			})
-			// The release before's own write of a set that names no holder: its delete of the omitted
-			// pairs, with no legion.role_holders_by_session setting, so the mirror trigger fires.
-			if _, err := database.Pool.Exec(context.Background(), `
-				delete from issue_role_holders
-				where issue_key = $1
-				  and (role, session) not in (select * from unnest($2::text[], $3::text[]))
-			`, issue, []string{}, []string{}); err != nil {
-				t.Fatalf("the release before's write removing ses-k: %v", err)
-			}
-			requireHeldRole(t, database, issue, "ses-k", "")
-			if v1 := readRoleHolders(t, handler, issue); len(v1.Holders) != 0 {
-				t.Fatalf("the fold names %+v after the drift, want no architect", v1.Holders)
-			}
-			if set := readRoleHolderSessionSet(t, handler, issue); len(set.Holders) != 1 || set.Holders[0].Session != "ses-o" {
-				t.Fatalf("the by-session set holds %+v after the drift, want ses-o alone", set.Holders)
-			}
+	tour := newRouteTour(t)
+	issue := tour.issue(t)
+	if _, err := tour.database.Pool.Exec(t.Context(), `
+		alter table issue_role_holders rename to unused_role_holder_fold
+	`); err != nil {
+		t.Fatalf("make the legacy table inaccessible to holder statements: %v", err)
+	}
 
-			response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+tc.route,
-				map[string]any{"holders": tc.body, "actor": daemonSessionOf("ACME")})
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s of ses-o: status=%d body=%s", tc.name, response.Code, response.Body.String())
+	response := putRoleHoldersAs(t, tour.handler, issue.Key, roleHolderPublication(issue, reversedTour(tourHolders)).Body)
+	if response.Code != http.StatusOK {
+		t.Fatalf("v1 publication with no legacy table: %d %s", response.Code, response.Body.String())
+	}
+	published := decodeStrict[issueRoleHolders](t, response)
+	if published.Issue != issue.Key || len(published.Holders) != len(tourHolders) {
+		t.Fatalf("v1 publication answered %+v, want %s with %v", published, issue.Key, tourHolders)
+	}
+	for i, want := range tourHolders {
+		got := published.Holders[i]
+		if got.Role != want.Role || got.Session != want.Session || got.RecordedAt.IsZero() {
+			t.Fatalf("v1 holder %d = %+v, want %+v with its recorded time", i, got, want)
+		}
+	}
+	requireFold := func(want issueRoleHolders) {
+		t.Helper()
+		for _, path := range []string{
+			"/api/v1/issues/" + issue.Key + "/role-holders",
+			"/api/v2/issues/" + issue.Key + "/role-holder-set",
+		} {
+			read := dispatchRequest(t, tour.handler, http.MethodGet, path, nil, "alice")
+			if read.Code != http.StatusOK {
+				t.Fatalf("GET %s: %d %s", path, read.Code, read.Body.String())
 			}
-			if v1 := readRoleHolders(t, handler, issue); len(v1.Holders) != 1 || v1.Holders[0].Role != "architect" || v1.Holders[0].Session != "ses-o" {
-				t.Fatalf("the fold names %+v after the %s of ses-o, want architect ses-o", v1.Holders, tc.name)
+			if answer := decodeStrict[issueRoleHolders](t, read); !sameRoleHolderAnswer(answer, want) {
+				t.Fatalf("GET %s answered %+v, want %+v", path, answer, want)
 			}
-		})
+		}
+	}
+	requireFold(published)
+	if again := publishRoleHolders(t, tour.handler, issue.Key, tourHolders); !sameRoleHolderAnswer(again, published) {
+		t.Fatalf("the v1 republication changed pair times: %+v, want %+v", again, published)
+	}
+
+	foldRoute := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"})
+	republished := tour.request(t, foldRoute, roleHolderPublication(issue, reversedTour(tourHolders)), "")
+	again := tour.answersWhileTheIssueLockIsHeld(t, issue.Key, republished)
+	if again.Code != http.StatusOK {
+		t.Fatalf("the v2 fold no-op with no legacy table: %d %s", again.Code, again.Body.String())
+	}
+	if answer := decodeStrict[issueRoleHolders](t, again); !sameRoleHolderAnswer(answer, published) {
+		t.Fatalf("the v2 fold no-op answered %+v, want %+v", answer, published)
+	}
+
+	holders := []issueRoleHolderSetEntry{
+		{Role: "implementer", Session: tourHolders[0].Session},
+		{Role: "tester", Session: "ses-a", Claim: claimTokenOf(issue.Key, "implementer"), WorksStep: true},
+		{Role: "tester", Session: "ses-z", Claim: claimTokenOf(issue.Key, "tester")},
+	}
+	two := tour.publishRoleHolderSessionSet(t, issue, reversedTour(holders))
+	if two.Issue != issue.Key || len(two.Holders) != len(holders) {
+		t.Fatalf("the by-session publication answered %+v, want all three holders of %s", two, issue.Key)
+	}
+	for i, want := range holders {
+		got := two.Holders[i]
+		if got.Role != want.Role || got.Session != want.Session || got.Claim != want.Claim ||
+			got.WorksStep != want.WorksStep || got.RecordedAt.IsZero() {
+			t.Fatalf("by-session holder %d = %+v, want %+v with its recorded time", i, got, want)
+		}
+		requireHeldRole(t, tour.database, issue.Key, got.Session, got.Role)
+	}
+	if !two.Holders[0].RecordedAt.Equal(published.Holders[0].RecordedAt) {
+		t.Fatalf("the kept implementer's recorded time changed: %+v, want %+v", two.Holders[0], published.Holders[0])
+	}
+	read := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/role-holder-session-set", nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("the by-session GET with no legacy table: %d %s", read.Code, read.Body.String())
+	}
+	if answer := decodeStrict[issueRoleHolderSet](t, read); !sameRoleHolderSetAnswer(answer, two) {
+		t.Fatalf("the by-session GET answered %+v, want every stored field %+v", answer, two)
+	}
+	wantFold := issueRoleHolders{Issue: issue.Key, Holders: []issueRoleHolderRecord{
+		published.Holders[0],
+		{Role: "tester", Session: "ses-a", RecordedAt: two.Holders[1].RecordedAt},
+	}}
+	requireFold(wantFold)
+
+	sessionRoute := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set"})
+	republished = tour.request(t, sessionRoute, roleHolderPublication(issue, reversedTour(holders)), "")
+	again = tour.answersWhileTheIssueLockIsHeld(t, issue.Key, republished)
+	if again.Code != http.StatusOK {
+		t.Fatalf("the by-session no-op with no legacy table: %d %s", again.Code, again.Body.String())
+	}
+	if answer := decodeStrict[issueRoleHolderSet](t, again); !sameRoleHolderSetAnswer(answer, two) {
+		t.Fatalf("the by-session no-op answered %+v, want %+v", answer, two)
+	}
+	if changes := roleHolderEvents(t, tour.handler, issue.Key); len(changes) != 2 {
+		t.Fatalf("the two changes and their republications made %d events, want two: %+v", len(changes), changes)
+	}
+
+	// With neither tester working the step, the newest holder wins before the session tie-break.
+	// Move ses-z back on the database's clock rather than sleeping; ses-a's time stays unchanged.
+	if _, err := tour.database.Pool.Exec(t.Context(), `
+		update issue_role_session_holders set works_step = false where issue_key = $1
+	`, issue.Key); err != nil {
+		t.Fatalf("clear the works-step preference: %v", err)
+	}
+	if _, err := tour.database.Pool.Exec(t.Context(), `
+		update issue_role_session_holders set recorded_at = recorded_at - interval '1 hour'
+		where issue_key = $1 and session = 'ses-z'
+	`, issue.Key); err != nil {
+		t.Fatalf("make ses-z the older holder: %v", err)
+	}
+	requireFold(wantFold)
+
+	response = putRoleHoldersAs(t, tour.handler, issue.Key,
+		roleHolderPublication(issue, []issueRoleHolder{{Role: "architect", Session: "ses-next"}}).Body)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the changing v1 publication with no legacy table: %d %s", response.Code, response.Body.String())
+	}
+	after := decodeStrict[issueRoleHolders](t, response)
+	if after.Issue != issue.Key || len(after.Holders) != 1 || after.Holders[0].Role != "architect" ||
+		after.Holders[0].Session != "ses-next" || after.Holders[0].RecordedAt.IsZero() {
+		t.Fatalf("the changing v1 publication answered %+v, want architect=ses-next with its time", after)
+	}
+	requireFold(after)
+	if set := readRoleHolderSessionSet(t, tour.handler, issue.Key); len(set.Holders) != 1 ||
+		set.Holders[0].Session != "ses-next" || set.Holders[0].Claim != "" || set.Holders[0].WorksStep ||
+		!set.Holders[0].RecordedAt.Equal(after.Holders[0].RecordedAt) {
+		t.Fatalf("the v1 write left %+v, want its one authoritative pair with no claim or step", set)
+	}
+	changes := roleHolderEvents(t, tour.handler, issue.Key)
+	if len(changes) != 3 {
+		t.Fatalf("the three changing publications made %d events, want three: %+v", len(changes), changes)
+	}
+	change := changes[2]
+	previous := issueRoleHolders{Issue: change.Payload.Key, Holders: change.Payload.PreviousHolders}
+	current := issueRoleHolders{Issue: change.Payload.Key, Holders: change.Payload.Holders}
+	if !sameRoleHolderAnswer(previous, wantFold) || !sameRoleHolderAnswer(current, after) {
+		t.Fatalf("the event replaced %+v with %+v, want %+v with %+v", previous, current, wantFold, after)
 	}
 }

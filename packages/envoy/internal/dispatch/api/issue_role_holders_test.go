@@ -83,11 +83,11 @@ func roleHolderIssue(t *testing.T, handler http.Handler) string {
 	return createAdviceIssue(t, handler, "ACME", "Role holders", nil).Key
 }
 
-// countRoleHolders counts every row of issue_role_holders, on any issue.
+// countRoleHolders counts every row of issue_role_session_holders, on any issue.
 func countRoleHolders(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from issue_role_holders`).Scan(&count); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from issue_role_session_holders`).Scan(&count); err != nil {
 		t.Fatalf("count the role holders: %v", err)
 	}
 	return count
@@ -116,8 +116,8 @@ func TestTheDaemonPublishesTheRoleHoldersOfAnIssue(t *testing.T) {
 	requireHeldRole(t, database, issue, "ses-b", "")
 }
 
-// Two sessions that change roles in one publication meet neither key of the table: the
-// publication deletes each pair that it does not name before it inserts the new pairs.
+// Two sessions that change roles in one publication meet no uniqueness conflict: the publication
+// deletes the stored pairs before it inserts the new pairs.
 func TestTwoSessionsThatChangeRolesInOnePublication(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -294,7 +294,7 @@ func TestASessionThatMovesRolesTakesTheTimeOfTheMove(t *testing.T) {
 // writes the set. A role session, the daemon of another project and a person are each refused, and
 // no row is written. The daemon's publication then stores the set on /api/v1, and the same set
 // again on /api/v2, which changes nothing: neither marks the issue's project in
-// project_role_holder_marks, and no pair it stores has daemon_proven true.
+// project_role_holder_marks nor writes the legacy table.
 func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolders(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -321,7 +321,7 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 		}
 	}
 	if count := countRoleHolders(t, database); count != 0 {
-		t.Fatalf("issue_role_holders holds %d rows after the refusals, want 0", count)
+		t.Fatalf("issue_role_session_holders holds %d rows after the refusals, want 0", count)
 	}
 
 	publishRoleHolders(t, handler, issue, holders)
@@ -330,7 +330,7 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 	if len(stored) == 0 {
 		t.Fatalf("the daemon's publication of %v stored no pair", holders)
 	}
-	requireNoRoleHolderMark(t, database, "ACME")
+	requireNoLegacyRoleHolderState(t, database, "ACME")
 	// Wait until the database's clock has passed the first publication's, so a pair written again
 	// would take a later time: a kept pair then shows by its unchanged time.
 	awaitDatabasePast(t, database, stored[0].RecordedAt)
@@ -341,39 +341,37 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 	if after := readStoredRoleHolders(t, database, issue); !sameStoredRoleHolders(after, stored) {
 		t.Errorf("the daemon's /api/v2 publication of the stored set left %+v, want every pair and its time kept: %+v", after, stored)
 	}
-	requireNoRoleHolderMark(t, database, "ACME")
+	requireNoLegacyRoleHolderState(t, database, "ACME")
 }
 
-// requireNoRoleHolderMark fails unless project_role_holder_marks holds no row of project: no
-// publication marks its project.
-func requireNoRoleHolderMark(t *testing.T, database *store.Store, project string) {
+// requireNoLegacyRoleHolderState fails if a publication wrote the project's obsolete
+// authorization mark or any of its issues' legacy holder rows.
+func requireNoLegacyRoleHolderState(t *testing.T, database *store.Store, project string) {
 	t.Helper()
 	if marks := countRows(t, database, `select count(*) from project_role_holder_marks where project_key = $1`, project); marks != 0 {
 		t.Errorf("project_role_holder_marks holds %d rows of %s, want none: no publication marks its project", marks, project)
 	}
+	if legacy := countRows(t, database, `
+		select count(*) from issue_role_holders h join issues i on i.key = h.issue_key
+		where i.project_key = $1
+	`, project); legacy != 0 {
+		t.Errorf("issue_role_holders holds %d rows of %s, want none: publications write the by-session table alone", legacy, project)
+	}
 }
 
-// storedRoleHolder is one row of issue_role_holders, with its daemon_proven, which no answer of
-// the route carries and no publication sets.
-type storedRoleHolder struct {
-	Role         string
-	Session      string
-	RecordedAt   time.Time
-	DaemonProven bool
-}
-
-// readStoredRoleHolders reads each row of issueKey from issue_role_holders, in role order.
-func readStoredRoleHolders(t *testing.T, database *store.Store, issueKey string) []storedRoleHolder {
+// readStoredRoleHolders reads each authoritative row of issueKey, in role-then-session order.
+func readStoredRoleHolders(t *testing.T, database *store.Store, issueKey string) []issueRoleHolderSetRecord {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select role, session, recorded_at, daemon_proven from issue_role_holders where issue_key = $1 order by role
+		select role, session, claim, works_step, recorded_at
+		from issue_role_session_holders where issue_key = $1 order by role collate "C", session collate "C"
 	`, issueKey)
 	if err != nil {
 		t.Fatalf("read the stored role holders of %s: %v", issueKey, err)
 	}
-	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedRoleHolder, error) {
-		var holder storedRoleHolder
-		err := row.Scan(&holder.Role, &holder.Session, &holder.RecordedAt, &holder.DaemonProven)
+	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (issueRoleHolderSetRecord, error) {
+		var holder issueRoleHolderSetRecord
+		err := row.Scan(&holder.Role, &holder.Session, &holder.Claim, &holder.WorksStep, &holder.RecordedAt)
 		return holder, err
 	})
 	if err != nil {
@@ -382,25 +380,26 @@ func readStoredRoleHolders(t *testing.T, database *store.Store, issueKey string)
 	return stored
 }
 
-// sameStoredRoleHolders says whether two reads of the table are the same rows: the same pairs,
-// times and daemon_proven.
-func sameStoredRoleHolders(a, b []storedRoleHolder) bool {
-	return slices.EqualFunc(a, b, func(x, y storedRoleHolder) bool {
-		return x.Role == y.Role && x.Session == y.Session && x.RecordedAt.Equal(y.RecordedAt) && x.DaemonProven == y.DaemonProven
+// sameStoredRoleHolders says whether two reads name the same pairs, times, claims and steps.
+func sameStoredRoleHolders(a, b []issueRoleHolderSetRecord) bool {
+	return slices.EqualFunc(a, b, func(x, y issueRoleHolderSetRecord) bool {
+		return x.Role == y.Role && x.Session == y.Session && x.RecordedAt.Equal(y.RecordedAt) && x.Claim == y.Claim && x.WorksStep == y.WorksStep
 	})
 }
 
-// requireStoredRoleHolders fails unless stored is the set want, each pair with daemon_proven
-// false, its default, which no publication changes.
-func requireStoredRoleHolders(t *testing.T, stored []storedRoleHolder, want []issueRoleHolder) {
+// requireStoredRoleHolders fails unless stored is the v1 publication want, with no claim and
+// works_step false on each pair.
+func requireStoredRoleHolders(t *testing.T, stored []issueRoleHolderSetRecord, want []issueRoleHolder) {
 	t.Helper()
 	matches := len(stored) == len(want)
 	for _, pair := range want {
-		index := slices.IndexFunc(stored, func(holder storedRoleHolder) bool { return holder.Role == pair.Role })
-		matches = matches && index >= 0 && stored[index].Session == pair.Session && !stored[index].DaemonProven
+		index := slices.IndexFunc(stored, func(holder issueRoleHolderSetRecord) bool {
+			return holder.Role == pair.Role && holder.Session == pair.Session
+		})
+		matches = matches && index >= 0 && stored[index].Claim == "" && !stored[index].WorksStep
 	}
 	if !matches {
-		t.Errorf("the stored set is %+v, want %v with daemon_proven false on each pair", stored, want)
+		t.Errorf("the stored set is %+v, want %v with no claim and works_step false on each pair", stored, want)
 	}
 }
 
@@ -412,7 +411,7 @@ func requireStoredRoleHolders(t *testing.T, stored []storedRoleHolder, want []is
 // ROLE_HOLDER_FORBIDDEN, naming the daemon's session and the legion-status scope, or by the check
 // in front of the handler with its own code, and the stored set and its times stay as they were.
 // The daemon's own token publishes the set the shared token published, which keeps every pair and
-// its time. Neither publication marks the project or sets daemon_proven on a pair.
+// its time. Neither publication writes the legacy holder table or its project's mark.
 func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	t.Parallel()
 	const sharedAsTheDaemon = "the shared token naming the daemon's session"
@@ -437,7 +436,7 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	if !sameStoredRoleHolders(kept, first) {
 		t.Errorf("the daemon's own token's publication of the same set left %+v, want every pair and its time kept: %+v", kept, first)
 	}
-	requireNoRoleHolderMark(t, rig.database, brokerTestProject)
+	requireNoLegacyRoleHolderState(t, rig.database, brokerTestProject)
 
 	for _, credential := range rig.credentials {
 		if credential.name == legionDaemonToken || credential.name == sharedAsTheDaemon {
@@ -602,7 +601,7 @@ func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 		}
 	}
 	if count := countRoleHolders(t, database); count != 0 {
-		t.Fatalf("issue_role_holders holds %d rows after the refusals, want 0", count)
+		t.Fatalf("issue_role_session_holders holds %d rows after the refusals, want 0", count)
 	}
 
 	unknown := putRoleHoldersAs(t, handler, "ACME-999", map[string]any{"holders": []issueRoleHolder{}, "actor": daemonSessionOf("ACME")})
@@ -904,7 +903,7 @@ func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 	issue := roleHolderIssue(t, handler)
 	insert := func(role, session string) error {
 		_, err := database.Pool.Exec(context.Background(),
-			`insert into issue_role_holders (issue_key, role, session) values ($1, $2, $3)`, issue, role, session)
+			`insert into issue_role_session_holders (issue_key, role, session) values ($1, $2, $3)`, issue, role, session)
 		return err
 	}
 	for role, session := range map[string]string{"checker": "ses-c", "a" + strings.Repeat("b", 31): "ses-32"} {

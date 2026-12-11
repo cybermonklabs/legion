@@ -519,7 +519,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 
 	// The stored set by session names two implementers: ses-implementer, whose claim is the role's
 	// own and works the step, and ses-implementer-2, whose claim does not work it, so the fold
-	// (issue_role_holders and the issue.role_holders_changed event) names ses-implementer alone.
+	// (the v1 answer and the issue.role_holders_changed event) names ses-implementer alone.
 	// Both are agents of the view, each the implementer under the role's token, and neither
 	// replaced the other.
 	t.Run("two sessions of one role, one working its step and one not, are both current", func(t *testing.T) {
@@ -598,7 +598,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		insertEventAt(t, database, key, "issue.role_holders_changed", daemon,
 			issueRoleHoldersChange{Key: key, Holders: []issueRoleHolderRecord{b}, PreviousHolders: []issueRoleHolderRecord{a}}, t2.Add(time.Millisecond))
 		if _, err := database.Pool.Exec(context.Background(), `
-			insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
+			insert into issue_role_session_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 		`, key, b.Role, b.Session, b.RecordedAt); err != nil {
 			t.Fatalf("store %s's implementer ses-b: %v", key, err)
 		}

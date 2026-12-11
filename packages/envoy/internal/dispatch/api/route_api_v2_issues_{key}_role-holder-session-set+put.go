@@ -37,8 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"appends one issue event, issue.role_holders_changed, in the fold's one-session-per-role shape; a write "+
 			"that keeps every fold pair appends nothing. The event is quiet and notifies nobody, and the write takes "+
 			"a closed issue. Answers 200 the stored set by session, %s, each {role, session, claim, works_step, "+
-			"recorded_at} ordered by role then session; a body naming the stored set already, in any order, whose "+
-			"stored fold matches the fold of that set, "+
+			"recorded_at} ordered by role then session; a body naming the whole stored set, in any order, "+
 			"answers that set and writes nothing. A body without holders, a session that is not a session id or is "+
 			"over %d bytes, a session or a claim named twice, a claim that is not of the issue, an empty session "+
 			"and works_step with no claim are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps "+

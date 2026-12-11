@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const roleHolderWriteWindow = "the clear of both role-holder tables, " +
-	"the insert of the new set and its fold, the batch appending issue.role_holders_changed and the COMMIT ending them"
+const roleHolderWriteWindow = "the clear of the by-session role-holder table, " +
+	"the insert of the new set, the batch appending issue.role_holders_changed and the COMMIT ending them"
 
 // issueRouteXidWindows is the rows of the route window table (route_xid_window_test.go) for the
 // routes that write an issue or a project: the reopen, the design gates, the role holders, the
@@ -47,9 +47,9 @@ var issueRouteXidWindows = []routeXidWindowCase{
 			"the delete of the gates the publish no longer names, the upsert of the ones it names and the COMMIT ending them"),
 	},
 	// The issue holds the tester ses-a and the publication moves it to ses-b (readyRoleHolders), a
-	// change, so the write reaches both tables and appends issue.role_holders_changed. The route does
-	// every read — the issue, the by-session set it replaces and the v1 fold the event names — before
-	// its first write, so the window opens at the clear of the two tables and holds no read
+	// change, so the write replaces the by-session set and appends issue.role_holders_changed.
+	// The route reads the issue and the set it replaces, then derives the previous event fold,
+	// before its first write, so the window opens at the clear and holds no read
 	// (roleHolderWriteWindow).
 	{
 		name: "the role holders route", route: "PUT /api/v1/issues/{key}/role-holders (putIssueRoleHolders)",

@@ -26,7 +26,7 @@ func waitsForIssueOwnerLock(t *testing.T, database *store.Store, issue string, p
 }
 
 // Two role-holder writes of one issue overlap, and the one that waited for the issue's owner lock
-// records its pair after the one that held it, in both tables. The second write's transaction
+// records its pair after the one that held it, in the by-session table. The second write's transaction
 // begins first, so its now() is the earlier, and it queues for the owner lock, which the test
 // holds at session level on a backend of its own: pg_locks shows it waiting. The first write then
 // begins on that backend and takes the owner lock at once, with the second still queued, since
@@ -34,10 +34,9 @@ func waitsForIssueOwnerLock(t *testing.T, database *store.Store, issue string, p
 // records its pair and commits, and the second write still waits. The test then lets go of the
 // lock, and the second write takes it and stores the first pair and its own. A write records a
 // pair new to the issue at the clock it reads under the lock (clock_timestamp(),
-// putIssueRoleHoldersFrom), so the second pair is the later in issue_role_holders and in
-// issue_role_session_holders alike, and the fold's newest holder (foldWins) is the one that came
-// last. Control: read now() there in place of clock_timestamp(), and the second pair, recorded at
-// its transaction's start, is the earlier in both tables.
+// putIssueRoleHoldersFrom), so the second pair is the later in issue_role_session_holders, and the
+// fold's newest holder (foldWins) is the one that came last. Control: read now() there in place of
+// clock_timestamp(), and the second pair, recorded at its transaction's start, is the earlier.
 func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -126,25 +125,22 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 		t.Fatalf("the second write: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	for _, table := range []string{"issue_role_holders", "issue_role_session_holders"} {
-		recorded := recordedAtBySession(t, database, table, issue)
-		firstAt, firstStored := recorded[first.Session]
-		secondAt, secondStored := recorded[second.Session]
-		if len(recorded) != 2 || !firstStored || !secondStored || !secondAt.After(firstAt) {
-			t.Errorf("%s records %s at %s and %s at %s (%d rows), want %s, whose write waited for the owner lock, after %s, whose write held it",
-				table, first.Session, firstAt.Format(time.RFC3339Nano), second.Session, secondAt.Format(time.RFC3339Nano), len(recorded),
-				second.Session, first.Session)
-		}
+	recorded := recordedAtBySession(t, database, issue)
+	firstAt, firstStored := recorded[first.Session]
+	secondAt, secondStored := recorded[second.Session]
+	if len(recorded) != 2 || !firstStored || !secondStored || !secondAt.After(firstAt) {
+		t.Errorf("the by-session table records %s at %s and %s at %s (%d rows), want %s, whose write waited for the owner lock, after %s, whose write held it",
+			first.Session, firstAt.Format(time.RFC3339Nano), second.Session, secondAt.Format(time.RFC3339Nano), len(recorded),
+			second.Session, first.Session)
 	}
 }
 
-// recordedAtBySession is the recorded_at of each session table, issue_role_holders or
-// issue_role_session_holders, stores for issue.
-func recordedAtBySession(t *testing.T, database *store.Store, table, issue string) map[string]time.Time {
+// recordedAtBySession is each session's recorded_at in the authoritative set of issue.
+func recordedAtBySession(t *testing.T, database *store.Store, issue string) map[string]time.Time {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select session, recorded_at from `+table+` where issue_key = $1`, issue)
+	rows, err := database.Pool.Query(context.Background(), `select session, recorded_at from issue_role_session_holders where issue_key = $1`, issue)
 	if err != nil {
-		t.Fatalf("read %s of %s: %v", table, issue, err)
+		t.Fatalf("read the by-session set of %s: %v", issue, err)
 	}
 	defer rows.Close()
 	recorded := map[string]time.Time{}
@@ -152,12 +148,12 @@ func recordedAtBySession(t *testing.T, database *store.Store, table, issue strin
 		var session string
 		var at time.Time
 		if err := rows.Scan(&session, &at); err != nil {
-			t.Fatalf("scan %s of %s: %v", table, issue, err)
+			t.Fatalf("scan the by-session set of %s: %v", issue, err)
 		}
 		recorded[session] = at
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read %s of %s: %v", table, issue, err)
+		t.Fatalf("read the by-session set of %s: %v", issue, err)
 	}
 	return recorded
 }
