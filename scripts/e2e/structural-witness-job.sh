@@ -2,8 +2,8 @@
 # The Job driver of the structural witness checks: c-structural, whose Jobs run it before a merge,
 # and c-production, which runs it again after the merge at the commit production serves. It builds
 # a commit of this repository in Kubernetes Jobs, each with an isolated database (the browser
-# harness's own PostgreSQL, started from the image's binaries), and runs there every case and
-# variant of the concurrent-edit witness in witness mode (packages/dispatch/e2e/README.md, "The
+# harness's own PostgreSQL, started from a copy of the image's binaries), and runs there every case
+# and variant of the concurrent-edit witness in witness mode (packages/dispatch/e2e/README.md, "The
 # concurrent-edit witness"): both witness files, on one Dispatch process and on two, in every order
 # and topology they hold, at the commit and at its merge base, the merge base being the negative
 # control. It then compares the two sides' controls with that README's compare-controls.ts and
@@ -23,6 +23,17 @@
 # its results, each copy a step of its own in its statuses (controls-records, collect-records). A
 # failed copy leaves no whole set of records: the Job could not run unless one of its controls or
 # rows failed, and the row coverage and the comparison below read its collected records as absent.
+#
+# Before its checkout, each Job copies the image's PostgreSQL 18 (/usr/lib/postgresql/18 and
+# /usr/share/postgresql/18) to /work/pg, appends
+# shared_preload_libraries = 'pg_textsearch' to the copy's postgresql.conf.sample where the image's
+# lacks it, proves the copy with an initdb, and runs the harness from the copy (DISPATCH_E2E_PG_BIN),
+# a step of its own in its statuses (postgres). The harness's initdb writes each cluster's
+# postgresql.conf from that sample, and Dispatch's migrations create the pg_textsearch extension,
+# which fails unless the server preloads its library; the copy leaves the image's installation as
+# it is. The step refuses an image with no pg_textsearch library, and a sample that already sets
+# shared_preload_libraries without it, which the appended line would override. It writes appended
+# or present to postgres-preload, which the Job's verdict.json records.
 #
 # The head side runs the README's head commands on the commit's own build. The base side builds the
 # merge base's server and dashboard with packages/envoy/scripts/build-dispatch-build.sh --commit
@@ -102,21 +113,24 @@
 # What --out holds once the run ends: manifests/<part>.json, each Job's manifest as created;
 # jobs/<part>/, its results.tgz and what it holds (statuses, the log of each step, rows.json from
 # `--list`, controls-report.json and collect-report.json from Playwright's JSON reporter, the witness
-# records under results/, the script it ran and the commits it cloned) beside verdict.json, this
-# driver's reading of them; compare/<processes>.txt, compare-controls.ts's output; and summary.json:
-# the commit, the base, this driver's and the in-Job script's provenance, the image, every Job's
-# name and results object, each shard's counts and failing titles, the controls' verdicts, each
-# comparison's output and exit status, the grep, and the start and end times.
+# records under results/, the script it ran, the commits it cloned and postgres-preload) beside
+# verdict.json, this driver's reading of them; compare/<processes>.txt, compare-controls.ts's
+# output; and summary.json: the commit, the base, this driver's and the in-Job script's provenance,
+# the image and its postgres step, every Job's name and results object, each shard's counts and
+# failing titles, the controls' verdicts, each comparison's output and exit status, the grep, and
+# the start and end times.
 #
 # Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
 # results bucket, and bun with this checkout's node_modules for compare-controls.ts; the script run
 # unchanged from a commit of this repository that holds it; the image by digest (--image), holding
-# bash, git, curl, jq, tar, bun, go, PostgreSQL 18's binaries in /usr/lib/postgresql/18/bin and
-# Chromium's libraries, whose pods reach GitHub, the npm registry, Go's module proxy, Playwright's
-# browser download and the metadata server of a Google identity that may write the results prefix
-# (--results); and the deployment's compute class, labels and annotations (--node-selector, --label,
-# --annotation); it starts 18 gVisor Jobs by default, each up to three hours, and nothing of its own.
+# bash, git, curl, jq, tar, bun, go, PostgreSQL 18 in /usr/lib/postgresql/18 and
+# /usr/share/postgresql/18 with pg_textsearch's library and extension files (each Job adds the
+# preload in a copy of it, as above) and Chromium's libraries, whose pods reach GitHub, the npm
+# registry, Go's module proxy, Playwright's browser download and the metadata server of a Google
+# identity that may write the results prefix (--results); and the deployment's compute class,
+# labels and annotations (--node-selector, --label, --annotation); it starts 18 gVisor Jobs by
+# default, each up to three hours, and nothing of its own.
 #
 # Exit statuses:
 #
@@ -495,7 +509,7 @@ export HOME="$W/home" TMPDIR="$W/tmp" XDG_CACHE_HOME="$W/cache"
 export XDG_CONFIG_HOME="$W/home/.config" XDG_STATE_HOME="$W/home/.local/state" XDG_DATA_HOME="$W/home/.local/share"
 export GOCACHE="$W/go-build" GOMODCACHE="$W/go-mod" BUN_INSTALL_CACHE_DIR="$W/bun-cache" CLOUDSDK_CONFIG="$W/gcloud"
 export GOMAXPROCS=6 GOGC=60 GOFLAGS=-p=6
-export PLAYWRIGHT_BROWSERS_PATH="$W/ms-playwright" DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
+export PLAYWRIGHT_BROWSERS_PATH="$W/ms-playwright"
 # Each row's database is the harness's own, started from DISPATCH_E2E_PG_BIN, never one the image
 # names; and CI would give each row a retry, which turns a failed row into a flaky pass.
 unset DATABASE_URL DISPATCH_TEST_DATABASE_URL CI
@@ -582,7 +596,76 @@ structural_witness_keep_results() {
   (cd "$SRC/packages/dispatch" &&
     find "$2" -name '*.json' -not -path '*/attachments/*' -exec cp --parents -t "$OUT/results/$1" {} +)
 }
+# The grep -Ei pattern of an uncommented line that sets shared_preload_libraries.
+SWJ_PRELOAD_LINE='^[[:space:]]*shared_preload_libraries([[:space:]]|=)'
+# structural_witness_preload_of <postgresql.conf>: "named" where every uncommented
+# shared_preload_libraries line of the file names pg_textsearch, "other" where one does not, and
+# "none" where the file holds no such line. PostgreSQL reads the setting's name in any case and the
+# = after it as optional, and the last line that sets it wins.
+structural_witness_preload_of() {
+  local line named=0 other=0 word='(^|[^[:alnum:]_])pg_textsearch([^[:alnum:]_]|$)'
+  while IFS= read -r line; do
+    if [[ ${line%%#*} =~ $word ]]; then named=1; else other=1; fi
+  done < <(grep -Ei "$SWJ_PRELOAD_LINE" "$1")
+  if [ "$other" -eq 1 ]; then echo other; elif [ "$named" -eq 1 ]; then echo named; else echo none; fi
+}
+# The harness's initdb writes each cluster's postgresql.conf from the postgresql.conf.sample of the
+# installation DISPATCH_E2E_PG_BIN names, and Dispatch's migrations create the pg_textsearch
+# extension, which fails unless the server preloads its library. The image holds the library and
+# the extension's files, but its sample may leave shared_preload_libraries commented out. So the
+# Job copies the image's PostgreSQL 18 to $W/pg and adds the preload to the copy's sample alone,
+# leaving the image's installation as it is. The copy keeps the usr/lib and usr/share layout, since
+# a PostgreSQL binary finds its share and lib directories by their path relative to its own: the
+# copied initdb reads the copied sample, and the copied server loads the copied library. A sample
+# that already sets shared_preload_libraries without pg_textsearch is refused rather than
+# overridden, since a line appended after it would win and drop what it names. postgres-preload in
+# the results says whether the line was appended or already present, and an initdb with the
+# harness's own arguments proves the copy.
+structural_witness_postgres() {
+  local pg_root=$W/pg pg_probe=$W/pg-probe pg_sample pg_preload
+  pg_sample=$pg_root/usr/share/postgresql/18/postgresql.conf.sample
+  mkdir -p "$pg_root/usr/lib/postgresql" "$pg_root/usr/share/postgresql" || return 1
+  cp -a /usr/lib/postgresql/18 "$pg_root/usr/lib/postgresql/" || return 1
+  cp -a /usr/share/postgresql/18 "$pg_root/usr/share/postgresql/" || return 1
+  if [ ! -f "$pg_root/usr/lib/postgresql/18/lib/pg_textsearch.so" ]; then
+    echo "the image's PostgreSQL 18 holds no lib/pg_textsearch.so, the library Dispatch's migrations need preloaded" >&2
+    return 1
+  fi
+  if [ ! -f "$pg_sample" ]; then
+    echo "the image's PostgreSQL 18 holds no postgresql.conf.sample, from which initdb writes each cluster's postgresql.conf" >&2
+    return 1
+  fi
+  pg_preload=$(structural_witness_preload_of "$pg_sample")
+  case "$pg_preload" in
+    named) echo present > "$OUT/postgres-preload" || return 1 ;;
+    none)
+      printf '%s\n' "shared_preload_libraries = 'pg_textsearch'" >> "$pg_sample" || return 1
+      echo appended > "$OUT/postgres-preload" || return 1
+      ;;
+    *)
+      echo "the image's postgresql.conf.sample already sets shared_preload_libraries without pg_textsearch, and a line appended to name pg_textsearch would override it:" >&2
+      grep -Ein "$SWJ_PRELOAD_LINE" "$pg_sample" >&2
+      return 1
+      ;;
+  esac
+  "$pg_root/usr/lib/postgresql/18/bin/initdb" -D "$pg_probe" -U postgres --auth=trust --no-sync -E UTF8 || {
+    rm -rf -- "$pg_probe"
+    return 1
+  }
+  pg_preload=$(structural_witness_preload_of "$pg_probe/postgresql.conf")
+  if [ "$pg_preload" != named ]; then
+    echo "the postgresql.conf the copy's initdb wrote has no uncommented shared_preload_libraries line naming pg_textsearch, or one not naming it; its lines setting it:" >&2
+    grep -Ein "$SWJ_PRELOAD_LINE" "$pg_probe/postgresql.conf" >&2
+    rm -rf -- "$pg_probe"
+    return 1
+  fi
+  rm -rf -- "$pg_probe"
+}
 
+structural_witness_step postgres structural_witness_postgres || exit 2
+# The harness runs initdb and pg_ctl from this directory, so each row's database is a cluster of
+# the copy, whose sample preloads pg_textsearch, and Dispatch's migrations can create the extension.
+export DISPATCH_E2E_PG_BIN=$W/pg/usr/lib/postgresql/18/bin
 structural_witness_step checkout structural_witness_clone_at "$SRC" "$SWJ_COMMIT" cloned-commit || exit 2
 cd "$SRC" || exit 2
 structural_witness_step install bun install --frozen-lockfile || exit 2
@@ -991,7 +1074,7 @@ declare -A collected_part=() listed_part=() ran_part=()
 # structural_witness_judge_part <part>: verdict.json of one Job, from its own results.
 structural_witness_judge_part() {
   local part=$1 dir=$out/jobs/$1 side processes shard state late=0 cannot=0 fail=0 reasons=()
-  local cloned base_cloned base_built ran_sha controls controls_records collect collect_records
+  local cloned base_cloned base_built ran_sha postgres_preload controls controls_records collect collect_records
   local controls_report collect_report rows ran verdict
   IFS=- read -r side processes shard <<< "$part"
   state=${part_outcome[$part]}
@@ -1005,6 +1088,7 @@ structural_witness_judge_part() {
   cloned=$(structural_witness_read_file "$dir/cloned-commit")
   base_cloned=$(structural_witness_read_file "$dir/base-cloned-commit")
   base_built=$(structural_witness_read_file "$dir/base-build-commit")
+  postgres_preload=$(structural_witness_read_file "$dir/postgres-preload")
   ran_sha=$(structural_witness_read_file "$dir/job-script.sha256")
   controls=$(structural_witness_status_of "$dir" controls)
   controls_records=$(structural_witness_status_of "$dir" controls-records)
@@ -1096,6 +1180,7 @@ structural_witness_judge_part() {
     --argjson shards "${part_shards[$part]}" --arg job "${job_name[$part]}" \
     --arg results "gs://$bucket/$results_prefix/$run_id/$part/results.tgz" --arg state "$state" \
     --arg cloned "$cloned" --arg base_cloned "$base_cloned" --arg base_built "$base_built" \
+    --arg postgres_preload "$postgres_preload" \
     --arg ran_sha "$ran_sha" --arg expected_sha "$job_script_sha256" \
     --rawfile statuses <(cat "$dir/statuses" 2> /dev/null || true) \
     --argjson rows "$rows" --argjson controls "$controls_report" --argjson collect "$collect_report" \
@@ -1105,6 +1190,7 @@ structural_witness_judge_part() {
       cloned_commit: (if $cloned == "" then null else $cloned end),
       base_cloned_commit: (if $base_cloned == "" then null else $base_cloned end),
       base_build_commit: (if $base_built == "" then null else $base_built end),
+      postgres_preload: (if $postgres_preload == "" then null else $postgres_preload end),
       script_sha256_ran: (if $ran_sha == "" then null else $ran_sha end),
       script_matches: ($ran_sha == $expected_sha),
       statuses: ($statuses | split("\n") | map(select(test("^[^=]+=")) | capture("^(?<k>[^=]+)=(?<v>.*)$") | {(.k): .v}) | add // {}),
@@ -1214,6 +1300,7 @@ jq -n \
   --arg repository "$repository" --arg driver_path "$driver_path" --arg driver_commit "$driver_commit" \
   --arg driver_blob "$driver_blob" --arg driver_hash "$driver_hash" --arg script_sha "$job_script_sha256" \
   --arg commit "$commit" --arg base "$base" --arg base_from "$base_from" --arg image "$image" \
+  --arg postgres "each Job's postgres step copies the image's PostgreSQL 18 (/usr/lib/postgresql/18 and /usr/share/postgresql/18) to /work/pg, appends shared_preload_libraries = 'pg_textsearch' to the copy's postgresql.conf.sample where the image's lacked it, and runs the harness's Postgres from the copy's bin; each Job's postgres_preload in its verdict says appended or present, or is null where the step wrote neither" \
   --arg run "$run_id" --arg results "gs://$bucket/$results_prefix/$run_id" --arg sides "$sides" \
   --argjson shards_one "$shards_one" --argjson shards_two "$shards_two" \
   --arg grep "$grep_rows" --argjson grep_given "$grep_given" --argjson check_run "$check_run" \
@@ -1231,6 +1318,7 @@ jq -n \
     in_job_script: {repository: $repository, path: $driver_path, commit: $driver_commit,
                     within: "the heredoc IN_JOB_SCRIPT", sha256_written: $script_sha},
     image: $image, run: $run, results: $results, sides: ($sides | split(",")),
+    postgres: {step: "postgres", description: $postgres, copy: "/work/pg"},
     shards: {one_process: $shards_one, two_processes: $shards_two},
     grep: (if $grep_given == 1 then $grep else null end),
     started_at: $started_at, ended_at: $ended_at,
