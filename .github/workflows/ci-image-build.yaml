@@ -55,8 +55,11 @@ concurrency:
   # does: keyed on github.sha, it would share main's tip's group with the bypass check's dispatch
   # there, and GitHub cancels a pending run of a group when another is queued in it, whatever
   # cancel-in-progress says (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
-  group: ci-image-build-${{ inputs.dockerfile }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A pull request keys on its number and head, as ci.yaml's group does, so a re-run of an older
+  # head joins its own head's group and cannot cancel the current head's image work.
+  # ci.yaml's cancel step ends an older head's run.
+  group: ci-image-build-${{ inputs.dockerfile }}-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
