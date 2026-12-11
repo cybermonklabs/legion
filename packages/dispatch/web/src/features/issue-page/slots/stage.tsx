@@ -133,8 +133,9 @@ export function StageSlot({
   // see the module doc of `components/focus-place.ts`.
   const acts = useFollowingReaderActs();
   const swapped = undrawn === following;
-  // A Retry owns its read's hand-off, not another following of the address. The outline may
-  // inherit it across the slot replacement, but an independent target read ends it.
+  // A Retry owns its read's hand-off, not another following of the address, even Back to the
+  // same entry. The outline may inherit it across a slot replacement in the same following,
+  // but an independent target read ends it.
   const retryActs = useRef<AbortController | undefined>(undefined);
   const retryFollowing = useRef<string | undefined>(undefined);
   const watchRetry = useDelayedFocus();
@@ -142,7 +143,14 @@ export function StageSlot({
     retryFollowing.current = following;
     retryActs.current = watchRetry(() => false);
   }, [following, watchRetry]);
-  useLayoutEffect(() => () => retryActs.current?.abort(), [following]);
+  useLayoutEffect(
+    () => () => {
+      retryActs.current?.abort();
+      retryActs.current = undefined;
+      retryFollowing.current = undefined;
+    },
+    [following]
+  );
   const outline = beside && (!filled[preset] || swapped);
   const View = outline ? undefined : views[preset];
   const follow = useFollowPress(following, press, acts);

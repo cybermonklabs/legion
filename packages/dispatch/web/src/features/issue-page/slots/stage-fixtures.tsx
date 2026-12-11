@@ -26,6 +26,7 @@ import { FollowingReaderActsProvider } from "../reader-acts";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import { ProvidersSlot } from "./providers";
 import { type SlotsFilled, StageSlot, type ViewSlots } from "./stage";
+import { ViewRowSlot } from "./view-row";
 
 /**
  * What the stage's unit tests share (`stage.test.tsx`, `view-decisions-slot.test.tsx`,
@@ -59,19 +60,21 @@ interface StageViews {
 interface StageProps extends StageViews {
   readonly held: { navigate?: NavigateFunction };
   readonly issue: IssueDetails;
+  readonly viewRow?: boolean;
 }
 
 /** The page's stage at the address the router holds, under the page's own providers, as the
  *  page's root draws it (`IssueOutlinePage.tsx`): the route read from the address at every
  *  render, and the slots `filled` and `views` give where the case gives them. `held.navigate`
- *  moves the router, as a press of a view's control does. */
-export function AddressedStage({ filled, held, issue, views }: StageProps): ReactNode {
+ *  moves the router, as a press of a view's control does. `viewRow` draws those controls too. */
+export function AddressedStage({ filled, held, issue, viewRow, views }: StageProps): ReactNode {
   const { pathname, search } = useLocation();
   held.navigate = useNavigate();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) throw new Error(`${pathname} names no route`);
   return (
     <ProvidersSlot issue={issue} route={route}>
+      {viewRow && <ViewRowSlot issue={issue} route={route} />}
       <StageSlot filled={filled} issue={issue} route={route} views={views} />
     </ProvidersSlot>
   );

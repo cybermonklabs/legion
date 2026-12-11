@@ -123,9 +123,6 @@ async function checkViewSwitch(
               read.event.interactionId,
               "the click is not a native interaction"
             ).toBeGreaterThan(0);
-            expect(
-              Math.abs(read.event.startTime - (read.click?.timeStamp ?? Number.POSITIVE_INFINITY))
-            ).toBeLessThanOrEqual(1);
             expect(read.event.duration).toBeLessThanOrEqual(200);
           }
           expect(

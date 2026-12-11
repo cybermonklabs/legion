@@ -531,7 +531,9 @@ export interface TimingFile {
  *  reading at all.
  *
  *  The project question is `projectsOnCommandLine`'s. The scan steps over the values of that
- *  option, then checks whether a positional timing file lacks the project it requires.
+ *  option, then checks whether a positional timing file lacks the project it requires. For the
+ *  view-switch file, at least one project name or `*` pattern must match its non-default
+ *  project; regex characters other than `*` are literal, as in Playwright's project selection.
  *  The rule the reader follows is Playwright's own parser's: it answers the token that parser
  *  reads as a positional filter, and nothing else - with one exception, the post-dash drop
  *  above, where such a token reaches the runner as no filter and the reader refuses a command
@@ -544,7 +546,15 @@ export function timingFileWithoutProject(argv: readonly string[]): TimingFile | 
   if (command === -1) return undefined;
   const projects = projectsOnCommandLine(argv);
   const namesProject = projects.length > 0;
-  const namesViewAckProject = viewAckTimingProjectNames.some((name) => projects.includes(name));
+  const namesViewAckProject = projects.some((pattern) => {
+    const matcher = new RegExp(
+      `^${pattern
+        .split("*")
+        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .join(".*")}$`
+    );
+    return viewAckTimingProjectNames.some((name) => matcher.test(name));
+  });
   // The scan reads the whole line before this answers, so a `--ui` written after a timing file
   // the line names still wins. A lone `-` is a positional to the scan, and holds no name.
   const tokens = commandLineTokens(argv, command + 1);

@@ -508,11 +508,10 @@ bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-
 
 ## Projects
 
-`e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
-the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec
-(`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below) and the stubbed
-layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the last three
-projects of the list run.
+`e2e/playwright.config.ts` declares the projects.
+In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec (`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below), `visual.e2e.ts`, `ask-card-pictures.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+The three stub projects run that layer.
+Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
 
 `e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
@@ -618,7 +617,7 @@ The paragraph of `viewAckTimingProjects` in "The Playwright configuration" gives
 Its two named cases create their own device contexts: Desktop Chrome at 1440x900 and CPU 2, and iPhone 13 at 390x844 and CPU 4.
 Each switch's reading is the time from the trusted click to the frame the browser presents for it: the largest Event Timing `startTime + duration` among the entries of the click's interaction, minus the click's `timeStamp`.
 Where the browser exports no entry of that interaction, the reading is "below 16 ms", since it exports none shorter than its minimum `durationThreshold` of 16 ms.
-Frame samples show that the selected control and the loading line stood in that frame and the destination did not; they supply no timestamp.
+Frame samples show that the selected control and the loading line stood in that frame and the destination did not; they supply no latency reading.
 The cases attach the raw click, Event Timing and frame records of each switch, compare the final view's rows with those of the same view opened at its address, and check where the focus ends.
 Run it with no other work on the machine, from `packages/dispatch`:
 

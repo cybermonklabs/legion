@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BrowserRouter, MemoryRouter, useLocation } from "react-router-dom";
@@ -528,19 +528,34 @@ function ViewRowAndStage({
  *  Spec, stubbed; answers what puts each back, in the reverse order. */
 function stubViewRowReads(): () => void {
   const reads = stubReads();
-  const replies = spyOn(api, "listMyReplies").mockResolvedValue({
-    as_of: "2026-10-12T00:00:00Z",
-    limit: 0,
-    offset: 0,
-    rows: [],
-    total: 0,
-  });
-  const restoreViewport = stubViewport(DESKTOP_WIDTH);
-  return () => {
-    restoreViewport();
-    replies.mockRestore();
-    for (const read of reads) read.mockRestore();
+  let restoreReplies: (() => void) | undefined;
+  let restoreViewport: (() => void) | undefined;
+  const restore = () => {
+    try {
+      restoreViewport?.();
+    } finally {
+      try {
+        restoreReplies?.();
+      } finally {
+        for (const read of reads) read.mockRestore();
+      }
+    }
   };
+  try {
+    const replies = spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 0,
+      offset: 0,
+      rows: [],
+      total: 0,
+    });
+    restoreReplies = () => replies.mockRestore();
+    restoreViewport = stubViewport(DESKTOP_WIDTH);
+    return restore;
+  } catch (error) {
+    restore();
+    throw error;
+  }
 }
 
 /** Draws the page's view row and stage at Spec's address (`ViewRowAndStage`) at 1440 px, where
@@ -557,21 +572,27 @@ async function atSpecWithFramesHeld(
   }) => Promise<void>
 ): Promise<void> {
   const restoreReads = stubViewRowReads();
-  const frames = framesByHand();
-  const located: string[] = [];
-  const mounted: string[] = [];
-  const view = render(
-    <MemoryRouter initialEntries={[presetPath(KEY, "spec")]}>
-      <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <ViewRowAndStage issue={issueDetails()} located={located} views={raceViews(mounted)} />
-      </AppProviders>
-    </MemoryRouter>
-  );
   try {
-    await body({ frames, located, mounted, view });
+    const frames = framesByHand();
+    try {
+      const located: string[] = [];
+      const mounted: string[] = [];
+      const view = render(
+        <MemoryRouter initialEntries={[presetPath(KEY, "spec")]}>
+          <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <ViewRowAndStage issue={issueDetails()} located={located} views={raceViews(mounted)} />
+          </AppProviders>
+        </MemoryRouter>
+      );
+      await body({ frames, located, mounted, view });
+    } finally {
+      try {
+        cleanup();
+      } finally {
+        frames.restore();
+      }
+    }
   } finally {
-    view.unmount();
-    frames.restore();
     restoreReads();
   }
 }
@@ -688,19 +709,26 @@ function TimedView(): ReactNode {
 test("a press of a view control the stage takes times its view's first screen from the press, though the address moves a frame and a task later", async () => {
   await onFakeClock(async () => {
     const pressedAt = 2_000;
+    const originalURL = location.href;
+    const originalState: unknown = history.state;
+    const elementTiming = elementTimingObserver();
     const now = spyOn(performance, "now").mockReturnValue(pressedAt);
+    let restoreReads: (() => void) | undefined;
+    let restoreRum: (() => void) | undefined;
+    let removeListeners: (() => void) | undefined;
+    let restoreFrames: (() => void) | undefined;
     try {
-      const restoreReads = stubViewRowReads();
+      restoreReads = stubViewRowReads();
       const rumSpies = spyOnRum("changed");
-      const elementTiming = elementTimingObserver();
-      const originalURL = location.href;
+      restoreRum = () => rumSpies.mockRestore();
       elementTiming.install();
       history.replaceState(null, "", presetPath(KEY, "spec"));
       // No visit or press of another case's: the page starts here, as `main.tsx` starts it, with the
       // timings' window listeners, the press's among them, and no first visit on Spec.
-      const removeListeners = observeWithListeners(observeBrowserTimings);
+      removeListeners = observeWithListeners(observeBrowserTimings);
       identifyBrowserUser(undefined);
       const frames = framesByHand();
+      restoreFrames = frames.restore;
       const view = render(
         <BrowserRouter>
           <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -715,46 +743,65 @@ test("a press of a view control the stage takes times its view's first screen fr
           </AppProviders>
         </BrowserRouter>
       );
-      try {
-        const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
-        Object.defineProperty(click, "isTrusted", { value: true });
-        Object.defineProperty(click, "timeStamp", { value: pressedAt });
-        act(() => {
-          view
-            .getByRole("button", { name: PRESET_NAMES.plan, pressed: false })
-            .dispatchEvent(click);
-        });
-        expect(location.pathname, "the press moved the address in its own task").toBe(
-          presetPath(KEY, "spec")
-        );
-        // The timings' next-task check runs before the stage's frame and mount task.
-        await tick(0);
-        act(() => frames.runNow());
-        await tick(0);
-        expect(location.pathname, "the mount's task left the address at Spec's").toBe(
-          presetPath(KEY, "plan")
-        );
-        // The entry arrives after its paint.
-        now.mockReturnValue(pressedAt + 130);
-        elementTiming.emit([elementPaint(view.getByRole("treeitem"), pressedAt + 120)]);
-        const firstScreens = rumSpies.mark.mock.calls.filter(
-          ([name]) => name === TIMING_MARK.firstScreen
-        );
-        expect(firstScreens, "Plan's visit was not timed from the press").toEqual([
-          [TIMING_MARK.firstScreen, { duration_ms: 120, issue_key: KEY, render_source: "element" }],
-        ]);
-      } finally {
-        view.unmount();
-        identifyBrowserUser(undefined);
-        removeListeners();
-        frames.restore();
-        rumSpies.mockRestore();
-        elementTiming.restore();
-        history.replaceState(null, "", originalURL);
-        restoreReads();
-      }
+      const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+      Object.defineProperty(click, "isTrusted", { value: true });
+      Object.defineProperty(click, "timeStamp", { value: pressedAt });
+      act(() => {
+        view.getByRole("button", { name: PRESET_NAMES.plan, pressed: false }).dispatchEvent(click);
+      });
+      expect(location.pathname, "the press moved the address in its own task").toBe(
+        presetPath(KEY, "spec")
+      );
+      // The timings' next-task check runs before the stage's frame and mount task.
+      await tick(0);
+      act(() => frames.runNow());
+      await tick(0);
+      expect(location.pathname, "the mount's task left the address at Spec's").toBe(
+        presetPath(KEY, "plan")
+      );
+      // The entry arrives after its paint.
+      now.mockReturnValue(pressedAt + 130);
+      elementTiming.emit([elementPaint(view.getByRole("treeitem"), pressedAt + 120)]);
+      const firstScreens = rumSpies.mark.mock.calls.filter(
+        ([name]) => name === TIMING_MARK.firstScreen
+      );
+      expect(firstScreens, "Plan's visit was not timed from the press").toEqual([
+        [TIMING_MARK.firstScreen, { duration_ms: 120, issue_key: KEY, render_source: "element" }],
+      ]);
     } finally {
-      now.mockRestore();
+      try {
+        cleanup();
+      } finally {
+        try {
+          identifyBrowserUser(undefined);
+        } finally {
+          try {
+            removeListeners?.();
+          } finally {
+            try {
+              restoreFrames?.();
+            } finally {
+              try {
+                restoreRum?.();
+              } finally {
+                try {
+                  elementTiming.restore();
+                } finally {
+                  try {
+                    history.replaceState(originalState, "", originalURL);
+                  } finally {
+                    try {
+                      restoreReads?.();
+                    } finally {
+                      now.mockRestore();
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   });
 });

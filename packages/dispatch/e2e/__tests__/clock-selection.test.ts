@@ -295,6 +295,53 @@ describe("the command lines it leaves alone", () => {
   }
 });
 
+describe("the view-switch timing project's wildcard selection", () => {
+  const file = "e2e/issue-page-view-ack.e2e.ts";
+  for (const pattern of ["chromium-view-ack-*", "*view-ack*", "*", "chromium-view-ack-timing*"]) {
+    test(`a matching project pattern ${pattern} runs the timing file`, () => {
+      expect(
+        timingFileWithoutProject(playwrightArgv(`--project=${pattern}`, file))
+      ).toBeUndefined();
+    });
+  }
+
+  for (const pattern of [
+    "chromium-alone*",
+    "xchromium-view-ack-*",
+    "chromium-view-ack-*x",
+    "chromium-view-ack-.+",
+    "chromium-view-ack-?iming",
+    "chromium-view-ack-[t]iming",
+  ]) {
+    test(`a project pattern ${pattern} that selects no timing project is refused`, () => {
+      expect(timingFileWithoutProject(playwrightArgv(`--project=${pattern}`, file))).toEqual({
+        file,
+        kind: "view-switch",
+      });
+    });
+  }
+
+  test("a variadic mixed-case pattern beside a non-matching project still selects the timing project", () => {
+    expect(
+      timingFileWithoutProject(
+        playwrightArgv("--project", "chromium-alone", "CHROMIUM-VIEW-ACK-*", "--list", file)
+      )
+    ).toBeUndefined();
+  });
+
+  test("another option's value cannot select the timing project", () => {
+    expect(
+      timingFileWithoutProject(playwrightArgv("--output", "--project=chromium-view-ack-*", file))
+    ).toEqual({ file, kind: "view-switch" });
+  });
+
+  test("a project pattern behind the option separator cannot select the timing project", () => {
+    expect(
+      timingFileWithoutProject(playwrightArgv(file, "--", "--project=chromium-view-ack-*"))
+    ).toEqual({ file, kind: "view-switch" });
+  });
+});
+
 /** The pinned Playwright's option table, read where this tree reads it: `optionValueClasses`
  *  (`e2e/playwright-argv.ts`), whose own test re-runs `bunx playwright test --help` and fails
  *  when that table adds, renames, drops or reclassifies an option
