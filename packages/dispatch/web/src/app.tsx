@@ -175,6 +175,16 @@ export const DASHBOARD_ROUTES = createRoutesFromElements(
   })
 );
 
+function IssueFallbackRows(): ReactNode {
+  return (
+    <div className="space-y-3">
+      {[0, 1, 2, 3].map((row) => (
+        <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
+      ))}
+    </div>
+  );
+}
+
 function IssuePageFallback(): ReactNode {
   return (
     <div aria-busy="true">
@@ -214,11 +224,7 @@ function IssuePageFallback(): ReactNode {
           </span>
         ))}
       </div>
-      <div className="space-y-3">
-        {[0, 1, 2, 3].map((row) => (
-          <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
-        ))}
-      </div>
+      <IssueFallbackRows />
     </div>
   );
 }
@@ -226,7 +232,7 @@ function IssuePageFallback(): ReactNode {
 /**
  * What the new issue page's frame holds while the page's code loads (R10):
  * the header's two lines, the view row's five controls and the first rows, as boxes with no word
- * in them, so no name of a control flashes on screen and none of today's nine tab names does.
+ * in them, so no name of a control flashes on screen and none of today's tab names does.
  * It takes the inset the page's own column takes, since the frame gives `<main>` no padding.
  * `min-w-0` and `overflow-hidden`: the row of boxes neither wraps nor scrolls, so a chunk's load
  * never makes the page wider than a phone's window. Every other reader keeps
@@ -245,11 +251,7 @@ function IssueFrameFallback(): ReactNode {
           <span className={`h-5 w-16 shrink-0 animate-pulse rounded ${skeletonBg}`} key={box} />
         ))}
       </div>
-      <div className="space-y-3">
-        {[0, 1, 2, 3].map((row) => (
-          <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
-        ))}
-      </div>
+      <IssueFallbackRows />
     </div>
   );
 }
@@ -949,7 +951,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only to move focus to main on a real page change
+  // Re-run only to move focus to main on a real page change.
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false;
