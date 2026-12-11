@@ -1556,7 +1556,7 @@ check_a4() {
 	# --- Negative controls ---
 	# 1. Skip policy read before final grant -> TestJudgeAndPersonWithheldAuthorization fails AND control broker grants excluded-requester key changed mid-call.
 	if run_control_test_and_assert a4-skip-final-policy internal/cipher/requests/keyed_runtime.go \
-		'$n = s/return currentPolicyAdmits\(\[\]requestedSecret\{requestedOfKey\(k\)\}, f\.set, requester, who, k\.Approver, k\.LifetimeSeconds\)/return nil/g; die "admitScopedKey policy seam != 1\n" unless $n == 1;' \
+		'$n = s/if !yield\(currentPolicyAdmits\(\[\]requestedSecret\{requestedOfKey\(k\)\}, f\.set, requester, who, k\.Approver, k\.LifetimeSeconds\)\)/if !yield(nil)/g; die "scopedKeyAdmission policy seam != 1\n" unless $n == 1;' \
 		internal/cipher/requests '^TestJudgeAndPersonWithheldAuthorization$/^excluded-requester$/^before-result$/^person-false$' 'a veto created a grant' \
 		"negative control (a4): skipping policy check before final grant fails TestJudgeAndPersonWithheldAuthorization"; then
 		local ac_ok=0

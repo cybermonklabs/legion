@@ -222,29 +222,32 @@ type keyRefusal struct {
 	ends bool
 }
 
-// chooseKeyRefusal is the one choice between the refusals of one key's stages, each a check of
-// the key under the one set its caller captured: it runs stages in order and answers the first
-// refusal that ends the key's decision, running no stage after it, and only where none does the
-// first refusal that does not (a cause a fresh read can lift), or none. So a cause that can pass
-// by itself, such as a group the broker has not read in two hours, never hides the same key's
-// refusal that cannot, such as a changed profile or a max-grant below the lifetime. The final
-// grant of a per-key request (finalKeyRefusal) and a release or reuse of a grant
-// (grantedKeyRefusal) each choose a key's refusal here, from stages of their own.
+// consider keeps the first refusal unless a later one ends the key's decision. It reports
+// whether the caller must stop, so no stage runs after that ending refusal.
+func (chosen *keyRefusal) consider(refusal keyRefusal) bool {
+	if refusal.err == nil {
+		return false
+	}
+	if refusal.ends || chosen.err == nil {
+		*chosen = refusal
+	}
+	return refusal.ends
+}
+
+// chooseKeyRefusal runs one key's stages in order under the one set its caller captured, choosing
+// by consider: the first refusal that ends the key's decision, running no stage after it, or
+// otherwise the first refusal a fresh read can lift, or none. So a cause that can pass by itself,
+// such as a group the broker has not read in two hours, never hides the same key's refusal that
+// cannot, such as a changed profile or a max-grant below the lifetime. A release or reuse
+// (grantedKeyRefusal) chooses here; the final grant (finalKeyRefusal) uses consider directly.
 func chooseKeyRefusal(stages ...func() keyRefusal) keyRefusal {
-	var paused keyRefusal
+	var chosen keyRefusal
 	for _, stage := range stages {
-		refusal := stage()
-		if refusal.err == nil {
-			continue
-		}
-		if refusal.ends {
-			return refusal
-		}
-		if paused.err == nil {
-			paused = refusal
+		if chosen.consider(stage()) {
+			return chosen
 		}
 	}
-	return paused
+	return chosen
 }
 
 var errJudgeAuthority = errors.New("judge tier or max-grant no longer admits the grant")

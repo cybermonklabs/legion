@@ -3065,7 +3065,7 @@ const PolicyDeniedActor = "broker:policy"
 // spent up to 20 seconds on the model call, so what either of them read could have changed in
 // those seconds, and this transaction is the boundary where it is read again — every other check
 // the run made is made again here, and in record.MayJudge for a whole request or, for a key of a
-// per-key request, in admitScopedKey's judgeStillDecides.
+// per-key request, in scopedKeyAdmission's judgeStillDecides stage.
 //
 // A withheld name is hard to reach, since only names granted automatically are withheld and the
 // name must have changed tier while the request waited. An admin secret is easier: its owner
