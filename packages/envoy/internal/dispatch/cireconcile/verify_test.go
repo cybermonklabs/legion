@@ -736,6 +736,34 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 
 		heldBy(t, h, stuckID, "GitHub added a run to the suite since the last read")
 	})
+
+	t.Run("a run GitHub added that the listener asks about in a new episode holds the answer", func(t *testing.T) {
+		t.Parallel()
+		build := run(1, "build", "completed", actionsApp, stuck, at(-3*time.Minute))
+		lint := run(2, "lint", "completed", actionsApp, stuck, at(-time.Minute))
+		h, request, advance := begin(t, build, []object{build, lint}, []object{suite(stuck, "in_progress", actionsApp, "github-actions", 2, at(-3*time.Minute))})
+		h.verifyPass()
+		heldBy(t, h, stuckID, "the suite changed within the quiet time")
+
+		// GitHub adds a third run, which completes 30 seconds after the first read, and its webhook
+		// reaches the listener 3 minutes after that read, so the listener asks in a new episode. The
+		// run ids the first read found outlive its episode: the read of the new request, past the
+		// quiet end, finds every run and the suite's unchanged updated_at more than 2 minutes old,
+		// and still holds on the run it had not seen.
+		deploy := run(3, "deploy", "completed", actionsApp, stuck, at(30*time.Second))
+		h.github.setCheckRuns(gitHubRepository, headSHA, build, lint, deploy)
+		h.github.setCheckSuites(gitHubRepository, headSHA, suite(stuck, "in_progress", actionsApp, "github-actions", 3, at(-3*time.Minute)))
+		advance(3 * time.Minute)
+		h.post("check_run", webhookBody("check_run", deploy), "d2")
+		renewed := h.waitForRequest(request.Revision)
+		if renewed.Episode == request.Episode {
+			t.Fatalf("the listener asked again in episode %d, the first request's, want a new episode", renewed.Episode)
+		}
+
+		h.verifyPass()
+
+		heldBy(t, h, stuckID, "GitHub added a run to the suite since the last read")
+	})
 }
 
 // A commit status listing GitHub refuses costs the verify answer the head's statuses alone, as it
