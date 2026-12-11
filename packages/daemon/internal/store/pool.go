@@ -145,14 +145,8 @@ func ForConcurrentWorker(ctx context.Context) context.Context {
 	return context.WithValue(context.WithValue(ctx, holdingKey{}, &holding{}), commitHooksKey{}, (*commitScope)(nil))
 }
 
-// refusalSites is the calling stacks that have already logged a refusal on one pool: one line per
-// distinct stack that reaches the guard. A site reached by N different paths logs at most N lines,
-// one per path, and a call repeated in a loop has the same stack every time, so it logs once
-// instead of flooding the log. The error itself is returned to every caller, every time. The key
-// is the stack's program counters themselves (refusalDepth), a comparable array, so a stack already
-// seen is found with no allocation and no walk of its frames. A function the compiler copies into
-// each of its callers stands at a different counter in each copy, but each copy is on a path of its
-// own, so it adds no line that path would not log anyway.
+// refusalSites records stacks already logged by one diagnostic. Its fixed-size key avoids
+// allocating or formatting a stack again when the same path is observed.
 type refusalSites struct {
 	sync.Mutex
 	seen map[[refusalDepth]uintptr]struct{}
@@ -188,18 +182,27 @@ func (p *Pool) logRefusal() {
 		"error", ErrNestedAcquire, "stack", string(debug.Stack()))
 }
 
+// nonPoolNoWriteSites deduplicates warnings for TxPool implementations without a Pool of their own.
+var nonPoolNoWriteSites = refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}
+
+// logWroteNothing reports a stack once for this pool.
 func (p *Pool) logWroteNothing(stack *[refusalDepth]uintptr) {
-	p.wroteNothing.Lock()
-	_, seen := p.wroteNothing.seen[*stack]
+	p.wroteNothing.logWroteNothing(p.logger(), stack)
+}
+
+func (sites *refusalSites) logWroteNothing(logger *slog.Logger, stack *[refusalDepth]uintptr) {
+	sites.Lock()
+	_, seen := sites.seen[*stack]
 	if !seen {
-		p.wroteNothing.seen[*stack] = struct{}{}
+		sites.seen[*stack] = struct{}{}
 	}
-	p.wroteNothing.Unlock()
+	sites.Unlock()
 	if seen {
 		return
 	}
+	pcs := *stack
 	var text strings.Builder
-	frames := runtime.CallersFrames(stack[:])
+	frames := runtime.CallersFrames(pcs[:])
 	for {
 		frame, more := frames.Next()
 		fmt.Fprintf(&text, "%s\n\t%s:%d\n", frame.Function, frame.File, frame.Line)
@@ -207,7 +210,7 @@ func (p *Pool) logWroteNothing(stack *[refusalDepth]uintptr) {
 			break
 		}
 	}
-	p.logger().Warn("legion: a read-write transaction committed having written nothing; open it read-only",
+	logger.Warn("legion: a read-write transaction committed without writing; a candidate for a read-only transaction or a read before its write",
 		"stack", text.String())
 }
 
@@ -220,13 +223,11 @@ type Pool struct {
 	maxConns int
 	// factTurn holds the one turn this pool gives at a time to a fact (FactTurn).
 	factTurn chan struct{}
-	// log is where the pool's refusals (logRefusal) and Transact's lines about a commit over the
-	// pool (logOf) are written, and nil writes them to the process's default logger, as the
-	// daemon's are. A test that reads those lines gives its own pool a logger of its own, so it
-	// reads its own lines beside tests running in parallel.
+	// log receives the pool's refusals and commit warnings, or the process default when nil.
 	log *slog.Logger
-	// refused is the calling stacks that logged a refusal on this pool (logRefusal).
-	refused      refusalSites
+	// refused records stacks that logged a nested-acquire refusal on this pool.
+	refused refusalSites
+	// wroteNothing records stacks that logged a no-write commit on this pool.
 	wroteNothing refusalSites
 }
 

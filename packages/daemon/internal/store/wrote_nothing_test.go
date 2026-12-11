@@ -3,17 +3,21 @@ package store
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 func TestAReadWriteTransactionThatWroteNothingIsLoggedOncePerStack(t *testing.T) {
 	t.Parallel()
 	pool := migratedStore(t).Pool()
-	logged := captureLog(t, pool)
+	logs := captureLog(t, pool)
 	ctx := context.Background()
 	read := func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, "select 1")
@@ -27,10 +31,10 @@ func TestAReadWriteTransactionThatWroteNothingIsLoggedOncePerStack(t *testing.T)
 	if err := Transact(ctx, pool, read); err != nil {
 		t.Fatal(err)
 	}
-	const message = "legion: a read-write transaction committed having written nothing; open it read-only"
-	lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("got %d log lines, want 2: %s", len(lines), logged.String())
+	const message = "legion: a read-write transaction committed without writing; a candidate for a read-only transaction or a read before its write"
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if n := logged(logs, message); n != 2 {
+		t.Fatalf("got %d warning lines, want 2: %s", n, logs.String())
 	}
 	for _, line := range lines {
 		if !strings.Contains(line, "level=WARN") || !strings.Contains(line, message) || !strings.Contains(line, "stack=") {
@@ -43,8 +47,8 @@ func TestAReadWriteTransactionThatWroteNothingIsLoggedOncePerStack(t *testing.T)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(logged.String(), message) != 2 {
-		t.Fatalf("write transaction logged a warning: %s", logged.String())
+	if logged(logs, message) != 2 {
+		t.Fatalf("write transaction logged a warning: %s", logs.String())
 	}
 }
 
@@ -77,7 +81,10 @@ func TestAReadWriteTransactionThatDoesNotCommitIsNotLogged(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("transaction = %v, want cancellation", err)
 	}
-	if strings.Contains(logged.String(), "committed having written nothing") {
+	if strings.Contains(err.Error(), "read the transaction's id") {
+		t.Fatalf("cancellation arrived during the ID read: %v", err)
+	}
+	if strings.Contains(logged.String(), "committed without writing") {
 		t.Fatalf("a transaction that did not commit was logged: %s", logged.String())
 	}
 }
@@ -92,8 +99,10 @@ func TestAFailedCommitOfAReadWriteTransactionIsNotLogged(t *testing.T) {
 		return err
 	})
 	testdb.Met(t, fired)
-	_ = returned(t, done)
-	if strings.Contains(logged.String(), "committed having written nothing") {
+	if got := returned(t, done); got.err != nil {
+		t.Fatalf("the lost commit reply of a transaction with no ID = %v, want nil", got.err)
+	}
+	if strings.Contains(logged.String(), "committed without writing") {
 		t.Fatalf("a commit cut before it landed was logged: %s", logged.String())
 	}
 }
@@ -132,7 +141,7 @@ func TestNoWriteWarningsArePerPoolAndIdentifyCallers(t *testing.T) {
 		{"first", firstLog.String(), 2, []string{"noWriteCallerA", "noWriteCallerB"}},
 		{"second", secondLog.String(), 1, []string{"noWriteCallerA"}},
 	} {
-		if n := strings.Count(row.text, "committed having written nothing"); n != row.want {
+		if n := strings.Count(row.text, "committed without writing"); n != row.want {
 			t.Errorf("%s pool logged %d warnings, want %d: %s", row.name, n, row.want, row.text)
 		}
 		for _, caller := range row.callers {
@@ -140,5 +149,34 @@ func TestNoWriteWarningsArePerPoolAndIdentifyCallers(t *testing.T) {
 				t.Errorf("%s pool stack does not name %s: %s", row.name, caller, row.text)
 			}
 		}
+	}
+}
+
+func TestASeenNoWriteStackAllocatesNothing(t *testing.T) {
+	// Not parallel: testing.AllocsPerRun changes GOMAXPROCS.
+	pool := &Pool{wroteNothing: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	var stack [refusalDepth]uintptr
+	runtime.Callers(0, stack[:])
+	pool.logWroteNothing(&stack)
+	if got := testing.AllocsPerRun(100, func() { local := stack; pool.logWroteNothing(&local) }); got != 0 {
+		t.Fatalf("seen stack allocates %v times, want 0", got)
+	}
+}
+
+func TestANonPoolTransactionThatWroteNothingIsLogged(t *testing.T) {
+	// Not parallel: it installs the default logger used for a raw pgx pool.
+	var output testlog.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	raw := migratedStore(t).Pool().pool
+	if err := Transact(context.Background(), raw, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "select 1")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "committed without writing") {
+		t.Fatalf("raw pool transaction has no warning: %s", output.String())
 	}
 }
