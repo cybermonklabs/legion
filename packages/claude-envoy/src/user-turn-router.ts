@@ -638,9 +638,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  is recorded at once, in memory and on disk, where a frame's recovery, a pass and a restart
    *  read it, and its receipt is posted as one action on the attempt (`actOnAttempt`) once the
    *  owner is free: a recovery that holds the attempt meanwhile posts the receipt itself where
-   *  its answer shows it pending, and this action then finds it confirmed. The caller does not
-   *  hold the owner. A failed record leaves the native evidence in memory for a later frame or
-   *  recovery to persist again; this action reports the failure without posting a receipt. */
+   *  its answer shows it pending, and this action then finds it confirmed. A Stop error reply
+   *  posted meanwhile settles the Stop, not this unposted receipt. The caller does not hold the
+   *  owner. A failed record leaves the native evidence in memory for a later frame or recovery
+   *  to persist again; this action reports the failure without posting a receipt. */
   const nativeWrite = (key: string, confirm: () => Promise<void>): Promise<void> => {
     const recorded = state.recordNativeWrite(key)
     void recorded.catch(() => undefined)
@@ -839,13 +840,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         try {
           outcome = await started.writing
         } catch (error) {
-          // The bridge answered that whether Claude Code has the Send cannot be told: a guarded
-          // bridge held it back unwritten for an earlier release's row or line of its message,
-          // which may be the same Send, or the bridge wrote it and no read of the transcript has
-          // confirmed it. Either way the answer proves no write, so no frame of the attempt hands
-          // it over again and recovery answers it (`UserTurnState.legacyConflict`). Otherwise the
-          // inbox did not take the Send, so no row of it is held: a frame of the attempt sent
-          // again hands it over again.
+          // The bridge gave no native-write proof: it held the Send back for an earlier release's
+          // row or line of its message, refused it unwritten at the pre-snapshot bound, or wrote
+          // it without a confirming transcript read. No frame of the attempt hands it over again,
+          // and recovery answers it (`UserTurnState.legacyConflict`). Otherwise the inbox did
+          // not take the Send, so no row of it is held: a frame of the attempt sent again hands
+          // it over again.
           if (error instanceof InboxLegacyConflictError) state.legacyConflict(key)
           forgetRow(started.expected)
           throw error
@@ -926,6 +926,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const recordReply = (key: string): Promise<void> =>
     state.command(key) === "started" ? state.confirmCommand(key) : state.confirmReceipt(key)
 
+  /** Saves the Stop's posted error without confirming a native write observed during its post.
+   *  That write owes its own receipt, and the error just posted settles its separate Stop duty. */
+  const recordStopReply = (key: string): Promise<void> =>
+    state.nativeWritten(key) ? state.confirmRefusal(key) : recordReply(key)
+
   /** Waits for `posting`, a reply to `delivery`: one Dispatch made and gave no copy of its answer
    *  for (`DispatchWriteLandedError`) is posted, and stderr says so (`replyWarning`); any other
    *  failure rejects. */
@@ -977,10 +982,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     unrecordedReplies.delete(key)
   }
 
-  /** Posts the error reply `error` on the attempt `target` names, then saves its record
-   *  (`recordReply`), once in this process (`replyRecorded`), as the attempt's action its caller
-   *  holds. */
-  const errorReplyRecorded = (target: DeliveryReplyTarget, error: string): Promise<void> => {
+  /** Posts the error reply `error` on the attempt `target` names, then saves its outcome through
+   *  `record`, once in this process (`replyRecorded`), as the attempt's action its caller holds. */
+  const errorReplyRecorded = (
+    target: DeliveryReplyTarget,
+    error: string,
+    record: (key: string) => Promise<void>,
+  ): Promise<void> => {
     const key = handledAttemptKey(target.id, target.attempt)
     return replyRecorded(
       key,
@@ -989,7 +997,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         await postHeld(target, { error })
         return "posted"
       },
-      () => recordReply(key),
+      () => record(key),
     )
   }
 
@@ -1001,12 +1009,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const withdrawals: UserTurnWithdrawals = {
     withdrawn: (key) => state.withdrawal(key) !== undefined,
     now: state.now,
-    // A written row owes its Stop outcome apart from the write receipt. The owned thread check
-    // below settles it (`refuseWithdrawal`); a native-write recovery answer alone cannot.
-    stopAnswerDue: (key) => (state.nativeWritten(key) ? undefined : state.stopAnswerDue(key)),
-    answer: (target) => errorReplyRecorded(target, STOP_WITHDREW_SEND),
+    // A written or confirmed row owes its Stop outcome apart from the write receipt. The owned
+    // thread check below settles it (`refuseWithdrawal`); native-write recovery alone cannot.
+    stopAnswerDue: (key) =>
+      state.nativeWritten(key) || state.receiptConfirmed(key) ? undefined : state.stopAnswerDue(key),
+    answer: (target) => errorReplyRecorded(target, STOP_WITHDREW_SEND, recordStopReply),
     async answered(key) {
-      await state.confirmReceipt(key)
+      // The post may have observed a native write after the due check. Its queued settlement,
+      // not the Stop's outcome, must post and confirm that receipt.
+      if (!state.nativeWritten(key)) await state.confirmReceipt(key)
       unrecordedReplies.delete(key)
     },
   }
@@ -1091,7 +1102,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const { delivery } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (!state.writeUnknown(key)) return
-    await errorReplyRecorded(delivery, NATIVE_WRITE_UNKNOWN_REPLY)
+    await errorReplyRecorded(delivery, NATIVE_WRITE_UNKNOWN_REPLY, recordReply)
   }
 
   /** Whether Dispatch's thread of the message `messageId` holds its attempt `attempt` and no
@@ -1667,7 +1678,7 @@ function nativeUnknownReason(state: UserTurnState, key: string): Error {
   }
   return new Error(
     state.writeUnknown(key)
-      ? "the Legion bridge's answer to this attempt's line cannot tell whether Claude Code has the Send: it held the line back for a row or line of this message an earlier release wrote, or wrote it and no read of the transcript has confirmed it"
+      ? "the Legion bridge's answer to this attempt's line provides no native-write proof: it held the line back for a row or line of this message an earlier release wrote, explicitly never wrote the Send because its pre-snapshot transcript read reached its bound, or wrote it and no read of the transcript has confirmed it"
       : "this session's transcript has not been read since the restore",
   )
 }

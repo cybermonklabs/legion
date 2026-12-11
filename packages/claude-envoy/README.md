@@ -1076,6 +1076,10 @@ The turn file names such a withdrawal in `withdrawn_after_write`, and keeps it p
 A release before this one ignores that list, and a file it writes holds none, as with the times above; under it such a withdrawal owes nothing once its receipt is written or confirmed.
 So after a rollback to such a release and an upgrade back, a dropped `withdrawn_after_write` entry cannot be rebuilt: the file then shows the withdrawal beside a written or confirmed receipt, which owes nothing.
 The native-write evidence stays as it is.
+A native write observed while the Stop's error reply is being posted keeps its unposted receipt: the reply's record settles only the Stop duty, and the queued native settlement posts the write receipt under the attempt's owner.
+The shared withdrawal completion reads the native evidence again rather than confirming that unposted receipt.
+If the receipt post fails, the saved write survives a restart with its Stop duty already settled, so recovery posts the receipt without another Stop error or host handoff.
+A frame that confirms the write leaves any independent Stop duty to the owned thread check, without a redundant receipt-confirmation save.
 A request that started before the answer was owed posts nothing.
 Overlapping Claude Code recovery calls share one pass unless a withdrawal becomes owed during it.
 The pass records which attempts were owed at its start and reruns for a newly owed answer, including a withdrawal a Stop leaves unnamed.

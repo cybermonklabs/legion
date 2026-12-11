@@ -13,6 +13,7 @@ import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/pi-shared/dispatch-user-turn"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import type {
   ModCallArguments,
   ModCallName,
@@ -2531,8 +2532,9 @@ for (const [scenario, title, attempts, expectedAttempts] of [
  *  withdrawals. Dispatch answers each accept and each recovery with a pending write receipt; its
  *  thread holds attempt 1 delivered, with no reply, and withdrawn at `withdrawnAt` where given,
  *  as Dispatch records a Stop's answer that named it (`withdrawn_at`). Each recovery of an
- *  attempt waits for `recovering` before Dispatch answers it, and each reply waits for
- *  `replying` before it is recorded in `replies`. */
+ *  attempt waits for `recovering`, then merges `recovered` into its answer. Replies wait for
+ *  `replying` before they enter `replies`; `replyAttempts` records their actual attempt keys.
+ *  `receipts` records actual native-write confirmation calls, which wait for `confirming`. */
 async function terminalSession(
   input: {
     readonly restored?: string
@@ -2544,11 +2546,15 @@ async function terminalSession(
     readonly now?: () => number
     readonly replying?: () => void | Promise<void>
     readonly recovering?: () => void | Promise<void>
+    readonly recovered?: (id: string) => Readonly<Record<string, unknown>>
+    readonly confirming?: () => void | Promise<void>
     readonly withdrawnAt?: string
   } = {},
 ) {
   const logs: string[] = []
   const replies: { id: string; error?: string }[] = []
+  const replyAttempts: string[] = []
+  const receipts: string[] = []
   const unread: string[] = []
   const written: ModCallArguments["session.message"][] = []
   const stateFile = input.stateFile ?? join(scratch(), "turns.json")
@@ -2579,6 +2585,7 @@ async function terminalSession(
     write_receipt: "pending",
   })
   const reply: UserTurnRouterOptions["reply"] = async (delivery, result) => {
+    replyAttempts.push(`${delivery.id}#${delivery.attempt}`)
     await input.replying?.()
     replies.push({ id: delivery.id, ...result })
   }
@@ -2591,9 +2598,12 @@ async function terminalSession(
         acceptMessageDelivery: async (id: string) => stored(id),
         recoverMessageDelivery: async (id: string) => {
           await input.recovering?.()
-          return stored(id)
+          return { ...stored(id), ...input.recovered?.(id) }
         },
-        confirmMessageDeliveryWritten: async () => undefined,
+        confirmMessageDeliveryWritten: async (id: string, attempt: number) => {
+          receipts.push(`${id}#${attempt}`)
+          await input.confirming?.()
+        },
         getMessageThread: async (id: string) => ({
           message: {
             id,
@@ -2609,8 +2619,9 @@ async function terminalSession(
         deliveryReply: async (
           _resource: string,
           id: string,
-          result: { readonly error?: string },
+          result: { readonly attempt: number; readonly error?: string },
         ) => {
+          replyAttempts.push(`${id}#${result.attempt}`)
           await input.replying?.()
           replies.push({ id, ...(result.error === undefined ? {} : { error: result.error }) })
         },
@@ -2642,7 +2653,19 @@ async function terminalSession(
     stderr: (line) => logs.push(line),
   })
   if (input.restored !== undefined) await state.handle(input.restored)
-  return { delivery, logs, replies, router, state, stateFile, stopRecoveries, unread, written }
+  return {
+    delivery,
+    logs,
+    receipts,
+    replies,
+    replyAttempts,
+    router,
+    state,
+    stateFile,
+    stopRecoveries,
+    unread,
+    written,
+  }
 }
 
 // The mod's commit at the turn's end withdraws the person's rows it still watches and the waiting
@@ -3171,6 +3194,157 @@ test("an unnamed row whose write lands before the Stop's recovery pass reaches D
     proceed.resolve()
     await first.catch(() => undefined)
   }
+})
+
+// Recovery owns the attempt while it posts the unnamed Stop's error. The mod's delayed write
+// answer records native evidence immediately, but its receipt waits behind that owner. Neither
+// the posted-error record nor the shared withdrawal's answered callback may confirm that receipt.
+for (const failedReceipt of [false, true]) {
+  test(
+    failedReceipt
+      ? "an unnamed row keeps its native receipt across a failed confirmation and restart after the Stop error posts"
+      : "an unnamed row acknowledged while the Stop error post waits confirms its native write once and settles the Stop once",
+    async () => {
+      const sequence = failedReceipt ? 9_002 : 9_000
+      const id = messageId(sequence)
+      const key = `${id}#1`
+      const unknown = messageId(sequence + 1)
+      const asked = Promise.withResolvers<void>()
+      const land = Promise.withResolvers<void>()
+      const posting = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const session = await terminalSession({
+        now: () => 1_000_000,
+        write: async (keep) => {
+          const row = keep()
+          asked.resolve()
+          await land.promise
+          return row
+        },
+        replying: async () => {
+          posting.resolve()
+          await release.promise
+        },
+        confirming: () => {
+          if (failedReceipt) throw new Error("the native receipt could not be posted")
+        },
+      })
+      const first = session.delivery.enqueue(send(sequence), openDelivery)
+      void first.catch(() => undefined)
+      try {
+        await asked.promise
+        const terminal = terminalStop({
+          mark: session.delivery.markWaitingPersonMessages,
+          unread: () => [...session.unread],
+        })
+        const pending = terminal.stop.stopTurn(TURN)
+        const { token } = await terminal.armed
+        await terminal.keyed
+        terminal.complete({
+          stopReason: "aborted",
+          stop: { token, withdrawn: [id, unknown], rows: [id] },
+        })
+        await expect(pending).rejects.toThrow(unknown)
+        await posting.promise
+        expect(session.replyAttempts).toEqual([key])
+        expect(session.receipts).toEqual([])
+        expect(session.state.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+        land.resolve()
+        await until("the held post's native write", () => session.state.nativeWritten(key))
+        await session.state.idle()
+        const observed = await readUserTurnState(session.stateFile)
+        expect(observed.receipt_states).toEqual([[key, "written"]])
+        expect(observed.withdrawn_after_write).toEqual([key])
+        expect(session.receipts).toEqual([])
+        release.resolve()
+        if (failedReceipt) {
+          await expect(first).rejects.toThrow("the native receipt could not be posted")
+        } else {
+          expect(await first).toBe(true)
+        }
+        await session.stopRecoveries[0]
+        await session.state.idle()
+        expect(session.receipts).toEqual([key])
+        expect(session.replyAttempts).toEqual([key])
+        expect(session.replies).toEqual([{ id, error: STOP_WITHDREW_SEND, followUp: false }])
+        expect(session.written).toHaveLength(1)
+        const saved = await readUserTurnState(session.stateFile)
+        expect(saved.receipt_states).toEqual([[key, failedReceipt ? "written" : "confirmed"]])
+        expect(saved.withdrawn_after_write).toBeUndefined()
+        expect(session.state.receiptConfirmed(key)).toBe(!failedReceipt)
+        expect(session.state.stopAnswerDue(key)).toBeUndefined()
+        const recovered = failedReceipt
+          ? await terminalSession({
+              stateFile: session.stateFile,
+              now: () => 1_000_000,
+              // Dispatch kept the Stop error, but not the failed native receipt.
+              recovered: () => ({ answered: true }),
+            })
+          : session
+        expect(recovered.state.nativeWritten(key)).toBe(failedReceipt)
+        expect(recovered.state.stopAnswerDue(key)).toBeUndefined()
+        await recovered.router.recover()
+        expect(recovered.state.receiptConfirmed(key)).toBe(true)
+        expect(recovered.state.stopAnswerDue(key)).toBeUndefined()
+        const confirmed = await readUserTurnState(recovered.stateFile)
+        expect(confirmed.receipt_states).toEqual([[key, "confirmed"]])
+        expect(confirmed.withdrawn_after_write).toBeUndefined()
+        if (failedReceipt) {
+          expect(recovered.receipts).toEqual([key])
+          expect(recovered.replies).toEqual([])
+          expect(recovered.replyAttempts).toEqual([])
+          expect(recovered.written).toEqual([])
+        }
+        await recovered.router.recover()
+        expect(recovered.receipts).toEqual([key])
+        expect(recovered.replyAttempts).toEqual(failedReceipt ? [] : [key])
+        expect(recovered.written).toHaveLength(failedReceipt ? 0 : 1)
+        expect(session.replyAttempts).toEqual([key])
+        expect(session.written).toHaveLength(1)
+      } finally {
+        land.resolve()
+        release.resolve()
+        await first.catch(() => undefined)
+        await session.stopRecoveries[0]
+      }
+    },
+  )
+}
+
+test("a withdrawn written frame settled by recovery skips redundant receipt confirmation and leaves its Stop duty to the owned thread check", async () => {
+  const sequence = 9_004
+  const id = messageId(sequence)
+  const key = `${id}#1`
+  const session = await terminalSession({
+    restored: key,
+    recovered: () => ({ answered: true }),
+  })
+  await session.state.recordNativeWrite(key)
+  await session.state.withdraw(key, "")
+  session.state.withdrawalUnnamed(key)
+  await session.state.idle()
+  let confirmations = 0
+  session.state.confirmReceipt = async () => {
+    confirmations++
+    throw new Error("an already settled frame tried to confirm its receipt again")
+  }
+  expect(await session.delivery.enqueue(send(sequence), openDelivery)).toBe(true)
+  expect(confirmations).toBe(0)
+  expect(session.receipts).toEqual([key])
+  expect(session.replies).toEqual([])
+  expect(session.written).toEqual([])
+  expect(session.state.receiptConfirmed(key)).toBe(true)
+  expect(session.state.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+  expect((await readUserTurnState(session.stateFile)).withdrawn_after_write).toEqual([key])
+  await session.router.recover()
+  expect(session.replies).toEqual([{ id, error: STOP_WITHDREW_SEND }])
+  expect(session.replyAttempts).toEqual([key])
+  expect(session.state.stopAnswerDue(key)).toBeUndefined()
+  expect((await readUserTurnState(session.stateFile)).withdrawn_after_write).toBeUndefined()
+  await session.router.recover()
+  expect(session.replyAttempts).toEqual([key])
+  expect(session.receipts).toEqual([key])
+  expect(confirmations).toBe(0)
 })
 
 test("tmux counts the mod's unread rows after server reconnect, refuses 101 before accept, and holds the next Send until the note", async () => {
