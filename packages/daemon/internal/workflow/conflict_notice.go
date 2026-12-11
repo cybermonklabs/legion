@@ -97,8 +97,8 @@ func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDeliver
 // pull request is the row the notice names by its repository and number (record.ConflictDelivery's
 // Repo and Number), which must be of the issue keyed key, so the notice of a task that does not
 // merge, of one repository's pull request and of a pull request the issue links is judged against
-// its own row. The issue's standing is read on the scope of that pull request
-// (pullRequestScopeIn), so the notice of one task is judged at that task's phase.
+// its own row. The pull request's scope keeps the issue's standing unchanged (pullRequestScopeIn),
+// so the notice is judged at the issue's phase, the same phase conflictNoticePayload records.
 func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery, token claim.Token) (*record.Issue, *record.PullRequest, error) {
 	issue, err := records.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Generation != notice.Generation {
@@ -264,8 +264,8 @@ func ofAgentTask(pr record.PullRequest, task, merging string) bool {
 
 // ConflictNoticeEnded records the confirmed recipient and catches a ready that arrived while
 // the old row was still queued. The caller finishes the leased row under the same fact lock. The
-// pull request is the row the notice names by its repository and number, read on its own scope,
-// as ConflictNoticeAt reads it.
+// pull request is the row the notice names by its repository and number and must belong to key;
+// its scope keeps the issue's phase, as ConflictNoticeAt reads it.
 func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery,
 	token claim.Token, delivered bool, told, current uint64, now time.Time,
 ) error {

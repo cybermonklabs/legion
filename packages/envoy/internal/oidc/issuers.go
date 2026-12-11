@@ -69,20 +69,24 @@ type issuerEntry struct {
 // failureSpacing is each issuer's key set's Keys.FailureSpacing: after a failed read of it, no
 // other read is made for that long, as DefaultKeysFailureSpacing spaces a key set NewKeys reads;
 // zero spaces nothing. The issuers' URLs are distinct, as the configuration that names them
-// refuses a repeated one; Key of a URL listed twice reads the first.
-func NewIssuerSet(issuers []NamedIssuer, failureSpacing time.Duration) *IssuerSet {
+// refuses a repeated one; Key of a URL listed twice reads the first. options change when the set
+// reads an issuer's discovery document again after a failed read, as NewLazyVerifier's do, and
+// WithWaitArm arms each issuer's discovery read, its key-set reads and Boot's tries; with none the
+// set keeps this package's own timings and bounds.
+func NewIssuerSet(issuers []NamedIssuer, failureSpacing time.Duration, options ...LazyOption) *IssuerSet {
+	settings := lazyOptionsOf(options)
 	set := &IssuerSet{entries: make([]issuerEntry, 0, len(issuers))}
 	for _, issuer := range issuers {
 		set.entries = append(set.entries, issuerEntry{
 			issuer: issuer,
 			keys: newDiscovery(issuer.URL, func(ctx context.Context) (*Keys, error) {
-				keys, err := NewKeys(ctx, issuer.URL)
+				keys, err := newKeys(ctx, issuer.URL, settings.arm)
 				if err != nil {
 					return nil, err
 				}
 				keys.FailureSpacing = failureSpacing
 				return keys, nil
-			}),
+			}, settings),
 		})
 	}
 	return set
@@ -129,17 +133,17 @@ type IssuerRead struct {
 	Read   bool
 }
 
-// Boot tries every issuer's discovery at once, each try bounded by discoveryAttemptTimeout, and
-// answers, in the set's order, each issuer and whether it was read. A failed try is no error of
-// Boot's: Run reads that issuer in the background, and until then its keys are
-// ErrIssuerUnavailable.
+// Boot tries every issuer's discovery at once, each try bounded by discoveryAttemptTimeout or by
+// the set's arm (WithWaitArm), and answers, in the set's order, each issuer and whether it was
+// read. A failed try is no error of Boot's: Run reads that issuer in the background, and until
+// then its keys are ErrIssuerUnavailable.
 func (s *IssuerSet) Boot(ctx context.Context) []IssuerRead {
 	reads := make([]IssuerRead, len(s.entries))
 	var wg sync.WaitGroup
 	for i, entry := range s.entries {
 		reads[i].Issuer = entry.issuer
 		wg.Go(func() {
-			attempt, cancel := context.WithTimeout(ctx, discoveryAttemptTimeout)
+			attempt, cancel := entry.keys.attemptContext(ctx)
 			defer cancel()
 			_, err := entry.keys.discover(attempt)
 			reads[i].Read = err == nil

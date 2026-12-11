@@ -1171,6 +1171,14 @@ type Issue struct {
 	startWaitsHidden bool
 	// Tasks is the current plan's tasks in task ID order. An issue without plan rows omits it.
 	Tasks []TaskView `json:"tasks,omitempty"`
+	// PodReleaseRecords is the record of each pod of the issue that no path could read
+	// (PodReleaseRecordsView): each observation of such a pod with the record of its two notices,
+	// and each confirmation a person gave that the pod's workspace may go, newest first, read in this
+	// state's own snapshot (store.WorkspaceReleaseRecordsOfProjectTx). The records outlive the
+	// decline and the pod. Absent for an issue that holds none, and from every issue of the body the
+	// route serves a caller below workspaceReleaseConfirmationContract (shapeIssue,
+	// withoutPodReleaseRecords).
+	PodReleaseRecords *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
 }
 
 // TaskView is where a task stands, what its current step waits for, and its own pull request and

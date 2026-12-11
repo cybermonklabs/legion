@@ -429,7 +429,7 @@ func TestAnIssueThatRanUnderTheReleaseBeforeKeepsItsClaims(t *testing.T) {
 	r.work(claim.RoleImplementer, "implement", implementCompletion, phase.Reviewing)
 	r.worker(claim.RoleReviewer)
 	r.restartWith(func() {
-		r.exec(r.wayBackEnding("_claim_role_change.up.sql"))
+		r.exec(wayBackOf(t, "_claim_role_change.up.sql"))
 		var present bool
 		if err := r.st.Pool().QueryRow(context.Background(), `select exists (select 1 from information_schema.columns where table_name = 'claims' and column_name = 'role_change')`).Scan(&present); err != nil || present {
 			t.Fatalf("claims.role_change after the way back = %t, %v; want absent", present, err)

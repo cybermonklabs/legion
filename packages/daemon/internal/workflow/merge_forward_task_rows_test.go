@@ -160,6 +160,78 @@ func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 	}
 }
 
+// A queued merge-forward message keeps its repository through the delivery fence and ask end.
+// Both repositories hold #42 at one head: the selected ask is owed and its peer already landed.
+// An own-repository message leaves Repo implicit; a linked foreign message must carry it.
+// The end credits only the selected row, and the same message under another issue credits none.
+func TestAMergeForwardMessageKeepsItsRepositoryThroughItsFenceAndEnd(t *testing.T) {
+	t.Parallel()
+	for _, repo := range []string{"acme/widgets", "acme/gadgets"} {
+		t.Run(repo, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			ownLanded, foreignLanded := "", "landed-peer"
+			if repo == "acme/gadgets" {
+				ownLanded, foreignLanded = foreignLanded, ownLanded
+			}
+			taskRowsIssue(t, pool, taskRow{head: "head-a"},
+				taskRow{head: taskRowsHead, forward: askOf(taskRowsHead, ownLanded)})
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			issue := storedIssue(t, pool, "LEGION-209")
+			foreign := record.PullRequest{Issue: issue.Key, Repo: "acme/gadgets", Number: 42, Branch: "topic/foreign", Base: "main",
+				HeadSHA: taskRowsHead, Failing: []string{}, State: record.PullRequestOpen, MergeForward: askOf(taskRowsHead, foreignLanded)}
+			seedPR(t, pool, foreign)
+			target, peer := taskPullRequestOf(t, pool, "b"), foreign
+			if repo == foreign.Repo {
+				target, peer = peer, target
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				if err := engine.store.ReplacePullRequestLinks(t.Context(), tx, issue.Key,
+					[]record.PullRequestLink{{Repo: foreign.Repo, Number: foreign.Number}}); err != nil {
+					return err
+				}
+				message, err := mergeForwardMessageOf(issue, phase.Merging, target, claim.RoleImplementer,
+					claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)), record.MergeForwardAsk)
+				if err != nil {
+					return err
+				}
+				return engine.enqueue(t.Context(), tx, issue.Key, message)
+			})
+			messages := mergeForwardMessages(t, pool)
+			if len(messages) != 1 {
+				t.Fatalf("the queued merge-forward messages = %+v, want the selected ask alone", messages)
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				_, pr, left, err := MergeForwardAt(t.Context(), engine.store, tx, plan.Deployment{}, issue.Key, messages[0])
+				if err != nil {
+					return err
+				}
+				if pr == nil || pr.Repo != target.Repo || pr.Number != target.Number || left != "" {
+					t.Fatalf("the queued ask is judged on %+v (%q), want %s#42 still owed", pr, left, repo)
+				}
+				return recordAskEnd(t.Context(), engine.store, tx, issue, messages[0], true, 3)
+			})
+			other := storedIssue(t, pool, issue.Tree)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				message := messages[0]
+				message.Repo = target.Repo
+				return recordAskEnd(t.Context(), engine.store, tx, other, message, true, 4)
+			})
+			for _, want := range []struct {
+				pr     record.PullRequest
+				launch uint64
+			}{{target, 3}, {peer, 0}} {
+				got := storedPullRequest(t, pool, want.pr.Repo, want.pr.Number)
+				if got == nil || got.MergeForward == nil || got.MergeForward.SentLaunch != want.launch ||
+					got.MergeForward.Landed != want.pr.MergeForward.Landed {
+					t.Fatalf("the ask of %s#42 after both ends = %+v, want launch %d and landing %q",
+						want.pr.Repo, got, want.launch, want.pr.MergeForward.Landed)
+				}
+			}
+		})
+	}
+}
+
 // The end of a delivered ask and the release of a first conflicting read each write the row of the
 // pull request their message or fact names, and leave the other task's row as it was. LEGION-209's
 // tasks a and b stand at one head, each with an ask of it told no launch and a first conflicting
@@ -177,11 +249,12 @@ func TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow(t *testing.T) {
 	same := taskRow{head: taskRowsHead, forward: askOf(taskRowsHead, ""), conflict: read}
 	taskRowsIssue(t, pool, same, same)
 	engine := testEngine(config.DesignGateRootIssues, nil)
+	issue := storedIssue(t, pool, "LEGION-209")
 
 	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: taskRowsHead, Base: "main",
 		Phase: phase.Merging, Repo: "acme/widgets", PullRequest: 42, Why: record.ConflictCheckNotGreen}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return recordAskEnd(t.Context(), engine.store, tx, "LEGION-209", ask, true, 3)
+		return recordAskEnd(t.Context(), engine.store, tx, issue, ask, true, 3)
 	})
 	if got := taskPullRequestOf(t, pool, "b").MergeForward; got == nil || got.SentLaunch != 3 {
 		t.Fatalf("b's ask after the end of the ask that names #42 = %+v, want it told launch 3", got)

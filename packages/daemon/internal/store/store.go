@@ -84,6 +84,11 @@ type Store struct {
 	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
 	// turns the state events on, and while it is nil no claim write queues one.
 	stateQueued atomic.Pointer[statePublication]
+	// afterConfirmationClaims runs in ConfirmPodRelease's transaction right after its one read of
+	// the issue's claims (confirmationClaims), on that transaction's context; nil, in production, is
+	// nothing. It is the seam a test commits a claim's turn start at, on a connection of its own,
+	// between that read and the record it writes.
+	afterConfirmationClaims func(ctx context.Context)
 }
 
 // Open connects to dsn and waits for the server to answer, so a daemon that

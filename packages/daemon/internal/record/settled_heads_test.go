@@ -232,6 +232,9 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 		{"OpenPullRequestRowsOnBranch", func(tx pgx.Tx) ([]PullRequest, error) {
 			return records.OpenPullRequestRowsOnBranch(ctx, tx, strings.ToUpper(pr.Repo), pr.Branch)
 		}},
+		{"PullRequestRowsOnBranch", func(tx pgx.Tx) ([]PullRequest, error) {
+			return records.PullRequestRowsOnBranch(ctx, tx, strings.ToUpper(pr.Repo), pr.Branch)
+		}},
 	} {
 		inTx(t, st, func(tx pgx.Tx) {
 			before, err := records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch)

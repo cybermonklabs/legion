@@ -47,12 +47,9 @@
 -- obligation, every reason and every claim's mark, and deletes this version row. The roll forward
 -- then runs this file again: the columns stay, and the backfill reads the sign-offs the earlier
 -- release made. Run it with every daemon of the database stopped, before the earlier release
--- starts. Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
--- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, then
--- 20261206031656_next_change_follows_repo, 20261204192929_pull_requests_by_repository_and_number,
--- 20261208143936_step_commits and the status-write-ids conversion for each project, then this
--- block. Run each way back only where recorded and absent from the destination release.
--- The step-run way back restores sign_off_generation and sign_off_unproved before this reads them.
+-- starts, in its place among the ways back the store's recorded application order determines
+-- ("The ways back a rollback runs" in docs/kubernetes.md). The step-run way back restores
+-- sign_off_generation and sign_off_unproved before this reads them.
 --
 -- begin;
 -- update outbox set payload = payload - 'afterSignOff' where kind = 'supervise' and payload ? 'afterSignOff';

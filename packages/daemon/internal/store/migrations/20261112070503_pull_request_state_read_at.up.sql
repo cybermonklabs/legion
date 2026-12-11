@@ -19,4 +19,7 @@
 -- no moment of that read and is read as one with no read time on record, rather than as read at the
 -- migration's own moment, which would date every upgraded row to the deploy and call knowledge that
 -- may be a day old fresh. The daemon's next read of the pull request fills it.
+--
+-- It carries no way back: a release before it neither reads nor writes the column, since its pull
+-- request reads and its insert name each column they touch.
 alter table pull_requests add column state_read_at timestamptz not null default '0001-01-01 00:00:00+00';

@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -25,8 +23,14 @@ import (
 // of LEGION-5 that left the workflow done, its claims stopped (the issue suspension, the left
 // pods); LEGION-45, a child in the workflow whose claims a release suspended, with an unowned
 // release mark (the release decisions, the unowned pods); LEGION-46 and LEGION-47, the second
-// candidate of each probe; a pause holding the pods of LEGION-7 and LEGION-8; and a confirmed
-// pending delivery of LEGION-7's implementer (the put back of a retaken confirmation).
+// candidate of each probe; a pause holding the pods of LEGION-7 and LEGION-8; a confirmed
+// pending delivery of LEGION-7's implementer (the put back of a retaken confirmation); and the plan
+// of LEGION-41 at its generation 0, whose steps name the agents of the fixture's two claims of it,
+// the claims each read of plan steps probes by token (pods.AgentRoleSQL): task a runs at the step
+// of its keyed implementer, task b's step waits for that implementer, task c runs at the step of an
+// implementer of its own, implementer-2, the name NameAgents gives a second agent of the role, and
+// each task's acceptance is the key owner's. Each step whose start was delivered has its open run
+// and the key holds its name, as record's PutPlan and StartRun write them.
 const planSeed = `update issues set generation = 1 where key in ('LEGION-5', 'LEGION-9');
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 	('LEGION-44', 'LEGION-5', 'legion', 'a child that left the workflow done', 'done', 1, 'done', '000044', 0),
@@ -49,20 +53,30 @@ insert into project_pause_pod_holds (pause_id, project, issue, held_at)
 	select id, 'LEGION', issue, now() from paused, (values ('LEGION-7'), ('LEGION-8')) as held (issue);
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, confirmed_at) values
 	('legion-legion-legion-7-implementer', 'delivery-kept', 'the task', now(), now());
+insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
+	('LEGION-41', 0, 1, 'owner', 'doc-legion-41', 'legion-legion-legion-41-architect', now());
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, step_wait, step_wait_since) values
+	('LEGION-41', 0, 'a', 1, 'Build the part.', 'running', 'step', 1, '', null),
+	('LEGION-41', 0, 'b', 1, 'Test the part.', 'running', 'step', 1, 'agent', now()),
+	('LEGION-41', 0, 'c', 1, 'Ship the part.', 'running', 'step', 1, '', null);
+insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
+	('LEGION-41', 0, 'a', 1, 'implementer', 'implementation', 'impl', 'implementer'),
+	('LEGION-41', 0, 'a', 2, 'acceptance', 'review', 'owner', ''),
+	('LEGION-41', 0, 'b', 1, 'implementer', 'implementation', 'impl', 'implementer'),
+	('LEGION-41', 0, 'b', 2, 'acceptance', 'review', 'owner', ''),
+	('LEGION-41', 0, 'c', 1, 'implementer', 'implementation', '', 'implementer-2'),
+	('LEGION-41', 0, 'c', 2, 'acceptance', 'review', 'owner', '');
+insert into plan_key_names (issue, name, agent_key, generation) values ('LEGION-41', 'implementer', 'impl', 0);
+insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+	select 'LEGION-41', 0, r.task, 'step', 1, 1, 'legion-legion-legion-41-' || r.agent, timestamptz '2026-12-09T10:00:00Z', 'open',
+		jsonb_build_object('task', r.task, 'kind', 'step', 'step', 1, 'generation', 0), 0, 'legion/LEGION-41',
+		step_run_role('LEGION-41', 0, r.task, 'step', 1)
+	from (values ('a', 'implementer'), ('c', 'implementer-2')) r (task, agent);
 analyze claims;
-analyze issues`
-
-// planAgentsSeed is the plan of LEGION-41 that Store.PlanAgents reads beside pgplan.ClaimsFixture:
-// one step, a tester's, named for key a's agent implementer-2, whose fixture claim
-// legion-legion-legion-41-implementer-2 holds the role implementer. Without that claim the read
-// answers the step's own role, tester, so only its read of the claim answers implementer.
-const planAgentsSeed = `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-	values ('LEGION-41', 0, 1, 'owner', 'doc-LEGION-41', 'legion-legion-legion-41-architect', now());
-insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
-	values ('LEGION-41', 0, 'a', 1, 'Test a.', 'waiting');
-insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
-	values ('LEGION-41', 0, 'a', 1, 'tester', 'testing', 'a', 'implementer-2');
-analyze issue_plans, plan_tasks, plan_steps`
+analyze issues;
+analyze issue_plans;
+analyze plan_tasks;
+analyze plan_steps`
 
 // The counts of the claims pgplan.ClaimsFixture and planSeed hold.
 const (
@@ -209,6 +223,18 @@ func byTreeScan(rows int64) pgplan.Scan {
 }
 func byToken() pgplan.Bound           { return scans(byTokenScan()) }
 func byIssue(rows int64) pgplan.Bound { return scans(byIssueScan(rows)) }
+
+// byAgentTokens is the token kind's bound of a read of plan steps that resolves the own role of
+// each distinct named agent those steps name (pods.AgentRolesSQL, pods.AgentRoleSQL): claims_pkey,
+// one probe for each of the n distinct agent tokens, its loops summed, and one row for each. Every
+// agent token LEGION-41's plan names has its claim, so a read that probes a token again, for
+// another step that names it, reads that claim twice and exceeds the bound.
+func byAgentTokens(n int64) pgplan.Bound {
+	scan := byTokenScan()
+	scan.Rows = n
+	return scans(scan)
+}
+
 func liveOf(rows int64) pgplan.Bound {
 	return scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: rows})
 }
@@ -297,8 +323,7 @@ func storeInventory(t *testing.T) []string {
 // each scan's condition, no sequential scan of claims and no lossy bitmap, and reads no more rows
 // of claims than the keys it names hold, in its generic and its custom plan, on the fixture of
 // 10,000 retired claims of other issues and trees. The rows of kind project and project-page run
-// on the project fixture, the plan agents' read on the fixture beside LEGION-41's plan
-// (planAgentsSeed), and the writes of claims on copies of a roomy template; the rows' lines
+// on the project fixture, and the writes of claims on copies of a roomy template; the rows' lines
 // equal the inventory's. A Tx read that a standalone read runs in a read-only transaction of its
 // own (LiveClaims and LiveClaimsTx, for one) has a row of each call, both under the Tx's line,
 // since both send its statement.
@@ -306,16 +331,13 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	var keys []string
 	t.Run("the fixture", func(t *testing.T) {
-		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows())...)
+		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows(t))...)
 	})
 	t.Run("the project fixture", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ProjectFixture), projectRows())...)
 	})
 	t.Run("the writes", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, planSeed), writeRows())...)
-	})
-	t.Run("the plan agents", func(t *testing.T) {
-		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planAgentsSeed), []planRow{planAgentsRow()})...)
 	})
 	if t.Failed() {
 		return
@@ -327,24 +349,11 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	}
 }
 
-// planAgentsRow reads the agents of LEGION-41's plan (planAgentsSeed): its one step's agent,
-// implementer-2, by its stored claim's token, one row of claims_pkey for the one plan step, with
-// the role that claim holds, implementer, and not the step's own, tester.
-func planAgentsRow() planRow {
-	return one("internal/store Store.PlanAgents 1", byToken(), func(ctx context.Context, f *planFixture) error {
-		want := map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}
-		if got, err := f.st.PlanAgents(ctx, "legion", "LEGION-41"); err != nil || !maps.Equal(got, want) {
-			return fmt.Errorf("PlanAgents(LEGION-41) = %v, %v; want %v, the role of the step's stored claim", got, err, want)
-		}
-		return nil
-	})
-}
-
 // outOfWorkflow is the workflow's reading of a status out of the workflow, as the fixture writes
 // one: done.
 func outOfWorkflow(status string) bool { return status == "done" }
 
-func fixtureRows() []planRow {
+func fixtureRows(t *testing.T) []planRow {
 	at := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	records := func(f *planFixture) *PodRecords { return &PodRecords{store: f.st, project: "legion"} }
 	tx := func(body func(ctx context.Context, tx pgx.Tx, f *planFixture) error) func(ctx context.Context, f *planFixture) error {
@@ -356,6 +365,9 @@ func fixtureRows() []planRow {
 	release := byIssueScan(2)
 	// A release mark names at most the issue's two fixture claims (readReleaseMark).
 	mark := scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2})
+	// A decline of planIssue's pod pod that no path can read, with its two notices.
+	const pod = "pod-plan"
+	noReader := noReaderDeclineOf(t, planIssue, pod, at, PodReleaseLeftPodClose)
 	return []planRow{
 		one("internal/store ClaimTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ClaimTx(ctx, tx, planToken)
@@ -615,16 +627,42 @@ func fixtureRows() []planRow {
 				return err
 			}),
 		},
+		// Store.PlanAgents reads every plan step of LEGION-41 and resolves the own role of each
+		// distinct named agent (pods.AgentRolesSQL), among the fixture's 10,000 retired claims of
+		// other issues: its implementer, the agent of tasks a and b, and implementer-2, while the
+		// key owner's steps name none.
+		one("internal/store Store.PlanAgents 1", byAgentTokens(2), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.PlanAgents(ctx, "legion", "LEGION-41")
+			return err
+		}),
+		// The decline of planIssue's pod that no path can read writes the observation that a person's
+		// confirmation of that pod needs, so the confirmation's rows follow it, before the failed read
+		// of recordDecline 2 replaces the decline's reason.
 		one("internal/store recordDecline 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			_, err := recordDecline(ctx, tx, "legion", planIssue, noReader)
+			return err
+		})),
+		// No claim of planIssue records a process, so the call reads the issue's claims once and
+		// records the confirmation.
+		one("internal/store Store.ConfirmPodRelease 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
+			_, _, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
+				By: PauseActor{Kind: PauseByOperator}, Reason: "the plan rows"})
+			return err
+		}),
+		one("internal/store confirmationHolds 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			_, err := confirmationHolds(ctx, tx, "legion", planIssue, pod, PodReleaseConfirmation{PodUID: pod})
+			return err
+		})),
+		one("internal/store recordDecline 2", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", planIssue, IdleReleaseDecline{At: at, Role: claim.RoleImplementer, Reason: pods.DeclineWorkspaceUnread})
 			return err
 		})),
-		one("internal/store recordDecline 3", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+		one("internal/store recordDecline 4", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", "LEGION-8", IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
 				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
 			return err
 		})),
-		one("internal/store recordDecline 2", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+		one("internal/store recordDecline 3", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", "LEGION-8", IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
 				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
 			return err

@@ -52,11 +52,9 @@
 --
 -- There is no down file: the way back is the transaction that ends this header (migrations.WayBack),
 -- run with every project's daemon on the database stopped, through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Run it first in
--- docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, before
--- 20261209072212_children_wait_owner, 20261208231848_step_run_waits, 20261207052831_step_runs
--- and the rest of this release, then the older main releases including 20261208143936_step_commits.
--- Run each way back only where recorded and absent from the target release. It deletes this
+-- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1, in its place among the ways back the store's
+-- recorded application order determines ("The ways back a rollback runs" in docs/kubernetes.md).
+-- Run it only where recorded and absent from the destination release. It deletes this
 -- migration's version row alone and runs again with no error. It keeps every run this file wrote, and the ended
 -- mark it gave each uncounted row it followed: nothing marks such a run as this file's, since an
 -- earlier release left ended runs with no record too, and the release before reads both as ended

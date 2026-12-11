@@ -1,7 +1,7 @@
 -- 20261206214137_task_attestations.up.sql — passed work and the heads its attesters read.
 --
 -- run_retros.task_attestations selects the completion rules once per run. Existing rows get
--- false; new run starts get true. MarkRetroStarted writes false for an old run with no row.
+-- false; new run starts get true. MarkRunStarted writes false for an old run with no row.
 -- CarryRunRetro preserves the selection. A missing run row still reads false.
 --
 -- A task in state passed finished its own steps but is not done. A running step waiting for
@@ -23,12 +23,10 @@
 -- The guarded statements also run after ways back that removed plan_tasks or step_wait.
 -- Read-only task_branch rows carry readAttestations, which the earlier image decodes strictly.
 -- The way back deletes these computed operations and leaves every ordinary join queued.
--- Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order: first
--- 20261210084214_legacy_reviewer_runs, 20261209072212_children_wait_owner,
--- 20261208231848_step_run_waits and 20261207052831_step_runs, then this block, then the rest
--- of this release through 20261204062900_join_wait, before older main releases including
--- 20261208143936_step_commits. Run each way back only where recorded and absent from the
--- destination release. This block clears attestation waits before join_wait narrows their check.
+-- Run this block in its place among the ways back the store's recorded application order
+-- determines ("The ways back a rollback runs" in docs/kubernetes.md), only where recorded and
+-- absent from the destination release. It clears attestation waits before join_wait narrows
+-- their check.
 --
 -- begin;
 -- do $$ begin

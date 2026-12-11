@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -383,35 +382,35 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 }
 
 // PlanAgents supplies the pod slots' initial Apps, using a claim's current recorded role or
-// the first planned step before its claim exists (pods.AgentRoleSQL). A canonical role name
-// gets no extra named slot: its role slot keeps its initial App until a launch writes the
-// credential of that claim's next step. Owner steps, issues without a current plan and records
-// from another project have none.
+// the first planned step before its claim exists (pods.AgentRolesSQL, pods.AgentRoleSQL). A
+// canonical role name gets no extra named slot: its role slot keeps its initial App until a launch
+// writes the credential of that claim's next step. Owner and unnamed migrated steps, issues without
+// a current plan and records from another project have none. Resolve each distinct agent once,
+// before checking its role's reserved identities.
 func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
-		rows, err := tx.Query(ctx, `select coalesce(`+pods.AgentRoleSQL("s")+`, s.role), s.agent_key, s.agent
-			from plan_steps s join issues i on i.key = s.issue and i.generation = s.generation
-			where i.key = $2 and lower(i.project) = $1
-			order by s.task, s.position`, project, issue)
+		rows, err := tx.Query(ctx, `with role_steps as (
+			select s.issue, s.generation, s.agent, s.agent_key from plan_steps s
+			join issues i on i.key = s.issue and i.generation = s.generation
+			where i.key = $2 and lower(i.project) = $1)
+			select role, agent from (`+pods.AgentRolesSQL("role_steps")+`) agent_roles`, project, issue)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
 		defer rows.Close()
 		agents := map[claim.Agent]claim.Role{}
 		for rows.Next() {
-			var role, key, stored string
-			if err := rows.Scan(&role, &key, &stored); err != nil {
+			var role, stored string
+			if err := rows.Scan(&role, &stored); err != nil {
 				return nil, fmt.Errorf("%s: %w", what, err)
 			}
-			name := plan.StoredAgentName(key, claim.Agent(stored))
+			name := claim.Agent(stored)
 			// The canonical role slot already exists; its next launch writes its own credential.
 			if pods.ClaimNameReserved(ctx, name, claim.Role(role)) {
 				continue
 			}
-			if _, named := agents[name]; name != "" && !named {
-				agents[name] = claim.Role(role)
-			}
+			agents[name] = claim.Role(role)
 		}
 		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)

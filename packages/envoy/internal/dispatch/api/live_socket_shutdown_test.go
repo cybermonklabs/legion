@@ -25,18 +25,20 @@ import (
 // hijacked connection, so a page's GET /ws/live upgrade can complete while Dispatch shuts down -
 // after the shutdown's wait for every socket (waitBackground) has begun, and even after it has
 // returned. Each such socket closes with 1012, as a restart closes an open one, and none joins the
-// sockets that wait counts once it has begun: their count is a sync.WaitGroup, whose count may not
-// rise from zero beside its Wait, and a socket counted after the wait returned would serve on while
-// the database pool closes.
+// sockets that wait counts once it has begun: wait stops their count (duty.Work) under the set's
+// lock, so the set refuses every socket from then on, and a socket counted after the wait returned
+// would serve on while the database pool closes.
 //
 // The wait begins with sockets serving, as a deploy's does. Nothing the test does orders their
-// handlers' count of them before that wait, so only the set's own lock can: without it the race
-// detector reports the wait against the first socket's count. Pages open sockets throughout the
-// shutdown, and each opens one more once the wait has returned, which it keeps open without
-// answering its close: a server that counted that socket would hold it in its set for
-// liveSocketCloseWait more, waiting for the answer. That wait runs on the sockets' read-deadline
-// clock, a fake no one moves here (liveSocketClock), so such a socket stays in the set until its
-// page lets it go, and the set read before then finds it there however late the read comes.
+// handlers' count of them before that wait, so only the set's own lock can: add counts a socket
+// and puts it in the set under that lock, and wait stops the count under it, so each socket is
+// either counted and in the set, where the shutdown closes it, or refused. Pages open sockets
+// throughout the shutdown, and each opens one more once the wait has returned, which it keeps
+// open without answering its close: a server that counted that socket would hold it in its set
+// for liveSocketCloseWait more, waiting for the answer. That wait runs on the sockets'
+// read-deadline clock, a fake no one moves here (liveSocketClock), so such a socket stays in the
+// set until its page lets it go, and the set read before then finds it there however late the
+// read comes.
 //
 // The pages dial and read on goroutines of their own, under a context the test's cleanup cancels:
 // that closes every connection a page opened, the one a dial still waits on and the ones it has
@@ -49,7 +51,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 	const pages = 16
 	serving := make([]*socketClient, pages)
 	for i := range serving {
-		serving[i] = rig.dial(t, asUser("alice"))
+		serving[i] = rig.dialBuild(t, "dev", asUser("alice"))
 	}
 
 	type pageRun struct {
@@ -86,7 +88,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 					last = true
 				default:
 				}
-				conn, release, err := dialLiveSocketAsAlice(pagesCtx, rig.url)
+				conn, release, err := dialLiveSocketAsAlice(pagesCtx, liveSocketOfBuild(rig, "dev"))
 				run.opened++
 				if run.opened == 1 {
 					dialed <- struct{}{}
@@ -209,7 +211,7 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 	conn := dialShutdownAgentStream(t, hold.URL())
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn)}, nil)
 	// Keep one agent view on each of two sockets, so the warning has to count both.
-	clients := []*socketClient{rig.dial(t, asUser("alice")), rig.dial(t, asUser("alice"))}
+	clients := []*socketClient{rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("alice"))}
 	for _, client := range clients {
 		client.subscribeAgent(t, "agent", plannerSessionID)
 		client.agentFrame(t, "agent", agentEventResponder)
@@ -260,7 +262,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 		entered: make(chan struct{}), ended: make(chan struct{}),
 	}
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	client.agentFrame(t, "agent", agentEventResponder)
 
@@ -285,7 +287,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	id := testwait.Receive(t, "the shutdown wait's goroutine to start", ids)
 	// Release only after the shutdown is parked in the socket join. A shutdown that skips the
 	// wait cannot race the release and pass.
-	awaitParked(t, "shutdown", id, "sync.WaitGroup.Wait", "(*liveSocketSet).wait", func() string {
+	awaitParked(t, "shutdown", id, workWaitState, "(*liveSocketSet).wait", func() string {
 		select {
 		case <-continued:
 			return "shutdown continued without joining the live socket while its agent subscription was ending"

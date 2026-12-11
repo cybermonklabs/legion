@@ -7,9 +7,9 @@
 -- The way back drops the claim column and version row. It keeps the work and the hold.
 -- A roll-forward still recognizes the role's own claim; a keyed recipient that the rollback
 -- forgot can be told again.
--- First follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
--- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, then the newer main
--- releases' ways back. Run each only where recorded and absent from the destination release.
+-- Run it in its place among the ways back the store's recorded application order determines
+-- ("The ways back a rollback runs" in docs/kubernetes.md), only where recorded and absent from
+-- the destination release.
 --
 -- begin;
 -- alter table idle_release_declines drop column if exists claim;

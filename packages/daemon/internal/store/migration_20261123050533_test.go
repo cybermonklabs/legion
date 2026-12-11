@@ -22,8 +22,9 @@ const toldPodVersion = 20261125023041
 // back after podReplacementHoldVersion's and before toldPodVersion's.
 const podReplacementsVersion = 20261125023100
 
-// podReplacementHoldVersion adds pod_replacements.pause_hold_id. Its way back is the first of
-// the four selected blocks this test runs, before podReplacementsVersion's.
+// podReplacementHoldVersion adds pod_replacements.pause_hold_id. Its way back is the second of
+// the five selected blocks this test runs, after workspaceNoReaderVersion's and before
+// podReplacementsVersion's.
 const podReplacementHoldVersion = 20261129151407
 
 // The release before's two writes of workspace_bundles, as its store made them: the save's insert
@@ -126,10 +127,17 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 		values ('legion', 'LEGION-1', 1, 18, 20, 22, 3, 'implementer', now(), now() - interval '1 hour')`)
 	t.Logf("the migration dropped workspace_bundles with its row and made idle_release_declines")
 
-	// Run only these higher-stamped ways back before keepsNoWorkspaceVersion's: the replacement
-	// pause hold, the replacement records, then the decline's told pod. This is a selective
-	// fixture, not the guide's full release rollback. Their version rows go, so the roll forward
-	// recreates the table and columns; all other migration versions remain recorded.
+	// Run only these higher-stamped ways back before keepsNoWorkspaceVersion's, newest first: the
+	// reason and the records of a pod no path can read, the replacement pause hold, the replacement
+	// records, then the decline's told pod. This is a selective fixture, not the guide's full
+	// release rollback. Their version rows go, so the roll forward recreates the tables and columns;
+	// all other migration versions remain recorded. The first writes the reason check of
+	// idle_release_declines again, which keepsNoWorkspaceVersion's way back then drops with the
+	// table.
+	exec(wayBackOf(t, workspaceNoReaderVersion, workspaceNoReaderRelease))
+	if exists("workspace_no_reader_observations") || exists("workspace_release_confirmations") {
+		t.Fatal("after its way back the records of a pod no path can read exist, want them dropped")
+	}
 	exec(wayBackOf(t, podReplacementHoldVersion, "the pause hold of a pod replacement's record"))
 	if holdColumn() {
 		t.Fatal("after its way back pod_replacements.pause_hold_id exists, want it dropped")
@@ -175,8 +183,11 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 	t.Logf("the way back made workspace_bundles again in the release before's shape, dropped idle_release_declines and turn_start and deleted the version row")
 
 	applied, err := store.Migrate(ctx)
-	if err != nil || applied != 4 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the four the way backs re-armed", applied, err)
+	if err != nil || applied != 5 {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the five the way backs re-armed", applied, err)
+	}
+	if !exists("workspace_no_reader_observations") || !exists("workspace_release_confirmations") {
+		t.Fatal("after the roll forward the records of a pod no path can read are missing, want them made again")
 	}
 	if !exists("pod_replacements") || !holdColumn() {
 		t.Fatalf("after the roll forward pod_replacements exists = %t, pause_hold_id stands = %t; want the table made again with the column",
