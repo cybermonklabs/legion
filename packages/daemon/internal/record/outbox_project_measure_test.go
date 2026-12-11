@@ -141,6 +141,8 @@ type outboxStatementPlan struct {
 	filter          string
 	generic, custom outboxPlanChoice
 	noBitmapGeneric bool
+	laneListing     bool
+	singleProject   bool
 	noBitmapCustom  bool
 }
 
@@ -164,6 +166,12 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 	for _, measured := range statement.Measured {
 		forms[measured.Form] = true
 		t.Logf("call=%s form=%s plan=%s", name, measured.Form, measured.Plan)
+		if policy.laneListing {
+			requireLaneListingScope(t, name, measured, policy.singleProject)
+			if policy.singleProject {
+				continue
+			}
+		}
 		single := *statement
 		single.Measured = []pgplan.Measurement{measured}
 		pgplan.Require(t, name, &single, "outbox", pgplan.Bound{Scans: []pgplan.Scan{
@@ -201,6 +209,32 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 	}
 	if len(statement.Measured) != 2 || !forms[pgplan.Generic] || !forms[pgplan.Custom] {
 		t.Errorf("%s: missing generic or custom plan: %v", name, forms)
+	}
+}
+
+// The lane listing returns every row of its project. A single-project database can scan the
+// table, but no outbox row may be filtered out. With several projects, its project-keyed index
+// and a lossless scan keep rows of the other projects out.
+func requireLaneListingScope(t *testing.T, name string, measured pgplan.Measurement, singleProject bool) {
+	t.Helper()
+	physical := 0
+	for _, node := range pgplan.Nodes(t, measured.Plan) {
+		if node.Relation != "outbox" || node.Type == "Bitmap Index Scan" {
+			continue
+		}
+		if node.Type != "Seq Scan" && node.Type != "Index Scan" && node.Type != "Index Only Scan" && node.Type != "Bitmap Heap Scan" {
+			continue
+		}
+		physical++
+		if node.Type == "Seq Scan" && !singleProject {
+			t.Errorf("%s %s: sequential scan can read another project", name, measured.Form)
+		}
+		if node.RowsRemovedByFilter != 0 || node.RowsRemovedByIndexRecheck != 0 || node.LossyHeapBlocks != 0 {
+			t.Errorf("%s %s: outbox scan filtered or rechecked rows: %+v", name, measured.Form, node)
+		}
+	}
+	if physical != 1 {
+		t.Errorf("%s %s: got %d outbox scans, want one", name, measured.Form, physical)
 	}
 }
 
@@ -402,6 +436,8 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	now := time.Now().UTC()
 	project := outboxStatementPlan{filter: "project = $", generic: outboxProjectIndex, custom: outboxProjectIndex}
 	dueProject := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectIndex, custom: outboxProjectIndex}
+	unfinished := project
+	unfinished.laneListing, unfinished.singleProject = true, profile != nil
 	dueIssue := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, noBitmapGeneric: true, noBitmapCustom: true}
 	holderIssue := outboxStatementPlan{filter: "o.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectIndex, noBitmapGeneric: true}
 	primary := outboxStatementPlan{generic: outboxPrimaryIndex, custom: outboxPrimaryIndex}
@@ -431,7 +467,7 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 			return e
 		}, []outboxStatementPlan{project}},
 		{"OwedStarts", func(tx pgx.Tx) error { _, e := s.OwedStarts(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
-		{"UnfinishedLanes", func(tx pgx.Tx) error { _, e := s.UnfinishedLanes(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
+		{"UnfinishedLanes", func(tx pgx.Tx) error { _, e := s.UnfinishedLanes(ctx, tx, projectKey); return e }, []outboxStatementPlan{unfinished}},
 		{"StartsWaitingForPodSince", func(tx pgx.Tx) error { _, e := s.StartsWaitingForPodSince(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"HeldRows", func(tx pgx.Tx) error { _, e := s.HeldRows(ctx, tx, projectKey, "", now); return e }, []outboxStatementPlan{dueProject}},
 		{"PauseHeldRows", func(tx pgx.Tx) error { _, e := s.PauseHeldRows(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{dueProject}},
