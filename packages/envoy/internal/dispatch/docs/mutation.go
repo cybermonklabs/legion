@@ -382,18 +382,13 @@ func (s *Service) applyLiveWriting(ctx context.Context, artifactID string, actor
 	return s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{}, mutate, nil)
 }
 
-// applyLive is applyLiveWriting for a caller that writes through a document handle and a
-// transact callback rather than through the speculation's transaction: it answers no tree, so
-// the operation reads the document back inside the same speculation. The handle it is given is
-// the document the speculation runs on, whose lock the speculation holds, so a caller may only
-// write to it through transact and must take no read of its own from it.
-func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+// applyLive is applyLiveWriting for a mutation that answers no tree: the operation reads the
+// document back inside the same speculation. The callback receives only the transaction, not a
+// document handle. The speculation already holds the document's lock, so its callback must use
+// transaction-scoped reads and writes (txn.GetXmlFragment, rewriteInTransaction).
+func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(txn *crdt.Transaction, current pmdoc.ValidDocument) error) error {
 	return s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{}, func(txn *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
-		doc, err := s.speculationDocument(joinedLiveWrite(ctx, artifactID))
-		if err != nil {
-			return pmdoc.ValidDocument{}, err
-		}
-		return pmdoc.ValidDocument{}, mutate(doc, current, func(inner func(*crdt.Transaction)) { inner(txn) })
+		return pmdoc.ValidDocument{}, mutate(txn, current)
 	}, nil)
 }
 

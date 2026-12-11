@@ -441,6 +441,26 @@ func rewriteLive(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) (*
 	return live, nil
 }
 
+// rewriteInTransaction rewrites the document's tree inside the speculation's transaction, as
+// rewriteLive rewrites a room's in one of its own: edit is handed the tree as the transaction
+// holds it, read there, and reports whether it changed it; only a changed tree is written. It
+// answers the tree the transaction leaves.
+func rewriteInTransaction(txn *crdt.Transaction, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
+	fragment := txn.GetXmlFragment(fragmentName)
+	countWholeRead("ReadInTransaction")
+	live, err := treeOfTransaction(txn, fragment)
+	if err != nil {
+		return nil, err
+	}
+	if !edit(live) {
+		return live, nil
+	}
+	if err := pmdoc.Update(txn, fragment, live); err != nil {
+		return nil, documentSchemaError(err)
+	}
+	return live, nil
+}
+
 func renderTree(tree *pmdoc.Node) (string, error) {
 	markdown, _, err := renderTreeWithOffsets(tree)
 	return markdown, err

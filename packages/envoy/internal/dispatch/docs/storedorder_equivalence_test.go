@@ -86,7 +86,7 @@ func storedOrderOverlappingHistory(t *testing.T) [][]byte {
 	t.Helper()
 	seed := newDocumentCopy(crdt.WithClientID(100))
 	defer seed.Destroy()
-	seed.Transact(typeParagraph(seed, "base"))
+	seed.Transact(typeParagraph("base"))
 	return [][]byte{
 		crdt.EncodeStateAsUpdateV1(seed, nil),
 		storedOrderHex(t, "030109000401017401610108018408000162010701840700016200"),
@@ -107,7 +107,7 @@ func TestStoredOrderReplayMatchesFullPrefixReplay(t *testing.T) {
 	t.Parallel()
 	seed := newDocumentCopy(crdt.WithClientID(100))
 	defer seed.Destroy()
-	seed.Transact(typeParagraph(seed, "base"))
+	seed.Transact(typeParagraph("base"))
 	base := crdt.EncodeStateAsUpdateV1(seed, nil)
 	var packets [][]byte
 	for _, client := range []crdt.ClientID{7, 8, 9} {

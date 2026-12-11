@@ -715,26 +715,6 @@ func authoredClient(ctx context.Context, artifactID string) crdt.ClientID {
 	return 0
 }
 
-// rewriteInTransaction rewrites the document's tree inside the speculation's transaction, as
-// rewriteLive rewrites a room's in one of its own: edit is handed the tree as the transaction
-// holds it, read there, and reports whether it changed it; only a changed tree is written. It
-// answers the tree the transaction leaves.
-func rewriteInTransaction(txn *crdt.Transaction, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
-	fragment := txn.GetXmlFragment(fragmentName)
-	countWholeRead("ReadInTransaction")
-	live, err := treeOfTransaction(txn, fragment)
-	if err != nil {
-		return nil, err
-	}
-	if !edit(live) {
-		return live, nil
-	}
-	if err := pmdoc.Update(txn, fragment, live); err != nil {
-		return nil, documentSchemaError(err)
-	}
-	return live, nil
-}
-
 // WriteStateForTest is a document of its own holding the state the calling transaction's write
 // to artifactID has left: the document its operations ran on with its updates applied
 // (writeStateDocument). It is nil outside a write and where the write's document is gone. The

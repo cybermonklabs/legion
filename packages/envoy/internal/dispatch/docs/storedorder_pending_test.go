@@ -93,7 +93,7 @@ func mergeStoredOrder(t *testing.T, updates ...[]byte) []byte {
 func TestStoredOrderPendingRows(t *testing.T) {
 	t.Parallel()
 	seed := newDocumentCopy(crdt.WithClientID(100))
-	seed.Transact(typeParagraph(seed, "base"))
+	seed.Transact(typeParagraph("base"))
 	base := crdt.EncodeStateAsUpdateV1(seed, nil)
 	pair := func(client crdt.ClientID) (predecessor, dependent, combined []byte) {
 		doc := newDocumentCopy(crdt.WithClientID(client))
@@ -166,7 +166,7 @@ func TestStoredOrderPendingRows(t *testing.T) {
 func TestStoredOrderReusesThePrefixBeforeParkedRows(t *testing.T) {
 	t.Parallel()
 	seed := newDocumentCopy(crdt.WithClientID(100))
-	seed.Transact(typeParagraph(seed, "base"))
+	seed.Transact(typeParagraph("base"))
 	updates := [][]byte{
 		crdt.EncodeStateAsUpdateV1(seed, nil),
 		storedOrderHex(t, "01010901840900016200"),

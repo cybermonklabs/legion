@@ -29,7 +29,7 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			room := newDocumentCopy(crdt.WithClientID(7))
-			room.Transact(typeParagraph(room, "old"))
+			room.Transact(typeParagraph("old"))
 			service := &Service{srv: newRoomServer(websocket.NewServer())}
 			write := &liveWrite{artifactID: "r", clientID: 7, state: newRoomState()}
 			authored := room
@@ -54,7 +54,7 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 				t.Fatal("the fixture did not rotate the colliding client ID")
 			}
 			update, _, err := service.speculateOperation(write, authored, func(txn *crdt.Transaction) error {
-				typeParagraph(authored, "new")(txn)
+				typeParagraph("new")(txn)
 				return nil
 			})
 			if err != nil || len(update) == 0 {

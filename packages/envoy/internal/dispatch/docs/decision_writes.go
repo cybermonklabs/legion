@@ -43,7 +43,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 	dropped := func(node *pmdoc.Node) bool {
 		return drop[node.ID()]
 	}
-	err := r.applyDecisionsStep(ctx, r.decisions.id, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+	err := r.applyDecisionsStep(ctx, r.decisions.id, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
 		tree := current.Node()
 		if tree == nil {
 			return fmt.Errorf("the decisions document of %s is outside the Proof schema, so the decisions step cannot read its sections", r.issue)
@@ -63,7 +63,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 		if err != nil {
 			return err
 		}
-		_, err = rewriteLive(doc, nil, func(live *pmdoc.Node) bool {
+		_, err = rewriteInTransaction(txn, func(live *pmdoc.Node) bool {
 			next, took := withoutBlocksFilled(live, dropped)
 			if !took {
 				return false
@@ -157,7 +157,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 	var refused error
 	var pointerLine string
 	var headingAdded bool
-	err = r.applyDecisionsStep(ctx, r.spec.id, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+	err = r.applyDecisionsStep(ctx, r.spec.id, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
 		if current.Node() == nil {
 			return fmt.Errorf("the spec of %s is outside the Proof schema, so the decisions step cannot write into it", r.issue)
 		}
@@ -166,7 +166,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 		if err != nil {
 			return err
 		}
-		_, err = rewriteLive(doc, nil, func(live *pmdoc.Node) bool {
+		_, err = rewriteInTransaction(txn, func(live *pmdoc.Node) bool {
 			for _, block := range added {
 				id := block.ID()
 				if blockIDHeld(live, id) {
@@ -374,7 +374,7 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 		}
 		document := r.documents[id]
 		edits := r.present[id]
-		err := r.applyDecisionsStep(ctx, id, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+		err := r.applyDecisionsStep(ctx, id, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
 			if current.Node() == nil {
 				return fmt.Errorf("%s is outside the Proof schema, so the decisions step cannot write into it", document.address)
 			}
@@ -383,7 +383,7 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			_, err = rewriteLive(doc, nil, func(live *pmdoc.Node) bool {
+			_, err = rewriteInTransaction(txn, func(live *pmdoc.Node) bool {
 				return r.writePresent(id, live, edits, withAsk)
 			})
 			return err

@@ -20,13 +20,9 @@ import (
 // saved version, block id, anchor mark and margin record remains.
 //
 // kept for one release: decisions-step
-func (r *issueRestore) applyDecisionsStep(ctx context.Context, artifactID string, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+func (r *issueRestore) applyDecisionsStep(ctx context.Context, artifactID string, mutate func(txn *crdt.Transaction, current pmdoc.ValidDocument) error) error {
 	return r.service.applyLiveOperation(ctx, artifactID, DecisionStepActor, liveWriteOptions{decisionsStep: true}, func(txn *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
-		doc, err := r.service.speculationDocument(joinedLiveWrite(ctx, artifactID))
-		if err != nil {
-			return pmdoc.ValidDocument{}, err
-		}
-		return pmdoc.ValidDocument{}, mutate(doc, current, func(inner func(*crdt.Transaction)) { inner(txn) })
+		return pmdoc.ValidDocument{}, mutate(txn, current)
 	}, nil)
 }
 

@@ -700,7 +700,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 // kept for one release: decisions-step
 func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
 	var live *pmdoc.Node
-	err := r.service.applyLive(ctx, r.decisions.id, DecisionStepActor, func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+	err := r.service.applyLive(ctx, r.decisions.id, DecisionStepActor, func(_ *crdt.Transaction, current pmdoc.ValidDocument) error {
 		live = current.Node()
 		return nil
 	})

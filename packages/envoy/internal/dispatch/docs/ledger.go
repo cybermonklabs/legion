@@ -1705,7 +1705,9 @@ func (l *Ledger) stampAppendedRows(ctx context.Context) error {
 	if len(versions) == 0 {
 		return nil
 	}
-	return write(ctx, l.writer, func(b *store.WriteBatch) error {
+	// l.tx, as announceAppends writes: a Join ledger's writer is l.tx, so the stamp joins the write
+	// phase's batch (batchFor); a joinAtOnce ledger sets no writer, so it runs at once in l.tx.
+	return write(ctx, l.tx, func(b *store.WriteBatch) error {
 		// The clock sample the stamp test reads goes immediately before the stamp, on this batch
 		// (queueCommitClockSample): a server sets none and queues nothing here.
 		l.queueCommitClockSample(b)

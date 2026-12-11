@@ -626,19 +626,10 @@ func TestARoomFailingDuringAJoinedWriteFailsTheWrite(t *testing.T) {
 	defer ledger.Discard()
 
 	failsFast(t, "a joined write whose room fails under it", func() error {
-		return service.applyLive(joined, artifactID, model.Actor{Kind: "user", ID: "alice"}, func(doc *crdt.Doc, _ pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+		return service.applyLive(joined, artifactID, model.Actor{Kind: "user", ID: "alice"}, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
 			service.failRoom(artifactID, errors.New("injected room failure"))
-			tree, err := treeOf(doc)
-			if err != nil {
-				return err
-			}
-			fragment := doc.GetXmlFragment(fragmentName)
-			next := replaceRun("before", "after")(tree)
-			var updateErr error
-			transact(func(txn *crdt.Transaction) {
-				updateErr = pmdoc.Update(txn, fragment, next)
-			})
-			return updateErr
+			next := replaceRun("before", "after")(current.Node())
+			return pmdoc.Update(txn, txn.GetXmlFragment(fragmentName), next)
 		})
 	})
 	if err := tx.Rollback(ctx); err != nil {
