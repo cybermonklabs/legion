@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Let the bundled `dispatch api --method POST --path /api/v1/markdown/round-trip --body-file <file>`
+  return Dispatch's normalization answer with AskGate on. The endpoint writes nothing and reads
+  no row. Only that exact POST with no query is exempt. Every other request with `--method` stays
+  gated before any request or credential trade. The normalization request uses the normal
+  authenticated client.
+time: 2026-12-11T03:01:01Z

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Let `dispatch api --method POST --path /api/v1/markdown/round-trip --body-file <file>`
+  return Dispatch's normalization answer with AskGate on. This exact endpoint writes nothing
+  and reads no row. Queries, path suffixes, other methods and all other POST routes remain
+  gated before a request or credential trade. The request uses the normal authenticated
+  client, with no redirect followed or idempotency key added.
+time: 2026-12-11T01:52:21Z
