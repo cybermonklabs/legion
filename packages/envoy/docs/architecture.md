@@ -1024,7 +1024,7 @@ So starts minus ends is no count of live sessions; `envoy_live_sessions` is.
 
 `envoy_live_sessions{plugin, plugin_version}` and `envoy_roles_held` report this machine's live sessions and the roles they hold: the registrations the listener's session copy holds that name this machine and read live (`session.Live`), by the plugin and version each names, and the roles the role claim copy names for those sessions.
 `envoy_roles_held` reports no sample while the claim copy cannot answer (`store.Registry.RoleViewErr`).
-Only the process that holds the machine's durable binding reports them, so two processes of one machine id, as in a rolling deploy, report the machine's sessions once.
+Only the process that holds the machine's durable binding reports them, so during an orderly handover two processes of one machine id, as in a rolling deploy, report the machine's sessions once.
 The collector reads the owned state that `sessionRelays.setOwned` keeps, and makes no second ownership flag.
 It reports a sample only while the process holds the binding, has not begun to stop, and holds positive binding evidence younger than 90 seconds.
 With no evidence, expired evidence or the binding not held, it reports no sample, not 0.
@@ -1350,7 +1350,9 @@ A start commit made before the evidence is complete can still keep awaited seque
 ### The counting listener
 
 A listener runs the census only when it is no edge listener and its NATS user holds the session-consumer calls (`natsgrant.Listener`).
-It starts the census only once `sessionDelivery.holdsConsumerGrant` answers yes, and while it answers no the listener serves no census series.
+It starts the census only once `sessionDelivery.holdsConsumerGrant` answers yes.
+While it answers no, the listener serves no `envoy_stream_` series and no `envoy_service_durable_` series except `envoy_service_durable_acknowledgements_total`.
+Its process lifetime and census-record sequence metrics remain served.
 A listener that connects as a Host or Dispatch user holds none of those calls, so it never creates or pulls the census.
 The census also needs its store in the private bucket `envoy_census` ("The census bucket", below): every start reads or writes its record before it counts, so without the store the census counts nothing, and delivery goes on as before.
 

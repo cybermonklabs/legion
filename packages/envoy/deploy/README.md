@@ -346,7 +346,9 @@ refuses the nkey (`nats: nkeys not supported by the server`) instead of connecti
 
 The stream census (`docs/architecture.md`, "Recipients of a stored message") runs only in a listener that is no edge listener and whose NATS user actually holds its private grants.
 Those are the session-consumer calls, which the listener checks with a real read before it starts the census (`sessionDelivery.holdsConsumerGrant`), and the calls of the bucket `envoy_census`.
-A listener that connects as a Host or Dispatch user holds neither, runs no census and serves no census series.
+A listener that connects as a Host or Dispatch user holds neither and runs no census.
+It serves no `envoy_stream_` series and no `envoy_service_durable_` series except `envoy_service_durable_acknowledgements_total`.
+Its process lifetime and census-record sequence metrics remain served.
 The census store's bounded open creates the private bucket `envoy_census` where it is absent, with file storage, one entry of history, no maximum age and `ENVOY_NATS_REPLICAS` copies, so no operator step creates it.
 Once the grant and that open succeed, the listener registers the bucket with the keeper it already runs, which raises the bucket's copies with the other buckets' every 30 seconds: no second keeper runs.
 The census is telemetry: a grant that lacks the bucket, or a bucket the store cannot open, changes no delivery and does not make the listener unhealthy.

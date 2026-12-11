@@ -2238,12 +2238,13 @@ func main() {
 	// envoy_census. It opens the bucket only once this listener gives consumer delivery, the
 	// evidence of a listener grant that carries the bucket, and then registers the bucket with this
 	// client's keeper; nothing it meets ends the start or reaches the self-health monitor
-	// (startCensusStore). The same evidence registers every census series on met and starts the
-	// census's frontier engine, which pulls the census durable, counts each stored message once
-	// while the server pins this listener, and reads the stream's consumer list every
-	// cfg.StreamCensusListInterval. So a listener whose grant lacks the session consumers' calls
-	// serves no census series and makes no census call. An edge listener runs none and serves none
-	// (census nil).
+	// (startCensusStore). The same evidence registers the stream-census and floor series on met and
+	// starts the census's frontier engine, which pulls the census durable, counts each stored message
+	// once while the server pins this listener, and reads the stream's consumer list every
+	// cfg.StreamCensusListInterval. Without the session consumers' calls, a listener makes no census
+	// call and serves no envoy_stream_ series and no envoy_service_durable_ series except
+	// envoy_service_durable_acknowledgements_total. An edge listener runs no census either (census
+	// nil). The process lifetime and census-record sequence metrics remain served.
 	census := startCensusStore(relays, cfg.NATSReplicas, cfg.StreamCensusListInterval, met)
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
