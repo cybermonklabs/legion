@@ -118,8 +118,9 @@ type claim struct {
 
 // Store owns one compact index. mu protects index/claims/epochs, never I/O.
 // writes serializes local mutations of a shard, separately per route. An odd
-// epoch denotes an in-progress mutation; a scan read spanning any mutation of
-// its shard cannot resurrect an older record, even after local deletion.
+// epoch denotes an in-progress mutation, and writing names the key it writes;
+// a scan read spanning any mutation of its shard cannot resurrect an older
+// record, even after local deletion.
 // There is no deleted-key/change journal to grow during failed scans.
 type Store struct {
 	kv            bus.KeyValue
@@ -130,6 +131,7 @@ type Store struct {
 	index         heldIndex
 	writes        [indexShards]sync.Mutex
 	epoch         [indexShards]uint64
+	writing       [indexShards]identity
 	scan          [2]uint64
 	owner, serial uint64
 	claims        [2][ConcurrentTriesPerRoute]claim
@@ -200,11 +202,13 @@ func (s *Store) beginWrite(id identity) {
 	s.writes[id.shard()].Lock()
 	s.mu.Lock()
 	s.epoch[id.shard()]++
+	s.writing[id.shard()] = id
 	s.mu.Unlock()
 }
 func (s *Store) endWrite(id identity) {
 	s.mu.Lock()
 	s.epoch[id.shard()]++
+	s.writing[id.shard()] = identity{}
 	s.mu.Unlock()
 	s.writes[id.shard()].Unlock()
 	s.notify(id.route)
@@ -488,50 +492,69 @@ func (s *Store) refreshRoute(ctx context.Context, route uint8) (err error) {
 	for range s.refreshReadLimit() {
 		workers.Go(func() {
 			for item := range keys {
-				if scanCtx.Err() != nil {
-					return
-				}
 				shard := item.id.shard()
-				s.mu.Lock()
-				epoch := s.epoch[shard]
-				var revision uint64
-				if h, live := s.index.find(item.id); live {
-					revision = s.index.entry(h).revision
-				}
-				s.mu.Unlock()
-				r, readErr := s.read(scanCtx, item.key)
-				if readErr != nil && !errors.Is(readErr, nats.ErrKeyNotFound) {
-					recordErr(readErr)
-					return
-				}
-				if err := scanCtx.Err(); err != nil {
-					recordErr(err)
-					return
-				}
-				s.mu.Lock()
-				changed := false
-				if epoch == s.epoch[shard] && epoch%2 == 0 {
-					if readErr == nil {
-						changed = s.index.put(s.entry(r))
-					} else if h, live := s.index.find(item.id); live && s.index.entry(h).revision > revision {
-						// Preparation can observe a successor without a local write
-						// changing the shard epoch. The older absence cannot erase it.
+				for attempt := 0; ; attempt++ {
+					if scanCtx.Err() != nil {
+						return
+					}
+					if attempt > 0 {
+						// Begin the reread after the local write in flight in this shard,
+						// which writes another key, so it does not spin against an odd epoch.
+						s.writes[shard].Lock()
+						s.writes[shard].Unlock()
+					}
+					s.mu.Lock()
+					epoch := s.epoch[shard]
+					var revision uint64
+					if h, live := s.index.find(item.id); live {
+						revision = s.index.entry(h).revision
+					}
+					s.mu.Unlock()
+					r, readErr := s.read(scanCtx, item.key)
+					if readErr != nil && !errors.Is(readErr, nats.ErrKeyNotFound) {
+						recordErr(readErr)
+						return
+					}
+					if err := scanCtx.Err(); err != nil {
+						recordErr(err)
+						return
+					}
+					s.mu.Lock()
+					changed, settled := false, true
+					if epoch == s.epoch[shard] && epoch%2 == 0 {
+						if readErr == nil {
+							changed = s.index.put(s.entry(r))
+						} else if h, live := s.index.find(item.id); live && s.index.entry(h).revision > revision {
+							// Preparation can observe a successor without a local write
+							// changing the shard epoch. The older absence cannot erase it.
+							s.index.entry(h).seen = scan
+						} else {
+							changed = s.index.erase(item.id)
+							// Advance the even shard epoch on every accepted absence so a
+							// paused read that began before this tombstone cannot reinsert
+							// a deleted record.
+							s.epoch[shard] += 2
+						}
+					} else if h, ok := s.index.find(item.id); ok {
+						// Preserve a racing local writer's existing hint, but never
+						// resurrect a missing one from this read.
 						s.index.entry(h).seen = scan
 					} else {
-						changed = s.index.erase(item.id)
-						// Advance the even shard epoch on every accepted absence so a
-						// paused read that began before this tombstone cannot reinsert
-						// a deleted record.
-						s.epoch[shard] += 2
+						// Nothing indexed this key. A local write of it, still in flight,
+						// indexes or removes it itself. Otherwise another key's accepted
+						// absence or a write of another key moved this shard's epoch during
+						// the read: read it again, since a read that begins after the move
+						// cannot return a record the move deleted, and dropping the key
+						// would leave a live record unscheduled until the next scan.
+						settled = s.epoch[shard]%2 != 0 && s.writing[shard] == item.id
 					}
-				} else if h, ok := s.index.find(item.id); ok {
-					// Preserve a racing local writer's existing hint, but never
-					// resurrect a missing one. The writer or next scan supplies it.
-					s.index.entry(h).seen = scan
-				}
-				s.mu.Unlock()
-				if changed {
-					s.notify(route)
+					s.mu.Unlock()
+					if changed {
+						s.notify(route)
+					}
+					if settled {
+						break
+					}
 				}
 			}
 		})

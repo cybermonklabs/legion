@@ -40,6 +40,7 @@ go_test(
         "main_test.go",
         "memory_test.go",
         "record_validation_test.go",
+        "shard_absence_test.go",
         "stale_not_found_test.go",
         "state_table_test.go",
     ],
