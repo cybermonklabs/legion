@@ -5,9 +5,9 @@
 # Its settings are CI's job services' (.github/scripts/postgres-service-settings.sh) and their
 # image's defaults: the superuser postgres with the password ci, scram-sha-256 over TCP, UTF8 with
 # the locale en_US.utf8, no fsync, full-page writes or synchronous commit, 1030 connections, 10
-# prepared transactions and pg_textsearch preloaded. So a test moved off the job's server meets the
-# server it met there. The server listens on no Unix socket: a socket's path must fit in 108 bytes,
-# and Bazel's $TEST_TMPDIR is longer than that inside a sandbox.
+# prepared transactions, pg_textsearch preloaded and its segment compression off. So a test moved
+# off the job's server meets the server it met there. The server listens on no Unix socket: a
+# socket's path must fit in 108 bytes, and Bazel's $TEST_TMPDIR is longer than that inside a sandbox.
 #
 # Usage: PORT=<port> POSTGRES=<runfiles path of the archive's bin/postgres> pg_server.sh [option...]
 #   Each option goes on postgres' command line after the settings above, and a later -c wins
@@ -83,12 +83,19 @@ options=(-D "$data" -p "$PORT"
   -c listen_addresses=127.0.0.1 -c unix_socket_directories=
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off
   -c max_connections=1030 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch
+  -c pg_textsearch.compress_segments=off
   "$@")
 # Ask postgres to parse its effective options, including server_pg_stat's overrides.
 connections=$("$executable" "${options[@]}" -C max_connections)
 preloads=$("$executable" "${options[@]}" -C shared_preload_libraries)
+compression=$("$executable" "${options[@]}" -C pg_textsearch.compress_segments)
+# Before preloads, -C returns this custom boolean's placeholder spelling. Canonicalize it
+# through a core boolean GUC's native parser; this -C-only override never reaches the server.
+compression=$("$executable" "${options[@]}" -c "full_page_writes=$compression" -C full_page_writes)
 jq -cn --argjson max_connections "$connections" --arg shared_preload_libraries "$preloads" \
-  '{max_connections:$max_connections,shared_preload_libraries:$shared_preload_libraries}' >"$data.expected.json"
+  --arg pg_textsearch_compress_segments "$compression" \
+  '{max_connections:$max_connections,shared_preload_libraries:$shared_preload_libraries,
+    pg_textsearch_compress_segments:$pg_textsearch_compress_segments}' >"$data.expected.json"
 
 # The child reports its own identity through a pipe before exec. Signals during this handoff
 # are remembered; no cached PID is ever used for a signal, even if startup has already failed.

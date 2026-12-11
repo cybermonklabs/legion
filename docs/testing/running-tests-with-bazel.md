@@ -174,9 +174,11 @@ With no `--nats-claim-dir`, native developer runs keep the shared `/tmp/legion-l
 The option does not relocate the stack's `WORK_DIR`, whose Unix sockets still use its existing short-path temporary directory.
 Stage 1 receives its password-authenticated TCP URL through `{"LEGION_E2E_PG_DSN": "postgres"}` and still builds and checks the actual checkout.
 
-PostgreSQL readiness reads `server_encoding`, the database's collation and ctype, `max_connections`, `shared_preload_libraries`, ICU collation availability, and the available `vector` and `pg_textsearch` extension versions.
-A mismatch fails readiness before the native test runs.
-The connection ceiling and preloads are compared with PostgreSQL's own parsing of the launch options, including the pg-stat service's overrides.
+Owned PostgreSQL defaults to `pg_textsearch.compress_segments=off`.
+PostgreSQL readiness reads `server_encoding`, the database's collation and ctype, `max_connections`, `shared_preload_libraries`, `pg_textsearch.compress_segments`, ICU collation availability, and the available `vector` and `pg_textsearch` extension versions.
+A mismatch fails readiness on every check, even after the first healthy result.
+The connection ceiling, preloads and compression setting are compared with PostgreSQL's own parsing of the effective launch options, so later `-c` arguments retain precedence.
+Compression overrides use PostgreSQL's native boolean parser, so accepted aliases are compared by value rather than spelling.
 
 PostgreSQL and NATS wrappers retain `services-start.jsonl` timing rows and append `launch`, `healthy` and final `stop` rows to `services-lifecycle.jsonl`.
 Each lifecycle row includes the owning label, executable path and SHA-256, PID and kernel start ticks, incarnation, endpoint, state root and readiness.

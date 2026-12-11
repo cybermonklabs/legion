@@ -42,6 +42,7 @@ SELECT json_build_object(
   'ctype', d.datctype,
   'max_connections', current_setting('max_connections')::integer,
   'shared_preload_libraries', current_setting('shared_preload_libraries'),
+  'pg_textsearch_compress_segments', current_setting('pg_textsearch.compress_segments'),
   'icu_available', EXISTS (SELECT FROM pg_collation WHERE collprovider = 'i'),
   'extensions', (SELECT json_object_agg(name, default_version)
                  FROM pg_available_extensions WHERE name IN ('vector', 'pg_textsearch')))
@@ -51,6 +52,7 @@ if ! jq -e --slurpfile expected "$cluster.expected.json" '
   .encoding == "UTF8" and .collation == "en_US.utf8" and .ctype == "en_US.utf8"
   and .max_connections == $expected[0].max_connections
   and ((.shared_preload_libraries | libraries) == ($expected[0].shared_preload_libraries | libraries))
+  and .pg_textsearch_compress_segments == $expected[0].pg_textsearch_compress_segments
   and .icu_available == true
   and (.extensions.vector | type == "string")
   and (.extensions.pg_textsearch | type == "string")
