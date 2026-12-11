@@ -67,9 +67,12 @@
 //   quote-line               a paragraph or a heading inside a quote, at any depth, whose last
 //                            text ends in a line feed followed only by whitespace;
 //   end-break                a paragraph's or a heading's final run of hard breaks;
-//   space-only-text          a text of U+0020 spaces or U+0009 tabs alone making up a whole mark
-//                            (nested marks included), at a textblock's edge or after a hard
-//                            break, or making up a task's first paragraph;
+//   space-only-text          a text of U+0020 spaces or U+0009 tabs alone in a paragraph or a
+//                            heading: making up a whole mark (nested marks included); the first
+//                            or last node of one of its marks' runs, beside a node that carries a
+//                            mark it does not; at a textblock's edge or after a hard break; or
+//                            making up a task's first paragraph. A space between words inside a
+//                            mark, inside all its marks' runs, is none of these;
 //   block-after-empty-item   a list item that holds a list whose last item holds only an empty
 //                            paragraph (as Go's endsInEmptyItem), followed by another block;
 //   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
@@ -982,35 +985,53 @@ function endsInEmptyItem(block: DocumentJSON): boolean {
 
 const trailingLineFeed = /\n\s*$/u;
 
-/** Neutralize only whitespace whose placement changes its writing: a whole mark, a line's edge,
- *  or a task's entire first paragraph. A mark's span includes adjacent texts with nested marks. */
+/** Whether `node` carries a mark of `mark`'s type and attributes. */
+const carriesMark = (node: DocumentJSON, mark: DocumentMarkJSON) =>
+  node.marks?.some(
+    (candidate) =>
+      candidate.type === mark.type && JSON.stringify(candidate.attrs) === JSON.stringify(mark.attrs)
+  );
+
+/** The first and last nodes of `mark`'s run around `children[index]`, including nested marks. */
+function markRunAt(
+  children: readonly DocumentJSON[],
+  index: number,
+  mark: DocumentMarkJSON
+): { first: number; last: number } {
+  let first = index;
+  while (first > 0 && carriesMark(children[first - 1], mark)) first--;
+  let last = index;
+  while (last < children.length - 1 && carriesMark(children[last + 1], mark)) last++;
+  return { first, last };
+}
+
+/** Neutralize space-only texts in a paragraph or heading: a whole mark's run, a run's first or
+ *  last node beside a node carrying a mark it lacks, a textblock's edge or after a hard break, or
+ *  a task's entire first paragraph. Runs include adjacent nodes with nested marks. A space
+ *  between words inside all its marks' runs is not at a run edge and stays unchanged. */
 function neutralizeSpaces(node: DocumentJSON, found: Set<Shape>, taskWords = false): DocumentJSON {
   const children = node.content;
   if (!children) return node;
   const textblock = node.type === "paragraph" || node.type === "heading";
   const task = node.type === "list_item" && typeof node.attrs?.checked === "boolean";
-  const wholeTaskText =
-    taskWords &&
-    children.every((child) => child.type === "text" && /^[ \t]+$/.test(child.text ?? ""));
+  const spaceOnly = (child: DocumentJSON) =>
+    child.type === "text" && /^[ \t]+$/.test(child.text ?? "");
+  const wholeTaskText = taskWords && children.every(spaceOnly);
   const content = children.map((child, index) => {
-    if (textblock && child.type === "text" && /^[ \t]+$/.test(child.text ?? "")) {
-      const wholeMark = child.marks?.some((mark) => {
-        const carries = (other: DocumentJSON) =>
-          other.marks?.some(
-            (candidate) =>
-              candidate.type === mark.type &&
-              JSON.stringify(candidate.attrs) === JSON.stringify(mark.attrs)
-          );
-        let start = index;
-        while (start > 0 && carries(children[start - 1])) start--;
-        for (let at = start; at < children.length && carries(children[at]); at++) {
-          if (children[at].type !== "text" || !/^[ \t]+$/.test(children[at].text ?? ""))
-            return false;
-        }
-        return true;
-      });
+    if (textblock && spaceOnly(child)) {
+      const marks = child.marks ?? [];
+      const runs = marks.map((mark) => markRunAt(children, index, mark));
+      const wholeMark = runs.some(({ first, last }) =>
+        children.slice(first, last + 1).every(spaceOnly)
+      );
+      const besideAnotherMark =
+        runs.some(({ first, last }) => first === index || last === index) &&
+        [children[index - 1], children[index + 1]].some((beside) =>
+          beside?.marks?.some((mark) => !carriesMark(child, mark))
+        );
       if (
         wholeMark ||
+        besideAnotherMark ||
         wholeTaskText ||
         index === 0 ||
         index === children.length - 1 ||
