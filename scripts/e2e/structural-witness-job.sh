@@ -181,7 +181,7 @@ grep_rows=""
 grep_given=0
 dry_run=0
 
-usage() {
+structural_witness_usage() {
   cat << 'USAGE'
 usage: scripts/e2e/structural-witness-job.sh --commit <40 hex> [--base <40 hex>]
          --image <ref>@sha256:<64 hex> --namespace <namespace> --kubeconfig <path>
@@ -225,20 +225,20 @@ harness could not run and nothing is proved; 3 a Job reached no verdict inside i
 USAGE
 }
 
-refuse() {
+structural_witness_refuse() {
   echo "structural-witness-job: $*" >&2
   echo >&2
-  usage >&2
+  structural_witness_usage >&2
   exit 2
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry_run=1; shift; continue ;;
-    -h | --help) usage; exit 0 ;;
+    -h | --help) structural_witness_usage; exit 0 ;;
     --*=*) option=${1%%=*}; value=${1#*=}; shift ;;
-    --*) [ $# -ge 2 ] || refuse "$1 takes a value"; option=$1; value=$2; shift 2 ;;
-    *) refuse "unknown argument $1" ;;
+    --*) [ $# -ge 2 ] || structural_witness_refuse "$1 takes a value"; option=$1; value=$2; shift 2 ;;
+    *) structural_witness_refuse "unknown argument $1" ;;
   esac
   case "$option" in
     --commit) commit=$value ;;
@@ -262,7 +262,7 @@ while [ $# -gt 0 ]; do
     --shards-two) shards_two=$value ;;
     --sides) sides=$value ;;
     --grep) grep_rows=$value; grep_given=1 ;;
-    *) refuse "unknown option $option" ;;
+    *) structural_witness_refuse "unknown option $option" ;;
   esac
 done
 
@@ -271,54 +271,55 @@ done
 # and not a Job that the scheduler never places or that builds for an hour and then fails.
 # ---------------------------------------------------------------------------------------------
 sha_shape='^[0-9a-f]{40}$'
-[ -n "$commit" ] || refuse "no --commit: name the commit to build and run, as 40 lowercase hex digits"
-[[ $commit =~ $sha_shape ]] || refuse "--commit $commit is not 40 lowercase hex digits"
+[ -n "$commit" ] || structural_witness_refuse "no --commit: name the commit to build and run, as 40 lowercase hex digits"
+[[ $commit =~ $sha_shape ]] || structural_witness_refuse "--commit $commit is not 40 lowercase hex digits"
 if [ -n "$base" ]; then
-  [[ $base =~ $sha_shape ]] || refuse "--base $base is not 40 lowercase hex digits"
-  [ "$base" != "$commit" ] || refuse "--base equals --commit: a commit compared with itself is no negative control"
+  [[ $base =~ $sha_shape ]] || structural_witness_refuse "--base $base is not 40 lowercase hex digits"
+  [ "$base" != "$commit" ] || structural_witness_refuse "--base equals --commit: a commit compared with itself is no negative control"
 fi
 # A digest and nothing else: a tag is mutable, and a run on an image nobody can name again proves
 # nothing (docs/kubernetes.md, "Pin by digest").
 digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
-[ -n "$image" ] || refuse "no --image: name the image the Jobs run, by digest"
-[[ $image =~ $digest_shape ]] || refuse "the image $image is not a digest reference <ref>@sha256:<64 hex>"
+[ -n "$image" ] || structural_witness_refuse "no --image: name the image the Jobs run, by digest"
+[[ $image =~ $digest_shape ]] || structural_witness_refuse "the image $image is not a digest reference <ref>@sha256:<64 hex>"
 kubernetes_name='^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
-[ -n "$namespace" ] || refuse "no --namespace: name the namespace the Jobs run in"
-[[ $namespace =~ $kubernetes_name ]] || refuse "the namespace $namespace is no Kubernetes name"
-[ -n "$kubeconfig" ] || refuse "no --kubeconfig: name the kubeconfig of the API server that admits the Jobs"
+[ -n "$namespace" ] || structural_witness_refuse "no --namespace: name the namespace the Jobs run in"
+[[ $namespace =~ $kubernetes_name ]] || structural_witness_refuse "the namespace $namespace is no Kubernetes name"
+[ -n "$kubeconfig" ] || structural_witness_refuse "no --kubeconfig: name the kubeconfig of the API server that admits the Jobs"
 if [ ! -f "$kubeconfig" ] || [ ! -r "$kubeconfig" ]; then
-  refuse "the kubeconfig $kubeconfig is no readable file"
+  structural_witness_refuse "the kubeconfig $kubeconfig is no readable file"
 fi
-[ -n "$results" ] || refuse "no --results: name gs://<bucket>/<prefix>, where the Jobs upload their results"
+[ -n "$results" ] || structural_witness_refuse "no --results: name gs://<bucket>/<prefix>, where the Jobs upload their results"
 results=${results%/}
 [[ $results =~ ^gs://([a-z0-9][-a-z0-9_.]{1,220}[a-z0-9])/(.+)$ ]] ||
-  refuse "--results $results is not gs://<bucket>/<prefix>"
-bucket=${BASH_REMATCH[1]}
-results_prefix=${BASH_REMATCH[2]}
+  structural_witness_refuse "--results $results is not gs://<bucket>/<prefix>"
+bucket=${results#gs://}
+bucket=${bucket%%/*}
+results_prefix=${results#gs://"$bucket"/}
 [[ $results_prefix =~ ^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$ ]] ||
-  refuse "the prefix $results_prefix of --results holds a character other than letters, digits, -, _, . and /"
+  structural_witness_refuse "the prefix $results_prefix of --results holds a character other than letters, digits, -, _, . and /"
 case "/$results_prefix/" in
-  */./* | */../*) refuse "the prefix $results_prefix of --results holds a . or .. segment" ;;
+  */./* | */../*) structural_witness_refuse "the prefix $results_prefix of --results holds a . or .. segment" ;;
 esac
-[ -n "$node_selector" ] || refuse "no --node-selector: the namespace's admission requires the deployment's compute class"
-[ -n "$out" ] || refuse "no --out: name the directory the results are downloaded to"
-[[ $runtime_class =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || refuse "--runtime-class $runtime_class is no Kubernetes name"
+[ -n "$node_selector" ] || structural_witness_refuse "no --node-selector: the namespace's admission requires the deployment's compute class"
+[ -n "$out" ] || structural_witness_refuse "no --out: name the directory the results are downloaded to"
+[[ $runtime_class =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || structural_witness_refuse "--runtime-class $runtime_class is no Kubernetes name"
 if [ -n "$managed_by" ]; then
   if ! [[ $managed_by =~ ^[A-Za-z0-9]([-A-Za-z0-9_./]*[A-Za-z0-9])?$ ]] || [ "${#managed_by}" -gt 63 ]; then
-    refuse "--managed-by $managed_by is no controller name of at most 63 characters"
+    structural_witness_refuse "--managed-by $managed_by is no controller name of at most 63 characters"
   fi
 fi
 cpu_shape='^([0-9]+(\.[0-9]+)?|[0-9]+m)$'
-[[ $cpu =~ $cpu_shape ]] || refuse "--cpu $cpu is no CPU quantity"
-[[ $cpu_limit =~ $cpu_shape ]] || refuse "--cpu-limit $cpu_limit is no CPU quantity"
-[[ $memory =~ ^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$ ]] || refuse "--memory $memory is no quantity"
-[[ $deadline =~ ^[1-9][0-9]*$ ]] || refuse "--deadline $deadline is no whole number of seconds"
-[ "$deadline" -le 43200 ] || refuse "--deadline $deadline is over 43200, the longest docs/kubernetes.md allows a workload"
-[[ $queue_wait =~ ^[1-9][0-9]*$ ]] || refuse "--queue-wait $queue_wait is no whole number of seconds"
-[ "$queue_wait" -le 43200 ] || refuse "--queue-wait $queue_wait is over 43200"
+[[ $cpu =~ $cpu_shape ]] || structural_witness_refuse "--cpu $cpu is no CPU quantity"
+[[ $cpu_limit =~ $cpu_shape ]] || structural_witness_refuse "--cpu-limit $cpu_limit is no CPU quantity"
+[[ $memory =~ ^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$ ]] || structural_witness_refuse "--memory $memory is no quantity"
+[[ $deadline =~ ^[1-9][0-9]*$ ]] || structural_witness_refuse "--deadline $deadline is no whole number of seconds"
+[ "$deadline" -le 43200 ] || structural_witness_refuse "--deadline $deadline is over 43200, the longest docs/kubernetes.md allows a workload"
+[[ $queue_wait =~ ^[1-9][0-9]*$ ]] || structural_witness_refuse "--queue-wait $queue_wait is no whole number of seconds"
+[ "$queue_wait" -le 43200 ] || structural_witness_refuse "--queue-wait $queue_wait is over 43200"
 for shards in "$shards_one" "$shards_two"; do
   if ! [[ $shards =~ ^[1-9][0-9]*$ ]] || [ "$shards" -gt 64 ]; then
-    refuse "a shard count, $shards, is no whole number from 1 to 64"
+    structural_witness_refuse "a shard count, $shards, is no whole number from 1 to 64"
   fi
 done
 run_head=0
@@ -328,19 +329,19 @@ for side in "${side_list[@]}"; do
   case "$side" in
     head) run_head=1 ;;
     base) run_base=1 ;;
-    *) refuse "--sides names $side; a side is head or base" ;;
+    *) structural_witness_refuse "--sides names $side; a side is head or base" ;;
   esac
 done
-[ $((run_head + run_base)) -gt 0 ] || refuse "--sides names no side"
+[ $((run_head + run_base)) -gt 0 ] || structural_witness_refuse "--sides names no side"
 if [ "$grep_given" -eq 1 ]; then
-  [ -n "$grep_rows" ] || refuse "--grep is empty; leave it out to run every row"
-  [[ ! $grep_rows =~ [[:cntrl:]] ]] || refuse "--grep holds a control character"
+  [ -n "$grep_rows" ] || structural_witness_refuse "--grep is empty; leave it out to run every row"
+  [[ ! $grep_rows =~ [[:cntrl:]] ]] || structural_witness_refuse "--grep holds a control character"
 fi
 
-# map_add <JSON object> <key> <value>: the object with one more member.
-map_add() { jq -c --arg k "$2" --arg v "$3" '. + {($k): $v}' <<< "$1"; }
+# structural_witness_map_add <JSON object> <key> <value>: the object with one more member.
+structural_witness_map_add() { jq -c --arg k "$2" --arg v "$3" '. + {($k): $v}' <<< "$1"; }
 
-command -v jq > /dev/null 2>&1 || refuse "no jq on PATH: the manifests, the verdict and summary.json are written with it"
+command -v jq > /dev/null 2>&1 || structural_witness_refuse "no jq on PATH: the manifests, the verdict and summary.json are written with it"
 
 # The compute class, as the nodeSelector map. Each pair is checked rather than pasted.
 qualified='^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'
@@ -348,12 +349,12 @@ label_value='^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$'
 selector_json='{}'
 IFS=, read -r -a selector_pairs <<< "$node_selector"
 for pair in "${selector_pairs[@]}"; do
-  [[ $pair == *=* ]] || refuse "the node selector entry $pair is no key=value pair"
-  [[ ${pair%%=*} =~ $qualified ]] || refuse "the node selector key ${pair%%=*} is no label key"
-  [[ ${pair#*=} =~ $label_value ]] || refuse "the node selector value ${pair#*=} is no label value"
-  selector_json=$(map_add "$selector_json" "${pair%%=*}" "${pair#*=}")
+  [[ $pair == *=* ]] || structural_witness_refuse "the node selector entry $pair is no key=value pair"
+  [[ ${pair%%=*} =~ $qualified ]] || structural_witness_refuse "the node selector key ${pair%%=*} is no label key"
+  [[ ${pair#*=} =~ $label_value ]] || structural_witness_refuse "the node selector value ${pair#*=} is no label value"
+  selector_json=$(structural_witness_map_add "$selector_json" "${pair%%=*}" "${pair#*=}")
 done
-[ "$selector_json" != '{}' ] || refuse "the node selector named no pair"
+[ "$selector_json" != '{}' ] || structural_witness_refuse "the node selector named no pair"
 
 # The labels and annotations, each on the Job and on its pod template. A key given twice is refused:
 # which of the two the manifest kept would be a guess.
@@ -361,30 +362,30 @@ labels_json='{}'
 annotations_json='{}'
 declare -A seen=()
 for pair in "${labels[@]}"; do
-  [[ $pair == *=* ]] || refuse "the label $pair is no key=value pair"
+  [[ $pair == *=* ]] || structural_witness_refuse "the label $pair is no key=value pair"
   key=${pair%%=*}
-  [[ $key =~ $qualified ]] || refuse "the label key $key is no label key"
+  [[ $key =~ $qualified ]] || structural_witness_refuse "the label key $key is no label key"
   if [ "$key" = "$run_label_key" ] || [ "$key" = "$part_label_key" ]; then
-    refuse "the label $key is this driver's own"
+    structural_witness_refuse "the label $key is this driver's own"
   fi
   if ! [[ ${pair#*=} =~ $label_value ]] || [ "${#pair}" -gt $((${#key} + 64)) ]; then
-    refuse "the label value of $key is no label value: at most 63 letters, digits, -, _ and ."
+    structural_witness_refuse "the label value of $key is no label value: at most 63 letters, digits, -, _ and ."
   fi
-  [ -z "${seen["label:$key"]:-}" ] || refuse "the label $key is given twice"
+  [ -z "${seen["label:$key"]:-}" ] || structural_witness_refuse "the label $key is given twice"
   seen["label:$key"]=1
-  labels_json=$(map_add "$labels_json" "$key" "${pair#*=}")
+  labels_json=$(structural_witness_map_add "$labels_json" "$key" "${pair#*=}")
 done
 for pair in "${annotations[@]}"; do
-  [[ $pair == *=* ]] || refuse "the annotation $pair is no key=value pair"
+  [[ $pair == *=* ]] || structural_witness_refuse "the annotation $pair is no key=value pair"
   key=${pair%%=*}
-  [[ $key =~ $qualified ]] || refuse "the annotation key $key is no annotation key"
-  [ -z "${seen["annotation:$key"]:-}" ] || refuse "the annotation $key is given twice"
+  [[ $key =~ $qualified ]] || structural_witness_refuse "the annotation key $key is no annotation key"
+  [ -z "${seen["annotation:$key"]:-}" ] || structural_witness_refuse "the annotation $key is given twice"
   seen["annotation:$key"]=1
-  annotations_json=$(map_add "$annotations_json" "$key" "${pair#*=}")
+  annotations_json=$(structural_witness_map_add "$annotations_json" "$key" "${pair#*=}")
 done
 
 for tool in kubectl git gcloud bun tar sha256sum setsid; do
-  command -v "$tool" > /dev/null 2>&1 || refuse "no $tool on PATH"
+  command -v "$tool" > /dev/null 2>&1 || structural_witness_refuse "no $tool on PATH"
 done
 
 # ---------------------------------------------------------------------------------------------
@@ -392,34 +393,36 @@ done
 # ---------------------------------------------------------------------------------------------
 self=$(readlink -f -- "${BASH_SOURCE[0]}")
 repo_root=$(git -C "$(dirname -- "$self")" rev-parse --show-toplevel 2> /dev/null) ||
-  refuse "$self is in no git checkout, so no commit holds the bytes that run"
+  structural_witness_refuse "$self is in no git checkout, so no commit holds the bytes that run"
 driver_path=$(realpath --relative-to="$repo_root" -- "$self")
-driver_commit=$(git -C "$repo_root" rev-parse --verify --quiet HEAD) || refuse "the checkout $repo_root has no HEAD commit"
+driver_commit=$(git -C "$repo_root" rev-parse --verify --quiet HEAD) || structural_witness_refuse "the checkout $repo_root has no HEAD commit"
 driver_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$driver_commit:$driver_path") ||
-  refuse "$driver_path is not committed at HEAD ($driver_commit): a run of a driver that no commit holds proves nothing; commit it and run it from that checkout"
+  structural_witness_refuse "$driver_path is not committed at HEAD ($driver_commit): a run of a driver that no commit holds proves nothing; commit it and run it from that checkout"
 driver_hash=$(git -C "$repo_root" hash-object -- "$self")
 [ "$driver_hash" = "$driver_blob" ] ||
-  refuse "the file that runs, $self, hashes to $driver_hash, not to its blob $driver_blob at HEAD ($driver_commit): run it unchanged from the commit that holds it"
+  structural_witness_refuse "the file that runs, $self, hashes to $driver_hash, not to its blob $driver_blob at HEAD ($driver_commit): run it unchanged from the commit that holds it"
 origin=$(git -C "$repo_root" remote get-url origin 2> /dev/null) ||
-  refuse "the checkout $repo_root has no remote origin, so the repository the Jobs clone is unknown"
+  structural_witness_refuse "the checkout $repo_root has no remote origin, so the repository the Jobs clone is unknown"
 repository=${origin%/}
 repository=${repository%.git}
 [[ $repository =~ ^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]] ||
-  refuse "the checkout's origin $origin is no GitHub repository, which the Jobs clone the commit from"
-repository=${BASH_REMATCH[2]}
+  structural_witness_refuse "the checkout's origin $origin is no GitHub repository, which the Jobs clone the commit from"
+repository=${repository#https://github.com/}
+repository=${repository#git@github.com:}
+repository=${repository#ssh://git@github.com/}
 repository_url=https://github.com/$repository.git
 
 out=$(realpath -m -- "$out")
 case "$out/" in
-  "$repo_root"/*) refuse "--out $out is inside the checkout $repo_root, whose jj working copy would take the results into a commit" ;;
+  "$repo_root"/*) structural_witness_refuse "--out $out is inside the checkout $repo_root, whose jj working copy would take the results into a commit" ;;
 esac
 if [ -e "$out" ]; then
-  [ -d "$out" ] || refuse "--out $out is not a directory"
-  [ -z "$(ls -A -- "$out")" ] || refuse "--out $out is not empty; name a directory of this run's own"
+  [ -d "$out" ] || structural_witness_refuse "--out $out is not a directory"
+  [ -z "$(ls -A -- "$out")" ] || structural_witness_refuse "--out $out is not empty; name a directory of this run's own"
 fi
 
 compare_script=packages/dispatch/e2e/witness/compare-controls.ts
-[ -f "$repo_root/$compare_script" ] || refuse "this checkout has no $compare_script, which compares the two sides' controls"
+[ -f "$repo_root/$compare_script" ] || structural_witness_refuse "this checkout has no $compare_script, which compares the two sides' controls"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/structural-witness-job.XXXXXX")
 # Outside the checkout on purpose, as --out is.
@@ -427,7 +430,7 @@ run_id=""
 created_any=0
 
 # shellcheck disable=SC2317,SC2329 # the EXIT trap below is what runs it
-cleanup() {
+structural_witness_cleanup() {
   status=$?
   trap - EXIT INT TERM HUP
   trap '' INT TERM HUP                        # this shell ignores any further stop
@@ -435,20 +438,20 @@ cleanup() {
   # Each kubectl runs under `setsid -w`, in a session of its own, out of this group: kubectl dies of
   # a SIGTERM it inherited ignored, and its waits catch SIGINT and SIGHUP too.
   if [ "$created_any" -eq 1 ]; then
-    echo "== cleanup: deleting the Jobs of run $run_id ($run_label_key=$run_id)"
-    setsid -w kubectl --kubeconfig "$kubeconfig" -n "$namespace" delete jobs -l "$run_label_key=$run_id" \
+    echo "== cleanup: deleting the Jobs of run $run_id ($run_selector)"
+    setsid -w kubectl --kubeconfig "$kubeconfig" -n "$namespace" delete jobs -l "$run_selector" \
       --ignore-not-found --timeout=300s ||
       {
-        echo "cleanup: the delete failed; list and delete them with kubectl -n <namespace> delete jobs -l $run_label_key=$run_id"
+        echo "cleanup: the delete failed; list and delete them with kubectl -n <namespace> delete jobs -l $run_selector"
         [ "$status" -ne 0 ] || status=2
       }
-    setsid -w kubectl --kubeconfig "$kubeconfig" -n "$namespace" get jobs -l "$run_label_key=$run_id"
+    setsid -w kubectl --kubeconfig "$kubeconfig" -n "$namespace" get jobs -l "$run_selector"
   fi
   rm -rf -- "$work"
   echo "structural-witness-job: exit $status"
   exit "$status"
 }
-trap cleanup EXIT
+trap structural_witness_cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
@@ -459,7 +462,7 @@ compare_rc=0
 (cd "$repo_root" && bun "$compare_script") > "$work/compare-usage" 2>&1 || compare_rc=$?
 if [ "$compare_rc" -ne 2 ] || ! grep -q '^usage: bun e2e/witness/compare-controls.ts' "$work/compare-usage"; then
   cat "$work/compare-usage" >&2
-  refuse "bun $compare_script does not load in $repo_root (exit $compare_rc); run bun install there first"
+  structural_witness_refuse "bun $compare_script does not load in $repo_root (exit $compare_rc); run bun install there first"
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -467,7 +470,7 @@ fi
 # this file's own bytes, so the blob above pins it too.
 # ---------------------------------------------------------------------------------------------
 IFS= read -r -d '' job_script << 'IN_JOB_SCRIPT' || true
-# shellcheck shell=bash disable=SC2317 # the EXIT trap runs finish, and step runs the functions it names
+# shellcheck shell=bash disable=SC2317 # the EXIT trap runs structural_witness_finish, and structural_witness_step runs the functions it names
 # The script each Job of scripts/e2e/structural-witness-job.sh runs, written into the Job's command
 # by that driver, whose header says what the run proves. It clones the commit, builds it and, on the
 # base side, the merge base's server and dashboard, lists the rows of its witness file, runs the
@@ -492,14 +495,14 @@ export PLAYWRIGHT_BROWSERS_PATH="$W/ms-playwright" DISPATCH_E2E_PG_BIN=/usr/lib/
 # names; and CI would give each row a retry, which turns a failed row into a flaky pass.
 unset DATABASE_URL DISPATCH_TEST_DATABASE_URL CI
 
-token() {
+structural_witness_token() {
   curl -fsS -H 'Metadata-Flavor: Google' \
     http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token |
     jq -er .access_token
 }
-upload() { # upload <file>: the file as the results object, with the pod's own Google identity
+structural_witness_upload() { # structural_witness_upload <file>: the file as the results object, with the pod's own Google identity
   local tok name
-  tok=$(token) || return 1
+  tok=$(structural_witness_token) || return 1
   name=$(printf '%s' "$SWJ_OBJECT" | jq -sRr @uri)
   curl -fsS -X POST -H @/dev/fd/3 -H 'Content-Type: application/octet-stream' --data-binary @"$1" \
     "https://storage.googleapis.com/upload/storage/v1/b/$SWJ_BUCKET/o?uploadType=media&name=$name" \
@@ -507,21 +510,21 @@ upload() { # upload <file>: the file as the results object, with the pod's own G
 }
 # tar exits 1 when a file grew while it read it, as a running step's log does; the archive is
 # still whole, and that log is taken whole by a later checkpoint.
-checkpoint() {
+structural_witness_checkpoint() {
   local rc=0
   tar -C "$OUT" --warning=no-file-changed -czf "$W/results.tgz" . || rc=$?
-  [ "$rc" -le 1 ] && upload "$W/results.tgz"
+  [ "$rc" -le 1 ] && structural_witness_upload "$W/results.tgz"
 }
-finish() {
+structural_witness_finish() {
   local rc=$?
   trap - EXIT
   printf '%s\n' "$rc" > "$OUT/exit-status"
   date -u +%FT%TZ > "$OUT/ended-at"
-  checkpoint || { echo 'the results upload failed' >&2; rc=97; }
+  structural_witness_checkpoint || { echo 'the results upload failed' >&2; rc=97; }
   echo "JOB-END rc=$rc"
   exit "$rc"
 }
-trap finish EXIT
+trap structural_witness_finish EXIT
 # bash is the container's first process, which ignores a signal it sets no trap for.
 trap 'exit 143' TERM
 date -u +%FT%TZ > "$OUT/started-at"
@@ -530,16 +533,16 @@ sha256sum "$W/job.sh" | cut -d ' ' -f 1 > "$OUT/job-script.sha256"
 printf '%s\n' "commit=$SWJ_COMMIT" "base=$SWJ_BASE" "side=$SWJ_SIDE" "processes=$SWJ_PROCESSES" \
   "shard=$SWJ_SHARD/$SWJ_SHARDS" "grep=$SWJ_GREP" > "$OUT/job.env"
 
-step() { # step <name> <command...>: its own log, its status in statuses, then a checkpoint
+structural_witness_step() { # structural_witness_step <name> <command...>: its own log, its status in statuses, then a checkpoint
   local name=$1 rc=0
   shift
   "$@" > "$OUT/$name.log" 2>&1 || rc=$?
   printf '%s=%s\n' "$name" "$rc" | tee -a "$OUT/statuses"
   [ "$rc" -eq 0 ] || tail -n 40 "$OUT/$name.log"
-  checkpoint || echo "the checkpoint after $name failed" >&2
+  structural_witness_checkpoint || echo "the checkpoint after $name failed" >&2
   return "$rc"
 }
-clone_at() { # clone_at <dir> <commit> <record>: that commit alone, its blobs read at checkout
+structural_witness_clone_at() { # structural_witness_clone_at <dir> <commit> <record>: that commit alone, its blobs read at checkout
   git init -q "$1" &&
     git -C "$1" remote add origin "$SWJ_REPOSITORY_URL" &&
     git -C "$1" fetch -q --filter=blob:none --depth 1 origin "$2" &&
@@ -551,38 +554,38 @@ clone_at() { # clone_at <dir> <commit> <record>: that commit alone, its blobs re
 # the merge base an ancestor of it and the release floor's tag an ancestor of the merge base,
 # fetched without trees; and every file of the merge base, which `git archive` reads, from a
 # checkout of the merge base of its own lent to the first as an alternate object store.
-base_history() {
+structural_witness_base_history() {
   git -C "$SRC" fetch -q --filter=tree:0 --unshallow origin "$SWJ_COMMIT" &&
     git -C "$SRC" fetch -q --filter=tree:0 origin '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
 }
-base_objects() {
-  clone_at "$BASE_SRC" "$SWJ_BASE" base-cloned-commit &&
+structural_witness_base_objects() {
+  structural_witness_clone_at "$BASE_SRC" "$SWJ_BASE" base-cloned-commit &&
     printf '%s\n' "$BASE_SRC/.git/objects" >> "$SRC/.git/objects/info/alternates"
 }
-base_build() {
+structural_witness_base_build() {
   (cd "$SRC" && packages/envoy/scripts/build-dispatch-build.sh --commit "$SWJ_BASE" --out "$BASE_BUILD") &&
     cp "$BASE_BUILD/COMMIT" "$OUT/base-build-commit"
 }
-keep_results() { # keep_results <label> <output directory, from packages/dispatch>: its records
+structural_witness_keep_results() { # structural_witness_keep_results <label> <output directory, from packages/dispatch>: its records
   mkdir -p "$OUT/results/$1"
   [ -d "$SRC/packages/dispatch/$2" ] || return 0
   (cd "$SRC/packages/dispatch" &&
     find "$2" -name '*.json' -not -path '*/attachments/*' -exec cp --parents -t "$OUT/results/$1" {} +) || true
 }
 
-step checkout clone_at "$SRC" "$SWJ_COMMIT" cloned-commit || exit 2
+structural_witness_step checkout structural_witness_clone_at "$SRC" "$SWJ_COMMIT" cloned-commit || exit 2
 cd "$SRC" || exit 2
-step install bun install --frozen-lockfile || exit 2
+structural_witness_step install bun install --frozen-lockfile || exit 2
 cd "$SRC/packages/dispatch" || exit 2
-step build-contracts bun run build:contracts || exit 2
-step build-web env DISPATCH_BUILD="$SWJ_COMMIT" bun run build:web || exit 2
+structural_witness_step build-contracts bun run build:contracts || exit 2
+structural_witness_step build-web env DISPATCH_BUILD="$SWJ_COMMIT" bun run build:web || exit 2
 if [ "$SWJ_SIDE" = base ]; then
-  step base-history base_history || exit 2
-  step base-objects base_objects || exit 2
-  step base-build base_build || exit 2
+  structural_witness_step base-history structural_witness_base_history || exit 2
+  structural_witness_step base-objects structural_witness_base_objects || exit 2
+  structural_witness_step base-build structural_witness_base_build || exit 2
 fi
-step browsers bunx playwright install chromium || exit 2
-step playwright-version bunx playwright --version || exit 2
+structural_witness_step browsers bunx playwright install chromium || exit 2
+structural_witness_step playwright-version bunx playwright --version || exit 2
 
 # The README's environment for each side and process count.
 count=one
@@ -604,15 +607,15 @@ grep_args=()
 [ -z "$SWJ_GREP" ] || grep_args=(--grep "$SWJ_GREP")
 
 # Every row of the file under this environment, unsharded, which the driver sums the shards against.
-step rows env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/rows.json" bunx playwright test \
+structural_witness_step rows env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/rows.json" bunx playwright test \
   --config e2e/playwright.config.ts --project=chromium --list --reporter=json "$spec" "${grep_args[@]}"
 
 # The observer and store-gate controls first; no witness is collected when either fails.
-step controls env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/controls-report.json" bunx playwright test \
+structural_witness_step controls env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/controls-report.json" bunx playwright test \
   --config=e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list,json \
   --output="e2e/test-results/witness-controls/$count" "$spec" --grep 'witness control:(observer|store-gate)'
 controls=$?
-keep_results controls "e2e/test-results/witness-controls/$count"
+structural_witness_keep_results controls "e2e/test-results/witness-controls/$count"
 if [ "$controls" -ne 0 ]; then
   echo 'a control failed, so no witness is collected'
   exit 1
@@ -633,15 +636,15 @@ while kill -0 "$runner" 2> /dev/null; do
   sleep 10 &
   wait "$!"
   if [ $((SECONDS - kept)) -ge 300 ]; then
-    keep_results collect "$collected"
-    checkpoint || echo 'a checkpoint failed' >&2
+    structural_witness_keep_results collect "$collected"
+    structural_witness_checkpoint || echo 'a checkpoint failed' >&2
     kept=$SECONDS
   fi
 done
 wait "$runner"
 collect=$(cat "$OUT/collect.rc" 2> /dev/null || echo missing)
 printf 'collect=%s\n' "$collect" | tee -a "$OUT/statuses"
-keep_results collect "$collected"
+structural_witness_keep_results collect "$collected"
 [ "$collect" = 0 ] || exit 1
 exit 0
 IN_JOB_SCRIPT
@@ -654,7 +657,7 @@ mkdir -p /work
 printf "%s" "$1" > /work/job.sh
 exec /bin/bash /work/job.sh'
 printf '%s' "$job_script" > "$work/job.sh"
-bash -n "$work/job.sh" || refuse "the in-Job script IN_JOB_SCRIPT is not valid bash"
+bash -n "$work/job.sh" || structural_witness_refuse "the in-Job script IN_JOB_SCRIPT is not valid bash"
 job_script_sha256=$(sha256sum "$work/job.sh" | cut -d ' ' -f 1)
 
 # ---------------------------------------------------------------------------------------------
@@ -664,23 +667,24 @@ history=$work/history
 git init -q "$history"
 git -C "$history" remote add origin "$repository_url"
 default_ref=$(git -C "$history" ls-remote --symref origin HEAD | awk '$1 == "ref:" { print $2; exit }') ||
-  refuse "git ls-remote --symref $repository_url HEAD failed, so the default branch is unknown"
-[[ $default_ref == refs/heads/* ]] || refuse "$repository_url names no default branch (ls-remote --symref HEAD gave [$default_ref])"
+  structural_witness_refuse "git ls-remote --symref $repository_url HEAD failed, so the default branch is unknown"
+[[ $default_ref == refs/heads/* ]] || structural_witness_refuse "$repository_url names no default branch (ls-remote --symref HEAD gave [$default_ref])"
 git -C "$history" fetch -q --filter=tree:0 origin "$commit" "+$default_ref:refs/remotes/origin/default" ||
-  refuse "the fetch of $commit and $default_ref from $repository_url failed: is $commit a commit of $repository?"
+  structural_witness_refuse "the fetch of $commit and $default_ref from $repository_url failed: is $commit a commit of $repository?"
 if [ -n "$base" ]; then
   base_from="--base"
   git -C "$history" merge-base --is-ancestor "$base" "$commit" 2> /dev/null ||
-    refuse "--base $base is no ancestor of $commit in $repository; build-dispatch-build.sh builds only an ancestor of the checkout it runs from"
+    structural_witness_refuse "--base $base is no ancestor of $commit in $repository; build-dispatch-build.sh builds only an ancestor of the checkout it runs from"
 else
   base_from="git merge-base $commit $default_ref"
   base=$(git -C "$history" merge-base "$commit" refs/remotes/origin/default) ||
-    refuse "$commit and $default_ref have no merge base"
+    structural_witness_refuse "$commit and $default_ref have no merge base"
   [ "$base" != "$commit" ] ||
-    refuse "the merge base of $commit and $default_ref is $commit itself: the commit is already in the default branch's history, as a serving commit after a merge is, so it has no merge base to compare with; name the merge base of its pull request with --base"
+    structural_witness_refuse "the merge base of $commit and $default_ref is $commit itself: the commit is already in the default branch's history, as a serving commit after a merge is, so it has no merge base to compare with; name the merge base of its pull request with --base"
 fi
 
 run_id=$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+run_selector="structural-witness-run=$run_id"
 parts=()
 declare -A part_shards=()
 for side in head base; do
@@ -696,10 +700,10 @@ for side in head base; do
   done
 done
 
-# render_manifest <part> <file>: the Job of one shard, as JSON. Every field is one of the rules of
-# docs/kubernetes.md, "Running a workload in the cluster from a role", or one the namespace's
-# admission requires.
-render_manifest() {
+# structural_witness_render_manifest <part> <file>: the Job of one shard, as JSON. Every field is
+# one of the rules of docs/kubernetes.md, "Running a workload in the cluster from a role", or one
+# the namespace's admission requires.
+structural_witness_render_manifest() {
   local part=$1 side processes shard
   IFS=- read -r side processes shard <<< "$part"
   jq -n \
@@ -768,7 +772,7 @@ render_manifest() {
       }' > "$2"
 }
 
-kc() { kubectl --kubeconfig "$kubeconfig" -n "$namespace" "$@"; }
+structural_witness_kc() { kubectl --kubeconfig "$kubeconfig" -n "$namespace" "$@"; }
 
 check_run=true
 not_check_run=()
@@ -797,7 +801,7 @@ echo "check run:     $check_run${not_check_run[*]:+ (${not_check_run[*]})}"
 manifests=$work/manifests
 mkdir -p "$manifests"
 for part in "${parts[@]}"; do
-  render_manifest "$part" "$manifests/$part.json"
+  structural_witness_render_manifest "$part" "$manifests/$part.json"
 done
 
 if [ "$dry_run" -eq 1 ]; then
@@ -808,7 +812,7 @@ if [ "$dry_run" -eq 1 ]; then
   # A server dry run runs the namespace's own admission and creates nothing.
   for part in "${parts[@]}"; do
     echo "== kubectl -n $namespace create --dry-run=server -f <the manifest of $part>"
-    kc create --dry-run=server -o name -f "$manifests/$part.json" || {
+    structural_witness_kc create --dry-run=server -o name -f "$manifests/$part.json" || {
       echo "structural-witness-job: the namespace's admission refused the manifest of $part" >&2
       exit 2
     }
@@ -824,12 +828,12 @@ cp "$manifests"/*.json "$out/manifests/"
 # ---------------------------------------------------------------------------------------------
 # The Jobs.
 # ---------------------------------------------------------------------------------------------
-declare -A job_name=() created_at=() started=() outcome=()
+declare -A job_name=() created_at=() started=() part_outcome=()
 echo
-echo "== creating ${#parts[@]} Jobs ($run_label_key=$run_id)"
+echo "== creating ${#parts[@]} Jobs ($run_selector)"
 for part in "${parts[@]}"; do
   created_any=1
-  name=$(kc create -o jsonpath='{.metadata.name}' -f "$manifests/$part.json") || {
+  name=$(structural_witness_kc create -o jsonpath='{.metadata.name}' -f "$manifests/$part.json") || {
     echo "structural-witness-job: the create of $part was refused" >&2
     exit 2
   }
@@ -847,54 +851,54 @@ noted=$(date +%s)
 while [ "$pending" -gt 0 ]; do
   declare -A job_rows=()
   listing_read=0
-  if listing=$(kc get jobs -l "$run_label_key=$run_id" -o json 2> "$work/get.err" |
+  if listing=$(structural_witness_kc get jobs -l "$run_selector" -o json 2> "$work/get.err" |
     jq -r '.items[] | [.metadata.name, (.status.startTime // ""),
       ((.status.active // 0) + (.status.succeeded // 0) + (.status.failed // 0) | tostring),
       ([.status.conditions[]? | select(.status == "True") | "\(.type):\(.reason // "")"] | join(" "))] | join("|")'); then
     listing_read=1
-    while IFS='|' read -r name start count conditions; do
+    while IFS='|' read -r name start count job_conditions; do
       [ -n "$name" ] || continue
-      job_rows[$name]="$start|$count|$conditions"
+      job_rows[$name]="$start|$count|$job_conditions"
     done <<< "$listing"
   else
     echo "  [$(date -u +%FT%TZ)] the Jobs could not be read: $(head -c 300 "$work/get.err")"
   fi
   now=$(date +%s)
   for part in "${parts[@]}"; do
-    [ -z "${outcome[$part]:-}" ] || continue
+    [ -z "${part_outcome[$part]:-}" ] || continue
     name=${job_name[$part]}
     if [ -n "${job_rows[$name]+set}" ]; then
-      IFS='|' read -r start count conditions <<< "${job_rows[$name]}"
-      case " $conditions " in
-        *" Complete:"*) outcome[$part]=Complete ;;
+      IFS='|' read -r start count job_conditions <<< "${job_rows[$name]}"
+      case " $job_conditions " in
+        *" Complete:"*) part_outcome[$part]=Complete ;;
         *" Failed:"*)
-          reason=${conditions#*Failed:}
-          outcome[$part]="Failed:${reason%% *}"
+          failed_reason=${job_conditions#*Failed:}
+          part_outcome[$part]="Failed:${failed_reason%% *}"
           ;;
       esac
       if [ -z "${started[$part]:-}" ]; then
         if [ -n "$start" ]; then
           started[$part]=$(date -d "$start" +%s 2> /dev/null || echo "$now")
-        elif [ "$count" -gt 0 ] || [ -n "${outcome[$part]:-}" ]; then
+        elif [ "$count" -gt 0 ] || [ -n "${part_outcome[$part]:-}" ]; then
           started[$part]=$now
         fi
         [ -z "${started[$part]:-}" ] || echo "  [$(date -u +%FT%TZ)] $part ($name) started"
       fi
     elif [ "$listing_read" -eq 1 ]; then
-      outcome[$part]=gone
+      part_outcome[$part]=gone
     fi
-    if [ -z "${outcome[$part]:-}" ]; then
+    if [ -z "${part_outcome[$part]:-}" ]; then
       if [ -n "${started[$part]:-}" ]; then
         since=${started[$part]}
-        [ "$now" -lt $((since + deadline + margin)) ] || outcome[$part]=no-verdict
+        [ "$now" -lt $((since + deadline + margin)) ] || part_outcome[$part]=no-verdict
       else
         since=${created_at[$part]}
-        [ "$now" -lt $((since + queue_wait)) ] || outcome[$part]=no-start
+        [ "$now" -lt $((since + queue_wait)) ] || part_outcome[$part]=no-start
       fi
     fi
-    if [ -n "${outcome[$part]:-}" ]; then
+    if [ -n "${part_outcome[$part]:-}" ]; then
       pending=$((pending - 1))
-      echo "  [$(date -u +%FT%TZ)] $part ($name): ${outcome[$part]}"
+      echo "  [$(date -u +%FT%TZ)] $part ($name): ${part_outcome[$part]}"
     fi
   done
   unset job_rows
@@ -923,7 +927,8 @@ for part in "${parts[@]}"; do
   fi
 done
 
-# report_of <file>: a Playwright JSON report's counts, errors and failing titles, or null.
+# structural_witness_report_of <file>: a Playwright JSON report's counts, errors and failing
+# titles, or null.
 # shellcheck disable=SC2016 # $path and $specs are jq's own variables
 report_filter='def specs($path):
     ((.specs // [])[] | {title: (($path + [.title]) | map(select(. != "")) | join(" › ")), statuses: [.tests[]?.status]}),
@@ -934,47 +939,47 @@ report_filter='def specs($path):
      errors: [(.errors // [])[] | (.message // tostring) | .[0:2000]],
      unexpected_titles: [$specs[] | select(.statuses | index("unexpected")) | .title],
      flaky_titles: [$specs[] | select(.statuses | index("flaky")) | .title]}'
-report_of() {
+structural_witness_report_of() {
   if [ -s "$1" ]; then jq -c "$report_filter" "$1" 2> /dev/null || echo null; else echo null; fi
 }
-# rows_of <file>: the count of rows a `--list` report holds, or null.
-rows_of() {
+# structural_witness_rows_of <file>: the count of rows a `--list` report holds, or null.
+structural_witness_rows_of() {
   if [ -s "$1" ]; then
     jq '[.. | objects | select(has("specs")) | .specs[]? | .tests[]?] | length' "$1" 2> /dev/null || echo null
   else
     echo null
   fi
 }
-# status_of <dir> <step>: the status the Job recorded for one step, or nothing.
-status_of() { if [ -f "$1/statuses" ]; then sed -n "s/^$2=//p" "$1/statuses" | tail -n 1; fi; }
-read_file() { if [ -f "$1" ]; then tr -d '\n' < "$1"; fi; }
-ran_of() { jq -r 'if . == null then 0 else .expected + .unexpected + .skipped + .flaky end' <<< "$1"; }
-clean_of() { jq -r 'if . != null and .unexpected == 0 and .flaky == 0 and (.errors | length) == 0 then 1 else 0 end' <<< "$1"; }
+# structural_witness_status_of <dir> <step>: the status the Job recorded for one step, or nothing.
+structural_witness_status_of() { if [ -f "$1/statuses" ]; then awk -v key="$2" 'index($0, key "=") == 1 { value = substr($0, length(key) + 2); found = 1 } END { if (found) print value }' "$1/statuses"; fi; }
+structural_witness_read_file() { if [ -f "$1" ]; then tr -d '\n' < "$1"; fi; }
+structural_witness_ran_of() { jq -r 'if . == null then 0 else .expected + .unexpected + .skipped + .flaky end' <<< "$1"; }
+structural_witness_clean_of() { jq -r 'if . != null and .unexpected == 0 and .flaky == 0 and (.errors | length) == 0 then 1 else 0 end' <<< "$1"; }
 
 any_fail=0
 any_cannot=0
 any_late=0
 declare -A collected_part=() listed_part=() ran_part=()
 
-# judge_part <part>: verdict.json of one Job, from its own results.
-judge_part() {
+# structural_witness_judge_part <part>: verdict.json of one Job, from its own results.
+structural_witness_judge_part() {
   local part=$1 dir=$out/jobs/$1 side processes shard state late=0 cannot=0 fail=0 reasons=()
   local cloned base_cloned base_built ran_sha controls collect controls_report collect_report rows ran verdict
   IFS=- read -r side processes shard <<< "$part"
-  state=${outcome[$part]}
+  state=${part_outcome[$part]}
   case "$state" in
     no-start) cannot=1; reasons+=("the Job did not start inside --queue-wait ($queue_wait s)") ;;
     gone) cannot=1; reasons+=("the Job was gone from the namespace before it ended") ;;
   esac
-  controls_report=$(report_of "$dir/controls-report.json")
-  collect_report=$(report_of "$dir/collect-report.json")
-  rows=$(rows_of "$dir/rows.json")
-  cloned=$(read_file "$dir/cloned-commit")
-  base_cloned=$(read_file "$dir/base-cloned-commit")
-  base_built=$(read_file "$dir/base-build-commit")
-  ran_sha=$(read_file "$dir/job-script.sha256")
-  controls=$(status_of "$dir" controls)
-  collect=$(status_of "$dir" collect)
+  controls_report=$(structural_witness_report_of "$dir/controls-report.json")
+  collect_report=$(structural_witness_report_of "$dir/collect-report.json")
+  rows=$(structural_witness_rows_of "$dir/rows.json")
+  cloned=$(structural_witness_read_file "$dir/cloned-commit")
+  base_cloned=$(structural_witness_read_file "$dir/base-cloned-commit")
+  base_built=$(structural_witness_read_file "$dir/base-build-commit")
+  ran_sha=$(structural_witness_read_file "$dir/job-script.sha256")
+  controls=$(structural_witness_status_of "$dir" controls)
+  collect=$(structural_witness_status_of "$dir" collect)
   if [ ! -f "$dir/statuses" ]; then
     case "$state" in
       no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline, and no record of any step") ;;
@@ -988,16 +993,16 @@ judge_part() {
       cannot=1
       reasons+=("the Job recorded no sha256 of the script it ran")
     fi
-    if [ "$(status_of "$dir" checkout)" = 0 ] && [ "$cloned" != "$commit" ]; then
+    if [ "$(structural_witness_status_of "$dir" checkout)" = 0 ] && [ "$cloned" != "$commit" ]; then
       fail=1
       reasons+=("the Job cloned [$cloned], not $commit")
     fi
     if [ "$side" = base ]; then
-      if [ "$(status_of "$dir" base-objects)" = 0 ] && [ "$base_cloned" != "$base" ]; then
+      if [ "$(structural_witness_status_of "$dir" base-objects)" = 0 ] && [ "$base_cloned" != "$base" ]; then
         fail=1
         reasons+=("the Job cloned the merge base [$base_cloned], not $base")
       fi
-      if [ "$(status_of "$dir" base-build)" = 0 ] && [ "$base_built" != "$base" ]; then
+      if [ "$(structural_witness_status_of "$dir" base-build)" = 0 ] && [ "$base_built" != "$base" ]; then
         fail=1
         reasons+=("the Job built the merge base [$base_built], not $base")
       fi
@@ -1009,7 +1014,7 @@ judge_part() {
         no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline: the Job stopped before its controls${stopped:+, at $stopped}") ;;
         *) cannot=1; reasons+=("the Job stopped before its controls${stopped:+, at $stopped}") ;;
       esac
-    elif [ "$controls" != 0 ] || [ "$(clean_of "$controls_report")" != 1 ]; then
+    elif [ "$controls" != 0 ] || [ "$(structural_witness_clean_of "$controls_report")" != 1 ]; then
       if [ "$controls" != 0 ] || [ "$controls_report" != null ]; then
         fail=1
         reasons+=("a control failed (controls=$controls), so the Job collected no witness")
@@ -1027,9 +1032,9 @@ judge_part() {
       reasons+=("the rows wrote no Playwright report (collect=$collect)")
     else
       collected_part[$part]=1
-      ran=$(ran_of "$collect_report")
+      ran=$(structural_witness_ran_of "$collect_report")
       ran_part[$part]=$ran
-      if [ "$collect" != 0 ] || [ "$(clean_of "$collect_report")" != 1 ]; then
+      if [ "$collect" != 0 ] || [ "$(structural_witness_clean_of "$collect_report")" != 1 ]; then
         fail=1
         reasons+=("a row failed (collect=$collect); unexpected_titles and flaky_titles name each")
       fi
@@ -1069,7 +1074,7 @@ judge_part() {
 echo
 echo "== each Job's verdict"
 for part in "${parts[@]}"; do
-  judge_part "$part"
+  structural_witness_judge_part "$part"
 done
 
 # The shards of each side and process count must together run every row the file lists.
@@ -1157,10 +1162,10 @@ if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
   done
 fi
 
-if [ "$any_fail" -eq 1 ]; then verdict=fail; status=1
-elif [ "$any_cannot" -eq 1 ]; then verdict="could not run"; status=2
-elif [ "$any_late" -eq 1 ]; then verdict="no verdict"; status=3
-else verdict=pass; status=0
+if [ "$any_fail" -eq 1 ]; then run_verdict=fail; run_exit=1
+elif [ "$any_cannot" -eq 1 ]; then run_verdict="could not run"; run_exit=2
+elif [ "$any_late" -eq 1 ]; then run_verdict="no verdict"; run_exit=3
+else run_verdict=pass; run_exit=0
 fi
 ended_at=$(date -u +%FT%TZ)
 
@@ -1176,7 +1181,7 @@ jq -n \
   --slurpfile jobs <(for part in "${parts[@]}"; do cat "$out/jobs/$part/verdict.json"; done) \
   --argjson coverage "$(printf '%s\n' "${coverage[@]}" | jq -sc '.')" \
   --argjson comparisons "$(if [ "${#comparisons[@]}" -gt 0 ]; then printf '%s\n' "${comparisons[@]}" | jq -sc '.'; else echo '[]'; fi)" \
-  --arg verdict "$verdict" --argjson exit "$status" \
+  --arg verdict "$run_verdict" --argjson exit "$run_exit" \
   '{check_run: $check_run, not_a_check_run_because: $not_check_run,
     verdict: $verdict, exit: $exit,
     commit: $commit, base: $base, base_from: $base_from,
@@ -1198,8 +1203,8 @@ echo
 echo "======== the verdict"
 echo "summary: $out/summary.json"
 if [ "$check_run" = true ]; then
-  echo "$verdict (a check run)"
+  echo "$run_verdict (a check run)"
 else
-  echo "$verdict (no check run: ${not_check_run[*]})"
+  echo "$run_verdict (no check run: ${not_check_run[*]})"
 fi
-exit "$status"
+exit "$run_exit"
