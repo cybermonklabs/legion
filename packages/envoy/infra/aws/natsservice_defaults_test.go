@@ -195,6 +195,7 @@ func TestNatsServiceWaitsForItsNetworksEgress(t *testing.T) {
 func TestNatsServiceWaitsForTheRulesOfTheGroupItMade(t *testing.T) {
 	args := exampleArgs()
 	args.SecurityGroupId = nil
+	args.IngressCidrBlocks = []string{namedVpcCidr}
 	_, children := runNats(t, args)
 	deps := children["example-nats-service"].RPC.GetDependencies()
 	for _, rule := range []string{"example-nats-sg-ingress-4222", "example-nats-sg-egress"} {
@@ -329,6 +330,7 @@ func TestNatsServiceRefusesANamedNetworkWithoutItsSubnets(t *testing.T) {
 func TestNatsServiceWithoutASecurityGroupMakesItsOwn(t *testing.T) {
 	args := exampleArgs()
 	args.SecurityGroupId = nil
+	args.IngressCidrBlocks = []string{namedVpcCidr}
 	_, children := runNats(t, args)
 	require.Equal(t, map[string]any{
 		"vpcId": "example-vpc", "description": "The NATS task of example-nats", "tags": tags("example-nats"),
@@ -612,6 +614,7 @@ func TestNatsServiceNetworkOutputsFeedAListener(t *testing.T) {
 		listener := minimalListenerArgs()
 		listener.VpcId = n.VpcId
 		listener.SubnetIds = []pulumi.StringInput{n.SubnetIds.Index(pulumi.Int(0)), n.SubnetIds.Index(pulumi.Int(1))}
+		listener.ClientSecurityGroupIds = []pulumi.StringInput{n.SecurityGroupId}
 		listener.ClusterArn = n.ClusterArn
 		listener.CloudMapNamespaceId, listener.CloudMapNamespaceName = n.CloudMapNamespaceId, n.CloudMapNamespaceName
 		listener.NatsUrls = n.InternalUrl.ApplyT(func(url string) []string { return []string{url} }).(pulumi.StringArrayOutput)

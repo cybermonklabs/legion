@@ -7,17 +7,22 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
-// newTaskSecurityGroup registers <name>-sg in vpcId, a task's group, and its rules, each a
-// SecurityGroupRule of its own: <name>-sg-ingress-<port>, TCP on each of ports from vpcCidr alone,
-// and <name>-sg-egress, any traffic to any IPv4 address, which the task needs for its image pulls,
-// its logs and the tailnet. The rules are resources of their own rather than the group's inline
-// blocks, so a component may add a rule to the group, as NatsService's NFS egress does, without
-// the two forms fighting over it. It returns the group's id and its rules: the provider takes the
-// group's own allow-all egress away as it creates the group (pulumi-aws's SecurityGroup, "this
-// resource will delete the default egress rule"), so a task that starts before <name>-sg-egress
-// exists has no egress at all, and a service on a group this made waits for these rules.
-func newTaskSecurityGroup(ctx *pulumi.Context, name, description string, vpcId, vpcCidr pulumi.StringInput, ports []int,
-	tags pulumi.StringMap, child []pulumi.ResourceOption,
+// taskIngressCIDRs retains the private VPC rule only for a network made by this component.
+func taskIngressCIDRs(network taskNetwork, blocks []string) pulumi.StringArray {
+	cidrs := make(pulumi.StringArray, 0, len(blocks)+1)
+	if network.made != nil {
+		cidrs = append(cidrs, network.made.cidr)
+	}
+	for _, block := range blocks {
+		cidrs = append(cidrs, pulumi.String(block))
+	}
+	return cidrs
+}
+
+// newTaskSecurityGroup registers a task group with ingress from the given CIDRs and groups,
+// plus egress for image pulls and service traffic. Each rule is a separate resource.
+func newTaskSecurityGroup(ctx *pulumi.Context, name, description string, vpcId pulumi.StringInput, ports []int,
+	cidrs pulumi.StringArray, groups []pulumi.StringInput, tags pulumi.StringMap, child []pulumi.ResourceOption,
 ) (pulumi.StringOutput, []pulumi.Resource, error) {
 	group, err := ec2.NewSecurityGroup(ctx, name+"-sg", &ec2.SecurityGroupArgs{
 		VpcId:       vpcId,
@@ -27,20 +32,29 @@ func newTaskSecurityGroup(ctx *pulumi.Context, name, description string, vpcId, 
 	if err != nil {
 		return pulumi.StringOutput{}, nil, err
 	}
-	rules := make([]pulumi.Resource, 0, len(ports)+1)
+	rules := make([]pulumi.Resource, 0, len(ports)*(len(groups)+1)+1)
 	for _, port := range ports {
-		ingress, err := ec2.NewSecurityGroupRule(ctx, name+"-sg-ingress-"+strconv.Itoa(port), &ec2.SecurityGroupRuleArgs{
-			Type:            pulumi.String("ingress"),
-			SecurityGroupId: group.ID(),
-			Protocol:        pulumi.String("tcp"),
-			FromPort:        pulumi.Int(port),
-			ToPort:          pulumi.Int(port),
-			CidrBlocks:      pulumi.StringArray{vpcCidr},
-		}, child...)
-		if err != nil {
-			return pulumi.StringOutput{}, nil, err
+		prefix := name + "-sg-ingress-" + strconv.Itoa(port)
+		if len(cidrs) > 0 {
+			ingress, err := ec2.NewSecurityGroupRule(ctx, prefix, &ec2.SecurityGroupRuleArgs{
+				Type: pulumi.String("ingress"), SecurityGroupId: group.ID(), Protocol: pulumi.String("tcp"),
+				FromPort: pulumi.Int(port), ToPort: pulumi.Int(port), CidrBlocks: cidrs,
+			}, child...)
+			if err != nil {
+				return pulumi.StringOutput{}, nil, err
+			}
+			rules = append(rules, ingress)
 		}
-		rules = append(rules, ingress)
+		for i, source := range groups {
+			ingress, err := ec2.NewSecurityGroupRule(ctx, prefix+"-client-"+strconv.Itoa(i), &ec2.SecurityGroupRuleArgs{
+				Type: pulumi.String("ingress"), SecurityGroupId: group.ID(), Protocol: pulumi.String("tcp"),
+				FromPort: pulumi.Int(port), ToPort: pulumi.Int(port), SourceSecurityGroupId: source,
+			}, child...)
+			if err != nil {
+				return pulumi.StringOutput{}, nil, err
+			}
+			rules = append(rules, ingress)
+		}
 	}
 	egress, err := ec2.NewSecurityGroupRule(ctx, name+"-sg-egress", &ec2.SecurityGroupRuleArgs{
 		Type:            pulumi.String("egress"),

@@ -120,6 +120,7 @@ func TestWebhookListenerOnNamedSubnetsWaitsForNoEgress(t *testing.T) {
 func TestWebhookListenerWaitsForTheRulesOfTheGroupItMade(t *testing.T) {
 	args := exampleListenerArgs()
 	args.SecurityGroupId = nil
+	args.IngressCidrBlocks = []string{namedVpcCidr}
 	children, _ := runListenerOK(t, args)
 	deps := children["example-listener-service"].RPC.GetDependencies()
 	for _, rule := range []string{"example-listener-sg-ingress-9020", "example-listener-sg-egress"} {
@@ -147,6 +148,7 @@ func TestWebhookListenerRefusesASecurityGroupWithoutItsSubnets(t *testing.T) {
 func TestWebhookListenerReadsTheVpcOfItsSubnets(t *testing.T) {
 	args := exampleListenerArgs()
 	args.SecurityGroupId = nil
+	args.IngressCidrBlocks = []string{namedVpcCidr}
 	children, _ := runListenerOK(t, args)
 	require.Equal(t, map[string]any{
 		"vpcId": subnetsVpc, "description": "The listener task of example-listener", "tags": tags("example-listener"),
@@ -165,6 +167,7 @@ func TestWebhookListenerTakesANamedVpc(t *testing.T) {
 	args := exampleListenerArgs()
 	args.VpcId = pulumi.String("example-vpc")
 	args.SecurityGroupId, args.CloudMapNamespaceId, args.CloudMapNamespaceName = nil, nil, nil
+	args.IngressCidrBlocks = []string{namedVpcCidr}
 	children, _ := runListenerOK(t, args)
 	require.Equal(t, "example-vpc", inputsOf(t, children, "example-listener-sg")["vpcId"])
 	require.Equal(t, "example-vpc", inputsOf(t, children, "example-listener-namespace")["vpc"])
@@ -495,6 +498,7 @@ func TestWebhookListenerOnAnotherComponentsNetworkWaitsForItsEgress(t *testing.T
 		args := minimalListenerArgs()
 		args.VpcId = nats.VpcId
 		args.SubnetIds = []pulumi.StringInput{nats.SubnetIds.Index(pulumi.Int(0)), nats.SubnetIds.Index(pulumi.Int(1))}
+		args.ClientSecurityGroupIds = []pulumi.StringInput{nats.SecurityGroupId}
 		_, err = envoyaws.NewWebhookListener(ctx, "example-listener", args, pulumi.Providers(prov, rnd))
 		return err
 	}))
@@ -561,6 +565,7 @@ func TestWebhookListenerTakesALongDottedCloudMapServiceName(t *testing.T) {
 func TestWebhookListenerConstructTakesUnknownSubnetsUnderPreview(t *testing.T) {
 	args := exampleListenerArgs()
 	args.SecurityGroupId = nil
+	args.IngressCidrBlocks = []string{namedVpcCidr}
 	_, resp, err := construct(t, webhookListenerType, "example-listener", listenerInputsOf(t, args, unknownFromUpstream), true)
 	require.NoError(t, err)
 	require.True(t, resp.State.Get("vpcId").HasComputed(), "the vpcId output is unknown")

@@ -59,6 +59,9 @@ type WebhookListenerArgs struct {
 	VpcId           pulumi.StringInput   `pulumi:"vpcId,optional"`
 	SubnetIds       []pulumi.StringInput `pulumi:"subnetIds,optional"`
 	SecurityGroupId pulumi.StringInput   `pulumi:"securityGroupId,optional"` // the listener task's group; unset: <N>-sg
+	// ClientSecurityGroupIds and IngressCidrBlocks name clients of a made task group.
+	ClientSecurityGroupIds []pulumi.StringInput `pulumi:"clientSecurityGroupIds,optional"`
+	IngressCidrBlocks      []string             `pulumi:"ingressCidrBlocks,optional"`
 	// The load balancer's target group, built by the consumer: required while webhooks lists one,
 	// since a webhook needs a public way in.
 	TargetGroupArn pulumi.StringInput `pulumi:"targetGroupArn,optional"`
@@ -183,7 +186,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	if args.SecurityGroupId != nil {
 		taskGroup = args.SecurityGroupId.ToStringOutput()
 	} else if taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The listener task of "+name, network.vpcId,
-		network.cidrOf(ctx, invoke), []int{rendering.ListenerPort}, tags, child); err != nil {
+		[]int{rendering.ListenerPort}, taskIngressCIDRs(network, args.IngressCidrBlocks), args.ClientSecurityGroupIds, tags, child); err != nil {
 		return nil, err
 	}
 
@@ -516,6 +519,9 @@ func (args *WebhookListenerArgs) validate() error {
 	}
 	if len(args.SubnetIds) == 0 && args.SecurityGroupId != nil {
 		return core.InputErrorf("subnetIds", "subnetIds names no subnet: the service has nowhere to place its task in the network securityGroupId is in")
+	}
+	if len(args.SubnetIds) > 0 && args.SecurityGroupId == nil && len(args.ClientSecurityGroupIds) == 0 && len(args.IngressCidrBlocks) == 0 {
+		return core.InputErrorf("clientSecurityGroupIds", "name clients in clientSecurityGroupIds or give the VPC CIDR in ingressCidrBlocks")
 	}
 	// A target group takes targets in its own VPC alone, which the consumer made before the
 	// component could make one.
