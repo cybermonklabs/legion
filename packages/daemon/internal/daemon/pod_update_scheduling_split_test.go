@@ -97,6 +97,7 @@ func (r *schedulingRig) splitCase(issue, round string, opened, bound time.Time, 
 		r.t.Fatal("setup: split needs two distinct real pods")
 	}
 	originalProcess := *original.Locator
+	r.quietAgents()
 	r.d.stop()
 	logical := *physical.Locator
 	logical.Claim = b
@@ -111,6 +112,7 @@ func (r *schedulingRig) splitCase(issue, round string, opened, bound time.Time, 
 	r.rt.unread[issue] = false
 	r.rt.mu.Unlock()
 	r.boot()
+	r.resumeAgentPosts()
 	r.snapshot(issue)
 	for _, x := range r.group(issue) {
 		if x.SuspendedBy != "" || x.State == supervise.StateWorking || x.UpdateSignalledAt == nil ||
@@ -134,6 +136,7 @@ func (r *schedulingRig) splitCase(issue, round string, opened, bound time.Time, 
 	}
 	// Settle the same claim identity back to its real original process, as the in-flight
 	// replacement's claim writes would settle it. Startup scheduling, not a manual walk, decides.
+	r.quietAgents()
 	r.d.stop()
 	restored := r.stored(b)
 	restored.Locator = &originalProcess
@@ -145,6 +148,7 @@ func (r *schedulingRig) splitCase(issue, round string, opened, bound time.Time, 
 	r.mu.Unlock()
 	cleared := time.Now().UTC()
 	r.boot()
+	r.resumeAgentPosts()
 	row["holds"] = []map[string]any{{"kind": "split", "startedAt": start, "endedAt": cleared, "evidence": "two Kubernetes UID reads, real runtime drift reads, seeded in-flight process identity"}}
 	row["dueAtBound"] = true
 	row["lastHoldClearedAt"] = cleared

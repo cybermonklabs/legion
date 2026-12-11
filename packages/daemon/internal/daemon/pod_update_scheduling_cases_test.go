@@ -285,13 +285,18 @@ func (r *schedulingRig) checkUnanswered(line map[string]any, token claim.Token) 
 			found = true
 			ready, dated := lineTime(entry, "lastReady")
 			state, _ := entry["deliveryState"].(string)
-			var expected time.Time
+			var expected map[string]any
 			for _, row := range r.selected {
 				if row["claim"] == string(token) {
-					expected = row["lastReady"].(time.Time)
+					expected = row
+					break
 				}
 			}
-			r.require("Q-unanswered-fields", dated && ready.Equal(expected) && state == "delivered", "C identity, exact LastReady and delivered ask state required")
+			freshState, stateKnown := entry["state"].(string)
+			matched := expected != nil && entry["role"] == string(expected["role"].(claim.Role)) &&
+				entry["session"] == expected["session"] && stateKnown && supervise.SaidReady(supervise.ClaimState(freshState))
+			r.require("Q-unanswered-fields", matched && dated && sameSchedulingTime(ready, expected["lastReady"].(time.Time)) && state == "delivered",
+				"C identity, ready state, exact persisted LastReady and delivered ask state required")
 		}
 	}
 	r.require("Q-unanswered-C", found && len(rows) == 1, "C must be the only unanswered claim")
@@ -316,7 +321,7 @@ func (r *schedulingRig) checkDurations(issue string, through time.Time) {
 		total, totalOK := line["seconds"].(float64)
 		valid := started && ended && totalOK && total >= 1200 && total >= end.Sub(start).Seconds()-1
 		sum := 0.0
-		for _, field := range []string{"orphansSeconds", "pluginRefreshSeconds", "podUpdatesSeconds", "backstopSeconds", "silentWorkersSeconds"} {
+		for _, field := range []string{"claimsSeconds", "orphansSeconds", "pluginRefreshSeconds", "backstopSeconds", "silentWorkersSeconds"} {
 			seconds, present := line[field].(float64)
 			if !present || seconds < 0 {
 				valid = false
@@ -327,6 +332,27 @@ func (r *schedulingRig) checkDurations(issue string, through time.Time) {
 		sweepLogged = true
 	}
 	r.require("orphan-step-log", sweepLogged, "completed sweep must report its at-least-20-minute orphan step")
+	schedulerLogged := false
+	for _, line := range r.logLines("supervise: pod update scheduling pass completed", "") {
+		if line["mode"] != "walk" && line["mode"] != "asks" {
+			r.failOnce("scheduler-mode", "scheduling pass must identify its actual walk or ask-only work")
+			continue
+		}
+		start, started := lineTime(line, "startedAt")
+		end, ended := lineTime(line, "completedAt")
+		total, totalOK := line["seconds"].(float64)
+		active, activeKnown := line["activeReplacements"].(float64)
+		valid := started && ended && totalOK && activeKnown && active >= 0 && total >= end.Sub(start).Seconds()-1
+		sum := 0.0
+		for _, field := range []string{"claimsSeconds", "walkSeconds", "asksSeconds", "dispatchSeconds"} {
+			seconds, present := line[field].(float64)
+			valid = valid && present && seconds >= 0
+			sum += seconds
+		}
+		r.require("all-scheduler-step-fields", valid && sum <= total+2, "independent scheduler must log actual nonnegative step durations, not replacement time")
+		schedulerLogged = true
+	}
+	r.require("scheduler-pass-log", schedulerLogged, "independent scheduling pass timings are required separately from orphan work")
 	for _, line := range r.logLines(schedulingOperationLog, "") {
 		start, a := lineTime(line, "startedAt")
 		end, b := lineTime(line, "completedAt")

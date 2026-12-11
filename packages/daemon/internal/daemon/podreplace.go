@@ -505,9 +505,9 @@ func (s *supervision) endTakenRound(ctx context.Context, group []supervise.Claim
 // under that turn: a launch's own replacement (recordLaunchTakes, then tellLaunchTook), a launch's
 // replacement as the round's own (roundPodEndsAtLaunch), and a round's replacement by the
 // runtime's call, whose last word comes under it (recordedDue). So a turn another holds is an act
-// that may be under way, and its record stands for a later sweep; a turn that is free is one under
-// which no act of the record's runs, and what the runtime reads then is how the act ended. A record
-// is forgotten under that turn, in a short write that waits for no turn.
+// that may be under way, and its record stands for a later sweep. The scheduler also excludes
+// its active operations before reading any record: their calls can still be outside the runtime's
+// launch turn. Only an inactive record is recovered or forgotten under that turn.
 //
 //   - A round's record that a launch made as the round's own (viaLaunch) is the walk's to finish,
 //     while this daemon remembers that launch (launchReplaced, endRoundALaunchReplaced).
@@ -555,11 +555,18 @@ func (s *supervision) endTakenRound(ctx context.Context, group []supervise.Claim
 //
 // A runtime that reads no act leaves every record standing; such a runtime replaces no pod.
 func (s *supervision) finishReplacements(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {
+	// Take this snapshot before reading records or ended rounds. An operation can finish and
+	// post its end beside this pass; an issue active at this read stays excluded for the whole
+	// pass, even if its goroutine has returned by the time recovery reaches its record.
+	active := s.activePodReplacements()
 	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
 	if err != nil {
 		return nil, err
 	}
-	held := map[string]bool{}
+	held := make(map[string]bool, len(active))
+	for issue := range active {
+		held[issue] = true
+	}
 	decided := map[actKey]targetDecided{}
 	// went is every record a finish at this sweep took, by operation; a launch's finish ended the
 	// round of each round's record it took (endTakenRounds).
@@ -567,6 +574,9 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 	for _, r := range sweepOrder(standing) {
 		if ctx.Err() != nil {
 			return held, ctx.Err()
+		}
+		if active[r.Issue] {
+			continue
 		}
 		var rec replacementRecord
 		if err := json.Unmarshal(r.Record, &rec); err != nil {

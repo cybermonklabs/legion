@@ -2528,6 +2528,12 @@ type supervision struct {
 	// its own.
 	podUpdateWalkOnce sync.Once
 	podUpdateWalk     chan struct{}
+	// podUpdateActive covers each scheduling replacement from dispatch through its final end
+	// posts, including time before the runtime takes the pod's launch turn. Recovery must not
+	// mistake that interval for an abandoned act. The scheduler alone starts these operations;
+	// their goroutines remove their issue only after all record and round work returns.
+	podUpdateActiveMu sync.Mutex
+	podUpdateActive   map[string]bool
 	// podRoundRecordBound is how long the controller's request for a pod's round waits for a claim
 	// to record the round it posted (awaitPodRoundRecorded), and at most how long it waits for the
 	// sweep's walk to give it the turn (postRequestedPodUpdate), both read through roundRecordBound;
@@ -2553,9 +2559,8 @@ type supervision struct {
 	// where no claim of the issue records the round (endedRounds). Within one daemon a post to a
 	// machine's queue is never lost (inbox), so the end reaches every member. Nothing of it is in
 	// the store: a restart forgets it with the posts not taken yet, and the next boot makes the end
-	// once more for a claim the store still holds in the round. A mutex
-	// of its own, because it has nothing to do with the pace podUpdateMu guards; the sweep is its
-	// one goroutine all the same.
+	// once more for a claim the store still holds in the round. A mutex of its own, because
+	// asynchronous replacement ends run beside the scheduler and the controller's requests.
 	podUpdateEndedMu sync.Mutex
 	podUpdateEnded   map[string]string
 	// podUpdateBootMu guards podUpdateBootSwept, podUpdateBootRounds and podUpdateRestated: whether
@@ -3281,7 +3286,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	if err != nil {
 		return fmt.Errorf("observe the runtime: %w", err)
 	}
-	s.wg.Add(3)
+	s.wg.Add(4)
 	go func() {
 		defer s.wg.Done()
 		for observation := range observations {
@@ -3297,6 +3302,10 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		// The sweep runs on a goroutine of its own beside the machines for supervision's life, so
 		// it takes a hold mark of its own.
 		s.reconcileOrphans(store.ForConcurrentWorker(s.supervisor.ctx))
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.schedulePodUpdates(store.ForConcurrentWorker(s.supervisor.ctx))
 	}()
 	s.endPluginRounds(s.claims)
 	// A claim whose record says its end is decided is relaunched for that end in the boot's pass
@@ -3710,16 +3719,11 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 	return false
 }
 
-// reconcileOrphans ends, every sweep interval, whatever the runtime holds that belongs to none of
-// the claims the daemon has not retired, once it has idled past the grace, re-posts StalePlugin
-// for every live claim whose contract still differs — the retry a relaunch the boot pass
-// (refreshStalePlugins) could not complete needs — carries every update round a step
-// (reconcilePodUpdates), ends the turn of every claim whose agent has stopped stepping
-// (backstopStalledTurns), and tells the workflow of every phase worker that nothing will prompt
-// (tellSilentPhaseWorkers). All four ride the sweep because it is the one periodic pass that
-// already reads the claims, rather than running a timer of their own; its minute is far below
-// the smallest backstop bound a configuration can hold, and far below the floor under
-// `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
+// reconcileOrphans starts a pass each sweep interval when the preceding pass has finished.
+// It reaps runtime orphans, retries stale-plugin refreshes, backstops stalled turns and tells
+// the workflow of silent phase workers, over one list of claims. A slow step drops ticker
+// opportunities rather than overlapping passes. Pod-update asks and decisions have their own
+// scheduler (schedulePodUpdates), so none waits for this pass or its runtime calls.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -3729,6 +3733,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+		started := time.Now()
 		claims, err := s.sweepClaims(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -3736,13 +3741,28 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 			}
 			continue
 		}
+		claimsSeconds := time.Since(started).Seconds()
+		step := time.Now()
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
+		orphans := time.Since(step).Seconds()
+		step = time.Now()
 		s.refreshStalePlugins(claims, "sweep")
-		s.reconcilePodUpdates(ctx, claims)
+		plugins := time.Since(step).Seconds()
+		step = time.Now()
 		s.backstopStalledTurns(ctx, claims)
+		backstop := time.Since(step).Seconds()
+		step = time.Now()
 		s.tellSilentPhaseWorkers(ctx, claims)
+		if ctx.Err() != nil {
+			return
+		}
+		completed := time.Now()
+		s.log.Info("supervise: orphan sweep completed",
+			"startedAt", started.UTC(), "completedAt", completed.UTC(), "seconds", completed.Sub(started).Seconds(),
+			"claimsSeconds", claimsSeconds, "orphansSeconds", orphans, "pluginRefreshSeconds", plugins,
+			"backstopSeconds", backstop, "silentWorkersSeconds", completed.Sub(step).Seconds())
 	}
 }
 

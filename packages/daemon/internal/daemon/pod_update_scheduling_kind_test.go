@@ -70,6 +70,11 @@ while (true) {
     {signal:AbortSignal.timeout(25000)});
   if (!response.ok) throw new Error("control plan: " + response.status);
   plan = await response.json();
+  if (plan.offline) {
+    await post(control + "/quiet", {session:sessionId});
+    await Bun.sleep(1000);
+    continue;
+  }
   if (plan.turn === "open" && !streaming) { streaming = true; send({type:"agent_start"}); }
   if (plan.answer && plan.answer !== answered) {
     await post(daemon + "/legion/v1/claims/ready-for-update", {...identity,

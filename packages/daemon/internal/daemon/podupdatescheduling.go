@@ -1,0 +1,212 @@
+package daemon
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+// schedulePodUpdates keeps the full walk's one-minute opening pace, independently of the orphan
+// sweep. The half-interval pass only asks existing, live, round-bearing claims. Recording a
+// round is asynchronous: without that settle pass, a registration just after a full walk could
+// need one minute to record the round and another full minute to enqueue its ask.
+// Both passes share this flow and the controller's walk turn, preserving queued-ask deduplication.
+func (s *supervision) schedulePodUpdates(ctx context.Context) {
+	walk := time.NewTicker(s.plan.orphanSweep)
+	defer walk.Stop()
+	settle := time.NewTicker(s.plan.orphanSweep / 2)
+	defer settle.Stop()
+	for {
+		full := false
+		select {
+		case <-ctx.Done():
+			return
+		case <-walk.C:
+			full = true
+		case <-settle.C:
+		}
+		started := time.Now().UTC()
+		claims, err := s.sweepClaims(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				s.log.Error("supervise: read the claims for pod update scheduling", "error", err)
+			}
+			continue
+		}
+		claimsSeconds := time.Since(started).Seconds()
+		step := time.Now()
+		walkSeconds, asksSeconds, dispatchSeconds := 0.0, 0.0, 0.0
+		mode := "asks"
+		if full {
+			mode = "walk"
+			replacements := s.walkPodUpdates(ctx, claims)
+			walkSeconds = time.Since(step).Seconds()
+			step = time.Now()
+			for _, replace := range replacements {
+				if ctx.Err() != nil {
+					return
+				}
+				if !s.beginPodReplacement(replace.issue) {
+					continue
+				}
+				// This loop remains counted until it can no longer Add. stop cancels ctx and
+				// waits for it and every operation, including its completion/end posts.
+				s.wg.Add(1)
+				go func(replace podReplacement) {
+					defer s.wg.Done()
+					defer s.endPodReplacement(replace.issue)
+					s.makePodReplacement(store.ForConcurrentWorker(ctx), replace)
+				}(replace)
+			}
+			dispatchSeconds = time.Since(step).Seconds()
+		} else {
+			s.settlePodUpdateAsks(ctx, claims)
+			asksSeconds = time.Since(step).Seconds()
+		}
+		completed := time.Now().UTC()
+		s.log.Info("supervise: pod update scheduling pass completed",
+			"mode", mode, "startedAt", started, "completedAt", completed, "seconds", completed.Sub(started).Seconds(),
+			"claimsSeconds", claimsSeconds, "walkSeconds", walkSeconds, "asksSeconds", asksSeconds,
+			"dispatchSeconds", dispatchSeconds, "activeReplacements", s.activePodReplacementCount())
+	}
+}
+
+func (s *supervision) settlePodUpdateAsks(ctx context.Context, claims []supervise.Claim) {
+	turn := s.podUpdateWalkTurn()
+	select {
+	case <-ctx.Done():
+		return
+	case turn <- struct{}{}:
+	}
+	defer func() { <-turn }()
+	issues, groups := s.supervisor.podUpdateGroups(claims)
+	for _, issue := range issues {
+		if ctx.Err() != nil {
+			return
+		}
+		if openPodRound(groups[issue]) != "" {
+			s.askLivePodRound(ctx, issue)
+		}
+	}
+}
+
+// askLivePodRound never posts PodUpdateOpen. In particular an active replacement can end beside
+// this read: roundOver prevents using its pending end, and the outbox rechecks under the machine
+// lock before publication. Nothing here can reopen an ended round.
+func (s *supervision) askLivePodRound(ctx context.Context, issue string) {
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read live claims to settle an update round's asks", "issue", issue, "error", err)
+		}
+		return
+	}
+	group, _ := s.roundGroup(claims)
+	round := openPodRound(group)
+	if round == "" || s.roundOver(issue, group, round) {
+		return
+	}
+	clock, err := s.clockWithHoldsNow(ctx, issue, group)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read pause holds to settle an update round's asks", "issue", issue, "round", round, "error", err)
+		}
+		return
+	}
+	if !clock.pastBound(group, round) {
+		s.askRound(ctx, issue, group, round, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock)
+	}
+}
+
+func (s *supervision) makePodReplacement(ctx context.Context, replace podReplacement) {
+	if replace.by == viaIssue {
+		s.replaceIssuePodForRound(ctx, replace)
+	} else {
+		s.replacePodForRound(ctx, replace)
+	}
+}
+
+func (s *supervision) beginPodReplacement(issue string) bool {
+	s.podUpdateActiveMu.Lock()
+	defer s.podUpdateActiveMu.Unlock()
+	if s.podUpdateActive[issue] {
+		return false
+	}
+	if s.podUpdateActive == nil {
+		s.podUpdateActive = make(map[string]bool)
+	}
+	s.podUpdateActive[issue] = true
+	return true
+}
+
+func (s *supervision) endPodReplacement(issue string) {
+	s.podUpdateActiveMu.Lock()
+	defer s.podUpdateActiveMu.Unlock()
+	delete(s.podUpdateActive, issue)
+}
+
+func (s *supervision) activePodReplacements() map[string]bool {
+	s.podUpdateActiveMu.Lock()
+	defer s.podUpdateActiveMu.Unlock()
+	active := make(map[string]bool, len(s.podUpdateActive))
+	for issue := range s.podUpdateActive {
+		active[issue] = true
+	}
+	return active
+}
+
+func (s *supervision) activePodReplacementCount() int {
+	s.podUpdateActiveMu.Lock()
+	defer s.podUpdateActiveMu.Unlock()
+	return len(s.podUpdateActive)
+}
+
+// logPodReplacementDecision runs only after the replacement's fresh claim and hold gates,
+// before its workspace read or runtime call. A dispatched candidate is not a decision.
+// A failed delivery-state read cannot hold an otherwise-authorized replacement.
+func (s *supervision) logPodReplacementDecision(ctx context.Context, replace podReplacement, group []supervise.Claim, clock roundClock) {
+	queued, err := s.supervisor.store.QueuedUpdateAsks(ctx, replace.issue, replace.round)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read ask delivery state before the update round's replacement decision",
+				"issue", replace.issue, "round", replace.round, "error", err)
+		}
+	}
+	type unansweredClaim struct {
+		Claim         string    `json:"claim"`
+		Role          string    `json:"role"`
+		Session       string    `json:"session"`
+		State         string    `json:"state"`
+		LastReady     time.Time `json:"lastReady"`
+		DeliveryState string    `json:"deliveryState"`
+	}
+	unanswered := make([]unansweredClaim, 0)
+	for _, c := range unansweredClaims(group, replace.round, clock) {
+		delivery := "unasked"
+		if c.UpdateRound == replace.round && c.UpdateTaskedAt != nil {
+			delivery = "delivered"
+		} else if err != nil {
+			delivery = "unknown"
+		} else if queued.Of(c) {
+			delivery = "queued"
+		}
+		unanswered = append(unanswered, unansweredClaim{
+			Claim: string(c.Token), Role: string(c.Role), Session: c.Session, State: string(c.State), LastReady: c.LastReady.UTC(), DeliveryState: delivery,
+		})
+	}
+	var opening, bound any
+	if at := roundOpenedAt(group, replace.round); at != nil {
+		opening = at.UTC()
+	}
+	if at := clock.roundBound(group, replace.round); at != nil {
+		bound = at.UTC()
+	}
+	s.log.Info("supervise: pod update replacement decided",
+		"issue", replace.issue, "round", replace.round, "pod", replace.pod,
+		"decidedAt", s.plan.clock.Now().UTC(), "roundOpenedAt", opening,
+		"effectiveBound", bound, "atTheBound", clock.pastBound(group, replace.round),
+		"unanswered", unanswered, "deliveryStateError", err)
+}

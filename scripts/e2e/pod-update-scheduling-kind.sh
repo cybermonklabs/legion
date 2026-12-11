@@ -50,9 +50,19 @@ begin prerequisites
 for tool in docker go git kubectl curl jq bun tar zstd sha256sum sha512sum; do
   command -v "$tool" >/dev/null || fail "$tool is not installed"
 done
+if [ -z "$image" ]; then
+  image=$(kind_sandbox_worker_image "$head_revision") ||
+    fail "no worker image for $head_revision; dispatch worker-image.yaml at this exact head"
+fi
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail 'LEGION_E2E_IMAGE must be <worker image>@sha256:<64 hex>'
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail 'GNU tar with --zstd is required'
 if [ -n "${LEGION_E2E_KIND:-}" ]; then command -v "$kind_bin" >/dev/null || fail "$kind_bin is not installed"; fi
+docker pull "$image" >/dev/null
+image_version=$(docker run --rm --entrypoint /opt/legion/bin/legion "$image" version)
+IFS= read -r image_build <<<"$image_version"
+[[ $image_build == "legion "*" commit $head_revision" ]] ||
+  fail "the worker image must be built from $head_revision; it reports: $image_build"
+printf '%s\n' "$image_version" >"$evidence/worker-image-version.txt"
 
 begin drivers
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
@@ -85,11 +95,12 @@ for(const tree of [base,partial]){
   source=replaceOne(source,"type overrides struct {",`type overrides struct {
     sandboxOptions func(*sandbox.Options)
     wrapRuntime func(runtime.Runtime) runtime.Runtime`,"base override seams");
-  source=replaceOne(source,"\t// The deployment's capability report:",`\tif o.wrapRuntime != nil {
+  source=replaceOne(source,"\ts.reportCapabilities()\n\tif workflow != nil {",`\tif o.wrapRuntime != nil {
     s.runtime = o.wrapRuntime(s.runtime)
     s.supervisor.deps.Runtime = s.runtime
   }
-\t// The deployment's capability report:`,"post-probe wrapper seam");
+\ts.reportCapabilities()
+\tif workflow != nil {`,"post-probe wrapper seam");
   writeFileSync(daemon,source);
   const kube=tree+"/packages/daemon/internal/daemon/kubernetes.go";
   source=readFileSync(kube,"utf8");
@@ -101,26 +112,33 @@ const daemon=partial+"/packages/daemon/internal/daemon/daemon.go";
 let source=readFileSync(daemon,"utf8");
 source=replaceOne(source,"\t\ts.reconcilePodUpdates(ctx, claims)","", "remove shared-sweep scheduling");
 source=replaceOne(source,"func (s *supervision) reconcileOrphans(ctx context.Context) {",`func (s *supervision) reconcileOrphans(ctx context.Context) {
+  worker := store.ForConcurrentWorker(ctx)
+  s.wg.Add(1)
   go func() {
+    defer s.wg.Done()
     ticker := time.NewTicker(s.plan.orphanSweep)
     defer ticker.Stop()
     for {
-      select { case <-ctx.Done(): return; case <-ticker.C: }
-      claims, err := s.sweepClaims(ctx)
-      if err == nil { s.reconcilePodUpdates(store.ForConcurrentWorker(ctx), claims) }
+      select { case <-worker.Done(): return; case <-ticker.C: }
+      claims, err := s.sweepClaims(worker)
+      if err == nil { s.reconcilePodUpdates(worker, claims) }
     }
   }()`,"partial-fix scheduling loop");
 writeFileSync(daemon,source);
 const pod=holdgate+"/packages/daemon/internal/daemon/podupdate.go";
 source=readFileSync(pod,"utf8");
-const entry="func (s *supervision) completePodUpdate(";
-const start=source.indexOf(entry);
-if(start<0)throw new Error("new scheduling hold gate: completePodUpdate entry disappeared");
-const gate="\treading := readReplacement(live, round, clock)";
-const at=source.indexOf(gate,start);
-if(at<0)throw new Error("new scheduling hold gate: preserved readReplacement gate disappeared");
-source=source.slice(0,at)+source.slice(at).replace(gate,gate+`
-  if clock.pastBound(live, round) && len(heldClaims(live, round, clock)) > 0 { reading.wait = replacementReady }`);
+for(const name of ["completePodUpdate","replacePodForRound"]){
+  const entry="func (s *supervision) "+name+"(";
+  const start=source.indexOf(entry), end=source.indexOf("\nfunc ",start+entry.length);
+  if(start<0 || end<0)throw new Error("new scheduling hold gate: "+name+" entry disappeared");
+  const gate="\treading := readReplacement(live, round, clock)";
+  const block=replaceOne(source.slice(start,end),gate,gate+`
+  if clock.pastBound(live, round) && len(heldClaims(live, round, clock)) > 0 {
+    reading.wait = replacementReady
+    reading.through, _ = podProcess(live, round)
+  }`,name+" preserved hold gate");
+  source=source.slice(0,start)+block+source.slice(end);
+}
 writeFileSync(pod,source);
 JS
 CGO_ENABLED=0 go -C "$work/base/packages/daemon" test -c -tags e2e -o "$work/base.test" ./internal/daemon
@@ -134,7 +152,6 @@ kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
 kind_sandbox_load_image "$image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
-docker pull "$image" >/dev/null
 docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
 docker run -d --name "$nats" --network kind --cpus 1 --memory 512m "$nats_image" -js -m 8222 >/dev/null
 for _ in $(seq 1 60); do
@@ -161,7 +178,7 @@ run_case() {
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_TEST_NATS_URL="nats://$nats:4222" -e LEGION_TEST_NATS_MONITOR_URL="http://$nats:8222" \
     --env-file "$work/driver.env" "$image" -c \
-    'export LEGION_E2E_STREAM_HOST; LEGION_E2E_STREAM_HOST=$(hostname -i); exec "$1" -test.v -test.count=1 -test.timeout=60m -test.run "^$2$"' \
+    'export LEGION_E2E_STREAM_HOST; LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1); exec "$1" -test.v -test.count=1 -test.timeout=60m -test.run "^$2$"' \
     scheduling-driver "$work/$arm.test" "$test" 2>&1 | tee "$dir/driver.log" || status=$?
   if [ "$arm" = head ]; then
     if [ "$status" -ne 0 ] || ! grep -Fq -- "--- PASS: $test" "$dir/driver.log"; then failed=1; fi

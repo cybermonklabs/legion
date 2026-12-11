@@ -225,8 +225,10 @@ func (r *schedulingRig) restartCase(issue, round string, opened, bound time.Time
 			r.t.Fatal("setup: ask was published before restart")
 		}
 	}
+	r.quietAgents()
 	r.d.stop()
 	r.boot()
+	r.resumeAgentPosts()
 	for _, role := range []claim.Role{a, b} {
 		if r.stored(r.token(issue, role)).UpdateRound != round {
 			r.fail("restart-round", "stored round did not survive restart")
@@ -264,7 +266,7 @@ func (r *schedulingRig) nearBoundCase(issue, round string, opened, bound time.Ti
 	r.decide(row, bound, bound.Add(schedulingLimit))
 	for _, line := range r.logLines(schedulingDecisionLog, round) {
 		logged, ok := lineTime(line, "effectiveBound")
-		r.require("nearbound-no-new-grace", ok && logged.Equal(bound), "near-bound readiness must not extend grace")
+		r.require("nearbound-no-new-grace", ok && sameSchedulingTime(logged, bound), "near-bound readiness must not extend grace")
 	}
 }
 

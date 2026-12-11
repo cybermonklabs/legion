@@ -5,7 +5,7 @@ package daemon
 // and answered, no turn runs and no claim's activity report holds the round (roundEnd.holding),
 // or at the round's bound whatever they said (podupdate_bound_test.go holds the bound). These
 // tests drive the real supervision — real machines over a real Postgres, with the runtime faked —
-// one sweep at a time, as the orphan sweep's tick calls it, and read what the store, the runtime
+// one full update walk at a time, and read what the store, the runtime
 // and the outbox then hold. The rig's clock is held, so every test here that moves no clock
 // decides before the round's bound.
 //
@@ -514,9 +514,9 @@ func (r *podUpdateRig) worker() context.Context {
 	return store.ForConcurrentWorker(r.ctx)
 }
 
-// tick is one orphan sweep: the claims as the store holds them now, put to the sweep.
+// tick is one synchronous full update walk, including the replacements it dispatches in production.
 // It reads the list through the rig's own store, so a test that traces the supervisor's store
-// sees the sweep's path and not the list it is handed.
+// sees the walk's path and not the list it is handed.
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
 	claims, err := r.st.EveryClaimOfProject(r.ctx, r.sup.project)

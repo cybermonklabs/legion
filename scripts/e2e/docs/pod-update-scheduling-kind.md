@@ -2,8 +2,8 @@
 
 This proof boots the whole daemon over real Postgres and runs issue pods through the configured Agent Sandbox factory under gVisor.
 It measures enqueue and replacement-decision deadlines on the wall clock, not replacement completion time.
-The proof is expected to fail until the independent pod-update scheduler and structured logs are implemented.
-A failing checkout is not a passing proof.
+The scheduler keeps the full walk's one-minute opening cadence and adds a half-minute ask-only settle pass.
+Workspace reads and runtime replacements run independently per issue, outside that scheduling loop.
 
 ```sh
 LEGION_E2E_IMAGE=<worker-image>@sha256:<digest> bash scripts/e2e/pod-update-scheduling-kind.sh
@@ -22,8 +22,12 @@ Kind's node container requires privilege.
 Use a GitHub-hosted Linux runner, as `controller-sweep-kind.sh` does.
 A GKE build or grade worker cannot run this proof: those workers reject privileged containers.
 Do not run kind, Docker, the driver builds or the proof in a shared issue pod.
-The caller registers and dispatches this proof through the branch's `e2e.yaml`; this change does not register a CI job.
-The image digest must carry binaries and plugins compatible with the tested daemon.
+`.github/e2e-scripts.json` registers only this proof through the existing hosted `e2e.yaml` route, with `dispatch_only` and `head_worker_image`.
+Run `gh workflow run e2e.yaml --ref <branch> -f script=pod-update-scheduling-kind.sh`.
+The 350-minute hosted limit covers the four sequential driver builds, three twenty-minute main/control cases and ten hold, restart and near-bound cases, with setup and teardown headroom.
+The script resolves the checkout's `sha-<12 hex of HEAD>` worker-image digest when `LEGION_E2E_IMAGE` is unset.
+An explicit digest must also be built from that exact head: the image's own `legion version` is checked before the builds, and its output is retained as `worker-image-version.txt`.
+An older compatible image or a merge-ref image is not accepted.
 The worker-image build route is described in `.github/ci-notes/ci-job-worker-image.md`, “Why a kind proof dispatches the build of its own head first.”
 
 ## Real parts and substitutions
@@ -109,6 +113,10 @@ The script removes its fixture namespace's Sandboxes and claims between cases.
 | `restart` | Committed asks remain queued while publication is blocked; daemon restart retains the stored round and row IDs; two scheduling opportunities insert no duplicate; release publishes once on the correct role topic. |
 | `nearbound` | C resumes during the final minute; the driver prints readiness and the original effective bound and requires the bound decision without extending grace. |
 
+Before an intentional daemon stop in the restart and split cases, each live agent acknowledges an explicit quiet plan after finishing its earlier HTTP posts.
+Only then does the fixture stop the daemon; after boot serves again, it releases that plan.
+Unexpected transport errors and non-2xx responses still fail the stand-in rather than being caught or retried.
+
 Fixed-bound variants observe continuously so an early crossing followed by recovery still fails.
 Their setup checks reject unrelated holds rather than treating absence of replacement as proof of the intended hold.
 
@@ -127,7 +135,8 @@ The script builds four static e2e-tagged test binaries, one at a time.
 
 - `partial`: the same exact base, with unchanged `reconcilePodUpdates` moved to its own loop but replacement calls still inline.
 
-- `holdgate`: a scratch copy of the checkout with the preserved suspension gate bypassed at the bound in `completePodUpdate`, the shared scheduling entry that the new scheduler must reuse.
+- `holdgate`: a scratch copy of the checkout with the preserved suspension gates bypassed at the bound in both `completePodUpdate` and the fresh `replacePodForRound` check.
+  The mutant carries the real pod's process through to the attempted replacement, while leaving the runtime's final hold check intact.
 
 The base must fail on missing/late P and Q C enqueues, missing P decision and Q's decision deadline, while still collecting Q's observation.
 The partial fix must fail Q's enqueue and decision deadlines while P blocks its independent loop inline.
@@ -141,8 +150,9 @@ See [pod-update-scheduling-report.ts](pod-update-scheduling-report.md).
 
 ## Structured production log contract
 
-The next scheduler change must emit the following JSON log records.
+The daemon emits the following JSON log records.
 Times are UTC RFC 3339 with subsecond precision, and durations are numeric seconds.
+Machine timestamps are compared with independent Postgres snapshots at `timestamptz` microsecond precision; all deadline inequalities remain exact.
 The fixture reads the actual records; its own observations do not stand in for missing logs.
 
 ### Ask enqueue
@@ -157,16 +167,27 @@ Log only after commit, never for a refused or no-op enqueue.
 ### Replacement decision
 
 `supervise: pod update replacement decided` records `issue`, `round`, `pod`, `decidedAt`, `roundOpenedAt`, `effectiveBound`, `atTheBound` and `unanswered`.
-`unanswered` is an array of objects with `claim`, `role`, `session`, `lastReady` and `deliveryState`.
-Delivery states are `unasked`, `queued` or `delivered`, read from the claim plus queued rows.
+`unanswered` is an array of objects with `claim`, `role`, `session`, `state`, `lastReady` and `deliveryState`.
+Delivery states are `unasked`, `queued`, `delivered` or `unknown`, read from the claim plus queued rows.
+A delivered claim mark remains `delivered` even when the queued-row lookup fails; claims without that mark are `unknown`, not `unasked`, after a failed lookup.
+`deliveryStateError` records that lookup's error, or `null` after a successful read.
+The lookup failure also keeps its error log and does not hold an otherwise-authorized replacement.
 A preserved hold emits no replacement decision.
-Emit before workspace and runtime work, not as a completion marker.
+The line is emitted only after the fresh replacement gates pass, before workspace and runtime work, never for an asynchronous dispatch alone.
 
 ### Completed orphan sweep
 
-`supervise: orphan sweep completed` records `startedAt`, `completedAt`, `seconds`, `orphansSeconds`, `pluginRefreshSeconds`, `podUpdatesSeconds`, `backstopSeconds` and `silentWorkersSeconds`.
+`supervise: orphan sweep completed` records `startedAt`, `completedAt`, `seconds`, `claimsSeconds`, `orphansSeconds`, `pluginRefreshSeconds`, `backstopSeconds` and `silentWorkersSeconds`.
 Each completed pass names every step's duration, including zero work.
-Attribute slow blocked work to its actual step.
+Pod updates no longer run in that pass, so it has no `podUpdatesSeconds` field.
+The twenty-minute barrier must be attributed to `orphansSeconds`.
+
+### Completed scheduling pass
+
+`supervise: pod update scheduling pass completed` records `mode` (`walk` or `asks`), `startedAt`, `completedAt`, `seconds`, `claimsSeconds`, `walkSeconds`, `asksSeconds`, `dispatchSeconds` and `activeReplacements`.
+The durations measure the pass's actual claim read, full walk, ask-only settlement and asynchronous dispatch work, with zero for steps that mode does not run.
+They include no asynchronous replacement time.
+The active count is read after dispatch from the same bookkeeping that keeps recovery away from live operations.
 
 ### Completed replacement operation
 
@@ -179,7 +200,7 @@ Production collection records those launches and their interval until replacemen
 
 ## Commands and evidence
 
-The caller runs these checks; the implementation slice does not run them:
+Run the checks on the execution routes described above:
 
 ```sh
 bash -n scripts/e2e/pod-update-scheduling-kind.sh
@@ -191,7 +212,7 @@ bun scripts/e2e/pod-update-scheduling-report.ts controls <evidence-directory>/co
 
 The syntax, ShellCheck and compile commands should exit zero with no diagnostic.
 A successful runtime proof ends with `pod update scheduling kind e2e: PASS in <seconds>s (evidence: <directory>)` and exits zero.
-Before the scheduler/log change, expect nonzero with named missing-ask/decision/log failures, not a pass claim.
+A failed control must still print its named missing-ask, decision or hold-crossing failures, not a setup or timeout failure.
 `OBSERVATIONS-COMPLETE` distinguishes completed deadline collection from setup failure.
 The evidence keeps each case's driver output, actual daemon JSON log, independent claim snapshots, captured enqueue rows and publication times, runtime-call intervals and cohort report input.
 On failure it also keeps the cluster dump.

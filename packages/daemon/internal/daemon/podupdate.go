@@ -24,9 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// reconcilePodUpdates carries every update round of this project one step, over the claims the
-// orphan sweep already read this tick. A running issue pod whose configuration has drifted is
-// never replaced where it is found: that ends every role process in it mid-turn and deletes the
+// reconcilePodUpdates carries every update round of this project one step, synchronously for
+// direct callers. Production's independent scheduler uses the same walk and dispatches each
+// replacement on its own supervised goroutine (schedulePodUpdates). A running issue pod is
+// never replaced where drift is found: that would end every role mid-turn and delete the
 // pod's disk with everything unpushed on it. A pod whose drift is only of kinds its roles keep
 // working under (runtime.DriftKind's Drains: the image, the reservation, the operator's volumes and
 // mounts, the disk, the sandbox, a role's overlays, the leak check digest, an owner newly served,
@@ -92,8 +93,8 @@ import (
 // after it has started in another pod, so the sweep reads the set off the machine of every claim
 // it groups (supervise.Machine.RegisteredPods), from the same published view. A claim that no
 // machine of this daemon holds is grouped as the store gives it, with an empty set. What is read
-// goes on the group's own copy of the claim and never on claims, which the orphan sweep's other
-// passes read after this one (reconcileOrphans). Whom an end names reads one fact of the store
+// goes on the group's own copy of the claim and never on the input claims.
+// Whom an end names reads one fact of the store
 // besides the claims: whether the round's pod mounts a kept volume that an earlier pod of the
 // issue mounted (roundPodHoldsEarlierWork). The replacement through a process and the replacement
 // by issue read it before they ask the runtime (ReplacePod, ReplaceIssuePod), which can refuse or
@@ -112,7 +113,7 @@ import (
 // again and holds that pod again. Whom an end names reads the set beside that pod too (above). A
 // restart forgets it, and the claim's machine reads it again off the stored claim (supervise's
 // bootRegisteredPods); what an end names of a claim whose set the restart left unknown is
-// workOnRoundPod's to say. This pass keeps three things of its own in memory, and none of them
+// workOnRoundPod's to say. This pass keeps the following round state in memory, and none of it
 // goes in the store:
 //
 //   - The pace at which it opens new rounds: when it last opened one, and the issues it has
@@ -138,15 +139,13 @@ import (
 //     whose line names the members by the same rule (lostClaims), read over the sets the restart
 //     read again (above).
 //
-// The sweep walks the issues in key order, decides each of them, and only then makes the pod
-// replacements those decisions left it, also in key order. Before its issues the walk finishes
-// each standing replacement record (finishReplacements), and it holds the walk's turn for all of it
-// (walkPodUpdates says what that turn costs the controller's request). A replacement waits its pod
-// out — its read of the workspace (readPodWorkspace says how long) and its call
-// (replaceForRound) — so one made where it is decided holds every issue after it in the walk for
-// minutes, and the project's two limits
-// (podupdate_limits.go) would open one round per slow sweep rather than the rounds a minute the
-// project asks for.
+// The scheduler walks the issues in key order under the walk's turn against replace_pod, then
+// dispatches replacements outside that turn. Workspace reads and runtime replacement calls run
+// independently per issue, with the existing pod launch turn still serializing each pod's acts.
+// Active issues are excluded before replacement recovery and the walk's ended-round snapshot.
+// They still get ask-only passes over fresh claims, without another PodUpdateOpen post that
+// could race their replacement's end. The full walk keeps its one-minute opening cadence; a
+// half-interval ask-only pass settles round posts without changing grace or opening limits.
 //
 // Those two limits are what keeps one pod template change from waking every worker of the fleet
 // in one minute: `pod_update_max_open_rounds` caps how many issues may hold an open round at
@@ -172,11 +171,13 @@ func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervis
 		if ctx.Err() != nil {
 			return
 		}
-		if replace.by == viaIssue {
-			s.replaceIssuePodForRound(ctx, replace)
-		} else {
-			s.replacePodForRound(ctx, replace)
+		if !s.beginPodReplacement(replace.issue) {
+			continue
 		}
+		func() {
+			defer s.endPodReplacement(replace.issue)
+			s.makePodReplacement(ctx, replace)
+		}()
 	}
 }
 
@@ -206,7 +207,11 @@ func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervis
 func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Claim) []podReplacement {
 	issues, byIssue := s.supervisor.podUpdateGroups(claims)
 	turn := s.podUpdateWalkTurn()
-	turn <- struct{}{}
+	select {
+	case <-ctx.Done():
+		return nil
+	case turn <- struct{}{}:
+	}
 	defer func() { <-turn }()
 	now := s.plan.clock.Now()
 	grouped := make([]supervise.Claim, 0, len(claims))
@@ -262,6 +267,7 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 		if unfinished[issue] {
 			s.log.Info("supervise: the record of a replacement of this issue's pod stands unfinished; no update round of the issue is decided this sweep",
 				"issue", issue)
+			s.askLivePodRound(ctx, issue)
 			continue
 		}
 		if replace := s.reconcileIssuePodUpdate(ctx, issue, byIssue[issue], waiting[issue], &sweep, s.roundClockAt(now, holds[issue])); replace != nil {
@@ -1557,17 +1563,14 @@ type podReplacement struct {
 }
 
 // replacePodForRound makes one replacement the sweep's walk over the issues decided on, after
-// that walk (reconcilePodUpdates). It is the only thing in the sweep that waits on a pod: it
-// takes that pod's launch turn and then waits the pod out, up to worker_boot_timeout_seconds,
-// while every other issue's round, this tick's stale-plugin re-posts and the orphan reaping
-// behind it wait. Made where it is decided, it would hold every issue after that one in the walk
-// for those minutes, and the project's limit on how many rounds a minute may open would open one
-// round per slow sweep rather than the rounds a minute the project asks for (podUpdateSweep).
+// that walk. Production runs it on an independent supervised goroutine, not on the scheduling
+// path. Its active registration spans the fresh reads, workspace read, runtime call, record
+// finish and all round-end posts, so recovery cannot forget an operation before its call takes
+// the pod's launch turn.
 //
-// The claims are read again here, immediately before the call, because the walk's own read of
-// them is by now older than it was when the round was found complete: every replacement this
-// same sweep decided before this one has run since, each of them a pod boot long. The project
-// pause's holds of the pod are read again after them (clockWithHoldsNow), for that reason and for
+// The claims are read again here, immediately before the call: the walk's read can be older
+// than a registration, answer, turn or suspension that happened after it.
+// The project's pause holds are read again after them (clockWithHoldsNow), for that reason and for
 // one of their own: the sweep read the holds before its walk read the claims, so the walk can read
 // a claim that a pause's stop has stopped and miss the hold that stop wrote with it. The holds are
 // read after the claims, and that order is the rule (the read says why). A read of the holds that
@@ -1863,11 +1866,16 @@ type roundCall struct {
 func (s *supervision) replaceForRound(ctx context.Context, replace podReplacement, at time.Time, told, live, deciding []supervise.Claim, clock roundClock,
 	rc roundCall) {
 	issue, round, pod, reasons := replace.issue, replace.round, replace.pod, replace.reasons
+	if s.roundOver(issue, told, round) {
+		return
+	}
 	if waiting := decidingNamed(deciding, rc.named, rc.lost); len(waiting) > 0 && !clock.pastBound(told, round) {
 		s.log.Info("supervise: a claim this update round's replacement would name as not having answered was in a decision of its machine, which may be its answer, and the round's bound has not come; nothing was replaced and the round stays open",
 			"issue", issue, "round", round, "pod", pod, "deciding", namesOf(waiting))
 		return
 	}
+	started := time.Now().UTC()
+	s.logPodReplacementDecision(ctx, replace, told, clock)
 	read := s.readPodWorkspace(ctx, issue, round, rc.process, replace.by, at, clock.holds.unused())
 	read.origin = roundRepository(told, round)
 	// A read that found no path of the pod that can read it keeps the pod as any read that is
@@ -1887,6 +1895,17 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	if !ok {
 		return
 	}
+	outcome := "completed"
+	var operationErr error
+	defer func() {
+		completed := time.Now().UTC()
+		attrs := []any{"issue", issue, "round", round, "pod", pod, "operation", recorded.Operation,
+			"startedAt", started, "completedAt", completed, "seconds", completed.Sub(started).Seconds(), "outcome", outcome}
+		if operationErr != nil {
+			attrs = append(attrs, "error", operationErr)
+		}
+		s.log.Info("supervise: pod update replacement operation completed", attrs...)
+	}()
 	limited, done := context.WithTimeout(ctx, s.plan.orphanSweep)
 	defer done()
 	// ended is what the last word read of the round's end under the launch turn, which is the
@@ -1900,9 +1919,11 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	)
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, rc.due(issue, round, read, &ended))); err != nil {
 		if errors.Is(err, errReplacementNotDue) {
+			outcome, operationErr = "refused", err
 			s.log.Info(rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
 			return
 		}
+		outcome, operationErr = "error", err
 		if ctx.Err() == nil {
 			// The suspension may have landed before the call failed: the record written before the
 			// call stands, and the next sweep finishes the replacement from it where the runtime
@@ -1913,9 +1934,13 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		return
 	}
 	if s.overtakenByLaunch(ctx, recorded, round, asked, rc.name) {
+		outcome = "refused"
 		return
 	}
-	s.roundReplaced(ctx, issue, round, pod, reasons, ended, rc.named, rc.lost, read, told, rc.earlierWork, recorded, !asked)
+	if _, finished := s.roundReplaced(ctx, issue, round, pod, reasons, ended, rc.named, rc.lost, read, told, rc.earlierWork, recorded, !asked); !finished {
+		outcome = "error"
+		operationErr = errors.New("the replacement's record was not finished by this call")
+	}
 }
 
 // decidingNamed is every claim of deciding that one of named names, by token, in deciding's order:
@@ -4247,7 +4272,7 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 // a claim of another project's issue, which the operator's spawn makes: its ask would be a row
 // keyed by that issue, which only that project's daemon runs, so enqueue writes none. With no row
 // queued, no Machine.PublishUpdateAsk marks the claim asked, so each tick reads the queued asks
-// again, finds none, and logs at Debug that the ask is published to no role, writing nothing.
+// again and finds none. A refused enqueue emits no enqueue line.
 func (s *supervision) askRound(ctx context.Context, issue string, group []supervise.Claim, round, pod string, clock roundClock) {
 	var asking []supervise.Claim
 	for _, c := range unaskedClaims(group, round, clock) {
@@ -4285,6 +4310,9 @@ func (s *supervision) askRound(ctx context.Context, issue string, group []superv
 	if len(asking) == 0 {
 		return
 	}
+	if s.roundOver(issue, group, round) {
+		return
+	}
 	reasons := s.roundTerms(group, round)
 	rows := make([]record.OutboxPayload, len(asking))
 	for i, c := range asking {
@@ -4300,12 +4328,15 @@ func (s *supervision) askRound(ctx context.Context, issue string, group []superv
 		return
 	}
 	if !written {
-		s.log.Debug("supervise: the update round's ask is published to no role: its issue is another project's, whose rows this daemon writes none of",
-			"issue", issue, "round", round, "roles", namesOf(asking))
 		return
 	}
-	s.log.Info("supervise: the update round's ask is enqueued for each role of the pod",
-		"issue", issue, "round", round, "pod", pod, "roles", namesOf(asking))
+	enqueued := time.Now().UTC()
+	opened := roundOpenedAt(group, round)
+	for _, c := range asking {
+		s.log.Info("supervise: pod update ask enqueued",
+			"issue", issue, "round", round, "pod", pod, "claim", c.Token, "role", c.Role, "session", c.Session,
+			"enqueuedAt", enqueued, "roundOpenedAt", opened.UTC(), "lastReady", c.LastReady.UTC())
+	}
 }
 
 // unaskedClaims is every claim the round asks at the clock's now (roundAsks) whose own record

@@ -442,6 +442,19 @@
       "jj": false
     },
     {
+      "script": "pod-update-scheduling-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "POD_UPDATE_SCHEDULING_EVIDENCE_DIR",
+      "timeout_minutes": 350,
+      "why_hosted": "Requires privileged Docker on amd64 Linux for a throwaway kind cluster with Agent Sandbox and gVisor. Runs four sequential driver builds, three twenty-minute main/control cases and ten preserved-hold, restart and near-bound cases, each in its own database. Dispatch only: the existing head-worker-image route builds the checkout's exact commit before the proof; neither a merge-ref image nor a compatible older release is accepted.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "shared-clone-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

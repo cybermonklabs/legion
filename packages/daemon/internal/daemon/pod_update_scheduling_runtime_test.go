@@ -195,6 +195,12 @@ func (r *schedulingRuntime) ReadAct(ctx context.Context, issue string, act runti
 	return r.real.ReadAct(ctx, issue, act, decide)
 }
 func (r *schedulingRuntime) IssuePod(issue string) (string, bool) { return r.real.IssuePod(issue) }
+func (r *schedulingRuntime) IssuePodImage(issue string) runtime.PodImage {
+	return r.real.IssuePodImage(issue)
+}
+func (r *schedulingRuntime) IssueSandbox(issue string) (string, bool) {
+	return r.real.IssueSandbox(issue)
+}
 func (r *schedulingRuntime) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
 	return r.real.PodLacks(issue, slot, role)
 }
@@ -238,5 +244,6 @@ var (
 	_ runtime.Runtime             = (*schedulingRuntime)(nil)
 	_ runtime.ActReader           = (*schedulingRuntime)(nil)
 	_ runtime.IssuePodDriftReader = (*schedulingRuntime)(nil)
+	_ issuePods                   = (*schedulingRuntime)(nil)
 	_ runtime.IssuePodReplacer    = (*schedulingIssueRuntime)(nil)
 )

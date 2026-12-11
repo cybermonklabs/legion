@@ -71,13 +71,16 @@ type schedulingRig struct {
 	slowSteps       []map[string]any
 	failures        []string
 	publicationHeld bool
+	agentPostsHeld  bool
+	quietSessions   map[string]bool
 	started         time.Time
 }
 
 type schedulingPlan struct {
-	Turn   string `json:"turn"`
-	Answer string `json:"answer"`
-	Report bool   `json:"report"`
+	Turn    string `json:"turn"`
+	Answer  string `json:"answer"`
+	Report  bool   `json:"report"`
+	Offline bool   `json:"offline"`
 }
 
 type schedulingTokens struct{ *workflowTokenRecorder }
@@ -244,6 +247,20 @@ func (r *schedulingRig) serveControl(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	w.Header().Set("content-type", "application/json")
+	if req.URL.Path == "/quiet" {
+		var quiet struct {
+			Session string
+		}
+		if json.NewDecoder(req.Body).Decode(&quiet) != nil || quiet.Session == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		r.mu.Lock()
+		r.quietSessions[quiet.Session] = true
+		r.mu.Unlock()
+		_, _ = w.Write([]byte(`{}`))
+		return
+	}
 	if req.URL.Path == "/ready" {
 		var ready struct {
 			Claim   claim.Token
@@ -265,6 +282,7 @@ func (r *schedulingRig) serveControl(w http.ResponseWriter, req *http.Request) {
 	}
 	r.mu.Lock()
 	plan := r.plans[claim.Token(req.URL.Query().Get("claim"))]
+	plan.Offline = r.agentPostsHeld
 	r.mu.Unlock()
 	_ = json.NewEncoder(w).Encode(plan)
 }
@@ -386,6 +404,45 @@ func (r *schedulingRig) tell(token claim.Token, plan schedulingPlan) {
 	r.plans[token] = plan
 	r.mu.Unlock()
 }
+
+// quietAgents is an explicit fixture restart protocol, not a retry of failed HTTP requests.
+// Each live agent acknowledges only after its earlier daemon posts have completed. Unexpected
+// transport errors and non-2xx responses still fail the agent instead of being hidden.
+func (r *schedulingRig) quietAgents() {
+	var sessions []string
+	r.mu.Lock()
+	tokens := make([]claim.Token, 0, len(r.issues))
+	for token := range r.issues {
+		tokens = append(tokens, token)
+	}
+	r.quietSessions = make(map[string]bool)
+	r.agentPostsHeld = true
+	r.mu.Unlock()
+	for _, token := range tokens {
+		c := r.stored(token)
+		if supervise.SaidReady(c.State) && c.Locator != nil {
+			sessions = append(sessions, c.Session)
+		}
+	}
+	if !r.until(time.Now().Add(time.Minute), func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, session := range sessions {
+			if !r.quietSessions[session] {
+				return false
+			}
+		}
+		return true
+	}) {
+		r.t.Fatal("setup: agents did not acknowledge the fixture's planned daemon restart")
+	}
+}
+
+func (r *schedulingRig) resumeAgentPosts() {
+	r.mu.Lock()
+	r.agentPostsHeld = false
+	r.mu.Unlock()
+}
 func (r *schedulingRig) ready(token claim.Token, deadline time.Time) bool {
 	return r.until(deadline, func() bool {
 		c := r.stored(token)
@@ -489,6 +546,13 @@ func lineTime(line map[string]any, key string) (time.Time, bool) {
 	t, err := time.Parse(time.RFC3339Nano, s)
 	return t, err == nil
 }
+
+// sameSchedulingTime compares a live machine's nanosecond timestamp with the independently
+// persisted timestamptz snapshot at PostgreSQL's microsecond precision. Deadlines are not rounded.
+func sameSchedulingTime(live, stored time.Time) bool {
+	return live.Truncate(time.Microsecond).Equal(stored.Truncate(time.Microsecond))
+}
+
 func (r *schedulingRig) askRows(issue, round string, role claim.Role) []map[string]any {
 	rows, err := r.st.Pool().Query(r.ctx, `select id::text,captured_at,payload from outbox_written where issue=$1 and kind='update_ask' and payload->>'round'=$2 and payload->>'role'=$3 order by id`, issue, round, string(role))
 	if err != nil {
@@ -535,7 +599,7 @@ func (r *schedulingRig) checkAsk(row map[string]any, waitBy time.Time) {
 			opened, openOK := lineTime(line, "roundOpenedAt")
 			ready, readyOK := lineTime(line, "lastReady")
 			r.require("enqueue-fields/"+string(token), line["issue"] == issue && line["pod"] == row["pod"] && line["role"] == string(role) && line["session"] == row["session"] && dated && openOK && readyOK &&
-				opened.Equal(row["openedAt"].(time.Time)) && ready.Equal(row["lastReady"].(time.Time)) && loggedAt.Sub(at).Abs() <= 2*time.Second,
+				sameSchedulingTime(opened, row["openedAt"].(time.Time)) && sameSchedulingTime(ready, row["lastReady"].(time.Time)) && loggedAt.Sub(at).Abs() <= 2*time.Second,
 				"enqueue identity/times must match independent snapshot and committed row")
 			enqueues = append(enqueues, map[string]any{"claim": string(token), "session": line["session"], "round": round,
 				"enqueuedAt": line["enqueuedAt"], "roundOpenedAt": line["roundOpenedAt"], "lastReady": line["lastReady"],
@@ -589,7 +653,10 @@ func (r *schedulingRig) decide(row map[string]any, earliest, deadline time.Time)
 	for _, line := range lines {
 		at, ok := lineTime(line, "decidedAt")
 		bound, boundOK := lineTime(line, "effectiveBound")
-		r.require("decision-time/"+round, ok && boundOK && bound.Equal(row["effectiveBound"].(time.Time)) && !at.Before(earliest) && !at.After(deadline), "decision must carry its own time and the independent effective bound")
+		opened, openedOK := lineTime(line, "roundOpenedAt")
+		r.require("decision-time/"+round, ok && boundOK && openedOK && sameSchedulingTime(opened, row["openedAt"].(time.Time)) &&
+			sameSchedulingTime(bound, row["effectiveBound"].(time.Time)) && !at.Before(earliest) && !at.After(deadline),
+			"decision must carry its own time, opening and the independent effective bound")
 	}
 }
 func (r *schedulingRig) calls(issue string) []schedulingCall {
