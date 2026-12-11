@@ -229,6 +229,21 @@ func (r *displayTreeReader) textIn(mode pmdoc.DisplayMode, field *displaymodel.D
 	slot.fields = append(slot.fields, field)
 }
 
+// firstLineIn is textIn for line, a first line refs.FirstLine cut, read by the rule it was cut by:
+// where piece says the line is a piece of its text (refs.Candidate.FirstLinePiece,
+// displaymodel.MyReplyRow.SubjectPiece, personNode.TitlePiece), it is written as one
+// (pmdoc.PieceMarkdown), so a U+FEFF it starts with is read as the character it is in that text,
+// and otherwise it is read as the whole text it starts, whose leading U+FEFF is a byte order mark.
+func (r *displayTreeReader) firstLineIn(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, line string, piece bool) {
+	if r == nil {
+		return
+	}
+	if piece {
+		line = pmdoc.PieceMarkdown(line)
+	}
+	r.textIn(mode, field, line)
+}
+
 // textOf is text for a text a row may not hold at all.
 func (r *displayTreeReader) textOf(field *displaymodel.DisplayTree, markdown *string) {
 	if markdown == nil {

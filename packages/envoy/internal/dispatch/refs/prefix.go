@@ -48,6 +48,13 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // document's, whose first line is its file's name (api.writeAmbiguousID). It is absent wherever
 // FirstLine is.
 //
+// FirstLinePiece is whether FirstLine is read as a piece of the text it was cut from, a U+FEFF it
+// starts with being its first character, rather than as the whole text it starts, whose leading
+// U+FEFF is a byte order mark: the piece the function FirstLine answers for an item's text or a
+// document's name, and always for a block's, whose text is a piece of its document
+// (firstLineOfPiece). It is the rule FirstLine was cut by, carried to the read of FirstLineTree,
+// which reads a piece through pmdoc.PieceMarkdown; no answer carries it.
+//
 // EditedAt, DeletedAt and DeletedBy are a comment's or a message's marks, as the reads of the post
 // itself carry them (model.Comment, model.Message): the time its author last edited it, and the
 // mark of a delete, whose cleared body leaves FirstLine empty, so a list of candidates says the
@@ -55,16 +62,17 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // and on a candidate of any other kind; a block candidate is a block of a document
 // (blockPrefixCandidates), which no correction marks.
 type Candidate struct {
-	Kind          string                   `json:"kind"`
-	ID            string                   `json:"id"`
-	Ref           string                   `json:"ref"`
-	IssueKey      string                   `json:"issue_key,omitempty"`
-	Document      string                   `json:"document,omitempty"`
-	FirstLine     string                   `json:"first_line,omitempty"`
-	FirstLineTree displaymodel.DisplayTree `json:"first_line_tree,omitempty"`
-	EditedAt      *time.Time               `json:"edited_at,omitempty"`
-	DeletedAt     *time.Time               `json:"deleted_at,omitempty"`
-	DeletedBy     *model.Actor             `json:"deleted_by,omitempty"`
+	Kind           string                   `json:"kind"`
+	ID             string                   `json:"id"`
+	Ref            string                   `json:"ref"`
+	IssueKey       string                   `json:"issue_key,omitempty"`
+	Document       string                   `json:"document,omitempty"`
+	FirstLine      string                   `json:"first_line,omitempty"`
+	FirstLinePiece bool                     `json:"-"`
+	FirstLineTree  displaymodel.DisplayTree `json:"first_line_tree,omitempty"`
+	EditedAt       *time.Time               `json:"edited_at,omitempty"`
+	DeletedAt      *time.Time               `json:"deleted_at,omitempty"`
+	DeletedBy      *model.Actor             `json:"deleted_by,omitempty"`
 }
 
 type ErrPrefixAmbiguous struct {
@@ -366,12 +374,12 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 // with the prefix it wrote (ResolvePrefix).
 func itemCandidate(kind, id string, issueKey *string, project, slug, body string, origins text.Origins, marks postMarks) (Candidate, error) {
 	candidate := Candidate{
-		Kind:      kind,
-		ID:        id,
-		Ref:       itemRef(kind, issueKey, project, slug, id),
-		FirstLine: FirstLine(body, origins),
-		EditedAt:  marks.editedAt,
+		Kind:     kind,
+		ID:       id,
+		Ref:      itemRef(kind, issueKey, project, slug, id),
+		EditedAt: marks.editedAt,
 	}
+	candidate.FirstLine, candidate.FirstLinePiece = FirstLine(body, origins)
 	var err error
 	if candidate.DeletedAt, candidate.DeletedBy, err = marks.deleted(); err != nil {
 		return Candidate{}, fmt.Errorf("decode the delete mark of a candidate: %w", err)
@@ -419,7 +427,8 @@ func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.A
 }
 
 func artifactCandidate(document documentParent, name string, origins text.Origins) Candidate {
-	candidate := Candidate{Kind: "artifact", ID: *document.id, FirstLine: FirstLine(name, origins)}
+	candidate := Candidate{Kind: "artifact", ID: *document.id}
+	candidate.FirstLine, candidate.FirstLinePiece = FirstLine(name, origins)
 	if parent := document.parent(); parent != nil {
 		candidate.Ref = parent.Ref
 	}
@@ -484,10 +493,12 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 
 // blockCandidate is one block of document as a candidate, body being its text: addressed under
 // its document's reference and owned by its document's owner, the issue, or else the project
-// document itself. origins are the server's, whose dashboard URLs in body are references
-// (FirstLine).
+// document itself. Its first line is cut from body as a piece of the document wherever it stands
+// (firstLineOfPiece), as the block's excerpt is (BlockExcerpt), and is read as one
+// (Candidate.FirstLinePiece). origins are the server's, whose dashboard URLs in body are
+// references.
 func blockCandidate(blockID, body string, document documentParent, origins text.Origins) Candidate {
-	candidate := Candidate{Kind: "block", ID: blockID, FirstLine: FirstLine(body, origins)}
+	candidate := Candidate{Kind: "block", ID: blockID, FirstLine: firstLineOfPiece(body, origins), FirstLinePiece: true}
 	if parent := document.parent(); parent != nil {
 		candidate.Ref = BlockRef(parent.Ref, blockID)
 		if document.issueKey != nil {

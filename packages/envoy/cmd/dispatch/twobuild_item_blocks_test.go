@@ -91,7 +91,6 @@ type markItem struct {
 	id     string
 }
 
-// label is what a failure calls item.
 func (item markItem) label(builds *twoBuilds) string {
 	return fmt.Sprintf("the %s %s holding %s, written through the %s",
 		item.kind.name, item.id, markBodies[item.body].name, builds.buildName(item.writer))

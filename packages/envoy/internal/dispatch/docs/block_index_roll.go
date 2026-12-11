@@ -231,9 +231,13 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 		return false, objectPassDebt{}, fmt.Errorf("read the event log's safe horizon: %w", err)
 	}
 	safe, safeAt := horizon.ProvenEvent()
-	if tick.AnotherBuild, err = s.anotherCommitServes(ctx); err != nil {
+	live, err := processes.Live(ctx, s.store.Pool)
+	if err != nil {
 		return false, objectPassDebt{}, err
 	}
+	tick.AnotherBuild = slices.ContainsFunc(live, func(process processes.Process) bool {
+		return process.Commit != s.buildCommit
+	})
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, objectPassDebt{}, err
@@ -379,20 +383,6 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	// What the tick counts is what it committed: a read that fails counts nothing.
 	tick.Events, tick.Marked, tick.Comments = read, int(marked), written
 	return full, objectPassDebt{owed: recorded != nil, recorded: recorded}, nil
-}
-
-// anotherCommitServes reports whether the registry lists a live server process of another build
-// (processes.Live): one whose Commit is not this build's own (Deps.BuildCommit), an empty commit
-// being one build with every other empty one. Every block-index tick reads it with its events
-// (readEventsAfterCursor, BlockIndexTick.AnotherBuild).
-func (s *Service) anotherCommitServes(ctx context.Context) (bool, error) {
-	live, err := processes.Live(ctx, s.store.Pool)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(live, func(process processes.Process) bool {
-		return process.Commit != s.buildCommit
-	}), nil
 }
 
 // blockIndexResetMessage is the line a block-index tick logs where it finds the event log reset

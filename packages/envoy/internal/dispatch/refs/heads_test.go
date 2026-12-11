@@ -26,7 +26,8 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 	core := text.Ref{Kind: "issue", IssueKey: "CORE-1", ID: "CORE-1"}
 	t.Run("a first line", func(t *testing.T) {
 		lead := strings.Repeat("x", 151)
-		if got, want := FirstLine("\n  "+lead+" CORE-1234 decides it.\nMore.", text.Origins{}), lead+"…"; got != want {
+		got, _ := FirstLine("\n  "+lead+" CORE-1234 decides it.\nMore.", text.Origins{})
+		if want := lead + "…"; got != want {
 			t.Fatalf("FirstLine = %q, want %q", got, want)
 		}
 	})
@@ -50,6 +51,54 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 			t.Fatalf("EditedTargets = %#v, want the cited target: the head moved", got)
 		}
 	})
+}
+
+// A first line is cut as the whole text it starts only where it starts at its text's first byte,
+// and as a piece of that text everywhere else, so a U+FEFF it starts with is a byte order mark
+// there alone. As a piece, the line behind the mark holds the mark as its first character and an
+// address the bound falls inside is left out whole, so the line is the mark and `…`: a document
+// block's text is a piece of its document even where its first line starts the block, and an item
+// body's line after a blank line is a piece of the body. A body that starts with the mark drops it
+// before its references are read, so the head of the mark alone is a head of nothing and the cut by
+// length stands in: the same line is cut otherwise at the body's first byte than after a blank
+// line. Each candidate carries the rule its first line was cut by, which the read of its tree
+// follows.
+func TestAFirstLineIsAPieceUnlessItStartsItsText(t *testing.T) {
+	t.Parallel()
+	line := "\ufeffdispatch://CORE-1/artifact/" + strings.Repeat("a", 200)
+	// whole is line cut by length to firstLineRunes, its ellipsis included.
+	whole := string([]rune(line)[:firstLineRunes-1]) + "…"
+	block := blockCandidate("p1", line, documentParent{}, text.Origins{})
+	if block.FirstLine != "\ufeff…" || !block.FirstLinePiece {
+		t.Errorf("the block candidate of %q has the first line %q (a piece: %v), want %q, a piece", line, block.FirstLine, block.FirstLinePiece, "\ufeff…")
+	}
+	for _, test := range []struct {
+		name, body, want string
+		piece            bool
+	}{
+		{"an item body whose first line follows a blank line", "\n" + line, "\ufeff…", true},
+		{"an item body that starts with the mark", line, whole, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got, piece := FirstLine(test.body, text.Origins{}); got != test.want || piece != test.piece {
+				t.Errorf("FirstLine(%q) = %q, %v, want %q, %v", test.body, got, piece, test.want, test.piece)
+			}
+			candidate, err := itemCandidate("comment", "c1", nil, "", "", test.body, text.Origins{}, postMarks{})
+			if err != nil {
+				t.Fatalf("itemCandidate: %v", err)
+			}
+			if candidate.FirstLine != test.want || candidate.FirstLinePiece != test.piece {
+				t.Errorf("the comment candidate of %q has the first line %q (a piece: %v), want %q (a piece: %v)",
+					test.body, candidate.FirstLine, candidate.FirstLinePiece, test.want, test.piece)
+			}
+			if !test.piece {
+				afterBlank, _ := FirstLine("\n"+test.body, text.Origins{})
+				if candidate.FirstLine == afterBlank {
+					t.Errorf("the line %q is cut to %q both at its body's first byte and after a blank line, want the two rules to differ", line, candidate.FirstLine)
+				}
+			}
+		})
+	}
 }
 
 // TestEveryHeadCutOfDispatchTextIsListed is the inventory of the cuts that never split a

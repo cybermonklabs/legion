@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -28,20 +27,17 @@ import (
 // its tree beside it, as every other stored text is given, read in the mode of the text it was cut
 // from (texttrees.ModeOfKind). A document's first line is its file's name, which the dashboard
 // draws as the characters it is, so it has none. A first line is a cut, which the table holds no
-// row of, so the ten candidates at most are read where they stand (shapeBuilt). A document block's
-// first line is cut from inside its document's markdown, so a U+FEFF it starts with is read as the
-// character it is there (pmdoc.PieceMarkdown); an item's starts its whole body and is read as the
-// whole text it starts.
+// row of, so the ten candidates at most are read where they stand (shapeBuilt). A first line is
+// read by the rule it was cut by (refs.Candidate.FirstLinePiece): an item's line that starts at
+// its body's first byte as the whole text it starts, and a document block's, cut from inside its
+// document's markdown, or an item's that starts past its body's first byte, as a piece, so a
+// U+FEFF it starts with is read as the character it is there (pmdoc.PieceMarkdown).
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range candidates {
 			if candidate := &candidates[index]; candidate.Kind != "artifact" {
-				firstLine := candidate.FirstLine
-				if candidate.Kind == "block" {
-					firstLine = pmdoc.PieceMarkdown(firstLine)
-				}
-				reader.textIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, firstLine)
+				reader.firstLineIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine, candidate.FirstLinePiece)
 			}
 		}
 	})

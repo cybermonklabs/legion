@@ -1,6 +1,8 @@
 package refs
 
 import (
+	"strings"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -25,16 +27,36 @@ const BlockExcerptRunes = 480
 // FirstLine is the line a person reads to tell one text from another: its first line that holds
 // more than whitespace (contracts.FirstNonEmptyLine), cut to firstLineRunes runes with `…` as
 // contracts.OneLineSummary cuts it, but where no reference crosses the cut; origins are the
-// server's, whose dashboard URLs are references (text.HeadRefs). It is an Inbox row's subject
-// and its reply's first line, and an id prefix candidate's first line.
-func FirstLine(body string, origins text.Origins) string {
+// server's, whose dashboard URLs are references. It is an Inbox row's subject and its reply's
+// first line, a person page row's title, and an id prefix candidate's first line.
+//
+// piece reports whether the line starts past body's first byte. A line at that byte is cut as
+// a whole text (text.HeadRefs), which drops one leading U+FEFF before reading references. Every
+// other line is cut as a piece (text.HeadRefsOfPiece), whose leading U+FEFF is text. The display
+// tree must use the same rule, reading a piece through pmdoc.PieceMarkdown. The caller keeps
+// piece beside the line in a `json:"-"` field until that read: Candidate.FirstLinePiece,
+// displaymodel.MyReplyRow.SubjectPiece or the person page row's TitlePiece
+// (api/person_nodes.go). A caller that reads no tree discards piece.
+func FirstLine(body string, origins text.Origins) (line string, piece bool) {
 	return FirstLineWithin(body, origins, firstLineRunes)
 }
 
 // FirstLineWithin is FirstLine cut to runes runes in place of firstLineRunes, for a surface whose
 // own design gives its first line more room: a person's page shows 240 (api/person_nodes.go).
-func FirstLineWithin(body string, origins text.Origins, runes int) string {
-	return text.HeadRefs(contracts.FirstNonEmptyLine(body), runes, "…", origins)
+func FirstLineWithin(body string, origins text.Origins, runes int) (line string, piece bool) {
+	line = contracts.FirstNonEmptyLine(body)
+	if !strings.HasPrefix(body, line) {
+		return text.HeadRefsOfPiece(line, runes, "…", origins), true
+	}
+	return text.HeadRefs(line, runes, "…", origins), false
+}
+
+// firstLineOfPiece is FirstLine of piece, a text cut from inside another and read alone - a
+// document block's text (blockCandidate) - whose first line is a piece wherever it stands in
+// piece, its first byte included, so a U+FEFF it starts with is its first character
+// (text.HeadRefsOfPiece), as BlockExcerpt reads the same text.
+func firstLineOfPiece(piece string, origins text.Origins) string {
+	return text.HeadRefsOfPiece(contracts.FirstNonEmptyLine(piece), firstLineRunes, "…", origins)
 }
 
 // itemExcerpt is the head of an item's text shown beside an edge (Edges): its first excerptRunes

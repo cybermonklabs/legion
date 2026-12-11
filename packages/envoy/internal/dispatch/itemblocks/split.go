@@ -32,8 +32,8 @@ type Block struct {
 //
 // A U+FEFF the body starts with is the first character of the first block's text, which starts at
 // byte 0, though a read of the whole body drops that character as a byte order mark: the parse
-// here reads it as text (pmdoc.ParseWithSourceStartsKeepingMark), and the blank-line cut keeps it
-// in the first line, so `\ufeff# Heading\ntext` is one paragraph whose text starts with the mark.
+// here reads it as text (pmdoc.ParseWithSourceStarts), and the blank-line cut keeps it in the
+// first line, so `\ufeff# Heading\ntext` is one paragraph whose text starts with the mark.
 // The blocks are the rows of the block index (comment_blocks, message_blocks), which every build
 // serving the database writes, and a build whose parse reads the mark as text cuts such a body so:
 // cut alike, two builds write the same rows for one body, the same count of blocks and, for each,
@@ -64,7 +64,7 @@ func split(body string) ([]Block, *pmdoc.Node) {
 	}
 	var blocks []Block
 	ok := false
-	doc, starts, err := pmdoc.ParseWithSourceStartsKeepingMark(body)
+	doc, starts, err := pmdoc.ParseWithSourceStarts(body)
 	if err != nil {
 		doc = nil
 	} else {

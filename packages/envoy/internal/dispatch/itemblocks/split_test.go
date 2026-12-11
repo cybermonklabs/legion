@@ -81,8 +81,8 @@ func TestSplitOfAnEmptyBodyIsNoBlocks(t *testing.T) {
 // and so text hash.
 func TestSplitCutsTheBodysByteOrderMarkIntoItsFirstBlock(t *testing.T) {
 	refused := "\ufeff<div>\nx\n</div>\n\nNext."
-	if _, _, err := pmdoc.ParseWithSourceStartsKeepingMark(refused); err == nil {
-		t.Fatalf("pmdoc.ParseWithSourceStartsKeepingMark(%q) accepted the body this test needs refused", refused)
+	if _, _, err := pmdoc.ParseWithSourceStarts(refused); err == nil {
+		t.Fatalf("pmdoc.ParseWithSourceStarts(%q) accepted the body this test needs refused", refused)
 	}
 	for _, test := range []struct {
 		body string

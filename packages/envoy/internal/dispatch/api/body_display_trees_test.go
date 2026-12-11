@@ -11,7 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // bodyTreeFooter is the footer an agent's session appends to what it writes: an HTML comment,
@@ -314,6 +316,109 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A first line after a blank line is a piece of its body, so its display tree keeps the U+FEFF
+// it starts with. The same line at the body's first byte drops that mark and reads the heading.
+// The Inbox's Reply and Agent subjects and the person page's title use the extent of the line
+// they cut, rather than treating every first line as the start of its body.
+func TestFirstLineTreesRespectTheTextStart(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _, _ := directConversationFrom(t, "alice")
+	issue := createInteractionIssue(t, handler, "LINEEXT", "First-line extents", "A spec.")
+	const line = "\ufeff# Heading"
+	for _, row := range []struct{ name, body, markdown string }{
+		{"after a blank line", "\n" + line, "\n" + line},
+		{"at the body's first byte", line, line},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A thread root."}, "alice")
+			createThreadComment(t, handler, issue.Key, map[string]any{"body": "A reply.", "reply_to": root.ID}, "bob")
+			agent, _ := agentThread(t, handler, "btw", "An agent thread.", "An agent reply.")
+			// Store the leading blank line byte for byte rather than letting a write's body
+			// normalization remove it before the readers see it.
+			seedExec(t, database, "the comment's body", `update comments set body = $2 where id = $1::uuid`, root.ID, row.body)
+			seedExec(t, database, "the agent thread's body", `update messages set body = $2 where id = $1::uuid`, agent.ID, row.body)
+
+			answer := treesRequest(t, handler, "/api/v1/me/replies?kind=reply,agent", true)
+			page := decodeBody[displaymodel.MyRepliesResponse](t, answer)
+			for _, id := range []string{root.ID, agent.ID} {
+				thread := replyRow(t, page, id)
+				if thread.Subject != line {
+					t.Errorf("thread %s has subject %q, want %q", id, thread.Subject, line)
+				}
+				requireTreeOf(t, "thread "+id, json.RawMessage(thread.SubjectTree), row.markdown, pmdoc.DisplayBody)
+			}
+
+			nodes := decodeBody[struct {
+				Rows []personNode `json:"rows"`
+			}](t, treesRequest(t, handler, "/api/v1/people/alice/nodes", true))
+			found := false
+			for _, node := range nodes.Rows {
+				if node.ID != root.ID {
+					continue
+				}
+				found = true
+				if node.Title != line {
+					t.Errorf("node %s has title %q, want %q", root.ID, node.Title, line)
+				}
+				requireTreeOf(t, "node "+root.ID, json.RawMessage(node.TitleTree), row.markdown, pmdoc.DisplayBody)
+			}
+			if !found {
+				t.Fatalf("the person page lists no row for comment %s", root.ID)
+			}
+		})
+	}
+}
+
+// An ambiguous candidate's first-line tree uses the extent returned with the cut, not its kind:
+// a comment's first line after a blank line keeps its mark as text, a comment's line at byte zero
+// drops it, and a document block's line keeps it even at the block's first byte.
+func TestAmbiguousFirstLineTreesRespectTheTextStart(t *testing.T) {
+	t.Parallel()
+	const line = "\ufeff# Heading"
+	for _, row := range []struct {
+		name, kind, body, markdown string
+		block                      bool
+	}{
+		{"an interior comment line", "comment", "\n" + line, "\n" + line, false},
+		{"a comment line at byte zero", "comment", line, line, false},
+		{"a document block's line", "block", line, "\n" + line, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			firstLine, piece := refs.FirstLine(row.body, text.Origins{})
+			if row.block {
+				piece = true
+			}
+			candidate := refs.Candidate{Kind: row.kind, ID: "candidate", FirstLine: firstLine, FirstLinePiece: piece}
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/comments/abcd1234", nil)
+			request.Header.Set("Dispatch-Trees", "1")
+			answer := httptest.NewRecorder()
+			writeAmbiguousID(answer, request, &refs.ErrPrefixAmbiguous{Prefix: "abcd1234", Candidates: []refs.Candidate{candidate, candidate}})
+			if answer.Code != http.StatusConflict {
+				t.Fatalf("writeAmbiguousID: status=%d body=%s", answer.Code, answer.Body.String())
+			}
+			read := decodeBody[ambiguousIDAnswer](t, answer)
+			if len(read.Candidates) != 2 {
+				t.Fatalf("writeAmbiguousID lists %d candidates, want two", len(read.Candidates))
+			}
+			mode := pmdoc.DisplayBody
+			if row.block {
+				mode = pmdoc.DisplayLatest
+			}
+			for _, got := range read.Candidates {
+				if got.FirstLine != line {
+					t.Errorf("the candidate's first line is %q, want %q", got.FirstLine, line)
+				}
+				requireTreeOf(t, row.name, json.RawMessage(got.FirstLineTree), row.markdown, mode)
+			}
+			for _, field := range []string{"FirstLinePiece", "first_line_piece"} {
+				if _, present := valueAt(t, answer, "candidates.0."+field); present {
+					t.Errorf("the candidate exposes the internal field %s", field)
+				}
+			}
+		})
+	}
 }
 
 // A comment hit and a message hit whose bodies end in Legion's footer answer a snippet_tree in
