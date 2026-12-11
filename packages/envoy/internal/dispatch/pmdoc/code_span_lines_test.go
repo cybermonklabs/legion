@@ -155,3 +155,35 @@ func TestCodeSpanLinesReadBackInTheirParagraph(t *testing.T) {
 		}
 	}
 }
+
+// A paragraph's line that a hard break opens with HTML Go's reader refuses as a block is written
+// four spaces in once it ends (indentHTMLLine), which moves every offset recorded on that line
+// (shiftOffsets), the line endings of a code span's text among them (codeBreaks). A lone CR in
+// code opens no line to Go's reader, so its line runs on to the paragraph's end, and the browser
+// editor's reader opens a heading after it: Go writes that CR as a space, where it is written
+// after the four spaces, and reads the paragraph back as the tree it wrote.
+func TestCodeSpanLineEndingOnAnIndentedHTMLLineIsWrittenWhereItStands(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+		{Type: "text", Text: "x"},
+		{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
+		{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<div>")}}},
+		{Type: "text", Text: " a "},
+		{Type: "text", Text: "b\r# c", Marks: []Mark{{Type: "inlineCode"}}},
+		{Type: "text", Text: " y"},
+	}}}}
+	markdown, err := Render(doc)
+	if want := "x\\\n    <div> a `b # c` y\n"; err != nil || markdown != want {
+		t.Fatalf("Render() = %q, %v; want %q", markdown, err, want)
+	}
+	back, written, err := readBack(doc, maxSpanCells)
+	if err != nil {
+		t.Fatalf("readBack() = %v", err)
+	}
+	if difference := readDifference(written, back, skip{}); difference != "" {
+		t.Fatalf("%q reads back otherwise: %s", markdown, difference)
+	}
+	if code := back.Children[0].Children[4]; code.Text != "b # c" || !HasMark(code, "inlineCode") {
+		t.Fatalf("%q reads back holding the node %+v, want the code `b # c`", markdown, code)
+	}
+}

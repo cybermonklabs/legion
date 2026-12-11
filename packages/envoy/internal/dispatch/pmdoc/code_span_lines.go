@@ -99,6 +99,17 @@ func holdsCodeLineEnding(nodes []*Node) bool {
 	return false
 }
 
+// docHoldsCodeLineEnding reports whether a node of doc holds, among its children, a code span
+// whose text holds a line ending (holdsCodeLineEnding).
+func docHoldsCodeLineEnding(doc *Node) bool {
+	held := false
+	Walk(doc, func(node *Node) bool {
+		held = holdsCodeLineEnding(node.Children)
+		return !held
+	})
+	return held
+}
+
 // codeHoldsBlankLine reports whether text holds two line endings with only spaces and tabs
 // between them.
 func codeHoldsBlankLine(text string) bool {
