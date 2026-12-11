@@ -2,13 +2,13 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -66,10 +66,10 @@ const (
 //     before the outbox's permanent-refusal rule sees it: that rule takes every coded 409 but two
 //     as permanent, KEY_IN_FLIGHT and KEY_COMMITTED among them, so an answer that settles nothing
 //     goes back as text alone, carrying no *dispatch.Error, and the row retries on its backoff.
-//     ISSUE_CHANGED and WRITE_ID_TAKEN (dispatch.WriteIDTaken) are settled by the issue's events
-//     before that rule too: the events after the request's sequence for the first, and the issue's
-//     whole log for the second, since Dispatch stores the UUID on at most one event and judged the
-//     request's fence before it found the UUID taken.
+//     ISSUE_CHANGED and WRITE_ID_TAKEN (fault.DispatchWriteIDTaken) are settled by the issue's
+//     events before that rule too: the events after the request's sequence for the first, and the
+//     issue's whole log for the second, since Dispatch stores the UUID on at most one event and
+//     judged the request's fence before it found the UUID taken.
 type nextChangeWrite struct {
 	r    *outbox
 	rule statusRowRule
@@ -169,7 +169,7 @@ func (w *nextChangeWrite) first(ctx context.Context, row record.OutboxRow, paylo
 //   - refused WRITE_ID_TAKEN: the issue's whole log decides (recover after 0), since Dispatch
 //     judged the request's fence before it found the UUID taken: an event that carries the row's
 //     UUID is its write, done; with none, Dispatch's refusal, which the next case takes;
-//   - refused in a way dispatch.PermanentRefusal takes as permanent: Dispatch's refusal, which the
+//   - refused in a way fault.DispatchStatus takes as permanent: Dispatch's refusal, which the
 //     row is finished refused on (finishRefused, nextChangeRule.refused);
 //   - refused in a way it does not (a credential's 403 such as LEGION_STATUS_SCOPE_REQUIRED, which
 //     the keyed layer stores, or PARENT_CONTENDED): the request wrote nothing, so the row's key moves
@@ -195,11 +195,11 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 				row.Issue, payload.Status, w.id.WriteID, read.LastSeq, err)
 		})
 	}
-	var refusal *dispatch.Error
-	if errors.As(err, &refusal) && refusal.Code == "ISSUE_CHANGED" {
+	verdict := fault.Dispatch(fault.DispatchStatus, err)
+	if verdict.Code == fault.DispatchIssueChanged {
 		return w.settle(ctx, row, func() (bool, error) { return true, nil })
 	}
-	if errors.As(err, &refusal) && refusal.Code == dispatch.WriteIDTaken {
+	if verdict.Code == fault.DispatchWriteIDTaken {
 		outcome, readErr := w.recover(ctx, row, 0)
 		if readErr != nil {
 			return false, readErr
@@ -208,7 +208,7 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 			return false, nil
 		}
 	}
-	if _, permanent := dispatch.PermanentRefusal(err); permanent {
+	if verdict.Class == fault.Permanent {
 		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
 	}
 	var bumped bool

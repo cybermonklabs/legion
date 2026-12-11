@@ -199,7 +199,7 @@ func (w *workflowRuntime) closedInMirror(ctx context.Context, listed []dispatch.
 func (w *workflowRuntime) readWaited(ctx context.Context, keys, parents []string) []intake.IssueStatus {
 	listProject, all, single := blockers.ReadPlan(w.dispatchProject, keys, parents)
 	if all {
-		summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
+		summaries, err := w.listProjectIssues(ctx)
 		if err != nil {
 			w.log.Warn("the controller tick's re-read of the project's issues failed", "blockers", len(keys), "error", err)
 			return nil
@@ -214,7 +214,7 @@ func (w *workflowRuntime) readWaited(ctx context.Context, keys, parents []string
 	if !listProject {
 		return observed
 	}
-	summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
+	summaries, err := w.listProjectIssues(ctx)
 	if err != nil {
 		w.log.Warn("the controller tick's read of the children of the issues whose phases have started failed", "parents", len(parents), "error", err)
 		var own []string

@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 const (
@@ -196,7 +198,8 @@ func ghCacheNoStore(header http.Header) bool {
 }
 
 func ghCacheStorable(answer ghCacheAnswer) bool {
-	return answer.Status == http.StatusOK && (answer.Header.Get("ETag") != "" || answer.Header.Get("Last-Modified") != "") &&
+	return fault.GitHub(fault.GitHubCacheStore, answer.Status, nil, "") == fault.NoFault &&
+		(answer.Header.Get("ETag") != "" || answer.Header.Get("Last-Modified") != "") &&
 		!ghCacheHasHeader(answer.Header, "Set-Cookie") && !ghCacheNoStore(answer.Header)
 }
 
@@ -349,7 +352,7 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 		return response, nil
 	}
 	if entry := r.entry; entry != nil {
-		if response.StatusCode == http.StatusNotModified {
+		if fault.GitHubNotModified(response.StatusCode) {
 			_ = response.Body.Close()
 			r.failed(r.cache.touch(r.ctx, r.name, entry.info))
 			entry.answer.Header.Set("Content-Length", strconv.Itoa(len(entry.body)))

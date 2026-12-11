@@ -3,7 +3,6 @@ package dispatch
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,10 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/tlsalert"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -277,7 +274,7 @@ func (c *HTTPClient) readIssue(ctx context.Context, key string, reads []issueRea
 			return path, err
 		}
 		path = next.path(escaped)
-		c.log.Warn(fallback, "issue", key, "refused", refusalName(refusal), "read", http.MethodGet+" "+path)
+		c.log.Warn(fallback, "issue", key, "refused", fault.FormatDispatchRefusal(refusal.Status, refusal.Code), "read", http.MethodGet+" "+path)
 	}
 	return path, c.request(ctx, http.MethodGet, path, nil, into)
 }
@@ -340,33 +337,18 @@ func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (Issu
 	return response, nil
 }
 
-// issueReadNotServed is IssueRow's rule: whether err is Dispatch refusing a read of one issue as a
-// read it does not serve, and that refusal. Such a refusal is a Dispatch *Error whose status is a
-// 4xx other than a 404 IssueNotFound, a 408 and a 429: a 400 QUERY_KEY_UNKNOWN from a Dispatch
-// older than the row read, a router's 404 for a path it does not serve, a codeless 4xx from a
-// proxy, and a 401 or a 403 the row read gives a credential. A 404 IssueNotFound is the issue
-// missing, and a 5xx, a 408 and a 429 (httpoutage.Is) say to come back later, as a transport
-// failure and a deadline do: another read does not answer any of them.
+// issueReadNotServed tells IssueRow when to try another route. A route a server
+// does not serve may work as a whole detail read; neither route can supply a
+// missing issue or answer for a server that needs more time.
 func issueReadNotServed(err error) (*Error, bool) {
 	var refusal *Error
 	if !errors.As(err, &refusal) {
 		return nil, false
 	}
-	switch {
-	case refusal.Status < http.StatusBadRequest, httpoutage.Is(refusal.Status),
-		refusal.Status == http.StatusNotFound && refusal.Code == IssueNotFound:
+	if fault.Dispatch(fault.DispatchIssueRow, refusal).Class != fault.Permanent {
 		return nil, false
 	}
 	return refusal, true
-}
-
-// refusalName is a refusal as the Warn line of IssueRow and IssueChildren names it: its status and
-// its code, or its status alone where Dispatch's answer carried no code.
-func refusalName(refusal *Error) string {
-	if refusal.Code == "" {
-		return strconv.Itoa(refusal.Status)
-	}
-	return strconv.Itoa(refusal.Status) + " " + refusal.Code
 }
 
 // WebhookAppInstalled reads GET /api/v1/github/app-installation/{owner}/{repo}: whether
@@ -725,16 +707,15 @@ func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content stri
 // ArtifactToken reads GET /api/v1/issues/{key}/artifacts/{slug}/text and answers the document's
 // whole-document token and the number of its newest version. The route also answers the
 // document's markdown, which is not kept. A 404 ARTIFACT_NOT_FOUND, an issue that holds no
-// document of that slug, is ErrDocumentNotFound wrapped around Dispatch's own refusal, so a
-// caller tells a document never written from a read that failed.
+// document of that slug (fault.DispatchArtifactToken), is ErrDocumentNotFound wrapped around
+// Dispatch's own refusal, so a caller tells a document never written from a read that failed.
 func (c *HTTPClient) ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error) {
 	var response struct {
 		Token   string `json:"token"`
 		Version *int   `json:"version"`
 	}
 	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts/"+url.PathEscape(slug)+"/text", nil, &response); err != nil {
-		var refusal *Error
-		if errors.As(err, &refusal) && artifactNotFound(refusal) {
+		if fault.Dispatch(fault.DispatchArtifactToken, err).Class == fault.Gone {
 			return DocumentToken{}, documentNotFound(err)
 		}
 		return DocumentToken{}, err
@@ -753,9 +734,10 @@ func (c *HTTPClient) ArtifactToken(ctx context.Context, key, slug string) (Docum
 // /api/v1/issues/{key}/artifacts, as the daemon's own session, over the version whose
 // whole-document token it names (precondition.document), and returns the slug Dispatch filed it
 // under. An empty token names none, which is the first write of a document. A token the document
-// moved past is refused 409 PRECONDITION_FAILED, whose body names the token that stands
-// (current.document): that refusal is a *StaleDocument carrying it, so the caller can write again
-// over what stands now. Every other refusal is Dispatch's *Error, as every route's is.
+// moved past is refused 409 PRECONDITION_FAILED (fault.DispatchUploadOver), whose body names the
+// token that stands (current.document): that refusal is a *StaleDocument carrying it, so the
+// caller can write again over what stands now. Every other refusal is Dispatch's *Error, as every
+// route's is.
 func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content, token string) (string, error) {
 	upload := artifactUpload{Name: name, Content: content, Actor: c.actor(key)}
 	if token != "" {
@@ -763,7 +745,7 @@ func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content,
 	}
 	payload, err := c.call(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", upload)
 	var refusal *Error
-	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == preconditionFailed {
+	if errors.As(err, &refusal) && fault.Dispatch(fault.DispatchUploadOver, err).Class == fault.CallerFault {
 		var stale struct {
 			Current struct {
 				Document string `json:"document"`
@@ -789,12 +771,6 @@ func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content,
 	}
 	return response.Artifact.Slug, nil
 }
-
-// preconditionFailed is Dispatch's own spelling of the 409 a write answers when the token it names
-// is not the one that stands (packages/envoy/internal/dispatch/api/handler_errors.go,
-// preconditionBody). No mechanism shares a value between this module and Dispatch's, so the
-// spellings change together.
-const preconditionFailed = "PRECONDITION_FAILED"
 
 // EventsAfter reads the issue's Dispatch event log after sequence after, oldest first, through GET
 // /api/v1/issues/{key}/events?after=…, every page of it: each event as Dispatch serves it, which is
@@ -1219,12 +1195,11 @@ func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, fro
 	query.Set("to", fmt.Sprint(to))
 	var changes ArtifactChanges
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/changes?"+query.Encode(), nil, &changes); err != nil {
-		var refusal *Error
+		verdict := fault.Dispatch(fault.DispatchChanges, err)
 		switch {
-		case !errors.As(err, &refusal):
-		case artifactNotFound(refusal):
+		case verdict.Class == fault.Gone:
 			return ArtifactChanges{}, documentNotFound(err)
-		case NoRoute(err), refusal.Status == http.StatusMethodNotAllowed:
+		case verdict.Code == fault.DispatchRouteUnserved:
 			return ArtifactChanges{}, fmt.Errorf("%w: %w", ErrNoChangesRoute, err)
 		}
 		return ArtifactChanges{}, err
@@ -1248,8 +1223,7 @@ func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, fro
 func (c *HTTPClient) ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error) {
 	var response []reviewResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/reviews", nil, &response); err != nil {
-		var refusal *Error
-		if errors.As(err, &refusal) && artifactNotFound(refusal) {
+		if fault.Dispatch(fault.DispatchReviews, err).Class == fault.Gone {
 			return 0, nil, documentNotFound(err)
 		}
 		return 0, nil, err
@@ -1370,7 +1344,7 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	// A request that got no answer is named through redact.RequestError, before transportFailure
 	// reads its class: dispatch_url can carry a user name and a password, and a dial's or a
 	// resolver's error names the host, which is a password's tail when it holds an unencoded "@".
-	// The error unwraps to the request's own, so TransportRefusal and TransientError read it.
+	// The error unwraps to the request's own so fault.DispatchTransport can classify it.
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
@@ -1382,14 +1356,14 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	// their type, and none of its JSON answers, so the header and never the body tells a file
 	// saved as JSON from Dispatch's answer. A keyed 2xx that names no key back keeps its own answer
 	// below, as it is decoded by nobody.
-	if decoded && response.StatusCode/100 == 2 && (key == "" || echoed) && attachment(response.Header) {
+	if decoded && fault.DispatchAccepted(response.StatusCode) && (key == "" || echoed) && attachment(response.Header) {
 		return nil, fmt.Errorf("read Dispatch %s %s (%s): %w", method, path, response.Status, ErrStoredFile)
 	}
 	payload, err := io.ReadAll(response.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
 	}
-	if response.StatusCode/100 != 2 {
+	if !fault.DispatchAccepted(response.StatusCode) {
 		refusal := dispatchError(response.StatusCode, response.Status, payload)
 		refusal.Echoed, refusal.Replayed = echoed, replayed
 		return payload, refusal
@@ -1416,32 +1390,8 @@ func attachment(header http.Header) bool {
 	return strings.EqualFold(strings.TrimSpace(disposition), "attachment")
 }
 
-// TransportRefusal reports whether err, anywhere in its chain, is a failure of Dispatch's transport
-// that no wait fixes, never an outage: a certificate Go's client refuses to trust (a wrong or
-// missing CA, a hostname mismatch, an expired or otherwise invalid certificate — crypto/tls wraps
-// every one of these as *tls.CertificateVerificationError, never a bare x509 error, since
-// httpClient sets no VerifyPeerCertificate or VerifyConnection of its own), a TLS alert, on the
-// handshake or on a later record (tlsalert.In: a front door that demands a client certificate, say,
-// or speaks no TLS version the client does; crypto/tls returns it as a *net.OpError), an https://
-// dispatch_url pointed at a plain-HTTP port (http.ErrSchemeMismatch), or a TLS record the client
-// cannot take (tls.RecordHeaderError, on the handshake or on a later record), most often from a
-// port that answers in neither TLS nor HTTP/1.x, such as an SSH server or a server that answers
-// the client hello as an HTTP/0.9 request (net/http turns the record error into
-// http.ErrSchemeMismatch only when the answer starts with "HTTP/", net/http/client.go).
-// dispatchBase's scheme check (internal/config) catches a typo in the scheme itself before boot,
-// but not a correct https:// whose port does not serve TLS. transportFailure keeps each of these
-// out of TransientError, Unreachable reads it first so it wins over an outage it is joined with,
-// and the boot's catch-up of the roots that run or wait on a person (internal/daemon's
-// catchUpWithRetries) stops the start on one rather than skip the root.
-func TransportRefusal(err error) bool {
-	var certErr *tls.CertificateVerificationError
-	var record tls.RecordHeaderError
-	return errors.As(err, &certErr) || errors.As(err, &record) || tlsalert.In(err) ||
-		errors.Is(err, http.ErrSchemeMismatch)
-}
-
 func transportFailure(err error) error {
-	if TransportRefusal(err) {
+	if fault.Dispatch(fault.DispatchTransport, err).Class == fault.Permanent {
 		return err
 	}
 	return &TransientError{Err: err}

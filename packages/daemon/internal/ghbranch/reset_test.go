@@ -117,7 +117,7 @@ func TestResetNamesABranchThatIsGoneAfterAnAnswerThatUpdatedNothing(t *testing.T
 }
 
 // A branch another party creates between Reset's read of it and Reset's create is no refusal:
-// GitHub answers the create 422 "Reference already exists", as Create reads it (alreadyExists),
+// GitHub answers the create 422 "Reference already exists", as Create reads it (fault.GitHubBranchCreate),
 // and Reset reads the branch again and judges its tip as any other. Read as the create's 422, it
 // ended the row for good as `unprocessable`, though a retry would have found the branch. The
 // control is a create GitHub refuses as unprocessable for another reason, which stays a refusal

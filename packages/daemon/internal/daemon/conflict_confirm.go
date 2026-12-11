@@ -49,8 +49,9 @@ import (
 // with no read of the record between the two. Without those reads the record would read whatever
 // the last attempt left for as long as GitHub takes, and nothing would read the head again until
 // its next event. A last read that failed starts them too, since the record then follows GitHub
-// no better. Their CONFLICTING answer is applied as every read's is, so it records a first
-// conflicting read of the head and queues a new row of this kind.
+// no better; its failure is told to nobody, because those reads mint and read GitHub again. Their
+// CONFLICTING answer is applied as every read's is, so it records a first conflicting read of the
+// head and queues a new row of this kind.
 //
 // The read, its apply, the wait and the follow are the runtime's, which attach gives the outbox:
 // an outbox a test builds by hand has none of them, and the row fails with an error that names the

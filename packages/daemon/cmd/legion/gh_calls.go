@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
@@ -276,7 +277,7 @@ func (c *ghCallRecord) observe(kind ghCallKind, request *http.Request, response 
 func (c *ghCallRecord) observeREST(kind ghCallKind, method, path string, status int) {
 	c.countRequest(kind, false)
 	var outcome ghRouteCounts
-	if status == http.StatusNotModified {
+	if fault.GitHubNotModified(status) {
 		c.gh.Revalidated++
 		outcome.Revalidated = 1
 	} else if status != 0 && (method != http.MethodGet || path != "/rate_limit") {

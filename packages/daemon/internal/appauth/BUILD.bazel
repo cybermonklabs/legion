@@ -17,13 +17,13 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
         "//packages/envoy/githubrate",
-        "//packages/envoy/httpoutage",
     ],
 )
 

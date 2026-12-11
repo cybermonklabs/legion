@@ -35,11 +35,11 @@ func (r *outbox) publishStepCommits(ctx context.Context, row record.OutboxRow, p
 }
 
 // stepCommitsRefused is the end of a step record's run in which Dispatch took the record's own
-// write and refused its commits for good (recordRefused), and took the experiment and the variant
-// where the record names them: run sends that pair after the refusal all the same, then carries the
-// refusal back on this. permanentRefusal reads Dispatch's refusal through it, so the row is
-// finished refused as any record refused for good is, and finishRefused logs the commits' own
-// line (stepCommitsDropped), not the line of a record Dispatch does not hold.
+// write and refused its commits for good (fault.DispatchRecord), and took the experiment and the
+// variant where the record names them: run sends that pair after the refusal all the same, then
+// carries the refusal back on this. permanentRefusal reads Dispatch's refusal through it, so the
+// row is finished refused as any record refused for good is, and finishRefused logs the commits'
+// own line (stepCommitsDropped), not the line of a record Dispatch does not hold.
 type stepCommitsRefused struct{ err error }
 
 func (e *stepCommitsRefused) Error() string { return e.err.Error() }

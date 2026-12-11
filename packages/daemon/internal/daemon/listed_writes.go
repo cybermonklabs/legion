@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -19,24 +19,23 @@ import (
 // listedWriteLeftOut says whether err, the failure of the read listedWrite makes for a recorded
 // issue of a listing, leaves that issue out of the listing's admission, and logs the Error line
 // that says so: an event log of the issue the daemon cannot read (leftOutOfListing, whose line it
-// is), or a 5xx Dispatch answered the read with, coded or not. A 5xx can be about that one issue's
-// log (an ask event whose stored payload Dispatch cannot read answers 500 for that log alone), and
-// it can be an outage of Dispatch's database, which answers every read of the events route with a
-// coded 500 INTERNAL. Either way the listing goes on with the other summaries, and the retry after
-// the boot reads the issue again (retryListedWritesOnce), so a summary only the listing shows, a
-// person's todo among them, is not lost to an outage that began after the listing. Every other
-// failure says nothing about the one issue and fails the listing: a transport failure, which is
-// no answer at all (dispatch.TransientError), every 4xx, which the events route answers for every
-// request alike (the label setter's read in reconcileListing says which), and every failure that is
-// no answer of Dispatch's. The boot then reads again where it waits the failure out
-// (readinessAttempt), and a pass of the retry tries again on its backoff.
+// is), or a 5xx Dispatch answered the read with, coded or not (fault.DispatchListedEvents). A 5xx
+// can be about that one issue's log (an ask event whose stored payload Dispatch cannot read answers
+// 500 for that log alone), and it can be an outage of Dispatch's database, which answers every read
+// of the events route with a coded 500 INTERNAL. Either way the listing goes on with the other
+// summaries, and the retry after the boot reads the issue again (retryListedWritesOnce), so a
+// summary only the listing shows, a person's todo among them, is not lost to an outage that began
+// after the listing. Every other failure says nothing about the one issue and fails the listing: a
+// transport failure, which is no answer at all (dispatch.TransientError), every 4xx, which the
+// events route answers for every request alike (the label setter's read in reconcileListing says
+// which), and every failure that is no answer of Dispatch's. The boot then reads again where it
+// waits the failure out (readinessAttempt), and a pass of the retry tries again on its backoff.
 func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 	if w.leftOutOfListing(key, err) {
 		return true
 	}
-	var transient *dispatch.TransientError
 	var answer *dispatch.Error
-	if errors.As(err, &transient) || !errors.As(err, &answer) || answer.Status < http.StatusInternalServerError {
+	if !errors.As(err, &answer) || fault.Dispatch(fault.DispatchListedEvents, err).Code != fault.DispatchLeftOutOfListing {
 		return false
 	}
 	w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error; the retry after the boot reads it again",

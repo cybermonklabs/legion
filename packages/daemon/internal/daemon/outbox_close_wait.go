@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -44,7 +45,7 @@ const closeWaitStaleAttempts = 5
 // token the document moved past since the read, a person's edit say, is refused with the token
 // that stands (dispatch.StaleDocument). The row then writes once more over that token, so the
 // daemon's version replaces the edit, and logs that it did. A refusal Dispatch makes the same way
-// on every attempt (dispatch.PermanentRefusal), a closed issue's ISSUE_CLOSED among them, is logged
+// on every attempt (fault.DispatchCloseWait), a closed issue's ISSUE_CLOSED among them, is logged
 // and finishes the row: the record keeps the wait, and `legion state` shows it. Every other
 // failure fails the run, and the row runs again on its backoff.
 func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, payload record.CloseWaitPublish) error {
@@ -148,16 +149,15 @@ func cannotWriteCloseWait(row record.OutboxRow, err error) bool {
 }
 
 // closeWaitFailed answers a failed read or write of close-wait.md: a refusal Dispatch makes the
-// same way on every attempt finishes the row with one log line, and every other failure is the
-// run's, which the row's backoff retries. A token refused twice is no such refusal: the document
-// moved again between the two writes, and the next run reads it afresh.
+// same way on every attempt (fault.DispatchCloseWait) finishes the row with one log line, and every
+// other failure is the run's, which the row's backoff retries. Such a refusal is Dispatch's own
+// answer (*dispatch.Error), read by its own status and code, so a failure that carries none is the
+// run's. A token refused twice is no such refusal: the document moved again between the two
+// writes, so its 409 PRECONDITION_FAILED is Transient in the row, and the row retries it with a
+// fresh read of the token.
 func (r *outbox) closeWaitFailed(row record.OutboxRow, err error) error {
-	var stale *dispatch.StaleDocument
-	if errors.As(err, &stale) {
-		return err
-	}
-	refusal, permanent := dispatch.PermanentRefusal(err)
-	if !permanent {
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) || fault.Dispatch(fault.DispatchCloseWait, refusal).Class != fault.Permanent {
 		return err
 	}
 	r.log.Error(closeWaitRefused, "row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code,

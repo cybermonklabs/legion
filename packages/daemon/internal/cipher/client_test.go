@@ -30,6 +30,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -494,6 +495,31 @@ func TestALoginTheBrokerRefusesIsFailedAndAsksNoOne(t *testing.T) {
 	}
 	if got := broker.loginCount(); got != 2 {
 		t.Fatalf("the broker saw %d logins, want the two refused ones and none from a missing token", got)
+	}
+}
+
+// TestALoginRefusedForGoodTellsNobody: a token login the broker refuses for good stops nothing,
+// since the login loop (keepLoggedIn) logs in again on its schedule for as long as the daemon
+// runs, so the client's teller hears of no refusal however often a login meets one.
+func TestALoginRefusedForGoodTellsNobody(t *testing.T) {
+	broker, server := newFakeBroker(t)
+	refused := enrollAnswer{http.StatusForbidden, `{"code":"ACCOUNT_NOT_LISTED","error":"this ServiceAccount does not log in as this service"}`}
+	broker.refuseLogins = []enrollAnswer{refused, refused}
+	var told []*fault.Error
+	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token"),
+		TellRefusal: func(_ context.Context, refusal *fault.Error) { told = append(told, refusal) }}
+	for i := range 2 {
+		_, err := c.Login(context.Background())
+		var api *APIError
+		if !errors.As(err, &api) || api.Code != "ACCOUNT_NOT_LISTED" || !api.Permanent() {
+			t.Fatalf("login %d = %v, want the broker's permanent ACCOUNT_NOT_LISTED", i, err)
+		}
+	}
+	if got := broker.loginCount(); got != 2 {
+		t.Fatalf("the broker saw %d logins, want the two refused ones", got)
+	}
+	if len(told) != 0 {
+		t.Fatalf("the refused logins were told %d times (%v), want none: the login loop logs in again", len(told), told)
 	}
 }
 
@@ -1019,6 +1045,8 @@ func TestEnrollWithAValidBodyMissingEnrollmentIDNamesItWithNoWrappedNil(t *testi
 }
 
 func TestEnrollRefusalsCarryTheCodeAndPermanence(t *testing.T) {
+	claimed := podEnrollment
+	claimed.Claim = plannerClaim
 	for _, tc := range []struct {
 		status       int
 		code         string
@@ -1036,7 +1064,7 @@ func TestEnrollRefusalsCarryTheCodeAndPermanence(t *testing.T) {
 	} {
 		broker, c := newIssuedClient(t)
 		broker.enrollAnswers = []enrollAnswer{{status: tc.status, body: `{"code":"` + tc.code + `","error":"why"}`}}
-		_, err := c.Enroll(context.Background(), podEnrollment)
+		_, err := c.Enroll(context.Background(), claimed)
 		var api *APIError
 		if !errors.As(err, &api) {
 			t.Fatalf("%d: err %v is not an *APIError", tc.status, err)
@@ -1044,6 +1072,12 @@ func TestEnrollRefusalsCarryTheCodeAndPermanence(t *testing.T) {
 		if api.Status != tc.status || api.Code != tc.code || api.Message != "why" || api.Permanent() != tc.permanent || IsPermanent(err) != tc.permanent ||
 			api.TokenExpired() != tc.tokenExpired {
 			t.Fatalf("%d %s: %+v permanent=%t tokenExpired=%t", tc.status, tc.code, api, api.Permanent(), api.TokenExpired())
+		}
+		broker.mu.Lock()
+		calls := len(broker.enrollReqs)
+		broker.mu.Unlock()
+		if calls != 1 {
+			t.Errorf("%d %s: the broker was called %d times, want one call with no compatibility retry", tc.status, tc.code, calls)
 		}
 	}
 }
@@ -1067,6 +1101,22 @@ func TestRevokeIsIdempotent(t *testing.T) {
 	broker.enrollAnswers = []enrollAnswer{{status: http.StatusServiceUnavailable, body: `{"code":"DATABASE","error":"down"}`}}
 	if err := c.Revoke(context.Background(), "enr-1"); err == nil || IsPermanent(err) {
 		t.Fatalf("503 revoke: err %v, want a transient failure", err)
+	}
+}
+
+// TestARefusedRevokeTellsOnce: a revoke the broker refuses for good is a stop, since no caller asks
+// the broker to revoke that enrollment again, so the client tells its teller of the refusal once,
+// naming the broker, the revoke and the broker's code.
+func TestARefusedRevokeTellsOnce(t *testing.T) {
+	broker, c := newIssuedClient(t)
+	broker.enrollAnswers = []enrollAnswer{{status: http.StatusForbidden, body: `{"code":"DENIED","error":"revoke refused"}`}}
+	var told []*fault.Error
+	c.TellRefusal = func(_ context.Context, refusal *fault.Error) { told = append(told, refusal) }
+	if err := c.Revoke(context.Background(), "enr-1"); !IsPermanent(err) {
+		t.Fatalf("Revoke = %v, want the broker's permanent refusal", err)
+	}
+	if len(told) != 1 || told[0].Boundary != fault.BrokerBoundary || told[0].Op != fault.BrokerRevoke || told[0].Class != fault.Permanent || told[0].Code != "DENIED" {
+		t.Fatalf("told %v, want the one permanent refusal of %s by the broker, coded DENIED", told, fault.BrokerRevoke)
 	}
 }
 

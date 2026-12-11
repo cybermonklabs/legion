@@ -1638,7 +1638,7 @@ func strandedSuspenders(ctx context.Context, op operator, stranded []api.Strande
 	// it; a daemon before pages answers every claim to the first request.
 	list, ok, err := everyClaimPaged(func(path string) ([]byte, bool) {
 		status, answer, err := op.do(timed, http.MethodGet, path, nil)
-		return answer, err == nil && status/100 == 2
+		return answer, err == nil && fault.DaemonAPI(fault.DaemonSuccess, status, "") == fault.NoFault
 	}, json.Unmarshal)
 	if !ok || err != nil {
 		return nil
@@ -2008,7 +2008,7 @@ func get(ctx context.Context, route string) ([]byte, error) {
 	if err != nil {
 		return nil, refuse(err)
 	}
-	if response.StatusCode != http.StatusOK {
+	if fault.DaemonAPI(fault.DaemonRead, response.StatusCode, "") != fault.NoFault {
 		return nil, fmt.Errorf("%s answered %d: %s", shown, response.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return body, nil

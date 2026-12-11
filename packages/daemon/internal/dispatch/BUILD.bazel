@@ -14,9 +14,8 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/redact",
-        "//packages/envoy/httpoutage",
-        "//packages/envoy/tlsalert",
     ],
 )
 
@@ -53,6 +52,7 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/testport",

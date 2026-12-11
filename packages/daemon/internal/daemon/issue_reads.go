@@ -141,7 +141,8 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 // one with no task to judge, one with no repository to read, one whose task's branch GitHub holds
 // no open pull request on - which an implementing task's architect is told of (tellMissing) - and
 // one whose opened the workflow declined, which leaves the record as it was and nothing for the
-// reads that follow to judge.
+// reads that follow to judge. A list GitHub fails is returned and told to nobody, since the
+// issue's next read, at its task's next handoff or the daemon's next start, lists the branch again.
 func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string) (*record.PullRequest, error) {
 	recorded, err := issueRecord(ctx, w.pool, w.records, key, task)
 	if err != nil || recorded.issue == nil || !recorded.judged {
@@ -721,10 +722,10 @@ func (w *workflowRuntime) handoffCompleted(issue, task string) {
 
 // readHandedOff makes each read handoffCompleted queued, until ctx ends: each wake takes every read
 // queued since the last one, in the order of their issues and tasks, and makes each once
-// (readIssuePullRequest). A read that fails is logged and nothing is queued again: the task's next
-// handoff, and the daemon's next start, read it again. Unlike the start read, a read that finds
-// GitHub still computing the head's merge queues no ladder of its own. The workflow
-// decides separately whether a head or base move or a review round needs a read.
+// (readIssuePullRequest). A read that fails is logged and told to nobody, and nothing is queued
+// again: the task's next handoff, and the daemon's next start, read it again. Unlike the start
+// read, a read that finds GitHub still computing the head's merge queues no ladder of its own. The
+// workflow decides separately whether a head or base move or a review round needs a read.
 func (w *workflowRuntime) readHandedOff(ctx context.Context) {
 	for {
 		reads, ok := w.handedOff.take(ctx)

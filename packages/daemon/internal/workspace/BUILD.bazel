@@ -41,7 +41,6 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
-        "//packages/envoy/httpoutage",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
         "@org_golang_x_sync//errgroup",

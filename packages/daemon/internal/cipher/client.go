@@ -38,10 +38,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/tlsalert"
 
 	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -118,6 +118,9 @@ type Client struct {
 	HTTP      *http.Client
 	TokenFile string
 	Log       *slog.Logger
+	// TellRefusal records a permanent reply to an operation its caller stops on (operationRefused),
+	// if configured.
+	TellRefusal func(context.Context, *fault.Error)
 
 	state       atomic.Pointer[loginState]
 	changed     chan struct{}
@@ -224,7 +227,7 @@ func (e *APIError) Error() string {
 // A 404 or a 405 is permanent here; RouteUnserved tells it apart for a caller that reads it
 // otherwise.
 func (e *APIError) Permanent() bool {
-	return e.Status >= 400 && e.Status < 500 && !httpoutage.Is(e.Status) && !e.TokenExpired() && !e.RegistrarNotListed()
+	return fault.Broker(fault.BrokerRefusal, e.Status, e.Code, e.Message) == fault.Permanent
 }
 
 // RouteUnserved is the broker answering 404 or 405: it serves no route of that path and method,
@@ -233,12 +236,14 @@ func (e *APIError) Permanent() bool {
 // several may answer so. Only a route the broker always serves once it has it reads so
 // (ReleasePodSessions'): a 404 of a route that names a row, such as Revoke's, is about that row.
 func (e *APIError) RouteUnserved() bool {
-	return e.Status == http.StatusNotFound || e.Status == http.StatusMethodNotAllowed
+	return fault.Broker(fault.BrokerRoute, e.Status, e.Code, e.Message) == fault.Gone
 }
 
 // TokenExpired is the broker refusing the pod token presented because it has expired
 // (POD_TOKEN_EXPIRED): the key stands, and the pod's current token enrolls it.
-func (e *APIError) TokenExpired() bool { return e.Code == "POD_TOKEN_EXPIRED" }
+func (e *APIError) TokenExpired() bool {
+	return fault.Broker(fault.BrokerTokenExpired, e.Status, e.Code, e.Message) == fault.Transient
+}
 
 // RegistrarNotListed is the broker refusing a pod-session registration with 403
 // POD_REGISTRAR_NOT_LISTED: its BROKER_POD_REGISTRARS does not pair the daemon's account with the
@@ -246,7 +251,7 @@ func (e *APIError) TokenExpired() bool { return e.Code == "POD_TOKEN_EXPIRED" }
 // of the same registration can succeed with nothing about the daemon changed. Every other 403
 // stays permanent.
 func (e *APIError) RegistrarNotListed() bool {
-	return e.Status == http.StatusForbidden && e.Code == "POD_REGISTRAR_NOT_LISTED"
+	return fault.Broker(fault.BrokerRegistrar, e.Status, e.Code, e.Message) == fault.Transient
 }
 
 // IsPermanent reports whether err is a refusal a retry cannot change: a permanent broker refusal
@@ -308,7 +313,8 @@ func (c *Client) Login(ctx context.Context) (time.Time, error) {
 // (awaitRoute), or because another call's 503 closed the route again after that wait and before
 // the login was sent (send), fails with one too, carrying what is left of that wait. A transport
 // failure that is a fault on the daemon's own side is wrapped the same way, and classify reads it
-// out of the wrapper, so the login loop waits the long schedule for that one.
+// out of the wrapper, so the login loop waits the long schedule for that one. A refusal for good is
+// told to nobody (refusal, not operationRefused), since the login loop logs in again.
 func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 	token, err := c.serviceToken()
 	if err != nil {
@@ -335,10 +341,11 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 	if err != nil {
 		return nil, unansweredLogin(ctx, err)
 	}
-	if httpoutage.Is(status) {
+	class := fault.Broker(fault.BrokerLogin, status, "", "")
+	if class == fault.Transient {
 		return nil, &brokerUnavailableError{err: refusal(status, body, cut), asked: rateLimitWait(status, header, c.clockOrReal().Now())}
 	}
-	if status != http.StatusOK {
+	if class != fault.NoFault {
 		return nil, refusal(status, body, cut)
 	}
 	var answer struct {
@@ -381,10 +388,10 @@ func unansweredLogin(ctx context.Context, err error) error {
 // maxRetryAfter. It is zero for any other status, and where the answer names none, names a time
 // already past or names neither form.
 func rateLimitWait(status int, header http.Header, now time.Time) time.Duration {
-	switch status {
-	case http.StatusTooManyRequests:
+	switch {
+	case fault.Broker(fault.BrokerRateLimit, status, "", "") == fault.Transient:
 		return retryAfterValue(header, now)
-	case http.StatusServiceUnavailable:
+	case fault.Broker(fault.BrokerRouteUnavailable, status, "", "") == fault.Transient:
 		return min(retryAfterValue(header, now), maxRetryAfter)
 	}
 	return 0
@@ -432,7 +439,7 @@ func (c *Client) serviceToken() (string, error) {
 // not resolve. Nothing the daemon waits for fixes one of these: its trust store, its broker URL or
 // its resolver has to change, so the login takes the long schedule, as the daemon's Dispatch
 // client keeps the same certificate and alert shapes out of the class it waits out
-// (TransportRefusal, internal/dispatch). Every other transport failure — a refused or reset
+// (fault.DispatchTransport). Every other transport failure — a refused or reset
 // connection, a timeout, an unreachable network, a resolver that failed for any other reason — is
 // the broker out of reach, which the next seconds may fix.
 //
@@ -575,8 +582,8 @@ func (b enrollmentBody) withoutNewFields() enrollmentBody {
 // naming an unknown field, since its readJSON decodes the body with DisallowUnknownFields.
 func refusesAnUnknownField(status int, raw []byte, cut bool) bool {
 	var api *APIError
-	return status == http.StatusBadRequest && errors.As(refusal(status, raw, cut), &api) &&
-		api.Code == "INVALID_ENROLLMENT" && strings.Contains(api.Message, "unknown field")
+	return errors.As(refusal(status, raw, cut), &api) &&
+		fault.BrokerEnrollUnknownField(status, api.Code, api.Message)
 }
 
 type enrollmentAnswer struct {
@@ -603,7 +610,8 @@ type enrollmentAnswer struct {
 // field, is asked once more without the new fields (withoutNewFields), and what that answers is
 // the enrollment: the pod enrols, and its requests stay its own enrollment's, as every pod's were
 // before the claim. Any other refusal, and the second answer whatever it is, is returned as it
-// came.
+// came, and told to nobody (refusal, not operationRefused): supervise's ensureEnrolled waits for
+// the shim's next hello and enrolls again.
 func (c *Client) Enroll(ctx context.Context, e PodEnrollment) (Enrollment, error) {
 	body := enrollmentBody{
 		Kind: "pod", RuntimeID: e.PodUID, Slot: e.Slot, Operator: nil,
@@ -625,7 +633,7 @@ func (c *Client) Enroll(ctx context.Context, e PodEnrollment) (Enrollment, error
 			return Enrollment{}, err
 		}
 	}
-	if status != http.StatusCreated && status != http.StatusOK {
+	if fault.Broker(fault.BrokerEnroll, status, "", "") != fault.NoFault {
 		return Enrollment{}, refusal(status, raw, cut)
 	}
 	var answer enrollmentAnswer
@@ -645,10 +653,32 @@ func (c *Client) Revoke(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if status == http.StatusNoContent || status == http.StatusNotFound {
+	if class := fault.Broker(fault.BrokerRevoke, status, "", ""); class == fault.NoFault || class == fault.Gone {
 		return nil
 	}
-	return refusal(status, raw, cut)
+	return c.operationRefused(ctx, fault.BrokerRevoke, status, raw, cut)
+}
+
+// operationRefused is the broker's refusal of op (refusal), told to TellRefusal where the broker
+// refused it for good. Only the ops whose callers stop on such a refusal call it: revoke_enrollment
+// (no caller asks to revoke that enrollment again), read_broker_answer (the release of a claim's
+// names answers 502), register_pod_session (its keeper writes the registration no more) and
+// release_pod_sessions (its bounded retries end in a 502). The token login and the pod enrollment
+// go on past such a refusal, so they answer refusal alone and tell nobody.
+func (c *Client) operationRefused(ctx context.Context, op fault.Op, status int, body []byte, cut bool) error {
+	err := refusal(status, body, cut)
+	var answer *APIError
+	if c.TellRefusal != nil && errors.As(err, &answer) {
+		class := fault.Broker(op, status, answer.Code, answer.Message)
+		if class == fault.Permanent {
+			code := answer.Code
+			if code == "" {
+				code = strconv.Itoa(status)
+			}
+			c.TellRefusal(ctx, &fault.Error{Boundary: fault.BrokerBoundary, Op: op, Class: class, Code: code, Err: err})
+		}
+	}
+	return err
 }
 
 // CarriedEnrollment is one enrollment POST /v1/enrollments/carried answers: a pod enrollment this
@@ -702,8 +732,8 @@ func (c *Client) Carried(ctx context.Context, sessionIDs []string) ([]CarriedEnr
 	if err != nil {
 		return nil, err
 	}
-	if status != http.StatusOK {
-		return nil, refusal(status, raw, cut)
+	if fault.Broker(fault.BrokerRead, status, "", "") != fault.NoFault {
+		return nil, c.operationRefused(ctx, fault.BrokerRead, status, raw, cut)
 	}
 	if cut {
 		return nil, &CarriedAnswerTooLargeError{Limit: carriedAnswerBytes}
@@ -772,8 +802,8 @@ func (c *Client) RegisterPodSession(ctx context.Context, podUID, podToken, sessi
 	if err != nil {
 		return time.Time{}, err
 	}
-	if status != http.StatusOK {
-		return time.Time{}, refusal(status, raw, cut)
+	if fault.Broker(fault.BrokerRegisterPodSession, status, "", "") != fault.NoFault {
+		return time.Time{}, c.operationRefused(ctx, fault.BrokerRegisterPodSession, status, raw, cut)
 	}
 	var answer struct {
 		PodUID     string    `json:"pod_uid"`
@@ -908,8 +938,8 @@ func (c *Client) ReleasePodSessions(ctx context.Context, names []string) error {
 	if err != nil {
 		return err
 	}
-	if status != http.StatusOK {
-		return refusal(status, raw, cut)
+	if fault.Broker(fault.BrokerReleasePodSessions, status, "", "") != fault.NoFault {
+		return c.operationRefused(ctx, fault.BrokerReleasePodSessions, status, raw, cut)
 	}
 	var answer struct {
 		Sessions *int `json:"sessions"`
@@ -971,7 +1001,7 @@ func (c *Client) doProof(ctx context.Context, method, path string, body any, lim
 	if err != nil {
 		return 0, nil, false, err
 	}
-	if status == http.StatusUnauthorized {
+	if fault.Broker(fault.BrokerProof, status, "", "") == fault.Transient {
 		c.update(func(cur loginState) (loginState, bool) {
 			return loginState{failure: "the broker refused the daemon's launcher credential; logging in again"}, cur.cred == cred
 		})
@@ -1261,7 +1291,7 @@ func (c *Client) routeWait(path string, now time.Time) (time.Duration, *APIError
 // maxRetryAfter) closes the route until that wait has passed on the client's clock, with the
 // answer as its outage. Any other answer leaves the route as it is.
 func (c *Client) closeRoute(path string, status int, header http.Header, raw []byte, cut bool) {
-	if status != http.StatusServiceUnavailable {
+	if fault.Broker(fault.BrokerRouteUnavailable, status, "", "") != fault.Transient {
 		return
 	}
 	now := c.clockOrReal().Now()

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -205,6 +206,9 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 	}
 	var pull githubPullRequest
 	if err := github.WithETags(w.etags).Get(ctx, fmt.Sprintf("/pulls/%d", pr.Number), &pull); err != nil {
+		if failure := githubrest.FaultOf(fault.GitHubPullRequest, err); failure != nil {
+			err = failure
+		}
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	return github, pull, nil
@@ -239,12 +243,6 @@ func (w *workflowRuntime) servedClient(ctx context.Context, recorded ghrepo.Repo
 		return githubrest.Client{}, repository, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
 	}
 	return github, repository, nil
-}
-
-// githubAnswered says whether err carries GitHub's answer of status (a *githubrest.Answer).
-func githubAnswered(err error, status int) bool {
-	var answer *githubrest.Answer
-	return errors.As(err, &answer) && answer.Status == status
 }
 
 // implementScope is the Scope of the implement App's client of repository (implementClient): the

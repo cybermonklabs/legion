@@ -32,17 +32,19 @@ type boundaryRead struct {
 	name string
 }
 
-// boundaryChecks has one row per policy. New boundaries add a row, not a new
-// package walk. Each row names an input by its type or declaration, not by the
-// spelling of its import or of a local variable that holds it.
+// boundaryChecks shares one package walk across policies. Each row names an
+// input by its type or declaration, not by the spelling of its import or of
+// a local variable that holds it.
 var boundaryChecks = []struct {
 	name   string
 	read   func(*types.Info, ast.Node) []boundaryRead
 	exempt func(*types.Info, []ast.Node, boundaryRead, procRoots) bool
+	http   bool
 }{
 	{name: "PostgreSQL", read: postgresReads},
 	{name: "/proc", read: procReads, exempt: exemptProcRead},
 	{name: "provider", read: providerReads},
+	{name: "HTTP", read: httpReads, http: true},
 }
 
 // TestNoCodeOutsideABoundaryPolicyReadsItsCodes checks every daemon package in
@@ -149,6 +151,30 @@ func plantedSQLStateText(err error) string {
 			{12, " PostgreSQL: fault.SQLState"},
 		})
 	})
+	for _, row := range []struct{ slug, boundary string }{
+		{"dispatch", "Dispatch"}, {"github", "GitHub"}, {"broker", "broker"},
+		{"bucket", "bucket"}, {"daemon", "daemon API"},
+	} {
+		t.Run("planted "+row.boundary, func(t *testing.T) {
+			checkPlantedBoundaryReads(t, fset, imports, "internal/supervise/planted_http_"+row.slug+".go", `package supervise
+import (
+  h "net/http"
+  outage "github.com/sjawhar/envoy/httpoutage"
+)
+func classified(r *h.Response) bool {
+  _ = r.StatusCode
+  _ = h.StatusOK
+  switch r.StatusCode { case h.StatusNotFound: return true }
+  return r.StatusCode / 100 != 2 || outage.Is(r.StatusCode)
+}
+`, []plantedBoundaryRead{
+				{9, " " + row.boundary + ": http.Response.StatusCode"},
+				{9, " " + row.boundary + ": http.StatusNotFound"},
+				{10, " " + row.boundary + ": http.Response.StatusCode"},
+				{10, " " + row.boundary + ": httpoutage.Is"},
+			})
+		})
+	}
 
 	// The daemon module's directory in the checkout: under Bazel the test runs in its runfiles,
 	// which hold no module (testcheckout).
@@ -310,7 +336,9 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 	roots := passedProcRoots(pkg)
 	for _, f := range pkg.Files {
 		writes := map[ast.Expr]bool{}
+		dispatchCodes := make(map[types.Object]bool)
 		ast.Inspect(f, func(n ast.Node) bool {
+			rememberDispatchResponseCode(pkg.Info, n, dispatchCodes)
 			switch n := n.(type) {
 			case *ast.AssignStmt:
 				if n.Tok == token.ASSIGN {
@@ -342,6 +370,7 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 			boundaryRead
 		}
 		var sites []site
+		httpOwner := httpBoundary(pkg.Types.Path(), filepath.Base(fset.Position(f.Pos()).Filename))
 		ast.PreorderStack(f, nil, func(n ast.Node, stack []ast.Node) bool {
 			if x, ok := n.(ast.Expr); ok && writes[x] {
 				return true // still visit the expression's operands
@@ -351,10 +380,20 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 					sites = append(sites, site{boundary, r})
 				}
 			}
+			for _, r := range dispatchCodeReads(pkg.Info, n, dispatchCodes) {
+				record("Dispatch", r, nil)
+			}
 			for _, check := range boundaryChecks {
+				boundary := check.name
+				if check.http {
+					if httpOwner == "" {
+						continue
+					}
+					boundary = httpOwner
+				}
 				for _, r := range check.read(pkg.Info, n) {
 					if !copiedAt[r.pos] {
-						record(check.name, r, check.exempt)
+						record(boundary, r, check.exempt)
 					}
 				}
 			}
@@ -365,9 +404,14 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 						continue
 					}
 					r := boundaryRead{id.Pos(), code.name}
-					if code.boundary == "/proc" {
+					switch code.boundary {
+					case "/proc":
 						record(code.boundary, r, exemptProcRead)
-					} else {
+					case "HTTP":
+						if httpOwner != "" {
+							record(httpOwner, r, nil)
+						}
+					default:
 						record(code.boundary, r, nil)
 					}
 				}

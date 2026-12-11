@@ -1347,6 +1347,7 @@ const (
 	IntakeGaveUpNotice      NoticeKind = "intake-gave-up"
 	ClosedCheckFailedNotice NoticeKind = "closed-check-failed"
 	ClaimWriteRefusedNotice NoticeKind = "claim-write-refused"
+	BoundaryRefusedNotice   NoticeKind = "boundary_refused"
 )
 
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
@@ -4880,6 +4881,11 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back below the release
 // whose owner does a step").
 //
+// `boundary_refused` tells an architect that a boundary permanently refused an operation of its
+// issue. The controller's form is a project operation. The daemon's tellBoundaryRefused records
+// each target, boundary, operation and code once, in the same transaction as the notice.
+// writeBoundaryRefused uses that writer in its own transaction for a refusal outside settlement.
+//
 // `base-merged` tells the architect of an issue whose open pull request is based on another
 // issue's branch that the other issue's pull request merged: workflow's tellBaseMerged writes it
 // as the daemon records that merge (workflow's merged), one on the issue of each open pull request
@@ -4919,6 +4925,7 @@ var validNoticeKinds = []NoticeKind{
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
+	BoundaryRefusedNotice,
 	"task-stopped", "plan-not-taken", "retro-held",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace",
@@ -5100,8 +5107,7 @@ func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	return nil
 }
 
-// controllerOnlyNoticeKind says whether kind is a notice for the controller alone, never an
-// architect's.
+// controllerOnlyNoticeKind reports whether kind is a notice for the controller alone, never an architect's.
 func controllerOnlyNoticeKind(kind NoticeKind) bool {
 	switch kind {
 	case TriageNotice, SlotFreeNotice, TodoNotice, TickNotice, ParkedDecisionNotice, UpdateStalledNotice, TreeStalledNotice,

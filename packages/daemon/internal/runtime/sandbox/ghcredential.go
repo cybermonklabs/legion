@@ -605,6 +605,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 // writeLaunchCredential prepares the credential for a kept pod's start. The caller releases
 // the fence after the start is answered, including on errors. Only a launcher that advertised
 // the wait gets a digest, bounded by the time left before the termination grace.
+// A permanent App refusal that prevents the slot write stops the launch and is reported.
 func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l launch, credentialWait bool, deadline time.Time) (*shimwire.LauncherGitHubCredential, func(), error) {
 	spec, slot := l.spec, l.slot()
 	release, err := r.markSlotLaunch(ctx, slotKey{sandbox: pod.Name, slot: slot})
@@ -621,6 +622,7 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 		commit:   func(update func() error) error { return update() },
 	})
 	if err != nil {
+		appauth.TellStopped(ctx, err)
 		return nil, release, fmt.Errorf("write its slot's github credential: %w", err)
 	}
 	if wrote.owner == "" || !credentialWait {

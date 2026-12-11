@@ -143,7 +143,7 @@ func brokerConfig(url string) config.Config {
 // settledDispatch is the Dispatch transport boot settles for cfg (settleCredentials), with no Envoy
 // bearer and no release: what openWorkflow's client sends through.
 func settledDispatch(ctx context.Context, cfg config.Config, dispatchToken string, getenv func(string) string, log *slog.Logger) (http.RoundTripper, error) {
-	settled, err := settleCredentials(ctx, cfg, dispatchToken, "", "", getenv, log)
+	settled, err := settleCredentials(ctx, cfg, dispatchToken, "", "", getenv, log, nil)
 	return settled.dispatch, err
 }
 

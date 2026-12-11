@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -581,7 +582,7 @@ func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *
 //   - HANDOFF_RECORD_REQUIRED: the completion names no record (handoffId) or no positive version.
 //   - HANDOFF_RECORD_NOT_FOUND: Dispatch has no such record (its 404, or another refusal of the id).
 //   - DISPATCH_READ_FAILED: Dispatch did not answer the read, or answered it with a refusal that
-//     says nothing of the id (a 5xx, a credential answer; dispatch.PermanentRefusal); the worker
+//     says nothing of the id (a 5xx, a credential answer; fault.DispatchHandoff); the worker
 //     completes again once Dispatch answers.
 //   - HANDOFF_RECORD_MISMATCH: the record is another issue's, another phase's, or another version.
 //   - HANDOFF_SESSION_MISMATCH: another session wrote it, or no session did. A record carried
@@ -606,7 +607,7 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 	}
 	handoff, err := s.dispatch.Handoff(r.Context(), req.HandoffID)
 	if err != nil {
-		if _, permanent := dispatch.PermanentRefusal(err); permanent || dispatch.Missing(err) {
+		if fault.Dispatch(fault.DispatchHandoff, err).Class == fault.Gone {
 			s.writeFailure(w, r, http.StatusNotFound, "HANDOFF_RECORD_NOT_FOUND", fmt.Sprintf(
 				"Dispatch has no handoff record %s (%v): name the record %s shows, or write one with %s, then complete again; this completion changed nothing",
 				req.HandoffID, err, read, write))
@@ -881,12 +882,13 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //     pull request closed without merging, the refusal names it: the close told the architect,
 //     which decides the phase.
 //   - unreadable (a repository the record cannot name, a failed token mint or a failed read,
-//     GitHub's rate limit among them): logged WARN, and the completion is applied as it was before
-//     this read, so GitHub's trouble never blocks it; the per-issue read records the pull request
-//     when it finds one. The fact says GitHub went unread (intake.HandoffComplete.GitHubUnread),
-//     so the workflow moves the issue on it only on a pull request the record holds open at its
-//     commit, or merged, and holds it otherwise until a pull request event records one open at
-//     its commit (workflow's heldImplementationReady).
+//     GitHub's rate limit among them): logged WARN and told to nobody, since the per-issue read
+//     the completion queues (Options.HandoffCompleted) reads GitHub again, and the completion is
+//     applied as it was before this read, so GitHub's trouble never blocks it; the per-issue read
+//     records the pull request when it finds one. The fact says GitHub went unread
+//     (intake.HandoffComplete.GitHubUnread), so the workflow moves the issue on it only on a pull
+//     request the record holds open at its commit, or merged, and holds it otherwise until a pull
+//     request event records one open at its commit (workflow's heldImplementationReady).
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied), whose tree does
@@ -914,6 +916,9 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) {
 			attributes = append(attributes, "status", answer.Status)
+			if class := answer.Fault(fault.GitHubHandoffPullRequest).Class; class != fault.NoFault {
+				attributes = append(attributes, "class", class.String())
+			}
 		}
 		s.log.Warn("api: read the open pull request on a completing implementer's branch; the completion is applied unread, and the per-issue read records the pull request it finds", attributes...)
 		return true, true

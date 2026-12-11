@@ -3,13 +3,18 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"math"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -42,8 +47,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -350,6 +358,72 @@ type servingTokens struct {
 
 func (s servingTokens) Token(_ context.Context, repo ghrepo.Repository) (string, error) {
 	return "ghs_provision_" + s.renames.Serving(repo, s.served).Owner(), nil
+}
+
+// toldRefusals is the controller's teller a real App token manager is built with
+// (appauth.Options.TellRefusal): it keeps each permanent refusal it is told, which a caller tells
+// only where it stops on one (appauth.TellStopped).
+type toldRefusals struct {
+	mu   sync.Mutex
+	told []*fault.Error
+}
+
+func (r *toldRefusals) tell(_ context.Context, refusal *fault.Error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.told = append(r.told, refusal)
+}
+
+// refusedBundles is the daemon's source of every role's gh bundle (appauth.GitHubBundles) over a
+// real App token manager (appauth.New) whose GitHub stand-in refuses every token for good: it
+// lists both Apps installed on sjawhar alone, the owner of every test spec's repository, as
+// installation 77, grants that installation every permission a role asks for, and answers each
+// token exchange on it 403. The manager tells told each refusal a caller stops on.
+func refusedBundles(t *testing.T, told *toldRefusals) func() *appauth.Bundles {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
+			fmt.Fprint(w, `[{"id":77,"account":{"login":"sjawhar"}}]`)
+		case r.Method == http.MethodGet && r.URL.Path == "/app/installations/77":
+			fmt.Fprint(w, `{"id":77,"permissions":{"actions":"write","attestations":"read","checks":"write","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"write","statuses":"write","workflows":"write"}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/77/access_tokens":
+			http.Error(w, `{"message":"installation cannot mint a token"}`, http.StatusForbidden)
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+	privateKey := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	quiet := slog.New(slog.DiscardHandler)
+	apps := appauth.New(config.GitHubApps{
+		Implement: config.GitHubApp{AppID: "1", PrivateKey: privateKey},
+		Review:    config.GitHubApp{AppID: "2", PrivateKey: privateKey},
+	}, appauth.Options{BaseURL: github.URL, HTTPClient: github.Client(), Log: quiet, TellRefusal: told.tell})
+	repos := func() []ghrepo.Repository { return []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion-smoke")} }
+	return appauth.GitHubBundles(apps, servesOneOf(repos), ghrepo.Renames{}, nil, nil, nil, quiet)
+}
+
+// checkLaunchStoppedAndToldOnce fails the test unless err is a launch's failure at stop carrying
+// the App's refused token exchange as the manager answered it (appauth.AnswerError, GitHub's 403),
+// and told holds that one refusal and no other: GitHub's permanent 403 to the exchange.
+func checkLaunchStoppedAndToldOnce(t *testing.T, err error, stop string, told *toldRefusals) {
+	t.Helper()
+	var refused *appauth.AnswerError
+	if !errors.As(err, &refused) || refused.Answer.Status != http.StatusForbidden || !strings.Contains(err.Error(), stop) {
+		t.Fatalf("the launch = %v, want it stopped at %q on the App's refused token exchange", err, stop)
+	}
+	told.mu.Lock()
+	defer told.mu.Unlock()
+	if len(told.told) != 1 {
+		t.Fatalf("the controller was told %d refusals %v, want one for the one launch", len(told.told), told.told)
+	}
+	if got := told.told[0]; got.Boundary != fault.GitHubBoundary || got.Op != fault.GitHubExchange || got.Class != fault.Permanent || got.Code != "403" {
+		t.Fatalf("the controller was told %s, want GitHub's permanent 403 to %s", got.Label(), fault.GitHubExchange)
+	}
 }
 
 // launchOf is r's launch of spec as a relaunch that replaces the pod builds it: prepared, with each

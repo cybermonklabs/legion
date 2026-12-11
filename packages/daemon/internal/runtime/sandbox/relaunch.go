@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -1960,6 +1961,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // An issue pod's slot's bundle is for the role builtSlotApp gives it. The launch spec supplies the
 // role of the starting claim. One memo shares a bundle between slots that use
 // the same App and repository.
+// A permanent App refusal that fails a bundle stops the launch and is reported.
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
 	l.gitHubDirs, l.gitHubDefault = nil, ""
 	bundles := make(map[claim.Role]ghconfig.Bundle, len(l.roles))
@@ -1993,6 +1995,8 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 			bundle, err = ghconfig.Bundle{}, nil
 		case err == nil:
 			err = bundle.Validate()
+		default:
+			appauth.TellStopped(ctx, err)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("write the github credential for %s: %w", role, err)

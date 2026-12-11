@@ -20,7 +20,6 @@ go_library(
         "//packages/daemon/internal/workspace",
         "@com_google_cloud_go_compute_metadata//:metadata",
         "@com_google_cloud_go_storage//:storage",
-        "@org_golang_google_api//googleapi",
         "@org_golang_google_api//iamcredentials/v1:iamcredentials",
         "@org_golang_google_api//iterator",
         "@org_golang_google_api//option",
@@ -56,5 +55,6 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
+        "@org_golang_google_api//googleapi",
     ],
 )

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +14,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -43,7 +43,8 @@ type linkRead struct {
 //     repository it merges into, under the name GitHub holds it under now, and for a merge its
 //     merge commit and GitHub's merge time (merged_at), which a leave orders the issue's merges by
 //     (intake.LinkRead);
-//   - NotFound, where GitHub answers 404: the pull request is not there to Legion's Apps;
+//   - NotFound, where GitHub answers 404, rate limited or not (fault.GitHubLinkedPullRequest): the
+//     pull request is not there to Legion's Apps;
 //   - Unserved, where the repository fails the checks the daemon makes of a recorded repository
 //     (linkUnserved): nothing is read then, and the fact names what is missing, in a clause that
 //     reads in the notice's sentence ("Legion does not serve <repo>: <detail>.").
@@ -85,7 +86,8 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 	defer cancel()
 	var pull githubrest.PullRequest
 	err = github.Get(bounded, fmt.Sprintf("/pulls/%d", number), &pull)
-	if githubAnswered(err, http.StatusNotFound) {
+	var answer *githubrest.Answer
+	if errors.As(err, &answer) && fault.GitHub(fault.GitHubLinkedPullRequest, answer.Status, nil, "") == fault.Gone {
 		fact, eventID := intake.LinkNotFound(w.dispatchProject, issue, repo, number)
 		return linkRead{fact: fact, eventID: eventID}, nil
 	}

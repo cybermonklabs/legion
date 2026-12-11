@@ -267,12 +267,13 @@ func TestARecordsCommitsWaitForADispatchThatHasNoRouteForThem(t *testing.T) {
 }
 
 // Dispatch refuses a record's commits for good where its commits route answers every attempt the
-// same way (recordRefused): a commit that is not 40 lowercase hexadecimal digits (400 STEP_INPUT),
-// or a writer the route refuses (403 STEP_WRITER). Dispatch holds the record by then, so the
-// refusal costs it neither its experiment nor its variant: the run sends the pair after the
-// refusal, the row ends, and the one warning logged is the commits' own (stepCommitsDroppedLine),
-// naming the record and Dispatch's refusal, never the line of a record Dispatch does not hold
-// (stepRefusedLine), and no attempt is logged as failed. Its red is the refusal returned at once,
+// same way (fault.DispatchRecord): a commit that is not 40 lowercase hexadecimal digits (400
+// STEP_INPUT), or a writer the route refuses (403 STEP_WRITER). Dispatch holds the record by then,
+// so the refusal costs it neither its experiment nor its variant: the run sends the pair after the
+// refusal, the row ends with one boundary_refused notice to the issue's architect, and the one
+// warning logged is the commits' own (stepCommitsDroppedLine), naming the record and Dispatch's
+// refusal, never the line of a record Dispatch does not hold (stepRefusedLine), and no attempt is
+// logged as failed. Its red is the refusal returned at once,
 // as any other failure of the commits is: the pair is then never sent, and the row ends on the
 // record's line. The controls: a commits write that fails in a way a retry may repair (503) keeps
 // the row, with the pair still to send at its next run; and a record Dispatch refuses its own
@@ -287,9 +288,10 @@ func TestACommitsRefusalForGoodStillSendsTheVariant(t *testing.T) {
 			t.Parallel()
 			rig, client := newCommitsRig(t, inAnExperiment(stepRecordOf()), refusal)
 			rig.run()
-			if left := rig.left(); left != 0 {
-				t.Fatalf("rows left after Dispatch refused the commits for good = %d, want none: no retry changes the answer", left)
+			if left := rig.left(); left != 1 {
+				t.Fatalf("rows left after Dispatch refused the commits for good = %d, want only its notice: no retry changes the answer", left)
 			}
+			checkQueuedBoundaryNotices(t, rig.pool, stepIssue, "publish_step_record", refusal.Code)
 			if routes, _ := client.written(); !slices.Equal(routes, []string{"step", "commits", "experiment"}) {
 				t.Fatalf("the routes written = %v, want the step route, the commits route, then the experiment route all the same", routes)
 			}

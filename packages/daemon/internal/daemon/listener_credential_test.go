@@ -173,7 +173,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		listener := newCredentialListener(t)
 		cfg := listenerBrokerConfig(listener.URL)
 		var logged testlog.Buffer
-		credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
+		credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)), nil)
 		if err != nil {
 			t.Fatalf("settleCredentials: %v", err)
 		}
@@ -201,7 +201,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		cfg := listenerBrokerConfig(listener.URL)
 		cfg.EnvoyTokenFile = "/var/run/legion/ENVOY_TOKEN"
 		var logged testlog.Buffer
-		credentials, err := settleCredentials(t.Context(), cfg, "", "envoy-bearer", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
+		credentials, err := settleCredentials(t.Context(), cfg, "", "envoy-bearer", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)), nil)
 		if err != nil {
 			t.Fatalf("settleCredentials: %v", err)
 		}
@@ -268,7 +268,7 @@ func TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive(t *testing.T
 			}))
 			t.Cleanup(listener.Close)
 			cfg := listenerBrokerConfig(listener.URL)
-			credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+			credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger(), nil)
 			if err != nil {
 				t.Fatalf("settleCredentials: %v", err)
 			}
@@ -307,7 +307,7 @@ func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
 	listener := newCredentialListener(t)
 	cfg := listenerBrokerConfig(listener.URL)
 	cfg.DispatchURL, cfg.DispatchTokenBroker = dispatchServer.URL, true
-	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger(), nil)
 	if err != nil {
 		t.Fatalf("settleCredentials: %v", err)
 	}
@@ -340,7 +340,7 @@ func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 		cipherclient.MachineTokenFileVar: writeSecret(t, "daemon-exchange-token", rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")),
 	}
 	cfg := listenerBrokerConfig(listener.URL)
-	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(env), quietLogger())
+	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(env), quietLogger(), nil)
 	if err != nil {
 		t.Fatalf("settleCredentials: %v", err)
 	}
@@ -515,7 +515,7 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 			_, _ = io.WriteString(w, given.body)
 		}))
 		t.Cleanup(listener.Close)
-		_, err := settleCredentials(t.Context(), listenerBrokerConfig(listener.URL), "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+		_, err := settleCredentials(t.Context(), listenerBrokerConfig(listener.URL), "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger(), nil)
 		mu.Lock()
 		defer mu.Unlock()
 		return listener.URL, asked, err

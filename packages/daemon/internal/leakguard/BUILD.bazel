@@ -40,6 +40,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/leakguard",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/lookpath",

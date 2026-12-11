@@ -11,6 +11,7 @@ go_library(
         "boot_relaunch.go",
         "bootgate.go",
         "bootreads.go",
+        "boundary_refused.go",
         "capabilities.go",
         "catch_up_pacing.go",
         "claim_release.go",
@@ -170,7 +171,6 @@ go_library(
         "//packages/envoy/cipherclient",
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/githubrate",
-        "//packages/envoy/httpoutage",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
         "//packages/envoy/pgdsn",
@@ -272,6 +272,8 @@ go_test(
         "boot_state_event_published_test.go",
         "bootgate_test.go",
         "bootreads_overlay_test.go",
+        "boundary_refused_sites_test.go",
+        "boundary_refused_test.go",
         "branch_reread_test.go",
         "branch_started_mark_test.go",
         "branch_unknown_start_test.go",
@@ -414,6 +416,7 @@ go_test(
         "github_envelopes_live_test.go",
         "github_reads_rename_test.go",
         "github_reads_test.go",
+        "github_refusal_stop_test.go",
         "handoff_compaction_test.go",
         "handoff_delivery_test.go",
         "handoff_records_live_test.go",
@@ -1143,6 +1146,7 @@ go_test_part(
 exports_files(
     [
         "awaiting_catchup.go",
+        "boundary_refused.go",
     ],
     visibility = [
         "//packages/daemon/internal/workflow:__pkg__",

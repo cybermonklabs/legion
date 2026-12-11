@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
@@ -660,10 +660,11 @@ func curlAnswer(status int, stdout, stderr, slug string) (Visibility, error) {
 	if limited := rateLimitFrom(stdout); limited != nil {
 		return "", limited
 	}
-	if httpStatus == http.StatusNotFound {
+	class := fault.GitHub(fault.GitHubVisibility, httpStatus, nil, "")
+	if class == fault.Gone {
 		return "", &notFoundError{slug: slug}
 	}
-	if httpStatus != http.StatusOK {
+	if class != fault.NoFault {
 		return "", fmt.Errorf("curl's read of repos/%s answered the status %d: %s", shownText(slug), httpStatus, said(body, stderr))
 	}
 	var answer struct {

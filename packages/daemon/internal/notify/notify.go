@@ -572,6 +572,20 @@ type RoleLookupOutage struct {
 
 func (e *RoleLookupOutage) Error() string { return "listener returned " + e.Answer }
 
+// Passing is whether the outage is one that passes while the listener comes up or its bus
+// recovers, which the daemon's boot waits out (its listenerUnanswered): a 429 of a limiter, or of
+// the listener itself for a DPoP token presented too often, the listener's own 503 while its bus
+// fails, and a gateway's 502, 503 or 504 in front of a listener that is gone or not yet up. Every
+// other outage status, a 408, a 501, a 505, a 507, a 511 or any other 5xx but the listener's own
+// 500, is an answer the listener's credential check did not pass.
+func (e *RoleLookupOutage) Passing() bool {
+	switch e.Status {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
 // excerpt is body as an error names it, where cut says whether its read was cut
 // (redact.ReadBounded): trimmed, and no longer than refusalBodyLimit. The body is the listener's,
 // so it is cut only once the URL rule has read it: redact.Read drops the run a read that was cut

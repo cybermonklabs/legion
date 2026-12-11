@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 func newRankReadersCommand(stdout io.Writer) *cobra.Command {
@@ -95,7 +96,7 @@ func runRankReaders(ctx context.Context, endpoint, token string, since time.Time
 		return unknown("Dispatch did not answer the admission block read")
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if fault.DispatchAdmissionBlocksAnswer(resp.StatusCode) != fault.NoFault {
 		var refusal struct {
 			Code string `json:"code"`
 		}

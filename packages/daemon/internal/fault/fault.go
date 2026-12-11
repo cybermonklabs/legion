@@ -5,15 +5,18 @@ package fault
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"time"
 )
 
-// Class is what the caller can do about a failure. Zero is not a class.
+// Class is what the caller can do about a failure.
 type Class uint8
 
 const (
+	// NoFault means the boundary accepted the answer or there was no error.
+	NoFault Class = iota
 	// Transient can clear without changing the operation.
-	Transient Class = iota + 1
+	Transient
 	// Permanent stops the operation and names a reason for its recipient.
 	Permanent
 	// CallerFault is a refusal the caller must correct.
@@ -22,7 +25,7 @@ const (
 	Gone
 )
 
-// String returns the recorded spelling of the class, or an empty string for an invalid class.
+// String returns the recorded spelling of the class, or an empty string for NoFault or an invalid class.
 func (c Class) String() string {
 	switch c {
 	case Transient:
@@ -36,6 +39,8 @@ func (c Class) String() string {
 	}
 	return ""
 }
+
+func accepted(status int) bool { return status/100 == 2 }
 
 // Boundary identifies the outside system that answered the operation.
 type Boundary string
@@ -112,6 +117,9 @@ type Operation struct {
 	Known     []KnownError
 }
 
+var operations = slices.Concat(postgresOperations(), procOperations(), providerOperations(), dispatchOperations(),
+	githubOperations(), brokerOperations(), bucketOperations(), daemonAPIOperations())
+
 // A rule uses input as its recorded code unless code or codeFrom overrides it.
 // Only the last rule of a row may match every input. Class zero reports no failure.
 type rule[T any] struct {
@@ -176,5 +184,20 @@ func ruleOperations[T any](boundary Boundary, rows []ruleRow[T]) []Operation {
 
 // Operations lists the operations of every boundary. The returned slices belong to the caller.
 func Operations() []Operation {
-	return append(append(postgresOperations(), procOperations()...), providerOperations()...)
+	listed := slices.Clone(operations)
+	for i := range listed {
+		listed[i].Known = slices.Clone(listed[i].Known)
+	}
+	return listed
+}
+
+// RecipientOf returns the destination for a permanent failure of an operation.
+// An unlisted operation has no recipient.
+func RecipientOf(boundary Boundary, op Op) Recipient {
+	for _, row := range operations {
+		if row.Boundary == boundary && row.Op == op {
+			return row.Recipient
+		}
+	}
+	return ""
 }

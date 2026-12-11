@@ -525,7 +525,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	settled, err := settleCredentials(ctx, cfg, plan.dispatchToken, plan.secrets["ENVOY_TOKEN"], o.release, func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
-	}, log)
+	}, log, plan.projectRefusals.tell)
 	if err != nil {
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped before it settled its credentials", "project", cfg.Project)
@@ -617,6 +617,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
+	plan.projectRefusals.open(st.Pool())
+	defer plan.projectRefusals.close()
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}
@@ -1254,9 +1256,10 @@ type credentials struct {
 // daemon's own pod identity is traded at the secrets broker once (tradeBrokerCredential), and that
 // one client serves both: one key, one token of the session legion-daemon:<PROJECT> and one renewal
 // loop, whichever of the two needs it. The renewal starts only once every check here has passed,
-// so a boot that refuses leaves none running. These reads and the first trade are boot's alone,
-// never `legion config check`'s (readBoot).
-func settleCredentials(ctx context.Context, cfg config.Config, dispatchToken, envoyToken, release string, getenv func(string) string, log *slog.Logger) (credentials, error) {
+// so a boot that refuses leaves none running. tell hears the refusal no retry cures that ends the
+// renewal (renewBrokerCredential); nil tells nobody. These reads and the first trade are boot's
+// alone, never `legion config check`'s (readBoot).
+func settleCredentials(ctx context.Context, cfg config.Config, dispatchToken, envoyToken, release string, getenv func(string) string, log *slog.Logger, tell func(context.Context, *fault.Error)) (credentials, error) {
 	brokerClient, held, err := tradeBrokerCredential(ctx, cfg, getenv, log)
 	if err != nil {
 		return credentials{}, err
@@ -1271,7 +1274,7 @@ func settleCredentials(ctx context.Context, cfg config.Config, dispatchToken, en
 	}
 	settled := credentials{dispatch: dispatchTransport, listener: listener}
 	if brokerClient != nil {
-		go renewBrokerCredential(ctx, brokerClient, held, dispatch.DaemonSession(cfg.Project), log)
+		go renewBrokerCredential(ctx, brokerClient, held, dispatch.DaemonSession(cfg.Project), log, tell)
 	}
 	return settled, nil
 }
@@ -1469,24 +1472,17 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 }
 
 // listenerUnanswered is every failed role lookup the boot asks again: a listener that did not
-// answer, or whose answer could not be read to its end, or that answered 429, 502, 503 or 504
-// (notify.RoleLookupOutage): the listener's own 503 while its bus fails, a gateway's 502, 503 or
-// 504 in front of a listener that is gone or not yet up, and the 429 of a limiter, or of the
-// listener itself for a DPoP token presented too often (listenerwire.Outage). It asks again, too,
-// where the lookup's token transport traded again and that trade failed in any way but a refusal
-// no retry cures (tradeTransient), as the first trade does. Every other failure refuses the boot:
-// a refusal (notify.RoleLookupRefused), which the listener gives however often it is asked; every
-// other outage status, a 408, a 501, a 505, a 507, a 511 or any other 5xx but the listener's own
-// 500, an answer the listener's credential check did not pass; and a refusal of the secrets broker
-// that no retry cures, which the token transport answers inside the lookup's *url.Error.
+// answer, or whose answer could not be read to its end, or an outage status that passes
+// (notify.RoleLookupOutage.Passing says which). It asks again, too, where the lookup's token
+// transport traded again and that trade failed in any way but a refusal no retry cures
+// (tradeTransient), as the first trade does. Every other failure refuses the boot: a refusal
+// (notify.RoleLookupRefused), which the listener gives however often it is asked; every other
+// outage status; and a refusal of the secrets broker that no retry cures, which the token
+// transport answers inside the lookup's *url.Error.
 func listenerUnanswered(err error) bool {
 	var outage *notify.RoleLookupOutage
 	if errors.As(err, &outage) {
-		switch outage.Status {
-		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-			return true
-		}
-		return false
+		return outage.Passing()
 	}
 	var refused *notify.RoleLookupRefused
 	return !errors.As(err, &refused) && tradeTransient(err)
@@ -1506,10 +1502,10 @@ func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 // held, so the loop starts when held comes due for renewal (cipherclient.Client.RenewalAt) rather
 // than trade again at once. The loop is the client's own (cipherclient.Client.Run): it trades
 // RenewBefore ahead of each token's expiry, and waits out a broker that does not answer from 15 s
-// doubling to 5 minutes. A refusal no retry cures ends it, logged once at Error; the transports then
-// trade on the call that finds no token still good, as they would with no loop, and that call
-// answers the refusal.
-func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, held *cipherclient.Token, session string, log *slog.Logger) {
+// doubling to 5 minutes. A refusal no retry cures ends it, logged once at Error and told (tell,
+// where it is set); the transports then trade on the call that finds no token still good, as they
+// would with no loop, and that call answers the refusal.
+func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, held *cipherclient.Token, session string, log *slog.Logger, tell func(context.Context, *fault.Error)) {
 	due := time.NewTimer(time.Until(client.RenewalAt(held)))
 	defer due.Stop()
 	select {
@@ -1518,6 +1514,9 @@ func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, hel
 	case <-due.C:
 	}
 	if err := client.Run(ctx, func(context.Context, *cipherclient.Token) error { return nil }); err != nil {
+		if failure := fault.BrokerTrade(err); failure.Class == fault.Permanent && tell != nil {
+			tell(ctx, failure)
+		}
 		log.Error("legion daemon's broker credential renewal stopped", "session", session, "error", err)
 	}
 }
@@ -1582,16 +1581,15 @@ func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
 // 429, a DPoP refusal, a pod session it holds no registration for yet, and an identity this pod
 // could not read yet, such as a projected token the kubelet has not written.
 func tradeTransient(err error) bool {
-	var refused *cipherclient.RefusedError
-	return !(errors.As(err, &refused) && refused.Permanent())
+	return fault.BrokerTrade(err).Class == fault.Transient
 }
 
 // checkDaemonCaller refuses a broker token that is not the daemon's own, as GET /api/v1/whoami
 // reads it. Dispatch refuses every write of a token whose session is not the daemon's (403
 // ACTOR_SESSION_MISMATCH, every write of the daemon's naming its own session as the actor). The
-// outbox reads a 401 and a 403 as an outage (dispatch.PermanentRefusal), so it would wait on each
-// such write for ever. A token whose project is not the daemon's, and one that names no owner (an
-// exchange entry that names a project names the person it acts for), are not the daemon's own
+// Dispatch write policy (dispatchWriteClass in internal/fault) treats a 401 and a 403 as transient,
+// so the outbox would retry each such write forever. A token whose project is not the daemon's,
+// or one that names no owner (the person the exchange entry acts for), is not the daemon's
 // either. Each of the three is a fault of the secrets broker's exchange entry for the daemon's own
 // account, which the refusal names.
 func checkDaemonCaller(caller dispatch.Caller, project string) error {
@@ -1838,6 +1836,8 @@ type plan struct {
 	// secretsRegistrar is the same login as the machines' Registrar (newRegistrar); nil when the
 	// deployment names no exchange_audience, and then no pod session is ever registered.
 	secretsRegistrar supervise.Registrar
+	// projectRefusals writes project boundary notices after the store opens.
+	projectRefusals *projectRefusals
 	// pluginRelaunchable is supervise.Deps.PluginRelaunchable: whether this daemon can relaunch a
 	// stale-plugin claim onto a plugin at all. True under tmux always; under Kubernetes, true iff
 	// a plugin pair to install is known — plugins below, resolved by ResolvedPlugins from the
@@ -2074,7 +2074,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if stop == 0 {
 		stop = stopBudget
 	}
-	secretsEnroller, secretsRegistrar, secretsLogin := newSecretsLogin(cfg, log)
+	projectRefusals := newProjectRefusals(cfg.Project, log)
+	secretsEnroller, secretsRegistrar, secretsLogin := newSecretsLogin(cfg, log, projectRefusals.tell)
 	plugins, pluginsSource := ResolvedPlugins(cfg)
 	pluginRelaunchable := cfg.Runtime.Name == "tmux" || plugins != nil
 	if o.pluginRelaunchable != nil {
@@ -2085,7 +2086,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
-		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
+		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, projectRefusals: projectRefusals,
+		strandedReported:     o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
