@@ -29,8 +29,8 @@ var madeLines = []string{
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
 
+//nolint:paralleltest // the ordered cases share cluster state and assert 60–75 s and 40 s admission bounds.
 func TestTopologyCommandsOnARealHub(t *testing.T) {
-	// Not parallel: the ordered cases share cluster state and assert 60–75 s and 40 s admission bounds.
 	bin := binaries{
 		server:  bazelBinary(t, "nats-server", *serverPath),
 		infra:   bazelBinary(t, "envoy-infra", *infraPath),

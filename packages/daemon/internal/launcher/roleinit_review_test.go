@@ -571,8 +571,9 @@ const leftoverDrainBound = "500ms"
 // TestAReviewerRoleInitWhoseCloneFailsEndsItsProcessesBeforeItReturns: the review stage's layout,
 // one generation of the reviewer's role-init whose setup the row's probe fails, and a report of
 // what role-init said and how it exited (reviewLeftoverReport).
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewLeftoverStageHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(reviewLeftoverStageEnv)
 	if encoded == "" {
 		return
