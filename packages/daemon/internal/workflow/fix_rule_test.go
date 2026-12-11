@@ -55,11 +55,14 @@ type fixRig struct {
 }
 
 // newFixRig seeds LEGION-208 at admitted, its pull request #42 open at fixHead, on the plan whose
-// one task's steps are words (none: the project's default steps), starts its first step, which
-// marks the run as one that takes a fix (takeFirstPlan), and moves it by each of moves, as the
-// transitions of its line move it: the tests stand past the testing step without deciding it.
+// one task's steps are words (none: the project's default steps), enables fixes unless the engine
+// explicitly opts out, and starts its first step, which settles the run's mark (takeFirstPlan).
+// It moves by each of moves: the tests stand past the testing step without deciding it.
 func newFixRig(t *testing.T, engine *Engine, words []string, moves ...TriggerKind) *fixRig {
 	t.Helper()
+	if engine.cfg.FixesCI == nil {
+		engine.cfg.FixesCI = new(true)
+	}
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Admitted)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: statesRepo, Number: 42,
@@ -400,10 +403,9 @@ func TestATaskWithNoImplementationStepStopsAtAFailedCheckAtItsEnd(t *testing.T) 
 // with k-ci failing there.
 func keptByTheImplementer(t *testing.T, fixesCI bool) *fixRig {
 	t.Helper()
-	r := newFixRig(t, returnEngine(), []string{"implementer", "tester"})
-	if !fixesCI {
-		r.releaseBefore()
-	}
+	engine := returnEngine()
+	engine.cfg.FixesCI = new(fixesCI)
+	r := newFixRig(t, engine, []string{"implementer", "tester"})
 	r.at(fixHead, noCIJob("k-unit"), ciPassing("k-ci2"))
 	r.fails(fixHead, "k-ci")
 	if !fixesCI {
@@ -506,10 +508,9 @@ func TestTheMergersReturnOfATaskWithNoImplementationStepStopsIt(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newFixRig(t, returnEngine(), []string{"tester", "reviewer"}, TriggerTesterPassed)
-			if !row.takeFix {
-				r.releaseBefore()
-			}
+			engine := returnEngine()
+			engine.cfg.FixesCI = new(row.takeFix)
+			r := newFixRig(t, engine, []string{"tester", "reviewer"}, TriggerTesterPassed)
 			r.at(fixHead, noCIJob("k-unit"), ciPassing("k-ci2"), ciPassing("k-ci"))
 			r.move(TriggerReviewApproved, "", r.reviewerReported())
 			assertPhase(t, r.pool, phase.Retro)

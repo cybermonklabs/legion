@@ -1,112 +1,164 @@
 package workflow
 
 import (
+	"context"
+	"reflect"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A run whose first step starts in this release takes a fix on each of its tasks
-// (record.PlanTask.FixesCI), whatever plan the first step takes: the default rows it writes, an
-// owner's plan given at generation 0 and carried from its start, and an owner's plan given at the
-// run's own generation, which it keeps. Each plan reads false before the first step, as a plan
-// the release before stored does, so the flag is the first step's. Its red is the first step's
-// mark left out of takeFirstPlan: the carried plan's task then reads false after the first step.
+// The first plan alone selects whether a run takes fixes, for default rows, an owner's plan
+// carried from generation 0 and an owner's current-generation plan. Nil deliberately expects
+// false, independently of the production constant: activation changes that expectation with the
+// constant. No fix-specific constructor may turn this test's nil into an opt-in.
 func TestARunThatStartsUnderThisReleaseTakesTheFlag(t *testing.T) {
 	t.Parallel()
-	t.Run("the default rows", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Admitted)
+	for _, option := range []struct {
+		name  string
+		value *bool
+		want  bool
+	}{
+		{"nil/default", nil, false},
+		{"explicit false", new(false), false},
+		{"explicit true", new(true), true},
+	} {
+		for _, shape := range []struct {
+			name            string
+			ownerGeneration *uint64
+			task            string
+		}{
+			{"the default rows", nil, plan.DefaultTask},
+			{"an owner's plan carried from generation 0", new(uint64(0)), "a"},
+			{"an owner's current-generation plan", new(uint64(1)), "a"},
+		} {
+			t.Run(option.name+"/"+shape.name, func(t *testing.T) {
+				t.Parallel()
+				pool := migratedPool(t)
+				engine := engineRunningByDefault(t, "implementer", "reviewer")
+				engine.cfg.FixesCI = option.value
+				const key = "LEGION-208"
+				if shape.ownerGeneration != nil && *shape.ownerGeneration == 0 {
+					recordedAt(t, pool, "LEGION-207", "LEGION-207")
+				} else {
+					stepRoot(t, pool, phase.Admitted)
+				}
+				if shape.ownerGeneration != nil {
+					generation := *shape.ownerGeneration
+					mustTake(t, "version 1 before the first step", applyFacts(t, pool, engine)(planID(key, generation, 1),
+						ownersPlan(t, key, generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+					if waiting := planStandingOf(t, pool, engine, key, generation).task(t); waiting.FixesCI {
+						t.Fatalf("the plan before the first step = %+v, want fixes_ci false", waiting)
+					}
+					if generation == 0 {
+						recordedAt(t, pool, key, "LEGION-207")
+					}
+				}
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: statesRepo, Number: 42,
+					Branch: "legion/" + key, HeadSHA: fixHead, Failing: []string{}})
 
-		firstStep(t, pool, engine, root.Key)
+				firstStep(t, pool, engine, key)
 
-		if task := taskOf(t, pool, engine, root.Key); task.Task != plan.DefaultTask || !task.FixesCI {
-			t.Fatalf("the task after the first step = %+v, want default with fixes_ci true", task)
+				if task := taskOf(t, pool, engine, key); task.Task != shape.task || task.FixesCI != option.want {
+					t.Fatalf("the task after the first step = %+v, want %s with fixes_ci %t", task, shape.task, option.want)
+				}
+				move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+				assertPhase(t, pool, phase.Reviewing)
+				r := &fixRig{t: t, pool: pool, engine: engine}
+				r.assertFixAfterCIFailure(shape.task, option.want)
+			})
 		}
-	})
-
-	t.Run("an owner's plan given at generation 0 and carried from its start", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		recordedAt(t, pool, "LEGION-208", "LEGION-208")
-		mustTake(t, "version 1 at generation 0", applyFacts(t, pool, engine)(planID("LEGION-209", 0, 1),
-			ownersPlan(t, "LEGION-209", 0, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-		if waiting := planStandingOf(t, pool, engine, "LEGION-209", 0).task(t); waiting.FixesCI {
-			t.Fatalf("the plan waiting at generation 0 = %+v, want fixes_ci false before any first step", waiting)
-		}
-		recordedAt(t, pool, "LEGION-209", "LEGION-208")
-
-		firstStep(t, pool, engine, "LEGION-209")
-
-		if task := taskOf(t, pool, engine, "LEGION-209"); task.Task != "a" || !task.FixesCI {
-			t.Fatalf("the carried task after the first step = %+v, want a with fixes_ci true", task)
-		}
-	})
-
-	t.Run("an owner's plan given at the run's own generation", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1),
-			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-		if given := taskOf(t, pool, engine, root.Key); given.FixesCI {
-			t.Fatalf("the plan given before the first step = %+v, want fixes_ci false", given)
-		}
-
-		firstStep(t, pool, engine, root.Key)
-
-		if task := taskOf(t, pool, engine, root.Key); task.Task != "a" || !task.FixesCI {
-			t.Fatalf("the kept task after the first step = %+v, want a with fixes_ci true", task)
-		}
-	})
+	}
 }
 
-// A task that a later version adds takes the flag of its run (record.Store.RunFixesCI), read
-// before the version removes any task. This release runs one task for each issue, so a version
-// adds a task where it replaces the stopped one. A run whose first step started before the
-// release reads false on every task, as the upgrade wrote them, and the task its later version
-// adds reads false too. The twin: a run of this release, its task marked at its first step
-// (takeFirstPlan), gives the task the version adds the flag. The twin's red is that mark left out
-// of takeFirstPlan: its running task then reads false.
+// A running task and its replacement keep the first plan's stored choice across a boot with the
+// opposite configuration. Neither an enabled replacement engine nor a later owner plan opts an
+// off run in; an off engine still starts a concrete fix on a marked replacement task.
 func TestARunningRunOfTheReleaseBeforeKeepsNoFlag(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		// releaseBefore writes the run's tasks false after its first step, as the upgrade wrote
-		// a run the release before started; the twin keeps what its first step wrote.
-		releaseBefore bool
-	}{
-		{"a run of the release before", true},
-		{"the twin: a run of this release", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			apply := applyFacts(t, pool, engine)
-			root := stepRoot(t, pool, phase.Admitted)
-			key, gen := root.Key, root.Generation
-			want := !tc.releaseBefore
-			firstStep(t, pool, engine, key)
-			if tc.releaseBefore {
-				if _, err := pool.Exec(t.Context(), `update plan_tasks set fixes_ci = false where issue = $1 and generation = $2`, key, int64(gen)); err != nil {
-					t.Fatalf("write the run as the upgrade found it: %v", err)
-				}
-			}
-			if running := taskOf(t, pool, engine, key); running.FixesCI != want {
-				t.Fatalf("the running task default = %+v, want fixes_ci %t", running, want)
-			}
-			if result := apply("stop", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
-				t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
+	for _, startsEnabled := range []bool{false, true} {
+		name := "off to on stays off"
+		if startsEnabled {
+			name = "on to off stays on"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			engine := engineRunningByDefault(t, "implementer", "reviewer")
+			engine.cfg.FixesCI = new(startsEnabled)
+			r := newFixRig(t, engine, nil)
+			root := issueOf(t, r.pool, r.engine, "LEGION-208")
+			if running := taskOf(t, r.pool, r.engine, root.Key); running.FixesCI != startsEnabled {
+				t.Fatalf("the running task = %+v, want fixes_ci %t", running, startsEnabled)
 			}
 
-			mustTake(t, "version 1, which replaces default by a", apply(planID(key, gen, 1),
-				ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-
-			if task := taskOf(t, pool, engine, key); task.Task != "a" || task.FixesCI != want {
-				t.Fatalf("the task version 1 added = %+v, want a with fixes_ci %t, its run's", task, want)
+			r.restartWithFixesCI(!startsEnabled)
+			mustTake(t, "the replacement engine's boot", r.apply("boot", intake.DaemonBooted{Boot: 1}))
+			if running := taskOf(t, r.pool, r.engine, root.Key); running.FixesCI != startsEnabled {
+				t.Fatalf("the running task after the boot = %+v, want fixes_ci %t", running, startsEnabled)
 			}
+			mustTake(t, "the owner's stop of default", r.apply("stop", ownersStop(t, root, plan.DefaultTask)))
+			mustTake(t, "version 1 replacing default by a", r.apply(planID(root.Key, root.Generation, 1),
+				ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+			if task := taskOf(t, r.pool, r.engine, root.Key); task.Task != "a" || task.FixesCI != startsEnabled {
+				t.Fatalf("the replacement task = %+v, want a with its run's fixes_ci %t", task, startsEnabled)
+			}
+			move(t, r.pool, r.engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			assertPhase(t, r.pool, phase.Reviewing)
+			r.assertFixAfterCIFailure("a", startsEnabled)
 		})
+	}
+}
+
+// restartWithFixesCI rebuilds the rig's engine with fixesCI against the same database pool and
+// marks the pool for a fresh boot pass.
+func (r *fixRig) restartWithFixesCI(fixesCI bool) {
+	r.t.Helper()
+	cfg := r.engine.cfg
+	cfg.FixesCI = new(fixesCI)
+	r.engine = New(r.engine.store, cfg, r.engine.log)
+	rebooted(r.t, r.pool)
+}
+
+// assertFixAfterCIFailure applies a failed current-head check through intake, then answers its
+// queued job read as the outbox does. A positive case must reach a running fix and its concrete
+// implementation start; a negative one must queue neither a fix nor a job read nor a fix start.
+func (r *fixRig) assertFixAfterCIFailure(task string, want bool) {
+	r.t.Helper()
+	r.fails(fixHead, "k-ci")
+	if !want {
+		assertStrings(r.t, "the fixes", r.fixes(), nil)
+		assertStrings(r.t, "the failures", r.failures(), nil)
+		if reads, starts := r.jobReads(), r.fixStarts(); len(reads) != 0 || len(starts) != 0 {
+			r.t.Fatalf("the unmarked run queued job reads %+v and fix starts %+v, want neither", reads, starts)
+		}
+		return
+	}
+	assertStrings(r.t, "the fixes before the job read", r.fixes(), []string{fixOf(1, "reading", "k-ci")})
+	assertStrings(r.t, "the failures", r.failures(), []string{failureOf("k-ci", "fix", 1)})
+	if reads := r.jobReads(); !reflect.DeepEqual(reads, oneJobRead(task, "k-ci")) {
+		r.t.Fatalf("the job reads = %+v, want %+v", reads, oneJobRead(task, "k-ci"))
+	}
+	mustTake(r.t, "the failed job's read", r.apply("job-read", intake.FixJobRead{Key: "LEGION-208", Generation: 1,
+		Task: task, Fix: 1, Name: "unit", URL: fixPage}))
+	var fix *record.TaskFix
+	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		fix, err = r.engine.store.LatestFix(ctx, tx, "LEGION-208", 1, task)
+		return err
+	})
+	if fix == nil || fix.State != record.FixRunning || fix.Task != task || fix.Generation != 1 || fix.Fix != 1 ||
+		fix.Check != "k-ci" || fix.Head != fixHead || fix.Place != 1 || fix.JobName != "unit" || fix.JobURL != fixPage {
+		r.t.Fatalf("the fix after the job read = %+v, want running fix 1 of %s at step 1 for k-ci at %s with its failed job", fix, task, fixHead)
+	}
+	starts := r.fixStarts()
+	if len(starts) != 1 || starts[0].PlanTask != task || starts[0].Generation != 1 || starts[0].Fix != 1 ||
+		starts[0].FixFrom != fixHead || starts[0].Role != claim.RoleImplementer || starts[0].Phase != phase.Implementing || starts[0].Entry != fix.Entry {
+		r.t.Fatalf("the fix starts = %+v, want one start of %s's fix 1 at its implementation entry %d from %s", starts, task, fix.Entry, fixHead)
 	}
 }

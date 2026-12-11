@@ -2152,6 +2152,9 @@ These arrive as messages on the Dispatch issue:
   of the issue's current phase and the implementer, and judges none of them. Re-run a check that
   failed on itself, have the implementer fix code that is at fault, or leave it to GitHub, which
   holds the merge under the base branch's own required checks.
+  Automatic CI fixes are off by default for new runs until a later, separate activation.
+  A run already marked to take fixes keeps them across restarts and replacement tasks, even
+  while the default is off; changing the default does not opt an unmarked run in.
   On a task that takes a fix, such a failure is not told so: while the task's
   implementation step runs it goes to that step, and after it Legion starts that step again as a
   fix, beside the step the issue stands in. The fix and each step beside it push to branches of

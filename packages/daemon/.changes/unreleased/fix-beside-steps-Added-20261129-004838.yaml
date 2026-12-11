@@ -1,17 +1,20 @@
 kind: Added
 body: |-
-  On a task whose run started on this release, a check that a CI job runs (`ci_check`) and that
-  fails at the task's head while a later step of the task runs or waits starts a fix: the daemon
-  reads the failed job from Dispatch, then starts the task's first implementation step again in a
-  working copy of its own beside the issue's workspace (`<workspace>-fix`), while the other steps
+  Automatic CI fixes are off by default for newly started runs. This release adds the reader;
+  a later, separate activation enables new runs. Runs already marked to take fixes retain that
+  behavior across restarts and replacement tasks, even while the default is off.
+  On a marked task, a check that a CI job runs (`ci_check`) and that fails at the task's head
+  while a later step runs or waits starts a fix: the daemon reads the failed job from Dispatch,
+  then starts the task's first implementation step again in a working copy of its own beside
+  the issue's workspace (`<workspace>-fix`), while the other steps
   go on. Each other step pushes to a branch of its own beside the fix
   (`legion-beside/<issue>/…/<role>`), and the fix takes their commits before its one push to the
   task's branch, at its end. Legion deletes those branches once no step of the task can run again;
   a stop and a failed claim of the fix delete none. A step that fails beside a running fix holds
   its issue for `fix`, and the fix's end decides what runs next. A task that takes a fix, once its
   last step passed, is held before its merge and its retro while a fix of it runs (`fix`), and
-  until each check a CI job runs passes at its head (`ci`); a task whose run started before this
-  release takes no fix and is held for neither.
+  until each check a CI job runs passes at its head (`ci`); an unmarked run takes no fix
+  and is held for neither.
   `retry_or_escalate` and `legion claims retry` answer either hold
   `409 FIX_RUNNING` or `409 CI_PENDING` and change nothing. On a task that takes a fix and has an
   implementation step, a check that fails at the task's end starts a fix where none ran for it at

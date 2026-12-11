@@ -102,6 +102,7 @@ func statesRigAt(t *testing.T, at phase.Phase, marked bool) *statesRig {
 	pool := migratedPool(t)
 	logged := &bytes.Buffer{}
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+	engine.cfg.FixesCI = new(marked)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo, Tree: "LEGION-208", Project: "LEGION",
 		Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"})
 	if marked {

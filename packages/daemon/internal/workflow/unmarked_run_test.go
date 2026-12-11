@@ -30,8 +30,9 @@ func TestARunThatTakesNoFixReadsEveryCheckAndEndsWithNoWait(t *testing.T) {
 
 	t.Run("its testing step reads every check, the one a CI job runs among them", func(t *testing.T) {
 		t.Parallel()
-		r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
-		r.releaseBefore()
+		engine := returnEngine()
+		engine.cfg.FixesCI = new(false)
+		r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 		assertPhase(t, r.pool, phase.Testing)
 		r.at(fixHead, passOf("k-unit", "tester"), ciPassing("k-ci2"), inCI(stateOf("k-ci", "no", "fail", "ci"), "failure"))
 
@@ -42,8 +43,9 @@ func TestARunThatTakesNoFixReadsEveryCheckAndEndsWithNoWait(t *testing.T) {
 
 	t.Run("its task's end waits for no CI check and opens no fix", func(t *testing.T) {
 		t.Parallel()
-		r := reviewing(t)
-		r.releaseBefore()
+		engine := returnEngine()
+		engine.cfg.FixesCI = new(false)
+		r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady, TriggerTesterPassed)
 		r.ciRunsAtTheEnd()
 
 		r.approves()

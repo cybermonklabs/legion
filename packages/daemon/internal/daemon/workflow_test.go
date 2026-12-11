@@ -128,7 +128,7 @@ func openWorkflowOnLogins(t *testing.T, apps config.GitHubApps, tokens loginToke
 		GitHubApps: apps,
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	_, err := openWorkflow(context.Background(), cfg, nil, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil)
+	_, err := openWorkflow(context.Background(), cfg, nil, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, nil)
 	return err
 }
 

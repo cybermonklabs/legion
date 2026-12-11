@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -32,16 +33,40 @@ type ciStateRig struct {
 
 func newCIStateRig(t *testing.T) *ciStateRig {
 	t.Helper()
-	r := newCIRig(t, phase.Reviewing)
+	r := newCIRig(t, phase.Admitted)
+	engine := workflow.New(r.runner.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, FixesCI: new(true)}, quietLogger())
 	r.tx(func(ctx context.Context, tx pgx.Tx) error {
 		records := r.runner.records
 		v := record.PlanVersion{Issue: ciIssue, Generation: 1, Version: 1, ArtifactID: "plan-" + ciIssue, Source: record.PlanSourceOwner,
-			GivenBy: "owner", GivenAt: time.Date(2026, 11, 25, 6, 0, 0, 0, time.UTC)}
-		tasks := []record.PlanTask{{Issue: ciIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting, FixesCI: true}}
-		steps := []record.PlanStep{
+			GivenBy: mustClaimToken(t, ciIssue, claim.RoleArchitect), GivenAt: time.Date(2026, 11, 25, 6, 0, 0, 0, time.UTC)}
+		tasks := []record.PlanTask{{Issue: ciIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting}}
+		steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
 			{Issue: ciIssue, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-			{Issue: ciIssue, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"}}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			{Issue: ciIssue, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"}})
+		return records.PutPlan(ctx, tx, v, tasks, steps)
+	})
+	issue := readIssue(t, r.pool, ciIssue)
+	if err := store.Transact(engine.OpenFact(t.Context()), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
+			return err
+		}
+		return engine.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("settle the enabled run's first plan: %v", err)
+	}
+	// The producer fixture begins at the review, after the first step's startup work was
+	// delivered. Keep its real first-plan mark, then establish that final standing and entry.
+	r.tx(func(ctx context.Context, tx pgx.Tx) error {
+		records := r.runner.records
+		issue, err := records.Issue(ctx, tx, ciIssue)
+		if err != nil {
+			return err
+		}
+		issue.Phase, issue.Status = phase.Reviewing, workflow.PhaseStatus(phase.Reviewing)
+		if err := records.PutIssue(ctx, tx, *issue); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from outbox where issue = $1`, ciIssue); err != nil {
 			return err
 		}
 		if err := records.MoveTask(ctx, tx, ciIssue, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
@@ -56,7 +81,6 @@ func newCIStateRig(t *testing.T) *ciStateRig {
 		return err
 	})
 	r.entry(claim.RoleReviewer, 4)
-	engine := workflow.New(r.runner.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
 	return &ciStateRig{ciRig: r, engine: engine, serial: 1}
 }
 

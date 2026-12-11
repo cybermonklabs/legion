@@ -634,6 +634,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   head's checks on GitHub itself before it approves, and the architect before it accepts; those
   reads are the ones that decide anything. Two settlements of the same head that name the same
   checks tell nobody twice, and a lingering tree is told nothing at all.
+  Automatic CI fixes are off by default for new runs; enabling them is a later, separate
+  activation, not part of this release.
+  Each run keeps its stored choice across restarts and replacement tasks: already marked runs
+  still take fixes, and unmarked runs do not acquire them when the default changes.
   On a task that takes a fix, a check that a CI job runs and that fails at the
   task's head, as Dispatch's state says, is not left to those roles: while the task's
   implementation step runs, the failure goes to that step; after it, Legion starts that step again

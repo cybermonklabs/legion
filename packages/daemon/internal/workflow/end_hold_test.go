@@ -414,21 +414,81 @@ var endShapes = []struct {
 	}},
 }
 
-// An end hold stands from the retro, which keeps no slot: a task ending in its review and one
-// ending in its acceptance, each held for CI, hold none.
-func TestAnEndHoldKeepsNoSlot(t *testing.T) {
+// CI holds from retro or merging keep a slot only with a live approval binding. A parent held
+// for its children gives its slot back on either line, even while that binding remains live.
+func TestAnEndHoldKeepsOnlyItsBoundSlot(t *testing.T) {
 	t.Parallel()
-	for _, shape := range endShapes {
-		t.Run(shape.name, func(t *testing.T) {
-			r := newFixRig(t, returnEngine(), shape.words, TriggerImplementationReady)
-			r.ciRunsAtTheEnd()
-
-			shape.end(r)
-
-			if held := r.assertEndHold(record.HoldForCI); record.KeepsSlot(held) {
-				t.Fatalf("LEGION-208 held for CI from %s keeps a slot, want none", held.Hold.From)
+	for _, line := range []struct {
+		name   string
+		beside bool
+		from   phase.Phase
+	}{
+		{"retro before merge", false, phase.Retro},
+		{"retro beside merge", true, phase.Merging},
+	} {
+		for _, bound := range []bool{false, true} {
+			bindingName := "no binding"
+			if bound {
+				bindingName = "live approval binding"
 			}
-		})
+			t.Run(line.name+"/"+bindingName, func(t *testing.T) {
+				t.Parallel()
+				newRig := func(t *testing.T, words []string) *fixRig {
+					t.Helper()
+					r := newFixRig(t, returnEngine(), words, TriggerImplementationReady)
+					tag, err := r.pool.Exec(t.Context(), `update run_retros set retro_beside_merge = $2 where issue = $1 and generation = 1`, "LEGION-208", line.beside)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("select the run's line: %d rows, %v", tag.RowsAffected(), err)
+					}
+					if bound {
+						issue := issueOf(t, r.pool, r.engine, "LEGION-208")
+						task := taskOf(t, r.pool, r.engine, issue.Key)
+						reviewer := roleRowOf(t, r.pool, r.engine, issue.Key, claim.RoleReviewer)
+						seedRecord(t, r.pool, func(tx pgx.Tx) error {
+							return record.NewStore().BindSlot(t.Context(), tx, issue.Key, record.SlotBinding{
+								Tree: issue.Tree, Generation: issue.Generation, Task: task.Task, PullRequest: 42,
+								ReviewEntry: reviewer.Entry, Head: fixHead, ApprovedAt: r.engine.now(),
+							})
+						})
+					}
+					r.ciRunsAtTheEnd()
+					return r
+				}
+				assertHeld := func(t *testing.T, r *fixRig, reason record.HoldReason, wantSlot bool) {
+					t.Helper()
+					held := issueOf(t, r.pool, r.engine, "LEGION-208")
+					if held.Phase != phase.Held || !holdIs(held.Hold, line.from, reason, r.holdSince()) {
+						t.Fatalf("the task stands in %s with hold %+v, want %s from %s", held.Phase, held.Hold, reason, line.from)
+					}
+					binding := held.LiveSlotBinding()
+					if (binding != nil) != bound {
+						t.Fatalf("the held task's live binding = %+v, want present %t", binding, bound)
+					}
+					if binding != nil && (binding.Task != "a" || binding.PullRequest != 42 || binding.Head != fixHead ||
+						binding.ReviewEntry != roleRowOf(t, r.pool, r.engine, held.Key, claim.RoleReviewer).Entry) {
+						t.Fatalf("the held task's binding = %+v, want its matching review approval at %s", binding, fixHead)
+					}
+					if keeps := record.KeepsSlot(held); keeps != wantSlot {
+						t.Fatalf("the task held for %s from %s keeps a slot %t, want %t", reason, line.from, keeps, wantSlot)
+					}
+				}
+				for _, shape := range endShapes {
+					t.Run("CI/"+shape.name, func(t *testing.T) {
+						r := newRig(t, shape.words)
+						shape.end(r)
+						assertHeld(t, r, record.HoldForCI, bound)
+					})
+				}
+				t.Run("children before CI", func(t *testing.T) {
+					r := newRig(t, []string{"implementer", "reviewer"})
+					stepChild(t, r.pool, heldParentChild, phase.Implementing, nil)
+					r.approves()
+					assertHeld(t, r, record.HoldForChildren, false)
+					childLeavesDone(t, r.pool, r.engine)
+					assertHeld(t, r, record.HoldForCI, bound)
+				})
+			})
+		}
 	}
 }
 

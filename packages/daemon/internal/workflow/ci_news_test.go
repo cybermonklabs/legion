@@ -679,6 +679,8 @@ var actsNextCases = []actsNext{
 // from the review name end-hold-fix; and with no tested head read the row names none.
 func TestASettlementWhileLegionActsNextNamesItsActAndNoOther(t *testing.T) {
 	t.Parallel()
+	// These rows test settlement consumers of stored hold/mark combinations, not creation
+	// with fixes off: some of these holds cannot be created under the off configuration.
 	settle := func(r *fixRig, fixesCI bool) {
 		if !fixesCI {
 			r.releaseBefore()
@@ -750,8 +752,9 @@ func TestTenChecksOfOneRunGiveOneWaitingPrompt(t *testing.T) {
 func TestTheSettlementWakeNamesWhatLegionDoesNext(t *testing.T) {
 	t.Parallel()
 	woken := func(t *testing.T) *fixRig {
-		r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
-		r.releaseBefore()
+		engine := returnEngine()
+		engine.cfg.FixesCI = new(false)
+		r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 		r.testerCompletedAt(fixHead)
 		r.engine.cfg.Pods = wakePods(t, r.pool)
 		r.releasedBesideTheFix(claim.RoleTester)

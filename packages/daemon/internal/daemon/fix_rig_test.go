@@ -73,6 +73,7 @@ type fixRig struct {
 	started    time.Time
 	clock      time.Time
 	watch      *fixRigWatch
+	fixesCI    *bool
 
 	lanesMu sync.Mutex
 	lanes   *outbox
@@ -91,8 +92,9 @@ type fixRigIssue struct {
 // Dispatch on it with its App and its delivery settings, files each of issues with its spec and
 // its Verification document, seeds each in the daemon's store at admitted with its architect's
 // launch begun (seedAdmitted), boots the daemon on a database of its own, registers each
-// architect, and starts the watcher. Its steps act on the first issue until on moves them.
-func newFixRig(t *testing.T, issues ...fixRigIssue) *fixRig {
+// architect, and starts the watcher. fixesCI selects the first boot's first-plan marking; each
+// restart reads the rig's current option without rewriting runs. Steps act on the first issue.
+func newFixRig(t *testing.T, fixesCI *bool, issues ...fixRigIssue) *fixRig {
 	t.Helper()
 	ctx := context.Background()
 	// The NATS server is taken first: testnats.URL empties it of every stream, and Dispatch
@@ -153,7 +155,7 @@ func newFixRig(t *testing.T, issues ...fixRigIssue) *fixRig {
 		ownerStepsRig: &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch,
 			claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16), logs: logs}, specs: map[string]string{}},
 		natsURL: natsURL, checks: checks, dispatchDB: dispatchDB, logs: logs, started: time.Now(),
-		pulls: newFixRigGitHub(t),
+		pulls: newFixRigGitHub(t), fixesCI: fixesCI,
 	}
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Fix rig"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
@@ -168,20 +170,6 @@ func newFixRig(t *testing.T, issues ...fixRigIssue) *fixRig {
 	r.on(r.issues[0].key)
 	r.watch = r.startWatch()
 	return r
-}
-
-// markRunFixesCI sets fixes_ci to fixes on every plan_tasks row of key that holds the other value,
-// and fails the test when no row changes.
-func (r *fixRig) markRunFixesCI(key string, fixes bool) {
-	r.t.Helper()
-	tag, err := r.st.Pool().Exec(context.Background(), `update plan_tasks set fixes_ci = $2 where issue = $1 and fixes_ci = $3`,
-		key, fixes, !fixes)
-	if err != nil {
-		r.t.Fatalf("set fixes_ci = %t on %s's plan_tasks: %v", fixes, key, err)
-	}
-	if tag.RowsAffected() == 0 {
-		r.t.Fatalf("set fixes_ci = %t on %s's plan_tasks: changed 0 rows", fixes, key)
-	}
 }
 
 // awaitDispatchStream waits for Dispatch to have made the notification stream, which it does in
@@ -249,6 +237,7 @@ func (r *fixRig) boot() {
 	r.rt.InPod = true
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.fixesCI = r.fixesCI
 	o.githubAPI = r.pulls.url
 	o.controllerFirstWake = time.Hour
 	o.environ = append(os.Environ(), "LEGION_GH_PATH="+executable)

@@ -89,15 +89,16 @@ func (r *fixRig) assertFixResumed(start record.SuperviseRequest, entry int64) {
 	}
 }
 
-// The boot resumes the fix beside the review: the reviewer is started on its own step, and the
-// implementer on the fix's stored task, as a start of the fix, which waits for no slot. A claim
-// behind the entry its row names is sent that entry; one level with it is sent the stored task as
-// its resume. The control, kept: once the fix ended, the same boot resumes the reviewer alone.
+// An off-config replacement engine resumes a stored fix beside the review: the reviewer is
+// started on its own step and the implementer on the fix's stored task, waiting for no slot.
+// A claim behind its entry is sent that entry; one level with it is sent its resume. The control
+// completes the fix through the off engine, after which the boot resumes the reviewer alone.
 func TestABootResumesTheFixBesideTheReview(t *testing.T) {
 	t.Parallel()
 	t.Run("a claim behind its entry is sent the fix's entry", func(t *testing.T) {
 		r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 		entry := r.latestFix().Entry
+		r.restartWithFixesCI(false)
 		starts := startsByRole(t, r.bootSuspended(false))
 		if len(starts) != 2 {
 			t.Fatalf("the boot's starts = %+v, want the reviewer's and the fix's", starts)
@@ -108,6 +109,7 @@ func TestABootResumesTheFixBesideTheReview(t *testing.T) {
 
 	t.Run("a claim level with its entry is sent the fix's stored task as its resume", func(t *testing.T) {
 		r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
+		r.restartWithFixesCI(false)
 		starts := startsByRole(t, r.bootSuspended(true))
 		if len(starts) != 2 {
 			t.Fatalf("the boot's starts = %+v, want the reviewer's and the fix's", starts)
@@ -122,6 +124,7 @@ func TestABootResumesTheFixBesideTheReview(t *testing.T) {
 
 	t.Run("the control: once the fix ended, the reviewer alone", func(t *testing.T) {
 		r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
+		r.restartWithFixesCI(false)
 		if result := r.apply("fix-done", fixCompletion(fixHead)); result.Refusal != nil {
 			t.Fatalf("the fix's completion was refused: %+v", result.Refusal)
 		}
@@ -194,8 +197,9 @@ func TestACISettlementWakesTheFixAndTheReviewer(t *testing.T) {
 	})
 
 	t.Run("the control: on a task that takes no fix the settlement wakes the reviewer", func(t *testing.T) {
-		r := reviewing(t)
-		r.releaseBefore()
+		engine := returnEngine()
+		engine.cfg.FixesCI = new(false)
+		r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady, TriggerTesterPassed)
 		settle(r)
 		assertStrings(t, "the settlement's wakes", r.settledWakes(), []string{string(claim.RoleReviewer)})
 		if resumes := wakeResumes(t, r.pool); len(resumes) != 1 || resumes[0] != [2]string{string(claim.RoleReviewer), pods.WakeChecks} {

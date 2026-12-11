@@ -451,6 +451,7 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 					} else {
 						root := stepRoot(t, pool, phase.Admitted)
 						seedStepsPlan(t, pool, root.Key, root.Generation, walk.plan...)
+						engine.cfg.FixesCI = new(true)
 						firstStep(t, pool, engine, root.Key)
 					}
 					move(t, pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})

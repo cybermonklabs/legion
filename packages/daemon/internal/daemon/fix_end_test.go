@@ -688,7 +688,7 @@ func (e *fixEnd) walkToTheEndWhileTheJobRuns() api.Issue {
 //     issue's fixes, B's one among them.
 func TestVFixEnd(t *testing.T) {
 	t.Parallel()
-	r := newFixRig(t, fixEndIssues...)
+	r := newFixRig(t, new(true), fixEndIssues...)
 	// The hold of the fix's task is told from the holds of the implementer's other tasks by the
 	// outbox rows of the fix's start (fixHoldLine), which the rig's log of the outbox keeps.
 	r.logOutbox()
@@ -915,6 +915,7 @@ func TestVFixEnd(t *testing.T) {
 		// The pane's turn ends while the daemon restarts, so no daemon reads its end: the new
 		// daemon's probe finds the shim in no turn, and sends the pending task.
 		implementer.endTurnUnseen()
+		gr.fixesCI = new(false)
 		gr.restart()
 		gr.on(g.key)
 		prompt := implementer.receive()

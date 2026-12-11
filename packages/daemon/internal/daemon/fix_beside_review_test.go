@@ -479,9 +479,9 @@ func (e *fixEnd) k1PassesAt(commit string) {
 //   - end-waits (issue 1): the tester passes at Y and the reviewer approves Y while unit runs
 //     there: the task is held for its CI; unit passes at Y and the retro starts; the merge; the
 //     project's plans give the issue one fix.
-//   - control-no-fix-flag (issue 2): the task's fixes_ci set false: the failure starts no fix, and
-//     the end of the task waits for no check, so the approval starts its retro and tells its
-//     owner nothing.
+//   - control-no-fix-flag (issue 2): started with fixes off and kept unmarked across an enabled
+//     restart: the failure starts no fix, and the end of the task waits for no check, so the
+//     approval starts its retro and tells its owner nothing.
 //   - control-other-footer (issue 3): after the fix's push of Y, a review whose footer names Z is
 //     refused and decides nothing.
 //   - fix-owns-owed-merge (issue 4): in testing at X, with the merge forward of X asked of the
@@ -496,10 +496,23 @@ func (e *fixEnd) k1PassesAt(commit string) {
 // (secondReadNow), so no check waits out that minute.
 func TestFixBesideReviewThroughDispatch(t *testing.T) {
 	t.Parallel()
-	r := newFixRig(t, fixBesideIssues...)
+	r := newFixRig(t, new(false), fixBesideIssues...)
 	r.logOutbox()
 	one, two, three, four, five := r.walking(0), r.walking(1), r.walking(2), r.walking(3), r.walking(4)
 	entries := map[*fixEnd]int64{}
+
+	t.Run("the unmarked control starts with fixes off", func(t *testing.T) {
+		two.planAndGate(phase.Implementing, "implementer", "tester", "reviewer")
+		two.implementsAtX()
+		two.testerRecordsK1()
+		two.unitPasses()
+		two.testerCompletes()
+		er := two.at()
+		er.waitPhase(phase.Reviewing)
+		entries[two] = fixRigEntry(t, two.worker(claim.RoleReviewer).take().Message)
+	})
+	r.fixesCI = new(true)
+	r.restart()
 
 	t.Run("the setup of the merge forward", func(t *testing.T) {
 		// The implementer's and the tester's topics of issue 4 refuse every publish until the fix
@@ -510,7 +523,7 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 	})
 
 	t.Run("plan-and-check and review-beside-ci", func(t *testing.T) {
-		for _, e := range []*fixEnd{one, two, three} {
+		for _, e := range []*fixEnd{one, three} {
 			entries[e] = e.reviewBesideCI()
 		}
 	})
@@ -691,8 +704,6 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 
 	t.Run("control-no-fix-flag", func(t *testing.T) {
 		e := two
-		er := e.at()
-		er.markRunFixesCI(e.key, false)
 		e.unitFails()
 		if fixes := e.fixes(); len(fixes) != 0 {
 			t.Fatalf("the fixes of %s with no fix flag = %+v, want none", e.key, fixes)
