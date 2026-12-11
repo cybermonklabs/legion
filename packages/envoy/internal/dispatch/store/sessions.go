@@ -24,8 +24,15 @@ func (s *PgSessionStore) EnsureSession(ctx context.Context, login string) (int64
 	if s == nil || s.pool == nil {
 		return 0, errors.New("ensure session: Postgres pool required")
 	}
+	return EnsureSessionIn(ctx, s.pool, login)
+}
+
+// EnsureSessionIn ensures a browser-session generation through a pool or transaction. A
+// passkey finish calls it in its credential transaction while holding the account lock,
+// so the generation returned belongs to that finish, never to a later re-enrollment.
+func EnsureSessionIn(ctx context.Context, q Queryer, login string) (int64, error) {
 	var generation int64
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		insert into user_sessions (login) values ($1)
 		on conflict (login) do nothing
 		returning generation
@@ -36,7 +43,7 @@ func (s *PgSessionStore) EnsureSession(ctx context.Context, login string) (int64
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("ensure session for %q: %w", login, err)
 	}
-	generation, found, err := s.CurrentSessionGeneration(ctx, login)
+	generation, found, err := currentSessionGeneration(ctx, q, login)
 	if err != nil {
 		return 0, err
 	}
@@ -52,8 +59,12 @@ func (s *PgSessionStore) CurrentSessionGeneration(ctx context.Context, login str
 	if s == nil || s.pool == nil {
 		return 0, false, errors.New("read session generation: Postgres pool required")
 	}
+	return currentSessionGeneration(ctx, s.pool, login)
+}
+
+func currentSessionGeneration(ctx context.Context, q Queryer, login string) (int64, bool, error) {
 	var generation int64
-	if err := s.pool.QueryRow(ctx, `select generation from user_sessions where login = $1`, login).Scan(&generation); err != nil {
+	if err := q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login).Scan(&generation); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, false, nil
 		}
