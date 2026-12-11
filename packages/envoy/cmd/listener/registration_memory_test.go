@@ -329,10 +329,19 @@ func ageRoleClaimBy(t *testing.T, client *bus.Client, role string, age time.Dura
 // process of each session that asks for the role softly is refused by the grant guard
 // (roleOwnSessionVerdict) with the same 409, naming the claimant's own session as the holder and
 // the failed renewal as why, and the claim stays its holder's.
+//
+// The interest and role registry reads one fixed moment, the one the row began at
+// (store.WithClock), so both failed renewals are recorded at the same instant and the two
+// refusals, which name that instant, can be compared whole. The session registry, the known-session
+// store and the routes keep their own clocks.
 func TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard(t *testing.T) {
 	t.Parallel()
 	entries := &bucketWriteProbe{}
-	c := newHeartbeatCase(t, causeRigConfig{sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(entries.wrap)}})
+	began := time.Now()
+	c := newHeartbeatCase(t, causeRigConfig{
+		storeOptions:   []store.OpenOption{store.WithClock(func() time.Time { return began })},
+		sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(entries.wrap)},
+	})
 	failNext := func(sessionID string) *atomic.Bool {
 		var failed atomic.Bool
 		entries.beforeSend = func(kind, key string) error {
