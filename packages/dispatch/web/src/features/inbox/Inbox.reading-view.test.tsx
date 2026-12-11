@@ -213,13 +213,15 @@ test("below 1280 px an answer given in the reading view reads the next row, and 
     const view = await screen.findByTestId("inbox-reading-view");
     // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await within(view).findByRole("radio", { name: "Ship" }));
-    await user.click(within(view).getByRole("button", { name: "Answer" }));
+    await user.type(within(view).getByLabelText("Your answer"), "Ship on Friday.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
 
     // As the column does: the answered row leaves and the next one is read in its place.
     await waitFor(() => expect(address()).toBe("/?item=ask-b"));
     expect(rowIds()).toEqual(["ask-b"]);
     const next = screen.getByTestId("inbox-reading-view");
     expect(within(next).getByTestId("ask-ask-b")).toBeTruthy();
+    await waitFor(() => expect(within(next).getByTestId("inbox-pane-scroller")).toHaveFocus());
 
     await user.click(await within(next).findByRole("radio", { name: "PDF" }));
     await user.click(within(next).getByRole("button", { name: "Answer" }));
@@ -247,7 +249,7 @@ test("below 1280 px Answer to the last ask, pressed from the keyboard, keeps the
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([only]);
   const getIssue = mockIssueReads();
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async (_id, input) => {
+  const answerAsk = answerAskAnswers().mockImplementation(async (_id, input) => {
     served = [];
     return {
       ...only,
@@ -274,7 +276,7 @@ test("below 1280 px Answer to the last ask, pressed from the keyboard, keeps the
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(await screen.findByText("Nothing needs you")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    expect(document.activeElement?.tagName).not.toBe("BODY");
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Inbox list" }));
   } finally {
     stopFocusFixup();
     unmount();
@@ -323,7 +325,7 @@ test("below 1280 px Decline to answer of the last ask keeps the focus off the pa
     await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(await screen.findByText("Nothing needs you")).toBeTruthy();
-    expect(document.activeElement?.tagName).not.toBe("BODY");
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Inbox list" }));
   } finally {
     stopFocusFixup();
     unmount();

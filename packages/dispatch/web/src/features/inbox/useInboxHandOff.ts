@@ -103,6 +103,7 @@ export function useInboxHandOff({
   }, []);
   const readingHandOff = useRef<HandOff | null>(null);
   const itemPlace = useRef<ItemPlace | null>(null);
+  const ownSendLoss = useRef<WritePress>(null);
 
   const clearReadingHandOff = useCallback(() => {
     readingHandOff.current?.release();
@@ -127,7 +128,10 @@ export function useInboxHandOff({
       readingHandOff.current = { next, press, release: holdHandOff(press), target };
       return inboxRef.current;
     }
-    return mode === "columns" ? (listScroller.current ?? inboxRef.current) : inboxRef.current;
+    // With no next pane and no rows, every reader-caused loss ends at the list's own stop.
+    return mode === "columns" || listScroller.current?.querySelector(ROW_SELECTOR) === null
+      ? (listScroller.current ?? inboxRef.current)
+      : inboxRef.current;
   };
 
   const replacementOf = (place: ItemPlace): HTMLElement | null => {
@@ -143,12 +147,17 @@ export function useInboxHandOff({
           place.element.matches(dismissSelector) ? "dismiss" : "scroller"
         );
       }
-      if (mode === "list") return inboxRef.current;
+      if (mode === "list") {
+        return listScroller.current?.querySelector(ROW_SELECTOR) === null
+          ? listScroller.current
+          : inboxRef.current;
+      }
       // Beside the list, an ask, and a thread a pointer's press took away, hand the focus to the
       // next item's scroller; a thread a key took away hands it to the row now at its place.
       if (place.ask || pressByPointer.current) return nextPaneControl(place, "scroller");
     }
     const remaining = rows();
+    if (remaining.length === 0) return listScroller.current ?? inboxRef.current;
     const clips = new Map<Element, boolean>();
     const start = Math.min(Math.max(place.index, 0), remaining.length - 1);
     for (let at = start; at >= 0; at -= 1) {
@@ -165,17 +174,25 @@ export function useInboxHandOff({
   };
 
   const readItemLoss = (): boolean => {
+    const ownPress = ownSendLoss.current;
+    if (ownPress !== null) {
+      if (pressOfWrite() === ownPress && focusLost()) return true;
+      ownSendLoss.current = null;
+    }
     const place = itemPlace.current;
     if (place === null || place.element.isConnected) return false;
     // A later press must not take responsibility for a loss we decline now.
     itemPlace.current = null;
     if (!lostInSight(place.element) || !focusLost()) return false;
-    // A row the reader's own write took away - their Send, a decline, a review from the column's
-    // head - and a form it took away from the column land by the Inbox's own-send rules
-    // (`landAfterOwnSend`, `Inbox.tsx`), not here.
+    // A row the reader's own write took away and a form it took from the pane land by the
+    // Inbox's own-send rule (`landAfterOwnSend`). Keep that ownership until its queued landing
+    // places focus, or the press ends: the held-control watcher must not place focus first.
     const itemId = place.kind === "pane" ? place.id : place.container.dataset.inboxRow;
     const ownLanding = place.kind === "row" || place.element.closest("form") !== null;
-    if (itemId !== undefined && ownLanding && ownSendLeaving(itemId)) return false;
+    if (itemId !== undefined && ownLanding && ownSendLeaving(itemId)) {
+      ownSendLoss.current = pressOfWrite();
+      return ownSendLoss.current !== null;
+    }
     // A control can go without its item going. Leave that loss to the local walk or dialog return.
     const left =
       place.kind === "row"

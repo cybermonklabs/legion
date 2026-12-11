@@ -228,7 +228,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
           }
           const fallback = page.getByRole("region", {
             exact: true,
-            name: inReadingView ? "Inbox" : "Inbox list",
+            name: "Inbox list",
           });
           const successor = inReadingView
             ? view.locator(`[data-inbox-dismiss="${other}"]`)
@@ -314,7 +314,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
           if (count === 1) {
             const fallback = page.getByRole("region", {
               exact: true,
-              name: inReadingPane ? "Inbox list" : "Inbox",
+              name: "Inbox list",
             });
             await expectHandoff(page, fallback, label);
           } else {
