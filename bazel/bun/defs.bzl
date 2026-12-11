@@ -67,6 +67,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             fail("%s: a run in the checkout takes install = False and the tag no-sandbox" % name)
         options.append("--checkout")
     if git_index:
+        if checkout:
+            fail("%s: git_index makes the copy a repository, and a run in the checkout makes no copy" % name)
         options.append("--git-index")
     if store_in_copy:
         if not install:
@@ -132,7 +134,8 @@ def bun_test(
       checkout: run in the checkout, not in a copy, for tests that read git's index of the whole
         tree: their data is //:tree, and they take install = False and the tag no-sandbox.
       git_index: make the copy a git repository whose index holds the copied files the
-        checkout's index holds, for tests that ask git which files the checkout tracks.
+        checkout's index holds, each tracked link as the link, for tests that ask git which files
+        the checkout tracks; not with checkout, which makes no copy.
       store_in_copy: put the install's store inside the copy (hard links where the filesystem
         allows them) for tests that hold what a build reads to paths inside the repository.
       env: the environment the tests read beyond the runner's.

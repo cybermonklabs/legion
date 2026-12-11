@@ -1,6 +1,18 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
 exports_files(
     ["runner.sh"],
     visibility = ["//visibility:public"],
+)
+
+# Job test: the real runner's copied files and Git index over owned fixture runfiles.
+harness_test(
+    name = "runner_test",
+    src = "runner.test.sh",
+    data = [
+        "runner.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

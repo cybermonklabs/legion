@@ -22,7 +22,12 @@
 #                         .bazelrc runfile links to
 #   --git-index           make the copy a git repository whose index holds each copied file that
 #                         the checkout's own index holds: for tests that ask git which files the
-#                         checkout tracks (`git ls-files`), where a copy is no repository
+#                         checkout tracks (`git ls-files`), where a copy is no repository. A link
+#                         the checkout tracks is a link in the copy again, with the checkout's
+#                         text, where the copy above wrote what it leads to: git adds it as the
+#                         link the checkout's index holds, and none of a linked directory's files.
+#                         The copy's other files keep the bytes the copy gave them. It takes no
+#                         --checkout, whose directory is the checkout itself.
 #   --store-in-copy       put the install's store (node_modules/.bun) inside the copy, hard-linked
 #                         where the filesystem allows it and copied where it does not, in place of
 #                         the one link to it: for tests that hold what a build reads to paths
@@ -54,6 +59,11 @@ done
 [ "$#" -gt 1 ] || { echo "runner.sh: no command after --" >&2; exit 2; }
 shift
 
+if [ "$git_index" = true ] && [ "$checkout" = true ]; then
+  echo "runner.sh: --git-index makes the copy a repository, and --checkout runs in the checkout" >&2
+  exit 2
+fi
+
 if [ "$checkout" = true ]; then
   [ "$deps_manifest" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
   ws=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
@@ -69,7 +79,14 @@ if [ "$git_index" = true ]; then
   git -C "$ws" init -q
   git -C "$tracked_by" ls-files -z |
     (cd "$ws" && while IFS= read -r -d '' path; do
-      if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi
+      [ -e "$path" ] || [ -L "$path" ] || continue
+      # cp -RL wrote what a link the checkout tracks leads to, a file or a directory of files;
+      # the copy holds the checkout's link in its place. Only the copy's own path is removed.
+      if [ -L "$tracked_by/$path" ] && [ ! -L "$path" ]; then
+        rm -rf -- "$path"
+        cp -P -- "$tracked_by/$path" "$path"
+      fi
+      printf '%s\0' "$path"
     done) |
     git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
 fi
