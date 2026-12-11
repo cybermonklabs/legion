@@ -31,6 +31,7 @@ go_test(
     srcs = [
         "main_test.go",
         "receive_linux_test.go",
+        "socketcontrol_test.go",
     ],
     data = [
         "//packages/envoy:listener_go_srcs",  # keep
