@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  NATS task-health tests report container execution and output-read errors from the test
+  goroutine instead of failing a readiness worker and reporting a readiness timeout.
+time: 2026-12-11T07:24:59Z
+custom:
+    Issue: task-healthcheck-errors
