@@ -231,10 +231,7 @@ export function useHistoryLandings({
  * on. Each of these ends with the focus where it is, as the outline ends a landing under a node it
  * draws no row of, but for one whose reply takes that node out of this history
  * (`HeldLanding.leavesHistory`), and so does one whose new turn no read has drawn once the read's
- * wait is out (`LANDING_WAIT_MS`), and one still waiting as the history goes. The landing's
- * `mayFocus` grant is the send's leaving watch: `IssueHistory` reads it around `bringIntoBox` and
- * `handTo`. A reader who moves the focus outside the composer or presses outside it keeps that
- * place, and the landing ends without scrolling or focusing its turn.
+ * wait is out (`LANDING_WAIT_MS`), and one still waiting as the history goes.
  */
 export function useHistoryLanding({
   bringIntoBox,

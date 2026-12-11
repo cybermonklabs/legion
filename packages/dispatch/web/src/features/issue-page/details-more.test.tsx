@@ -4001,11 +4001,6 @@ test("a reader who moves to another field before t v's frames keeps the focus an
   }
 });
 
-// A load of `/issues/<key>/collaborators` starts its shared address grant before the frames that
-// wait for Details to draw its history. `useOpenDetailsAt` uses that same grant for its two-frame
-// focus on the collaborators' row. A press in another field and words typed there end the grant,
-// so neither wait takes the focus back and sends the rest of the reader's words into the row.
-// Here every frame is held until the reader has typed, as a loaded machine holds them.
 test("a reader who moves to another field before the collaborators address's frames keeps the focus and the words typed there", async () => {
   const user = userEvent.setup();
   const frames = framesByHand();
@@ -4016,8 +4011,6 @@ test("a reader who moves to another field before the collaborators address's fra
     const elsewhere = screen.getByRole<HTMLInputElement>("textbox", { name: "Elsewhere" });
     await user.click(elsewhere);
     await user.keyboard("ab");
-    // The address's frame finds the history, which Details drew as the address opened it, and
-    // the opener's two frames would come after it.
     for (let frame = 0; frame < 4; frame += 1) await frames.run();
     expect(
       document.activeElement,
