@@ -2073,3 +2073,87 @@ test("an answer to an ask block outside an Inbox hands the focus to the form's n
     view.unmount();
   }
 });
+
+// Ask back instead, pressed by the reader outside an Inbox, sends their question back, and the
+// choice leaves with the button once it lands: that going is the reader's own act, so the focus
+// the button held lands on the form's nearest focusable ancestor, here the shell's main content,
+// as an answer of theirs does (`askedBack`; the module doc of `components/focus-place.ts` states
+// the rule).
+test("Ask back instead outside an Inbox, pressed by the reader, hands the focus to the form's nearest focusable ancestor once their question back lands", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const sent: [string, CreateCommentInput][] = [];
+  recordReplies(sent);
+  const { view } = renderCard(
+    <main data-testid="main-content" tabIndex={-1}>
+      <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
+    </main>
+  );
+  try {
+    await user.click(await view.findByLabelText("Your answer"));
+    await user.paste("How does this fit our release plan?");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    const instead = await view.findByRole("button", { name: "Ask back instead" });
+    expect(instead).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(instead).not.toBeInTheDocument());
+    expect(sent).toHaveLength(1);
+    expect(view.getByTestId("main-content")).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+// An answer of the reader's that Dispatch made with no answer to give (`409 KEY_COMMITTED`)
+// outside an Inbox closes the form once the ask is read again, and that close is the reader's own:
+// the focus lands on the form's nearest focusable ancestor (`closedByReader`). The landing
+// refreshes every read as it lands, so the read can draw the record before the write is done.
+// The answer is spent once its record is drawn. Reopened elsewhere, the ask draws the form again,
+// and somebody else's answer that closes it is no act of the reader's: the focus stays on the
+// body. The module doc of `components/focus-place.ts` states the rule.
+test("an answer outside an Inbox that lands with no answer to give lands the focus as the ask is read again, and a later close of the form drawn again leaves it on the body", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, state: "open" });
+  let served = thread(open);
+  answerAskAnswers().mockImplementation(async () => {
+    served = thread(answeredAsk());
+    throw new ApiError(409, { code: "KEY_COMMITTED", error: "made" });
+  });
+  const { queryClient, view } = renderCard(
+    <main data-testid="main-content" tabIndex={-1}>
+      <AskCard ask={open} getAskThread={async () => served} initialThread={thread(open)} />
+    </main>
+  );
+  const readAgain = (now: Ask) =>
+    act(async () => {
+      served = thread(now);
+      await queryClient.refetchQueries({ queryKey: ["ask-thread", open.id] });
+    });
+  try {
+    await user.click(await view.findByRole("radio", { name: "Ship" }));
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(view.queryByRole("button", { name: "Answer" })).toBeNull());
+    expect(
+      document.activeElement,
+      "the form the reader's own answer closed left the focus off its nearest focusable ancestor"
+    ).toBe(view.getByTestId("main-content"));
+    // The landing refreshes the ask's read before the write is done, so the form can go first.
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    await readAgain(open);
+    const again = await view.findByRole("button", { name: "Answer" });
+    act(() => again.focus());
+    await readAgain(
+      answeredAsk({
+        answer: { at: "2026-10-08T03:00:00Z", selected: ["Hold"], text: null, user: "bob" },
+      })
+    );
+    await waitFor(() => expect(again).not.toBeInTheDocument());
+    expect(
+      document.activeElement,
+      "a close of the form drawn again took the focus by the spent answer"
+    ).toBe(document.body);
+  } finally {
+    view.unmount();
+  }
+});
