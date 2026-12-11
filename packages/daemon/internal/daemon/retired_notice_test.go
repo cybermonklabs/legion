@@ -196,6 +196,7 @@ func TestOwnerStepDeliveryNamesTheCurrentPullRequestSet(t *testing.T) {
 		{"stale heads", "Accept the widget. Pull request: acme/widgets#42 at old-head.", "Accept the widget. Pull request: acme/widgets#42 at old-head. Current" + current, true},
 		{"user text", "The plan says Pull request: this is user text.", "The plan says Pull request: this is user text. Current" + current, true},
 		{"no open pulls", "Accept the widget. Pull request: acme/widgets#42 at old-head.", "Accept the widget. Pull request: acme/widgets#42 at old-head. Current Pull request: none.", false},
+		{"no pulls were named", "Accept the widget.", "Accept the widget.", false},
 		{"empty already current", "Accept the widget. Current Pull request: none.", "Accept the widget. Current Pull request: none.", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

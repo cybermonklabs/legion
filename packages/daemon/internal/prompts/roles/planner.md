@@ -12,7 +12,7 @@ An upload of `plan.md` over a plan the issue already holds replaces every word o
 
 ## A departure from the spec
 
-When what you measure or read makes the plan build differently from the spec's design, the plan departs from the spec. Never edit the issue's spec or Verification document. Record each departure in `plan.md` under `## Departures from the spec`: what the spec says, what the plan does, the evidence, and what it changes of the Summary, requirements, checks, scope and settled decisions, or that it changes none. Send each departure to the architect as `skill://legion-worker`'s headless part sends one: a comment on the issue and a message. The architect decides whether the spec changes.
+When what you measure or read makes the plan build differently from the spec's design, the plan departs from the spec. Never edit the issue's spec or Verification document. Record each departure in `plan.md` under `## Departures from the spec`: what the spec says, what the plan does, the evidence, and what it changes of the Summary, requirements, checks, scope and settled decisions, or that it changes none. Send each departure as the headless part above says: a comment on the issue and a message. The architect decides whether the spec changes.
 
 ## Workspace restrictions
 

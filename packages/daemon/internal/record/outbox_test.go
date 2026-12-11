@@ -1746,6 +1746,12 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 
 	for _, notice := range every {
 		t.Run(string(notice.Kind), func(t *testing.T) {
+			if RetiredNotice(notice.Kind) {
+				if _, err := NewOutboxRow("LEGION-208", notice, paced); err == nil {
+					t.Fatalf("the retired %s notice was accepted for a new row", notice.Kind)
+				}
+				return
+			}
 			if _, err := NewOutboxRow("LEGION-208", notice, paced); err != nil {
 				t.Fatalf("the notice the daemon writes is refused before any publish: %v", err)
 			}

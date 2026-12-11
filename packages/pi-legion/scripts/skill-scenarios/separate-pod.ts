@@ -15,7 +15,7 @@
  *                step 2 starts
  *   root         R, a root, plan `index` with the steps `implementer acceptance:owner`, its spec
  *                approved: the implementer passed, R stands in `accepting`, and its architect
- *                starts from the phase-finished and catch-up notices
+ *                starts from the owner-step and catch-up notices
  *   child        C, a child of the root R, with C's plan as R's above: the implementer passed, C
  *                stands in `accepting`, and its architect starts from C's notices
  * An owner's work on the task is its acceptance of it.

@@ -4155,7 +4155,7 @@ type moveStart struct {
 //     already made, before the move takes that merge, so the retro goes on while the issue waits in
 //     verifying (giveRetroBesideMerge). Where a link of the set holds the close of a merge already
 //     made, the retro is beside the merger the move started.
-//   - The reconcile of the tree's news (queueMovedNews), then the move's notice.
+//   - The reconcile of the tree's news (queueMovedNews).
 //   - The merge forward (mergeForwardOnEntry): a move into implementing drops it, a move while
 //     another role's merge forward of the head is open holds the worker it starts, and a move at a
 //     head held in a confirmed conflict asks for it where the merge comes next. It comes after the
@@ -4594,11 +4594,10 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 // is settled first (planFirstStep). issue stands at admitted: it is a member the waiting line
 // offers its first step (record.LineFirstPhase). Whatever the plan's count of tasks, each task
 // whose needs are done starts at its first step (startReady), which writes the plan node after the
-// first task's status and tells the architect the gate's opening once, after that task's start
-// (noticeFor). The gate's opening is the move out of admitted (Table's one row of
-// TriggerGateOpened): an issue that has left admitted starts nothing and tells nothing at a second
-// opening, and a tree that lingers starts nothing, as no move runs in it. A run with no plan rows,
-// which the first step settles for no issue Legion records, moves out of admitted on today's line
+// first task's status (writePlanOn). The gate's opening is the move out of admitted
+// (Table's one row of TriggerGateOpened): an issue that has left admitted starts nothing and tells
+// nothing at a second opening, and a tree that lingers starts nothing, as no move runs in it. A run
+// with no plan rows, which the first step settles for no issue Legion records, moves out of admitted
 // (transition on noPlanScope).
 //
 // A child's own architect starts between the branch row and the first worker's start

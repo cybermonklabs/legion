@@ -122,7 +122,7 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	// The first supervise row is the child's own architect's start, before its planner's
 	// (Engine.gateOpened). The one notice is the child-status that every child the line starts
 	// tells the architect above it (ChildStartedNotice): the child's move out of admitted tells
-	// nobody (noticeFor).
+	// nobody.
 	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "supervise", "notice"})
 	var branchIssue string
 	var generation int

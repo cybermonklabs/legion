@@ -2861,7 +2861,7 @@ func (r *outbox) ownerStepCurrentPulls(ctx context.Context, issue record.Issue, 
 	}
 	if current == "" {
 		const none = " Current Pull request: none."
-		if !strings.HasSuffix(reason, none) {
+		if strings.Contains(reason, " Pull request: ") && !strings.HasSuffix(reason, none) {
 			reason += none
 		}
 	} else if !strings.HasSuffix(reason, current) {

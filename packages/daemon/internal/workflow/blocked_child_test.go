@@ -119,7 +119,7 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	// The first supervise row is the child's own architect's start, queued behind its branch row
 	// and before its planner's (Engine.gateOpened). The one notice is the child-status that every
 	// child the line starts tells the architect above it (ChildStartedNotice), whether a blocker
-	// held it or its tree's gate did: the child's move out of admitted tells nobody (noticeFor).
+	// held it or its tree's gate did: the child's move out of admitted tells nobody.
 	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "supervise", "notice"})
 }
 
