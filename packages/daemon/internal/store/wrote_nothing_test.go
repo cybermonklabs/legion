@@ -97,3 +97,48 @@ func TestAFailedCommitOfAReadWriteTransactionIsNotLogged(t *testing.T) {
 		t.Fatalf("a commit cut before it landed was logged: %s", logged.String())
 	}
 }
+
+//go:noinline
+func noWriteForwarder(ctx context.Context, pool *Pool) error {
+	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "select 1")
+		return err
+	})
+}
+
+//go:noinline
+func noWriteCallerA(ctx context.Context, pool *Pool) error { return noWriteForwarder(ctx, pool) }
+
+//go:noinline
+func noWriteCallerB(ctx context.Context, pool *Pool) error { return noWriteForwarder(ctx, pool) }
+
+func TestNoWriteWarningsArePerPoolAndIdentifyCallers(t *testing.T) {
+	t.Parallel()
+	first, second := migratedStore(t).Pool(), migratedStore(t).Pool()
+	firstLog, secondLog := captureLog(t, first), captureLog(t, second)
+	for _, pool := range []*Pool{first, second} {
+		if err := noWriteCallerA(context.Background(), pool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := noWriteCallerB(context.Background(), first); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, text string
+		want       int
+		callers    []string
+	}{
+		{"first", firstLog.String(), 2, []string{"noWriteCallerA", "noWriteCallerB"}},
+		{"second", secondLog.String(), 1, []string{"noWriteCallerA"}},
+	} {
+		if n := strings.Count(row.text, "committed having written nothing"); n != row.want {
+			t.Errorf("%s pool logged %d warnings, want %d: %s", row.name, n, row.want, row.text)
+		}
+		for _, caller := range row.callers {
+			if !strings.Contains(row.text, caller) {
+				t.Errorf("%s pool stack does not name %s: %s", row.name, caller, row.text)
+			}
+		}
+	}
+}
