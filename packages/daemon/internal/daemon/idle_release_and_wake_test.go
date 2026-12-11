@@ -515,6 +515,13 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		// its sender has no second attempt to make.
 		idleRigDeliveredOnce(t, rig, issue, "sent while the daemon was down")
 		idleRigDeliveredOnce(t, rig, issue, "sent to the session while the daemon was down")
+		planted, err := rig.pool.Exec(context.Background(), `insert into pod_resumes
+			(release_id, project, issue, role, kind, at, first_turn_at, claim)
+			select release_id, project, issue, role, kind, at, coalesce(first_turn_at, at), claim
+			from pod_resumes where project = $1 and issue = $2 order by id desc limit 1`, rig.project, issue.key)
+		if err != nil || planted.RowsAffected() != 1 {
+			t.Fatalf("plant a duplicate resume record for %s: %v; inserted %d", issue.key, err, planted.RowsAffected())
+		}
 		if resumes := idleRigReplayResumeCount(t, rig, issue); resumes != beforeResumes+1 {
 			t.Fatalf("the replayed wakes left %d resume records for %s, want %d", resumes, issue.key, beforeResumes+1)
 		}
