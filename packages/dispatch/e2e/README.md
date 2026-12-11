@@ -834,14 +834,17 @@ Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
-They cover a typed run and what ends one, a pick, a quote, an attachment's reference, two boxes of one draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
-The undo of a pick, a quote into an already drawn box or an attachment's reference puts back the text and the selection the box held just before it.
+They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
+The undo of a pick, a list Tab, a quote into an already drawn box or an attachment's reference puts back the text and the selection the box held just before it.
+The redo of a pick with text after it, and of a list Tab, puts back the selection the step left, in its direction.
+After a write of the whole draft, such as Clear Other on an answer an undo had already emptied, neither undo nor redo changes the box.
 The row where a quote opens the box checks restored text only.
-A row that holds a typed run whole across a page change times its direct keyboard inputs by their key events and tries again, on a newly seeded page or after a deletion of the box's text, until each input of the run came within 500 ms of the one before.
-It fails when no try of a bounded few does.
-A row that pauses longer than 500 ms on purpose expects the run to split there.
+A row that claims a typed run as one undo step times each input of its keys by the key's own event (`inputClock`) and plays again, on a newly seeded page or after a deletion of the box's text, until each input of the run came within 500 ms of the one before: `withinRunPause` plays at most three times, and `typeAcrossUpdate` tries at most five times.
+It fails when no play of those bounded few does, and reads a slower play neither as a pass nor as a skip.
+A row that pauses longer than 500 ms on purpose expects the run to split there, and the pause is part of neither run.
 The status-move, Conversation `New`-marks and read rows use `typeWhileLanding` to type at most 60 letters while the action and its page assertions are pending; they fail if the change has not landed after those letters.
 Other server-effect rows that hold a run whole wait for the change between keys rather than typing continuously, then enforce the 500 ms input gaps within bounded attempts.
+The spec declares the rows, and its support modules hold the rest: `e2e/undo-reading.ts` what a row reads of a box and presses into it, `e2e/undo-timing.ts` the run's timing and its bounded plays, `e2e/undo-writing.ts` the typing a step at a time, `e2e/undo-boxes.ts` the boxes the rows open, `e2e/undo-updates.ts` the page updates landed between two keys, and `e2e/undo-reads.ts` the read rows' scenes.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
 A closed select's `change` dispatched inside the key's own task, which the live header
 pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
@@ -1102,14 +1105,17 @@ Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
-They cover a typed run and what ends one, a pick, a quote, an attachment's reference, two boxes of one draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
-The undo of a pick, a quote into an already drawn box or an attachment's reference puts back the text and the selection the box held just before it.
+They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
+The undo of a pick, a list Tab, a quote into an already drawn box or an attachment's reference puts back the text and the selection the box held just before it.
+The redo of a pick with text after it, and of a list Tab, puts back the selection the step left, in its direction.
+After a write of the whole draft, such as Clear Other on an answer an undo had already emptied, neither undo nor redo changes the box.
 The row where a quote opens the box checks restored text only.
-A row that holds a typed run whole across a page change times its direct keyboard inputs by their key events and tries again, on a newly seeded page or after a deletion of the box's text, until each input of the run came within 500 ms of the one before.
-It fails when no try of a bounded few does.
-A row that pauses longer than 500 ms on purpose expects the run to split there.
+A row that claims a typed run as one undo step times each input of its keys by the key's own event (`inputClock`) and plays again, on a newly seeded page or after a deletion of the box's text, until each input of the run came within 500 ms of the one before: `withinRunPause` plays at most three times, and `typeAcrossUpdate` tries at most five times.
+It fails when no play of those bounded few does, and reads a slower play neither as a pass nor as a skip.
+A row that pauses longer than 500 ms on purpose expects the run to split there, and the pause is part of neither run.
 The status-move, Conversation `New`-marks and read rows use `typeWhileLanding` to type at most 60 letters while the action and its page assertions are pending; they fail if the change has not landed after those letters.
 Other server-effect rows that hold a run whole wait for the change between keys rather than typing continuously, then enforce the 500 ms input gaps within bounded attempts.
+The spec declares the rows, and its support modules hold the rest: `e2e/undo-reading.ts` what a row reads of a box and presses into it, `e2e/undo-timing.ts` the run's timing and its bounded plays, `e2e/undo-writing.ts` the typing a step at a time, `e2e/undo-boxes.ts` the boxes the rows open, `e2e/undo-updates.ts` the page updates landed between two keys, and `e2e/undo-reads.ts` the read rows' scenes.
 Firefox's layout reconstruction, which discards a text box's native history when an ancestor's `::after` appears or disappears: `textarea-undo`'s `a typed run survives when its column…` rows, which undo from the box's own history after the column takes, releases or resizes its room.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.
