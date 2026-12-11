@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  `TestAWorkflowStartStartsAStoppedWorkerAgain/the_promotion_of_a_re-admitted_root`
+  now delivers its re-admission event through the live daemon's NATS intake and
+  waits on the store state instead of running a competing test-local
+  `admit.New` handler and `testrank.Drain` against the same database.
+time: 2026-12-09T06:36:48Z
+custom:
+  Issue: pr8356
