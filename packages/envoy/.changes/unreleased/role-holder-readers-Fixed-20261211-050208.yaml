@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
-  Role-holder reads and publication comparisons use the complete set of sessions, even when
-  the legacy copy differs. Legacy responses and change events keep one session per role.
-  Dual writes and the legacy mirror remain for rolling releases; this release changes no schema.
+  Role-holder reads, change events and publication comparisons use the complete set of sessions.
+  Legacy responses and change events keep one session per role. A republication still restores
+  a copy of the fold that drifted from the set. Dual writes and the legacy mirror remain for
+  rolling releases; this release changes no schema.
 time: 2026-12-11T05:02:08Z

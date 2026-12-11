@@ -322,6 +322,29 @@ func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issu
 	return issueRoleHolders{Issue: set.Issue, Holders: foldRoleHolders(set.Holders)}, found, nil
 }
 
+// readLegacyRoleHolders answers the stored copy of the v1 fold, the rows of issue_role_holders, in
+// the order the v1 set is answered (Legion's roles in the order of the default steps, every other
+// role after them by name, then session, each compared by bytes). Only roleHolderSetUnchanged
+// reads it: while a server of the release before or a reader such as owningArchitectSQL still
+// reads that copy, a republication whose copy no longer equals the fold of the by-session set
+// writes, which restores it. Every other read answers the by-session set (readIssueRoleHolders).
+func readLegacyRoleHolders(ctx context.Context, q queryer, issueKey string) ([]issueRoleHolderRecord, error) {
+	rows, err := q.Query(ctx, `
+		select role, session, recorded_at
+		from issue_role_holders
+		where issue_key = $1
+		order by array_position($2::text[], role) nulls last, role collate "C", session collate "C"
+	`, issueKey, legionclaim.Roles)
+	if err != nil {
+		return nil, err
+	}
+	holders, err := pgx.CollectRows(rows, pgx.RowToStructByPos[issueRoleHolderRecord])
+	if holders == nil {
+		holders = []issueRoleHolderRecord{}
+	}
+	return holders, err
+}
+
 // issueRoleHolderSetStatement reads an issue and its stored by-session set for /api/v2, $1 the
 // issue's key and $2 Legion's roles in the order of the default steps, every other role after them
 // by name, then session, each compared by bytes (collate "C"): the order of the v1 set, with the
