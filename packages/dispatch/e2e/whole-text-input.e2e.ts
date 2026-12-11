@@ -10,9 +10,10 @@
  * end of a paragraph, it makes the blocks Enter makes there, and each character the words leave
  * carries the typist's authorship mark, as each key typed leaves it. A composition that ends with
  * no text, as one a person cancels, leaves none of its own words and no undo step; an Escape
- * changes nothing where no composition is in progress, or where Chromium still holds one; and one
+ * changes nothing where no composition is in progress, or where Chromium still holds one; one
  * undo after a composition takes back the composition alone, though another person typed during
- * it. Keys typed one by one run the input rules at each key, and a paste of the words as plain
+ * it, and the undo that then takes back an edit typed before it keeps every character of both
+ * people. Keys typed one by one run the input rules at each key, and a paste of the words as plain
  * text is read as Markdown. The editor's input rules read a text that arrives in one piece whole
  * through the patch of `@milkdown/prose` (packages/proof-editor/docs/upstream.md), and
  * packages/proof-editor/src/whole-text-input.ts puts in a text that holds a line break.
@@ -22,12 +23,19 @@
  * selection across blocks put the words in over a selection of a document of two paragraphs. The
  * rows of a line break that does what Enter does also read who each character an editor draws is
  * by, which the Markdown never holds (authored-input-rules.e2e.ts), and most of them compare the
- * document with the one the same keys leave. The last six open one document in two editors and
- * compose in one while the other types, in another paragraph or among the words the composition
- * has not yet committed, which it then commits or, in the last row, cancels; words typed among
- * those have no settled place there, and may stand where the composition began, beside the
- * composed words. These rows read the document's blocks, as the server saves them and as each
- * editor draws them.
+ * document with the one the same keys leave. The rows of two editors open one document in two
+ * editors and compose in one while the other types, in another paragraph or among the words the
+ * composition has not yet committed, which it then commits or cancels, each with no pause and
+ * again at a person's pace (`COMPOSITION_PACES`); words typed among those have no settled place
+ * there, and may stand where the composition began, beside the composed words. Some of them have
+ * the composing editor type a word before the composition and undo that word too, and read of
+ * that undo only that every character of both people stays once, alike in both editors, not
+ * where the other person's words then stand. Others have the other editor delete `Bra` once the
+ * composition commits, and read of the composing editor's one undo then only that it leaves the
+ * one paragraph `Alpha vo` or `Alpha Bravo`, alike in both editors, not which; and two type `Zed`,
+ * Enter or Shift+Enter, and `More` key by key in place of the composition before the same deletion
+ * and undo, and attach what each step leaves rather than assert it. All of them read the
+ * document's blocks, as the server saves them and as each editor draws them.
  *
  * @stack real the words go into the live editor of a spec, and the Go server saves its Markdown
  */
@@ -241,6 +249,13 @@ const BLOCKS: Record<BlockPlace, readonly string[]> = {
   middle: ["heading 0: AlphaZed", "heading 0: MoreBravo"],
 };
 
+/** The Markdown lines the server saves for each heading of `BLOCK_PLACES` once `Zed\nMore` goes in
+ *  one piece, as written rather than as `blocksOf` reads them (`BLOCKS`), without blank lines. */
+const HEADING_MARKDOWN: Partial<Record<Place, readonly string[]>> = {
+  heading: ["# AlphaZed", "More"],
+  middle: ["# AlphaZed", "# MoreBravo"],
+};
+
 /** The person the `page` fixture signs in as (./test.ts), as an authorship mark names the one who
  *  types. */
 const TYPIST = "human:alice";
@@ -431,7 +446,8 @@ async function caretIn(page: Page, place: Place, index: number): Promise<void> {
 /** Opens a spec of one copy of `place` for each of `shapes`, puts each shape into its copy with
  *  `put`, the last copy first so that no copy's edit moves a later copy's text, and waits until the
  *  server saves `expected` for the copies: each copy's Markdown as `read` reads it, by default as it
- *  is, or, in one of `BLOCK_PLACES`, as `blocksOf` reads it. Attaches the Markdown the server saved
+ *  is, or, in one of `BLOCK_PLACES`, as `blocksOf` reads it; in a heading, its first copy's
+ *  Markdown lines must then be those of `HEADING_MARKDOWN`. Attaches the Markdown the server saved
  *  before and after. Answers a read of the Markdown the server saves. */
 async function expectSaved(
   page: Page,
@@ -466,12 +482,13 @@ async function expectSaved(
         return copies(after).map(read);
       })
       .toEqual(expected);
-    if (place === "heading" || place === "middle") {
+    const heading = HEADING_MARKDOWN[place];
+    if (heading !== undefined) {
       expect(
         copies(after)[0]
           .split("\n")
           .filter((line) => line !== "")
-      ).toEqual(place === "heading" ? ["# AlphaZed", "More"] : ["# AlphaZed", "# MoreBravo"]);
+      ).toEqual(heading);
     }
   } finally {
     await test.info().attach(`markdown ${place}.json`, {
@@ -1191,7 +1208,7 @@ for (const pace of COMPOSITION_PACES) {
     for (const { name, words } of [
       { name: "that holds a line break", words: "Zed\nMore" },
       { name: "that holds no line break", words: "Zed" },
-    ]) {
+    ] as const) {
       // SLOW(>=2s): Opens a real spec, types Kilo, composes, undoes once, and reads saved Markdown.
       test(`one undo after a composition ${name}${how} keeps Kilo typed before it ${pace.name}`, async ({
         page,
@@ -1210,7 +1227,7 @@ for (const pace of COMPOSITION_PACES) {
             await placeCaret(page, "before", "Bravo");
             await put(text);
           },
-          [`Alpha ${words.replaceAll("\n", "\\\n")}BravoKilo`]
+          [`${WHOLE.paragraph[SHAPES.indexOf(words)]}Kilo`]
         );
         await page.keyboard.press("ControlOrMeta+z");
         await expect.poll(async () => copies(await saved())).toEqual(["Alpha BravoKilo"]);
@@ -1220,7 +1237,8 @@ for (const pace of COMPOSITION_PACES) {
 }
 
 /** The steps of the composition the cancel rows set before they end it with no text: `Zed`, then
- *  `Zed`, a line break and `M`. */
+ *  `Zed`, a line break and `M`. The rows that commit the same composition after `Kilo` set them
+ *  too, then commit `Zed\nMore`. */
 const CANCELLED_STEPS = ["Zed", "Zed\nM"] as const;
 
 /** Each compositionstart, compositionupdate and compositionend a page dispatched, in order, as its
@@ -1510,7 +1528,8 @@ test("Escape during a composition of words with a line break that Chromium still
 });
 
 /** What the server saves and each page draws at one point of a two-editor row below: the
- *  Markdown, and the blocks each page draws, the composing editor's and the other editor's. */
+ *  Markdown, and the blocks each page draws, the composing (or typing) editor's and the other
+ *  editor's. */
 interface Reading {
   drawn: Record<"composer" | "peer", string[]>;
   markdown: string;
@@ -1641,6 +1660,23 @@ function hardBreaksIn(markdown: string): number {
   return breaks;
 }
 
+/** `markdown` as GFM reads it, its order left out: the characters of its blocks' words (`blocksOf`)
+ *  in sorted order, so that each counts as often as it stands and not where, and how many times
+ *  each of `words` stands whole in one block's words, so that a word split across two blocks counts
+ *  for none. */
+function inAnyOrder(
+  markdown: string,
+  words: readonly string[]
+): { characters: string; words: Record<string, number> } {
+  const texts = blocksOf(markdown).map((block) => block.slice(block.indexOf(": ") + 2));
+  // A line between two blocks, which no counted word holds, keeps a word from running across them.
+  const lines = texts.join("\n");
+  return {
+    characters: [...texts.join("")].sort().join(""),
+    words: Object.fromEntries(words.map((word) => [word, lines.split(word).length - 1])),
+  };
+}
+
 /** A pattern that matches each of `texts` whole, and nothing else. */
 function oneOf(texts: readonly string[]): RegExp {
   return new RegExp(`^(?:${texts.map(literal).join("|")})$`);
@@ -1661,22 +1697,64 @@ const AMONG = [
   { block: "```\nAlpha Bravo\n```", hardBreaks: 0, kind: "code", name: "inside a code block" },
 ] as const;
 
-/** Opens a spec of `block` in `page` and in `peer`, and composes before `Bravo` in `page`, the
+/** Waits until the server saves what `read` reads as `expected` (`saved` reads the Markdown), by
+ *  default the document's blocks as `blocksOf` reads them and its hard breaks, then until both of
+ *  `editors` draw what the server saves, and keeps what each read in `reading`. */
+async function expectBothEditorsShow(
+  editors: Record<"composer" | "peer", Page>,
+  saved: () => Promise<string>,
+  reading: Reading,
+  expected: unknown,
+  read: (markdown: string) => unknown = (markdown) => ({
+    blocks: blocksOf(markdown),
+    hardBreaks: hardBreaksIn(markdown),
+  })
+): Promise<void> {
+  await expect
+    .poll(async () => {
+      reading.markdown = await saved();
+      return read(reading.markdown);
+    })
+    .toEqual(expected);
+  const blocks = blocksOf(reading.markdown);
+  await Promise.all(
+    (["composer", "peer"] as const).map((editor) =>
+      expect
+        .poll(async () => {
+          reading.drawn[editor] = await drawnBlocks(editors[editor]);
+          return reading.drawn[editor];
+        }, `what the ${editor}'s editor draws`)
+        .toEqual(blocks)
+    )
+  );
+  expect(
+    blocksOf(await saved()),
+    "the Markdown the server saves once both editors draw it"
+  ).toEqual(blocks);
+}
+
+/** Opens a spec of `block` in `page` and in `peer`, where `page` first types `typedBefore`, if it
+ *  is given, key by key at the end of the block, an undo step of its own that the server saves and
+ *  both pages draw before the composition. Then it composes before `Bravo` in `page`, the
  *  composition set to each of `steps` in turn. Once its last step reaches `peer`, `peer` types
  *  `Peer` right after the composed `Zed`, and once `Peer` reaches `page`, the composition ends as
  *  `ending` says. Committed as `Zed\nMore`, the server saves the block with each word once, `Peer`
  *  in one of `PEER_PLACES` and `hardBreaks` hard breaks, and both pages draw what it saves; then
  *  one undo in `page` takes back the composition alone. Undone or cancelled, the block holds
- *  `Alpha `, then `Peer`, where the composition began, and `Bravo`, in the Markdown the server
- *  saves and on both pages. Attaches the Markdown the server saved before, once the composition
- *  ended and after the undo, what went in, and what each page drew then. */
+ *  `Alpha `, then `Peer`, where the composition began, and `Bravo`, with `typedBefore` after it,
+ *  in the Markdown the server saves and on both pages. Where `typedBefore` is given, one more undo
+ *  in `page` then takes it back: the server saves each character of the seed's words and of `Peer`
+ *  once, in whatever order, and none of `typedBefore` or the composition, and both pages draw what
+ *  it saves. Attaches the Markdown the server saved before, once `typedBefore` went in, once the
+ *  composition ended and after each undo, what went in, and what each page drew then. */
 async function expectPeerAmongComposed(
   page: Page,
   peer: Page,
   { block, hardBreaks, kind }: (typeof AMONG)[number],
   steps: readonly string[],
   pace: CompositionPace,
-  ending: "cancelled" | "committed" = "committed"
+  ending: "cancelled" | "committed" = "committed",
+  typedBefore = ""
 ): Promise<void> {
   await prepareCompositionPace(page, pace);
   await createProject({ key: "CORE", name: "Core" });
@@ -1687,9 +1765,9 @@ async function expectPeerAmongComposed(
   });
   const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
   const seed = [`${kind}: Alpha Bravo`];
-  const endings = oneOf(PEER_PLACES.map((words) => `${kind}: Alpha ${words}Bravo`));
+  const endings = oneOf(PEER_PLACES.map((words) => `${kind}: Alpha ${words}Bravo${typedBefore}`));
   // With none of the composed words left, `Peer` stands where the composition began.
-  const alone = { blocks: [`${kind}: Alpha PeerBravo`], hardBreaks: 0 };
+  const alone = { blocks: [`${kind}: Alpha PeerBravo${typedBefore}`], hardBreaks: 0 };
   const committed = ending === "committed" ? "Zed\nMore" : "";
   // The composition's last step as the other editor reads it: each of its lines in order, whatever
   // the page puts between them.
@@ -1699,35 +1777,13 @@ async function expectPeerAmongComposed(
   const uncommitted = { composer: "", peer: "" };
   const ended: Reading = { drawn: { composer: [], peer: [] }, markdown: before };
   const undone: Reading = { drawn: { composer: [], peer: [] }, markdown: "" };
-  let events: () => Promise<CompositionLog> = async () => [];
-  // Waits until the server saves `expected`, the block as `blocksOf` reads it and its hard breaks,
-  // then until both pages draw what the server saves, and keeps what each read in `reading`.
-  const expectBothShow = async (
-    reading: Reading,
-    expected: { blocks: unknown[]; hardBreaks: number }
-  ): Promise<void> => {
-    await expect
-      .poll(async () => {
-        reading.markdown = await saved();
-        return { blocks: blocksOf(reading.markdown), hardBreaks: hardBreaksIn(reading.markdown) };
-      })
-      .toEqual(expected);
-    const blocks = blocksOf(reading.markdown);
-    await Promise.all(
-      (["composer", "peer"] as const).map((editor) =>
-        expect
-          .poll(async () => {
-            reading.drawn[editor] = await drawnBlocks(editors[editor]);
-            return reading.drawn[editor];
-          }, `what the ${editor}'s editor draws`)
-          .toEqual(blocks)
-      )
-    );
-    expect(
-      blocksOf(await saved()),
-      "the Markdown the server saves once both editors draw it"
-    ).toEqual(blocks);
+  // What the server saves and both pages draw once `typedBefore` went in, and after the undo that
+  // takes it back.
+  const typedReadings: Record<"in" | "undone", Reading> = {
+    in: { drawn: { composer: [], peer: [] }, markdown: "" },
+    undone: { drawn: { composer: [], peer: [] }, markdown: "" },
   };
+  let events: () => Promise<CompositionLog> = async () => [];
   try {
     expect(blocksOf(before), "the Markdown the server saves for the seed").toEqual(seed);
     await Promise.all([openSpec(page, issue.key, "Bravo"), openSpec(peer, issue.key, "Bravo")]);
@@ -1735,6 +1791,16 @@ async function expectPeerAmongComposed(
     await Promise.all(
       [page, peer].map((editor) => expect.poll(() => drawnBlocks(editor)).toEqual(seed))
     );
+    if (typedBefore !== "") {
+      // `page` types `typedBefore` key by key at the end of the block, an undo step of its own
+      // below the composition's, and the server saves it and both pages draw it first.
+      await placeCaret(page, "after", "Bravo");
+      await page.keyboard.type(typedBefore);
+      await expectBothEditorsShow(editors, saved, typedReadings.in, {
+        blocks: [`${kind}: Alpha Bravo${typedBefore}`],
+        hardBreaks: 0,
+      });
+    }
     events = await compositionEvents(page);
     const cdp = await page.context().newCDPSession(page);
     await placeCaret(page, "before", "Bravo");
@@ -1761,13 +1827,33 @@ async function expectPeerAmongComposed(
     await compositionPause(page, pace);
     if (ending === "cancelled") {
       await cancelComposition(page, cdp, events);
-      await expectBothShow(ended, alone);
+      await expectBothEditorsShow(editors, saved, ended, alone);
     } else {
       await cdp.send("Input.insertText", { text: committed });
-      await expectBothShow(ended, { blocks: [expect.stringMatching(endings)], hardBreaks });
+      await expectBothEditorsShow(editors, saved, ended, {
+        blocks: [expect.stringMatching(endings)],
+        hardBreaks,
+      });
       // One undo in the composing editor takes back the composition alone, in both editors.
       await page.keyboard.press("ControlOrMeta+z");
-      await expectBothShow(undone, alone);
+      await expectBothEditorsShow(editors, saved, undone, alone);
+    }
+    if (typedBefore !== "") {
+      // One more undo in the composing editor takes back `typedBefore`. Each character of the
+      // seed's words and of `Peer` stays once, alike in what the server saves and on both pages,
+      // with none of `typedBefore` or the composition's, wherever `Peer` then stands.
+      const everyCharacterOnce = {
+        characters: [..."Alpha Bravo", ..."Peer"].sort().join(""),
+        words: { [typedBefore]: 0, Alpha: 1, Bravo: 1, M: 0, Peer: 1, Zed: 0 },
+      };
+      await page.keyboard.press("ControlOrMeta+z");
+      await expectBothEditorsShow(
+        editors,
+        saved,
+        typedReadings.undone,
+        everyCharacterOnce,
+        (markdown) => inAnyOrder(markdown, Object.keys(everyCharacterOnce.words))
+      );
     }
   } finally {
     await test.info().attach("markdown two editors among the composed words.json", {
@@ -1778,6 +1864,7 @@ async function expectPeerAmongComposed(
           composition: { committed, events: await events().catch(String), steps },
           drawn: ended.drawn,
           peer: { after: "Zed", typed: "Peer" },
+          typed: typedBefore === "" ? undefined : { ...typedReadings, word: typedBefore },
           uncommitted,
           undone: ending === "committed" ? undone : undefined,
         },
@@ -1836,5 +1923,264 @@ for (const pace of COMPOSITION_PACES) {
       pace,
       "cancelled"
     );
+  });
+}
+
+// The same composition after `Kilo`, which the composing editor types key by key at the end of the
+// paragraph before it, an undo step of its own below the composition's: cancelled, then undone
+// once, or committed as `Zed\nMore`, then undone twice. The cancel, the commit and the commit's
+// first undo leave the paragraph as in the rows above, with `Kilo` after `Bravo`; the undo that
+// then takes back `Kilo` keeps each character of the seed's words and of `Peer` once and none of
+// `Kilo` or the composition, alike in what the server saves and on both pages. A build whose undo
+// of `Kilo` loses `Peer`, keeps `Kilo`, brings back a composed word or leaves the two editors
+// apart fails these rows. They leave open where `Peer` stands after that undo: keeping another
+// person's words where they were typed on each undo past a composition is no part of what they
+// hold.
+for (const pace of COMPOSITION_PACES) {
+  // SLOW(>=2s): Opens a spec in two pages, types Kilo, composes while the peer types among the
+  // words, cancels, undoes once, and reads what the server saves and both pages draw after each.
+  test(`one undo after Kilo and a cancelled composition another editor typed among takes back Kilo and keeps every other word once in both editors ${pace.name}`, async ({
+    context,
+    page,
+  }) => {
+    await expectPeerAmongComposed(
+      page,
+      await context.newPage(),
+      AMONG[0],
+      CANCELLED_STEPS,
+      pace,
+      "cancelled",
+      "Kilo"
+    );
+  });
+
+  // SLOW(>=2s): Opens a spec in two pages, types Kilo, composes while the peer types among the
+  // words, commits, undoes twice, and reads what the server saves and both pages draw after each.
+  test(`two undos after Kilo and a committed composition another editor typed among take back the composition and then Kilo and keep every other word once in both editors ${pace.name}`, async ({
+    context,
+    page,
+  }) => {
+    await expectPeerAmongComposed(
+      page,
+      await context.newPage(),
+      AMONG[0],
+      CANCELLED_STEPS,
+      pace,
+      "committed",
+      "Kilo"
+    );
+  });
+}
+
+/** Opens a spec of the one paragraph `Alpha Bravo` in `page` and in `peer`, and commits a
+ *  composition of `Zed\nMore` before `Bravo` in `page`, its steps (`steps`) and its commit at
+ *  `pace` (`composedAtPace`). Once the server saves the commit and both pages draw it, `peer`
+ *  selects `Bra` and deletes it with Backspace, and once the server saves `vo` and both pages draw
+ *  it, `page` undoes once. The server then saves exactly the one paragraph `Alpha vo` or the one
+ *  paragraph `Alpha Bravo`, and both pages draw what it saves. Attaches the Markdown the server
+ *  saved before, after the commit, after the deletion and after the undo, what each page drew
+ *  then, and which of the two paragraphs the undo gave. */
+async function expectUndoAfterLaterDeletion(
+  page: Page,
+  peer: Page,
+  steps: (words: string) => readonly string[],
+  pace: CompositionPace
+): Promise<void> {
+  await prepareCompositionPace(page, pace);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Alpha Bravo\n",
+    title: "A composition, then another editor's deletion",
+  });
+  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  const seed = ["paragraph 0: Alpha Bravo"];
+  const words = "Zed\nMore";
+  const before = await saved();
+  // The Markdown of each paragraph the undo may give: `Alpha vo` keeps the deletion, and the seed,
+  // `Alpha Bravo`, takes it back with the composition. The rows hold neither over the other.
+  const undoGives = {
+    "Alpha Bravo": before,
+    "Alpha vo": before.replace("Alpha Bravo", "Alpha vo"),
+  };
+  const editors = { composer: page, peer };
+  const committed: Reading = { drawn: { composer: [], peer: [] }, markdown: before };
+  const deleted: Reading = { drawn: { composer: [], peer: [] }, markdown: "" };
+  const undone: Reading = { drawn: { composer: [], peer: [] }, markdown: "" };
+  try {
+    expect(blocksOf(before), "the Markdown the server saves for the seed").toEqual(seed);
+    await Promise.all([openSpec(page, issue.key, "Bravo"), openSpec(peer, issue.key, "Bravo")]);
+    // Each page draws the seed, so a reading of a page that misses its block fails here.
+    await Promise.all(
+      [page, peer].map((editor) => expect.poll(() => drawnBlocks(editor)).toEqual(seed))
+    );
+    const cdp = await page.context().newCDPSession(page);
+    await placeCaret(page, "before", "Bravo");
+    await composedAtPace(page, cdp, steps, pace)(words);
+    await expectBothEditorsShow(editors, saved, committed, {
+      blocks: ["paragraph 0: Alpha Zed\nMoreBravo"],
+      hardBreaks: 1,
+    });
+    // The other editor deletes `Bra`, the start of the text after the composition's line break.
+    await selectTextIn(peer, documentEditor(peer), "Bra");
+    await peer.keyboard.press("Backspace");
+    await expectBothEditorsShow(editors, saved, deleted, {
+      blocks: ["paragraph 0: Alpha Zed\nMorevo"],
+      hardBreaks: 1,
+    });
+    await page.keyboard.press("ControlOrMeta+z");
+    await expectBothEditorsShow(
+      editors,
+      saved,
+      undone,
+      expect.stringMatching(oneOf(Object.values(undoGives))),
+      (markdown) => markdown
+    );
+  } finally {
+    const gave = Object.entries(undoGives).find(([, markdown]) => markdown === undone.markdown);
+    await test
+      .info()
+      .attach("markdown two editors a deletion after the composition and one undo.json", {
+        body: JSON.stringify(
+          {
+            before,
+            committed,
+            composition: { steps: steps(words), words },
+            deleted,
+            undoGave: gave?.[0] ?? null,
+            undone,
+          },
+          null,
+          2
+        ),
+        contentType: "application/json",
+      });
+  }
+}
+
+// Another person deletes `Bra` once the composition commits: the start of the text after its line
+// break, which y-prosemirror writes as new characters as the line break goes in, as it does for a
+// hard break or Enter typed key by key (the rows below). The composing editor's one undo then takes
+// back the composed words, and may take that deletion back with them. A build whose undo leaves
+// `Zed` or `More`, loses `Alpha` or `vo`, splits the paragraph or leaves the two editors apart
+// fails these rows; they leave open whether the deletion stays.
+for (const pace of COMPOSITION_PACES) {
+  for (const [how, steps] of [
+    ["", (words: string) => [words]],
+    [" one character more at each step", compositionSteps],
+  ] as const) {
+    // SLOW(>=2s): Opens a spec in two pages, composes, deletes in the other page, undoes once, and
+    // reads what the server saves and both pages draw after each.
+    test(`one undo after words with a line break an input method composes${how} inside a paragraph, and then a deletion of Bra in another editor, leaves none of the composed words and both editors alike ${pace.name}`, async ({
+      context,
+      page,
+    }) => {
+      await expectUndoAfterLaterDeletion(page, await context.newPage(), steps, pace);
+    });
+  }
+}
+
+/** The keys the rows below press between `Zed` and `More`: Enter, which splits the paragraph, and
+ *  Shift+Enter, which makes a hard break (`hardbreakKeymap` in
+ *  @milkdown/preset-commonmark's src/node/hardbreak.ts, which the editor's commonmark preset
+ *  keeps). */
+const TYPED_BREAKS = ["Enter", "Shift+Enter"] as const;
+
+/** Opens a spec of the one paragraph `Alpha Bravo` in `page` and in `peer`, where `page` types
+ *  `Zed`, presses `key` and types `More` key by key before `Bravo`; then `peer` selects `Bra` and
+ *  deletes it with Backspace; then `page` undoes once. After each step it waits until the server
+ *  saves the step, read by a mark of it, and two reads of what the server saves agree, then until
+ *  both pages draw what it saves. It asserts nothing else of what a step leaves, and attaches the
+ *  Markdown the server saved before and after each step and what each page drew then, under a name
+ *  that holds `key`. Date stays fixed from before the page loads (`prepareCompositionPace` with no
+ *  pause), so the typed keys fall in one capture window of Yjs's on every run and every build. */
+async function expectKeysThenDeletionAndUndo(
+  page: Page,
+  peer: Page,
+  key: (typeof TYPED_BREAKS)[number]
+): Promise<void> {
+  await prepareCompositionPace(page, COMPOSITION_PACES[0]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Alpha Bravo\n",
+    title: "Keys typed, then another editor's deletion",
+  });
+  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  const seed = ["paragraph 0: Alpha Bravo"];
+  const keys = ["Zed", key, "More"];
+  const before = await saved();
+  const editors = { composer: page, peer };
+  const readings: Record<"deleted" | "typed" | "undone", Reading> = {
+    deleted: { drawn: { composer: [], peer: [] }, markdown: "" },
+    typed: { drawn: { composer: [], peer: [] }, markdown: "" },
+    undone: { drawn: { composer: [], peer: [] }, markdown: "" },
+  };
+  // Waits until the server saves `step`, as `shows` reads it, and two reads of what it saves agree,
+  // then until both pages draw what it saves (`expectBothEditorsShow`), and keeps each read in
+  // `reading`.
+  const expectStep = async (
+    reading: Reading,
+    step: string,
+    shows: (markdown: string) => boolean
+  ): Promise<void> => {
+    await expect.poll(async () => shows(await saved()), `the server saves ${step}`).toBe(true);
+    const markdown = await settledValue(`the Markdown the server saves once ${step}`, saved);
+    await expectBothEditorsShow(editors, saved, reading, markdown, (read) => read);
+  };
+  try {
+    expect(blocksOf(before), "the Markdown the server saves for the seed").toEqual(seed);
+    await Promise.all([openSpec(page, issue.key, "Bravo"), openSpec(peer, issue.key, "Bravo")]);
+    // Each page draws the seed, so a reading of a page that misses its block fails here.
+    await Promise.all(
+      [page, peer].map((editor) => expect.poll(() => drawnBlocks(editor)).toEqual(seed))
+    );
+    await placeCaret(page, "before", "Bravo");
+    await page.keyboard.type("Zed");
+    await page.keyboard.press(key);
+    await page.keyboard.type("More");
+    await expectStep(
+      readings.typed,
+      "the typed keys",
+      (markdown) => markdown.includes("Zed") && markdown.includes("More")
+    );
+    await selectTextIn(peer, documentEditor(peer), "Bra");
+    await peer.keyboard.press("Backspace");
+    await expectStep(
+      readings.deleted,
+      "the deletion of Bra",
+      (markdown) => !markdown.includes("Bra")
+    );
+    await page.keyboard.press("ControlOrMeta+z");
+    await expectStep(
+      readings.undone,
+      "the undo",
+      (markdown) => markdown !== readings.deleted.markdown
+    );
+  } finally {
+    await test
+      .info()
+      .attach(`markdown keys typed with ${key}, a deletion in another editor and one undo.json`, {
+        body: JSON.stringify({ before, keys, ...readings }, null, 2),
+        contentType: "application/json",
+      });
+  }
+}
+
+// The same steps with keys typed one by one in place of the composition: `Zed`, then Enter or the
+// hard break Shift+Enter makes (`TYPED_BREAKS`), then `More`, before `Bravo`; then the other
+// editor's deletion of `Bra`, then one undo. What keys typed one by one leave is no part of what
+// the patch of `@milkdown/prose` or whole-text-input.ts changes, so these rows assert none of it,
+// only that each step reaches the server and both pages and that both pages draw what the server
+// saves. Each attaches what every step leaves, under a name that holds its key, for a comparison
+// with the same rows on a build without either.
+for (const key of TYPED_BREAKS) {
+  // SLOW(>=2s): Opens a spec in two pages, types the keys, deletes in the other page, undoes once,
+  // and reads what the server saves and both pages draw after each.
+  test(`Zed, ${key} and More typed key by key inside a paragraph, then Bra deleted in another editor, then one undo, read in both editors after each step`, async ({
+    context,
+    page,
+  }) => {
+    await expectKeysThenDeletionAndUndo(page, await context.newPage(), key);
   });
 }
