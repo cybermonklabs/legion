@@ -1,0 +1,722 @@
+{
+  "commit": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
+  "entries": [
+    {
+      "component": "AskHeader",
+      "file": "features/ask-body/AskHeader.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "NamedAskHeader",
+      "file": "features/ask-body/AskHeader.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "DrawnAskHeader",
+      "file": "features/ask-body/AskHeader.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "CardAskHeader",
+      "file": "features/ask-body/AskHeader.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "RecordAskHeader",
+      "file": "features/ask-body/AskHeader.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "BlockAskHeader",
+      "file": "features/ask-body/AskHeader.tsx",
+      "classification": "card"
+    },
+    { "component": "AskCard", "file": "features/inbox/AskCard.tsx", "classification": "card" },
+    { "component": "AskBody", "file": "features/ask-body/AskBody.tsx", "classification": "card" },
+    {
+      "component": "AnsweredAsk",
+      "file": "features/ask-body/AskCompletionCard.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "ResolvedAsk",
+      "file": "features/ask-body/AskCompletionCard.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "AskBlockCard",
+      "file": "features/doc/AskBlockCard.tsx",
+      "classification": "card"
+    },
+    { "component": "InboxCardRow", "file": "features/inbox/Inbox.tsx", "classification": "row" },
+    { "component": "ShortRowFrame", "file": "features/inbox/Inbox.tsx", "classification": "row" },
+    { "component": "AskShortRow", "file": "features/inbox/Inbox.tsx", "classification": "row" },
+    { "component": "ThreadShortRow", "file": "features/inbox/Inbox.tsx", "classification": "row" },
+    {
+      "component": "ThreadTitle",
+      "file": "features/inbox/ThreadTitle.tsx",
+      "classification": "none"
+    },
+    { "component": "ThreadCardRow", "file": "features/inbox/Inbox.tsx", "classification": "row" },
+    {
+      "component": "ThreadRowCard",
+      "file": "features/inbox/ThreadRowCard.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "ReadingPaneHead",
+      "file": "features/inbox/ReadingPaneHead.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "ThreadPaneHead",
+      "file": "features/inbox/ReadingPaneHead.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "PhoneReadingView",
+      "file": "features/inbox/PhoneReadingView.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "ThreadTurnView",
+      "file": "features/inbox/ThreadBody.tsx",
+      "classification": "card"
+    },
+    { "component": "AskReply", "file": "features/inbox/AskThread.tsx", "classification": "card" },
+    {
+      "component": "IssueHeader",
+      "file": "features/issue-page/IssueHeader.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "IssueHeader",
+      "file": "features/issue/IssueHeader.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "HeaderDetails",
+      "file": "features/issue/HeaderDetails.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "IssueIdentityRow",
+      "file": "features/issue-page/IssueIdentityRow.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "IssueTitleRow",
+      "file": "features/issue-page/IssueTitleRow.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "IssuePropertiesRow",
+      "file": "features/issue-page/IssuePropertiesRow.tsx",
+      "classification": "none"
+    },
+    { "component": "NodeRow", "file": "features/issue-page/NodeRow.tsx", "classification": "row" },
+    {
+      "component": "RowMargin",
+      "file": "features/issue-page/NodeRow.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "ThreadRow",
+      "file": "features/issue-page/threads/ThreadRow.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "OpenedRecord",
+      "file": "features/issue-page/threads/ThreadRecord.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "RecordEntry",
+      "file": "features/issue-page/threads/RecordEntry.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "DecisionCard",
+      "file": "features/margin/DecisionCard.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "ThreadCard",
+      "file": "features/margin/ThreadCard.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "CommentBody",
+      "file": "features/margin/ThreadCard.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "HandoffTurn",
+      "file": "features/conversation/ConversationTab.tsx",
+      "classification": "card",
+      "replacedBy": { "component": "HandoffTurn", "file": "features/conversation/HandoffTurn.tsx" }
+    },
+    {
+      "component": "MessageTurn",
+      "file": "features/conversation/ConversationTab.tsx",
+      "classification": "card",
+      "replacedBy": {
+        "component": "MessageTurn",
+        "file": "features/conversation/ConversationCards.tsx"
+      }
+    },
+    {
+      "component": "ReplyTurn",
+      "file": "features/conversation/ReplyTurn.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "CommentTurn",
+      "file": "features/conversation/ConversationTab.tsx",
+      "classification": "card",
+      "replacedBy": {
+        "component": "CommentTurn",
+        "file": "features/conversation/ConversationCards.tsx"
+      }
+    },
+    {
+      "component": "TargetedMessageTurn",
+      "file": "features/conversation/ConversationTab.tsx",
+      "classification": "card",
+      "replacedBy": {
+        "component": "TargetedMessageTurn",
+        "file": "features/conversation/ConversationCards.tsx"
+      }
+    },
+    {
+      "component": "TargetedMessageCard",
+      "file": "features/conversation/TargetedMessageCard.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "EntryView",
+      "file": "features/dashboard/ThreadItem.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "DecisionCard",
+      "file": "features/decision-card/DecisionCard.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "DecisionsRow",
+      "file": "features/issue-page/decisions-filter/DecisionsRow.tsx",
+      "classification": "row"
+    },
+    { "component": "AgentRow", "file": "features/agents/AgentsPage.tsx", "classification": "row" },
+    {
+      "component": "OpenAgentRow",
+      "file": "features/agent-view/OpenAgentsColumn.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "AgentConversationPage",
+      "file": "features/agent-view/AgentConversationPage.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "UserMessage",
+      "file": "features/agent-view/AgentThread.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "AssistantMessage",
+      "file": "features/agent-view/AgentThread.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "BroadcastsPage",
+      "file": "features/agents/BroadcastsPage.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "BroadcastRecipientRow",
+      "file": "features/agents/BroadcastPage.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "DocumentRow",
+      "file": "features/project/DocumentList.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "ArtifactRow",
+      "file": "features/artifacts/ArtifactsTab.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "ArtifactHeader",
+      "file": "features/artifacts/ArtifactHeader.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "TitleCell",
+      "file": "features/priorities/priorities-columns.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "PhoneLine",
+      "file": "features/priorities/priorities-columns.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "TableBodyRow",
+      "file": "features/priorities/priority-table-rows.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "PriorityShown",
+      "file": "features/priorities/PriorityPage.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "MachineList",
+      "file": "features/machines/ui/MachineList.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "ServerPart",
+      "file": "features/machines/MachinePage.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "PersonPage",
+      "file": "features/people/PersonPage.tsx",
+      "classification": "row"
+    },
+    { "component": "TaskSection", "file": "features/steps/StepsTab.tsx", "classification": "card" },
+    { "component": "RunsTable", "file": "features/steps/StepsTab.tsx", "classification": "none" },
+    { "component": "Task", "file": "features/plan/PlanTab.tsx", "classification": "row" },
+    {
+      "component": "Check",
+      "file": "features/verification/VerificationTab.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "ActivityTab",
+      "file": "features/activity/ActivityTab.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "AnswerRow",
+      "file": "features/answers/AnswersPage.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "IssueCard",
+      "file": "features/project/IssueBoard.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "renderings",
+      "file": "features/project/issues-table-columns.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "LISTING_COLUMNS",
+      "file": "features/project/issues-table-columns.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "ChildrenTab",
+      "file": "features/issue/ChildrenTab.tsx",
+      "classification": "row"
+    },
+    { "component": "RailRow", "file": "features/sidebar/Sidebar.tsx", "classification": "none" },
+    {
+      "component": "ResultOption",
+      "file": "features/search/SearchPalette.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "CommandOption",
+      "file": "features/search/SearchPalette.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "IssuePreview",
+      "file": "features/refs/RefPreview.tsx",
+      "classification": "card"
+    },
+    { "component": "AskPreview", "file": "features/refs/RefPreview.tsx", "classification": "card" },
+    {
+      "component": "CommentPreview",
+      "file": "features/refs/RefPreview.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "MessagePreview",
+      "file": "features/refs/RefPreview.tsx",
+      "classification": "card"
+    },
+    { "component": "DispatchUnfurl", "file": "features/refs/Unfurl.tsx", "classification": "card" },
+    { "component": "GitHubUnfurl", "file": "features/refs/Unfurl.tsx", "classification": "card" },
+    {
+      "component": "RequestSummary",
+      "file": "features/credentials/CredentialRequestsSection.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "PendingRowLine",
+      "file": "features/credentials/CredentialRequestsSection.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "ExpiredRowLines",
+      "file": "features/credentials/CredentialRequestsSection.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "RevocableList",
+      "file": "features/credentials/RevocableList.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "RowHead",
+      "file": "features/architecture/AttachmentLists.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "UnassignedRow",
+      "file": "features/architecture/AttachmentLists.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "RelatedItemRow",
+      "file": "features/issue/RelatedItems.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "Row",
+      "file": "features/issue-page/IssueCollaboratorList.tsx",
+      "classification": "row"
+    },
+    { "component": "Row", "file": "features/issue/CollaboratorsTab.tsx", "classification": "row" },
+    { "component": "COLUMNS", "file": "features/delivery/PRList.tsx", "classification": "none" },
+    { "component": "PRRow", "file": "features/delivery/PRList.tsx", "classification": "none" },
+    {
+      "component": "ProjectPage",
+      "file": "features/project/ProjectPage.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "AgentsPage",
+      "file": "features/agents/AgentsPage.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "GroupHeading",
+      "file": "features/issue-page/spec-filter/SpecFilterBody.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "DecisionCell",
+      "file": "features/issue-page/spec-filter/SpecFilterBody.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "Statement",
+      "file": "features/issue-page/spec-filter/SpecFilterBody.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "Statement",
+      "file": "features/issue-page/verification-filter/VerificationFilterBody.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "Check",
+      "file": "features/issue-page/verification-filter/VerificationFilterBody.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "LatestResult",
+      "file": "features/issue-page/verification-filter/VerificationFilterBody.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "BarRow",
+      "file": "features/issue-page/plan-filter/PlanFilterBody.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "CycleLine",
+      "file": "features/issue-page/plan-filter/PlanFilterBody.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "CycleRow",
+      "file": "features/issue-page/plan-filter/PlanFilterBody.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "Entry",
+      "file": "features/issue-page/history-entries.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "HandoffParts",
+      "file": "features/issue-page/history-entries.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "RunFields",
+      "file": "features/issue-page/history-entries.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "Turn",
+      "file": "features/issue-page/history-entries.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "AgentTargetedMessage",
+      "file": "features/agents/AgentsPage.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "AgentExchangeReply",
+      "file": "features/agents/AgentsPage.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "GroupHeading",
+      "file": "features/agents/ui/GroupHeading.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "PinnedAgentRow",
+      "file": "features/sidebar/Sidebar.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "BroadcastPage",
+      "file": "features/agents/BroadcastPage.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "PendingSendTurn",
+      "file": "features/conversation/PendingSendTurn.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "PendingSendLabel",
+      "file": "features/conversation/PendingSendTurn.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "PendingSendStatus",
+      "file": "features/conversation/PendingSendTurn.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "ComposerHeader",
+      "file": "features/conversation/ComposerHeader.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "ComposerReplyRow",
+      "file": "features/conversation/ComposerReplyRow.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "DraftOffer",
+      "file": "features/conversation/KeptDraftOffers.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "ComponentRow",
+      "file": "features/architecture/ArchitecturePage.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "ComponentDetails",
+      "file": "features/architecture/ComponentDetails.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "WorkRow",
+      "file": "features/architecture/ComponentDetails.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "NotArchitecturalRow",
+      "file": "features/architecture/AttachmentLists.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "RetiredRow",
+      "file": "features/architecture/AttachmentLists.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "ReferenceLinkRow",
+      "file": "features/artifacts/ArtifactsTab.tsx",
+      "classification": "row"
+    },
+    {
+      "component": "ArtifactUploadRow",
+      "file": "features/artifacts/ArtifactUpload.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "ArtifactUploadStaging",
+      "file": "features/artifacts/ArtifactUpload.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "ArtifactUploadStatus",
+      "file": "features/artifacts/ArtifactUpload.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "BoardColumnView",
+      "file": "features/project/IssueBoard.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "BoardLaneRow",
+      "file": "features/project/IssueBoard.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "CollapsedColumn",
+      "file": "features/project/CollapsedColumn.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "GroupRow",
+      "file": "features/project/issues-table-rows.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "DataTableGroupRow",
+      "file": "components/DataTable.tsx",
+      "classification": "none",
+      "replacedBy": {
+        "component": "DataTableGroupRow",
+        "file": "../../../design/src/components/DataTable.tsx"
+      }
+    },
+    {
+      "component": "RefPickerList",
+      "file": "features/refs/RefPickerList.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "RefRow",
+      "file": "features/agent-view/ReferenceTriggers.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "CommandItem",
+      "file": "features/agent-view/AgentThread.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "ItemMatch",
+      "file": "features/issue/ItemMatchList.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "PaneBody",
+      "file": "features/machines/WindowDrawing.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "PaneBoxes",
+      "file": "features/machines/WindowDrawing.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "PaneRow",
+      "file": "features/machines/WindowDrawing.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "KpiCard",
+      "file": "features/delivery/MeasuresPanel.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "DefinitionCard",
+      "file": "features/delivery/MeasuresPanel.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "CardTitle",
+      "file": "features/delivery/PipelinePage.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "TimingCard",
+      "file": "features/delivery/PipelinePage.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "LeadTimeCard",
+      "file": "features/delivery/PipelinePage.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "GroupCard",
+      "file": "features/delivery/SessionGroupsEditor.tsx",
+      "classification": "card"
+    },
+    {
+      "component": "ProjectsSection",
+      "file": "features/settings/ProjectsSection.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "AgentTokensSection",
+      "file": "features/settings/AgentTokensSection.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "ArchitectureSourcesSection",
+      "file": "features/settings/ArchitectureSourcesSection.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "LegionDaemonsSection",
+      "file": "features/settings/LegionDaemonsSection.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "SignInsSection",
+      "file": "features/credentials/SignInsSection.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "GrantsSection",
+      "file": "features/credentials/GrantsSection.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "MachineLoginsSection",
+      "file": "features/credentials/MachineLoginsSection.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "PendingWritesIndicator",
+      "file": "features/writes/PendingWritesIndicator.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "BriefRow",
+      "file": "features/issue-page/IssueThreeThings.tsx",
+      "classification": "none"
+    },
+    {
+      "component": "Row",
+      "file": "features/issue-page/details-leaves.tsx",
+      "classification": "none"
+    }
+  ]
+}

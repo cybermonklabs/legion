@@ -22,64 +22,12 @@ export function createDefinitionCheck(app: DesignApp) {
     readonly exceptions?: readonly MarkException[];
   }
 
-  // Stop at the end of the element's opening tag, but not at an arrow in a callback or a `>` in
-  // a quoted prop. The mark must not read an attribute on the next element as the element's.
-  const TAG_ATTRIBUTES = String.raw`(?:[^<>"'\x60]|=>|"[^"]*"|'[^']*'|\x60[^\x60]*\x60)*?`;
-
-  const NON_TEXT_TYPE = String.raw`\s+type\s*=\s*(?:\{\s*)?["'\x60](?:button|checkbox|color|file|hidden|image|radio|range|reset|submit)["'\x60]`;
-
-  // `rounded-full` as a class of the tag: inside a quoted string or a template literal, or where a
-  // template literal nested in another's `${…}` leaves it between two of the template literals
-  // `TAG_ATTRIBUTES` reads them as.
-  const PILL_CLASS = String.raw`(?:"[^"]*?(?<![\w-])rounded-full(?![\w-])[^"]*"|'[^']*?(?<![\w-])rounded-full(?![\w-])[^']*'|\x60[^\x60]*?(?<![\w-])rounded-full(?![\w-])[^\x60]*\x60|(?<![\w-])rounded-full(?![\w-]))`;
-
-  /** A chip a page builds for itself: a `<button>` whose opening tag, read as the list filter's
-   *  `<input>`'s is (`TAG_ATTRIBUTES`), holds `rounded-full` and `aria-pressed`. */
-  const HAND_BUILT_CHIP: Mark = {
-    what: "writes a chip of its own (a `<button>` with `rounded-full` and `aria-pressed`) — draw `components/Chip.tsx`",
-    pattern: new RegExp(
-      String.raw`<button(?=\s|/?>)(?=${TAG_ATTRIBUTES}\saria-pressed(?![\w-]))(?=${TAG_ATTRIBUTES}${PILL_CLASS})`
-    ),
-    exceptions: app.exemptions.chip ?? [],
-  };
-
-  /** A menu of radio or check items, or a radio group, a page builds for itself: the name of one of
-   *  those roles anywhere in its code - a `role` attribute, a selector, a role read - since a page
-   *  names the role only to draw or find such a menu. The shared menu draws native radios, which
-   *  carry no such role, so no page needs the name, and the mark has no exception. */
-  const HAND_BUILT_CHOICE_MENU: Mark = {
-    what: "writes a menu of radio or check items, or a radio group, of its own (`menuitemradio`, `menuitemcheckbox`, `radiogroup`) — draw `components/DisplayMenu.tsx` or `components/MultiSelect.tsx`",
-    pattern: /(?<![\w-])(?:menuitemradio|menuitemcheckbox|radiogroup)(?![\w-])/,
-  };
-
   /** The marks no page under `features/` may carry, whatever it is. */
   const SHARED_MARKS: readonly Mark[] = [
-    {
-      what: 'writes a search box of its own (`type="search"`) — draw `components/SearchBox.tsx`',
-      pattern: /type\s*[:=]\s*(?:\{\s*)?["'`]search["'`]|role=(?:\{\s*)?["'`]searchbox["'`]/,
-    },
-    {
-      what: "writes a list filter of its own — draw `components/SearchBox.tsx` or `components/MultiSelect.tsx`",
-      // Treat aria-controls on a text-taking input as a filter mark even if another component
-      // renders the list. A checkbox or another non-text input can control something else.
-      pattern: new RegExp(
-        String.raw`<input(?=\s|/?>)(?:${TAG_ATTRIBUTES}\s+(?:role\s*=\s*(?:\{\s*)?["'\x60]combobox["'\x60]|aria-autocomplete\s*=)|(?!${TAG_ATTRIBUTES}${NON_TEXT_TYPE})${TAG_ATTRIBUTES}\s+aria-controls\s*=)`
-      ),
-    },
-    HAND_BUILT_CHIP,
-    HAND_BUILT_CHOICE_MENU,
     {
       what: "writes a `<table>` of its own — draw `components/TableShell.tsx` or `components/DataTable.tsx`",
       pattern:
         /<table(?![\w-])|\bcreateElement\(\s*["'`]table["'`]|role=(?:\{\s*)?["'`](?:table|grid)["'`]/,
-    },
-    {
-      what: "writes a `data-control` attribute by hand — a page draws the control, which carries its own name from `components/control-names.ts`",
-      pattern: /data-control|\bdataset(?:\.control\b|\[["']control["']\])/,
-    },
-    {
-      what: "imports `components/AnchoredPanel` — open a panel through `components/PanelTrigger.tsx`, `components/DisplayMenu.tsx` or `components/MultiSelect.tsx`",
-      pattern: /components\/AnchoredPanel(?:\.js)?["']/,
     },
   ];
 
@@ -321,8 +269,6 @@ export function createDefinitionCheck(app: DesignApp) {
     codeRefusals,
     handJoinedQueryRefusals,
     codeOf,
-    HAND_BUILT_CHIP,
-    HAND_BUILT_CHOICE_MENU,
     HAND_JOINED_QUERY,
     SHARED_MARKS,
     ADDRESS_MARKS,

@@ -249,6 +249,7 @@ a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads `te
 After `bun run build:web`, `bun run check:classes` (`web/scripts/check-classes.ts`) holds each class of the design package's class modules and of Dispatch's own to a rule in the built stylesheet, and each colour token of the stylesheet to the build's light and dark rules.
 `bun run check:font-hash` holds the Inter file that the build links for `"Dispatch Inter"` to the design package's subset, by its SHA-256.
 `bun run copy-search` reads `web/src`, `e2e`, the stylesheet and `web/public` for a copy of the design package: a shared swatch, token table, font file or control, a re-export of a package entry, or a structural copy of package source.
+`bun run census:ui` (`web/scripts/census-ui.ts`) reads `web/src` and `../proof-editor/src` and counts each control, value and free element drawn without the design package's components, a header drawn by hand among them, and exits 1 while any count is above 0.
 `web/scripts/design-app.ts` gives `check:classes` and `copy-search` Dispatch's paths and exceptions.
 `check:font-hash` reads `web/dist` directly.
 `packages/design/README.md` ("Checks") says what each check refuses.

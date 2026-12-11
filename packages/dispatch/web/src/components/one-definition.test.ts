@@ -11,16 +11,11 @@ import { designApp } from "../../scripts/design-app";
 import { DISPATCH_CONTROL } from "./dispatch-controls";
 
 const FEATURE_FILES = controlFiles(designApp);
-const CHIP_EXCEPTIONS = designApp.exemptions.chip;
-if (CHIP_EXCEPTIONS === undefined) {
-  throw new Error("Dispatch DesignApp invariant: chip exceptions are not configured.");
-}
 const {
   refusals,
   codeRefusals,
   handJoinedQueryRefusals,
   codeOf,
-  HAND_BUILT_CHIP,
   HAND_JOINED_QUERY,
   SHARED_MARKS,
   ADDRESS_MARKS,
@@ -90,27 +85,6 @@ describe("no page builds a control or an address of its own", () => {
     // The redirect the eight draw instead, and a feature outside them, are both left alone.
     expect(refusals("features/project/Gone.tsx", '<AddressRedirect to="/x" />')).toEqual([]);
     expect(refusals("features/refs/Gone.tsx", source)).toEqual([]);
-  });
-
-  test("the chip mark excepts the Focus branch switch alone, and refuses the exception once stale", () => {
-    const [focusBranch] = CHIP_EXCEPTIONS;
-    const stale = `${focusBranch.file} no longer needs the exception for ${focusBranch.text}. ${focusBranch.reason}`;
-    // The switch gone, or drawn as no pill, leaves the exception nothing to except.
-    expect(refusals(focusBranch.file, "export const Contents = () => null;")).toEqual([stale]);
-    expect(
-      refusals(
-        focusBranch.file,
-        `<button ${focusBranch.text} className="rounded-md" type="button" />`
-      )
-    ).toEqual([stale]);
-    // The exception is the switch's element, not its file: a second pill toggle there is refused.
-    const second = [
-      `<button ${focusBranch.text} className="rounded-full" type="button" />`,
-      '<button aria-pressed={on} className="rounded-full" type="button" />',
-    ].join("\n");
-    expect(refusals(focusBranch.file, second)).toEqual([
-      `${focusBranch.file}:2 ${HAND_BUILT_CHIP.what}`,
-    ]);
   });
 
   test("a `navigate({` whose `search` is on a later line is refused", () => {

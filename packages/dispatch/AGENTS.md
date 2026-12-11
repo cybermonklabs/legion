@@ -20,7 +20,6 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 - Query keys are literal arrays, reused for the same data.
 
 - `components/one-definition.test.ts` runs the package's one-definition check over `features/`, with the exceptions of `packages/dispatch/web/scripts/design-app.ts`.
-  The chip mark's one exception is the contents panel's Focus branch switch in `features/issue-page/IssueContents.tsx`, a switch with a knob and not a chip, excepted as that one element (`CHIP_EXCEPTIONS`).
   In the eight features that `ADDRESS_FEATURES` names, the check also refuses every read or write of the address that goes round `lib/page-address.ts`.
 
 - `lib/page-address.ts`: the module that reads and writes a page's narrowing in the address, for the eight features in `ADDRESS_FEATURES`.

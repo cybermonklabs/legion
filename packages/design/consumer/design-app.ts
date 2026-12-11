@@ -9,6 +9,7 @@ export const designApp: DesignApp = {
   classModules: [],
   builtDir: join(import.meta.dir, "dist"),
   functionBranches: [SHELL_CLASS_FUNCTION_BRANCHES],
+  headerCards: [],
   exemptions: {},
   // Two consumer TSX files must be read; registry/class floors cover the shared recipes,
   // not Dispatch's much larger source tree. The consumer declares no local colour recipes.

@@ -506,6 +506,16 @@
       "bun": "./src/checks/design-app.ts",
       "default": "./src/checks/design-app.ts"
     },
+    "./checks/ui-rules": {
+      "types": "./src/checks/ui-rules.ts",
+      "bun": "./src/checks/ui-rules.ts",
+      "default": "./src/checks/ui-rules.ts"
+    },
+    "./checks/ui-census": {
+      "types": "./src/checks/ui-census.ts",
+      "bun": "./src/checks/ui-census.ts",
+      "default": "./src/checks/ui-census.ts"
+    },
     "./checks/no-raw-colors": {
       "types": "./src/checks/no-raw-colors.ts",
       "bun": "./src/checks/no-raw-colors.ts",

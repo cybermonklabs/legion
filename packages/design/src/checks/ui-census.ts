@@ -1,0 +1,1038 @@
+import { readFileSync } from "node:fs";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import * as ts from "typescript";
+import { alphaSlash, variantsOf } from "./class-strings";
+import {
+  declarationsWithTrailingComment,
+  ruleDeclarations,
+  stylesheetImports,
+  topLevelBlocks,
+} from "./css-source";
+import { DESIGN_ROOT, DESIGN_SOURCE, filesUnder, type HeaderCardEntry } from "./design-app";
+import {
+  UI_ASSISTANT_EXEMPT_CONTROLS,
+  UI_ASSISTANT_STRUCTURAL_CONTAINERS,
+  UI_ATTRIBUTION_COMPONENTS,
+  UI_CONTROL_ROLES,
+  UI_CONTROL_TAGS,
+  UI_FOUNDATION_HEADER_COMPONENTS,
+  UI_FREE_ELEMENT_TYPES,
+  UI_HEADER_SIBLING_COMPONENTS,
+  UI_LAYERS,
+  UI_PERSON_COMPONENTS,
+  UI_RADII,
+  UI_SHEET_COLOR_ROLES,
+  UI_SPACING_STEPS,
+  UI_STYLE_PROPERTIES,
+  UI_TEXT_STYLES,
+  UI_TIME_COMPONENTS,
+} from "./ui-rules";
+
+export type CensusRuleKind = "control" | "value" | "free";
+
+export interface UiCensusItem {
+  readonly rule: CensusRuleKind;
+  readonly file: string;
+  readonly line: number;
+  readonly what: string;
+}
+
+export interface ComponentRef {
+  readonly component: string;
+  readonly file: string;
+}
+
+export interface UiCensusResult {
+  readonly counts: { readonly control: number; readonly value: number; readonly free: number };
+  readonly items: readonly UiCensusItem[];
+  readonly headerComponents: readonly ComponentRef[];
+  readonly tooltipComponents: readonly ComponentRef[];
+}
+
+export interface UiCensusOptions {
+  readonly roots: readonly string[];
+  readonly baseDir?: string;
+  readonly stylesheet?: string;
+  readonly headerCards?: readonly HeaderCardEntry[];
+  readonly designSourceDir?: string;
+}
+
+type Opening = ts.JsxOpeningElement | ts.JsxSelfClosingElement;
+type Component = ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression;
+type RecordItem = (rule: CensusRuleKind, node: ts.Node, what: string) => void;
+
+const controlTags = new Set<string>(UI_CONTROL_TAGS);
+const controlRoles = new Set<string>(UI_CONTROL_ROLES);
+const spacingSteps = new Set<string>(UI_SPACING_STEPS);
+const textStyles = new Set<string>(UI_TEXT_STYLES);
+const radii = new Set<string>(UI_RADII);
+const layers = new Set<string>(UI_LAYERS);
+/** The sheet's layer variables, one for each named layer: `z-popup` is `--z-popup`. */
+const layerVariables = new Set(
+  UI_LAYERS.filter((layer) => !/^z-(?:0|auto)$/.test(layer)).map((layer) => `--${layer}`)
+);
+const foundations = new Set<string>(UI_FOUNDATION_HEADER_COMPONENTS);
+const attributions = new Set<string>(UI_ATTRIBUTION_COMPONENTS);
+const people = new Set<string>(UI_PERSON_COMPONENTS);
+const times = new Set<string>(UI_TIME_COMPONENTS);
+const headerSiblings = new Set<string>(UI_HEADER_SIBLING_COMPONENTS);
+const freeTypes = new Set<string>(UI_FREE_ELEMENT_TYPES);
+const assistantContainers = new Set<string>(UI_ASSISTANT_STRUCTURAL_CONTAINERS);
+
+function normalized(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
+function unwrapped(expression: ts.Expression): ts.Expression {
+  while (
+    ts.isParenthesizedExpression(expression) ||
+    ts.isAsExpression(expression) ||
+    ts.isNonNullExpression(expression) ||
+    ts.isSatisfiesExpression(expression)
+  ) {
+    expression = expression.expression;
+  }
+  return expression;
+}
+
+function propertyName(name: ts.PropertyName): string | undefined {
+  return ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)
+    ? name.text
+    : undefined;
+}
+
+function attribute(opening: Opening, name: string): ts.JsxAttribute | undefined {
+  return opening.attributes.properties.find(
+    (prop): prop is ts.JsxAttribute => ts.isJsxAttribute(prop) && prop.name.getText() === name
+  );
+}
+
+function attributeExpression(prop: ts.JsxAttribute | undefined): ts.Expression | undefined {
+  const value = prop?.initializer;
+  return value && ts.isJsxExpression(value) ? value.expression : value;
+}
+
+/** Only result branches contribute roles; a string in the condition is not a rendered role. */
+function stringBranches(value: ts.Expression | undefined): string[] {
+  if (!value) return [];
+  value = unwrapped(value);
+  if (ts.isStringLiteralLike(value)) return [value.text];
+  if (ts.isConditionalExpression(value)) {
+    return [...stringBranches(value.whenTrue), ...stringBranches(value.whenFalse)];
+  }
+  if (ts.isBinaryExpression(value)) {
+    const operator = value.operatorToken.kind;
+    if (operator === ts.SyntaxKind.AmpersandAmpersandToken) return stringBranches(value.right);
+    if (
+      operator === ts.SyntaxKind.BarBarToken ||
+      operator === ts.SyntaxKind.QuestionQuestionToken
+    ) {
+      return [...stringBranches(value.left), ...stringBranches(value.right)];
+    }
+  }
+  return [];
+}
+
+function tagName(opening: Opening): string {
+  return opening.tagName.getText().split(".").at(-1) ?? "";
+}
+
+function componentName(node: ts.Node): string | undefined {
+  if (ts.isFunctionDeclaration(node)) {
+    const name = node.name?.text;
+    return name && /^[A-Z]/.test(name) ? name : undefined;
+  }
+  if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+    let parent: ts.Node | undefined = node.parent;
+    while (parent && ts.isCallExpression(parent)) {
+      const callee = parent.expression.getText();
+      if (!/^(?:React\.)?(?:memo|forwardRef)$/.test(callee)) break;
+      parent = parent.parent;
+    }
+    if (parent && ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+      return /^[A-Z]/.test(parent.name.text) ? parent.name.text : undefined;
+    }
+    if (ts.isFunctionExpression(node) && node.name && /^[A-Z]/.test(node.name.text)) {
+      return node.name.text;
+    }
+  }
+  return undefined;
+}
+
+function visitComponent(component: Component, visit: (opening: Opening) => void): void {
+  const walk = (node: ts.Node): void => {
+    if (node !== component && componentName(node)) return;
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) visit(node);
+    ts.forEachChild(node, walk);
+  };
+  if (component.body) walk(component.body);
+}
+
+function enclosingOpenings(opening: Opening, component: Component): Opening[] {
+  const found: Opening[] = [];
+  for (let node = opening.parent; node && node !== component; node = node.parent) {
+    if (ts.isJsxElement(node) && node.openingElement !== opening) found.push(node.openingElement);
+  }
+  return found;
+}
+
+/** The `@legion/design` export a JSX tag draws, or undefined where the tag names anything else. */
+type DesignName = (opening: Opening) => string | undefined;
+
+const DESIGN_MODULE = /^@legion\/design(?:\/|$)/;
+
+/** Resolves a tag through the file's value imports of `@legion/design`: a named import under its
+ *  own name or an alias, a member of a namespace import or of the root's default import, and the
+ *  default import of a subpath, which names that module's own export. A local component that only
+ *  shares a foundation component's name is no foundation component. */
+function designImports(source: ts.SourceFile): DesignName {
+  const named = new Map<string, string>();
+  const namespaces = new Set<string>();
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier))
+      continue;
+    const specifier = statement.moduleSpecifier.text;
+    const clause = statement.importClause;
+    if (!DESIGN_MODULE.test(specifier) || !clause || clause.isTypeOnly) continue;
+    if (clause.name) {
+      if (specifier === "@legion/design") namespaces.add(clause.name.text);
+      else named.set(clause.name.text, basename(specifier).replace(/\.[cm]?[jt]sx?$/, ""));
+    }
+    const bindings = clause.namedBindings;
+    if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const element of bindings.elements) {
+        if (!element.isTypeOnly)
+          named.set(element.name.text, (element.propertyName ?? element.name).text);
+      }
+    }
+  }
+  return (opening) => {
+    const [head, ...members] = opening.tagName.getText().split(".");
+    if (members.length === 0) return named.get(head);
+    if (namespaces.has(head)) return members.join(".");
+    const imported = named.get(head);
+    return imported === undefined ? undefined : [imported, ...members].join(".");
+  };
+}
+
+/** Whether `opening` draws one of the foundation's header compositions, imported from the package. */
+function foundationHeader(opening: Opening, design: DesignName): boolean {
+  const name = design(opening);
+  return name !== undefined && foundations.has(name);
+}
+
+function title(opening: Opening, design: DesignName): boolean {
+  const name = design(opening) ?? tagName(opening);
+  if (
+    /^h[1-6]$/.test(name) ||
+    stringBranches(attributeExpression(attribute(opening, "role"))).includes("heading")
+  )
+    return true;
+  return (
+    /title/i.test(name) ||
+    attribute(opening, "data-title") !== undefined ||
+    opening.attributes.properties.some((prop) => {
+      if (!ts.isJsxAttribute(prop)) return false;
+      const attr = prop.name.getText();
+      return (
+        (attr === "className" || attr === "class" || attr === "slot") &&
+        stringBranches(attributeExpression(prop)).some((value) =>
+          /(?:^|[\s_-])title(?:$|[\s_-])/i.test(value)
+        )
+      );
+    })
+  );
+}
+
+/** Where a header context ends: a table part, the foundation's Chip, or a header composition. */
+function headerBoundary(opening: Opening, design: DesignName): boolean {
+  const raw = opening.tagName.getText();
+  return (
+    raw === "td" ||
+    raw === "tr" ||
+    raw === "table" ||
+    design(opening) === "Chip" ||
+    foundationHeader(opening, design)
+  );
+}
+
+function containsHeaderSibling(node: ts.Node, design: DesignName): boolean {
+  const opening = ts.isJsxElement(node)
+    ? node.openingElement
+    : ts.isJsxSelfClosingElement(node)
+      ? node
+      : undefined;
+  if (opening) {
+    if (headerBoundary(opening, design) || attributions.has(design(opening) ?? "")) return false;
+    if (
+      title(opening, design) ||
+      headerSiblings.has(design(opening) ?? tagName(opening)) ||
+      opening.tagName.getText() === "button"
+    )
+      return true;
+  }
+  return ts.forEachChild(node, (child) => containsHeaderSibling(child, design)) === true;
+}
+
+/** Elements whose content is a line of prose or a page region, never a header beside it. */
+const SIBLING_STOP = /^(?:p|main|footer|blockquote)$/;
+
+function attributionInHeader(opening: Opening, component: Component, design: DesignName): boolean {
+  const ancestors = enclosingOpenings(opening, component);
+  if (
+    ancestors.some((ancestor) => foundationHeader(ancestor, design) || design(ancestor) === "Chip")
+  )
+    return false;
+  for (const ancestor of ancestors) {
+    if (headerBoundary(ancestor, design)) break;
+    const raw = ancestor.tagName.getText();
+    const roles = stringBranches(attributeExpression(attribute(ancestor, "role")));
+    if (
+      raw === "header" ||
+      /^h[1-6]$/.test(raw) ||
+      roles.includes("heading") ||
+      roles.includes("banner")
+    )
+      return true;
+  }
+  let child: ts.Node = ts.isJsxOpeningElement(opening) ? opening.parent : opening;
+  for (
+    let parent = child.parent;
+    parent && parent !== component;
+    child = parent, parent = parent.parent
+  ) {
+    if (ts.isJsxElement(parent) || ts.isJsxFragment(parent)) {
+      if (ts.isJsxElement(parent) && headerBoundary(parent.openingElement, design)) break;
+      if (
+        parent.children.some(
+          (sibling) => sibling !== child && containsHeaderSibling(sibling, design)
+        )
+      )
+        return true;
+      if (ts.isJsxElement(parent) && SIBLING_STOP.test(parent.openingElement.tagName.getText()))
+        break;
+    }
+  }
+  return false;
+}
+
+function inspectHeader(
+  component: Component,
+  record: RecordItem,
+  design: DesignName
+): { header: boolean; tooltip: boolean } {
+  let header = false;
+  let tooltip = false;
+  let person: Opening | undefined;
+  let time = false;
+  visitComponent(component, (opening) => {
+    const foundation = design(opening);
+    const name = foundation ?? tagName(opening);
+    if (foundationHeader(opening, design)) header = true;
+    if (foundation === "Tooltip") tooltip = true;
+    const ancestors = enclosingOpenings(opening, component);
+    const protectedByline = ancestors.some(
+      (ancestor) => foundationHeader(ancestor, design) || attributions.has(design(ancestor) ?? "")
+    );
+    if (!protectedByline && people.has(name)) person ??= opening;
+    if (!protectedByline && times.has(name)) time = true;
+    if (attributions.has(foundation ?? "") && attributionInHeader(opening, component, design)) {
+      record("control", opening, "Attribution in a header context outside CardHeader or Row");
+    }
+  });
+  if (person && time)
+    record("control", person, "person and time byline outside CardHeader, Row, or Attribution");
+  return { header, tooltip };
+}
+
+function freeType(type: ts.TypeNode): boolean {
+  if (ts.isParenthesizedTypeNode(type)) return freeType(type.type);
+  if (ts.isArrayTypeNode(type)) return freeType(type.elementType);
+  if (ts.isTypeOperatorNode(type)) return freeType(type.type);
+  if (ts.isUnionTypeNode(type)) return type.types.some(freeType);
+  if (ts.isFunctionTypeNode(type)) return freeType(type.type);
+  return (
+    ts.isTypeReferenceNode(type) && freeTypes.has(type.typeName.getText().replace(/^React\./, ""))
+  );
+}
+
+function componentProps(node: ts.PropertySignature, propTypes: ReadonlySet<string>): boolean {
+  for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
+    if (ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent)) {
+      return /Props$/.test(parent.name.text) || propTypes.has(parent.name.text);
+    }
+    if (ts.isParameter(parent)) return componentName(parent.parent) !== undefined;
+  }
+  return false;
+}
+
+const SAFE_STYLE_VALUE = /^(?:0(?:px)?|auto|none|inherit|transparent|currentColor)$/i;
+
+function disallowedStyle(expression: ts.Expression): boolean {
+  expression = unwrapped(expression);
+  if (ts.isStringLiteralLike(expression)) {
+    const value = expression.text.trim();
+    return !SAFE_STYLE_VALUE.test(value) && !(value.startsWith("var(--") && allowedCssValue(value));
+  }
+  if (ts.isNumericLiteral(expression)) return Number(expression.text) !== 0;
+  if (ts.isPrefixUnaryExpression(expression) && ts.isNumericLiteral(expression.operand))
+    return Number(expression.operand.text) !== 0;
+  if (ts.isConditionalExpression(expression))
+    return disallowedStyle(expression.whenTrue) || disallowedStyle(expression.whenFalse);
+  if (ts.isBinaryExpression(expression))
+    return disallowedStyle(expression.left) || disallowedStyle(expression.right);
+  if (ts.isTemplateExpression(expression)) {
+    return (
+      expression.head.text !== "" ||
+      expression.templateSpans.some(
+        (span, index) =>
+          disallowedStyle(span.expression) ||
+          !(
+            index === expression.templateSpans.length - 1
+              ? /^(?:px|rem|em|%|vh|vw|dvh|dvw)?$/
+              : /^$/
+          ).test(span.literal.text)
+      )
+    );
+  }
+  return false;
+}
+
+/** The one variable an arbitrary value names, `[var(--x)]` or `(--x)`, in its first or second group. */
+const VARIABLE_VALUE = /^(?:\[var\((--[\w-]+)\)\]|\((--[\w-]+)\))$/;
+
+function classProblem(token: string, colors: ReadonlySet<string>): string | undefined {
+  const utility = variantsOf(token).utility.replace(/^!/, "").replace(/!$/, "");
+  if (
+    /\[[^\]]*(?:-?\d*\.?\d+(?:px|rem|em)\b|#|rgb\(|hsl\(|oklch\(|oklab\(|color:)[^\]]*\]/i.test(
+      utility
+    )
+  )
+    return `arbitrary value ${token}`;
+  const positive = utility.replace(/^-/, "");
+  const spacing =
+    /^(?:p[xytrblse]?|m[xytrblse]?|gap(?:-[xy])?|space-[xy]|inset(?:-[xy])?|top|right|bottom|left|start|end)-(.+)$/.exec(
+      positive
+    );
+  if (
+    spacing &&
+    !spacing[1].startsWith("[") &&
+    !spacing[1].startsWith("(") &&
+    !spacingSteps.has(spacing[1]) &&
+    spacing[1] !== "auto" &&
+    spacing[1] !== "px"
+  )
+    return `off-scale spacing ${token}`;
+  if (textStyles.has(utility)) return undefined;
+  // A bracketed text value is a size unless it names a colour variable, which the colour check reads.
+  if (
+    /^text-(?:xs|sm|base|lg|xl|[2-9]xl)(?:\/.*)?$/.test(utility) ||
+    (/^text-[[(]/.test(utility) && !/^text-(?:\[var\(--color-|\(--color-)/.test(utility))
+  )
+    return `unnamed text size ${token}`;
+  if (utility.startsWith("leading-")) return `raw line height ${token}`;
+  if (/^rounded(?:-|$)/.test(utility) && !radii.has(utility)) return `unnamed radius ${token}`;
+  if (positive.startsWith("z-") && !layers.has(utility)) {
+    const variable = utility.startsWith("z-") ? VARIABLE_VALUE.exec(utility.slice(2)) : null;
+    return variable && layerVariables.has(variable[1] ?? variable[2])
+      ? undefined
+      : `off-layer z-index ${token}`;
+  }
+  const color =
+    /^(text|bg|border(?:-[trblxyse])?|ring|fill|stroke|outline|accent|caret|decoration)-(.+)$/.exec(
+      utility
+    );
+  if (!color) return undefined;
+  const [, prefix, raw] = color;
+  const slash = alphaSlash(raw);
+  const name = slash === -1 ? raw : raw.slice(0, slash);
+  if (
+    prefix === "text" &&
+    /^(?:left|center|right|justify|start|end|wrap|nowrap|ellipsis|clip|balance|pretty)$/.test(name)
+  )
+    return undefined;
+  if (
+    prefix === "bg" &&
+    /^(?:none|clip-.+|origin-.+|cover|contain|center|top|bottom|left|right|(?:no-)?repeat(?:-.+)?|fixed|local|scroll|gradient-.+|linear-.+|radial(?:-.+)?|conic(?:-.+)?)$/.test(
+      name
+    )
+  )
+    return undefined;
+  if (
+    prefix.startsWith("border") &&
+    /^(?:\d+(?:\.\d+)?|t|b|l|r|x|y|s|e|solid|dashed|dotted|double|hidden|none|collapse|separate)$/.test(
+      name
+    )
+  )
+    return undefined;
+  if (prefix === "ring" && /^(?:\d+|inset|offset-.+)$/.test(name)) return undefined;
+  if (prefix === "fill" && name === "none") return undefined;
+  if (prefix === "stroke" && /^(?:none|\d+(?:\.\d+)?)$/.test(name)) return undefined;
+  if (
+    prefix === "outline" &&
+    /^(?:\d+|none|hidden|solid|dashed|dotted|double|offset-.+)$/.test(name)
+  )
+    return undefined;
+  if ((prefix === "accent" || prefix === "caret") && name === "auto") return undefined;
+  if (
+    prefix === "decoration" &&
+    /^(?:auto|from-font|clone|slice|solid|dashed|dotted|double|wavy|\d+)$/.test(name)
+  )
+    return undefined;
+  // A variable passes only where it is a colour token the sheet or the app's feature theme declares.
+  const variable = VARIABLE_VALUE.exec(name);
+  if (variable) {
+    const property = variable[1] ?? variable[2];
+    return property.startsWith("--color-") && colors.has(property.slice("--color-".length))
+      ? undefined
+      : `non-sheet color ${token}`;
+  }
+  if (colors.has(name) || /^(?:transparent|current|inherit)$/.test(name)) return undefined;
+  return `non-sheet color ${token}`;
+}
+
+function inspectClasses(
+  source: ts.SourceFile,
+  colors: ReadonlySet<string>,
+  record: RecordItem
+): void {
+  const declarations = new Map<string, ts.Expression>();
+  const contexts: ts.Expression[] = [];
+  const gather = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      declarations.set(node.name.text, node.initializer);
+      if (/class(?:es|Names?)?$/i.test(node.name.text)) contexts.push(node.initializer);
+    }
+    if (
+      ts.isJsxAttribute(node) &&
+      (node.name.getText() === "className" || node.name.getText() === "class")
+    ) {
+      const value = attributeExpression(node);
+      if (value) contexts.push(value);
+    }
+    if (ts.isCallExpression(node) && /^(?:cn|clsx)$/.test(node.expression.getText()))
+      contexts.push(...node.arguments);
+    ts.forEachChild(node, gather);
+  };
+  gather(source);
+  const seen = new Set<ts.Node>();
+  const checkText = (text: string, node: ts.Node): void => {
+    for (const token of text.split(/\s+/).filter(Boolean)) {
+      const problem = classProblem(token, colors);
+      if (problem) record("value", node, problem);
+    }
+  };
+  const inspect = (node: ts.Node): void => {
+    if (seen.has(node)) return;
+    seen.add(node);
+    if (ts.isIdentifier(node)) {
+      const value = declarations.get(node.text);
+      if (value) inspect(value);
+    } else if (ts.isStringLiteralLike(node)) {
+      checkText(node.text, node);
+    } else if (ts.isTemplateExpression(node)) {
+      checkText(node.head.text, node.head);
+      for (const span of node.templateSpans) {
+        inspect(span.expression);
+        checkText(span.literal.text, span.literal);
+      }
+    } else if (ts.isConditionalExpression(node)) {
+      inspect(node.whenTrue);
+      inspect(node.whenFalse);
+    } else if (ts.isBinaryExpression(node)) {
+      const operator = node.operatorToken.kind;
+      if (operator === ts.SyntaxKind.AmpersandAmpersandToken) {
+        inspect(node.right);
+      } else if (
+        operator === ts.SyntaxKind.BarBarToken ||
+        operator === ts.SyntaxKind.QuestionQuestionToken ||
+        operator === ts.SyntaxKind.PlusToken
+      ) {
+        inspect(node.left);
+        inspect(node.right);
+      }
+    } else if (ts.isPropertyAssignment(node)) {
+      if (ts.isStringLiteralLike(node.name)) checkText(node.name.text, node.name);
+      inspect(node.initializer);
+    } else {
+      ts.forEachChild(node, inspect);
+    }
+  };
+  for (const context of contexts) inspect(context);
+}
+
+function hiddenCreatedInput(call: ts.CallExpression): boolean {
+  if (!ts.isVariableDeclaration(call.parent) || !ts.isIdentifier(call.parent.name)) return false;
+  const name = call.parent.name.text;
+  let block: ts.Node = call.parent;
+  while (block.parent && !ts.isBlock(block) && !ts.isSourceFile(block)) block = block.parent;
+  let hidden = false;
+  const inspect = (node: ts.Node): void => {
+    if (node !== block && (ts.isBlock(node) || ts.isFunctionLike(node))) return;
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(node.left) &&
+      ts.isIdentifier(node.left.expression) &&
+      node.left.expression.text === name
+    ) {
+      if (node.left.name.text === "hidden" && node.right.kind === ts.SyntaxKind.TrueKeyword)
+        hidden = true;
+      if (node.left.name.text === "type" && stringBranches(node.right).includes("hidden"))
+        hidden = true;
+    }
+    ts.forEachChild(node, inspect);
+  };
+  inspect(block);
+  return hidden;
+}
+
+/** Whether `node` renders a `@legion/design` component: the first element it draws, through an
+ *  expression, a fragment or a render function, resolves to the package's import. */
+function rendersDesign(node: ts.Node, design: DesignName): boolean {
+  const opening = ts.isJsxElement(node)
+    ? node.openingElement
+    : ts.isJsxSelfClosingElement(node)
+      ? node
+      : undefined;
+  if (opening) return design(opening) !== undefined;
+  return ts.forEachChild(node, (child) => rendersDesign(child, design)) === true;
+}
+
+function assistantControl(
+  opening: Opening,
+  imports: ReadonlyMap<string, string | undefined>,
+  design: DesignName
+): boolean {
+  const [head, ...members] = opening.tagName.getText().split(".");
+  if (!imports.has(head)) return false;
+  const imported = imports.get(head);
+  const parts = imported === undefined ? members : [imported, ...members];
+  if (
+    parts.length === 0 ||
+    parts.some((part) => UI_ASSISTANT_EXEMPT_CONTROLS.some((exempt) => part.startsWith(exempt)))
+  )
+    return false;
+  if (assistantContainers.has(parts.join("."))) return false;
+  const asChild = attribute(opening, "asChild");
+  if (
+    asChild &&
+    attributeExpression(asChild)?.kind !== ts.SyntaxKind.FalseKeyword &&
+    ts.isJsxOpeningElement(opening) &&
+    opening.parent.children.some((child) => rendersDesign(child, design))
+  )
+    return false;
+  const render = attributeExpression(attribute(opening, "render"));
+  return !(render && rendersDesign(render, design));
+}
+
+function inspectSource(
+  source: ts.SourceFile,
+  colors: ReadonlySet<string>,
+  record: RecordItem,
+  onComponent: (name: string, node: Component, header: boolean, tooltip: boolean) => void
+): void {
+  const design = designImports(source);
+  /** Each local name of an `@assistant-ui/react` value import: the export it names, or undefined
+   *  for a namespace or default import, whose members are the exports. */
+  const assistantImports = new Map<string, string | undefined>();
+  const propTypes = new Set<string>();
+  const gather = (node: ts.Node): void => {
+    if (
+      ts.isImportDeclaration(node) &&
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      node.moduleSpecifier.text === "@assistant-ui/react" &&
+      !node.importClause?.isTypeOnly
+    ) {
+      const clause = node.importClause;
+      if (clause?.name) assistantImports.set(clause.name.text, undefined);
+      const bindings = clause?.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings))
+        assistantImports.set(bindings.name.text, undefined);
+      if (bindings && ts.isNamedImports(bindings))
+        for (const imported of bindings.elements)
+          if (!imported.isTypeOnly)
+            assistantImports.set(imported.name.text, (imported.propertyName ?? imported.name).text);
+    }
+    if (
+      componentName(node) &&
+      (ts.isFunctionDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node))
+    ) {
+      for (const parameter of node.parameters)
+        if (parameter.type && ts.isTypeReferenceNode(parameter.type))
+          propTypes.add(parameter.type.typeName.getText());
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      /^[A-Z]/.test(node.name.text)
+    ) {
+      const typeArgs =
+        node.type && ts.isTypeReferenceNode(node.type)
+          ? node.type.typeArguments
+          : node.initializer && ts.isCallExpression(node.initializer)
+            ? node.initializer.typeArguments
+            : undefined;
+      for (const argument of typeArgs ?? [])
+        if (ts.isTypeReferenceNode(argument)) propTypes.add(argument.typeName.getText());
+    }
+    ts.forEachChild(node, gather);
+  };
+  gather(source);
+  const visit = (node: ts.Node): void => {
+    const name = componentName(node);
+    if (
+      name &&
+      (ts.isFunctionDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node))
+    ) {
+      const { header, tooltip } = inspectHeader(node, record, design);
+      onComponent(name, node, header, tooltip);
+    }
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const tag = node.tagName.getText();
+      const type = stringBranches(attributeExpression(attribute(node, "type")));
+      const hidden =
+        tag === "input" && (attribute(node, "hidden") !== undefined || type.includes("hidden"));
+      if (controlTags.has(tag) && !hidden) record("control", node, `native <${tag}> control`);
+      const roles = stringBranches(attributeExpression(attribute(node, "role"))).filter((role) =>
+        controlRoles.has(role)
+      );
+      if (roles.length)
+        record("control", node, `hand-written role ${[...new Set(roles)].join(" / ")}`);
+      if (attribute(node, "popover")) record("control", node, "native popover attribute");
+      if (/^[a-z]/.test(tag) && !tag.includes(".") && attribute(node, "title"))
+        record("control", node, "native title tooltip");
+      if (attribute(node, "data-control"))
+        record("control", node, "hand-written data-control mark");
+      if (attribute(node, "aria-autocomplete"))
+        record("control", node, "hand-written list filter (aria-autocomplete)");
+      if (
+        tag === "input" &&
+        !hidden &&
+        !type.some((value) =>
+          /^(?:button|checkbox|color|file|image|radio|range|reset|submit)$/.test(value)
+        ) &&
+        attribute(node, "aria-controls")
+      )
+        record("control", node, "hand-written list filter (aria-controls)");
+      if (assistantControl(node, assistantImports, design))
+        record("control", node, `assistant-ui primitive <${tag}> without a foundation control`);
+      const style = attributeExpression(attribute(node, "style"));
+      if (style && ts.isObjectLiteralExpression(unwrapped(style))) {
+        const object = unwrapped(style) as ts.ObjectLiteralExpression;
+        for (const prop of object.properties) {
+          if (
+            ts.isPropertyAssignment(prop) &&
+            UI_STYLE_PROPERTIES.js.has(propertyName(prop.name) ?? "") &&
+            disallowedStyle(prop.initializer)
+          )
+            record("value", prop, `literal inline style ${propertyName(prop.name)}`);
+        }
+      }
+    }
+    if (
+      ts.isPropertySignature(node) &&
+      node.type &&
+      propertyName(node.name) !== "children" &&
+      componentProps(node, propTypes) &&
+      freeType(node.type)
+    )
+      record("free", node, `free-element prop ${propertyName(node.name) ?? node.name.getText()}`);
+    if (ts.isImportDeclaration(node)) {
+      const bindings = node.importClause?.namedBindings;
+      const importsPanel =
+        bindings &&
+        ts.isNamedImports(bindings) &&
+        bindings.elements.some(
+          (entry) =>
+            !entry.isTypeOnly && (entry.propertyName ?? entry.name).text === "AnchoredPanel"
+        );
+      if (
+        !node.importClause?.isTypeOnly &&
+        (importsPanel ||
+          (ts.isStringLiteral(node.moduleSpecifier) &&
+            /(?:^|\/)AnchoredPanel(?:\.js)?$/.test(node.moduleSpecifier.text)))
+      )
+        record("control", node, "direct AnchoredPanel import");
+    }
+    if (
+      ((ts.isPropertyAccessExpression(node) && node.name.text === "control") ||
+        (ts.isElementAccessExpression(node) &&
+          node.argumentExpression &&
+          stringBranches(node.argumentExpression).includes("control"))) &&
+      ((ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === "dataset") ||
+        (ts.isIdentifier(node.expression) && node.expression.text === "dataset"))
+    )
+      record("control", node, "hand-written dataset.control mark");
+    if (
+      ts.isPropertyAssignment(node) &&
+      propertyName(node.name) === "type" &&
+      stringBranches(node.initializer).includes("search")
+    )
+      record("control", node, "hand-written search box type");
+    if (ts.isCallExpression(node)) {
+      const method = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.name.text
+        : ts.isIdentifier(node.expression)
+          ? node.expression.text
+          : undefined;
+      if (method === "createElement" || method === "createElementNS") {
+        const tags = stringBranches(node.arguments[method === "createElementNS" ? 1 : 0]);
+        for (const tag of tags)
+          if (controlTags.has(tag) && !(tag === "input" && hiddenCreatedInput(node)))
+            record("control", node, `createElement native ${tag} control`);
+      }
+      if (method === "setAttribute" && stringBranches(node.arguments[0]).includes("role")) {
+        const roles = stringBranches(node.arguments[1]).filter((role) => controlRoles.has(role));
+        if (roles.length)
+          record("control", node, `setAttribute hand-written role ${roles.join(" / ")}`);
+      }
+      if (
+        (method === "querySelector" || method === "querySelectorAll") &&
+        node.arguments.some((argument) =>
+          /\b(?:menuitemradio|menuitemcheckbox|radiogroup)\b/.test(argument.getText())
+        )
+      )
+        record("control", node, "hand-written choice menu role selector");
+      if (
+        method === "getAttribute" &&
+        stringBranches(node.arguments[0]).includes("role") &&
+        ts.isBinaryExpression(node.parent)
+      ) {
+        const other = node.parent.left === node ? node.parent.right : node.parent.left;
+        if (
+          stringBranches(other).some((role) =>
+            /^(?:menuitemradio|menuitemcheckbox|radiogroup)$/.test(role)
+          )
+        )
+          record("control", node, "hand-written choice menu role read");
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  inspectClasses(source, colors, record);
+}
+
+interface FeatureTheme {
+  readonly colors: ReadonlySet<string>;
+  /** Each feature block's body in the stylesheet, by offset, end exclusive. */
+  readonly bodies: readonly { readonly start: number; readonly end: number }[];
+}
+
+/** The app's feature tokens: the `@theme` and `@theme static` blocks that directly follow its
+ *  import of `tokens.css`, one after another, with only white space and comments between. */
+function featureTheme(css: string): FeatureTheme | undefined {
+  const imported = stylesheetImports(css).find(({ specifier }) =>
+    /(?:^|\/)tokens\.css$/.test(specifier)
+  );
+  if (!imported) return undefined;
+  const colors = new Set<string>();
+  const bodies: { start: number; end: number }[] = [];
+  let cursor = imported.end;
+  for (const block of topLevelBlocks(css.slice(cursor))) {
+    const opening = /^(?:\s|\/\*[\s\S]*?\*\/)*@theme(?:\s+static)?(?:\s|\/\*[\s\S]*?\*\/)*\{/.exec(
+      css.slice(cursor)
+    );
+    if (!opening || !/^@theme(?: static)?$/.test(block.prelude.replace(/\s+/g, " "))) break;
+    const start = cursor + opening[0].length;
+    bodies.push({ start, end: start + block.body.length });
+    for (const { property } of ruleDeclarations(block.body)) {
+      if (property.startsWith("--color-")) colors.add(property.slice("--color-".length));
+    }
+    cursor = start + block.body.length + 1;
+  }
+  return bodies.length === 0 ? undefined : { colors, bodies };
+}
+
+const CSS_KEYWORD = /^(?:0(?:px)?|auto|inherit|initial|unset|none|transparent|currentColor)$/i;
+
+/** Whether a CSS value names no literal: each part, split at white space and commas outside
+ *  parentheses, is a keyword, a variable whose fallback names no literal either, or a `calc` of
+ *  such variables alone. */
+function allowedCssValue(value: string): boolean {
+  const text = value.replace(/\s*!important\s*$/i, "").trim();
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let at = 0; at <= text.length; at++) {
+    const char = text[at];
+    if (char === "(") depth++;
+    else if (char === ")") depth--;
+    else if (depth === 0 && (at === text.length || char === "," || /\s/.test(char))) {
+      if (at > start) parts.push(text.slice(start, at));
+      start = at + 1;
+    }
+  }
+  return parts.length > 0 && parts.every(allowedCssPart);
+}
+
+function allowedCssPart(part: string): boolean {
+  if (CSS_KEYWORD.test(part)) return true;
+  const variable = /^var\(\s*--[\w-]+\s*(?:,([\s\S]*))?\)$/.exec(part);
+  if (variable) return variable[1] === undefined || allowedCssValue(variable[1]);
+  const body = /^calc\(([\s\S]*)\)$/.exec(part)?.[1];
+  if (body === undefined || !body.includes("var(")) return false;
+  let rest = "";
+  let from = 0;
+  for (let at = body.indexOf("var(", from); at !== -1; at = body.indexOf("var(", from)) {
+    let depth = 0;
+    let end = at + 3;
+    for (; end < body.length; end++) {
+      if (body[end] === "(") depth++;
+      else if (body[end] === ")" && --depth === 0) break;
+    }
+    if (!allowedCssPart(body.slice(at, end + 1))) return false;
+    rest += `${body.slice(from, at)} `;
+    from = end + 1;
+  }
+  return /^[\s()+*/-]*$/.test((rest + body.slice(from)).replaceAll("calc", ""));
+}
+
+/** Reports every occurrence, without an application allowlist or a saved count baseline. */
+export function runUiCensus(options: UiCensusOptions): UiCensusResult {
+  const baseDir = resolve(options.baseDir ?? process.cwd());
+  const designSource = normalized(resolve(options.designSourceDir ?? DESIGN_SOURCE));
+  const designCss = normalized(join(DESIGN_ROOT, "css"));
+  const stylesheet = options.stylesheet ? resolve(baseDir, options.stylesheet) : undefined;
+  let stylesheetSource: string | undefined;
+  if (stylesheet) {
+    try {
+      stylesheetSource = readFileSync(stylesheet, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  const feature = stylesheetSource === undefined ? undefined : featureTheme(stylesheetSource);
+  const colors = new Set<string>([...UI_SHEET_COLOR_ROLES, ...(feature?.colors ?? [])]);
+  const files = [...new Set(options.roots.flatMap((root) => filesUnder(resolve(baseDir, root))))]
+    .filter((file) => {
+      const path = normalized(file);
+      const inDesign =
+        path === designSource ||
+        path.startsWith(`${designSource}/`) ||
+        path === designCss ||
+        path.startsWith(`${designCss}/`);
+      return (
+        /\.(?:tsx?|css)$/.test(path) &&
+        !inDesign &&
+        !/\/packages\/design\/css\//.test(path) &&
+        !/\.(?:test|spec|e2e|coverage)\./.test(path) &&
+        !path.includes("/__tests__/") &&
+        !/fixture[^/]*\.tsx?$/.test(basename(path)) &&
+        !/\/proof-editor\/(?:.*\/)?tests\//.test(path)
+      );
+    })
+    .sort();
+  const items: UiCensusItem[] = [];
+  const headers = new Map<string, ComponentRef>();
+  const tooltips = new Map<string, ComponentRef>();
+  const components: {
+    absolute: string;
+    file: string;
+    component: string;
+    line: number;
+    header: boolean;
+  }[] = [];
+  for (const absolute of files) {
+    const file = normalized(relative(baseDir, absolute));
+    const text =
+      absolute === stylesheet && stylesheetSource !== undefined
+        ? stylesheetSource
+        : readFileSync(absolute, "utf8");
+    if (absolute.endsWith(".css")) {
+      let css = text;
+      if (absolute === stylesheet && feature) {
+        for (const { start, end } of feature.bodies) {
+          css = css.slice(0, start) + css.slice(start, end).replace(/[^\n]/g, " ") + css.slice(end);
+        }
+      }
+      for (const declaration of declarationsWithTrailingComment(css)) {
+        if (
+          UI_STYLE_PROPERTIES.css.has(declaration.property) &&
+          !allowedCssValue(declaration.value)
+        )
+          items.push({
+            rule: "value",
+            file,
+            line: declaration.line,
+            what: `literal CSS ${declaration.property}: ${declaration.value}`,
+          });
+      }
+      continue;
+    }
+    const source = ts.createSourceFile(absolute, text, ts.ScriptTarget.Latest, true);
+    const seen = new Set<string>();
+    const record: RecordItem = (rule, node, what) => {
+      const position = node.getStart(source);
+      const key = `${rule}:${position}:${what}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      items.push({
+        rule,
+        file,
+        line: source.getLineAndCharacterOfPosition(position).line + 1,
+        what,
+      });
+    };
+    inspectSource(source, colors, record, (component, node, header, tooltip) => {
+      const key = `${file}:${component}`;
+      const ref = { component, file };
+      if (header) headers.set(key, ref);
+      if (tooltip) tooltips.set(key, ref);
+      components.push({
+        absolute: normalized(absolute),
+        file,
+        component,
+        line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+        header,
+      });
+    });
+  }
+  for (const entry of options.headerCards ?? []) {
+    const path = normalized(entry.file);
+    const matches = components.filter(
+      (component) =>
+        component.component === entry.component &&
+        (component.absolute === path ||
+          component.file === path ||
+          (!isAbsolute(path) && component.absolute.endsWith(`/${path}`)))
+    );
+    if (!matches.some((component) => component.header))
+      items.push({
+        rule: "control",
+        file: matches[0]?.file ?? (isAbsolute(path) ? normalized(relative(baseDir, path)) : path),
+        line: matches[0]?.line ?? 1,
+        what: `required header ${entry.component} in ${entry.file} renders no CardHeader or Row`,
+      });
+  }
+  items.sort(
+    (left, right) =>
+      left.file.localeCompare(right.file) ||
+      left.line - right.line ||
+      left.rule.localeCompare(right.rule) ||
+      left.what.localeCompare(right.what)
+  );
+  const counts = { control: 0, value: 0, free: 0 };
+  for (const item of items) counts[item.rule]++;
+  return {
+    counts,
+    items,
+    headerComponents: [...headers.values()],
+    tooltipComponents: [...tooltips.values()],
+  };
+}
+
+export function formatLintLines(result: UiCensusResult): string[] {
+  return result.items.map(({ file, line, rule, what }) => `${file}:${line} ${rule} ${what}`);
+}
+
+export function formatCensusReport(result: UiCensusResult): string {
+  const { control, value, free } = result.counts;
+  return [
+    `UI census: control ${control}; value ${value}; free ${free}`,
+    ...formatLintLines(result),
+  ].join("\n");
+}

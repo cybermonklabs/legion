@@ -8,6 +8,7 @@ export const packageApp: DesignApp = {
   classModules: [],
   builtDir: join(DESIGN_ROOT, "dist"),
   functionBranches: [SHELL_CLASS_FUNCTION_BRANCHES],
+  headerCards: [],
   exemptions: {
     controlRoots: [],
     // checkboxAccent sets accent-color, not text. disclosureButtonText uses TEXT_DISABLED's

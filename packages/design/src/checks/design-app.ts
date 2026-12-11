@@ -15,6 +15,25 @@ export interface MarkException {
   readonly reason: string;
 }
 
+export type HeaderPlace = "issue" | "urgency" | "kind" | "who" | "time" | "status" | "actions";
+
+export type HeaderCardState =
+  | "idle"
+  | "pending"
+  | "done"
+  | "failed"
+  | "rewriting"
+  | "rewritten"
+  | "rewrite-failed";
+
+export interface HeaderCardEntry {
+  readonly component: string;
+  readonly file: string;
+  readonly composition: "card" | "row";
+  readonly places: readonly HeaderPlace[];
+  readonly states: readonly HeaderCardState[];
+}
+
 /** Paths are absolute and resolved by the application declaring this object. */
 export interface DesignApp {
   readonly sourceRoots: readonly string[];
@@ -25,13 +44,13 @@ export interface DesignApp {
   readonly classModules: readonly string[];
   readonly builtDir: string;
   readonly functionBranches: readonly FunctionBranches[];
+  readonly headerCards: readonly HeaderCardEntry[];
   readonly exemptions: {
     readonly rawColorDirectories?: readonly string[];
     readonly literalFiles?: readonly string[];
     readonly tokenExcludeRoots?: readonly string[];
     readonly textIdentifiers?: readonly string[];
     readonly pairs?: readonly string[];
-    readonly chip?: readonly MarkException[];
     readonly apiQueries?: readonly MarkException[];
     readonly addressFeatures?: readonly string[];
     readonly controlRoots?: readonly string[];
