@@ -1727,12 +1727,17 @@ python3 - "$repo" <<'PY'
 import copy
 import json
 from pathlib import Path
+import re
 import sys
 import yaml
 
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root / ".github/scripts"))
-from ci_router_outputs import Evaluator, expression_of, interpolate, runs
+import ci_router_outputs as router
+from ci_router_outputs import Evaluator, Succeeded, evaluated_env, interpolate, resolved_matrix, runs
+
+# This fixture supplies env explicitly; the router reader itself does not model it.
+router.MODELLED = re.compile(router.MODELLED.pattern + r"|env\.[A-Za-z0-9_-]+", router.MODELLED.flags)
 
 workflow = yaml.safe_load((root / ".github/workflows/dispatch-browser.yaml").read_text())
 shard = workflow["jobs"]["shard"]
@@ -1740,30 +1745,45 @@ units = {"dispatch-browser": {"shard": [1, 2, 3, 4, 5, 6]},
          "dispatch-browser-pr": {"shard": [1, 2, 3, 4, 5, 6], "references": [1, 2, 3, 4, 5, 6]}}
 
 def registered(document, event, ref):
-    labels = []
-    for lane, caller in (("full", "dispatch-browser"), ("pull-request", "dispatch-browser-pr")):
-        evaluator = Evaluator({
-            "github": {"event_name": event, "ref": ref},
-            "inputs": {"lane": lane, "job": caller,
-                       "ci-ok-changes": json.dumps({"outputs": {"bazel_units": json.dumps(units)}})},
-            "env": document["env"],
-        })
-        daily = event == "schedule" and ref == "refs/heads/main"
-        expected_job_bound = 90 if daily and lane == "full" else 56
-        assert interpolate(document["timeout-minutes"], evaluator) == expected_job_bound
-        for step in document["steps"]:
-            given = step.get("with", {})
-            if step.get("uses") != "./.github/actions/bazel-test" or given.get("unit") not in ("shard", "references"):
-                continue
-            if not runs(step, evaluator, "browser shard step"):
-                continue
-            bound = 3 if given["unit"] == "references" else 34 if lane == "full" else 14
-            assert interpolate(step["timeout-minutes"], evaluator) == bound * (2 if daily else 1)
-            if given["unit"] == "references":
-                assert interpolate(step["continue-on-error"], evaluator) == (not daily)
-            if interpolate(given.get("daily-compare", False), evaluator) is True:
-                labels.extend(evaluator.lookup(expression_of(given["daily-targets"])).split())
-    return sorted(labels)
+    rows, unresolved = resolved_matrix(document["strategy"]["matrix"], Evaluator({}))
+    assert not unresolved
+    registrations = []
+    for row in rows:
+        labels = []
+        for lane, caller in (("full", "dispatch-browser"), ("pull-request", "dispatch-browser-pr")):
+            context = {
+                "github": {"event_name": event, "ref": ref},
+                "inputs": {"lane": lane, "job": caller,
+                           "ci-ok-changes": json.dumps({"outputs": {"bazel_units": json.dumps(units)}})},
+                "matrix": row,
+                "needs": Succeeded(),
+                "steps": Succeeded(),
+            }
+            evaluator = Evaluator(context)
+            context["env"] = evaluated_env(workflow, evaluator)
+            context["env"].update(evaluated_env(document, evaluator))
+            daily = event == "schedule" and ref == "refs/heads/main"
+            expected_job_bound = 90 if daily and lane == "full" else 56
+            assert interpolate(document["timeout-minutes"], evaluator) == expected_job_bound
+            for step in document["steps"]:
+                given = step.get("with", {})
+                if step.get("uses") != "./.github/actions/bazel-test" or given.get("unit") not in ("shard", "references"):
+                    continue
+                if not runs(step, evaluator, "browser shard step"):
+                    continue
+                step_evaluator = Evaluator(dict(context, env={
+                    **context["env"], **evaluated_env(step, evaluator),
+                }))
+                bound = 3 if given["unit"] == "references" else 34 if lane == "full" else 14
+                assert interpolate(step["timeout-minutes"], step_evaluator) == bound * (2 if daily else 1)
+                if given["unit"] == "references":
+                    assert interpolate(step["continue-on-error"], step_evaluator) == (not daily)
+                if interpolate(given.get("daily-compare", False), step_evaluator) is True:
+                    labels.extend(interpolate(given["daily-targets"], step_evaluator).split())
+        registrations.append(sorted(labels))
+    # Each leg receives the unit-wide registration and compares only its requested labels.
+    assert registrations and all(labels == registrations[0] for labels in registrations)
+    return registrations[0]
 
 expected = sorted(f"//packages/dispatch:e2e_{lane}_shard_{n}"
                   for lane in ("full", "pull_request", "references") for n in range(1, 7))
