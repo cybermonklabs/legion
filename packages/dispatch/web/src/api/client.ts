@@ -23,7 +23,6 @@ import {
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
-  readGitHubSnippetMetadata,
   retryNoRoute,
   type Sleep,
   sleep,
@@ -37,6 +36,7 @@ import {
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
+  readGitHubSnippetMetadata,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 

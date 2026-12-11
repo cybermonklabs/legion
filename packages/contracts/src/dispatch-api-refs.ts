@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { GitHubSnippetAnswer } from "./dispatch-api.generated";
-import type { GitHubSnippetMetadata } from "./dispatch-api-constants";
 import { ActorOriginSchema, ActorSchema } from "./dispatch-api-core";
+import type { GitHubSnippetMetadata } from "./dispatch-api-limits";
 
 /** The typed client's snippet read. Only `snippet` is wire JSON. Metadata is read from the
  * response headers and request start. Null metadata supplies no reusable authority. */

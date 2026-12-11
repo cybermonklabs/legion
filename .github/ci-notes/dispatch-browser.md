@@ -366,7 +366,7 @@ those jobs, given the first read's outcome; it stands in a script so the workflo
 under its byte limit (.github/ci-notes/README.md).
 The shard job writes the three steps once, under the YAML anchors `&dashboard_download`,
 `&dashboard_download_again` and `&dashboard_place`, and the six other jobs name them by alias, as
-they name `&setup_bazel`; a YAML parser reads each alias as the anchored step, so every job runs
+five of them name `&setup_bazel`; a YAML parser reads each alias as the anchored step, so every job runs
 the same three steps, and the file keeps the bytes of six copies under the same limit.
 
 The first read uses `actions/download-artifact` and has a two-minute limit. In

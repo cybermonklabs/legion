@@ -3,7 +3,7 @@ import {
   GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   readGitHubSnippetMetadata,
-} from "@legion/contracts/dispatch-api-constants";
+} from "@legion/contracts/dispatch-api-limits";
 
 import { createApiClient } from "./client";
 

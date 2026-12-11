@@ -4,7 +4,8 @@
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
  * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads build and
- * access log markers, live socket settings, timing routes and `DISPATCH_ASKS_HEADER` here. Most
+ * access log markers, live socket settings, timing routes, `DISPATCH_ASKS_HEADER` and the GitHub
+ * snippet headers with their reader, `readGitHubSnippetMetadata`, here. Most
  * other constants the dashboard reads are in `dispatch-api-constants.ts`. This module builds no
  * schema either: it
  * imports only types, the ones it derives from that module's constants. The dashboard takes a
@@ -19,6 +20,53 @@ import type {
   IDEMPOTENCY_KEY_COMMITTED,
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
+
+/** Response header on both GitHub snippet API versions when the answer contains lines.
+ * It holds the numeric GitHub repository id as a decimal string. */
+export const GITHUB_SNIPPET_REPOSITORY_ID_HEADER = "X-Dispatch-Snippet-Repository-ID";
+
+/** Response header on both GitHub snippet API versions when the answer contains lines.
+ * It holds remaining authority in whole milliseconds, rounded down, not a fresh lifetime.
+ * The browser measures this interval from request start. Cache hits do not restart it.
+ * Both versions send Cache-Control: private, no-store and keep the existing snippet JSON. */
+export const GITHUB_SNIPPET_VALIDITY_MS_HEADER = "X-Dispatch-Snippet-Validity-Ms";
+
+/** Authority received with a snippet. The deadline is request start plus the remaining interval,
+ * not response arrival plus that interval. It never changes on a browser cache hit. */
+export interface GitHubSnippetMetadata {
+  readonly repositoryId: string;
+  readonly deadline: number;
+}
+
+/** Read both headers after the body arrives. Missing, malformed, unsafe or spent values grant
+ * no reusable authority. `startedAt` and `now` use the same millisecond clock. */
+export function readGitHubSnippetMetadata(
+  headers: Pick<Headers, "get">,
+  startedAt: number,
+  now: number = Date.now()
+): GitHubSnippetMetadata | null {
+  const repositoryId = headers.get(GITHUB_SNIPPET_REPOSITORY_ID_HEADER);
+  const validity = headers.get(GITHUB_SNIPPET_VALIDITY_MS_HEADER);
+  if (
+    repositoryId === null ||
+    !/^[1-9][0-9]*$/.test(repositoryId) ||
+    validity === null ||
+    !/^[0-9]+$/.test(validity)
+  )
+    return null;
+  const milliseconds = Number(validity);
+  const deadline = startedAt + milliseconds;
+  if (
+    !Number.isSafeInteger(milliseconds) ||
+    milliseconds <= 0 ||
+    !Number.isSafeInteger(startedAt) ||
+    !Number.isSafeInteger(deadline) ||
+    !Number.isFinite(now) ||
+    now >= deadline
+  )
+    return null;
+  return { repositoryId, deadline };
+}
 
 /** Request header a dashboard press sends with value `1` to ask for a timing ID. */
 export const DISPATCH_TIMING_HEADER = "Dispatch-Timing";
