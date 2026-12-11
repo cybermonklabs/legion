@@ -107,7 +107,7 @@ Beside the Bazel step, the job holds about 2 minutes for setup, the second Postg
 
 `envoy-go/production` runs `//packages/envoy:production_tests`, one target containing the untagged `go test -json` of the production test names.
 Keeping those packages in one target makes every selected run include every name, even when only one package's source changed.
-The names cover setting refusals, the production process's hook-path 404s on this job's Postgres, the hook-free route table and public documents, refusal of the test-model header without calling a model, keyed writes, configured settings, document rollback and compaction, staged-element refusal, the counts loop and the session registry on in-process NATS.
+The names cover setting refusals, the production process's hook-path 404s on this job's Postgres, the hook-free route table and public documents, refusal of the test-model header without calling a model, keyed writes, configured settings, document rollback and compaction, the document service's empty commit hook state, staged-element refusal, the counts loop and the session registry on in-process NATS.
 The ordinary test units compile the packages with `testhooks`, so they cannot exercise those `!testhooks` bodies.
 
 The following step reads this target's `test.log` from the `bazel-test/envoy-go-production-1/testlogs` directory the action keeps beside its BEP file.

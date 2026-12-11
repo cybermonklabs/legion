@@ -250,6 +250,7 @@ go_test(
         "pod_grace_period_test.go",
         "pod_startup_probe_test.go",
         "port_refusal_test.go",
+        "production_check_counters_hooks_test.go",
         "production_check_counters_test.go",
         "proxy_port_test.go",
         "publish_in_process_reconnect_test.go",
