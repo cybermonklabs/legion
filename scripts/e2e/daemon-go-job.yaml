@@ -1,0 +1,95 @@
+# default-image: ghcr.io/cybermonklabs/legion-worker@sha256:c040f32384bcac221423e42e6848ab6bacd50a9657313fc0bcb401fa6ca0cf21
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: daemon-go-
+  namespace: ${NAMESPACE}
+  labels:
+    owner: ${OWNER}
+    project: ${PROJECT}
+    ${LABEL_DOMAIN}/omp-session: ${SESSION}
+  annotations:
+    ${LABEL_DOMAIN}/omp-session-title: ${SESSION_TITLE}
+spec:
+  backoffLimit: 1
+  podReplacementPolicy: Failed
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: ${DEADLINE}
+  podFailurePolicy:
+    rules:
+      - action: Count
+        onPodConditions:
+          - type: DisruptionTarget
+  template:
+    metadata:
+      labels:
+        owner: ${OWNER}
+        project: ${PROJECT}
+        ${LABEL_DOMAIN}/kind: legion-daemon-go
+        ${LABEL_DOMAIN}/omp-session: ${SESSION}
+        ${LABEL_DOMAIN}/cpu-qos: guaranteed
+      annotations:
+        ${LABEL_DOMAIN}/omp-session-title: ${SESSION_TITLE}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      runtimeClassName: gvisor
+      activeDeadlineSeconds: ${DEADLINE}
+      terminationGracePeriodSeconds: 30
+      nodeSelector: ${NODE_SELECTOR}
+      volumes:
+        - name: scratch
+          emptyDir: {sizeLimit: 58Gi}
+      containers:
+        - name: test
+          image: ${IMAGE}
+          env:
+            - {name: HOME, value: /scratch/home}
+            - {name: TMPDIR, value: /scratch/tmp}
+            - {name: GOCACHE, value: /scratch/gocache}
+            - {name: GOMODCACHE, value: /scratch/gomod}
+            - {name: INPUT, value: ${INPUT}}
+            - {name: OUTPUT, value: ${OUTPUT}}
+            - {name: REF, value: ${REF}}
+            - {name: BUNDLE_GENERATION, value: ${BUNDLE_GENERATION}}
+            - {name: BUNDLE_SHA256, value: ${BUNDLE_SHA256}}
+            - {name: PATCH_GENERATION, value: ${PATCH_GENERATION}}
+            - {name: PATCH_SHA256, value: ${PATCH_SHA256}}
+            - {name: TOOLS_GENERATION, value: ${TOOLS_GENERATION}}
+            - {name: TOOLS_SHA256, value: ${TOOLS_SHA256}}
+            - {name: CONFIG, value: ${CONFIG}}
+            - name: JOB_NAME
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
+          volumeMounts:
+            - {name: scratch, mountPath: /scratch}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/tools /scratch/out
+              exec 3>&1
+              exec > >(tee /scratch/out/bootstrap.log) 2>&1
+              log_pid=$!
+              trap 'exec 1>&3 2>&3; wait "$log_pid" || true; gcloud storage cp /scratch/out/bootstrap.log "$OUTPUT/bootstrap.log" >&3 || true' EXIT
+              gcloud storage cp "$INPUT/tools.tar#$TOOLS_GENERATION" /scratch/tools.tar
+              echo "$TOOLS_SHA256  /scratch/tools.tar" | sha256sum --check
+              tar -xf /scratch/tools.tar -C /scratch/tools
+              git clone --no-checkout https://github.com/cybermonklabs/legion /scratch/src
+              cd /scratch/src
+              if [ "$BUNDLE_GENERATION" != none ]; then
+                gcloud storage cp "$INPUT/legion.bundle#$BUNDLE_GENERATION" /scratch/legion.bundle
+                echo "$BUNDLE_SHA256  /scratch/legion.bundle" | sha256sum --check
+                git bundle verify /scratch/legion.bundle
+                git fetch /scratch/legion.bundle $(git bundle list-heads /scratch/legion.bundle | awk '{print "+" $2 ":refs/bundle/" NR}')
+              fi
+              git checkout --detach "$REF"
+              if [ "$PATCH_GENERATION" != none ]; then
+                gcloud storage cp "$INPUT/change.patch#$PATCH_GENERATION" /scratch/change.patch
+                echo "$PATCH_SHA256  /scratch/change.patch" | sha256sum --check
+                git apply /scratch/change.patch
+              fi
+              printf '%s' "$CONFIG" | base64 -d > /scratch/run.json
+              bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
+          resources:
+            requests: {cpu: ${CPU}, memory: ${MEMORY}, ephemeral-storage: 60Gi}
+            limits: {cpu: ${CPU}, memory: ${MEMORY}, ephemeral-storage: 60Gi}
