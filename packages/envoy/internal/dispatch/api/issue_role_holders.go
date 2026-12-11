@@ -323,11 +323,10 @@ func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issu
 	return issueRoleHolders{Issue: set.Issue, Holders: foldRoleHolders(set.Holders)}, found, nil
 }
 
-// readLegacyRoleHolders reads the stored copy of the v1 fold in issue_role_holders, ordered as the
-// v1 response: Legion's roles in workflow order, other roles by name, then session, each compared
-// by bytes. roleHolderSetUnchanged checks this copy so a republication repairs drift while older
-// servers and current authorization/provenance checks still read it. Role-holder responses and
-// previous event folds instead come from the by-session set.
+// readLegacyRoleHolders reads the stored copy of the v1 fold in issue_role_holders, in the order
+// foldRoleHolders gives (compareRoleHolderOrder): Legion's roles in workflow order, other roles by
+// name, then session, each compared by bytes. The orders must agree, because sameRoleHolders
+// compares the two by position.
 func readLegacyRoleHolders(ctx context.Context, q queryer, issueKey string) ([]issueRoleHolderRecord, error) {
 	rows, err := q.Query(ctx, `
 		select role, session, recorded_at

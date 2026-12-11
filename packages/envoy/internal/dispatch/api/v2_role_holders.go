@@ -69,9 +69,11 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 // ensures that a republication repairs drift: the architect status-write exception
 // (owningArchitectSQL) and the daemon_proven probe still read it.
 //
-// Both reads share one REPEATABLE READ read-only transaction. It is rolled back without running
-// a commit hook. The answer comes from the by-session set: its fold for role-holder-set, or the
-// complete set for role-holder-session-set (shape.answer).
+// Both reads run in one REPEATABLE READ read-only transaction, so they answer one snapshot. It is
+// rolled back, never committed: a commit runs the request's BeforeCommit step (store/pool.go),
+// which marks a keyed request's Idempotency-Key and fails in a read-only transaction. The answer
+// comes from the by-session set: its fold for role-holder-set, or the complete set for
+// role-holder-session-set (shape.answer).
 func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})

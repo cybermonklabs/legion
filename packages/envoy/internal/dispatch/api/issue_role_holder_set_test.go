@@ -371,7 +371,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 // A mixed roll can leave a session in the by-session set with no row in the legacy fold: an older
 // writer deletes the fold's winner, and the mirror removes only that session from the new table.
 // Both v2 routes repair the copy when the remaining set is republished. The legacy assertions read
-// SQL directly, since the v1 GET now answers the by-session fold.
+// issue_role_holders by SQL, because the v1 GET answers the by-session fold.
 func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
