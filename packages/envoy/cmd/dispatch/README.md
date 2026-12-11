@@ -212,7 +212,9 @@ The broker's proxy replaces the placeholder with the token, which is bound to th
 The proxy never releases the token to the box.
 It holds the OAuth scope `approve` alone and the project scope `person`, and names a person and a session and no service and no project.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesApproveOnly` set, so Dispatch accepts such a token as its person with the scopes `person` and `approve`, never `p0`, and marks its credential approve-only (`model.Credential.ApproveOnly`).
-Dispatch serves it on the routes its approve list names, the routes whose declaration states `ApproveOnly` (`routeDecl.ApproveOnly`, in each route's file under `internal/dispatch/api`, which `approveList` in `approve_policy.go` reads): every route that needs `approve` less the mint and the change of a personal token (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`), whose token would be an approve credential on the box, and with the answer of an approval request.
+Dispatch serves it on routes whose declarations state `ApproveOnly` (`routeDecl.ApproveOnly` in each route's file under `internal/dispatch/api`).
+`approveList` in `approve_policy.go` reads those declarations, not the `approve` scope alone, and includes approval-request answers.
+Personal-token mint and update (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`) are excluded because they could write an approve credential to the box.
 Each route on the list is an `/api/v1` route.
 On `/api/v2`, the token may call the caller-introspection routes (below) and the successor of each listed route, so the list is written once and the two versions cannot drift.
 A successor that takes several operations by the body's `state` takes the token for the states the list's entries name: `PUT /api/v2/credential-requests/{id}/state` for `approved` and `denied` and not `dismissed`, `PUT /api/v2/asks/{id}/state` for `answered` and not `resolved`, `retracted` or `declined`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` for `kept`.
@@ -2085,7 +2087,10 @@ At its default one replica, `envoy-infra:gcp:Dispatch` does that with a Kubernet
 A deployment that runs more than one replica rolls, so scale it to zero first, as for INFRA-258 above.
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
-A switch is the live view's one-line `/model <value>` or `/effort <value>` message, and a new server sends it with `connected_only` whatever its request says when it is a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy, the shape the session runs as its own turn (`isSessionSwitch`, `api/messages.go`), so a stopped session refuses it and its attempt records `the session is stopped`:
+A switch is the live view's one-line `/model <value>` or `/effort <value>` message.
+It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
+A new server sends that shape with `connected_only`, whatever the request says (`internal/dispatch/api/message_delivery.go`).
+A stopped session refuses it and its attempt records `the session is stopped`:
 stored for a stopped session, the line would change that session's model at an unknown later time.
 Every other message whose body is such a line - an issue message, a mention, a broadcast copy, a BTW, a session's message, one an agent wrote for its person - reaches the session as a card and changes no model, so a new server queues it for a stopped session like any other message.
 A tab opened before the deploy sends the switch without `connected_only`, and a new server holds it to a running session by that rule all the same, so that tab needs no reload for it.
@@ -2210,7 +2215,12 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Twenty-five names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), the merge window reconcile (lease `merge-window-reconcile`, Merge window, above) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above), and the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
+  Leased work includes the sixteen loops above, CI reconcile among them, and CI verify (`ci-verify`), taken only by a pass with a request to answer.
+  Each delivery or Legion state durable has its own take-over lease.
+  The two fills, the boot's one-time parent status fix (`parent-status-fix`, `api.RunParentStatusFixAtBoot`), merge window reconcile (`merge-window-reconcile`) and evaluator (`merge-window`) also take leases.
+  The [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) reserves one connection per leased caller, two more per held durable, and two for the keyword fill's hold.
+  Each caller reserves its connection by name at boot, and `store.LeaseCallers.Complete` refuses startup unless the reservations equal `store.LeasePoolSize`.
+  `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's size and lists its callers.
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
@@ -3332,7 +3342,7 @@ The rule in brief is `internal/dispatch/store/README.md`, beside the migrations 
 
 **A column that holds a credential, or a hash of one, is on the list of columns that the deployment's read-only database login does not read before the release that adds it reaches that deployment's production.**
 A migration that adds such a column names it, in its pull request, to whoever keeps that list, so that it is on the list by then.
-That login reads each table a later migration adds from the moment the table exists, so a column that is not on the list is readable through it from the first deploy of the release that adds it.
+For a new table, that login can select columns outside the exclusion list only after the deployment applies the required grants.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 The numbered versions are the sequence the set grew up with;
@@ -4092,13 +4102,17 @@ Every statement of the two trigger migrations is catalog-only, and `202612031017
 The fill, `store.FillPriorityMembers`, writes the membership of the issues and relations stored before the triggers existed; every process runs it in the background from boot (`api.RunPriorityMembersFill`), with no lease.
 Before its first batch it waits until every write transaction older than `migration_xid` has ended (`pg_snapshot_xmin(pg_current_snapshot())` past it), so a write that began before a trigger existed is visible to it and none is missed.
 That wait counts the write transactions of every database on the Postgres server, not this database's alone, so a long write in another database on the same server holds the fill back until it ends.
-Each batch is one short transaction on the shared pool that takes `priority_members_lock`, then the progress row `for update`, recomputes the next 500 issues above the cursor in key order (`store.PriorityMembersBatch`), moves the cursor and commits; the batch that finds no issue left sets `done`, so two processes share the batches and each stops once `done` reads true.
+Each batch is one short transaction that takes `priority_members_lock`, then the progress row `for update`.
+It recomputes the next 500 issues above the cursor in key order (`store.PriorityMembersBatch`), advances the cursor and commits.
+The batch that finds no issue left sets `done`, so concurrent processes share the batches and stop once `done` reads true.
 It logs `dispatch: the priority_members fill began` with its cursor and batch size, `dispatch: the priority_members fill is filling` every 30 s while it runs, and `dispatch: the priority_members fill finished` with its issues, batches and duration.
 A pass that has to wait for older transactions also logs `dispatch: the priority_members fill is waiting for transactions older than the migration` once, and a pass that finds the record done logs `dispatch: the priority_members fill has nothing to do: every issue stored before this release has its membership` and reads nothing else.
 A failed pass is logged at ERROR and runs again about 30 s later; a progress row that is gone stops it for good.
 
 Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`).
-Until then, and at a cut (`as_of`), they send the walking statements, and the two paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
+Stored membership requires a reader that may read every row of `priority_members`.
+The reads use the walking statements over visible issues and relations before the fill finishes, at a cut (`as_of`), or for any other reader.
+For a reader of every stored membership, the paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
 A process reads the record at its first priorities read, again at most once a second while it reads not done, and keeps a done answer for its life.
 `graphcensus.CensusPriorityMembers` compares the table with the read's own walk (`prioritystore.AdvancesMemberWalk`) in one repeatable-read transaction: it prints `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: priority_members ok` or `census: priority_members REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
@@ -4249,7 +4263,12 @@ It drops `comment_deliveries_state_check` (`0039`) and `message_deliveries_state
 no row can fail a check wider than the one it was written under.
 It adds `message_deliveries.connected_only`, a nullable `text` column with no default whose one other value is `connected_only` (its own check, also `not valid`), set on every attempt of a message whose request asked the listener for a session that is running now:
 attempt 1 records the request's `connected_only`, and every later attempt of the message inherits attempt 1's value.
-No row records the switch rule: every send of a person's own Send or Aside, not one an agent wrote for them, on no issue, no broadcast's copy, whose body is one `/model <value>` or `/effort <value>` line asks it whatever its row holds (`isSessionSwitch`, `deliverMessageResuming`), so a switch an earlier release stored with no flag is held to a running session on its Retry, Use Aside instead or resume too, and every other message, a BTW and an agent's message for its person among them, is queued.
+The switch rule is checked at every send, not stored on a row (`internal/dispatch/api/message_delivery.go`).
+It requires a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
+The entire body must be one `/model <value>` or `/effort <value>` line.
+That shape requests `connected_only` whatever the row holds.
+This includes Retry, Use Aside instead, resume and switches an earlier release stored without the flag.
+Other messages, including BTW and messages an agent wrote for a person, use the stored flag to decide whether a stopped session may queue them.
 The release before this one writes only `pending`, `sent` and `failed` and never names the column, so the two builds run against the widened schema at once.
 Each statement drops or adds a constraint without reading a stored row, and each takes `ACCESS EXCLUSIVE` on its table for its catalog write alone.
 It refuses and rewrites no row.
@@ -5480,7 +5499,8 @@ while a deployment rolls, the old build's connections are still open and still h
 
 ### Giving a project to another owner
 
-Every project has one owner, the full member who changes its access list and whether it is public or private (`projects.owner`).
+Every project has one owner, a full member recorded in `projects.owner`.
+Changing its owner does not change its public or private visibility.
 An operator gives any project to another full member with the database credential alone, with no server running if need be:
 
 ```sh
@@ -5850,7 +5870,8 @@ Such a row, and a row between a party the store refuses, spends none of the 4 ba
 The pass reads the four tables whole and the document nodes through `artifacts`' and `issues`' unique keys: at production's row counts (2,000 issues, 4,000 documents, 8,000 asks and 6,000 messages, a tenth of `dispatch-seed --scale 1`'s) a write pass with nothing to write took 97 to 190 ms and the orphan read 7 to 8 ms, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s, and 30 to 35 ms.
 So each process that holds the lease spends one such pass every 10 minutes while this build serves alone, and one on every tick while a process of another build serves.
 The marking rule versions what a block-index pass and the tick owe: which documents a build marks and which comments its tick writes.
-The code declares it once, `refs.BlockIndexMarkingRule`, which is 1, the first rule this code ships, and raises it whenever what a pass owes changes; `TestTheMarkingRuleNamesTheStatementsItMarksWith` pins a digest of the statements that decide it for each value of the rule, so a change to one of them that keeps the rule fails.
+The code declares it once as `refs.BlockIndexMarkingRule` and raises it whenever what a pass owes changes.
+`TestTheMarkingRuleNamesTheStatementsItMarksWith` compares the deciding statements with the digest recorded for that rule, so an unrecorded change fails.
 Every statement that marks a document writes its build's rule into `store_owed_rule` and keeps the higher of the stored rule and its own where a mark already stands; one that marks only a document holding no mark reads a mark of a lower rule as none and raises it (`TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States`).
 The column is `not null default 1`: the release before this one and the trigger `document_block_versions_owe` insert rows without naming it, so a mark no later rule wrote is rule 1's.
 A pass of rule r lists a document whose mark is of rule r or lower, and one marked by a higher rule only where its `store_version` is null or below its `version`, which is work of its own there; it wins the fence at the version the row stands at only where a mark stands and the same holds; and it clears the mark only where the mark's rule is r or lower, decided in the fence's own statement against the row as it then stands (`TestALowerRulesDrainLeavesAHigherRulesMark`, `TestAHigherRulesPassListsAndClearsALowerRulesMark`, `TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand`).
@@ -6242,18 +6263,20 @@ The same report names, under `not_indexed`, every kind of node neither leg of se
 A kind nothing indexes is named rather than left out, so a reader cannot read it as a kind that is covered with nothing left to embed; it carries no current, lacking or failed count, and it is in no total.
 The report reads counts the writes keep, never the rows it counts, so what one call reads does not grow with the corpus (migration `20261124011834_search_coverage_counts`, `embedqueue`'s `coverageRead`).
 A count is kept for each class, a kind with a model, whether its items are matched (embedded at their current text) and whether they are dead.
-`search_coverage_counts` holds the base, and each write statement on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results` or `handoffs` inserts, through its table's triggers and in its own transaction, one row into `search_coverage_deltas` for each class it moved, never a counter row that every write would update.
+The coverage report reads a folded base and a delta table.
+Count-changing inserts, updates and deletes on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results` or `handoffs` insert delta rows through their tables' triggers, in their own transactions.
+These writes record changed count classes rather than update a shared counter row.
 An issue's class is read from its state row in `search_coverage_issues`, which the triggers refresh when a write changes the issue's title or `created_at`, its primary document, its spec or what its embeddings row says of a vector;
 a queue claim, which moves `next_attempt_at` alone, refreshes nothing.
 The report sums the base and the delta rows not yet folded in one statement, so every number reads one snapshot, and reads each covered kind's oldest lacking age as the first entry of an index:
 for a window kind, of `embeddings_window_unembedded_since` (a row with no vector of its current text) and of `embeddings_window_embedded_since` (a row embedded at its current text, under each model other than the identity's that the kind's counts name, and under none);
 for the issue, of the state rows' two partial indexes.
-The session count is `route_roster`'s one row.
+The session count includes the sessions in `route_roster` that the caller may read.
 It reads at most 100,001 delta rows: with more than 100,000 not yet folded it answers `503 SEARCH_COVERAGE_FOLD_BEHIND` rather than read more.
 
 The counts loop (`embedqueue.RunCounts`) keeps the base.
 The server starts it at every start, with an embedder or with none, since the counts follow every write whatever embeds, and it takes and writes nothing until the server listens, so no start waits for a count.
-Where no fill has ended since the migration (`search_coverage_filled` holds no row), its first run is the fill:
+Where the coverage counts have no completed-fill record, the counts loop's first run is the fill (`embedqueue`'s `countsFilled`):
 the recount over counts that hold nothing yet, which records that it ended in the transaction of its last group's count, so a fill that a stop cuts off leaves the counts not filled and the next start fills again.
 Until a fill ends, the route answers `503 SEARCH_COVERAGE_NOT_FILLED` ("the search coverage counts are not filled yet; try again later").
 A fill that fails, or that runs past its own timeout (`coverageFillTimeout`), is logged at ERROR (`dispatch embedqueue: coverage counts fill failed; it runs again later`) and runs again after a capped exponential backoff with full jitter:
