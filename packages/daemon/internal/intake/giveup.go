@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -197,7 +198,9 @@ type consumerRun struct {
 	dropped      *droppedSettlements
 	// timing is the bounded sample of live consumer handlings. Replays and direct test deliveries
 	// have none, and do not enter that sample.
-	timing *consumerSample
+	timing         *consumerSample
+	metricConsumer metrics.Consumer
+	metricScope    metrics.IntakeScope
 }
 
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with
@@ -462,6 +465,11 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 	}
 	wakeOnGiveUps(ctx, r.spec, []record.IntakeFailure{given})
 	delivered := deliveredCount(metadata)
+	if r.metricConsumer != "" {
+		store.OnCommit(ctx, func() {
+			metrics.From(ctx).IntakeMessage(r.metricConsumer, metrics.IntakeGaveUp, r.metricScope)
+		})
+	}
 	store.OnCommit(ctx, func() { logGiveUp(r.spec.Logger, given, delivered, whole, attributes...) })
 	return nil
 }

@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -916,7 +917,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		}
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade,
-			dropped: dropped, timing: timing}
+			dropped: dropped, timing: timing, metricConsumer: metricConsumer(progress.name, c.spec.Project)}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
 		}
@@ -1158,7 +1159,22 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 // checks settlements whose drop it logged (droppedSettlements).
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
+	delivered := time.Now()
+	if run.metricConsumer == "" && metadata != nil {
+		run.metricConsumer = metricConsumer(metadata.Consumer, spec.Project)
+	}
+	reg := metrics.From(ctx)
+	if run.metricConsumer != "" && metadata != nil {
+		reg.IntakeWait(run.metricConsumer, delivered.Sub(metadata.Timestamp))
+	}
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
+	run.metricScope = decoded.Scope
+	if run.metricConsumer != "" {
+		reg.IntakeMessage(run.metricConsumer, metrics.IntakeDelivered, run.metricScope)
+		if metadata != nil && metadata.NumDelivered >= 2 {
+			reg.IntakeMessage(run.metricConsumer, metrics.IntakeRedelivered, run.metricScope)
+		}
+	}
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
@@ -1206,6 +1222,9 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// type the daemon does not read. It is also how a message the GitHub consumer's filter
 	// no longer takes ends its open failure: it is delivered again and decodes to no fact.
 	if decoded.Fact == nil {
+		if run.metricConsumer != "" {
+			reg.IntakeMessage(run.metricConsumer, metrics.IntakeFiltered, run.metricScope)
+		}
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
 	}
 	if metadata != nil && metadata.NumDelivered >= 2 {
@@ -1228,6 +1247,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	}
 	timing := run.timing.take()
 	work = withFactTiming(work, timing)
+	work = withDelivered(work, delivered)
 	started := time.Now()
 	outcome := handleMessage(work, log, run.position(metadata, mayHaveFailed), spec, run.pool, decoded, handlers, run.dropped)
 	timing.mark(returnedStage)
@@ -1261,6 +1281,9 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 			logMessage(spec.Logger, slog.LevelWarn, "an intake handler outran its limit and was cut", message,
 				"consumer", consumerOf(metadata), "event_id", decoded.EventID, "fact", fmt.Sprintf("%T", decoded.Fact), "limit", spec.HandlerLimit)
 		}
+	}
+	if run.metricConsumer != "" && (outcome.kind == outcomeApplied || outcome.kind == outcomeDuplicate) {
+		reg.IntakeMessage(run.metricConsumer, metrics.IntakeApplied, run.metricScope)
 	}
 
 	switch outcome.kind {

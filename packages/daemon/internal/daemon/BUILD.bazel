@@ -472,6 +472,7 @@ go_test(
         "instructions_test.go",
         "intake_notice_test.go",
         "intake_routes_test.go",
+        "intake_sampler_test.go",
         "intakelimit_test.go",
         "issue_branch_refusal_test.go",
         "issue_branch_test.go",

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -29,6 +30,7 @@ type decodedMessage struct {
 	// EnvelopeID is the raw event_id. Rank cues keep a separate, project-scoped EventID.
 	EnvelopeID string
 	Fact       Fact
+	Scope      metrics.IntakeScope
 	// Unread names each optional field the decoder could not read and took as absent. The consumer
 	// logs it; the message is not poison.
 	Unread []string
@@ -141,7 +143,8 @@ type envoyEnvelope struct {
 // request event is a fact only of a pull request an issue links (decodePullRequest), and a push is
 // a Push only where it moves the head branch of such a pull request to a commit, else a BasePush
 // (decodePush).
-func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
+func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decoded decodedMessage, err error) {
+	defer func() { decoded.Scope = metricScope(subject, project, decoded.Fact) }()
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
 		if rankWatch == nil {
@@ -159,7 +162,6 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 
 	var fact Fact
 	var unread []string
-	var err error
 	var refused *checksRefusal
 	var foreign *foreignHead
 	var issueKey string
