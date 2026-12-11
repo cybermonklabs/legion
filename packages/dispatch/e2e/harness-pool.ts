@@ -321,8 +321,8 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
           sendControl(res, 400, `POST ${pathname} takes no request body.`);
           return;
         }
-        if (toggle[1] === "stop") await control.stop(target);
-        else await control.kill(target);
+        if (toggle[1] === "kill") await control.kill(target);
+        else await control.stop(target);
       } else {
         const parsed = parseStartBody(pathname, body);
         if ("refusal" in parsed) {

@@ -59,13 +59,32 @@ const (
 // history - its lowest version and its head (a prune's checkpoint ceiling while one stands, as
 // headVersion has it) - and every row past $2, the version the room's instance holds every update
 // through, up to that head. The bounds come back on every row, and on a row of their own with no
-// version when there is nothing past $2. Each row carries, from the same snapshot, the JSON array
-// of the [client, clock, length] triples of the guarded ranges that name it, null for none
-// (splitGuardedBlob). The guarded part resolves each of room $1's guarded ranges once, to the
-// smallest retained row at or above its version, as readGuardedCuts does, keeps those whose row is
-// past $2 and groups them by that row, rather than looking ranges up once per stored row as
-// rowMarkersSQL does: a catch-up of a room with no guarded range does no per-row marker work.
+// version when there is nothing past $2. The fifth column, the same on every row, is whether room
+// $1 holds any guarded range in this statement's snapshot. The rows' guarded markers are not
+// joined here, as guardedCatchUpStatement joins them: that join's plan costs every catch-up that
+// runs it, and almost no document holds a guarded range, so readCatchUp reads the markers only
+// for a room whose snapshot reports one.
 const catchUpStatement = `
+	with bounds as (
+		select coalesce(min(version), 0) as low,
+		       coalesce((select ceiling from doc_checkpoints where artifact_id = $1), max(version), 0) as high
+		from doc_updates where artifact_id = $1
+	)
+	select bounds.low, bounds.high, stored.version, stored.update,
+	       exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1) as guarded
+	from bounds
+	left join doc_updates stored
+		on stored.artifact_id = $1 and stored.version > $2 and stored.version <= bounds.high
+	order by stored.version`
+
+// guardedCatchUpStatement is catchUpStatement for a room that holds a guarded range: the same
+// bounds and rows, read in one snapshot of its own, whose fifth column is, from that snapshot, the
+// JSON array of the [client, clock, length] triples of the guarded ranges that name the row, null
+// for none (splitGuardedBlob). The guarded part resolves each of room $1's guarded ranges once, to
+// the smallest retained row at or above its version, as readGuardedCuts does, keeps those whose
+// row is past $2 and groups them by that row, rather than looking ranges up once per stored row as
+// rowMarkersSQL does.
+const guardedCatchUpStatement = `
 	with bounds as (
 		select coalesce(min(version), 0) as low,
 		       coalesce((select ceiling from doc_checkpoints where artifact_id = $1), max(version), 0) as high
@@ -95,22 +114,43 @@ type storedRow struct {
 	markers []byte
 }
 
-// readCatchUp is catchUpStatement through q: the lowest stored version and the head (0 for none),
-// and the rows past through in version order.
+// readCatchUp reads room's stored history past through, through q: the lowest stored version and
+// the head (0 for none), and the rows past through in version order with the markers of the
+// guarded ranges that name each (nil for none). It runs catchUpStatement, and when that snapshot
+// reports a guarded range it discards what it read and runs guardedCatchUpStatement, whose own
+// snapshot gives the bounds, the rows and their markers. Either way the rows and their markers
+// come from one statement's snapshot - one in which room holds no guarded range, or the one that
+// resolved each range against those very rows - so a range stored or deleted between the two
+// reads never pairs the markers of one snapshot with the rows of another. The first result is
+// closed before the second statement runs, for q can be a transaction on one connection.
 func readCatchUp(ctx context.Context, q store.Queryer, room string, through int64) (low, high int64, rows []storedRow, err error) {
-	result, err := q.Query(ctx, catchUpStatement, room, through)
+	var guarded bool
+	low, high, rows, err = queryCatchUp(ctx, q, catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+	if err != nil || !guarded {
+		return low, high, rows, err
+	}
+	return queryCatchUp(ctx, q, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers })
+}
+
+// queryCatchUp runs statement, catchUpStatement or guardedCatchUpStatement, through q and reads
+// its rows, closing the result before it returns: the bounds every row carries, and each row that
+// carries a stored version. fifth gives where a row's fifth column, the one the two statements
+// differ in, is scanned.
+func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, through int64, fifth func(*storedRow) any) (low, high int64, rows []storedRow, err error) {
+	result, err := q.Query(ctx, statement, room, through)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 	}
 	defer result.Close()
 	for result.Next() {
 		var version *int64
-		var update, markers []byte
-		if err := result.Scan(&low, &high, &version, &update, &markers); err != nil {
+		var row storedRow
+		if err := result.Scan(&low, &high, &version, &row.update, fifth(&row)); err != nil {
 			return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 		}
 		if version != nil {
-			rows = append(rows, storedRow{version: *version, update: update, markers: markers})
+			row.version = *version
+			rows = append(rows, row)
 		}
 	}
 	if err := result.Err(); err != nil {
@@ -120,7 +160,7 @@ func readCatchUp(ctx context.Context, q store.Queryer, room string, through int6
 }
 
 // catchUpRoom brings live, room's resident instance, up to the stored head: it reads the stored
-// rows past the instance's cursor through q (catchUpStatement, one snapshot), skips the ones the
+// rows past the instance's cursor through q (readCatchUp, one snapshot), skips the ones the
 // instance already holds - its own browsers' appends and published live writes made while it was
 // behind (roomCursor.above) - and applies the rest as one batch, the way publishLiveUpdate applies
 // a committed write: a Yjs transaction tagged remoteUpdateOrigin, under a suppression slot so the

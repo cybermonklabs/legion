@@ -193,8 +193,8 @@ export class Supervisor {
     return this.#unexpectedExit.promise;
   }
 
-  /** Takes `child` off the supervisor's live list and marks its exit as expected, so
-   *  `firstExit()` does not report it; undefined for a child it does not track. */
+  /** Takes one tracked child off the supervisor's live list and marks its exit as expected, so
+   *  `firstExit()` does not report it. Nothing where the supervisor does not track `child`. */
   #untrack(child: ChildProcess): Tracked | undefined {
     const index = this.#children.findIndex((entry) => entry.child === child);
     if (index === -1) return undefined;
@@ -213,15 +213,19 @@ export class Supervisor {
     return stopGroups([tracked], forceAfterMs);
   }
 
-  /** Kills one tracked child at once: marks its exit as expected so `firstExit()` does not report
-   *  it, removes it from the supervisor's live list and sends SIGKILL to its process group with no
-   *  SIGTERM before it, so the process ends as a crash or an out-of-memory kill ends it, with no
-   *  drain of what it holds, and resolves once the leader has exited. */
+  /** Marks one tracked child's exit as expected, kills its exact process group with SIGKILL
+   *  without a graceful drain, removes it from tracking, and waits for its leader to exit. */
   async killOne(child: ChildProcess): Promise<void> {
     const tracked = this.#untrack(child);
     if (tracked === undefined) return;
-    signalGroups([tracked], "SIGKILL");
-    await Promise.allSettled([tracked.exited]);
+    if (child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    }
+    await tracked.exited;
   }
 
   /** Aborts `signal`, sends SIGTERM to every process group started and not yet seen to stop,
@@ -252,8 +256,8 @@ export interface WatchedOutput {
 
 /** Copies `running`'s output to the file `log` or, unset, this process's stderr, and to the file
  *  `copy` as well where one is given, and hands each line to `see`, which reads it for what its
- *  caller waits on: a listener's report (e2e/harness-start.ts), natsd's client port and its
- *  readiness (e2e/harness-bus.ts). */
+ *  caller waits on: a listener's report (e2e/harness-start.ts), natsd's client address
+ *  (`<address>:<port>`) and its readiness (e2e/harness-bus.ts). */
 export function watchOutput(
   running: PipedRunning,
   log: string | undefined,
