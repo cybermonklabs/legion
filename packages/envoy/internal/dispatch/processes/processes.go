@@ -158,8 +158,9 @@ type Process struct {
 	// (reference_excerpt_owed) as well as from each of its refs rows. A process of a build before
 	// that migration writes no such row (ExcerptsOwedByRow).
 	ExcerptsOwedByDocument bool
-	// GraphTransactionProtocol is the build's advertised graph protocol. Earlier rows and this
-	// build read 0; only the release with the active graph close advertises 1.
+	// GraphTransactionProtocol is the graph transaction protocol the process's build advertises
+	// (server_processes.graph_transaction_protocol). No build of this tree writes the column, so
+	// every row reads its default, 0.
 	GraphTransactionProtocol int
 }
 

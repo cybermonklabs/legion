@@ -20,7 +20,9 @@ import (
 // is never rewritten or given a transaction association. Every other graph writer must follow the
 // direct-literal open/append/seal/close protocol after foundation. A later migration also cannot
 // hide a writer in executable code, branch around one, compute a protocol argument, modify the
-// marker helper or its schema, or read or write the migration file setting elsewhere.
+// marker helper or its schema, read or write the migration file setting elsewhere, or create a
+// view that reads a graph or protocol table or a table that inherits one, through which a write
+// would reach that table under a name the reader does not match.
 // Above the foundation it protects counter settings, statistics and protocol objects; graph-writing
 // files also forbid transaction controls and exception blocks that could hide rolled-back effects.
 // The reader reads every statement whether or not a database would run it, so it refuses an untaken branch,
@@ -88,7 +90,10 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
 	if !closeFiring(statements[last]) {
 		refuse("last statement must be set constraints graph_transactions_close immediate")
 	}
-	declared := map[string]bool{}
+	// declared holds each (kind, full id) pair the open declares or a lazy lock takes: the heads
+	// the migration holds, H, whose count the close bounds. A pair, not a joined kind/id string,
+	// so that (a, b/c) and (a/b, c) are two heads, as the close reads them.
+	declared := map[graphNodeKey]bool{}
 	documents := map[string]string{}
 	opened, tuples := false, 0
 	for i, s := range statements {
@@ -128,7 +133,7 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
 					if d, has := graphDocument(kind, id); has && documents[d] == "" {
 						refuse("declared %s/%s lacks its derived document %s", kind, id, d)
 					}
-					declared[kind+"/"+id] = true
+					declared[graphNodeKey{kind, id}] = true
 				}
 			case graphTxLockNodes:
 				if !opened {
@@ -140,7 +145,7 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
 					if !has || documents[d] != "exclusive" {
 						refuse("lazy node %s/%s is not in a held exclusive document", kind, id)
 					}
-					declared[kind+"/"+id] = true
+					declared[graphNodeKey{kind, id}] = true
 				}
 			case graphTxAppendTuples:
 				if !opened {
@@ -148,7 +153,7 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
 				}
 				tuples += len(a.fromIDs)
 				for j, id := range a.fromIDs {
-					if !declared[a.fromKinds[j]+"/"+id] {
+					if !declared[graphNodeKey{a.fromKinds[j], id}] {
 						refuse("tuple from-end %s/%s was neither declared nor locked", a.fromKinds[j], id)
 					}
 					if a.kinds[j] == "copied_from" && a.toKinds[j] == "ask" {
@@ -181,7 +186,7 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
 		}
 		for _, key := range keys {
 			if !declared[key] {
-				refuse("graph_nodes write of %s was neither declared nor locked", key)
+				refuse("graph_nodes write of %s/%s was neither declared nor locked", key.kind, key.id)
 			}
 		}
 	}
@@ -191,14 +196,14 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
 	if tuples > graphRowBound {
 		refuse("migration appends %d tuples, above %d", tuples, graphRowBound)
 	}
-	closed := closeRows(statements)
-	for _, table := range slices.Sorted(maps.Keys(closed)) {
-		if closed[table] > graphRowBound {
-			refuse("the close firing writes %d rows of %s, above %d", closed[table], table, graphRowBound)
-		}
+	if len(declared) > graphRowBound {
+		refuse("migration holds %d distinct node heads, above %d", len(declared), graphRowBound)
 	}
 	return refusals
 }
+
+// graphNodeKey is a node's primary key, its kind and its full id, as graph_node_heads keys a head.
+type graphNodeKey struct{ kind, id string }
 
 // graphDocument derives document identity from a full node address, before the first '#'.
 func graphDocument(kind, id string) (string, bool) {
@@ -475,6 +480,53 @@ func graphRawWriteTable(m protoreflect.Message) string {
 	return ""
 }
 
+// graphViewTable names the first graph or protocol table (graphTable) that m, a CREATE VIEW, reads
+// in its query, and "" for any other node. PostgreSQL writes through a view that reads one table
+// to that table, so a statement that writes the view under its own name writes the graph table,
+// and the reader, which matches a write by its target's name, would not count the file as
+// graph-writing. A later file is refused for the view itself, whether or not a statement, a DO
+// branch or a function body then writes through it.
+func graphViewTable(m protoreflect.Message) string {
+	view, ok := m.Interface().(*pg_query.ViewStmt)
+	if !ok {
+		return ""
+	}
+	_, query, ok := nodeOf(view.GetQuery())
+	if !ok {
+		return ""
+	}
+	table := ""
+	walk(query, func(read protoreflect.Message) {
+		if relation, ok := read.Interface().(*pg_query.RangeVar); ok && table == "" && graphTable(relation.GetRelname()) {
+			table = relation.GetRelname()
+		}
+	})
+	return table
+}
+
+// graphParentTable names the graph or protocol table (graphTable) that m makes the parent of
+// another table, and "" for any other node: a parent in a CREATE TABLE's INHERITS or PARTITION OF
+// list, a CREATE FOREIGN TABLE's among them, or the parent of an ALTER TABLE … INHERIT. A row
+// written to the child is a row its parent's readers read, under a name the reader does not match,
+// so a later file is refused for the link itself, as for a view (graphViewTable).
+func graphParentTable(m protoreflect.Message) string {
+	switch n := m.Interface().(type) {
+	case *pg_query.CreateStmt:
+		for _, parent := range n.GetInhRelations() {
+			if name := parent.GetRangeVar().GetRelname(); graphTable(name) {
+				return name
+			}
+		}
+	case *pg_query.AlterTableCmd:
+		if n.GetSubtype() == pg_query.AlterTableType_AT_AddInherit {
+			if name := n.GetDef().GetRangeVar().GetRelname(); graphTable(name) {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
 type graphSafetyScope struct {
 	afterFoundation bool
 	graphWriting    bool
@@ -514,7 +566,9 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 		if len(m.GetUnknown()) > 0 {
 			refuse("parse tree has an unreadable field")
 		}
-		if _, isString := m.Interface().(*pg_query.String); !isString {
+		// Every message's own string fields, a String's sval among them, so each name is
+		// compared in one place; a part of a graph_tx_migration_file() call's name is skipped.
+		if helper, isString := m.Interface().(*pg_query.String); !isString || !allowedHelper[helper] {
 			m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
 				if field.Kind() == protoreflect.StringKind && !field.IsList() {
 					if value.String() == graphTxMigrationFile {
@@ -539,29 +593,28 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 					refuse("S4: raw graph/protocol DML is forbidden: " + table)
 				}
 			}
+			if table := graphViewTable(m); table != "" {
+				refuse("a view that reads graph/protocol table " + table + " routes a write past the reader")
+			}
+			if table := graphParentTable(m); table != "" {
+				refuse("an inheritance child of graph/protocol table " + table + " routes a write past the reader")
+			}
 		}
 		switch n := m.Interface().(type) {
 		case *pg_query.TransactionStmt:
 			if scope.graphWriting {
 				refuse("S1: graph-writing migration contains transaction or savepoint control")
 			}
-		case *pg_query.String:
-			if n.GetSval() == graphTxMigrationFile && !allowedHelper[n] {
-				refuse("graph_tx_migration_file may be named only as a function call")
-			}
-			if !marker && strings.EqualFold(n.GetSval(), migrationFileSetting) {
-				refuse("migration file setting is read or written outside its first-statement marker")
-			}
 		case *pg_query.VariableSetStmt:
 			if scope.afterFoundation && (strings.EqualFold(n.GetName(), "track_counts") || n.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL) {
 				refuse("S2: track_counts may not be changed or reset")
 			}
-			if strings.EqualFold(n.GetName(), migrationFileSetting) || n.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL {
-				refuse("SET or RESET may not change the migration file setting")
+			if n.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL {
+				refuse("RESET ALL may not reset the migration file setting")
 			}
 		case *pg_query.VariableShowStmt:
-			if strings.EqualFold(n.GetName(), migrationFileSetting) || strings.EqualFold(n.GetName(), "all") {
-				refuse("SHOW may not read the migration file setting")
+			if strings.EqualFold(n.GetName(), "all") {
+				refuse("SHOW ALL may not read the migration file setting")
 			}
 		case *pg_query.FuncCall:
 			parts := names(n.GetFuncname())
@@ -580,8 +633,6 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 				setting, literal := bareString(n.GetArgs()[0])
 				if !literal {
 					refuse(function + " computes a setting name")
-				} else if strings.EqualFold(setting, migrationFileSetting) && !marker {
-					refuse(function + " names the migration file setting outside its marker")
 				}
 				if scope.afterFoundation && literal && function == "set_config" && strings.EqualFold(setting, "track_counts") {
 					refuse("S2: track_counts may not be changed by set_config")
@@ -831,9 +882,9 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 }
 
 // graphNodeWriteKeys reads the bounded literal INSERT and primary-key UPDATE forms of a graph_nodes
-// write. Every other graph/protocol write is refused, even when an empty database would execute
-// none.
-func graphNodeWriteKeys(s sqlStatement) ([]string, string) {
+// write as the node keys it writes. Every other graph/protocol write is refused, even when an
+// empty database would execute none.
+func graphNodeWriteKeys(s sqlStatement) ([]graphNodeKey, string) {
 	var rows [][]*pg_query.Node
 	var columns []string
 	switch s.node {
@@ -888,7 +939,7 @@ func graphNodeWriteKeys(s sqlStatement) ([]string, string) {
 	if kindColumn < 0 || idColumn < 0 {
 		return nil, "graph_nodes write must name kind and id"
 	}
-	var keys []string
+	var keys []graphNodeKey
 	for _, row := range rows {
 		if len(row) != len(columns) {
 			return nil, "graph_nodes literal row has the wrong column count"
@@ -903,13 +954,13 @@ func graphNodeWriteKeys(s sqlStatement) ([]string, string) {
 		if !kindOK || !idOK {
 			return nil, "graph_nodes kind and id must be string constants"
 		}
-		keys = append(keys, kind+"/"+id)
+		keys = append(keys, graphNodeKey{kind, id})
 	}
 	return keys, ""
 }
 
 func graphLiteral(node *pg_query.Node) bool {
-	if _, ok := constant(node); ok {
+	if constant(node) {
 		return true
 	}
 	if cast := node.GetTypeCast(); cast != nil {

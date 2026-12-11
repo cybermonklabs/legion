@@ -5566,9 +5566,10 @@ The standard guardrails hold each migration instead:
 
 - Graph-writing migrations also have a static CI test, `TestEveryGraphWritingMigrationOpensAndSealsItsTransaction`.
   Its graph-specific reader uses the surviving PostgreSQL parser to inspect every embedded migration, including untaken branches, for direct literal open/append/seal calls, bounded node writes, migration-file authority and protected helpers.
-  This is not a pre-deploy census or a catalog-exemption reader; no boot or deployment caller runs it.
+  Only that CI test calls the reader; no boot or deployment path runs it.
   `internal/dispatch/store/README.md` gives the required SQL form.
   `TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks` independently observes every embedded migration through `Store.MigrateSet`, before transactional commit, and compares its locks with an operation/table matrix in both directions.
+  A migration with no row in that matrix fails the store's tests before any migration runs; the store README ("A later migration's matrix row") says how to write one.
   Concurrent index builds use their actual catalog target at `ddl_command_end`, and concurrent drops use their granted locks at `sql_drop`.
   The observer's identity assertion compares the recorded service with the filename supplied by the runner, not just with the migration's own marker.
 

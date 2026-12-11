@@ -55,6 +55,55 @@ var graphFixtureExpectations = map[string]struct {
 	"20261211190002_document_free.up.sql": {operations: []string{"open", "nodes", "append", "seal", "close"}, declaredDocuments: 0},
 }
 
+// graphLaterMigrationRows holds the literal row of every embedded migration after the frozen
+// historical.jsonl, each read from its file's SQL, never from what the observer saw. README.md,
+// "A later migration's matrix row", says how to fill each field of the next one.
+var graphLaterMigrationRows = []graphMigrationExpectation{
+	// The foundation creates only new side objects: none of these tables exists before it.
+	{
+		Name:     graphProtocolFoundationFile,
+		Mode:     "transactional",
+		Allowed:  []string{"graph_head_state", "graph_relation_heads", "graph_transaction_events", "graph_transactions"},
+		Required: []string{"graph_head_state", "graph_relation_heads", "graph_transaction_events", "graph_transactions"},
+		First:    []string{"graph_relation_heads", "graph_transaction_events", "graph_transactions"},
+	},
+	// alter table … add column and create trigger … on each table: touches the first lock takes.
+	{
+		Name:     graphProtocolArrivalsFile,
+		Mode:     "transactional",
+		Allowed:  []string{"dashboard_builds", "server_processes"},
+		Required: []string{"dashboard_builds", "server_processes"},
+		First:    []string{"dashboard_builds", "server_processes"},
+	},
+	// Its first line is the non-transactional marker, and its one statement is create index
+	// concurrently … on check_results: the build's table is its target, and no first lock is taken.
+	{
+		Name:     "20261210232943_check_results_id_text.up.sql",
+		Mode:     "nontransactional",
+		Allowed:  []string{"check_results"},
+		Required: []string{"check_results"},
+		Target:   "check_results",
+	},
+	// create table refs_result_forms_owed, then create index … on refs_result_forms_owed: the
+	// index's table is the one touch, a table this file creates.
+	{
+		Name:     "20261211023000_refs_result_forms_owed.up.sql",
+		Mode:     "transactional",
+		Allowed:  []string{"refs_result_forms_owed"},
+		Required: []string{"refs_result_forms_owed"},
+		First:    []string{"refs_result_forms_owed"},
+	},
+	// create trigger refs_forms_owed_result_relay after delete on refs_forms_owed. The insert into
+	// refs_result_forms_owed is in the body of the function it creates, which this file never runs.
+	{
+		Name:     "20261211023100_refs_forms_result_relay_trigger.up.sql",
+		Mode:     "transactional",
+		Allowed:  []string{"refs_forms_owed"},
+		Required: []string{"refs_forms_owed"},
+		First:    []string{"refs_forms_owed"},
+	},
+}
+
 func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) {
 	text, err := graphObserverMatrixFiles.ReadFile("testdata/graph_observer/historical.jsonl")
 	if err != nil {
@@ -84,20 +133,11 @@ func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) 
 	row.SourceSHA256 = "ac3a60ae36fcd6f122e3ffad619b8fd5b63d2b6d8586e32a80f68398d03c66c7"
 	matrix[dashboardBuildsLastLiveFile] = row
 
-	// The foundation creates only new side objects. None existed in schemaTables before it.
-	matrix[graphProtocolFoundationFile] = graphMigrationExpectation{
-		Name:     graphProtocolFoundationFile,
-		Mode:     "transactional",
-		Allowed:  []string{"graph_head_state", "graph_relation_heads", "graph_transaction_events", "graph_transactions"},
-		Required: []string{"graph_head_state", "graph_relation_heads", "graph_transaction_events", "graph_transactions"},
-		First:    []string{"graph_relation_heads", "graph_transaction_events", "graph_transactions"},
-	}
-	matrix[graphProtocolArrivalsFile] = graphMigrationExpectation{
-		Name:     graphProtocolArrivalsFile,
-		Mode:     "transactional",
-		Allowed:  []string{"dashboard_builds", "server_processes"},
-		Required: []string{"dashboard_builds", "server_processes"},
-		First:    []string{"dashboard_builds", "server_processes"},
+	for _, row := range graphLaterMigrationRows {
+		if _, duplicate := matrix[row.Name]; duplicate || row.Name == "" {
+			return nil, fmt.Errorf("duplicate or unnamed independent migration matrix row %q", row.Name)
+		}
+		matrix[row.Name] = row
 	}
 	for file, fixture := range graphFixtureExpectations {
 		matrix[file] = graphMigrationExpectation{
@@ -121,7 +161,9 @@ func graphMatrixInventory(set fs.FS, matrix map[string]graphMigrationExpectation
 		}
 		row, ok := matrix[entry.Name()]
 		if !ok {
-			return fmt.Errorf("migrations/%s has no independent matrix row", entry.Name())
+			return fmt.Errorf("migrations/%s has no independent matrix row: add one to graphLaterMigrationRows in internal/dispatch/store/graph_migration_matrix_test.go, "+
+				"read from the file's SQL, of the form {Name: %q, Mode: \"transactional\" or \"nontransactional\", Allowed: []string{…}, Required: []string{…}, First: []string{…}, Target: \"<index table of a non-transactional file>\"}; "+
+				"internal/dispatch/store/README.md, \"A later migration's matrix row\", says how to fill each field", entry.Name(), entry.Name())
 		}
 		if row.Unresolved != "" {
 			return fmt.Errorf("migrations/%s has unresolved independent expectations: %s", entry.Name(), row.Unresolved)
@@ -170,8 +212,16 @@ func TestGraphMigrationExpectationInventory(t *testing.T) {
 			t.Errorf("%s changed from the frozen expectation source; review and replace its literal row", migration.Name)
 		}
 	}
+	// The refusal tells the next author what to write: the file that holds the rows, a row's
+	// form with this migration's name, and the README section that says how to fill it.
 	delete(matrix, "20261211190001_zero.up.sql")
-	if err := graphMatrixInventory(set, matrix); err == nil || !strings.Contains(err.Error(), "20261211190001_zero.up.sql has no independent matrix row") {
+	err = graphMatrixInventory(set, matrix)
+	if err == nil || !strings.Contains(err.Error(), "20261211190001_zero.up.sql has no independent matrix row") {
 		t.Fatalf("missing-matrix control=%v", err)
+	}
+	for _, want := range []string{"internal/dispatch/store/graph_migration_matrix_test.go", `{Name: "20261211190001_zero.up.sql", Mode:`, `"A later migration's matrix row"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing-matrix refusal %q does not name %s", err, want)
+		}
 	}
 }

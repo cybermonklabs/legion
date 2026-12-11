@@ -115,8 +115,8 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 				}
 				t.Logf("runner applied %s while reader pid=%d and writer pid=%d remained in their transactions", file, readerConn.PgConn().PID(), writerConn.PgConn().PID())
 			}
-			// No pre-deploy census remains. The real runner's ALTER control must still queue
-			// for ACCESS EXCLUSIVE behind the open graph transactions and fail within the bound.
+			// The real runner's ALTER control must queue for ACCESS EXCLUSIVE behind the open
+			// graph transactions and fail within the bound.
 			probe := pgmigrate.Migration{Version: 20261211193000, Name: "20261211193000_graph_lock_probe.up.sql", SQL: `alter table graph_tuples add column probe bigint`}
 			probeSet := fstest.MapFS{"migrations/" + probe.Name: &fstest.MapFile{Data: []byte(probe.SQL)}}
 			done := make(chan error, 1)

@@ -209,7 +209,7 @@ func TestTheRunnerRefusesAMigrationNodeWithoutItsDocument(t *testing.T) {
 
 // Read the actual trigger definition, installed function body and function settings. The control
 // removes the seal check in this database only: an early firing then passes and the comparison
-// must name the changed body. There is no pre-deploy trigger registry.
+// must name the changed body.
 func TestTheReviewedCloseIsTheInstalledInertBody(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -386,8 +386,9 @@ func TestGraphArrivalFunctionBoundsMatchBoot(t *testing.T) {
 // Read the enabled BEFORE INSERT row triggers in their real firing order on both tables,
 // identifying the arrival functions by OID rather than trusting a trigger's name. The first
 // graph arrival must follow the owner arrival, including if another trigger calls the same graph
-// arrival function under an earlier name. The control restores the former graph trigger names
-// in this database only; the same assertion must then name both reversed orders.
+// arrival function under an earlier name. The control renames both graph triggers, in this database
+// only, so that each sorts before its owner trigger; the same assertion must then name both
+// reversed orders.
 func TestGraphArrivalTriggersFireAfterTheOwnerArrival(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

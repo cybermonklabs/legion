@@ -2,7 +2,6 @@ package processes
 
 import (
 	"context"
-	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -20,11 +19,8 @@ func TestLiveReadsTheGraphProtocolAndEarlierRowsReadZero(t *testing.T) {
 	}
 	read := func(want int) {
 		t.Helper()
-		// The field is read by reflection, so against a Process without it this test compiles
-		// and fails here, saying that Live's record does not carry the protocol.
-		field := reflect.ValueOf(liveProcess(t, db, id)).FieldByName("GraphTransactionProtocol")
-		if !field.IsValid() || field.Kind() != reflect.Int || int(field.Int()) != want {
-			t.Fatalf("Live must read graph protocol %d (field=%v)", want, field)
+		if got := liveProcess(t, db, id).GraphTransactionProtocol; got != want {
+			t.Fatalf("Live read graph protocol %d; want %d", got, want)
 		}
 	}
 	read(0)

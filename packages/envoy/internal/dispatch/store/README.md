@@ -77,13 +77,14 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 Migration `20261210183000_graph_transaction_protocol` creates graph identity, gate, head, horizon and epoch side tables and the final-signature open, lock, append and seal functions.
 No column, index, constraint, trigger or foreign key is added to `graph_nodes` or `graph_tuples`.
 The close is deliberately inert: it checks the commit seal, top-level identity and migration effect record, takes the required publication-table locks, and publishes nothing.
-Existing production writers still open no graph identity and advertise graph protocol 0.
+No server code of this tree opens a graph identity, and no build of this tree writes either protocol column below, so every process and dashboard build advertises graph protocol 0.
 Migration `20261210183001_graph_transaction_arrivals` adds the two constant-default protocol columns and BEFORE INSERT arrival triggers.
-Earlier dashboard publishes and process registrations, including heartbeat readmission after a lapse, record arrivals; a plain heartbeat does not.
-The registration trigger keeps its five-second gate-wait bound; dashboard publish keeps its existing deadline.
+Every dashboard publish and process registration whose row advertises protocol 0, a heartbeat's readmission after a lapse included, records an arrival; a plain heartbeat does not.
+The registration trigger waits at most five seconds for the gate (its function's `lock_timeout`); the publish trigger sets no bound of its own, and a publish keeps its boot deadline.
+Every current build's publish (`dashboard.Publish`) takes the gate in its insert and holds it until its transaction commits, after its asset write, so a registration or a lapsed readmission that overlaps a publish waits up to five seconds and then fails with 55P03.
 The triggers are `dashboard_builds_z_graph_legacy_arrival` and `server_processes_z_graph_legacy_arrival`.
 Postgres fires them in name order after the corresponding owner-lock arrival triggers, so an arrival waiting for the owner-lock gate holds no graph arrival gate.
-`TestGraphArrivalTriggersFireAfterTheOwnerArrival` reads that order from `pg_trigger` on both tables and checks the former names as a negative control.
+`TestGraphArrivalTriggersFireAfterTheOwnerArrival` reads that order from `pg_trigger` on both tables; its negative control renames both triggers so each sorts before its owner-lock trigger.
 `TestBothArrivalTriggersTakeTheGraphArrivalGate` observes both triggers waiting on the exact two-key advisory lock named by `GraphArrivalGateNamespace` and `GraphArrivalGateKey`, with the registration's five-second refusal and the publish's continuing wait.
 
 The sixteen historical graph-writing files at main `db3dc1a40c24cf7cae401d611683e515de2ca8ad` stay unchanged and unlinked.
@@ -95,8 +96,9 @@ It reads every embedded migration, including untaken branches, through `pgmigrat
 In graph-writing files it refuses transaction/savepoint controls and PL/pgSQL EXCEPTION blocks.
 Every file above the foundation is refused for statistics resets or a write/reset of `track_counts`, including decoded setting names in executable bodies and role/database/system settings.
 The reader also refuses graph-table DDL in graph-writing files, protocol-table DDL in every later file, changes to the close trigger or protocol functions, and raw protocol-table DML, even when it would match no row.
-The exact historical-file inventory and the two foundation exceptions are unchanged.
-It is not deployment admission: no runner, boot, census command or deploy Job calls it.
+In every later file it refuses a view whose query reads a graph or protocol table, and a table made an inheritance child of one (`CREATE TABLE … INHERITS` or `PARTITION OF`, `ALTER TABLE … INHERIT`): a write through either reaches that table under a name the reader does not match, so the file would pass as one that writes no graph table, and an untaken branch's write would pass the observer too.
+Its only exceptions are the sixteen historical files, read as pinned legacy writers, and the foundation's two files, which the test skips.
+Only that CI test calls it: no runner, boot or deployment path does.
 The marker is set by the file itself, never by its Go applier.
 The reader's sole private name constant may only compare decoded SQL setting names; the Go source census refuses using it to construct or execute a setting operation.
 
@@ -133,8 +135,8 @@ Ordinary writers retain their existing identity behavior: a missing identity rai
 The static reader checks each protocol call's literal argument bounds, total appended tuples and distinct `(kind, id)` pairs across the open and lazy locks.
 An empty document list names and locks no `graph_document_gates`.
 `TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks` observes every embedded migration and the three `testdata/graph_migration/` fixtures through `Store.MigrateSet`.
-Its literal per-file expectations are in `testdata/graph_observer/historical.jsonl`, derived from the frozen SQL and pre-removal extractor contract; `sources.txt` and `derivation.txt` retain the input hashes, extraction provenance and output digest.
-The foundation and arrivals migrations and the protocol operations have explicit rows in `graph_migration_matrix_test.go`.
+The rows of the 540 files up to main `db3dc1a40c24cf7cae401d611683e515de2ca8ad` are in `testdata/graph_observer/historical.jsonl`, derived from those files' SQL by the rules `derivation.txt` names; `sources.txt` and `derivation.txt` hold the input hashes, extraction provenance and output digest.
+Every later migration, the foundation and arrivals migrations among them, has a literal row in `graphLaterMigrationRows`, and each protocol operation one in `graphOperationTables`, both in `graph_migration_matrix_test.go` ("A later migration's matrix row" below).
 No test derives expectations from observed locks or invokes an extractor.
 The comparison covers both directions for preexisting ordinary or partitioned tables in `current_schema()`, including non-graph tables and the zero-row update.
 Runner first-lock touches and the version insert are separate additions; other relation locks are logged separately.
@@ -146,13 +148,38 @@ Each path reads and deletes only its own pid's rows; the transactional cleanup h
 The same-backend transactional-index/concurrent-index subcase and its omitted-cleanup control require exact target evidence with no stale target.
 Cleanup drops only the recorder's named triggers, functions, table and schema.
 `TestEveryEmbeddedGraphMigrationIsObserved` independently compares directory names with visits, each once, and has skipped-visit controls.
-`TestGraphMigrationExpectationInventory` refuses a missing file or operation row before execution.
+`TestGraphMigrationExpectationInventory` refuses a missing file or operation row before execution; the refusal of a missing file names it, the file that holds the rows, a row's form and the section below.
 `TestGraphMigrationIdentityMatchesTheRunnersFilename` covers a joint marker/service spoof, a renamed fixture, missing or mismatched markers, and each corrupted version checksum.
 These observations prove the paths that ran, not every branch; the static reader holds the categorical claims.
 `TestDocumentFreeGraphMigrationHasNoGateAndExactEffects` checks the empty-document fixture's nodes, tuples, heads, identity, absence of publication and absence of a document-gate lock in every mode.
 `TestTheReviewedCloseIsTheInstalledInertBody` reads the installed trigger, function body and settings, with a removed-seal-check control.
-There is no catalog-trust exemption or companion-name check: main removed their pre-deploy census consumer, and the loader refuses `.census.sql` files.
 `cmd/dispatch/graph_migration_lock_test.go` is the shared multiprocess harness for later migrations; add their arms there rather than copying the harness.
+
+**A later migration's matrix row.**
+`TestGraphMigrationExpectationInventory`, and every test that runs the observer, refuses an embedded `.up.sql` that has no row, before any migration runs.
+`testdata/graph_observer/historical.jsonl` stays as its receipt records it.
+The row of each later migration is a `graphMigrationExpectation` literal in `graphLaterMigrationRows` in `graph_migration_matrix_test.go`, read from the file's SQL, never from what the observer saw, with a comment that names the statements it rests on.
+A touch below is a table that one of the file's statements names in `alter table`, `create [unique] index [concurrently] … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update`, `delete from`, `insert into`, `lock table` or `references`, read outside comments, string literals and the body of a function the file creates, with a DO block's body read as statements.
+Fill the fields this way:
+
+- `Name`: the file's whole name, `<version>_<name>.up.sql`.
+
+- `Mode`: `"nontransactional"` where the file's first line is `-- pgmigrate:non-transactional`, and `"transactional"` otherwise.
+
+- `Allowed`: every touch, every table a foreign key reaches from a row the file writes, and every table a DO block touches.
+
+- `Required`: every touch of a statement outside a DO block.
+
+- `First`: the tables the runner's first lock takes before a transactional file's statements run (`pgmigrate.FirstLockTables`): every touch but a table the file only inserts into, updates or deletes from, the table of each index it drops or alters, and each table a foreign key of a table it drops references; none for a non-transactional file.
+
+- `Target`: for a non-transactional file, the table its index build or drop is on; empty otherwise.
+
+- `Operations` and `DeclaredDocuments`: for a graph-writing file, the protocol operations it calls, by their names in `graphOperationTables`, and the number of documents its `graph_tx_open` declares; empty otherwise.
+
+- `SourceSHA256` and `Unresolved`: fields of the frozen extraction, which a later row leaves empty.
+
+The observer requires a lock above ACCESS SHARE on each table of `Required`, `First` and the operations that existed before the file, and refuses one on any other table that existed before it, outside `Allowed`.
+So a table the file creates may stay in its row, and the version table, which the observer adds to every transactional row itself, is never named.
 
 **Capture migration accounting evidence from PostgreSQL.**
 The counter and observer tests compare committed capture files unless their named record variable is set.

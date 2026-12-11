@@ -1,6 +1,6 @@
 -- Both columns have constant defaults: earlier rows read 0 without a table rewrite. Earlier
--- processes name their insert/select columns. Every build advertises 0 until the one that
--- installs the active close, which advertises 1. The arrival gate is a new two-key advisory identity
+-- processes name their insert/select columns. No build of this tree writes either column, so every
+-- row reads 0. The arrival gate is a new two-key advisory identity
 -- ("GRPA", 0; store.GraphArrivalGateNamespace and GraphArrivalGateKey), not the owner-lock gate.
 -- No graph table is altered. The preceding migration creates these side tables before any build
 -- can write them.
@@ -9,7 +9,12 @@ alter table public.server_processes add column graph_transaction_protocol intege
 -- squawk-ignore prefer-bigint-over-int -- Protocol selector, not an unbounded row counter.
 alter table public.dashboard_builds add column graph_transaction_protocol integer not null default 0;
 
--- A dashboard publish keeps its own 60-second boot deadline, without a new retry or timeout.
+-- Every current build's dashboard publish (dashboard.Publish) inserts its dashboard_builds row with
+-- graph_transaction_protocol 0, so dashboard_builds_z_graph_legacy_arrival runs this function,
+-- which takes the gate, and the publish holds the gate until its transaction commits, after its
+-- asset write. A registration or lapsed readmission that overlaps it waits up to
+-- graph_legacy_process_arrival's 5 s lock_timeout and then fails with 55P03. The publish's own wait
+-- has no bound here: it keeps its 60-second boot deadline, without a new retry or timeout.
 create function public.graph_legacy_build_arrival() returns trigger language plpgsql as $$
 begin
   perform pg_catalog.pg_advisory_xact_lock(1196576833, 0);
@@ -36,9 +41,9 @@ begin
   return new;
 end $$;
 
--- BEFORE INSERT also fires for INSERT ... ON CONFLICT DO UPDATE: every old publish,
--- registration and lapsed/pruned process's readmission is an arrival. A plain heartbeat UPDATE
--- fires neither trigger. A publication later holds this same arrival gate shared.
+-- BEFORE INSERT also fires for INSERT ... ON CONFLICT DO UPDATE: every publish, registration and
+-- lapsed/pruned process's readmission whose row advertises protocol 0, as every build of this tree
+-- does, is an arrival. A plain heartbeat UPDATE fires neither trigger.
 --
 -- Postgres fires the BEFORE INSERT triggers of a table in the order of their names, and each of
 -- these two must fire after its table's owner lock arrival trigger

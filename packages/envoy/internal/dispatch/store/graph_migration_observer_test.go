@@ -139,16 +139,15 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 	if err := graphObserverInstallRecorder(ctx, db, options.omitIndexTrigger); err != nil {
 		return observed, err
 	}
-	priorBefore, priorRecord, priorNonTransactional := db.beforeMigrationStatement, db.afterMigrationRecord, db.afterNonTransactionalStatement
+	priorBefore, priorAfter, priorRecord := db.beforeMigrationStatement, db.afterMigrationStatement, db.afterMigrationRecord
 	defer func() {
-		db.beforeMigrationStatement, db.afterMigrationRecord, db.afterNonTransactionalStatement = priorBefore, priorRecord, priorNonTransactional
+		db.beforeMigrationStatement, db.afterMigrationStatement, db.afterMigrationRecord = priorBefore, priorAfter, priorRecord
 		_, cleanupErr := db.Pool.Exec(context.WithoutCancel(ctx), graphObserverDropRecorder)
 		err = errors.Join(err, cleanupErr)
 	}()
 	var before map[uint32]string
 	var pre graphObserverCounters
 	var next graphMigrationObservation
-	var current pgmigrate.Migration
 	finish := func(m pgmigrate.Migration) {
 		if m.Name != options.skipVisit {
 			next.visits = observed[m.Name].visits + 1
@@ -156,7 +155,6 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		}
 	}
 	db.beforeMigrationStatement = func(ctx context.Context, m pgmigrate.Migration, conn *pgx.Conn) error {
-		current = m
 		var err error
 		before, err = graphObserverTables(ctx, conn)
 		if err != nil {
@@ -274,9 +272,15 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		finish(m)
 		return nil
 	}
-	db.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
+	db.afterMigrationStatement = func(ctx context.Context, m pgmigrate.Migration, conn *pgx.Conn) error {
+		if !m.NonTransactional {
+			if priorAfter != nil {
+				return priorAfter(ctx, m, conn)
+			}
+			return nil
+		}
 		if conn.PgConn().PID() != next.backend || conn.PgConn().TxStatus() != 'I' {
-			return fmt.Errorf("migration %s nontransactional observation changed backend or holds a transaction", current.Name)
+			return fmt.Errorf("migration %s nontransactional observation changed backend or holds a transaction", m.Name)
 		}
 		if err := next.readLocks(ctx, conn, before, true); err != nil {
 			return err
@@ -284,22 +288,22 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		if _, err := conn.Exec(ctx, `delete from graph_migration_observer.events where pid = pg_backend_pid()`); err != nil {
 			return err
 		}
-		target := matrix[current.Name].Target
+		target := matrix[m.Name].Target
 		if len(next.eventRows) == 0 {
-			return fmt.Errorf("migration %s was not observed: no event-time evidence for expected index target %s", current.Name, target)
+			return fmt.Errorf("migration %s was not observed: no event-time evidence for expected index target %s", m.Name, target)
 		}
 		if err := next.check(); err != nil {
 			return err
 		}
 		if len(next.locked[target]) == 0 {
-			return fmt.Errorf("migration %s was not observed: no event-time evidence for expected index target %s", current.Name, target)
+			return fmt.Errorf("migration %s was not observed: no event-time evidence for expected index target %s", m.Name, target)
 		}
-		if priorNonTransactional != nil {
-			if err := priorNonTransactional(ctx, conn); err != nil {
+		if priorAfter != nil {
+			if err := priorAfter(ctx, m, conn); err != nil {
 				return err
 			}
 		}
-		finish(current)
+		finish(m)
 		return nil
 	}
 	err = db.MigrateSet(ctx, set)

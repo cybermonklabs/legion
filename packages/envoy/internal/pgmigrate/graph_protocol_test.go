@@ -2,12 +2,26 @@ package pgmigrate
 
 import (
 	_ "embed"
+	"slices"
 	"strings"
 	"testing"
 )
 
 //go:embed testdata/graph_protocol_marker.sql
 var graphProtocolMarker string
+
+// A view that reads graph_tuples, then an insert through it in a DO branch that never runs: the
+// insert names no graph table, so only the view's refusal stands between the write and a file the
+// reader counts as writing no graph table.
+//
+//go:embed testdata/graph_view_route.sql
+var graphViewRoute string
+
+// Two inheritance children of graph_tuples, one by CREATE TABLE … INHERITS and one by ALTER TABLE
+// … INHERIT, then an insert into each in a DO branch that never runs.
+//
+//go:embed testdata/graph_inheritance_route.sql
+var graphInheritanceRoute string
 
 func TestTheGraphReaderReadsAProtocolCallWithItsBounds(t *testing.T) {
 	t.Parallel()
@@ -89,10 +103,6 @@ func TestProtocolBoundsArePerArgumentAndPerTable(t *testing.T) {
 	if bounds["graph_transactions"] != 1 || bounds["graph_document_gates"] != 3 || bounds["graph_node_heads"] != 2 {
 		t.Fatalf("open bounds=%v", bounds)
 	}
-	closed := closeRows(statements)
-	if closed["graph_commit_positions"] != 1 || closed["graph_tuple_transactions"] != 2 || closed["graph_relation_heads"] != 2 || closed["graph_value_heads"] != 2 || closed["graph_node_heads"] != 3 {
-		t.Fatalf("close bounds=%v", closed)
-	}
 }
 
 func TestTheGraphReaderRefusesEveryOperationAboveItsBound(t *testing.T) {
@@ -148,5 +158,32 @@ func TestTheGraphReaderRefusesARawZeroRowWriter(t *testing.T) {
 		if refusals := GraphMigrationRefusals(m, 20261210183000, false); len(refusals) == 0 {
 			t.Fatalf("raw zero-row writer was admitted: %s", sql)
 		}
+	}
+}
+
+// A later file that creates a view reading a graph table is refused for the view, the one
+// statement of the fixture the reader can see a graph table in: the insert through it in the DO
+// branch names only the view. Without the view refusal the fixture is admitted.
+func TestTheGraphReaderRefusesAViewOverAGraphTable(t *testing.T) {
+	t.Parallel()
+	m := Migration{Version: 20261211120000, Name: "20261211120000_graph_view_route.up.sql", SQL: graphViewRoute}
+	want := []string{"statement 1: a view that reads graph/protocol table graph_tuples routes a write past the reader"}
+	if refusals := GraphMigrationRefusals(m, 20261210183000, false); !slices.Equal(refusals, want) {
+		t.Fatalf("refusals=%q; want %q", refusals, want)
+	}
+}
+
+// A later file that makes a table an inheritance child of a graph table, at its creation or by
+// ALTER TABLE … INHERIT, is refused for each link: the inserts into the children in the DO branch
+// name only the children. Without the inheritance refusal the fixture is admitted.
+func TestTheGraphReaderRefusesAnInheritanceChildOfAGraphTable(t *testing.T) {
+	t.Parallel()
+	m := Migration{Version: 20261211120000, Name: "20261211120000_graph_inheritance_route.up.sql", SQL: graphInheritanceRoute}
+	want := []string{
+		"statement 1: an inheritance child of graph/protocol table graph_tuples routes a write past the reader",
+		"statement 3: an inheritance child of graph/protocol table graph_tuples routes a write past the reader",
+	}
+	if refusals := GraphMigrationRefusals(m, 20261210183000, false); !slices.Equal(refusals, want) {
+		t.Fatalf("refusals=%q; want %q", refusals, want)
 	}
 }

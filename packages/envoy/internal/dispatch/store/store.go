@@ -39,16 +39,13 @@ type Store struct {
 	// as Open leaves it and as production runs, is IssueSessionsFillBatch (5,000). A test sets a
 	// smaller value so a small fixture spans several batches.
 	IssueSessionsFillRows int
-	// afterNonTransactionalStatement runs on the connection a marked migration was applied on,
-	// once its statement has returned and before its version is recorded, and its error fails
-	// that migration. Only a test sets it: the runner closes that connection before Migrate
-	// returns, so this is the one place the session that applied the statement can be asked
-	// whether it held a transaction around it. Nil, as Open leaves it, runs nothing.
-	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
-	// Only tests set these observers. They run on the applying connection immediately before
-	// and after a migration's SQL, before its version record. For a transactional migration the
-	// transaction is still open; for a concurrent index operation the connection is idle. An
-	// observer error fails the step, rolling back a transactional migration with its effects.
+	// Only tests set these observers; nil, as Open leaves them, runs nothing. They run on the
+	// applying connection immediately before and after a migration's SQL, before its version
+	// record, and an observer's error fails the step, rolling back a transactional migration with
+	// its effects. For a transactional migration the transaction is still open. For a marked
+	// migration the connection is idle, and the runner closes it before Migrate returns, so
+	// afterMigrationStatement is the one place the session that applied the statement can be
+	// asked whether it held a transaction around it.
 	beforeMigrationStatement func(context.Context, pgmigrate.Migration, *pgx.Conn) error
 	afterMigrationStatement  func(context.Context, pgmigrate.Migration, *pgx.Conn) error
 	// afterMigrationRecord observes a transactional migration after its real version insert
@@ -981,11 +978,6 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	}
 	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return err
-	}
-	if s.afterNonTransactionalStatement != nil {
-		if err := s.afterNonTransactionalStatement(ctx, conn); err != nil {
-			return err
-		}
 	}
 	if s.afterMigrationStatement != nil {
 		if err := s.afterMigrationStatement(ctx, migration, conn); err != nil {

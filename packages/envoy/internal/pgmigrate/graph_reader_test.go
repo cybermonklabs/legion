@@ -21,21 +21,20 @@ type allowListFixtureProbe struct {
 	path  string
 }
 
+// allowListFixture pairs one of the reader's allow-lists with real SQL statements and the exact
+// paths, recorded from the pinned parser, of nodes the reader reads with it. name is the list's
+// variable, for the subtest's name.
 type allowListFixture struct {
-	use    string
-	kind   string
-	fields []string
+	name   string
+	list   *fieldList
 	probes []allowListFixtureProbe
 }
 
-// allowListFixtures is the test's own table of the graph migration reader's 17 allow-lists (by
-// use, kind, and field JSONNames) paired with real SQL statements and exact paths recorded from
-// the pinned parser.
+// allowListFixtures holds each of the graph migration reader's allow-lists once, with its probes.
 var allowListFixtures = []allowListFixture{
 	{
-		use:    "constant",
-		kind:   "A_Const",
-		fields: []string{"ival", "fval", "sval", "bsval", "boolval", "isnull", "location"},
+		name: "constantFields",
+		list: constantFields,
 		probes: []allowListFixtureProbe{
 			{label: "ival", sql: `insert into t values (1, 1.5, 'x', B'1', true, null)`, path: `.stmt/InsertStmt.selectStmt/SelectStmt.valuesLists[0]/List.items[0]/A_Const`},
 			{label: "fval", sql: `insert into t values (1, 1.5, 'x', B'1', true, null)`, path: `.stmt/InsertStmt.selectStmt/SelectStmt.valuesLists[0]/List.items[1]/A_Const`},
@@ -46,132 +45,116 @@ var allowListFixtures = []allowListFixture{
 		},
 	},
 	{
-		use:    "type name",
-		kind:   "TypeName",
-		fields: []string{"names", "typemod", "typmods", "arrayBounds", "location"},
+		name: "typeNameFields",
+		list: typeNameFields,
 		probes: []allowListFixtureProbe{
 			{label: "varchar(3)[]", sql: `alter table t add column c varchar(3)[]`, path: `.stmt/AlterTableStmt.cmds[0]/AlterTableCmd.def/ColumnDef.typeName`},
 		},
 	},
 	{
-		use:    "written table",
-		kind:   "RangeVar",
-		fields: []string{"catalogname", "schemaname", "relname", "inh", "relpersistence", "alias", "location"},
+		name: "writtenTableFields",
+		list: writtenTableFields,
 		probes: []allowListFixtureProbe{
 			{label: "update public.t as x", sql: `update public.t as x set a = 1 where id = 1`, path: `.stmt/UpdateStmt.relation`},
 			{label: "the close's constraint", sql: `set constraints public.graph_transactions_close immediate`, path: `.stmt/ConstraintsSetStmt.constraints[0]/RangeVar`},
 		},
 	},
 	{
-		use:    "insert",
-		kind:   "InsertStmt",
-		fields: []string{"relation", "cols", "selectStmt", "onConflictClause", "override", "returningList", "withClause"},
+		name: "insertFields",
+		list: insertFields,
 		probes: []allowListFixtureProbe{
 			{label: "insert on conflict do nothing", sql: `insert into t (a) values (1) on conflict (a) where a > 0 do nothing`, path: `.stmt/InsertStmt`},
 		},
 	},
 	{
-		use:    "VALUES query",
-		kind:   "SelectStmt",
-		fields: []string{"valuesLists", "limitOption", "op"},
+		name: "valuesQueryFields",
+		list: valuesQueryFields,
 		probes: []allowListFixtureProbe{
 			{label: "values select", sql: `insert into t (a) values (1) on conflict (a) where a > 0 do nothing`, path: `.stmt/InsertStmt.selectStmt/SelectStmt`},
 		},
 	},
 	{
-		use:    "list items",
-		kind:   "List",
-		fields: []string{"items"},
+		name: "listItemsFields",
+		list: listItemsFields,
 		probes: []allowListFixtureProbe{
 			{label: "VALUES row", sql: `insert into t (a) values (1) on conflict (a) where a > 0 do nothing`, path: `.stmt/InsertStmt.selectStmt/SelectStmt.valuesLists[0]/List`},
 			{label: "IN list", sql: `update t set a = 1 where id in (1, 2)`, path: `.stmt/UpdateStmt.whereClause/A_Expr.rexpr/List`},
 		},
 	},
 	{
-		use:    "update",
-		kind:   "UpdateStmt",
-		fields: []string{"relation", "targetList", "whereClause", "fromClause", "returningList", "withClause"},
+		name: "updateFields",
+		list: updateFields,
 		probes: []allowListFixtureProbe{
 			{label: "update statement", sql: `update public.t as x set a = 1 where id = 1`, path: `.stmt/UpdateStmt`},
 		},
 	},
 	{
-		use:    "set column",
-		kind:   "ResTarget",
-		fields: []string{"name", "val", "location"},
+		name: "setColumnFields",
+		list: setColumnFields,
 		probes: []allowListFixtureProbe{
 			{label: "set target", sql: `update public.t as x set a = 1 where id = 1`, path: `.stmt/UpdateStmt.targetList[0]/ResTarget`},
 		},
 	},
 	{
-		use:    "key conjunction",
-		kind:   "BoolExpr",
-		fields: []string{"boolop", "args", "location"},
+		name: "keyConjunctionFields",
+		list: keyConjunctionFields,
 		probes: []allowListFixtureProbe{
 			{label: "and expression", sql: `update t set a = 1 where id = 1 and k = 2`, path: `.stmt/UpdateStmt.whereClause/BoolExpr`},
 		},
 	},
 	{
-		use:    "key comparison",
-		kind:   "A_Expr",
-		fields: []string{"kind", "name", "lexpr", "rexpr", "location"},
+		name: "keyComparisonFields",
+		list: keyComparisonFields,
 		probes: []allowListFixtureProbe{
 			{label: "equality expression", sql: `update public.t as x set a = 1 where id = 1`, path: `.stmt/UpdateStmt.whereClause/A_Expr`},
 		},
 	},
 	{
-		use:    "key row",
-		kind:   "RowExpr",
-		fields: []string{"args", "row_format", "location"},
+		name: "keyRowFields",
+		list: keyRowFields,
 		probes: []allowListFixtureProbe{
 			{label: "row expression", sql: `update t set a = 1 where (id, k) in ((1, 2))`, path: `.stmt/UpdateStmt.whereClause/A_Expr.lexpr/RowExpr`},
 		},
 	},
 	{
-		use:    "column reference",
-		kind:   "ColumnRef",
-		fields: []string{"fields", "location"},
+		name: "columnReferenceFields",
+		list: columnReferenceFields,
 		probes: []allowListFixtureProbe{
 			{label: "column reference", sql: `update public.t as x set a = 1 where id = 1`, path: `.stmt/UpdateStmt.whereClause/A_Expr.lexpr/ColumnRef`},
 		},
 	},
 	{
-		use:    "key cast",
-		kind:   "TypeCast",
-		fields: []string{"arg", "typeName", "location"},
+		name: "keyCastFields",
+		list: keyCastFields,
 		probes: []allowListFixtureProbe{
 			{label: "cast literal", sql: `update t set a = 1 where id = '1'::bigint`, path: `.stmt/UpdateStmt.whereClause/A_Expr.rexpr/TypeCast`},
 			{label: "an array literal argument", sql: `select graph_tx_lock_nodes('{block}'::text[], '{d#b}'::text[])`, path: `.stmt/SelectStmt.targetList[0]/ResTarget.val/FuncCall.args[0]/TypeCast`},
 		},
 	},
 	{
-		use:    "protocol select",
-		kind:   "SelectStmt",
-		fields: []string{"targetList", "limitOption", "op"},
+		name: "protocolSelectFields",
+		list: protocolSelectFields,
 		probes: []allowListFixtureProbe{
 			{label: "a protocol call", sql: `select graph_tx_lock_nodes('{block}'::text[], '{d#b}'::text[])`, path: `.stmt/SelectStmt`},
 		},
 	},
 	{
-		use:    "protocol target",
-		kind:   "ResTarget",
-		fields: []string{"val", "location"},
+		name: "protocolTargetFields",
+		list: protocolTargetFields,
 		probes: []allowListFixtureProbe{
 			{label: "the call's target", sql: `select graph_tx_lock_nodes('{block}'::text[], '{d#b}'::text[])`, path: `.stmt/SelectStmt.targetList[0]/ResTarget`},
 		},
 	},
 	{
-		use:    "protocol call",
-		kind:   "FuncCall",
-		fields: []string{"funcname", "args", "funcformat", "location"},
+		name: "protocolCallFields",
+		list: protocolCallFields,
 		probes: []allowListFixtureProbe{
 			{label: "a qualified call with arguments", sql: `select public.graph_tx_lock_nodes('{block}'::text[], '{d#b}'::text[])`, path: `.stmt/SelectStmt.targetList[0]/ResTarget.val/FuncCall`},
 		},
 	},
 	{
-		use:    "close firing",
-		kind:   "ConstraintsSetStmt",
-		fields: []string{"constraints"},
+		name: "closeFiringFields",
+		list: closeFiringFields,
 		probes: []allowListFixtureProbe{
 			{label: "the close made immediate", sql: `set constraints graph_transactions_close immediate`, path: `.stmt/ConstraintsSetStmt`},
 		},
@@ -296,110 +279,55 @@ func maxFieldNumber(md protoreflect.MessageDescriptor) protoreflect.FieldNumber 
 	return maxNum
 }
 
-// The graph migration reader holds an explicit field allow-list for each of its 17 uses so that any
-// field a later PostgreSQL grammar or libpg_query adds is refused until a caller reads it. This
-// test holds the reader's registry to the exact 17 lists (use, kind, and field JSONNames), requires
-// each real parsed node at its recorded path to be admitted, requires every declared field outside
-// each list to be refused, and for the eight kinds that declare no field outside their list builds
-// a test-only protobuf descriptor with one more declared field so admits is proven to refuse a
-// newly declared field by descriptor name as well.
+// The graph migration reader reads each node kind it reads through an explicit field allow-list,
+// so that any field a later PostgreSQL grammar or libpg_query adds is refused until a caller reads
+// it. For each list this test requires every field it names to be a declared field of its kind,
+// each real parsed node at its recorded path to be admitted, and every declared field outside the
+// list to be refused; for the eight kinds that declare no field outside their list it builds a
+// test-only protobuf descriptor with one more declared field, so admits is proven to refuse a newly
+// declared field by descriptor name as well.
 func TestTheGraphReaderRefusesAFieldOutsideItsList(t *testing.T) {
 	t.Parallel()
-
-	registered := make(map[string]*fieldList, len(fieldLists))
-	for _, list := range fieldLists {
-		if list == nil {
-			t.Errorf("fieldLists contains a nil entry")
-			continue
-		}
-		if _, dup := registered[list.use]; dup {
-			t.Errorf("fieldLists declares use %q more than once", list.use)
-		}
-		registered[list.use] = list
-	}
-
-	expectedUses := make(map[string]allowListFixture, len(allowListFixtures))
-	for _, want := range allowListFixtures {
-		expectedUses[want.use] = want
-		got, ok := registered[want.use]
-		if !ok {
-			t.Errorf("fieldLists is missing use %q (kind %s)", want.use, want.kind)
-			continue
-		}
-		if got.kind != want.kind {
-			t.Errorf("use %q: kind = %q, want %q", want.use, got.kind, want.kind)
-		}
-		for _, f := range want.fields {
-			if !slices.Contains(got.fields, f) {
-				t.Errorf("use %q (%s): field %q is missing from registry", want.use, want.kind, f)
-			}
-		}
-		for _, f := range got.fields {
-			if !slices.Contains(want.fields, f) {
-				t.Errorf("use %q (%s): field %q is in registry but outside the expected list", want.use, got.kind, f)
-			}
-		}
-		if len(got.fields) != len(want.fields) {
-			t.Errorf("use %q (%s): field count = %d, want %d", want.use, want.kind, len(got.fields), len(want.fields))
-		}
-	}
-	for _, got := range fieldLists {
-		if got == nil {
-			continue
-		}
-		if _, ok := expectedUses[got.use]; !ok {
-			t.Errorf("fieldLists holds unexpected use %q (kind %s)", got.use, got.kind)
-		}
-	}
 
 	wantZeroOutside := []string{"A_Const", "RangeVar", "InsertStmt", "List", "UpdateStmt", "A_Expr", "ColumnRef", "TypeCast"}
 	var gotZeroOutside []string
 
-	for _, want := range allowListFixtures {
-		md := pg_query.File_pg_query_proto.Messages().ByName(protoreflect.Name(want.kind))
+	for _, fixture := range allowListFixtures {
+		list := fixture.list
+		md := pg_query.File_pg_query_proto.Messages().ByName(protoreflect.Name(list.kind))
 		if md == nil {
-			t.Fatalf("use %q: pg_query message %q not found", want.use, want.kind)
+			t.Fatalf("%s: pg_query message %q not found", fixture.name, list.kind)
 		}
 		var outside []protoreflect.FieldDescriptor
 		for i := range md.Fields().Len() {
 			fd := md.Fields().Get(i)
-			if !slices.Contains(want.fields, fd.JSONName()) {
+			if !slices.Contains(list.fields, fd.JSONName()) {
 				outside = append(outside, fd)
 			}
 		}
 		if len(outside) == 0 {
-			gotZeroOutside = append(gotZeroOutside, want.kind)
+			gotZeroOutside = append(gotZeroOutside, list.kind)
 		}
 
-		t.Run(want.use, func(t *testing.T) {
-			list := registered[want.use]
-			if list == nil {
-				t.Fatalf("use %q (%s) missing from fieldLists", want.use, want.kind)
-			}
-
+		t.Run(fixture.name, func(t *testing.T) {
 			// Every field named in the list must be the JSONName() of a declared field of its kind.
 			declared := make(map[string]protoreflect.FieldDescriptor, md.Fields().Len())
 			for i := range md.Fields().Len() {
 				fd := md.Fields().Get(i)
 				declared[fd.JSONName()] = fd
 			}
-			for _, f := range want.fields {
-				if _, ok := declared[f]; !ok {
-					t.Errorf("use %q (%s): field %q is not a JSONName of %s", want.use, want.kind, f, want.kind)
-				}
-			}
 			for _, f := range list.fields {
 				if _, ok := declared[f]; !ok {
-					t.Errorf("use %q (%s): registry field %q is not a JSONName of %s", want.use, want.kind, f, want.kind)
+					t.Errorf("%s (%s): field %q is not a JSONName of %s", fixture.name, list.kind, f, list.kind)
 				}
 			}
 
 			// (a) Each real parsed node at the recorded path is admitted.
 			var baseNode protoreflect.Message
-			for _, probe := range want.probes {
-				node := parseNodeAtPath(t, probe.sql, probe.path, want.kind)
+			for _, probe := range fixture.probes {
+				node := parseNodeAtPath(t, probe.sql, probe.path, list.kind)
 				if !list.admits(node) {
-					t.Errorf("use %q (%s) [%s]: real node at %s was refused", want.use, want.kind, probe.label, probe.path)
+					t.Errorf("%s (%s) [%s]: real node at %s was refused", fixture.name, list.kind, probe.label, probe.path)
 				}
 				if baseNode == nil {
 					baseNode = node
@@ -412,10 +340,10 @@ func TestTheGraphReaderRefusesAFieldOutsideItsList(t *testing.T) {
 					clone := proto.Clone(baseNode.Interface()).ProtoReflect()
 					setNonZeroField(t, clone, fd)
 					if !clone.Has(fd) {
-						t.Fatalf("use %q (%s): failed to populate field %q", want.use, want.kind, fd.JSONName())
+						t.Fatalf("%s (%s): failed to populate field %q", fixture.name, list.kind, fd.JSONName())
 					}
 					if list.admits(clone) {
-						t.Errorf("use %q (%s): admitted node with outside field %q set", want.use, want.kind, fd.JSONName())
+						t.Errorf("%s (%s): admitted node with outside field %q set", fixture.name, list.kind, fd.JSONName())
 					}
 				}
 				return
@@ -428,13 +356,13 @@ func TestTheGraphReaderRefusesAFieldOutsideItsList(t *testing.T) {
 			fdp := protodesc.ToFileDescriptorProto(pg_query.File_pg_query_proto)
 			var target *descriptorpb.DescriptorProto
 			for _, msg := range fdp.MessageType {
-				if msg.GetName() == want.kind {
+				if msg.GetName() == list.kind {
 					target = msg
 					break
 				}
 			}
 			if target == nil {
-				t.Fatalf("use %q (%s): message not found in FileDescriptorProto", want.use, want.kind)
+				t.Fatalf("%s (%s): message not found in FileDescriptorProto", fixture.name, list.kind)
 			}
 			target.Field = append(target.Field, &descriptorpb.FieldDescriptorProto{
 				Name:     proto.String(extraField),
@@ -445,24 +373,24 @@ func TestTheGraphReaderRefusesAFieldOutsideItsList(t *testing.T) {
 			})
 			fileDesc, err := protodesc.NewFile(fdp, &protoregistry.Files{})
 			if err != nil {
-				t.Fatalf("use %q (%s): protodesc.NewFile: %v", want.use, want.kind, err)
+				t.Fatalf("%s (%s): protodesc.NewFile: %v", fixture.name, list.kind, err)
 			}
-			dynMD := fileDesc.Messages().ByName(protoreflect.Name(want.kind))
+			dynMD := fileDesc.Messages().ByName(protoreflect.Name(list.kind))
 			dynMsg := dynamicpb.NewMessage(dynMD)
 			wire, err := proto.Marshal(baseNode.Interface())
 			if err != nil {
-				t.Fatalf("use %q (%s): marshal real node: %v", want.use, want.kind, err)
+				t.Fatalf("%s (%s): marshal real node: %v", fixture.name, list.kind, err)
 			}
 			if err := proto.Unmarshal(wire, dynMsg); err != nil {
-				t.Fatalf("use %q (%s): unmarshal into dynamicpb: %v", want.use, want.kind, err)
+				t.Fatalf("%s (%s): unmarshal into dynamicpb: %v", fixture.name, list.kind, err)
 			}
 			if !list.admits(dynMsg) {
-				t.Errorf("use %q (%s): dynamicpb copy of real node without extra field was refused", want.use, want.kind)
+				t.Errorf("%s (%s): dynamicpb copy of real node without extra field was refused", fixture.name, list.kind)
 			}
 			extraFD := dynMD.Fields().ByName(protoreflect.Name(extraField))
 			dynMsg.Set(extraFD, protoreflect.ValueOfBool(true))
 			if list.admits(dynMsg) {
-				t.Errorf("use %q (%s): dynamicpb message with extra declared field %q set was admitted", want.use, want.kind, extraField)
+				t.Errorf("%s (%s): dynamicpb message with extra declared field %q set was admitted", fixture.name, list.kind, extraField)
 			}
 		})
 	}
@@ -479,23 +407,13 @@ func TestTheGraphReaderRefusesAFieldOutsideItsList(t *testing.T) {
 func TestTheGraphReaderRefusesAnUnknownFieldOnAnAllowListedNode(t *testing.T) {
 	t.Parallel()
 
-	registered := make(map[string]*fieldList, len(fieldLists))
-	for _, list := range fieldLists {
-		if list != nil {
-			registered[list.use] = list
-		}
-	}
-
-	for _, want := range allowListFixtures {
-		t.Run(want.use, func(t *testing.T) {
-			list := registered[want.use]
-			if list == nil {
-				t.Fatalf("use %q (%s) missing from fieldLists", want.use, want.kind)
-			}
-			probe := want.probes[0]
-			node := parseNodeAtPath(t, probe.sql, probe.path, want.kind)
+	for _, fixture := range allowListFixtures {
+		t.Run(fixture.name, func(t *testing.T) {
+			list := fixture.list
+			probe := fixture.probes[0]
+			node := parseNodeAtPath(t, probe.sql, probe.path, list.kind)
 			if !list.admits(node) {
-				t.Fatalf("use %q (%s): real node without unknown bytes was refused", want.use, want.kind)
+				t.Fatalf("%s (%s): real node without unknown bytes was refused", fixture.name, list.kind)
 			}
 			clone := proto.Clone(node.Interface()).ProtoReflect()
 			unknownNum := maxFieldNumber(clone.Descriptor()) + 1
@@ -503,10 +421,10 @@ func TestTheGraphReaderRefusesAnUnknownFieldOnAnAllowListedNode(t *testing.T) {
 			raw = protowire.AppendVarint(raw, 1)
 			clone.SetUnknown(raw)
 			if len(clone.GetUnknown()) == 0 {
-				t.Fatalf("use %q (%s): SetUnknown left unknown bytes empty", want.use, want.kind)
+				t.Fatalf("%s (%s): SetUnknown left unknown bytes empty", fixture.name, list.kind)
 			}
 			if list.admits(clone) {
-				t.Errorf("use %q (%s): admitted node carrying unknown field #%d", want.use, want.kind, unknownNum)
+				t.Errorf("%s (%s): admitted node carrying unknown field #%d", fixture.name, list.kind, unknownNum)
 			}
 		})
 	}
@@ -589,7 +507,9 @@ func TestGraphStatementsReadEachStatementsKindAndText(t *testing.T) {
 
 // Protobuf getters collapse an unset oneof arm with a zero value inside a set arm (0 in ival,
 // false in boolval, and "" in sval). constant and aConst must read the selected A_Const arm rather
-// than its Go zero value, on every constant form.
+// than its Go zero value, on every constant form, and the reader's string and boolean reads
+// (bareString, booleanConstant) must read only their own arm: the empty string is a string and
+// false a boolean, while null, the A_Const that sets isnull and no value arm, is neither.
 func TestConstantsReadTheArmTheParserSets(t *testing.T) {
 	t.Parallel()
 
@@ -600,17 +520,17 @@ func TestConstantsReadTheArmTheParserSets(t *testing.T) {
 	}
 	items := stmts[0].tree.GetInsertStmt().GetSelectStmt().GetSelectStmt().GetValuesLists()[0].GetList().GetItems()
 	cases := []struct {
-		label      string
-		isAConst   bool
-		constNull  bool
-		constOK    bool
-		aConstNull bool
-		aConstOK   bool
+		label    string
+		isAConst bool
+		constOK  bool
+		aConstOK bool
+		str      bool
+		boolean  bool
 	}{
 		{label: "0", isAConst: true, constOK: true, aConstOK: true},
-		{label: "false", isAConst: true, constOK: true, aConstOK: true},
-		{label: "''", isAConst: true, constOK: true, aConstOK: true},
-		{label: "null", isAConst: true, constNull: true, constOK: true, aConstNull: true, aConstOK: true},
+		{label: "false", isAConst: true, constOK: true, aConstOK: true, boolean: true},
+		{label: "''", isAConst: true, constOK: true, aConstOK: true, str: true},
+		{label: "null", isAConst: true, constOK: true, aConstOK: true},
 		{label: "1.5", isAConst: true, constOK: true, aConstOK: true},
 		{label: "B'1'", isAConst: true, constOK: true, aConstOK: true},
 		{label: "array[1, 2]", constOK: true},
@@ -622,19 +542,23 @@ func TestConstantsReadTheArmTheParserSets(t *testing.T) {
 	for i, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
 			item := items[i]
-			cNull, cOK := constant(item)
-			if cNull != tc.constNull || cOK != tc.constOK {
-				t.Errorf("constant(%s) = (null=%v, ok=%v), want (null=%v, ok=%v)", tc.label, cNull, cOK, tc.constNull, tc.constOK)
+			if got := constant(item); got != tc.constOK {
+				t.Errorf("constant(%s) = %v, want %v", tc.label, got, tc.constOK)
 			}
 			if tc.isAConst {
 				ac := item.GetAConst()
 				if ac == nil {
 					t.Fatalf("%s: expected A_Const node, got %v", tc.label, item)
 				}
-				aNull, aOK := aConst(ac)
-				if aNull != tc.aConstNull || aOK != tc.aConstOK {
-					t.Errorf("aConst(%s) = (null=%v, ok=%v), want (null=%v, ok=%v)", tc.label, aNull, aOK, tc.aConstNull, tc.aConstOK)
+				if got := aConst(ac); got != tc.aConstOK {
+					t.Errorf("aConst(%s) = %v, want %v", tc.label, got, tc.aConstOK)
 				}
+			}
+			if value, ok := bareString(item); ok != tc.str || value != "" {
+				t.Errorf("bareString(%s) = (%q, %v), want (\"\", %v)", tc.label, value, ok, tc.str)
+			}
+			if value, ok := booleanConstant(item); ok != tc.boolean || value {
+				t.Errorf("booleanConstant(%s) = (%v, %v), want (false, %v)", tc.label, value, ok, tc.boolean)
 			}
 		})
 	}

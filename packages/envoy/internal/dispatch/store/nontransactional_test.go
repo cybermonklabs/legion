@@ -215,7 +215,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 		// last is the set's 0002, after thingsBase's 0001, which the database already records.
 		last string
 		// failBuild fails the concurrent build once its statement has returned
-		// (afterNonTransactionalStatement), before its version is recorded.
+		// (afterMigrationStatement), before its version is recorded.
 		failBuild bool
 		// giveUp holds a write open on things through every attempt, which the build must see out,
 		// so each attempt gives up at its lock timeout.
@@ -239,7 +239,10 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 			}
 			var buildsMu sync.Mutex
 			var builds []uint32
-			store.afterNonTransactionalStatement = func(_ context.Context, conn *pgx.Conn) error {
+			store.afterMigrationStatement = func(_ context.Context, m pgmigrate.Migration, conn *pgx.Conn) error {
+				if !m.NonTransactional {
+					return nil
+				}
 				buildsMu.Lock()
 				builds = append(builds, conn.PgConn().PID())
 				buildsMu.Unlock()

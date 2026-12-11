@@ -19,7 +19,7 @@ import (
 // version's own row where there is one, and else every row against the whole set, selecting the
 // identity columns the prepare added rather than reading the table's columns again. Here a run
 // applies 0001, 0002 and 0003 through migrate, and once 0001's statement has run
-// (afterNonTransactionalStatement: 0001 is a concurrent build) another session records version 3.
+// (afterMigrationStatement: 0001 is a concurrent build) another session records version 3.
 // Under another file's identity, the run refuses before it applies 0002, and leaves 0002 and 0003
 // unapplied. Under the set's own identity, with 0003's insert made as the boot that applied it
 // made it, the run applies 0002 and does not apply 0003 a second time: one row of step 3, and
@@ -93,7 +93,10 @@ func TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations(t *tes
 					// it is one. The other session writes once, after 0001's, on a pooled
 					// connection: the runner's own was hijacked out of the pool.
 					builds := 0
-					store.afterNonTransactionalStatement = func(context.Context, *pgx.Conn) error {
+					store.afterMigrationStatement = func(_ context.Context, m pgmigrate.Migration, _ *pgx.Conn) error {
+						if !m.NonTransactional {
+							return nil
+						}
 						builds++
 						if builds > 1 {
 							return nil

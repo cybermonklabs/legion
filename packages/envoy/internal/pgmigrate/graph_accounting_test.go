@@ -55,7 +55,7 @@ func TestGraphMigrationReaderKeepsTupleAndHeadBudgetsIndependent(t *testing.T) {
 		{"H_1000_T_1", heads + accountingReaderAppend(1), ""},
 		{"both_independent_boundaries", heads + accountingReaderAppend(1000), ""},
 		{"T_1001_in_bounded_calls", one + accountingReaderAppend(600) + accountingReaderAppend(401), "migration appends 1001 tuples"},
-		{"H_1001_in_bounded_calls", one + accountingReaderLock(accountingReaderHeads(1, 600)) + accountingReaderLock(accountingReaderHeads(601, 400)) + accountingReaderAppend(1), "the close firing writes 1001 rows of graph_node_heads"},
+		{"H_1001_in_bounded_calls", one + accountingReaderLock(accountingReaderHeads(1, 600)) + accountingReaderLock(accountingReaderHeads(601, 400)) + accountingReaderAppend(1), "migration holds 1001 distinct node heads, above 1000"},
 		{"held_rerequests_do_not_consume_H", heads + accountingReaderLock(accountingReaderHeads(0, 1000)) + accountingReaderAppend(1), ""},
 		{"open_duplicates_count_once_at_close", accountingReaderOpen(slices.Repeat([]string{"d#0000"}, 1000)) + accountingReaderAppend(1000), ""},
 		{"open_1001_duplicates_per_call_guard", accountingReaderOpen(slices.Repeat([]string{"d#0000"}, 1001)), "graph_tx_open writes 1001 rows of graph_node_heads"},
@@ -77,16 +77,32 @@ func TestGraphMigrationReaderKeepsTupleAndHeadBudgetsIndependent(t *testing.T) {
 	}
 }
 
+// (a, b/c) and (a/b, c) join to the same kind/id string, and they are two heads: the reader counts
+// H by (kind, full id) pairs, as the close does. 998 block heads, those two pairs and one lazy lock
+// hold 1,001 heads, which a count of joined strings would read as 1,000.
 func TestGraphMigrationReaderCountsKindAndFullIDPairs(t *testing.T) {
 	t.Parallel()
-	statements, ok := graphStatements(`select graph_tx_open('{"kind":"migration","service":"migration:f.up.sql"}', '{}'::text[], '{}'::text[], '{a,a/b}'::text[], '{b/c,c}'::text[]);`)
-	if !ok {
-		t.Fatal("pair-count fixture did not parse")
+	open := func(blocks int) string {
+		kinds := append(slices.Repeat([]string{"block"}, blocks), "a", "a/b")
+		ids := append(accountingReaderHeads(0, blocks), "b/c", "c")
+		return `select graph_tx_open('{"kind":"migration","service":"migration:` + accountingReaderFile + `"}', '{d}'::text[], '{exclusive}'::text[], ` +
+			accountingReaderArray(kinds) + ", " + accountingReaderArray(ids) + ");"
 	}
-	// These encode to the same string. Admission of the kind itself is separate;
-	// the budget reader must count literal pairs, never a concatenated key.
-	if got := closeRows(statements)["graph_node_heads"]; got != 2 {
-		t.Fatalf("distinct literal (kind,full id) pairs=%d, want 2", got)
+	lock := accountingReaderLock([]string{"d#0998"})
+	for _, row := range []struct{ name, body, refusal string }{
+		{"H_1000_with_both_pairs", open(997) + lock + accountingReaderAppend(1), ""},
+		{"H_1001_with_both_pairs", open(998) + lock + accountingReaderAppend(1), "migration holds 1001 distinct node heads, above 1000"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			refusals := accountingReaderRefusals(graphProtocolMarker+row.body+accountingReaderFinish, 20261211120000)
+			if row.refusal == "" {
+				if len(refusals) != 0 {
+					t.Fatalf("1,000 distinct pairs refused: %v", refusals)
+				}
+			} else if !strings.Contains(strings.Join(refusals, "; "), row.refusal) {
+				t.Fatalf("refusals=%v; want %q", refusals, row.refusal)
+			}
+		})
 	}
 }
 

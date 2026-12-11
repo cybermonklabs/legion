@@ -37,9 +37,9 @@ const (
 	migrationFileSetting = "dispatch.migration_file"
 )
 
-// graphRowBound caps a call's literal array entries and each table's potential close writes.
-// A migration may append at most this many tuples and hold this many distinct (kind, id) heads,
-// independently; the SQL protocol measures those two budgets from actual heap-write counters.
+// graphRowBound caps a call's literal array entries, a migration's appended tuples (T) and the
+// distinct (kind, id) heads it holds (H), T and H independently; the SQL protocol measures those
+// two budgets from actual heap-write counters.
 const graphRowBound = 1000
 
 // selectedCall reads s as a select of one function call and nothing else: select <name>(<args>),
@@ -207,39 +207,6 @@ func (c protocolCall) rows(a protocolArgs) map[string]int {
 	return nil
 }
 
-// closeRows bounds the active close by T appended tuples and H distinct declared/lazily locked
-// (kind, full id) pairs. Each association, relation-head and value-head table gets at most T rows;
-// only held node heads can change, at most H. The installed inert close writes none of them.
-func closeRows(statements []sqlStatement) map[string]int {
-	appended := 0
-	held := map[[2]string]struct{}{}
-	for _, s := range statements {
-		call, direct := protocolCallOf(s)
-		if !direct {
-			continue
-		}
-		args, why := call.read()
-		if why != "" {
-			continue
-		}
-		switch call.function {
-		case graphTxOpen, graphTxLockNodes:
-			for i, id := range args.nodeIDs {
-				held[[2]string{args.nodeKinds[i], id}] = struct{}{}
-			}
-		case graphTxAppendTuples:
-			appended += len(args.fromKinds)
-		}
-	}
-	return map[string]int{
-		"graph_commit_positions":   1,
-		"graph_tuple_transactions": appended,
-		"graph_relation_heads":     appended,
-		"graph_value_heads":        appended,
-		"graph_node_heads":         len(held),
-	}
-}
-
 // closeFiring says whether s is set constraints graph_transactions_close immediate: the one
 // constraint, unqualified or in public, made immediate. After the migration's graph_tx_seal it
 // fires the sealed close, so the close runs inside the migration and its locks are the
@@ -287,7 +254,7 @@ func setConfigConstants(s sqlStatement) (setting, value string, local, ok bool) 
 // booleanConstant reads value as the constant true or false, ok false for anything else.
 func booleanConstant(value *pg_query.Node) (bool, bool) {
 	c := value.GetAConst()
-	if _, ok := aConst(c); !ok || c.GetBoolval() == nil {
+	if !aConst(c) || c.GetBoolval() == nil {
 		return false, false
 	}
 	return c.GetBoolval().GetBoolval(), true
@@ -323,7 +290,7 @@ func arrayLiteral(node *pg_query.Node, element string) ([]string, bool) {
 		return nil, false
 	}
 	if array := cast.GetArg().GetAArrayExpr(); array != nil {
-		if _, literal := constant(cast.GetArg()); !literal {
+		if !constant(cast.GetArg()) {
 			return nil, false
 		}
 		values := make([]string, 0, len(array.GetElements()))
@@ -578,12 +545,11 @@ func names(parts []*pg_query.Node) []string {
 	return out
 }
 
-// fieldList is one allow-list of the graph migration reader, for one use: the node kind it reads,
-// by its message descriptor name, and the fields it admits, by FieldDescriptor.JSONName(). It
-// admits false where the node is of another kind or sets a field outside the list, so that a
-// field a later libpg_query adds to the grammar is refused until someone reads it.
+// fieldList is one allow-list of the graph migration reader: the node kind it reads, by its
+// message descriptor name, and the fields it admits, by FieldDescriptor.JSONName(). It admits
+// false where the node is of another kind or sets a field outside the list, so that a field a
+// later libpg_query adds to the grammar is refused until someone reads it.
 type fieldList struct {
-	use    string
 	kind   string
 	fields []string
 }
@@ -617,61 +583,49 @@ func (l *fieldList) admits(m protoreflect.Message) bool {
 // close firing, a graph_nodes insert of VALUES rows, a graph_nodes update by its primary key and
 // its parts, a cast of a literal, and the protocol's direct statements (selectedCall, closeFiring).
 var (
-	constantFields        = &fieldList{use: "constant", kind: "A_Const", fields: []string{"ival", "fval", "sval", "bsval", "boolval", "isnull", "location"}}
-	typeNameFields        = &fieldList{use: "type name", kind: "TypeName", fields: []string{"names", "typemod", "typmods", "arrayBounds", "location"}}
-	writtenTableFields    = &fieldList{use: "written table", kind: "RangeVar", fields: []string{"catalogname", "schemaname", "relname", "inh", "relpersistence", "alias", "location"}}
-	insertFields          = &fieldList{use: "insert", kind: "InsertStmt", fields: []string{"relation", "cols", "selectStmt", "onConflictClause", "override", "returningList", "withClause"}}
-	valuesQueryFields     = &fieldList{use: "VALUES query", kind: "SelectStmt", fields: []string{"valuesLists", "limitOption", "op"}}
-	listItemsFields       = &fieldList{use: "list items", kind: "List", fields: []string{"items"}}
-	updateFields          = &fieldList{use: "update", kind: "UpdateStmt", fields: []string{"relation", "targetList", "whereClause", "fromClause", "returningList", "withClause"}}
-	setColumnFields       = &fieldList{use: "set column", kind: "ResTarget", fields: []string{"name", "val", "location"}}
-	keyConjunctionFields  = &fieldList{use: "key conjunction", kind: "BoolExpr", fields: []string{"boolop", "args", "location"}}
-	keyComparisonFields   = &fieldList{use: "key comparison", kind: "A_Expr", fields: []string{"kind", "name", "lexpr", "rexpr", "location"}}
-	keyRowFields          = &fieldList{use: "key row", kind: "RowExpr", fields: []string{"args", "row_format", "location"}}
-	columnReferenceFields = &fieldList{use: "column reference", kind: "ColumnRef", fields: []string{"fields", "location"}}
-	keyCastFields         = &fieldList{use: "key cast", kind: "TypeCast", fields: []string{"arg", "typeName", "location"}}
-	protocolSelectFields  = &fieldList{use: "protocol select", kind: "SelectStmt", fields: []string{"targetList", "limitOption", "op"}}
-	protocolTargetFields  = &fieldList{use: "protocol target", kind: "ResTarget", fields: []string{"val", "location"}}
-	protocolCallFields    = &fieldList{use: "protocol call", kind: "FuncCall", fields: []string{"funcname", "args", "funcformat", "location"}}
-	closeFiringFields     = &fieldList{use: "close firing", kind: "ConstraintsSetStmt", fields: []string{"constraints"}}
+	constantFields        = &fieldList{kind: "A_Const", fields: []string{"ival", "fval", "sval", "bsval", "boolval", "isnull", "location"}}
+	typeNameFields        = &fieldList{kind: "TypeName", fields: []string{"names", "typemod", "typmods", "arrayBounds", "location"}}
+	writtenTableFields    = &fieldList{kind: "RangeVar", fields: []string{"catalogname", "schemaname", "relname", "inh", "relpersistence", "alias", "location"}}
+	insertFields          = &fieldList{kind: "InsertStmt", fields: []string{"relation", "cols", "selectStmt", "onConflictClause", "override", "returningList", "withClause"}}
+	valuesQueryFields     = &fieldList{kind: "SelectStmt", fields: []string{"valuesLists", "limitOption", "op"}}
+	listItemsFields       = &fieldList{kind: "List", fields: []string{"items"}}
+	updateFields          = &fieldList{kind: "UpdateStmt", fields: []string{"relation", "targetList", "whereClause", "fromClause", "returningList", "withClause"}}
+	setColumnFields       = &fieldList{kind: "ResTarget", fields: []string{"name", "val", "location"}}
+	keyConjunctionFields  = &fieldList{kind: "BoolExpr", fields: []string{"boolop", "args", "location"}}
+	keyComparisonFields   = &fieldList{kind: "A_Expr", fields: []string{"kind", "name", "lexpr", "rexpr", "location"}}
+	keyRowFields          = &fieldList{kind: "RowExpr", fields: []string{"args", "row_format", "location"}}
+	columnReferenceFields = &fieldList{kind: "ColumnRef", fields: []string{"fields", "location"}}
+	keyCastFields         = &fieldList{kind: "TypeCast", fields: []string{"arg", "typeName", "location"}}
+	protocolSelectFields  = &fieldList{kind: "SelectStmt", fields: []string{"targetList", "limitOption", "op"}}
+	protocolTargetFields  = &fieldList{kind: "ResTarget", fields: []string{"val", "location"}}
+	protocolCallFields    = &fieldList{kind: "FuncCall", fields: []string{"funcname", "args", "funcformat", "location"}}
+	closeFiringFields     = &fieldList{kind: "ConstraintsSetStmt", fields: []string{"constraints"}}
 )
 
-// fieldLists holds each allow-list once, in the table's order, so a test can hold the reader's
-// registry to exactly these lists by their use.
-var fieldLists = []*fieldList{
-	constantFields, typeNameFields, writtenTableFields, insertFields, valuesQueryFields,
-	listItemsFields, updateFields, setColumnFields, keyConjunctionFields, keyComparisonFields,
-	keyRowFields, columnReferenceFields, keyCastFields, protocolSelectFields, protocolTargetFields,
-	protocolCallFields, closeFiringFields,
-}
-
-// constant says whether an expression is a constant, an A_Const or an A_ArrayExpr whose every
-// element is an A_Const, and whether it is a null A_Const. A nested array is refused.
-func constant(expr *pg_query.Node) (null, ok bool) {
+// constant says whether an expression is a constant: an A_Const, or an A_ArrayExpr whose every
+// element is an A_Const. A nested array is refused.
+func constant(expr *pg_query.Node) bool {
 	switch node := expr.GetNode().(type) {
 	case *pg_query.Node_AConst:
 		return aConst(node.AConst)
 	case *pg_query.Node_AArrayExpr:
 		for _, element := range node.AArrayExpr.GetElements() {
-			if _, ok := aConst(element.GetAConst()); !ok {
-				return false, false
+			if !aConst(element.GetAConst()) {
+				return false
 			}
 		}
-		return false, true
+		return true
 	}
-	return false, false
+	return false
 }
 
-// aConst reads an A_Const's fields: one of ival, fval, sval, bsval, boolval and isnull beside its
-// location, ok false for any other field (the constant allow-list). The parser sets the arm that
-// holds the value, and a getter on an unset arm answers the arm's zero value, so which arm is set
-// is what is read, never its value: 0 sets ival and false sets boolval, each one more arm, not a
-// value. isnull marks the null constant.
-func aConst(c *pg_query.A_Const) (null, ok bool) {
-	if !constantFields.admits(c.ProtoReflect()) {
-		return false, false
-	}
-	return c.GetIsnull(), true
+// aConst says whether an A_Const sets only its fields: one of ival, fval, sval, bsval, boolval and
+// isnull beside its location (the constant allow-list). The parser sets the arm that holds the
+// value, and a getter on an unset arm answers the arm's zero value, so a caller reads which arm is
+// set, never its value: 0 sets ival and false sets boolval, each one more arm, not a value. The
+// null constant sets isnull and no value arm, so bareString and booleanConstant refuse it.
+func aConst(c *pg_query.A_Const) bool {
+	return constantFields.admits(c.ProtoReflect())
 }
 
 // bareString reads value as a string constant with no cast and no COLLATE: an A_Const of the
@@ -680,7 +634,7 @@ func aConst(c *pg_query.A_Const) (null, ok bool) {
 // to copied_from.
 func bareString(value *pg_query.Node) (string, bool) {
 	c := value.GetAConst()
-	if _, ok := aConst(c); !ok || c.GetSval() == nil {
+	if !aConst(c) || c.GetSval() == nil {
 		return "", false
 	}
 	return c.GetSval().GetSval(), true
