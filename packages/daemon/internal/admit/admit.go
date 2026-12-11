@@ -832,6 +832,9 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 // (promoteWritten) where its observation changes its issue's parent (reparents, applyFact), and
 // owed (oweWritten) where it does not. It reports the slots its own pass released.
 func (a *Admission) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) ([]string, *intake.Refusal, error) {
+	// Negative control of INFRA-8673's c-same-decisions: every reparenting Dispatch fact owes its
+	// pass to the timer instead of running it in its own transaction. Never merged.
+	reparents = false
 	if !reparents {
 		a.oweWritten(ctx)
 		return nil, nil, nil
