@@ -3,6 +3,7 @@ package receiver_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -361,7 +362,10 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 			lines := intaketest.LinesOf(t, rig.logs, receiver.RefusedLine)
 			require.Len(t, lines, 1)
 			require.Equal(t, expectedBodyToken(body), lines[0]["sender_id"])
-			require.NotContains(t, rig.logs.String(), string(body))
+			quotedBody, err := json.Marshal(string(body))
+			require.NoError(t, err)
+			require.NotContains(t, rig.logs.String(), string(quotedBody), "no attribute may contain the body string")
+			require.NotContains(t, rig.logs.String(), "TTEST", "no attribute may contain the structured payload")
 		})
 	}
 }

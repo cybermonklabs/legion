@@ -2,13 +2,13 @@
 // receiver publishes to ENVOY_INTAKE_DELIVERIES and the processor takes through its route's
 // durable. Each attempt is stored under a subject of its
 // own (Subject), envoy.intake.deliveries.<route>.<token>.<attempt>, and its message id
-// (Nats-Msg-Id) is its route and its sender's token (MessageID), the same for every attempt, so a
+// (Nats-Msg-Id) is its route and its receipt token (MessageID), the same for every attempt, so a
 // copy within the stream's duplicate window adds no copy. The sender's id itself, X-GitHub-Delivery
 // or Slack's event_id, is carried in the stored message's body alone, never in a header, a
-// subject, a key or an object name, each of which holds its receipt token (Identity). Its body is inline at
-// or below InlineLimit, and otherwise an object of envoy_intake_bodies named by its route, its
-// sender's token, its digest and the attempt id the receiver made for its request, so two copies
-// of one delivery never share an object.
+// subject, a key or an object name, each of which holds its receipt token (Identity).
+// Its body is inline at or below InlineLimit, and otherwise an object of envoy_intake_bodies
+// named by its route, its receipt token, its digest and the attempt id the receiver made for its
+// request, so two copies of one delivery never share an object.
 //
 // Identity, Subject, Filter and MessageID define the receipt's identity and addressing.
 package delivery
@@ -85,6 +85,7 @@ func (identity Identity) Route() Route { return identity.route }
 // Token is the receipt's fixed-width token, shared by every attempt.
 func (identity Identity) Token() string { return identity.token }
 
+// tokenLength is the width in ASCII bytes of either receipt-token variant.
 const tokenLength = 32
 
 // ValidToken checks only the route-aware token grammar, not its relation to content.
@@ -157,14 +158,14 @@ type Delivery struct {
 }
 
 // ObjectName is the name of the object one attempt of the receiver puts a large body under: its
-// route, its sender's token, its digest and the attempt's id,
+// route, its receipt token, its digest and the attempt's id,
 // <route>.<token>.<digest>.<attempt>, so no sender's id of any length goes into a name, and the
 // name gives the subject of the attempt that stores the delivery naming it.
 func ObjectName(identity Identity, attempt string) string {
 	return string(identity.route) + "." + identity.token + "." + identity.digest + "." + attempt
 }
 
-// The headers of a stored delivery beside its message id (nats.MsgIdHdr). Its route, its sender's
+// The headers of a stored delivery beside its message id (nats.MsgIdHdr). Its route, its receipt
 // token and its attempt are its subject's, and its sender's id is its content's. The hook and the
 // event are absent where the delivery has none, and the object where its body is inline.
 const (
@@ -183,11 +184,11 @@ const (
 // The message's content is the sender's id after its length in decimal and a colon, then the body
 // where it is inline: a header holds no id a sender may send whole, since nats.go trims a header
 // value's white space and turns a line break into a space, and nats-server refuses a header block
-// above 65,535 bytes. Message refuses a delivery the message would not give back whole: one of a
-// route the receiver does not serve, an invalid receipt identity, an attempt id that is no subject token,
-// no received time, a digest that is no sha256 or a size that is not its body's, a hook or an
-// event a header would change, headers above the block nats-server stores, and an Object other
-// than ObjectName's for a body above InlineLimit or any Object for one at or below it.
+// above 65,535 bytes. Message refuses a delivery the message would not give back whole: an
+// invalid receipt identity, an attempt id that is no subject token, no received time, a size
+// that is not its body's, a hook or an event a header would change, headers above the block
+// nats-server stores, and an Object other than ObjectName's for a body above InlineLimit or any
+// Object for one at or below it.
 func (d Delivery) Message() (*nats.Msg, error) {
 	identity, err := d.check()
 	if err != nil {
@@ -268,7 +269,7 @@ func (d Delivery) check() (Identity, error) {
 	}
 	parts := strings.Split(d.Object, ".")
 	if len(parts) != 4 {
-		return Identity{}, errors.New("the object name has no route, sender token, digest and attempt")
+		return Identity{}, errors.New("the object name has no route, receipt token, digest and attempt")
 	}
 	if !ValidToken(d.Route, parts[1]) {
 		return Identity{}, errors.New("the object's token is not a valid 32-byte receipt token for its route")
@@ -372,7 +373,7 @@ func parse(msg *nats.Msg) (Delivery, Identity, []byte, error) {
 		return Delivery{}, Identity{}, nil, errors.New("its subject's token does not match its sender's id and digest")
 	}
 	if id := msg.Header.Get(nats.MsgIdHdr); id != MessageID(identity) {
-		return Delivery{}, Identity{}, nil, fmt.Errorf("its message id %q is not its route's and its sender's token's", id)
+		return Delivery{}, Identity{}, nil, fmt.Errorf("its message id %q is not its route's and its receipt token's", id)
 	}
 	received, err := time.Parse(time.RFC3339Nano, msg.Header.Get(receivedHeader))
 	if err != nil {
@@ -400,7 +401,7 @@ func parse(msg *nats.Msg) (Delivery, Identity, []byte, error) {
 	}, identity, rest, nil
 }
 
-// parseSubject is the route, the sender's token and the attempt of a delivery's subject.
+// parseSubject is the route, the receipt token and the attempt of a delivery's subject.
 func parseSubject(s string) (route Route, token, attempt string, err error) {
 	rest, ok := strings.CutPrefix(s, bus.IntakeDeliverySubjects+".")
 	if !ok {

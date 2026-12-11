@@ -4471,7 +4471,7 @@ The `intake-images` job builds `packages/envoy/docker/intake-receiver.Dockerfile
 Its `intake_receiver_image` Bazel target declares each Dockerfile input and the command's transitive `go_srcs`.
 The target also builds `//packages/envoy/cmd/listener:listener` through Bazel's existing cache.
 The router selects it through Bazel, with no second path selector.
-The job exports and lists the image's files, requires its one Envoy binary and exact entrypoint, and runs `--help` without service configuration.
+The target's normal check exports and lists the normal image's files, requires its one Envoy binary and exact entrypoint, and runs `--help` without service configuration.
 The target first checks the normal image, then copies that actual listener executable into a disposable receiver container.
 It commits the changed container as a local image without publishing it.
 It exports that image's real file list and compares its listener bytes with the Bazel executable.
@@ -4483,11 +4483,12 @@ The `bazel-bep-intake-images-amd64-1` (amd64) and `bazel-bep-intake-images-arm64
 Each native architecture has its own unit because bazel-test uses one artifact name per job, unit and leg.
 Each artifact's test outputs also keep `control/files.txt`, both image descriptions, and the canonical listener's target, path and SHA-256.
 Run `bazel test --config=ci --test_env=INTAKE_RECEIVER_IMAGE=legion-intake-receiver:local //packages/envoy:intake_receiver_image` on a native Docker runner.
+`INTAKE_RECEIVER_IMAGE` supplies a tag prefix to the native test; the release checker's `check-intake-receiver-image.sh IMAGE` API is unchanged.
 This target requires Docker and does not run in an issue pod.
 Its result is a dependency of `ci-ok`.
 It pushes nothing.
 
-No run duration or p90 has been observed for `intake-images`.
+No p90 has been established for `intake-images`.
 Each selected CI event starts two runner jobs; measured selected-event frequency and rounded job minutes determine gross daily cost.
 Standard hosted runners on this public repository have a net GitHub bill of $0, not a gross resource cost of $0.
 

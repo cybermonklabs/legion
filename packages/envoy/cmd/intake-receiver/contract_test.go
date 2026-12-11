@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -220,13 +221,12 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 					var refusal map[string]any
 					for line := range strings.Lines(process.Output.String()) {
 						var logged map[string]any
-						if json.Unmarshal([]byte(line), &logged) == nil && logged["msg"] == "intake refused" {
+						if json.Unmarshal([]byte(line), &logged) == nil && logged["msg"] == receiver.RefusedLine {
 							refusal = logged
 						}
 					}
 					return refusal, refusal != nil
 				})
-				require.NotNil(t, refusal)
 				if status == http.StatusBadRequest {
 					sum := sha256.Sum256(body)
 					require.Equal(t, "body"+hex.EncodeToString(sum[:])[:28], refusal["sender_id"])
@@ -235,6 +235,9 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 					require.Equal(t, "bad_signature", refusal["reason"])
 					require.Empty(t, refusal["sender_id"])
 				}
+				quotedBody, err := json.Marshal(string(body))
+				require.NoError(t, err)
+				require.NotContains(t, process.Output.String(), string(quotedBody), "no attribute may contain the body string")
 				require.NotContains(t, process.Output.String(), `"body":`)
 			case "full store":
 				require.Equal(t, 200, intaketest.Send(t, github("old", []byte(`{"old":true}`))))

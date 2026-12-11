@@ -79,9 +79,74 @@ func TestSignedSlackObjectsWithoutExactCaseStringEventIDStoreUnderBodyToken(t *t
 	}
 }
 
+func TestSlackStringFieldsKeepExactCaseAndLastValue(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body, event, sender, challenge string
+		verify                               bool
+	}{
+		{name: "absent", body: `{}`},
+		{name: "capitalized control keys are stored", body: `{"Type":"url_verification","Challenge":"c"}`},
+		{name: "null", body: `{"type":null,"event_id":null}`},
+		{name: "number", body: `{"type":123,"event_id":123}`},
+		{name: "numeric type with supplied ID is stored", body: `{"type":123,"event_id":"Ev"}`, sender: "Ev"},
+		{name: "overflowing event ID uses body token", body: `{"type":"event_callback","event_id":1e1000}`, event: "event_callback"},
+		{name: "overflowing nested number is valid JSON", body: `{"type":"event_callback","event_id":"Ev","extra":{"number":1e1000}}`, event: "event_callback", sender: "Ev"},
+		{name: "boolean", body: `{"type":true,"event_id":false}`},
+		{name: "object and array", body: `{"type":{"nested":true},"event_id":["private"]}`},
+		{name: "strings last", body: `{"type":{},"type":"event_callback","event_id":123,"event_id":"last"}`, event: "event_callback", sender: "last"},
+		{name: "nonstrings last", body: `{"type":"url_verification","type":null,"event_id":"first","event_id":[]}`},
+		{name: "different case does not overwrite", body: `{"type":"event_callback","Type":"url_verification","event_id":"exact","Event_ID":"other"}`, event: "event_callback", sender: "exact"},
+		{name: "escaped keys and strings", body: `{"ty\u0070e":"event\u005fcallback","event\u005fid":"escaped\u002did"}`, event: "event_callback", sender: "escaped-id"},
+		{name: "unknown nested values", body: `{"type":"event_callback","event_id":"nested","extra":{"array":[null,123,true,{"type":"url_verification"}]}}`, event: "event_callback", sender: "nested"},
+		{name: "challenge absent", body: `{"type":"url_verification"}`, verify: true},
+		{name: "challenge wrong case", body: `{"type":"url_verification","Challenge":"private"}`, verify: true},
+		{name: "challenge null", body: `{"type":"url_verification","challenge":null}`, verify: true},
+		{name: "numeric challenge echoes its JSON value", body: `{"type":"url_verification","challenge":123}`, verify: true, challenge: "123"},
+		{name: "challenge boolean", body: `{"type":"url_verification","challenge":false}`, verify: true, challenge: "false"},
+		{name: "challenge object", body: `{"type":"url_verification","challenge":{"private":true}}`, verify: true, challenge: `{"private":true}`},
+		{name: "challenge array", body: `{"type":"url_verification","challenge":["private"]}`, verify: true, challenge: `["private"]`},
+		{name: "challenge string last", body: `{"type":"ignored","type":"url_verification","challenge":null,"challenge":"last"}`, verify: true, challenge: `"last"`},
+		{name: "challenge nonstring last", body: `{"type":"url_verification","challenge":"first","challenge":[]}`, verify: true, challenge: "[]"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRouteRig(t, nil)
+			var stored delivery.Delivery
+			var storedMessage *nats.Msg
+			rig.store.publish = func(ctx context.Context, msg *nats.Msg) (bool, error) {
+				storedMessage = msg
+				var err error
+				stored, err = delivery.Read(ctx, msg, nil)
+				return false, err
+			}
+			answer := rig.serve(intaketest.SlackRequest(t, "/webhook/slack", []byte(row.body), time.Now()))
+			require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
+			if row.verify {
+				challenge := row.challenge
+				if challenge == "" {
+					challenge = "null"
+				}
+				require.JSONEq(t, `{"challenge":`+challenge+`}`, answer.Body.String())
+				require.Empty(t, rig.store.Calls(), "URL verification must not be stored")
+			} else {
+				require.Len(t, rig.store.Calls(), 1)
+				require.Equal(t, row.event, stored.Event)
+				require.Equal(t, row.sender, stored.SenderID)
+				require.Equal(t, []byte(row.body), stored.Body)
+				token := expectedBodyToken([]byte(row.body))
+				if row.sender != "" {
+					token = bus.SenderToken(row.sender)
+				}
+				require.Equal(t, "slack."+token, storedMessage.Header.Get(nats.MsgIdHdr))
+				require.Equal(t, "envoy.intake.deliveries.slack."+token+"."+stored.Attempt, storedMessage.Subject)
+			}
+		})
+	}
+}
+
 func TestSignedSlackNonObjectsAndMalformedJSONGet400(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{`{"type":`, "null", "[]", `"text"`, "123", "true", "false"} {
+	for _, raw := range []string{`{"type":`, "null", "[]", `"text"`, "123", "true", "false", `{"extra":{"invalid":}}`, `{"extra":[1,]}`, `{} null`} {
 		t.Run(raw, func(t *testing.T) {
 			rig, served := realReceiver(t, nil)
 			body := []byte(raw)
@@ -94,6 +159,9 @@ func TestSignedSlackNonObjectsAndMalformedJSONGet400(t *testing.T) {
 			require.Len(t, lines, 1)
 			require.Equal(t, expectedBodyToken(body), lines[0]["sender_id"])
 			require.Equal(t, "bad_request", lines[0]["reason"])
+			quotedBody, err := json.Marshal(raw)
+			require.NoError(t, err)
+			require.NotContains(t, served.logs.String(), string(quotedBody), "no attribute may contain the body string")
 			require.NotContains(t, served.logs.String(), `"body":`)
 			for _, absent := range []bool{false, true} {
 				answer = served.serve(badlySigned[delivery.Slack](t, "/webhook/slack", body, absent))
