@@ -81,6 +81,7 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 		t.Fatalf("the supplied target could not apply the expansion: exit %d", run.exit)
 	}
 	db := connectToBroker(t, database.AdminURL)
+	serving := connectToBroker(t, dsn)
 	st, err := store.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +97,7 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 		seedTimes = []time.Time{bound.AddDate(0, 0, -40), bound.AddDate(0, 0, -20), bound.Add(-time.Microsecond)}
 	}
 	for i, at := range seedTimes {
-		auditFixtureExec(t, db, `insert into audit(at,kind,actor,detail) values($1,'launcher_credential.token_login',$2,'{"host":"devbox"}')`, at, partitionFixtureActor(caseName, i))
+		auditFixtureExec(t, serving, `insert into audit(at,kind,actor,detail) values($1,'launcher_credential.token_login',$2,'{"host":"devbox"}')`, at, partitionFixtureActor(caseName, i))
 	}
 	parsed, err := url.Parse(dsn)
 	if err != nil {
@@ -139,8 +140,9 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 		t.Fatal(err)
 	}
 	started := time.Now()
-	auditpartitiontest.Apply(t, database.AdminURL, fixture, historyBefore)
+	auditpartitiontest.Apply(t, database.MigrationURL, fixture, historyBefore)
 	finished := time.Now()
+	maintenance := auditpartitiontest.MigrationSession(t, database.MigrationURL)
 	converted, problems := before.Inspect(t, ctx, db)
 	auditRuntimeProblems(e, selected, caseName, problems)
 	if seed != "" {
@@ -206,7 +208,7 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 	}
 	laterMonth := end.AddDate(0, 3, 0)
 	var created string
-	if err := db.QueryRow(ctx, `select create_audit_month_partition($1)::text`, laterMonth).Scan(&created); err != nil {
+	if err := maintenance.QueryRow(ctx, `select create_audit_month_partition($1)::text`, laterMonth).Scan(&created); err != nil {
 		t.Fatal(err)
 	}
 	partitionAt(t, db, laterMonth.AddDate(0, 0, 3), func() {
@@ -257,10 +259,10 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 	}
 	// A default partition containing this month's row makes later maintenance refuse atomically.
 	heldMonth := end.AddDate(0, 6, 0)
-	auditFixtureExec(t, db, `insert into audit(at,kind,actor,detail) values($1,'launcher_credential.token_login','fixture:held-default','{}')`, heldMonth.AddDate(0, 0, 10))
+	auditFixtureExec(t, serving, `insert into audit(at,kind,actor,detail) values($1,'launcher_credential.token_login','fixture:held-default','{}')`, heldMonth.AddDate(0, 0, 10))
 	beforeCreate := auditpartitiontest.ReadTuples(t, ctx, db)
 	beforeParts := auditpartitiontest.Describe(t, ctx, db)
-	_, createErr := db.Exec(ctx, `select create_audit_month_partition($1)`, heldMonth)
+	_, createErr := maintenance.Exec(ctx, `select create_audit_month_partition($1)`, heldMonth)
 	var refused *pgconn.PgError
 	atomicRefusal := errors.As(createErr, &refused) && refused.Code == "23514" && beforeCreate.Equal(auditpartitiontest.ReadTuples(t, ctx, db)) && slices.Equal(beforeParts, auditpartitiontest.Describe(t, ctx, db))
 	if selected["every-partition-refuses"] {
@@ -273,7 +275,7 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 	// Seed fresh legacy-shaped NULL-facts rows in history, months, default and later bounds.
 	// Their xid/generation defaults remain the real production defaults.
 	for i, at := range append([]time.Time{seedTimes[0]}, append(times, laterMonth.AddDate(0, 0, 4))...) {
-		auditFixtureExec(t, db, `insert into audit(at,kind,actor,detail) values($1,'launcher_credential.token_login',$2,'{"host":"devbox"}')`, at, fmt.Sprintf("fixture:backfill-%s-%d", caseName, i))
+		auditFixtureExec(t, serving, `insert into audit(at,kind,actor,detail) values($1,'launcher_credential.token_login',$2,'{"host":"devbox"}')`, at, fmt.Sprintf("fixture:backfill-%s-%d", caseName, i))
 	}
 	frozen := partitionBackfill(t, in, dsn, db)
 	winnersKept := partitionFrozenSubset(beforeFacts, frozen)

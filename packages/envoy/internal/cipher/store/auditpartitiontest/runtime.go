@@ -13,8 +13,32 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
+
+// MigrationSession gives fixture maintenance its dedicated LOGIN with the
+// canonical owner selected at startup. Source writes still use serving.
+func MigrationSession(t *testing.T, migrationURL string) *pgx.Conn {
+	t.Helper()
+	config, err := pgxpool.ParseConfig(migrationURL)
+	if err != nil {
+		t.Fatal("the fixture migration URL does not parse")
+	}
+	policy, err := store.DatabaseRightsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.ConnConfig.RuntimeParams["role"] = policy.MigrationRole
+	conn, err := pgx.ConnectConfig(t.Context(), config.ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	return conn
+}
 
 // Snapshot retains the original relation, physical tuples, full column/default/check forms,
 // semantic index definitions, ACLs and sequence state. Both test surfaces use captureAudit.
@@ -26,8 +50,8 @@ func Capture(t *testing.T, ctx context.Context, q auditQuerier) Snapshot {
 	return Snapshot{captureAudit(t, ctx, q)}
 }
 
-// Apply runs the supplied fixture in psql with ON_ERROR_STOP and a non-UTC session.
-// The fixture can belong to a control source tree. No output is interpreted as success.
+// Apply runs the supplied fixture as its migration LOGIN selecting cipher_migrate,
+// with ON_ERROR_STOP and a non-UTC session. The fixture may come from a control tree.
 func Apply(t *testing.T, databaseURL, path, historyBefore string) {
 	t.Helper()
 	if _, err := exec.LookPath("psql"); err != nil {
@@ -41,7 +65,9 @@ func Apply(t *testing.T, databaseURL, path, historyBefore string) {
 	if historyBefore != "" {
 		vars = append(vars, "history_before="+historyBefore)
 	}
-	mustConvert(t, databaseURL, string(text), vars...)
+	if code, out := applyConversionURL(t, databaseURL, string(text), true, vars...); code != 0 {
+		t.Fatalf("the runtime conversion exited %d, want 0:\n%s", code, out)
+	}
 }
 
 // SeedFixture writes, once, a scratch copy of the fixture at path with seed's statement
@@ -230,10 +256,11 @@ func Describe(t *testing.T, ctx context.Context, q auditQuerier) []string {
 	return describePartitions(readAuditPartitions(t, ctx, q))
 }
 
-// AddShape exercises CHECK and grant forms the expansion does not itself declare.
+// AddShape exercises a CHECK the expansion does not itself declare. Converter
+// tests separately plant PUBLIC rights; runtime databases remain canonical.
 func AddShape(t *testing.T, ctx context.Context, q auditQuerier) {
 	t.Helper()
-	execAll(t, ctx, q, shapeTheExpansionLacks...)
+	execAll(t, ctx, q, shapeTheExpansionLacks[0])
 }
 
 func tablesSchema(t *testing.T, st *store.Store) string {

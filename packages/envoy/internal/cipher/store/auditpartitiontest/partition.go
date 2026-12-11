@@ -175,16 +175,31 @@ const timeZoneGuard = `do $$ begin if current_setting('TimeZone') <> '` + conver
 // without running the conversion.
 func applyConversion(t *testing.T, databaseURL, sql string, vars ...string) (int, string) {
 	t.Helper()
+	return applyConversionURL(t, storetest.AdminURL(t, databaseURL), sql, false, vars...)
+}
+
+// Runtime conversions use a separate migration LOGIN and the fixed owner role.
+// Converter-only controls retain applyConversion's administrator capability.
+func applyRuntimeConversion(t *testing.T, databaseURL, sql string, vars ...string) (int, string) {
+	t.Helper()
+	return applyConversionURL(t, storetest.MigrationURL(t, databaseURL), sql, true, vars...)
+}
+
+func applyConversionURL(t *testing.T, databaseURL, sql string, migration bool, vars ...string) (int, string) {
+	t.Helper()
 	psql, err := exec.LookPath("psql")
 	if err != nil {
 		testdb.SkipOutsideCI(t, "psql is not on PATH (%v): the conversion is applied only as the harness applies it", err)
 	}
 	args := []string{"-X", "-q", "-v", "ON_ERROR_STOP=1"}
+	if migration {
+		args = append(args, "-c", "set role cipher_migrate")
+	}
 	for _, v := range vars {
 		args = append(args, "-v", v)
 	}
 	cmd := exec.CommandContext(t.Context(), psql, append(args, "-c", timeZoneGuard, "-f", "-")...)
-	cmd.Env = psqlEnvironment(t, storetest.AdminURL(t, databaseURL))
+	cmd.Env = psqlEnvironment(t, databaseURL)
 	cmd.Stdin = strings.NewReader(sql)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
@@ -206,14 +221,20 @@ func mustConvert(t *testing.T, databaseURL, sql string, vars ...string) {
 	}
 }
 
-// ConvertedURL is a database of the test's own on the month-partitioned form: expandedURL's
-// database after the conversion file, applied with mustConvert. A store test that runs the
-// broker's code on that form takes it from here, so it applies the conversion as the conversion's
-// own tests do.
+// mustConvertRuntime applies the same fixture under canonical migration authority.
+func mustConvertRuntime(t *testing.T, databaseURL, sql string, vars ...string) {
+	t.Helper()
+	if code, out := applyRuntimeConversion(t, databaseURL, sql, vars...); code != 0 {
+		t.Fatalf("the runtime conversion exited %d, want 0:\n%s", code, out)
+	}
+}
+
+// ConvertedURL returns a canonical prepared database converted by its migration
+// LOGIN. Deliberate owner/PUBLIC copying scenarios never use this runtime path.
 func ConvertedURL(t *testing.T) string {
 	t.Helper()
 	databaseURL := expandedURL(t)
-	mustConvert(t, databaseURL, conversionSQL(t))
+	mustConvertRuntime(t, databaseURL, conversionSQL(t))
 	return databaseURL
 }
 
@@ -1011,7 +1032,7 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 		// live's one connection is the one its writer's statements are prepared on, before the
 		// conversion and again after it.
 		live := openAuditStore(t, databaseURL, "pool_max_conns=1")
-		execAll(t, ctx, admin, shapeTheExpansionLacks...)
+		AddShape(t, ctx, admin)
 
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		thisMonth := monthStart(now)
@@ -1031,7 +1052,7 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 		before := captureAudit(t, ctx, admin)
 
 		nowBefore := time.Now()
-		mustConvert(t, databaseURL, sql)
+		mustConvertRuntime(t, databaseURL, sql)
 		nowAfter := time.Now()
 
 		parts := readAuditPartitions(t, ctx, st.Pool)
@@ -1102,7 +1123,7 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 			{"not later than every retained row", bound.AddDate(0, -1, 0).Format(time.DateOnly)},
 			{"no month's first day", bound.AddDate(0, 0, 14).Format(time.DateOnly)},
 		} {
-			code, out := applyConversion(t, databaseURL, sql, "history_before="+refused.value)
+			code, out := applyRuntimeConversion(t, databaseURL, sql, "history_before="+refused.value)
 			if code != 3 {
 				t.Errorf("history_before=%s, %s, exited %d, want psql's 3 for a refused script:\n%s", refused.value, refused.why, code, out)
 			}
@@ -1122,7 +1143,7 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 		}
 
 		nowBefore := time.Now()
-		mustConvert(t, databaseURL, sql, "history_before="+bound.Format(time.DateOnly))
+		mustConvertRuntime(t, databaseURL, sql, "history_before="+bound.Format(time.DateOnly))
 		nowAfter := time.Now()
 		parts := readAuditPartitions(t, ctx, st.Pool)
 		requireCoverage(t, parts, before.relation, []time.Time{bound},

@@ -4,6 +4,8 @@ import _ "embed"
 
 // One collector supplies the current-policy guard, scoped SQL and fixture writer.
 // Unsupported object kinds remain in the result and fail classification.
+// Relation facts include real inheritance edges and refusal-trigger contracts;
+// partition identities never come from a name pattern.
 //
 //go:embed roles_objects.sql
 var databaseRightsObjects string
@@ -17,8 +19,9 @@ var databaseRightsObjectsCTE = "with objects as (\n" + databaseRightsObjects + "
 
 var databaseRightsCatalog = databaseRightsObjectsCTE + databaseRightsCatalogQuery
 
-// Fixed-role safety applies before any write. Defaults and column grants are
-// final-policy checks because pending grant snapshots may need to repair them.
+// Fixed-role safety applies before any write. Defaults and ordinary column grants
+// are final-policy checks because pending snapshots may need to repair them.
+// A converted audit form already requires its exact column/table ACLs at opening.
 // A missing schema-scoped default explodes NULL, which yields no rows:
 // aclexplode rejects the zero-dimensional '{}' array literal (SQLSTATE 22023).
 const databaseRightsBoundary = `

@@ -8,6 +8,9 @@
     "pg_class",
     "pg_index",
     "pg_constraint",
+    "pg_inherits",
+    "pg_partitioned_table",
+    "pg_trigger",
     "pg_proc",
     "pg_type",
     "pg_operator",
@@ -24,6 +27,122 @@
     "pg_parameter_acl"
   ],
   "additional_application_objects": [],
+  "partitioned_audit": {
+    "root": "audit",
+    "unpartitioned_kind": "table",
+    "partitioned_kind": "partitioned_table",
+    "partition_kind": "table",
+    "partition_key": "RANGE (at)",
+    "minimum_partitions": 5,
+    "minimum_month_partitions": 3,
+    "history_bound_prefix": "FOR VALUES FROM (MINVALUE) TO (",
+    "default_bound": "DEFAULT",
+    "rights_from": "audit",
+    "refusal_triggers": [
+      {
+        "name": "audit_append_only",
+        "function": "refuse_audit_change()",
+        "type": 58,
+        "enabled": "O",
+        "constraint": false,
+        "deferrable": false,
+        "initially_deferred": false,
+        "arguments": "",
+        "columns": "",
+        "when": false
+      },
+      {
+        "name": "audit_append_only_rows",
+        "function": "refuse_audit_change()",
+        "type": 27,
+        "enabled": "O",
+        "constraint": false,
+        "deferrable": false,
+        "initially_deferred": false,
+        "arguments": "",
+        "columns": "",
+        "when": false
+      }
+    ],
+    "objects": [
+      {
+        "name": "partition_audit_by_month",
+        "kind": "function",
+        "arguments": "date",
+        "serving": [],
+        "source": "testdata/audit_partition_by_month.sql: migration-only future conversion fixture",
+        "routine": {
+          "returns": "void",
+          "set_returning": false,
+          "language": "plpgsql",
+          "volatility": "v",
+          "security_definer": false,
+          "strict": false,
+          "leakproof": false,
+          "parallel": "u",
+          "settings": ["TimeZone=UTC", "lock_timeout=5s", "search_path=pg_catalog, __SCHEMA__, pg_temp"],
+          "body_sha256": "9233646190c4ab70bd053c81270206b12f0f26bac9cb52b8e3fa7224e0a1111b"
+        }
+      },
+      {
+        "name": "create_audit_month_partition",
+        "kind": "function",
+        "arguments": "date",
+        "serving": [],
+        "source": "testdata/audit_partition_by_month.sql: migration-only later partition maintenance",
+        "routine": {
+          "returns": "regclass",
+          "set_returning": false,
+          "language": "plpgsql",
+          "volatility": "v",
+          "security_definer": false,
+          "strict": false,
+          "leakproof": false,
+          "parallel": "u",
+          "settings": ["TimeZone=UTC", "search_path=pg_catalog, __SCHEMA__, pg_temp"],
+          "body_sha256": "2deab346af4722833bf66b5a85a7effd895c1f1ae177942e6db2dcd1269bbd56"
+        }
+      },
+      {
+        "name": "copy_audit_privileges",
+        "kind": "function",
+        "arguments": "regclass, regclass",
+        "serving": [],
+        "source": "testdata/audit_partition_by_month.sql: migration-only exact owner and ACL copying",
+        "routine": {
+          "returns": "void",
+          "set_returning": false,
+          "language": "plpgsql",
+          "volatility": "v",
+          "security_definer": false,
+          "strict": false,
+          "leakproof": false,
+          "parallel": "u",
+          "settings": ["search_path=pg_catalog, __SCHEMA__, pg_temp"],
+          "body_sha256": "3f70cbad9ae811301bb25c1ba6b109c8f987bfc5abcd28d2c8b152973138e43a"
+        }
+      },
+      {
+        "name": "protect_audit_relation",
+        "kind": "function",
+        "arguments": "regclass",
+        "serving": [],
+        "source": "testdata/audit_partition_by_month.sql: migration-only statement refusal installation",
+        "routine": {
+          "returns": "void",
+          "set_returning": false,
+          "language": "plpgsql",
+          "volatility": "v",
+          "security_definer": false,
+          "strict": false,
+          "leakproof": false,
+          "parallel": "u",
+          "settings": ["search_path=pg_catalog, __SCHEMA__, pg_temp"],
+          "body_sha256": "2d81b9762e51947306c54266e5349d68ada626bef8b49e01d5435ce7885d489b"
+        }
+      }
+    ]
+  },
   "roles": [
     {
       "name": "cipher_migrate",
@@ -958,7 +1077,19 @@
       "kind": "function",
       "arguments": "",
       "serving": [],
-      "source": "migration 0054 trigger only"
+      "source": "migration 0054 trigger only",
+      "routine": {
+        "returns": "trigger",
+        "set_returning": false,
+        "language": "plpgsql",
+        "volatility": "v",
+        "security_definer": false,
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "settings": ["search_path=pg_catalog, __SCHEMA__, pg_temp"],
+        "body_sha256": "9778cd0cb13b2c23bfbdecdc7d0df30e169fd5a509a61e9d186d07a3fe245612"
+      }
     },
     {
       "name": "refuse_dispatch_scopes_change",

@@ -92,15 +92,46 @@ def write_history_fixtures():
         "20261206180446_audit_generation_xact.up.sql": ("7d65556d54c561abb6aa53b3b7cfc057e2377127", "1bdf1b87efddd4b6a3e44146e9208ff8402d327a113e62e3aa30f5ab0d4e0f7a"),
         "20261206180447_audit_generation_legacy.up.sql": ("7d65556d54c561abb6aa53b3b7cfc057e2377127", "5bd26a5d81d1f77fc06f058eb5c545316e41ab7a626b5251302101d09d1c5555"),
         "20261206230535_audit_projection_spans.up.sql": ("7d65556d54c561abb6aa53b3b7cfc057e2377127", "b0d4edef46cfe58bd17b644218b2fe77dd97ad937813790e570991f4035707ba"),
+        "pre_nested/20261206180444_audit_expansion.up.sql": ("9af74da154c6aa1ea1d58007ea029650149e494f", "f5f6d9529fd2854c6c5b57689475420108b2814eac2f484ec11b27d247a215f5"),
+        "pre_nested/20261206230535_audit_projection_spans.up.sql": ("9af74da154c6aa1ea1d58007ea029650149e494f", "382a0d805470114c9dc7352523d1b6d20d22ae59ffd54628216a32f9fd05ca40"),
+        "pre_nested/20261208034000_database_rights.up.sql": ("9af74da154c6aa1ea1d58007ea029650149e494f", "6e4a39e6c4ea68cbf3d454f67a72cb5e46ecd226b4d38510f27d2e55a539cf64"),
+        "pre_nested/20261211084614_database_rights_repair.up.sql": ("9af74da154c6aa1ea1d58007ea029650149e494f", "de488abe4cf10926aab1ac2e6ab653d66cc85357a95f91a82eb6879c201f8dda"),
+        "nested/20261206180444_audit_expansion.up.sql": ("a40746ebd66f2263ff0bac75eb40c86e18b5763c", "6ed8782dae608fad83f7e138791c4ea0cb946a331998509bcb459642b60177fe"),
+        "nested/20261206230535_audit_projection_spans.up.sql": ("a40746ebd66f2263ff0bac75eb40c86e18b5763c", "e3536c9a2ec01acdc0fc7692733af1a5467a939c3dab2f38cc78d8435fd37d44"),
+        "nested/20261208034000_database_rights.up.sql": ("a40746ebd66f2263ff0bac75eb40c86e18b5763c", "74b5f2119ffda652617beed719b5d95df5df49cec7bf1821af82046637a733d8"),
+        "nested/20261211084614_database_rights_repair.up.sql": ("a40746ebd66f2263ff0bac75eb40c86e18b5763c", "562da9f05ac27fb3bbf8d24a45e2056435cc90199f4e83d804e901e1400a432e"),
     }
     destination = ROOT / "testdata" / "rights_history"
     destination.mkdir(exist_ok=True)
     for name, (revision, checksum) in pins.items():
-        data = subprocess.run(["git", "show", revision + ":packages/envoy/internal/cipher/store/migrations/" + name],
+        data = subprocess.run(["git", "show", revision + ":packages/envoy/internal/cipher/store/migrations/" + Path(name).name],
                               cwd=ROOT, check=True, capture_output=True).stdout
         if hashlib.sha256(data).hexdigest() != checksum:
             raise ValueError("pinned historical bytes do not match " + name)
-        (destination / name).write_bytes(data)
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
+def audit_form_sql():
+    """Reuse the scoped writer's catalog-backed application-form selection."""
+    text = (ROOT / "roles_migration.sql").read_text()
+    return text.split("  -- BEGIN CIPHER AUDIT FORM\n", 1)[1].split("  -- END CIPHER AUDIT FORM\n", 1)[0]
+
+
+def audit_form_declarations():
+    return """  catalog_snapshot jsonb;
+  scoped_objects jsonb;
+  form jsonb;
+  root jsonb;
+  root_rights jsonb;
+  object jsonb;
+  expected_triggers jsonb;
+  partition_count integer;
+  history_count integer;
+  month_count integer;
+  default_count integer;
+"""
 
 
 def census_sql():
@@ -112,6 +143,7 @@ do $fixture_census$
 declare
   policy constant jsonb := $policy$__POLICY__$policy$;
   schema_name text := 'public';
+__AUDIT_DECLARATIONS__
   application jsonb;
   catalog jsonb;
   roots jsonb;
@@ -123,7 +155,9 @@ declare
   definition text;
 begin
   select coalesce(jsonb_agg(o),'[]'::jsonb) into application from (__CATALOG__) objects(o);
-  roots := policy->'objects';
+  catalog_snapshot := application;
+__AUDIT_FORM__
+  roots := scoped_objects;
   for group_entry in select value from jsonb_array_elements(policy->'deployment_metadata') where value->>'schema'='__SCHEMA__' loop
     roots := roots || (group_entry->'objects');
   end loop;
@@ -141,12 +175,43 @@ begin
         and o->>'kind'=actual->>'kind' and coalesce(o->>'arguments','')=actual->>'arguments') then
         raise exception 'cipher rights: unknown application object %',actual->>'identity';
       end if;
-    elsif actual->>'kind' not in ('index','toast','row_type','array_type') or not exists(
-      select from jsonb_array_elements(application) parent where parent->>'name'=actual->>'parent') then
+    elsif (actual->>'kind' not in ('index','toast','row_type','array_type') and not exists(
+      select from jsonb_array_elements(scoped_objects) o where o->>'name'=actual->>'name'
+        and o->>'kind'=actual->>'kind' and actual->>'parent'=form->>'root'))
+      or not exists(select from jsonb_array_elements(application) parent where parent->>'name'=actual->>'parent') then
       raise exception 'cipher rights: orphan dependent %',actual->>'identity';
     end if;
     if actual->>'extension'='' and actual->>'owner'<>policy->>'migration_role' then
       raise exception 'cipher rights: unsafe owner %',actual->>'identity';
+    end if;
+    if actual->>'extension'='' then
+      select value into wanted from jsonb_array_elements(scoped_objects)
+        where value->>'name'=actual->>'name' and value->>'kind'=actual->>'kind'
+          and coalesce(value->>'arguments','')=actual->>'arguments';
+      if wanted ? 'routine' then
+        if actual->'routine' is distinct from replace((wanted->'routine')::text,'__SCHEMA__',schema_name)::jsonb then
+          raise exception 'cipher rights: unsafe helper definition %',actual->>'identity';
+        end if;
+      elsif (actual->>'security_definer')::boolean then
+        raise exception 'cipher rights: unallowlisted SECURITY DEFINER %',actual->>'identity';
+      end if;
+      if not exists(select from jsonb_array_elements(roots) o where o->>'name'=actual->>'name' and o ? 'acl') then
+        if (actual->>'kind'='array_type' and jsonb_array_length(actual->'raw_acl')<>0)
+          or exists(select from jsonb_array_elements(actual->'acl') a where a->>'role'<>policy->>'migration_role'
+            and (a->>'role'<>policy->>'serving_role' or (a->>'grant_option')::boolean
+              or not coalesce(wanted->'serving' ? (a->>'privilege'),false)))
+          or exists(select from jsonb_array_elements_text(coalesce(wanted->'serving','[]'::jsonb)) p(privilege)
+            where not exists(select from jsonb_array_elements(actual->'acl') a
+              where a->>'role'=policy->>'serving_role' and a->>'privilege'=p.privilege)) then
+          raise exception 'cipher rights: unsafe application ACL %',actual->>'identity';
+        end if;
+      end if;
+    end if;
+  end loop;
+  for wanted in select value from jsonb_array_elements(scoped_objects) loop
+    if not exists(select from jsonb_array_elements(application) a where a->>'name'=wanted->>'name'
+      and a->>'kind'=wanted->>'kind' and a->>'arguments'=coalesce(wanted->>'arguments','')) then
+      raise exception 'cipher rights: missing application object %',wanted->>'name';
     end if;
   end loop;
   for group_entry in select value from jsonb_array_elements(policy->'deployment_metadata') loop
@@ -218,7 +283,8 @@ begin
   end loop;
 end
 $fixture_census$;
-""".replace("__POLICY__", policy).replace("__CATALOG__", collector)
+""".replace("__POLICY__", policy).replace("__CATALOG__", collector).replace(
+        "__AUDIT_DECLARATIONS__", audit_form_declarations()).replace("__AUDIT_FORM__", audit_form_sql())
 
 
 def inventory():
@@ -230,13 +296,13 @@ def inventory():
             digest.update(f"{path.relative_to(ROOT).as_posix()}\0{len(data)}\0".encode())
             digest.update(data)
     policy["migration_set_digest"] = digest.hexdigest()
-    for group in ("objects", "transient_objects"):
-        for obj in policy[group]:
-            obj["owner"] = "cipher_migrate"
+    for objects in (policy["objects"], policy["transient_objects"], policy["partitioned_audit"]["objects"]):
+        for obj in objects:
+            obj["owner"] = policy["migration_role"]
             obj["public"] = []
             obj["compatibility"] = list(obj["serving"])
             obj["migration"] = ["OWNER"]
-            obj["identity"] = "public." + obj["name"]
+            obj["identity"] = policy["source_schema"] + "." + obj["name"]
             if obj["kind"] in ("function", "procedure", "aggregate"):
                 obj["identity"] += "(" + obj.get("arguments", "") + ")"
             if not obj.get("arguments"):
@@ -511,31 +577,42 @@ end
 $fixture_boundary$;
 """ % ",".join(map(literal,names)))
     sql.append(administrator_grants_sql(expected, args.migrate_login))
-    # Ownership transfer names only application roots from the inventory. Index
-    # and row/array ownership follows its parent in PostgreSQL; unknown objects
-    # are rejected by the shared complete census before the transaction commits.
-    for obj in expected["objects"]:
-        kind = obj["kind"]
-        sql_kind = {"sequence": "sequence", "function": "function", "procedure": "procedure", "aggregate": "aggregate", "type": "type"}.get(kind, "table")
-        target = '"public"."' + obj["name"] + '"'
-        if kind in ("function", "procedure", "aggregate"):
-            target += "(" + obj.get("arguments", "") + ")"
-        sql.append(f"alter {sql_kind} {target} owner to cipher_migrate;")
-        # Remove all direct legacy grants, not just those of the three mapped
-        # logins. This reads actual ACL entries, never guesses a login name.
-        sql.append("""do $fixture_acl$
-declare r record;
+    # The same form selector names every transfer. Unknown application objects
+    # are refused by the complete census before this transaction can commit.
+    sql.append("""
+do $fixture_owners$
+declare
+  policy constant jsonb := $policy$__POLICY__$policy$;
+  schema_name text := 'public';
+__AUDIT_DECLARATIONS__
+  actual jsonb;
+  sql_kind text;
+  qualified text;
+  grantee text;
 begin
-  for r in select distinct a.grantee from pg_catalog.aclexplode(coalesce(%s,null::aclitem[])) a
-    where a.grantee not in (0,(select oid from pg_catalog.pg_roles where rolname='cipher_migrate')) loop
-    execute format('revoke all on %s %s from %%I cascade',pg_catalog.pg_get_userbyid(r.grantee));
+  select coalesce(jsonb_agg(o),'[]'::jsonb) into catalog_snapshot from (__CATALOG__) objects(o);
+__AUDIT_FORM__
+  for object in select value from jsonb_array_elements(scoped_objects) loop
+    sql_kind := case object->>'kind' when 'sequence' then 'sequence' when 'type' then 'type'
+      when 'function' then 'function' when 'procedure' then 'procedure' when 'aggregate' then 'aggregate' else 'table' end;
+    qualified := format('%I.%I',schema_name,object->>'name');
+    if sql_kind in ('function','procedure','aggregate') then qualified := qualified||'('||coalesce(object->>'arguments','')||')'; end if;
+    execute format('alter %s %s owner to %I',sql_kind,qualified,policy->>'migration_role');
+    if sql_kind='aggregate' then sql_kind := 'function'; end if;
+    select value into strict actual from jsonb_array_elements(catalog_snapshot) a
+      where a->>'name'=object->>'name' and a->>'kind'=object->>'kind'
+        and a->>'arguments'=coalesce(object->>'arguments','');
+    for grantee in select distinct a->>'role' from jsonb_array_elements(actual->'acl') a
+      where a->>'role' not in ('PUBLIC',policy->>'migration_role')
+    loop
+      execute format('revoke all on %s %s from %I cascade',sql_kind,qualified,grantee);
+    end loop;
   end loop;
 end
-$fixture_acl$;""" % (
-            "(select proacl from pg_catalog.pg_proc where oid=" + literal("public." + obj["name"] + "(" + obj.get("arguments", "") + ")") + "::regprocedure)" if kind in ("function", "procedure", "aggregate") else
-            "(select typacl from pg_catalog.pg_type where oid=" + literal("public." + obj["name"]) + "::regtype)" if kind == "type" else
-            "(select relacl from pg_catalog.pg_class where oid=" + literal("public." + obj["name"]) + "::regclass)",
-            "function" if kind == "aggregate" else sql_kind, target))
+$fixture_owners$;
+""".replace("__POLICY__", canonical(source_policy()).rstrip("\n")).replace(
+        "__CATALOG__", collector_sql().replace("$1", "schema_name")).replace(
+        "__AUDIT_DECLARATIONS__", audit_form_declarations()).replace("__AUDIT_FORM__", audit_form_sql()))
     sql.extend([
         # The administrator boundary was prepared before ownership transfer:
         # ALTER OWNER itself requires the new owner to have schema CREATE.

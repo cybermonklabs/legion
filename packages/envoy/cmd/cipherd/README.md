@@ -126,6 +126,20 @@ The collector also returns operators, operator classes/families, collations, con
 Every actual application object must match the current candidate's policy.
 Missing future roots are allowed before pending creations, but the terminal check requires the complete expected set.
 
+`partitioned_audit` declares the other complete application form: the same audit rights on a range-partitioned parent and every real partition.
+The census follows `pg_inherits`, not partition names, including history, months, the default and later-created partitions.
+The parent and partitions remain `cipher_migrate`-owned, with only audit's existing serving and compatibility `SELECT`/`INSERT` rights and no PUBLIC or column grants.
+Every relation must carry the exact enabled statement and row refusal triggers.
+The complete form also requires exactly the four declared conversion/maintenance helpers: `partition_audit_by_month(date)`, `create_audit_month_partition(date)`, `copy_audit_privileges(regclass,regclass)` and `protect_audit_relation(regclass)`.
+Their definitions are pinned, they are SECURITY INVOKER and migration-owned, and serving, compatibility and PUBLIC receive no EXECUTE.
+A partial conversion, helper-only mixture, detached or unrelated partition, wrong owner, widened ACL or missing, disabled or changed refusal trigger fails the prepared opening and locked census.
+
+`internal/cipher/store/testdata/audit_partition_by_month.sql` remains a future-conversion test fixture, not a production migration.
+Runtime fixtures apply it through the prepared migration LOGIN selecting `cipher_migrate`; writers and readers retain restricted serving connections.
+Separate converter tests deliberately plant foreign ownership or PUBLIC grants to prove exact copying.
+Those noncanonical converter catalogs are not valid prepared broker databases.
+Scoped historical grant snapshots require partition helpers only when their scope includes audit and the complete partitioned form is actually present.
+
 `named_exclusions` lists exact trusted `btree_gist` identities.
 Each requires its actual extension dependency, a trusted installed version and safe ownership.
 Unknown extension members still fail.

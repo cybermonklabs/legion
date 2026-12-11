@@ -91,6 +91,7 @@ type RightsPolicy struct {
 	Objects          []DatabaseObjectRights `json:"objects"`
 	TransientObjects []DatabaseObjectRights `json:"transient_objects"`
 	NamedExclusions  []namedExtensionObject `json:"named_exclusions"`
+	PartitionedAudit partitionedAuditRights `json:"partitioned_audit"`
 }
 
 type databaseScopeRights struct {
@@ -115,7 +116,7 @@ func DatabaseRightsPolicy() (RightsPolicy, error) {
 		}
 		policy.metadata[i].schemaACL = acl
 	}
-	for _, objects := range [][]DatabaseObjectRights{policy.Objects, policy.TransientObjects} {
+	for _, objects := range [][]DatabaseObjectRights{policy.Objects, policy.TransientObjects, policy.PartitionedAudit.Objects} {
 		for i := range objects {
 			o := &objects[i]
 			o.Owner = policy.MigrationRole
@@ -142,8 +143,8 @@ func DatabaseRightsJSON() ([]byte, error) {
 	if err := json.Unmarshal(databaseRightsSource, &document); err != nil {
 		return nil, err
 	}
-	for _, group := range []string{"objects", "transient_objects"} {
-		for _, value := range document[group].([]any) {
+	for _, objects := range [][]any{document["objects"].([]any), document["transient_objects"].([]any), document["partitioned_audit"].(map[string]any)["objects"].([]any)} {
+		for _, value := range objects {
 			object := value.(map[string]any)
 			object["owner"] = document["migration_role"]
 			object["public"] = []string{}
@@ -217,18 +218,19 @@ type rightsQuerier interface {
 }
 
 type catalogRight struct {
-	Kind            string         `json:"kind"`
-	Name            string         `json:"name"`
-	Arguments       string         `json:"arguments"`
-	Identity        string         `json:"identity"`
-	Owner           string         `json:"owner"`
-	Parent          string         `json:"parent"`
-	Extension       string         `json:"extension"`
-	ExtensionSafe   bool           `json:"extension_safe"`
-	SecurityDefiner bool           `json:"security_definer"`
-	Routine         *routineRights `json:"routine"`
-	ACL             []catalogACL   `json:"acl"`
-	RawACL          []catalogACL   `json:"raw_acl"`
+	Kind            string           `json:"kind"`
+	Name            string           `json:"name"`
+	Arguments       string           `json:"arguments"`
+	Identity        string           `json:"identity"`
+	Owner           string           `json:"owner"`
+	Parent          string           `json:"parent"`
+	Extension       string           `json:"extension"`
+	ExtensionSafe   bool             `json:"extension_safe"`
+	SecurityDefiner bool             `json:"security_definer"`
+	Routine         *routineRights   `json:"routine"`
+	ACL             []catalogACL     `json:"acl"`
+	RawACL          []catalogACL     `json:"raw_acl"`
+	Relation        *catalogRelation `json:"relation"`
 }
 
 type catalogACL struct {
@@ -358,6 +360,10 @@ func (g *rightsGuard) check(ctx context.Context, db rightsQuerier, schema string
 			}
 		}
 	}
+	strict, err := g.auditForm(schema, catalog, expected)
+	if err != nil {
+		return err
+	}
 	seen := make(map[string]bool, len(catalog))
 	classified := make([]bool, len(catalog))
 	classifiedNames := make(map[string]bool, len(catalog))
@@ -388,6 +394,11 @@ func (g *rightsGuard) check(ctx context.Context, db rightsQuerier, schema string
 		if err := g.safeObject(schema, object, want); err != nil {
 			return err
 		}
+		if !deployment && (final || strict[object.Name]) {
+			if err := checkObjectACL(schema, object, g.policy.MigrationRole, g.policy.ServingRole, want.Serving); err != nil {
+				return err
+			}
+		}
 		seen[key], classified[i], classifiedNames[object.Name] = true, true, true
 	}
 	for remaining := len(catalog); remaining > 0; remaining-- {
@@ -396,7 +407,10 @@ func (g *rightsGuard) check(ctx context.Context, db rightsQuerier, schema string
 			if object.Parent == "" || classified[i] || !classifiedNames[object.Parent] {
 				continue
 			}
-			if object.Kind != "index" && object.Kind != "row_type" && object.Kind != "array_type" && object.Kind != "toast" {
+			key := objectRightsKey(object.Kind, object.Name, object.Arguments)
+			want, partition := expected[key]
+			partition = partition && strict[object.Name] && object.Relation != nil && object.Relation.IsPartition
+			if !partition && object.Kind != "index" && object.Kind != "row_type" && object.Kind != "array_type" && object.Kind != "toast" {
 				return fmt.Errorf("cipher rights: unknown dependent kind %s", object.Kind)
 			}
 			if object.Extension != "" && !g.namedExtension(object) {
@@ -404,9 +418,20 @@ func (g *rightsGuard) check(ctx context.Context, db rightsQuerier, schema string
 			}
 			// Extension array types derive identity and ACLs from their named element.
 			if object.Extension == "" && !extensionParent(catalog, object.Parent) {
-				if err := g.safeObject(schema, object, DatabaseObjectRights{}); err != nil {
+				if err := g.safeObject(schema, object, want); err != nil {
 					return err
 				}
+				if final || strict[object.Parent] {
+					if err := checkObjectACL(schema, object, g.policy.MigrationRole, g.policy.ServingRole, want.Serving); err != nil {
+						return err
+					}
+					if strict[object.Parent] {
+						strict[object.Name] = true
+					}
+				}
+			}
+			if partition {
+				seen[key] = true
 			}
 			classified[i], classifiedNames[object.Name], changed = true, true, true
 		}
@@ -430,18 +455,6 @@ func (g *rightsGuard) check(ctx context.Context, db rightsQuerier, schema string
 	for key := range expected {
 		if !seen[key] {
 			return fmt.Errorf("cipher rights: missing application object %s", key)
-		}
-	}
-	for _, object := range catalog {
-		if object.Extension != "" || extensionParent(catalog, object.Parent) {
-			continue
-		}
-		if _, deployment := metadata[objectRightsKey(object.Kind, object.Name, object.Arguments)]; deployment {
-			continue
-		}
-		want := expected[objectRightsKey(object.Kind, object.Name, object.Arguments)].Serving
-		if err := checkObjectACL(schema, object, g.policy.MigrationRole, g.policy.ServingRole, want); err != nil {
-			return err
 		}
 	}
 	return checkRightsBoundary(ctx, db, schema, g.policy, true)

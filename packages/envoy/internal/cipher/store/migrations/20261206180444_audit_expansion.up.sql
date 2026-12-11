@@ -1,4 +1,6 @@
 -- replaces: 20261206180444_audit_expansion.up.sql sha256:ec042acb7a9dbcf7eeebb99f28dc09ef27f0fc96533017e826bb5916dfa49531
+-- replaces: 20261206180444_audit_expansion.up.sql sha256:f5f6d9529fd2854c6c5b57689475420108b2814eac2f484ec11b27d247a215f5
+-- replaces: 20261206180444_audit_expansion.up.sql sha256:6ed8782dae608fad83f7e138791c4ea0cb946a331998509bcb459642b60177fe
 -- 20261206180444_audit_expansion.up.sql
 --
 -- The audit expansion: each new audit row records the facts the grant log joins for it, the
@@ -143,11 +145,20 @@ alter table audit alter column at set default audit_at();
 -- The locked current-policy guard, not this historical snapshot, owns completeness.
 do $cipher_rights$
 declare
-  policy constant jsonb := $cipher_policy${"additional_application_objects":[],"catalog_classes":["pg_namespace","pg_class","pg_index","pg_constraint","pg_proc","pg_type","pg_operator","pg_opclass","pg_opfamily","pg_collation","pg_conversion","pg_ts_config","pg_ts_dict","pg_statistic_ext","pg_cast via pg_depend","pg_depend","pg_default_acl","pg_parameter_acl"],"compatibility_status":"unresolved: released no-boot-DDL deployed and rollback image digests and source commits have not been observed; current-source rights only, not release compatibility proof","compatible_image_record_fields":["purpose","image_digest","source_commit"],"compatible_images":[],"database":{"compatibility":["CONNECT"],"identity":"current_database()","migration":["CONNECT","CREATE"],"owner":"administrator","public":[],"serving":["CONNECT"]},"defaults":[{"compatibility":[],"kind":"function","owner":"cipher_migrate","public":[],"scope":"global","serving":[]},{"compatibility":[],"kind":"table","owner":"cipher_migrate","public":[],"scope":"global","serving":[]},{"compatibility":[],"kind":"sequence","owner":"cipher_migrate","public":[],"scope":"global","serving":[]},{"compatibility":[],"kind":"type","owner":"cipher_migrate","public":[],"scope":"global","serving":[]},{"compatibility":[],"kind":"function","owner":"cipher_migrate","public":[],"scope":"public","serving":[]},{"compatibility":[],"kind":"table","owner":"cipher_migrate","public":[],"scope":"public","serving":[]},{"compatibility":[],"kind":"sequence","owner":"cipher_migrate","public":[],"scope":"public","serving":[]},{"compatibility":[],"kind":"type","owner":"cipher_migrate","public":[],"scope":"public","serving":[]}],"dependent_objects":[{"catalog":"pg_index","dependency":"pg_depend directly or through pg_constraint.conindid/conrelid","kind":"index","owner":"cipher_migrate","parent":"indrelid","serving":[]},{"catalog":"pg_type","dependency":"pg_depend","kind":"row_type","owner":"cipher_migrate","parent":"typrelid","serving":[]},{"catalog":"pg_type","dependency":"pg_depend; effective USAGE follows element type, array ACL cannot be granted independently","kind":"array_type","owner":"cipher_migrate","parent":"typelem/typarray","serving":[]},{"catalog":"pg_class","dependency":"pg_depend internal dependency on application relation","kind":"toast","owner":"cipher_migrate","parent":"reltoastrelid","serving":[]}],"deployment_metadata":[{"objects":[{"acl":{"broker":["SELECT"]},"kind":"table","name":"record","owner":"cipher_migrate"}],"presence":"optional_schema_complete","schema":"database_switch","schema_acl":{"broker":["USAGE"]},"schema_owner":"cipher_migrate"},{"objects":[{"acl":{"cipher_drill_observer":["SELECT"]},"columns":["source_generation:uuid","id:bigint","xact_id:xid8"],"definition":"SELECT source_generation, id, xact_id FROM audit;","kind":"view","name":"cipher_drill_audit_ids","owner":"cipher_migrate"},{"acl":{"cipher_drill_observer":["SELECT"]},"columns":["active_generation:uuid"],"definition":"SELECT active AS active_generation FROM audit_generation_registry;","kind":"view","name":"cipher_drill_source_state","owner":"cipher_migrate"}],"presence":"optional_complete_group","schema":"__SCHEMA__","schema_acl":{"cipher_drill_observer":["USAGE"]},"schema_owner":"administrator"}],"format":"cipher-database-rights/1","migration_role":"cipher_migrate","objects":[{"kind":"table","name":"audit_generations","serving":["SELECT"],"source":"store/audit_export.go: generation discovery and sealed drain"},{"kind":"table","name":"audit_generation_registry","serving":[],"source":"store/audit_generation.go: migration-only rotation and exact audit_source_generation definer"},{"kind":"table","name":"audit_export_cursor","serving":["SELECT","UPDATE"],"source":"store/audit_export.go: cursor reads and compare-and-set"},{"kind":"table","name":"audit_facts_backfill","serving":["SELECT"],"source":"store/grantlog.go: frozen historical facts; backfill writes use migration authority"},{"arguments":"","kind":"function","name":"audit_at","routine":{"body_sha256":"286e94a0bf97ff5c03987bcdca11972c11d759c3d68f14ae259784a97d4bb104","language":"plpgsql","leakproof":false,"parallel":"u","returns":"timestamp with time zone","security_definer":false,"set_returning":false,"settings":["search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":["EXECUTE"],"source":"audit.at default, including compatible column-list inserts"},{"arguments":"","kind":"function","name":"audit_source_generation","routine":{"body_sha256":"85e2fa62eaa5dec111c486cf01dd64027df925ed1dce269587743153b4f73b22","language":"plpgsql","leakproof":false,"parallel":"u","returns":"uuid","security_definer":true,"set_returning":false,"settings":["search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":["EXECUTE"],"source":"audit.source_generation default: singleton FOR SHARE read, no direct registry right"},{"arguments":"","kind":"function","name":"refuse_audit_facts_backfill_change","routine":{"body_sha256":"3d4bef05601c7a323e02ac78ef71baa002e373c8bae041096416d3e988f804d5","language":"plpgsql","leakproof":false,"parallel":"u","returns":"trigger","security_definer":false,"set_returning":false,"settings":["search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":[],"source":"audit_facts_backfill_append_only trigger, no caller EXECUTE"}],"parameter_acl_rules":{"explicit_application_grants":[],"public_delegated_setting_grants":[]},"roles":[{"bypassrls":false,"createdb":false,"createrole":false,"login":false,"memberships":[],"name":"cipher_migrate","replication":false,"superuser":false},{"bypassrls":false,"createdb":false,"createrole":false,"login":false,"memberships":[],"name":"cipher_serving","replication":false,"superuser":false}],"schema":{"compatibility":["USAGE"],"identity":"public","migration":["USAGE","CREATE"],"owner":"administrator","public":[],"serving":["USAGE"]},"schema_binding":{"allowed_fixture_targets":["broker_test"],"from":"public","other_substitutions":false},"security_definer_allowlist":["public.audit_source_generation()"],"serving_role":"cipher_serving","session_operations":["LISTEN/NOTIFY use database CONNECT and no additional object grant","request, work and listener pools use the same serving role"],"source_schema":"public"}$cipher_policy$::jsonb;
+  policy constant jsonb := $cipher_policy${"additional_application_objects":[],"catalog_classes":["pg_namespace","pg_class","pg_index","pg_constraint","pg_inherits","pg_partitioned_table","pg_trigger","pg_proc","pg_type","pg_operator","pg_opclass","pg_opfamily","pg_collation","pg_conversion","pg_ts_config","pg_ts_dict","pg_statistic_ext","pg_cast via pg_depend","pg_depend","pg_default_acl","pg_parameter_acl"],"compatibility_status":"unresolved: released no-boot-DDL deployed and rollback image digests and source commits have not been observed; current-source rights only, not release compatibility proof","compatible_image_record_fields":["purpose","image_digest","source_commit"],"compatible_images":[],"database":{"compatibility":["CONNECT"],"identity":"current_database()","migration":["CONNECT","CREATE"],"owner":"administrator","public":[],"serving":["CONNECT"]},"defaults":[{"compatibility":[],"kind":"function","owner":"cipher_migrate","public":[],"scope":"global","serving":[]},{"compatibility":[],"kind":"table","owner":"cipher_migrate","public":[],"scope":"global","serving":[]},{"compatibility":[],"kind":"sequence","owner":"cipher_migrate","public":[],"scope":"global","serving":[]},{"compatibility":[],"kind":"type","owner":"cipher_migrate","public":[],"scope":"global","serving":[]},{"compatibility":[],"kind":"function","owner":"cipher_migrate","public":[],"scope":"public","serving":[]},{"compatibility":[],"kind":"table","owner":"cipher_migrate","public":[],"scope":"public","serving":[]},{"compatibility":[],"kind":"sequence","owner":"cipher_migrate","public":[],"scope":"public","serving":[]},{"compatibility":[],"kind":"type","owner":"cipher_migrate","public":[],"scope":"public","serving":[]}],"dependent_objects":[{"catalog":"pg_index","dependency":"pg_depend directly or through pg_constraint.conindid/conrelid","kind":"index","owner":"cipher_migrate","parent":"indrelid","serving":[]},{"catalog":"pg_type","dependency":"pg_depend","kind":"row_type","owner":"cipher_migrate","parent":"typrelid","serving":[]},{"catalog":"pg_type","dependency":"pg_depend; effective USAGE follows element type, array ACL cannot be granted independently","kind":"array_type","owner":"cipher_migrate","parent":"typelem/typarray","serving":[]},{"catalog":"pg_class","dependency":"pg_depend internal dependency on application relation","kind":"toast","owner":"cipher_migrate","parent":"reltoastrelid","serving":[]}],"deployment_metadata":[{"objects":[{"acl":{"broker":["SELECT"]},"kind":"table","name":"record","owner":"cipher_migrate"}],"presence":"optional_schema_complete","schema":"database_switch","schema_acl":{"broker":["USAGE"]},"schema_owner":"cipher_migrate"},{"objects":[{"acl":{"cipher_drill_observer":["SELECT"]},"columns":["source_generation:uuid","id:bigint","xact_id:xid8"],"definition":"SELECT source_generation, id, xact_id FROM audit;","kind":"view","name":"cipher_drill_audit_ids","owner":"cipher_migrate"},{"acl":{"cipher_drill_observer":["SELECT"]},"columns":["active_generation:uuid"],"definition":"SELECT active AS active_generation FROM audit_generation_registry;","kind":"view","name":"cipher_drill_source_state","owner":"cipher_migrate"}],"presence":"optional_complete_group","schema":"__SCHEMA__","schema_acl":{"cipher_drill_observer":["USAGE"]},"schema_owner":"administrator"}],"format":"cipher-database-rights/1","migration_role":"cipher_migrate","objects":[{"kind":"table","name":"audit_generations","serving":["SELECT"],"source":"store/audit_export.go: generation discovery and sealed drain"},{"kind":"table","name":"audit_generation_registry","serving":[],"source":"store/audit_generation.go: migration-only rotation and exact audit_source_generation definer"},{"kind":"table","name":"audit_export_cursor","serving":["SELECT","UPDATE"],"source":"store/audit_export.go: cursor reads and compare-and-set"},{"kind":"table","name":"audit_facts_backfill","serving":["SELECT"],"source":"store/grantlog.go: frozen historical facts; backfill writes use migration authority"},{"arguments":"","kind":"function","name":"audit_at","routine":{"body_sha256":"286e94a0bf97ff5c03987bcdca11972c11d759c3d68f14ae259784a97d4bb104","language":"plpgsql","leakproof":false,"parallel":"u","returns":"timestamp with time zone","security_definer":false,"set_returning":false,"settings":["search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":["EXECUTE"],"source":"audit.at default, including compatible column-list inserts"},{"arguments":"","kind":"function","name":"audit_source_generation","routine":{"body_sha256":"85e2fa62eaa5dec111c486cf01dd64027df925ed1dce269587743153b4f73b22","language":"plpgsql","leakproof":false,"parallel":"u","returns":"uuid","security_definer":true,"set_returning":false,"settings":["search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":["EXECUTE"],"source":"audit.source_generation default: singleton FOR SHARE read, no direct registry right"},{"arguments":"","kind":"function","name":"refuse_audit_facts_backfill_change","routine":{"body_sha256":"3d4bef05601c7a323e02ac78ef71baa002e373c8bae041096416d3e988f804d5","language":"plpgsql","leakproof":false,"parallel":"u","returns":"trigger","security_definer":false,"set_returning":false,"settings":["search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":[],"source":"audit_facts_backfill_append_only trigger, no caller EXECUTE"}],"parameter_acl_rules":{"explicit_application_grants":[],"public_delegated_setting_grants":[]},"partitioned_audit":{"default_bound":"DEFAULT","history_bound_prefix":"FOR VALUES FROM (MINVALUE) TO (","minimum_month_partitions":3,"minimum_partitions":5,"objects":[{"arguments":"date","kind":"function","name":"partition_audit_by_month","routine":{"body_sha256":"9233646190c4ab70bd053c81270206b12f0f26bac9cb52b8e3fa7224e0a1111b","language":"plpgsql","leakproof":false,"parallel":"u","returns":"void","security_definer":false,"set_returning":false,"settings":["TimeZone=UTC","lock_timeout=5s","search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":[],"source":"testdata/audit_partition_by_month.sql: migration-only future conversion fixture"},{"arguments":"date","kind":"function","name":"create_audit_month_partition","routine":{"body_sha256":"2deab346af4722833bf66b5a85a7effd895c1f1ae177942e6db2dcd1269bbd56","language":"plpgsql","leakproof":false,"parallel":"u","returns":"regclass","security_definer":false,"set_returning":false,"settings":["TimeZone=UTC","search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":[],"source":"testdata/audit_partition_by_month.sql: migration-only later partition maintenance"},{"arguments":"regclass, regclass","kind":"function","name":"copy_audit_privileges","routine":{"body_sha256":"3f70cbad9ae811301bb25c1ba6b109c8f987bfc5abcd28d2c8b152973138e43a","language":"plpgsql","leakproof":false,"parallel":"u","returns":"void","security_definer":false,"set_returning":false,"settings":["search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":[],"source":"testdata/audit_partition_by_month.sql: migration-only exact owner and ACL copying"},{"arguments":"regclass","kind":"function","name":"protect_audit_relation","routine":{"body_sha256":"2d81b9762e51947306c54266e5349d68ada626bef8b49e01d5435ce7885d489b","language":"plpgsql","leakproof":false,"parallel":"u","returns":"void","security_definer":false,"set_returning":false,"settings":["search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":[],"source":"testdata/audit_partition_by_month.sql: migration-only statement refusal installation"}],"partition_key":"RANGE (at)","partition_kind":"table","partitioned_kind":"partitioned_table","refusal_triggers":[{"arguments":"","columns":"","constraint":false,"deferrable":false,"enabled":"O","function":"refuse_audit_change()","initially_deferred":false,"name":"audit_append_only","type":58,"when":false},{"arguments":"","columns":"","constraint":false,"deferrable":false,"enabled":"O","function":"refuse_audit_change()","initially_deferred":false,"name":"audit_append_only_rows","type":27,"when":false}],"rights_from":"audit","root":"audit","unpartitioned_kind":"table"},"roles":[{"bypassrls":false,"createdb":false,"createrole":false,"login":false,"memberships":[],"name":"cipher_migrate","replication":false,"superuser":false},{"bypassrls":false,"createdb":false,"createrole":false,"login":false,"memberships":[],"name":"cipher_serving","replication":false,"superuser":false}],"schema":{"compatibility":["USAGE"],"identity":"public","migration":["USAGE","CREATE"],"owner":"administrator","public":[],"serving":["USAGE"]},"schema_binding":{"allowed_fixture_targets":["broker_test"],"from":"public","other_substitutions":false},"security_definer_allowlist":["public.audit_source_generation()"],"serving_role":"cipher_serving","session_operations":["LISTEN/NOTIFY use database CONNECT and no additional object grant","request, work and listener pools use the same serving role"],"source_schema":"public"}$cipher_policy$::jsonb;
   schema_name text := current_schema();
   object jsonb;
   catalog_snapshot jsonb;
   actual jsonb;
+  scoped_objects jsonb;
+  form jsonb;
+  root jsonb;
+  root_rights jsonb;
+  expected_triggers jsonb;
+  partition_count integer;
+  history_count integer;
+  month_count integer;
+  default_count integer;
   found_root boolean;
   qualified text;
   sql_kind text;
@@ -194,7 +205,10 @@ with ns as (select oid from pg_catalog.pg_namespace where nspname=schema_name), 
            and d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid and d.deptype='i'))),
      (select parent.relname from pg_catalog.pg_class parent join roots r on r.oid=parent.oid
        where parent.reltoastrelid=c.oid and exists(select from pg_catalog.pg_depend d
-         where d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid and d.refclassid='pg_catalog.pg_class'::regclass and d.refobjid=parent.oid and d.deptype='i')), '') parent,
+         where d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid and d.refclassid='pg_catalog.pg_class'::regclass and d.refobjid=parent.oid and d.deptype='i')),
+     (select parent.relname from pg_catalog.pg_inherits i join pg_catalog.pg_class parent on parent.oid=i.inhparent
+       where c.relispartition and i.inhrelid=c.oid and not i.inhdetachpending
+         and parent.relnamespace=c.relnamespace and parent.relkind='p'), '') parent,
    coalesce(c.relacl,pg_catalog.acldefault(case when c.relkind='S' then 's'::"char" else 'r'::"char" end,c.relowner)) acl,c.relacl raw_acl
  from pg_catalog.pg_class c join relations r on r.oid=c.oid
  union all
@@ -249,6 +263,24 @@ with ns as (select oid from pg_catalog.pg_namespace where nspname=schema_name), 
 select jsonb_build_object('kind',o.kind,'name',o.name,'arguments',o.arguments,
  'schema',identified.schema,'identity',identified.identity,
  'owner',pg_catalog.pg_get_userbyid(o.owner),'parent',o.parent,'security_definer',o.security_definer,
+ 'relation',case when c.oid is null then null else jsonb_build_object(
+   'is_partition',c.relispartition,
+   'parents',coalesce((select jsonb_agg(pg_catalog.format('%I.%I',n.nspname,parent.relname) order by i.inhseqno)
+     from pg_catalog.pg_inherits i join pg_catalog.pg_class parent on parent.oid=i.inhparent
+     join pg_catalog.pg_namespace n on n.oid=parent.relnamespace where i.inhrelid=c.oid),'[]'::jsonb),
+   'detaching',exists(select from pg_catalog.pg_inherits i where i.inhrelid=c.oid and i.inhdetachpending),
+   'partition_key',case when c.relkind='p' then pg_catalog.pg_get_partkeydef(c.oid) else '' end,
+   'bound',coalesce(pg_catalog.pg_get_expr(c.relpartbound,c.oid),''),
+   'partition_count',(select count(*) from pg_catalog.pg_inherits i where i.inhparent=c.oid),
+   'column_acl',exists(select from pg_catalog.pg_attribute a cross join lateral pg_catalog.aclexplode(a.attacl) acl
+     where a.attrelid=c.oid and acl.grantee<>c.relowner),
+   'triggers',coalesce((select jsonb_agg(jsonb_build_object(
+     'name',t.tgname,'function',pg_catalog.format('%I.%I(%s)',n.nspname,f.proname,pg_catalog.oidvectortypes(f.proargtypes)),
+     'type',t.tgtype,'enabled',t.tgenabled::text,'constraint',t.tgconstraint<>0,
+     'deferrable',t.tgdeferrable,'initially_deferred',t.tginitdeferred,
+     'arguments',pg_catalog.encode(t.tgargs,'hex'),'columns',t.tgattr::text,'when',t.tgqual is not null)
+     order by t.tgname) from pg_catalog.pg_trigger t join pg_catalog.pg_proc f on f.oid=t.tgfoid
+     join pg_catalog.pg_namespace n on n.oid=f.pronamespace where t.tgrelid=c.oid and not t.tgisinternal),'[]'::jsonb)) end,
  'extension',coalesce(e.extname,''),
  'extension_safe',coalesce(e.extname='btree_gist' and e.extnamespace=(select oid from pg_catalog.pg_namespace where nspname=schema_name)
    and exists(select from pg_catalog.pg_available_extension_versions v where v.name=e.extname and v.version=e.extversion and v.trusted)
@@ -270,34 +302,105 @@ select jsonb_build_object('kind',o.kind,'name',o.name,'arguments',o.arguments,
    from pg_catalog.aclexplode(o.raw_acl) a),'[]'::jsonb))
 from objects o cross join lateral pg_catalog.pg_identify_object(o.classid,o.oid,0) identified
 left join pg_catalog.pg_proc p on o.classid='pg_catalog.pg_proc'::regclass and p.oid=o.oid
+left join pg_catalog.pg_class c on o.classid='pg_catalog.pg_class'::regclass and c.oid=o.oid
 left join pg_catalog.pg_depend extension_dependency on extension_dependency.classid=o.classid and extension_dependency.objid=o.oid
  and extension_dependency.refclassid='pg_catalog.pg_extension'::regclass and extension_dependency.deptype='e'
 left join pg_catalog.pg_extension e on e.oid=extension_dependency.refobjid
 order by o.kind,o.name,o.arguments
 ) catalog(catalog_object);
-  for object in select value from jsonb_array_elements(policy->'objects') loop
+  -- BEGIN CIPHER AUDIT FORM
+  -- The fixture census consumes this same form selection, never a second list
+  -- of partition/helper privileges. A snapshot without audit stays scoped.
+  scoped_objects := policy->'objects';
+  form := policy->'partitioned_audit';
+  if exists(select from jsonb_array_elements(scoped_objects) o where o->>'name'=form->>'root') then
+    select value into root from jsonb_array_elements(catalog_snapshot)
+      where value->>'name'=form->>'root' and value->'relation'<>'null'::jsonb;
+    if root is null or root->>'kind'=form->>'unpartitioned_kind' then
+      if exists(select from jsonb_array_elements(catalog_snapshot) a join jsonb_array_elements(form->'objects') h
+          on a->>'name'=h->>'name')
+        or (root is not null and (root->>'parent'<>'' or (root->'relation'->>'is_partition')::boolean
+          or jsonb_array_length(root->'relation'->'parents')<>0 or (root->'relation'->>'partition_count')::integer<>0)) then
+        raise exception 'cipher rights: incomplete or mixed audit application form';
+      end if;
+    else
+      if root->>'kind'<>form->>'partitioned_kind' or root->>'parent'<>''
+        or (root->'relation'->>'is_partition')::boolean or jsonb_array_length(root->'relation'->'parents')<>0
+        or root->'relation'->>'partition_key'<>form->>'partition_key' or (root->'relation'->>'column_acl')::boolean then
+        raise exception 'cipher rights: unsupported partitioned audit application form';
+      end if;
+      select value into strict root_rights from jsonb_array_elements(scoped_objects)
+        where value->>'name'=form->>'rights_from' and value->>'kind'=form->>'unpartitioned_kind';
+      if form->>'root'<>form->>'rights_from' then raise exception 'cipher rights: missing canonical audit rights'; end if;
+      select jsonb_agg(case when o->>'name'=form->>'root' then o||jsonb_build_object('kind',form->>'partitioned_kind') else o end)
+        into scoped_objects from jsonb_array_elements(scoped_objects) o;
+      scoped_objects := scoped_objects || (form->'objects');
+      for object in select value from jsonb_array_elements(form->'objects') loop
+        if not exists(select from jsonb_array_elements(catalog_snapshot) a where a->>'parent'=''
+          and a->>'kind'=object->>'kind' and a->>'name'=object->>'name'
+          and a->>'arguments'=object->>'arguments') then
+          raise exception 'cipher rights: incomplete partitioned audit form: missing helper %',object->>'name';
+        end if;
+      end loop;
+      select jsonb_agg(t||jsonb_build_object('function',format('%I.',schema_name)||(t->>'function')) order by t->>'name')
+        into expected_triggers from jsonb_array_elements(form->'refusal_triggers') t;
+      partition_count := 0; history_count := 0; month_count := 0; default_count := 0;
+      for actual in select value from jsonb_array_elements(catalog_snapshot)
+        where value->>'parent'=form->>'root' and (value->'relation'->>'is_partition')::boolean
+      loop
+        if actual->>'kind'<>form->>'partition_kind' or (actual->'relation'->>'detaching')::boolean
+          or actual->'relation'->'parents'<>jsonb_build_array(format('%I.%I',schema_name,form->>'root'))
+          or (actual->'relation'->>'partition_count')::integer<>0 or (actual->'relation'->>'column_acl')::boolean then
+          raise exception 'cipher rights: unsafe audit partition %',actual->>'identity';
+        end if;
+        if actual->'relation'->'triggers'<>expected_triggers then
+          raise exception 'cipher rights: unsafe audit refusal triggers on %',actual->>'identity';
+        end if;
+        partition_count := partition_count+1;
+        if actual->'relation'->>'bound'=form->>'default_bound' then default_count := default_count+1;
+        elsif starts_with(actual->'relation'->>'bound',form->>'history_bound_prefix') then history_count := history_count+1;
+        elsif starts_with(actual->'relation'->>'bound','FOR VALUES FROM (') then month_count := month_count+1;
+        else raise exception 'cipher rights: unsupported audit partition bound %',actual->>'identity';
+        end if;
+        scoped_objects := scoped_objects||jsonb_build_array(root_rights||jsonb_build_object(
+          'name',actual->>'name','kind',actual->>'kind'));
+      end loop;
+      if partition_count<>(root->'relation'->>'partition_count')::integer
+        or partition_count<(form->>'minimum_partitions')::integer or history_count<>1 or default_count<>1
+        or month_count<(form->>'minimum_month_partitions')::integer then
+        raise exception 'cipher rights: incomplete partitioned audit form: history/month/default coverage';
+      end if;
+      if root->'relation'->'triggers'<>expected_triggers then
+        raise exception 'cipher rights: unsafe audit refusal triggers on %',root->>'identity';
+      end if;
+    end if;
+  end if;
+  -- END CIPHER AUDIT FORM
+  for object in select value from jsonb_array_elements(scoped_objects) loop
     found_root := false;
     for actual in
       select catalog_object from jsonb_array_elements(catalog_snapshot) catalog(catalog_object)
-      where (catalog_object->>'parent'='' and catalog_object->>'name'=object->>'name'
+      where (catalog_object->>'name'=object->>'name'
         and catalog_object->>'arguments'=coalesce(object->>'arguments',''))
         or catalog_object->>'parent'=object->>'name'
         or catalog_object->>'parent' in (
           select child->>'name' from jsonb_array_elements(catalog_snapshot) dependents(child)
           where child->>'parent'=object->>'name')
     loop
-      if actual->>'parent'='' then
+      if actual->>'name'=object->>'name' and actual->>'arguments'=coalesce(object->>'arguments','')
+        and (actual->>'parent'='' or actual->>'kind'=form->>'partition_kind') then
         if actual->>'kind'<>object->>'kind' then
           raise exception 'cipher rights: wrong kind for %',actual->>'identity';
         end if;
         found_root := true;
-      elsif actual->>'kind' not in ('index','toast','row_type','array_type') then
+      elsif actual->>'kind' not in ('index','toast','row_type','array_type') and not exists(
+        select from jsonb_array_elements(scoped_objects) o where o->>'name'=actual->>'name' and o->>'kind'=actual->>'kind') then
         raise exception 'cipher rights: unsafe dependent %',actual->>'identity';
       end if;
       if actual->>'owner'<>policy->>'migration_role' or actual->>'extension'<>'' then
         raise exception 'cipher migration bootstrap required: % owner must be cipher_migrate and not an extension member',actual->>'identity';
       end if;
-      if actual->>'parent'='' and object ? 'routine' then
+      if actual->>'name'=object->>'name' and actual->>'kind'=object->>'kind' and object ? 'routine' then
         if actual->'routine' is distinct from replace((object->'routine')::text,'__SCHEMA__',schema_name)::jsonb then
           raise exception 'cipher rights: unsafe helper definition %',actual->>'identity';
         end if;
@@ -326,7 +429,7 @@ order by o.kind,o.name,o.arguments
     default_scope := case when entry.value->>'scope'='global' then '' else format(' in schema %I',schema_name) end;
     execute format('alter default privileges for role %I%s revoke all on %s from public, %I',policy->>'migration_role',default_scope,default_kind,policy->>'serving_role');
   end loop;
-  for object in select value from jsonb_array_elements(policy->'objects') loop
+  for object in select value from jsonb_array_elements(scoped_objects) loop
     qualified := format('%I.%I',schema_name,object->>'name');
     sql_kind := case object->>'kind' when 'sequence' then 'sequence' when 'function' then 'function' when 'procedure' then 'procedure' when 'aggregate' then 'function' when 'type' then 'type' else 'table' end;
     if sql_kind in ('function','procedure') then qualified := qualified || '(' || coalesce(object->>'arguments','') || ')'; end if;

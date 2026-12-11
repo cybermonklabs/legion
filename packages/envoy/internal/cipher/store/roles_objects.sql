@@ -19,7 +19,10 @@ with ns as (select oid from pg_catalog.pg_namespace where nspname=$1), roots as 
            and d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid and d.deptype='i'))),
      (select parent.relname from pg_catalog.pg_class parent join roots r on r.oid=parent.oid
        where parent.reltoastrelid=c.oid and exists(select from pg_catalog.pg_depend d
-         where d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid and d.refclassid='pg_catalog.pg_class'::regclass and d.refobjid=parent.oid and d.deptype='i')), '') parent,
+         where d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid and d.refclassid='pg_catalog.pg_class'::regclass and d.refobjid=parent.oid and d.deptype='i')),
+     (select parent.relname from pg_catalog.pg_inherits i join pg_catalog.pg_class parent on parent.oid=i.inhparent
+       where c.relispartition and i.inhrelid=c.oid and not i.inhdetachpending
+         and parent.relnamespace=c.relnamespace and parent.relkind='p'), '') parent,
    coalesce(c.relacl,pg_catalog.acldefault(case when c.relkind='S' then 's'::"char" else 'r'::"char" end,c.relowner)) acl,c.relacl raw_acl
  from pg_catalog.pg_class c join relations r on r.oid=c.oid
  union all

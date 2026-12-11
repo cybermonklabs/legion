@@ -21,7 +21,8 @@ roots AS (SELECT c.* FROM pg_catalog.pg_class c JOIN ns ON ns.oid=c.relnamespace
 relations AS (
  SELECT c.oid,c.relkind,c.relowner,c.relacl,c.reloptions,c.relpersistence,c.relrowsecurity,c.relforcerowsecurity,
   format('%I.%I',n.nspname,c.relname) identity,c.relname name,
-  coalesce((SELECT format('%I.%I',pn.nspname,parent.relname) FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class parent ON parent.oid=i.indrelid JOIN pg_catalog.pg_namespace pn ON pn.oid=parent.relnamespace WHERE i.indexrelid=c.oid),'') parent
+  coalesce((SELECT format('%I.%I',pn.nspname,parent.relname) FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class parent ON parent.oid=i.indrelid JOIN pg_catalog.pg_namespace pn ON pn.oid=parent.relnamespace WHERE i.indexrelid=c.oid),
+   (SELECT format('%I.%I',pn.nspname,parent.relname) FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class parent ON parent.oid=i.inhparent JOIN pg_catalog.pg_namespace pn ON pn.oid=parent.relnamespace WHERE c.relispartition AND i.inhrelid=c.oid AND NOT i.inhdetachpending AND parent.relnamespace=c.relnamespace AND parent.relkind='p'),'') parent
  FROM roots c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
  UNION ALL
  SELECT t.oid,t.relkind,t.relowner,t.relacl,t.reloptions,t.relpersistence,t.relrowsecurity,t.relforcerowsecurity,
@@ -77,6 +78,18 @@ all_acl AS (
 acl AS (SELECT scope,identity,jsonb_agg(jsonb_build_object('role',CASE WHEN grantee=0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(grantee) END,'grantor',pg_catalog.pg_get_userbyid(grantor),'privilege',privilege_type,'grant_option',is_grantable) ORDER BY CASE WHEN grantee=0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(grantee) END,privilege_type,pg_catalog.pg_get_userbyid(grantor)) entries FROM all_acl GROUP BY scope,identity),
 object_json AS (
  SELECT o.identity,jsonb_build_object('identity',o.identity,'catalog_identity',CASE WHEN o.kind='toast' OR starts_with(o.identity,'toast-index(') THEN o.identity ELSE (pg_catalog.pg_identify_object(o.classid,o.oid,0)).identity END,'name',o.name,'kind',o.kind,'arguments',o.arguments,'owner',pg_catalog.pg_get_userbyid(o.owner),'parent',o.parent,'security_definer',o.security_definer,
+ 'relation',(SELECT jsonb_build_object('is_partition',c.relispartition,
+   'parents',coalesce((SELECT jsonb_agg(format('%I.%I',n.nspname,p.relname) ORDER BY i.inhseqno) FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class p ON p.oid=i.inhparent JOIN pg_catalog.pg_namespace n ON n.oid=p.relnamespace WHERE i.inhrelid=c.oid),'[]'::jsonb),
+   'detaching',EXISTS(SELECT FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid AND i.inhdetachpending),
+   'partition_key',CASE WHEN c.relkind='p' THEN pg_catalog.pg_get_partkeydef(c.oid) ELSE '' END,
+   'bound',coalesce(pg_catalog.pg_get_expr(c.relpartbound,c.oid),''),
+   'partition_count',(SELECT count(*) FROM pg_catalog.pg_inherits i WHERE i.inhparent=c.oid),
+   'column_acl',EXISTS(SELECT FROM pg_catalog.pg_attribute a CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl WHERE a.attrelid=c.oid AND acl.grantee<>c.relowner),
+   'triggers',coalesce((SELECT jsonb_agg(jsonb_build_object('name',t.tgname,'function',format('%I.%I(%s)',n.nspname,f.proname,pg_catalog.oidvectortypes(f.proargtypes)),
+     'type',t.tgtype,'enabled',t.tgenabled::text,'constraint',t.tgconstraint<>0,'deferrable',t.tgdeferrable,'initially_deferred',t.tginitdeferred,
+     'arguments',encode(t.tgargs,'hex'),'columns',t.tgattr::text,'when',t.tgqual IS NOT NULL) ORDER BY t.tgname)
+     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc f ON f.oid=t.tgfoid JOIN pg_catalog.pg_namespace n ON n.oid=f.pronamespace
+     WHERE t.tgrelid=c.oid AND NOT t.tgisinternal),'[]'::jsonb)) FROM pg_catalog.pg_class c WHERE o.classid='pg_catalog.pg_class'::regclass AND c.oid=o.oid),
  'extension',coalesce((SELECT ext.extname FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension ext ON ext.oid=d.refobjid WHERE d.classid=o.classid AND d.objid=o.oid AND d.refclassid='pg_catalog.pg_extension'::regclass AND d.deptype='e'),''),
  'raw_typacl',(SELECT t.typacl::text FROM pg_catalog.pg_type t WHERE o.classid='pg_catalog.pg_type'::regclass AND t.oid=o.oid),
  'extension_safe',coalesce((SELECT ext.extname='btree_gist' AND ext.extnamespace=(SELECT oid FROM ns WHERE nspname='public') AND ext.extowner<>(SELECT oid FROM pg_catalog.pg_roles WHERE rolname='cipher_serving') AND EXISTS(SELECT FROM pg_catalog.pg_available_extension_versions v WHERE v.name=ext.extname AND v.version=ext.extversion AND v.trusted) AND (pg_catalog.pg_get_userbyid(o.owner)='cipher_migrate' OR EXISTS(SELECT FROM pg_catalog.pg_roles r WHERE r.oid=o.owner AND r.rolsuper)) FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension ext ON ext.oid=d.refobjid WHERE d.classid=o.classid AND d.objid=o.oid AND d.refclassid='pg_catalog.pg_extension'::regclass AND d.deptype='e'),false),

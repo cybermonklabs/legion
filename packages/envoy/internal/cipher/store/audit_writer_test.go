@@ -579,9 +579,10 @@ var insertIntoAudit = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:\w+\.)?(?:"au
 // audit's INSERT and audit_id_seq's USAGE (store/roles_operations_test.go), the serving login's
 // insert that the original rights refuse and the repair allows, its insert that needs the
 // default's helper EXECUTE inside the expansion's first index window, and a holder's uncommitted
-// insert that keeps the guarded concurrent index waiting (store/roles_repair_test.go), and the
+// insert that keeps the guarded concurrent index waiting (store/roles_repair_test.go), the
 // serving role's insert before each change of audit or its trigger that it is refused
-// (store/roles_test.go).
+// (store/roles_test.go), and the serving login's insert into the canonical partitioned form after
+// its conversion (store/roles_partition_test.go).
 var auditTestFixtures = []string{
 	"api/grantlog_test.go",
 	"api/redact_record_test.go",
@@ -597,6 +598,7 @@ var auditTestFixtures = []string{
 	"store/auditpartitiontest/partition.go",
 	"store/grantlog_test.go",
 	"store/roles_operations_test.go",
+	"store/roles_partition_test.go",
 	"store/roles_repair_test.go",
 	"store/roles_test.go",
 }

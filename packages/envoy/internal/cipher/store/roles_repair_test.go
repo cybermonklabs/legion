@@ -24,6 +24,94 @@ var originalRightsFiles embed.FS
 
 const rightsRepairMigration = "20261211084614_database_rights_repair.up.sql"
 
+// The two published collector layouts are immutable real setup inputs too.
+//
+//go:embed testdata/rights_history/pre_nested/*.up.sql testdata/rights_history/nested/*.up.sql
+var collectorRightsHistoryFiles embed.FS
+
+func TestPublishedCollectorHistoriesRemainNoOpUpgrades(t *testing.T) {
+	t.Parallel()
+	names := []string{
+		"20261206180444_audit_expansion.up.sql",
+		"20261206230535_audit_projection_spans.up.sql",
+		DatabaseRightsMigration,
+		rightsRepairMigration,
+	}
+	for _, history := range []struct {
+		directory string
+		checksums []string
+	}{
+		{"pre_nested", []string{
+			"f5f6d9529fd2854c6c5b57689475420108b2814eac2f484ec11b27d247a215f5",
+			"382a0d805470114c9dc7352523d1b6d20d22ae59ffd54628216a32f9fd05ca40",
+			"6e4a39e6c4ea68cbf3d454f67a72cb5e46ecd226b4d38510f27d2e55a539cf64",
+			"de488abe4cf10926aab1ac2e6ab653d66cc85357a95f91a82eb6879c201f8dda",
+		}},
+		{"nested", []string{
+			"6ed8782dae608fad83f7e138791c4ea0cb946a331998509bcb459642b60177fe",
+			"e3536c9a2ec01acdc0fc7692733af1a5467a939c3dab2f38cc78d8435fd37d44",
+			"74b5f2119ffda652617beed719b5d95df5df49cec7bf1821af82046637a733d8",
+			"562da9f05ac27fb3bbf8d24a45e2056435cc90199f4e83d804e901e1400a432e",
+		}},
+	} {
+		t.Run(history.directory, func(t *testing.T) {
+			f := preparedFixture(t)
+			set := currentMigrationOverlay(t)
+			for i, name := range names {
+				data, err := collectorRightsHistoryFiles.ReadFile("testdata/rights_history/" + history.directory + "/" + name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if actual := pgmigrate.Checksum(data); actual != history.checksums[i] {
+					t.Fatalf("immutable %s/%s checksum %s, want %s", history.directory, name, actual, history.checksums[i])
+				}
+				set["migrations/"+name] = &fstest.MapFile{Data: data}
+			}
+			// Only this pinned setup uses the historical runner. Its real SQL and
+			// ordinary version recorder, not hand-written rows, establish history.
+			historical, err := Open(t.Context(), f.login(t, "migration_login"), migrationStartupRole("cipher_migrate"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer historical.Close()
+			if err := historical.migrateAll(t.Context(), set); err != nil {
+				t.Fatal(err)
+			}
+			var before []byte
+			if err := f.admin.QueryRow(t.Context(), `select jsonb_agg(to_jsonb(v) order by version)
+				from public.broker_schema_migrations v`).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			for i, name := range names {
+				var applied string
+				if err := f.admin.QueryRow(t.Context(), `select applied_checksum from public.broker_schema_migrations
+					where version=split_part($1,'_',1)::bigint`, name).Scan(&applied); err != nil || applied != history.checksums[i] {
+					t.Fatalf("%s did not record its actual historical applied text: %s, %v", name, applied, err)
+				}
+			}
+			current, err := OpenPreparedMigrations(t.Context(), f.login(t, "migration_login"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer current.Close()
+			if err := current.MigrateAll(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var after []byte
+			if err := f.admin.QueryRow(t.Context(), `select jsonb_agg(to_jsonb(v) order by version)
+				from public.broker_schema_migrations v`).Scan(&after); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatal("no-op upgrade changed a version, name, checksum, applied checksum or application time, including the repair row")
+			}
+			if err := CheckDatabaseRights(t.Context(), f.admin, "public"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func migratedRightsFixture(t *testing.T) (preparedRoleFixture, *PreparedMigrations) {
 	t.Helper()
 	f := preparedFixture(t)

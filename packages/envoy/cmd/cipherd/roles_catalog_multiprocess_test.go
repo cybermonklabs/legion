@@ -34,6 +34,7 @@ type roleObject struct {
 	Routine         *roleRoutine    `json:"routine"`
 	ViewDefinition  *string         `json:"view_definition"`
 	RelationFacts   json.RawMessage `json:"relation_facts"`
+	Relation        *roleRelation   `json:"relation"`
 }
 
 type roleCatalog struct {
@@ -181,16 +182,56 @@ type roleMetadata struct {
 	} `json:"objects"`
 }
 
+type rolePartitionedAudit struct {
+	Root                   string               `json:"root"`
+	UnpartitionedKind      string               `json:"unpartitioned_kind"`
+	PartitionedKind        string               `json:"partitioned_kind"`
+	PartitionKind          string               `json:"partition_kind"`
+	PartitionKey           string               `json:"partition_key"`
+	MinimumPartitions      int                  `json:"minimum_partitions"`
+	MinimumMonthPartitions int                  `json:"minimum_month_partitions"`
+	HistoryBoundPrefix     string               `json:"history_bound_prefix"`
+	DefaultBound           string               `json:"default_bound"`
+	RightsFrom             string               `json:"rights_from"`
+	RefusalTriggers        []roleRefusalTrigger `json:"refusal_triggers"`
+	Objects                []rolePolicyObject   `json:"objects"`
+}
+
+type roleRelation struct {
+	IsPartition    bool                 `json:"is_partition"`
+	Parents        []string             `json:"parents"`
+	Detaching      bool                 `json:"detaching"`
+	PartitionKey   string               `json:"partition_key"`
+	Bound          string               `json:"bound"`
+	PartitionCount int                  `json:"partition_count"`
+	ColumnACL      bool                 `json:"column_acl"`
+	Triggers       []roleRefusalTrigger `json:"triggers"`
+}
+
+type roleRefusalTrigger struct {
+	Name              string `json:"name"`
+	Function          string `json:"function"`
+	Type              int    `json:"type"`
+	Enabled           string `json:"enabled"`
+	Constraint        bool   `json:"constraint"`
+	Deferrable        bool   `json:"deferrable"`
+	InitiallyDeferred bool   `json:"initially_deferred"`
+	Arguments         string `json:"arguments"`
+	Columns           string `json:"columns"`
+	When              bool   `json:"when"`
+}
+
 type roleInventory struct {
-	Format                   string             `json:"format"`
-	MigrationDigest          string             `json:"migration_set_digest"`
-	SourceSchema             string             `json:"source_schema"`
-	MigrationRole            string             `json:"migration_role"`
-	ServingRole              string             `json:"serving_role"`
-	Objects                  []rolePolicyObject `json:"objects"`
-	TransientObjects         []rolePolicyObject `json:"transient_objects"`
-	DeploymentMetadata       []roleMetadata     `json:"deployment_metadata"`
-	SecurityDefinerAllowlist []string           `json:"security_definer_allowlist"`
+	Format                   string               `json:"format"`
+	MigrationDigest          string               `json:"migration_set_digest"`
+	SourceSchema             string               `json:"source_schema"`
+	MigrationRole            string               `json:"migration_role"`
+	ServingRole              string               `json:"serving_role"`
+	Objects                  []rolePolicyObject   `json:"objects"`
+	TransientObjects         []rolePolicyObject   `json:"transient_objects"`
+	DeploymentMetadata       []roleMetadata       `json:"deployment_metadata"`
+	SecurityDefinerAllowlist []string             `json:"security_definer_allowlist"`
+	PartitionedAudit         rolePartitionedAudit `json:"partitioned_audit"`
 	NamedExclusions          []struct {
 		Identities []string `json:"identities"`
 		Kind       string   `json:"kind"`
@@ -226,7 +267,9 @@ func roleCatalogProblems(t *testing.T, inventoryPath string, catalog roleCatalog
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	expected := map[string]int{}
-	policy.Objects = slices.Clone(policy.Objects)
+	var formProblems []string
+	policy.Objects, formProblems = roleAuditFormObjects(policy, catalog)
+	problems = append(problems, formProblems...)
 	for _, object := range policy.TransientObjects {
 		if !complete && roleVersionHas(catalog, fmt.Sprint(object.Created)) && !roleVersionHas(catalog, fmt.Sprint(object.Dropped)) {
 			policy.Objects = append(policy.Objects, object)
@@ -266,7 +309,9 @@ func roleCatalogProblems(t *testing.T, inventoryPath string, catalog roleCatalog
 			add("unknown or unsafe extension member %s (%s)", object.Identity, object.Extension)
 			continue
 		}
-		if object.Parent != "" {
+		_, listed := expected[object.Identity]
+		partition := listed && object.Relation != nil && object.Relation.IsPartition && object.Parent == policy.SourceSchema+"."+policy.PartitionedAudit.Root
+		if object.Parent != "" && !partition {
 			if !slices.Contains([]string{"index", "row_type", "array_type", "toast"}, object.Kind) {
 				add("unknown dependent kind %s", object.Identity)
 			}
@@ -522,6 +567,94 @@ func roleCatalogProblems(t *testing.T, inventoryPath string, catalog roleCatalog
 		}
 	}
 	return problems
+}
+
+// Resolve the emitted application form independently of the production guard.
+// No partition name or additional table privilege is declared in this reader.
+func roleAuditFormObjects(policy roleInventory, catalog roleCatalog) ([]rolePolicyObject, []string) {
+	objects := slices.Clone(policy.Objects)
+	form := policy.PartitionedAudit
+	var root *roleObject
+	helpers := false
+	for i := range catalog.Objects {
+		actual := &catalog.Objects[i]
+		if actual.Name == form.Root && actual.Relation != nil {
+			root = actual
+		}
+		if slices.ContainsFunc(form.Objects, func(want rolePolicyObject) bool { return want.Name == actual.Name }) {
+			helpers = true
+		}
+	}
+	if root == nil || root.Kind == form.UnpartitionedKind {
+		if helpers || (root != nil && (root.Parent != "" || root.Relation.IsPartition || len(root.Relation.Parents) != 0 || root.Relation.PartitionCount != 0)) {
+			return objects, []string{"incomplete or mixed audit application form"}
+		}
+		return objects, nil
+	}
+	var problems []string
+	if root.Kind != form.PartitionedKind || root.Parent != "" || root.Relation.IsPartition ||
+		len(root.Relation.Parents) != 0 || root.Relation.PartitionKey != form.PartitionKey || root.Relation.ColumnACL {
+		problems = append(problems, "unsupported partitioned audit application form")
+	}
+	var rights rolePolicyObject
+	for i := range objects {
+		if objects[i].Name == form.RightsFrom && objects[i].Kind == form.UnpartitionedKind {
+			rights = objects[i]
+			objects[i].Kind = form.PartitionedKind
+		}
+	}
+	if rights.Name == "" || form.Root != form.RightsFrom {
+		return objects, append(problems, "missing canonical audit rights")
+	}
+	objects = append(objects, form.Objects...)
+	for _, helper := range form.Objects {
+		if !slices.ContainsFunc(catalog.Objects, func(actual roleObject) bool {
+			return actual.Parent == "" && actual.Kind == helper.Kind && actual.Name == helper.Name && actual.Arguments == helper.Arguments
+		}) {
+			problems = append(problems, "missing partition helper "+helper.Identity)
+		}
+	}
+	checkRefusals := func(actual roleObject) {
+		if len(actual.Relation.Triggers) != len(form.RefusalTriggers) {
+			problems = append(problems, "incomplete audit refusal triggers "+actual.Identity)
+		}
+		for _, trigger := range form.RefusalTriggers {
+			trigger.Function = policy.SourceSchema + "." + trigger.Function
+			if !slices.Contains(actual.Relation.Triggers, trigger) {
+				problems = append(problems, "unsafe audit refusal trigger "+actual.Identity+"."+trigger.Name)
+			}
+		}
+	}
+	checkRefusals(*root)
+	parts, history, months, defaults := 0, 0, 0, 0
+	for _, actual := range catalog.Objects {
+		if actual.Parent != root.Identity || actual.Relation == nil || !actual.Relation.IsPartition {
+			continue
+		}
+		relation := actual.Relation
+		if actual.Kind != form.PartitionKind || relation.Detaching || !slices.Equal(relation.Parents, []string{root.Identity}) || relation.PartitionCount != 0 || relation.ColumnACL {
+			problems = append(problems, "unsafe audit partition "+actual.Identity)
+		}
+		part := rights
+		part.Name, part.Identity, part.Kind = actual.Name, actual.Identity, actual.Kind
+		objects = append(objects, part)
+		parts++
+		switch {
+		case relation.Bound == form.DefaultBound:
+			defaults++
+		case strings.HasPrefix(relation.Bound, form.HistoryBoundPrefix):
+			history++
+		case strings.HasPrefix(relation.Bound, "FOR VALUES FROM ("):
+			months++
+		default:
+			problems = append(problems, "unsupported audit partition bound "+actual.Identity)
+		}
+		checkRefusals(actual)
+	}
+	if parts != root.Relation.PartitionCount || parts < form.MinimumPartitions || history != 1 || defaults != 1 || months < form.MinimumMonthPartitions {
+		problems = append(problems, "incomplete partitioned audit history/month/default coverage")
+	}
+	return objects, problems
 }
 
 func roleACLMatches(acls []roleACL, owner string, want map[string][]string) bool {

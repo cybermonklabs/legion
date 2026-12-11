@@ -79,10 +79,11 @@ end
 $$;
 
 -- copy_audit_privileges gives target, a table just created, the owner of source and exactly the
--- table privileges of source. Every privilege target holds, from its creator's default privileges
--- or its owner's implicit ones, is revoked from every grantee, the owner included, and each of
--- source's is granted again. A privilege granted by a role other than its owner, through a grant
--- option, could not be granted again as it was, so such a source is refused.
+-- table and row-type privileges of source. Every privilege target or its row type holds, from its
+-- creator's default privileges, its owner's implicit ones or a type's built-in PUBLIC USAGE, is
+-- revoked from every grantee, the owner included, and each of source's is granted again. A
+-- privilege granted by a role other than its owner, through a grant option, could not be granted
+-- again as it was, so such a source is refused.
 create or replace function copy_audit_privileges(source regclass, target regclass) returns void
 language plpgsql as $$
 declare
@@ -92,7 +93,10 @@ declare
 begin
   select relowner::regrole into source_owner from pg_class where oid = source;
   if exists (select from pg_class c cross join lateral aclexplode(c.relacl) a
-             where c.oid = source and a.grantor <> c.relowner) then
+             where c.oid = source and a.grantor <> c.relowner)
+     or exists (select from pg_class c join pg_type t on t.oid = c.reltype
+                cross join lateral aclexplode(t.typacl) a
+                where c.oid = source and a.grantor <> t.typowner) then
     raise exception '% holds a privilege granted by a role other than its owner, which % cannot be given as it was', source, target
       using errcode = 'feature_not_supported';
   end if;
@@ -112,6 +116,25 @@ begin
     where c.oid = source
   loop
     execute format('grant %s on %s to %s%s', entry.privilege_type, target, entry.grantee,
+      case when entry.is_grantable then ' with grant option' else '' end);
+  end loop;
+  for grantee_name in
+    select distinct case when a.grantee = 0 then 'public' else a.grantee::regrole::text end
+    from pg_class c join pg_type t on t.oid = c.reltype
+    cross join lateral aclexplode(coalesce(t.typacl, acldefault('T', t.typowner))) a
+    where c.oid = target
+  loop
+    execute format('revoke all on type %s from %s cascade',
+      (select reltype::regtype from pg_class where oid = target), grantee_name);
+  end loop;
+  for entry in
+    select a.privilege_type, a.is_grantable, case when a.grantee = 0 then 'public' else a.grantee::regrole::text end as grantee
+    from pg_class c join pg_type t on t.oid = c.reltype
+    cross join lateral aclexplode(coalesce(t.typacl, acldefault('T', t.typowner))) a
+    where c.oid = source
+  loop
+    execute format('grant %s on type %s to %s%s', entry.privilege_type,
+      (select reltype::regtype from pg_class where oid = target), entry.grantee,
       case when entry.is_grantable then ' with grant option' else '' end);
   end loop;
 end

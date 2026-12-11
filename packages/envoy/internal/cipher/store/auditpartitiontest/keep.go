@@ -167,7 +167,8 @@ func RunNoStatementRemovesAnAuditRow(t *testing.T) {
 	for i := range 3 {
 		insertAuditAt(t, ctx, st.Pool, now.AddDate(0, 0, i-3), fmt.Sprintf("fixture:history-%d", i))
 	}
-	mustConvert(t, databaseURL, sql)
+	mustConvertRuntime(t, databaseURL, sql)
+	migration := MigrationSession(t, storetest.MigrationURL(t, databaseURL))
 	parts := readAuditPartitions(t, ctx, st.Pool)
 	if len(parts) < 5 || parts[0].from != nil || !parts[len(parts)-1].isDefault {
 		t.Fatalf("the partitions are %q, want history, three months or more and the default", describePartitions(parts))
@@ -175,7 +176,7 @@ func RunNoStatementRemovesAnAuditRow(t *testing.T) {
 	end := *parts[len(parts)-2].to
 	laterMonth := end.AddDate(0, 2, 0)
 	var created string
-	if err := admin.QueryRow(ctx, `select create_audit_month_partition($1)::text`, laterMonth).Scan(&created); err != nil {
+	if err := migration.QueryRow(ctx, `select create_audit_month_partition($1)::text`, laterMonth).Scan(&created); err != nil {
 		t.Fatalf("create the partition of %s: %v", laterMonth.Format("2006-01"), err)
 	}
 	// A row in each kind of partition but the months left empty: the first month, the default
@@ -208,7 +209,7 @@ func RunNoStatementRemovesAnAuditRow(t *testing.T) {
 	heldMonth := end.AddDate(0, 6, 0)
 	insertAuditAt(t, ctx, st.Pool, heldMonth.AddDate(0, 0, 10), "fixture:default-held")
 	partsBefore, tuplesBefore := describePartitions(readAuditPartitions(t, ctx, st.Pool)), readAuditTuples(t, ctx, st.Pool)
-	_, err := admin.Exec(ctx, `select create_audit_month_partition($1)`, heldMonth)
+	_, err := migration.Exec(ctx, `select create_audit_month_partition($1)`, heldMonth)
 	if refused := (*pgconn.PgError)(nil); !errors.As(err, &refused) || refused.Code != "23514" {
 		t.Errorf("creating the partition of %s, whose row the default holds, answered %v, want it refused with SQLSTATE 23514", heldMonth.Format("2006-01"), err)
 	}

@@ -21,7 +21,12 @@ body: |-
     image-pin moves cannot select a guard-bearing build before activation switches
     the serving login. Existing rights and audit-expansion migration histories are
     preserved through explicit replacement declarations and an idempotent forward
-    rights-repair migration.
+    rights-repair migration. The same policy accepts either the unpartitioned audit
+    table or its complete monthly-partitioned form, including catalog-discovered
+    later partitions, exact serving ACLs and enabled refusal triggers. Its four
+    migration-only SECURITY INVOKER helpers grant no serving or PUBLIC EXECUTE.
+    Partial or mixed forms fail the prepared opening and locked census. The
+    conversion remains a test fixture; this release partitions no production table.
 time: 2026-12-11T11:25:58Z
 custom:
     Issue: pr7892
