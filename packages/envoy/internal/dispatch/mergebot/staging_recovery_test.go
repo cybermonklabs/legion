@@ -315,7 +315,7 @@ func TestMergeBotRecoveryAnExplainedFailureUsesTheCauseRules(t *testing.T) {
 			if !reaches {
 				file = []byte(strings.ReplaceAll(string(file), "pkg/x.go", "unrelated/x.go"))
 			}
-			r.g.failures[100] = mergebot.RunFailures{Files: [][]byte{file}, Cancelled: true}
+			r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
 			r.step(t)
 			s := r.first(t)
 			if reaches {

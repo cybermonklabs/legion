@@ -121,14 +121,14 @@ func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run Grou
 	if err != nil {
 		return Cause{}, err
 	}
-	if len(failures.SetupOnly) > 0 {
-		files := make([][]byte, 0, len(failures.Files))
-		for i, data := range failures.Files {
-			if _, setup := failures.SetupOnly[i]; !setup || data != nil {
-				files = append(files, data)
+	if slices.ContainsFunc(failures.Jobs, func(job FailedJob) bool { return job.SetupOnly }) {
+		jobs := make([]FailedJob, 0, len(failures.Jobs))
+		for _, job := range failures.Jobs {
+			if !job.SetupOnly || job.TargetsFile != nil {
+				jobs = append(jobs, job)
 			}
 		}
-		failures.Files = files
+		failures.Jobs = jobs
 		// Like cancelled work, setup that never ran its tests forbids landing,
 		// but cannot erase a test target's independently known attribution.
 		failures.Cancelled = true
@@ -157,8 +157,8 @@ func causeFromFailures(ctx context.Context, reads CauseReads, repo string, failu
 	if cache.changes == nil {
 		cache.changes = map[headKey]MemberChange{}
 	}
-	if !slices.ContainsFunc(failures.Files, func(data []byte) bool { return data != nil }) {
-		cause := FindCause(failures.Files, nil)
+	if !slices.ContainsFunc(failures.Jobs, func(job FailedJob) bool { return job.TargetsFile != nil }) {
+		cause := FindCause(failures.Jobs, nil)
 		cause.Cancelled = failures.Cancelled
 		return cause, nil
 	}
@@ -181,7 +181,7 @@ func causeFromFailures(ctx context.Context, reads CauseReads, repo string, failu
 				change, err = reads.Changes(ctx, repo, m.Number, m.Head)
 			}
 			if err != nil {
-				cause := FindCause(failures.Files, changes)
+				cause := FindCause(failures.Jobs, changes)
 				cause.Cancelled = failures.Cancelled
 				return cause, err
 			}
@@ -189,7 +189,7 @@ func causeFromFailures(ctx context.Context, reads CauseReads, repo string, failu
 		}
 		changes = append(changes, change)
 	}
-	cause := FindCause(failures.Files, changes)
+	cause := FindCause(failures.Jobs, changes)
 	cause.Cancelled = failures.Cancelled
 	return cause, nil
 }

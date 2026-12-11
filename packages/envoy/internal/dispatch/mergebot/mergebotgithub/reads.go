@@ -108,7 +108,12 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	}
 	failures := mergebot.RunFailures{Cancelled: cancelled > 0}
 	if len(failed) == 0 {
-		failures.Files = make([][]byte, cancelled)
+		failures.Jobs = make([]mergebot.FailedJob, 0, cancelled)
+		for _, job := range jobs {
+			if job.Conclusion != nil && *job.Conclusion == "cancelled" {
+				failures.Jobs = append(failures.Jobs, mergebot.FailedJob{Name: job.Name})
+			}
+		}
 		return failures, nil
 	}
 	artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run.ID, "")
@@ -119,15 +124,12 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	for _, artifact := range artifacts {
 		byName[artifact.Name] = artifact
 	}
-	failures.Files = make([][]byte, len(failed))
+	failures.Jobs = make([]mergebot.FailedJob, len(failed))
 	for k, job := range failed {
+		entry := &failures.Jobs[k]
+		entry.Name = job.Name
 		artifact, uploaded := byName[mergebot.FailedTargetsArtifactPrefix+strconv.FormatInt(job.CheckRunID, 10)]
-		if job.CheckRunID != 0 && !uploaded && failedInSetup(job) {
-			if failures.SetupOnly == nil {
-				failures.SetupOnly = map[int]string{}
-			}
-			failures.SetupOnly[k] = job.Name
-		}
+		entry.SetupOnly = job.CheckRunID != 0 && !uploaded && failedInSetup(job)
 		if job.CheckRunID == 0 || !uploaded || !explains(job) {
 			continue
 		}
@@ -135,7 +137,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		if err != nil {
 			return failures, err
 		}
-		failures.Files[k] = data
+		entry.TargetsFile = data
 	}
 	return failures, nil
 }

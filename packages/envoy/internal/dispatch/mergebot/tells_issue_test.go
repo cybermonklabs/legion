@@ -34,7 +34,7 @@ func issueTellingRig(t *testing.T, key string) *stagingRig {
 	r.group.Members[1].Rank.IssueKey = key
 	r.recordGroup(t)
 	r.g.jobs[100] = redStagingJobs()
-	r.g.failures[100] = mergebot.RunFailures{Files: [][]byte{stagingFile(t, "staging-failed-targets.json")}}
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
 	return r
 }
 

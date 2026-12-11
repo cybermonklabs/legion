@@ -172,7 +172,7 @@ type Cause struct {
 // file, and only that package's globs could; and when a BUILD or BUILD.bazel file it adds makes a
 // package below one whose BUILD file the target reads, since the new package takes its files out
 // of that package's globs.
-func FindCause(artifacts [][]byte, members []MemberChange) Cause {
+func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 	c := Cause{Complete: true}
 	for _, member := range members {
 		if member.Truncated {
@@ -183,7 +183,8 @@ func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 	if len(artifacts) == 0 {
 		return Cause{Unknown: "the run has no failed-target file, so no build graph names the inputs of its failed targets"}
 	}
-	for i, data := range artifacts {
+	for i, job := range artifacts {
+		data := job.TargetsFile
 		if data == nil {
 			c.Unknown = fmt.Sprintf("failed job %d of the run wrote no failed-target file", i+1)
 			continue

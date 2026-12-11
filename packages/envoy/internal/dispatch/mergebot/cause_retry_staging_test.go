@@ -49,7 +49,7 @@ func retryRig(t *testing.T) (*stagingRig, *fixtureFlakyRecord) {
 	f := &fixtureFlakyRecord{record: record}
 	r.b.Flaky = f
 	r.g.jobs[100] = redStagingJobs()
-	r.g.failures[100] = mergebot.RunFailures{Files: [][]byte{stagingFile(t, "staging-failed-targets.json")}}
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
 	r.g.jobs[200] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 	return r, f
 }
@@ -138,7 +138,7 @@ func TestMergeBotRedGroupAnIncompleteCauseWithConfirmedKeysIsNotRetried(t *testi
 func incompleteStagingCause(t *testing.T) {
 	t.Helper()
 	r, _ := retryRig(t)
-	r.g.failures[100] = mergebot.RunFailures{Files: [][]byte{stagingFile(t, "staging-failed-targets-incomplete.json")}}
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets-incomplete.json"))}
 	requireNoRetry(t, r, mergebot.StagingLeaves)
 }
 func TestMergeBotRedGroupAnUnknownCauseWithConfirmedKeysIsNotRetried(t *testing.T) {
@@ -160,7 +160,7 @@ func TestMergeBotRedGroupAnUnknownCauseWithConfirmedKeysIsNotRetried(t *testing.
 		}
 		files = append(files, data)
 	}
-	r.g.failures[100] = mergebot.RunFailures{Files: files}
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(files...)}
 	requireNoRetry(t, r, mergebot.StagingSplits)
 }
 func TestMergeBotRedGroupDoesNotRetryATestTheRecordDoesNotShowFlaky(t *testing.T) {
@@ -205,7 +205,7 @@ func TestMergeBotRedGroupATargetWithNoKeyIsNotRetried(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.g.failures[100] = mergebot.RunFailures{Files: [][]byte{data}}
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(data)}
 	requireNoRetry(t, r, mergebot.StagingLeaves)
 }
 func TestMergeBotRedGroupAConfirmationLaterThanTheFailedStartIsNotAdmitted(t *testing.T) {
@@ -268,7 +268,7 @@ func TestMergeBotRedGroupASecondRetryAsksAboutTheFirstFailure(t *testing.T) {
 	r, f := retryRig(t)
 	requireRetry(t, r)
 	r.g.jobs[200] = redStagingJobs()
-	r.g.failures[200] = mergebot.RunFailures{Files: [][]byte{[]byte(strings.ReplaceAll(string(stagingFile(t, "staging-failed-targets.json")), "//pkg:x_test", "//pkg:z_test"))}}
+	r.g.failures[200] = mergebot.RunFailures{Jobs: failureEntries([]byte(strings.ReplaceAll(string(stagingFile(t, "staging-failed-targets.json")), "//pkg:x_test", "//pkg:z_test")))}
 	second := f.record.ConfirmedFlaky[0]
 	second.Target = "//pkg:z_test"
 	f.record.ConfirmedFlaky = append(f.record.ConfirmedFlaky, second)
