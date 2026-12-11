@@ -118,7 +118,7 @@ func TestReplicaCatchesUpItsStagingAfterAnotherReplicaJudgesChangedInput(t *test
 	w.requireHooked(t, "unchanged owner input", 2)
 	w.bot.Step(t.Context())
 	mergebot.StagingStepForTest(t.Context(), w.bot, mergewindowtest.Repo)
-	ended, found, err := w.store.LastEndedStaging(t.Context(), mergewindowtest.Repo)
+	ended, found, err := w.store.Staging(t.Context(), mergewindowtest.Repo, staged.ID)
 	if err != nil || !found || ended.ID != staged.ID || ended.Verdict != mergebot.StagingNotReady {
 		t.Fatalf("refreshed facts did not end the original staging normally: %+v %t %v", ended, found, err)
 	}

@@ -43,7 +43,7 @@ func TestPassedStagingLookupFindsMembersWrittenThroughTheStore(t *testing.T) {
 	if err != nil || hasExact || !hasPrefix || prefix.ID != staging.ID || !reflect.DeepEqual(prefix.Members, members) {
 		t.Fatalf("prefix staging = %+v, exact=%t prefix=%t err=%v", prefix, hasExact, hasPrefix, err)
 	}
-	read, found, err := st.LastEndedStaging(t.Context(), staging.Repo)
+	read, found, err := st.Staging(t.Context(), staging.Repo, staging.ID)
 	if err != nil || !found || !reflect.DeepEqual(read.Members, members) {
 		t.Fatalf("round-trip members = %+v, found=%t err=%v", read.Members, found, err)
 	}

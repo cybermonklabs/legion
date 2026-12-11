@@ -96,10 +96,10 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 			return
 		}
 		if ok {
-			if ended, found, err := b.Stagings.LastEndedStaging(ctx, repo); err != nil {
+			if ended, found, err := b.Stagings.Staging(ctx, repo, s.ID); err != nil {
 				b.log().Warn("dispatch: merge bot: read ended staging", "repo", repo, "error", err)
 				return
-			} else if found && ended.ID == s.ID {
+			} else if found && !ended.EndedAt.IsZero() {
 				if err := b.finishStagings(ctx, repo); err != nil {
 					b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 				}
