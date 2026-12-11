@@ -1,0 +1,15 @@
+kind: Added
+body: >-
+  The daemon logs the inputs of its conflict and delivery-rank decisions, so a reader can replay
+  them from its log: `workflow: the conflict rule was evaluated` after each evaluation of the
+  conflict rule, with every input it read and its answer; `workflow: the conflict state at a phase
+  entry` at each phase move of an issue that has a pull request, with the pull request and its
+  stored conflict state, at the log time of the move's `workflow: phase changed` line; and
+  `admission: a delivery rank decision was taken`, `admission: the delivery rank is unread` and
+  `admission: the delivery rank state at the daemon's start` at each change of the delivery-rank
+  state, with the whole decision. An absent value is a missing key. No decision changes. The
+  docs page "Running Legion", "Read the conflict and delivery-rank decisions from the daemon's
+  log", gives each field.
+time: 2026-12-11T19:44:36Z
+custom:
+    Issue: decision-lines

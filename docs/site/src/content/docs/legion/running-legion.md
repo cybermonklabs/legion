@@ -2319,6 +2319,76 @@ Use `--compare <issue>` to check recorded direct links to another issue in the s
 `unknown` means the sources did not establish a wait, not that the issue is clear.
 The command does not infer indirect waits or verify production delivery.
 
+### Read the conflict and delivery-rank decisions from the daemon's log
+
+The daemon writes one structured log line for each evaluation of its conflict rule, one for the conflict state at each phase entry of an issue that has a pull request, and one for each change of the delivery-rank state it holds.
+A reader replays the daemon's decisions from these lines, since the rows they come from are overwritten at the next read.
+Each line is one JSON object of the daemon's log (Cloud Logging keeps it as `jsonPayload`), with `msg` the line's fixed message and the fields below beside it.
+
+Every line writes an absent value as a missing key: a value the call did not have, or that the record holds as none, has no key at all.
+An empty list is `[]`, a false value is `false`, and no time is written as a zero time.
+Nested values are JSON objects whose keys are those of the daemon's own records.
+A time is RFC 3339 in UTC, to the nanosecond.
+
+**`workflow: the conflict rule was evaluated`** is written once after each evaluation of the rule that decides whether a confirmed conflict is merged forward now (`classify.ConflictNeedsMerge`), once the transaction that made it commits.
+
+| field | value |
+| :--- | :--- |
+| `site` | `merge-state-read`, the read of GitHub's merge state that confirms or re-reads a conflict, or `phase-entry`, the move of the issue into a phase |
+| `project`, `issue`, `tree`, `generation` | the issue |
+| `task` | the task of the plan the pull request is of; absent for a run with no plan rows |
+| `phase` | the phase the issue stands in |
+| `heldFrom` | the phase the issue is held from; absent when it is not held |
+| `heldForChildren` | whether the issue is held for its children |
+| `repo`, `pullRequest`, `state`, `head`, `base` | the pull request as the evaluation held it: its repository, number, state, head commit and base branch (`base` absent where the record holds none) |
+| `read` | the merge-state answer the evaluation read: `head`, `base`, `baseSha` and `readAt`, each absent where GitHub's answer carried none; absent at a phase entry, which reads no answer. It pairs with the line `workflow: GitHub's merge state of a pull request was read` of the same `readAt` |
+| `rules` | the base branch's rules as read: `required`, the contexts the rules require; `strict`, whether they require the head to be current with the base; `unread`, the reason they could not be read, absent where they were read. Absent where the evaluation had no rules: always at a phase entry, and at a read that carried none |
+| `headChecks` | what the read showed of the head's checks: `running`, `concluded`, or `""` where the read gave no rollup |
+| `checkedHead` | the head the record's check results stand for; absent where no settlement is recorded |
+| `checkRuns`, `statuses` | the record's check runs (`name`, `id`, `head`, `conclusion`, `githubConclusion`) and commit statuses (`context`, `state`, `created_at`, `head`) as the evaluation read them |
+| `green` | the contexts green on the head that the evaluation computed; absent at a phase entry, which computes none |
+| `conflictingHead` | the head the record holds as confirmed conflicting; absent when none |
+| `conflictRead` | the first conflicting read waiting for its confirmation: `head`, `base`, `at`; absent when none waits |
+| `mergeForward` | the merge-forward ask on record: `head`, `base`, `role` (absent for an ask of the implementer recorded before asks named their role), `phase`, `why`, `checks`, `askedAt`, `landed` (absent until it lands), `earlier` (the asks that landed before it, each `head` and `landed`) and `withdrawn`; absent when no ask is on record |
+| `stateReadAt` | when the record's merge state was read; absent when never |
+| `line`, `place` | the phases the task walks, and where it stands: `kind` (`step`, `retro` or `merge`) and, for a step, its one-based `position`; `place` absent where the task stands at no act |
+| `treeLingers` | whether the issue's tree lingers after its close, read from the record in the evaluation's transaction |
+| `reviewer` | the reviewer's phase row where the evaluation read one, in reviewing: `handoffRecord`, `handoffCommit` and `decision`, each absent where the row holds none |
+| `why` | the answer: the reason to merge the base forward now (`merge-next`, `base-rules-unread`, `base-requires-current` or `required-check-not-green`), or `none` |
+
+**`workflow: the conflict state at a phase entry`** is written at each write that changes the phase of an issue that has a pull request, whichever move makes it and whether or not the conflict rule runs at it: a move of the task's line, a failed claim's hold, the stop of a task, a wait on a person or on children and its end, and the record of an issue at `admitted`.
+Where the daemon also logs the move (`workflow: phase changed`, `workflow: a phase is held`, `workflow: a task is stopped`, `workflow: a parent is held before its retro`), the two lines carry the same log time, so a reader joins them by the issue and that time.
+The line reads the issue's row before each write, to know whether the write changes the phase, and at a write that does, the entered task's pull request, whether another task of the issue has one, and whether the tree lingers: each a read of the record in the write's own transaction, which no decision reads.
+
+| field | value |
+| :--- | :--- |
+| `project`, `issue`, `tree`, `generation`, `task` | as above, `task` for the task the write stands for |
+| `phase` | the phase the issue entered: `held` where a hold stands, with `heldFrom` the phase it is held from |
+| `from` | the phase the issue stood in before the write; absent for the record of a new issue |
+| `entry`, `entryRaisedAt` | the number and the time of the phase entry the move's start raised for the role that works the phase entered; absent where the move raised none, as a move into `verifying` or `done`, a hold, or a start that waits for its agent |
+| `heldFrom`, `heldForChildren` | as above |
+| `repo`, `pullRequest`, `state`, `head`, `base` | the entered task's pull request as the record holds it at the write; absent where that task has none and another task of the issue has one |
+| `conflictingHead`, `conflictRead`, `mergeForward`, `stateReadAt` | the stored conflict state of that pull request at the write, as above |
+| `line`, `place` | the task's phases and its place after the write, as above |
+| `treeLingers` | as above, read in the write's transaction |
+
+An issue with no pull request on any task gets no phase-entry line.
+
+The delivery-rank lines are written once the transaction that changes the rank state commits.
+Their `decision` is the stored `record.RankDecision` with its stored keys: `project`, `rank_order`, `bands` (each `band`, `returned` and `starting`), `first` (absent where no issue waits for a slot alone), `holders` (each `issue` and `below_first`), `read_set` (`issues` and `projects`, each a map from key to the last Dispatch sequence read), `hidden_inputs`, `read_at`, `requested_at` (the daemon's clock at the start of the request), and `waiting` and `returned`, which are the issues of the ask the decision answered and not of Dispatch's answer.
+
+**`admission: a delivery rank decision was taken`** is written where the daemon takes Dispatch's answer as its current decision.
+Its fields are `project`, `askId` (the ask the decision answered), `takenAt` (the moment the daemon took it), `decision`, and `deadline` (`RankDecision.Deadline`, absent for a decision with no hidden inputs).
+
+**`admission: the delivery rank is unread`** is written where the daemon marks its rank unread, and for each answer it sets aside.
+Its fields are `project`, `askId`, `at`, `reason`, `since` (when the line's unread state began, kept from an unread state already standing), `setAside` (whether the line is for an answer set aside) and `written` (whether the line changed the stored state; false only for an answer set aside for the reason that already stood).
+`askId` is the ask the answer set aside answered, or else the ask of the decision this line ends; it is absent where neither stands, as at the daemon's start, whose stored decision an earlier daemon took.
+
+**`admission: the delivery rank state at the daemon's start`** is written once at each start, before the start marks the rank unread.
+Its fields are `project`, `at`, `state` (`decision` for a stored decision with no unread state, `unread` for a stored unread state, `none` for neither), `decision` and `deadline` where a decision is stored, and `unread` (`reason` and `since`) where an unread state is stored.
+
+A decision is the daemon's current decision from its taken line to the next unread line, taken line or start line of the same project.
+
 ## Take a tree out
 
 From an operator's shell, `legion issue status` sets a root's Dispatch status through the daemon, as
