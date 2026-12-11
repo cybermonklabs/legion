@@ -9,7 +9,6 @@ import {
   openAgents,
   plannerMention,
   plannerSession,
-  pollAgentListEvery,
   reviewerMention,
   reviewerSession,
   seedAgents,
@@ -25,11 +24,6 @@ import { safariPress } from "./safari-press";
 import { holdPosts, navigateInApp, pasteFile, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
-
-/** How often the page of a row that ends a session under the reader reads the agent list
- *  (`pollAgentListEvery`): the page sees the session's end at its next read, rather than at the
- *  shell's 15 s one. */
-const ROW_POLL_MS = 500;
 
 /** What the Planner's live view sends in the rows that need a send of the session's in the
  *  Planner's row that the row's own composer did not make. */
@@ -307,14 +301,14 @@ test.describe("agents page", () => {
   // then ends with no act of theirs: its row goes and the focus falls to the body, where the list
   // answering leaves it, scrolling nothing. A list that took any focus on the body for one the
   // open left there would pull the reader into its text box.
-  // SLOW(>=2s): an Issue list read held open across a session's end, which the page sees only at
-  // its next read of the agent list (`ROW_POLL_MS`), after the seed and the page's first load.
+  // SLOW(>=2s): after the seed and the page's first load, an Issue list read stays open across a
+  // session's end. The Agents page receives the end on the live socket after the server's roster
+  // refresher reads the listener (5 s TTL).
   test("an issue list that answers after a live update took away the control the reader moved to leaves the focus on the body", async ({
     browser,
   }) => {
     await seedAgents();
     const context = await asUser(browser, "alice");
-    await pollAgentListEvery(context, ROW_POLL_MS);
     try {
       const page = await context.newPage();
       const { promise: held, resolve: release } = Promise.withResolvers<void>();
@@ -1051,14 +1045,14 @@ test.describe("agents page", () => {
   // walks to back to the field, and this row shows, in WebKit too, that it gives back none a live
   // update left on the body. `@phone` because the narrow layout can shift the window when the
   // conversation appears above the composer.
-  // SLOW(>=2s): a send held open across a session's end, which the page sees only at its next
-  // read of the agent list (`ROW_POLL_MS`), after the seed and the page's first load.
+  // SLOW(>=2s): after the seed and the page's first load, a send stays open across a session's end.
+  // The Agents page receives the end on the live socket after the server's roster refresher reads
+  // the listener (5 s TTL).
   test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit @phone", async ({
     browser,
   }) => {
     await seedAgents();
     const context = await asUser(browser, "alice");
-    await pollAgentListEvery(context, ROW_POLL_MS);
     try {
       const page = await context.newPage();
       await openAgents(page);
@@ -1109,14 +1103,14 @@ test.describe("agents page", () => {
   // scrolling nothing. A send whose watch begins only once the page draws it out misses the move,
   // and its landing puts the focus back in the composer. `@webkit` as the row above: both engines
   // run the composer's send. `@phone` as the row above.
-  // SLOW(>=2s): a send held open across a session's end, which the page sees only at its next
-  // read of the agent list (`ROW_POLL_MS`), after the seed and the page's first load.
+  // SLOW(>=2s): after the seed and the page's first load, a send stays open across a session's end.
+  // The Agents page receives the end on the live socket after the server's roster refresher reads
+  // the listener (5 s TTL).
   test("a send that lands after a live update took away the control the reader moved to before the page drew the send out leaves the focus on the body @webkit @phone", async ({
     browser,
   }) => {
     await seedAgents();
     const context = await asUser(browser, "alice");
-    await pollAgentListEvery(context, ROW_POLL_MS);
     try {
       const page = await context.newPage();
       await openAgents(page);
