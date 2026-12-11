@@ -747,15 +747,17 @@ def main():
           status1 == status0 and one.get("code") == plain.get("code"), f"{status1} {str(one)[:200]}")
     check("comment: an ask block behind two marks is stored", status2 == 201, f"{status2} {str(two)[:200]}")
     status, base_comment = post_comment("Plain words to edit.")
-    cid = base_comment.get("id")
-    status0, plain = call("PATCH", f"/api/v1/comments/{cid}", {"body": ask_block})
-    status1, one = call("PATCH", f"/api/v1/comments/{cid}", {"body": MARK + ask_block})
-    status2, two = call("PATCH", f"/api/v1/comments/{cid}", {"body": MARK + MARK + ask_block})
-    check("comment edit: an ask block alone is refused", status0 == 400, f"{status0} {str(plain)[:200]}")
-    check("comment edit: an ask block behind one mark is refused as it is without the mark",
-          status1 == status0 and isinstance(one, dict) and isinstance(plain, dict) and one.get("code") == plain.get("code"),
-          f"{status1} {str(one)[:200]}")
-    check("comment edit: an ask block behind two marks is taken", status2 in (200, 201), f"{status2} {str(two)[:200]}")
+    if check("comment edit: the comment to edit is stored", status == 201 and bool(base_comment.get("id")),
+             f"{status} {str(base_comment)[:200]}"):
+        cid = base_comment["id"]
+        status0, plain = call("PATCH", f"/api/v1/comments/{cid}", {"body": ask_block})
+        status1, one = call("PATCH", f"/api/v1/comments/{cid}", {"body": MARK + ask_block})
+        status2, two = call("PATCH", f"/api/v1/comments/{cid}", {"body": MARK + MARK + ask_block})
+        check("comment edit: an ask block alone is refused", status0 == 400, f"{status0} {str(plain)[:200]}")
+        check("comment edit: an ask block behind one mark is refused as it is without the mark",
+              status1 == status0 and isinstance(one, dict) and isinstance(plain, dict) and one.get("code") == plain.get("code"),
+              f"{status1} {str(one)[:200]}")
+        check("comment edit: an ask block behind two marks is taken", status2 in (200, 201), f"{status2} {str(two)[:200]}")
 
     for name, content, stored_start, paragraph in (
             ("dec.md", "&#65279;x", "&#xFEFF;x", MARK + "x"),
@@ -868,6 +870,9 @@ def main():
     if not r.check("create project", status in (200, 201), str(made)[:300]):
         return 1
     status, issue = r.call("POST", "/api/v1/issues", {"project": "FLN", "title": "First lines of marked texts"})
+    if not r.check("create issue", status in (200, 201) and isinstance(issue, dict) and bool(issue.get("key")),
+                   f"{status} {str(issue)[:300]}"):
+        return 1
     key = issue["key"]
     threads = {}
     for name, root, reply, want, tree_text in CASES:
