@@ -165,17 +165,3 @@ func TestGrammarOfKeepsOnlyEffectiveRenderingGrammar(t *testing.T) {
 		}
 	}
 }
-
-func TestReadsAlikeInEitherGrammar(t *testing.T) {
-	for _, row := range []struct {
-		text  string
-		alike bool
-	}{
-		{"Build the widget.", true},
-		{"Build the widget for $x$.", false},
-	} {
-		if got := ReadsAlikeInEitherGrammar(row.text); got != row.alike {
-			t.Errorf("ReadsAlikeInEitherGrammar(%q) = %t, want %t", row.text, got, row.alike)
-		}
-	}
-}

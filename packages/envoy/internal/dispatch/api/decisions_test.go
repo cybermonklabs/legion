@@ -20,6 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// baseGrammar is the grammar the release before sums a kept section in (decisionread.TextSum).
+const baseGrammar = false
+
 // The Decisions read reads the store alone. Its entries are held
 // by decision_entries_test.go: the order, the shaped links and their staleness, and the review state
 // a Keep moves are TestTheDecisionsReadAnswersEveryDecisionInOrder's, and a decision whose words
@@ -407,9 +410,9 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 		}
 		return count
 	}
-	sum := decisionread.TextSum("## Transport\n\nHTTP it is.", false)
+	sum := decisionread.TextSum("## Transport\n\nHTTP it is.", baseGrammar)
 
-	changed := dispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": decisionread.TextSum("## Transport\n\nHTTP/2 it is.", false)}, "alice")
+	changed := dispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": decisionread.TextSum("## Transport\n\nHTTP/2 it is.", baseGrammar)}, "alice")
 	if changed.Code != http.StatusConflict || !strings.Contains(changed.Body.String(), "DECISION_CHANGED") || keeps() != 0 {
 		t.Fatalf("a Keep of words the section does not hold: status=%d body=%s, %d Keeps; want 409 DECISION_CHANGED and none written",
 			changed.Code, changed.Body.String(), keeps())

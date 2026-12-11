@@ -797,7 +797,7 @@ func TestMathStoredOrderReadsEachVersionInItsGrammar(t *testing.T) {
 // kept_text_sum. The decision retains alice's kept_by and waits for review. Unchanged formulas,
 // literal dollars respelled for another grammar and a dollar-free section calling a footnote
 // retain their Keeps.
-func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
+func TestMathDecisionKeepSumsTheSectionInTheGrammarItsKeeperRead(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	// sectionHolding puts content in the paragraph after the section's heading.
@@ -820,12 +820,17 @@ func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
 		// formulaAtConversion says the document holds a formula when the conversion runs.
 		formulaAtConversion bool
 	}{
-		{"formula y replaced with the same bytes as text", inlineFormula, textRun("Pay $y$ now."), true, false, "", false, false},
-		{"text kept on the reading build replaced with formula y", textRun("Pay $y$ now."), inlineFormula, false, false, "", true, true},
-		{"formula y kept as a formula", inlineFormula, nil, true, true, "", false, true},
-		{"literal dollars in either grammar's spelling", textRun("Pay $x$ now."), nil, false, true, "", false, false},
-		{"a dollar-free section that calls a footnote", textRun("Pay now."), nil, false, true,
-			"\nSee the memo.[^1]\n\n[^1]: The memo prices the rollout.\n", false, false},
+		{name: "formula y replaced with the same bytes as text", kept: inlineFormula, now: textRun("Pay $y$ now."),
+			keptMath: true, sums: false, keepOnReadingBuild: false, formulaAtConversion: false},
+		{name: "text kept on the reading build replaced with formula y", kept: textRun("Pay $y$ now."), now: inlineFormula,
+			keptMath: false, sums: false, keepOnReadingBuild: true, formulaAtConversion: true},
+		{name: "formula y kept as a formula", kept: inlineFormula,
+			keptMath: true, sums: true, keepOnReadingBuild: false, formulaAtConversion: true},
+		{name: "literal dollars in either grammar's spelling", kept: textRun("Pay $x$ now."),
+			keptMath: false, sums: true, keepOnReadingBuild: false, formulaAtConversion: false},
+		{name: "a dollar-free section that calls a footnote", kept: textRun("Pay now."),
+			after:    "\nSee the memo.[^1]\n\n[^1]: The memo prices the rollout.\n",
+			keptMath: false, sums: true, keepOnReadingBuild: false, formulaAtConversion: false},
 	} {
 		for _, writer := range mathBuilds {
 			for _, reader := range mathBuilds {

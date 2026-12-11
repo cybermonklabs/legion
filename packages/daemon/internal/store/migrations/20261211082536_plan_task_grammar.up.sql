@@ -16,7 +16,7 @@
 -- row, so the ordinary roll forward creates the table and adds these columns again.
 --
 -- It carries no way back of its own: the provenance check makes the earlier writer safe with the
--- columns standing, and the way back that drops plan_tasks deletes this migration's version row.
+-- columns standing.
 alter table plan_tasks
   add column block_math boolean,
   add column block_math_text text,

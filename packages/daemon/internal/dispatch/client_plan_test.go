@@ -295,22 +295,25 @@ func TestPlanDocumentKeepsEachBodysEffectiveGrammar(t *testing.T) {
 	const markdown = ":::plan_task{#a}\n$x$\n:::\n\n:::plan_task{#b}\nBuild the widget.\n:::\n"
 	second := strings.Index(markdown, ":::plan_task{#b}")
 	for _, row := range []struct {
-		name  string
-		stamp any
-		math  bool
+		name string
+		// omitted leaves renderer_version out of the answer, which otherwise holds stamp, null
+		// where stamp is nil.
+		omitted bool
+		stamp   any
+		math    bool
 	}{
-		{"absent", nil, false},
-		{"null", nil, false},
-		{"below boundary", dispatchblocks.MathRendererVersion - 1, false},
-		{"boundary", dispatchblocks.MathRendererVersion, true},
-		{"later math renderer", dispatchblocks.MathRendererVersion + 7, true},
+		{name: "absent", omitted: true, math: false},
+		{name: "null", stamp: nil, math: false},
+		{name: "below boundary", stamp: dispatchblocks.MathRendererVersion - 1, math: false},
+		{name: "boundary", stamp: dispatchblocks.MathRendererVersion, math: true},
+		{name: "later math renderer", stamp: dispatchblocks.MathRendererVersion + 7, math: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := map[string]any{"number": 1, "markdown": markdown, "blocks": []map[string]any{
 				{"id": "a", "type": "plan_task", "from": 0, "to": second - 2},
 				{"id": "b", "type": "plan_task", "from": second, "to": len(markdown) - 1},
 			}}
-			if row.name != "absent" {
+			if !row.omitted {
 				response["renderer_version"] = row.stamp
 			}
 			encoded, err := json.Marshal(response)
