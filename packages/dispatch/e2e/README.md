@@ -497,6 +497,8 @@ The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `d
 Optional `DOC_LINKS_COMMIT` names the served commit in the ledger.
 Run outside the issue pod: the driver builds the stack, waits through the specified focus windows and cuts, and writes the replay fixture.
 `--retries=0` preserves the first attempt's evidence.
+`scripts/e2e/dispatch-doc-links.sh` runs these commands on a stack built at a given commit, with every `e2e/doc-links*.ts` file of its own checkout copied over that commit's tree, for the after-merge check `c-doc-links-production` and its negative control.
+It adds that check's assertion that no first load sends a single comment, ask or message read for a link written with a whole id or for an open-ask card (`scripts/e2e/docs/dispatch-doc-links.md`).
 
 Each mode writes `doc-links-<mode>.json`, `doc-links-<mode>-network.jsonl` and the steps' screenshots before asserting the verdict, including on failure; the row's trace is the one the Playwright configuration records.
 The JSON records each step, excluded reads, bounds, batch fullness, response bytes, headers and browser resource timings.
