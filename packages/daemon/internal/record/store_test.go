@@ -2593,8 +2593,9 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 
 // A copy of a catch-up (Notice.ResendOf), naming what the row it copies named, is queued while a
 // drop of the root's catch-ups runs, and a lane then claims that copy. The daemon's reholdNotice
-// queues a copy only once the row it copies has left the outbox (NoticeQueued); here that row
-// stays, with its claims, which the store allows and the drop must handle all the same. The drop's
+// can queue a copy while the ordinary notice's publish is still leased; a report of an unleased
+// row waiting for its next attempt queues none (NoticeQueued). Here the row stays with its claims,
+// which the store allows and the drop must handle all the same. The drop's
 // claim check reads the outbox in a subquery, which its delete does not recheck against a lease
 // committed after the statement began, so a claim of a copy made after the drop's own reads would
 // leave the copy deleted and its lane publishing it from memory, beside the fresh catch-up naming

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -366,42 +367,197 @@ func TestAReportOfAPublishTheListenerRefusedQueuesNothingAndIsNoError(t *testing
 	}
 }
 
-// One published copy of a row is queued again once, however many reports name it: a publish whose
-// 200 was lost is retried under the same row key, and the listener reports each failed forward
-// with a fresh event id. A copy is published under the key of the row it copies, so the report of
-// the copy is queued again too. A report that cannot be read is refused.
+// One completed publish of a row is queued again once, however many reports name it: a publish
+// whose 200 was lost is retried under the same row key, and the listener reports each failed
+// forward with a fresh event id. A report of a copy whose row is still queued and not leased adds
+// nothing, since that row runs again by itself; once the copy's publish has finished, its report
+// queues one more copy. A report that arrives while an ordinary notice's publish is still in flight
+// queues a copy at once, since that row's finish keeps nothing for the report. Reports that cannot
+// be read are refused and change nothing.
 func TestARowCopyIsQueuedOnceAndAnUnreadableReportIsRefused(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now}
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
-	for _, eventID := range []string{"evt-first-forward", "evt-retried-forward", "evt-retried-forward"} {
-		report := laneReport{eventID, "delivery_failed", "notifications.role.legion-legion-legion-1-architect", "pr-blocked on LEGION-2", notice, "legion-outbox:7", "ses_live"}
-		if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
-			t.Fatalf("rehold: %v", err)
+	t.Run("completed_publish", func(t *testing.T) {
+		ctx := context.Background()
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		noticeTree(t, pool, records, false)
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+		publisher := &holderPublisher{}
+		clock := time.Now().UTC().Truncate(time.Microsecond)
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
+			notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return clock }}
+		notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, clock))
+		original := noticeRowID(t, pool)
+		key := record.OutboxKey(original)
+		topic := architectTopic(t, "LEGION-1")
+		waitFor := record.WaitForReady(architectTopicToken(t, "LEGION-1"))
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("publish the original notice: %v", err)
 		}
-	}
-	if got := queuedNotices(t, pool); len(got) != 1 {
-		t.Fatalf("queued %v after three reports of one row copy, want one row", got)
-	}
-	copied := notice
-	copied.Resends = 1
-	report := laneReport{"evt-copy-forward", "delivery_failed", "notifications.role.legion-legion-legion-1-architect", "pr-blocked on LEGION-2", copied, "legion-outbox:7", "ses_live"}
-	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
-		t.Fatalf("rehold the copy: %v", err)
-	}
-	if got := queuedNotices(t, pool); len(got) != 2 {
-		t.Fatalf("queued %v after a report of the copy, want its copy too", got)
-	}
-	for _, malformed := range [][]byte{[]byte("not json"), []byte(`{"event_id":"evt-2","source":"agent","payload":"{}"}`), []byte(`{"event_id":"evt-3","source":"envoy","payload":"not json"}`)} {
-		if err := runner.rehold(context.Background(), malformed); err == nil {
-			t.Fatalf("rehold(%s) = nil, want a refusal", malformed)
+		_, delivered := publisher.snapshot()
+		if len(delivered) != 1 || outboxRows(t, pool) != 0 {
+			t.Fatalf("published %+v with %d rows left, want the original publish finished", delivered, outboxRows(t, pool))
 		}
-	}
-	if got := queuedNotices(t, pool); len(got) != 2 {
-		t.Fatalf("queued %v after the malformed reports, want still two rows", got)
-	}
+		sent := delivered[0]
+		if sent.topic != topic || sent.message != "pr-blocked on LEGION-2" || sent.key != key ||
+			!reflect.DeepEqual(sent.payload, notice) {
+			t.Fatalf("published %+v, want the original notice at its owning architect under %q", sent, key)
+		}
+		for _, eventID := range []string{"evt-first-forward", "evt-retried-forward", "evt-retried-forward"} {
+			report := laneReport{eventID, "delivery_failed", sent.topic, sent.message, sent.payload, sent.key, "ses_live"}
+			if err := runner.rehold(ctx, report.envelope(t)); err != nil {
+				t.Fatalf("rehold the completed publish: %v", err)
+			}
+		}
+		if got := queuedNotices(t, pool); len(got) != 1 {
+			t.Fatalf("queued %v after three reports of one completed publish, want one copy", got)
+		}
+		first := oneCopyOfNotice(t, pool, original)
+		if first.resends != 1 || first.waitFor != waitFor {
+			t.Fatalf("the first copy is %+v, want one resend waiting for %q", first, waitFor)
+		}
+		copied := notice
+		copied.Resends = 1
+		report := laneReport{"evt-copy-forward", "delivery_failed", sent.topic, sent.message, copied, sent.key, "ses_live"}
+		if err := runner.rehold(ctx, report.envelope(t)); err != nil {
+			t.Fatalf("report the still-queued copy: %v", err)
+		}
+		if got := queuedNotices(t, pool); len(got) != 1 || noticeRowID(t, pool) != first.id {
+			t.Fatalf("queued %v after a report of the still-queued copy, want the same row %d alone", got, first.id)
+		}
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("publish the first copy: %v", err)
+		}
+		_, delivered = publisher.snapshot()
+		if len(delivered) != 2 || outboxRows(t, pool) != 0 {
+			t.Fatalf("published %+v with %d rows left, want the original and its first copy finished", delivered, outboxRows(t, pool))
+		}
+		sent = delivered[1]
+		if sent.topic != topic || sent.message != "pr-blocked on LEGION-2" || sent.key != key ||
+			!reflect.DeepEqual(sent.payload, copied) {
+			t.Fatalf("published %+v, want the first copy at its owning architect under the original key %q", sent, key)
+		}
+		// The report sent while the copy was queued marked nothing, so the same event now queues
+		// the next copy.
+		if err := runner.rehold(ctx, report.envelope(t)); err != nil {
+			t.Fatalf("report the completed copy: %v", err)
+		}
+		report.eventID = "evt-copy-forward-again"
+		if err := runner.rehold(ctx, report.envelope(t)); err != nil {
+			t.Fatalf("repeat the report of the completed copy: %v", err)
+		}
+		if got := queuedNotices(t, pool); len(got) != 1 {
+			t.Fatalf("queued %v after reports of the completed copy, want one new copy", got)
+		}
+		second := oneCopyOfNotice(t, pool, original)
+		if second.id == first.id || second.resends != 2 || second.waitFor != waitFor {
+			t.Fatalf("the next copy is %+v, want a new row with two resends waiting for %q", second, waitFor)
+		}
+		for _, malformed := range [][]byte{[]byte("not json"), []byte(`{"event_id":"evt-2","source":"agent","payload":"{}"}`), []byte(`{"event_id":"evt-3","source":"envoy","payload":"not json"}`)} {
+			if err := runner.rehold(ctx, malformed); !errors.Is(err, errNoticeException) {
+				t.Fatalf("rehold(%s) = %v, want a malformed-report refusal", malformed, err)
+			}
+		}
+		if got := queuedNotices(t, pool); len(got) != 1 || noticeRowID(t, pool) != second.id {
+			t.Fatalf("queued %v after the malformed reports, want the same row %d alone", got, second.id)
+		}
+		clock = second.due
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("publish the second copy: %v", err)
+		}
+		_, delivered = publisher.snapshot()
+		if len(delivered) != 3 || outboxRows(t, pool) != 0 {
+			t.Fatalf("published %+v with %d rows left, want the original and both copies finished", delivered, outboxRows(t, pool))
+		}
+		copied.Resends = 2
+		sent = delivered[2]
+		if sent.topic != topic || sent.message != "pr-blocked on LEGION-2" || sent.key != key ||
+			!reflect.DeepEqual(sent.payload, copied) {
+			t.Fatalf("published %+v, want the second copy at its owning architect under the original key %q", sent, key)
+		}
+	})
+	t.Run("failed_forward_before_publish_answer", func(t *testing.T) {
+		ctx := context.Background()
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		noticeTree(t, pool, records, false)
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+		publisher := &gatedPublisher{holderPublisher: &holderPublisher{}, gate: newGate()}
+		clock := time.Now().UTC().Truncate(time.Microsecond)
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
+			notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return clock }}
+		notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, clock))
+		original := noticeRowID(t, pool)
+		key := record.OutboxKey(original)
+		topic := architectTopic(t, "LEGION-1")
+		var runErr error
+		done := make(chan struct{})
+		go func() {
+			runErr = runner.RunOnce(ctx)
+			close(done)
+		}()
+		t.Cleanup(func() {
+			publisher.gate.open()
+			testwait.Receive(t, "the blocked publish to finish", done)
+		})
+		testwait.Eventually(t, "the ordinary notice to reach the blocked publisher", func() bool {
+			return publisher.gate.entries() == 1
+		})
+		var lease string
+		if err := pool.QueryRow(ctx, "select lease_token from outbox where id = $1", original).Scan(&lease); err != nil {
+			t.Fatalf("read the blocked notice's lease: %v", err)
+		}
+		if lease == "" {
+			t.Fatal("the blocked ordinary notice has no lease")
+		}
+		report := laneReport{"evt-before-publish-answer", "delivery_failed", topic, "pr-blocked on LEGION-2", notice, key, "ses_live"}
+		for _, eventID := range []string{"evt-before-publish-answer", "evt-before-publish-answer-again", "evt-before-publish-answer-again"} {
+			report.eventID = eventID
+			if err := runner.rehold(ctx, report.envelope(t)); err != nil {
+				t.Fatalf("report the failed forward before its publish answers: %v", err)
+			}
+		}
+		early := oneCopyOfNotice(t, pool, original)
+		if early.resends != 1 || early.waitFor != record.WaitForReady(architectTopicToken(t, "LEGION-1")) {
+			t.Fatalf("the early report queued %+v, want one resend waiting for its owning architect", early)
+		}
+		if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, pool) != 2 {
+			t.Fatalf("published %+v with %d rows left before the answer, want the leased original and one copy", delivered, outboxRows(t, pool))
+		}
+		publisher.gate.open()
+		testwait.Receive(t, "the original publish and finish to return", done)
+		if runErr != nil {
+			t.Fatalf("publish and finish the original notice: %v", runErr)
+		}
+		if got := queuedNotices(t, pool); len(got) != 1 || noticeRowID(t, pool) != early.id {
+			t.Fatalf("queued %v after the original finished, want its early copy %d alone", got, early.id)
+		}
+		if err := runner.rehold(ctx, report.envelope(t)); err != nil {
+			t.Fatalf("repeat the original's report after its finish: %v", err)
+		}
+		if got := queuedNotices(t, pool); len(got) != 1 || noticeRowID(t, pool) != early.id {
+			t.Fatalf("queued %v after the late duplicate report, want the same copy %d alone", got, early.id)
+		}
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("publish the copy retained by the early report: %v", err)
+		}
+		_, delivered := publisher.snapshot()
+		if len(delivered) != 2 || outboxRows(t, pool) != 0 {
+			t.Fatalf("published %+v with %d rows left, want the original attempt and its one copy finished", delivered, outboxRows(t, pool))
+		}
+		for i, sent := range delivered {
+			expected := notice
+			expected.Resends = i
+			if sent.topic != topic || sent.message != "pr-blocked on LEGION-2" || sent.key != key ||
+				!reflect.DeepEqual(sent.payload, expected) {
+				t.Fatalf("publish %d was %+v, want its notice at the owning architect under the original key %q", i, sent, key)
+			}
+		}
+	})
 }
 
 // confirmedAnswer is the error notify.HTTPPublisher returns for the 504 of a listener that

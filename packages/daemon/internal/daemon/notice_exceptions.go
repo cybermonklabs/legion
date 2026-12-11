@@ -72,10 +72,12 @@ func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats
 // did not store is `delivery_failed`. The reason is still read here because
 // a deployment can roll its listener back to an older build, which raises it. A listener before
 // the confirmed route sends a role message on its role lane, which forwards it once and reports a
-// failure on noticeExceptionSubjects instead of answering it, and the row has finished by then, so
-// the report is answered with a copy of its own (reholdNotice). A listener of the confirmed route
-// answers the publish itself, and the notice executor keeps the row from that answer and runs it
-// again (noticeAnswered). The subscription stays while a deployment may run an earlier listener.
+// failure on noticeExceptionSubjects instead of answering it. A report after the row finished is
+// answered with a copy of its own. An earlier report queues nothing while the row waits for its
+// next attempt, or while a no-reader notice's lease records the failure, and otherwise queues the
+// copy before the row can finish (reholdNotice). A listener of the confirmed route answers the
+// publish itself, and the notice executor keeps the row from that answer and runs it again
+// (noticeAnswered). The subscription stays while a deployment may run an earlier listener.
 //
 // rehold reads the report: an envelope the listener itself sent, whose payload names a reason it
 // knows and a notice of this daemon's outbox to an architect of this project (exceptionNotice). A
@@ -408,15 +410,15 @@ func (r *outbox) noReaderForwardFailed(ctx context.Context, row record.OutboxRow
 		wait.Errorf("the notice for %s waits for its architect %s: %w", row.Issue, architect, errNoReaderForwardFailed))
 }
 
-// reholdMark is the processed mark of one completed publish of a notice, under the dedupe key it
+// reholdMark is the processed mark of one reported publish of a notice, under the dedupe key it
 // went out on (record.Notice.Published) and the copies sent before it.
 func reholdMark(key string, resends int) string {
 	return fmt.Sprintf("%s#%d", key, resends)
 }
 
 // reholdMarks is the namespace of the processed marks of reported failed forwards (reholdMark).
-// It makes the copy or terminal outcome of a completed publish idempotent. Reports of a row
-// still held use its lease instead (noReaderForwardMarks), never this permanent mark.
+// It makes the copy or terminal outcome of a reported publish idempotent. A retained no-reader
+// row uses its lease instead (noReaderForwardMarks), never this permanent mark.
 const reholdMarks = "envoy-exception"
 
 // noReaderRecordEnded writes outcome on the record of issue's notice row observed, the row the
@@ -477,10 +479,12 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 // process from the relaunched one, and a copy the session already has costs one frame its plugin
 // drops, where a skipped copy the relaunched process never saw is a notice lost.
 //
-// A report whose key and copy count name a row the outbox still holds queues nothing: that row
-// runs again by itself, and a copy beside it would send the notice twice. A leased no-reader
-// notice records the report against that lease, so a later HTTP success cannot finish that
-// failed publish as delivered. The next lease can still succeed under the same dedupe key.
+// A report whose key and copy count name an unleased row the outbox still holds queues nothing:
+// that row's next attempt is still pending, and a copy beside it would send the notice twice.
+// A leased no-reader notice records the report against that lease, so a later HTTP success cannot
+// finish that failed publish as delivered. The next lease can still succeed under the same dedupe
+// key. An ordinary leased notice has no such fence and can finish after HTTP success, so its report
+// must queue a copy even while the original row is still in the outbox.
 //
 // The notice goes back through the executor as a new row of its issue, counted in its Resends,
 // so it is routed, fenced and held as any notice is, and it is published under the dedupe key of
@@ -499,29 +503,29 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 // count: a publish whose 200 was lost is retried under the same key, and an earlier listener
 // reports each failed forward under a fresh event id.
 //
-// The publish's row finishes once the listener answers, and an earlier listener reports a failed
-// forward only after its receipt window (two seconds, longer while forwards queue behind others on
-// its role lane). A notice to the same architect written before the copy is queued is not held
-// behind the failed one, so it can arrive before the copy. A catch-up a newer one superseded
-// (catchUpSuperseded) is not queued again: its copy would arrive after the fresh catch-up, and its
-// own publish already told what it named. Nor is a notice whose architect stopped with its finished
-// tree (stoppedWithTree): nothing of the close is sent to it, and a person's spec decision such a
-// notice reports goes to the controller instead (parkDecision), as does a notice of the issue
-// pod's disk (tellControllerOfKeptPod). Those checks read the claim from memory, outside
-// ApplyFact's lock, which the ready handler holds, so a copy can still lose the race to a ready;
-// the notice executor checks again when it runs the row. An owner-step that is not queued again
-// writes no end of its notice here: the row the executor runs ends it as it finishes
-// (finishOwnerStep), and an earlier listener reports a failed forward only after that finish.
+// The publish's row normally finishes once the listener answers. An earlier listener reports a
+// failed forward when the forward fails or after its receipt window (two seconds, longer while
+// forwards queue behind others on its role lane), so the report can arrive before or after that
+// finish. A notice to the same architect written before the copy is queued is not held behind the
+// failed one, so it can arrive before the copy.
+// A catch-up a newer one superseded (catchUpSuperseded) is not queued again: its copy would arrive
+// after the fresh catch-up, and its own publish already told what it named. Nor is a notice whose
+// architect stopped with its finished tree (stoppedWithTree): nothing of the close is sent to it.
+// A person's spec decision such a notice reports goes to the controller instead (parkDecision),
+// as does a notice of the issue pod's disk (tellControllerOfKeptPod). Those checks read the claim
+// from memory, outside ApplyFact's lock, which the ready handler holds, so a copy can still lose
+// the race to a ready; the notice executor checks again when it runs the row. An owner-step that
+// is not queued again writes no end of its notice here: the row the executor runs ends it as it
+// finishes (finishOwnerStep).
 //
 // A notice of a pod that no path can read has how it ended on the store's record of that read,
-// under the row the store queued with it (observed). A re-hold that queues no copy because the
-// architect stopped with its finished tree writes there that the notice ended undelivered
-// (noReaderRecordEnded). An earlier listener reports a failed forward after its answer to the
-// publish wrote delivered (noticeAnswered), so that write goes over the delivery. The write marks
-// the publish processed under the mark a copy is queued under, so a second report of the same
-// publish writes nothing over the end a later copy wrote. A re-hold that queues a copy clears the
-// record in the same transaction (store.ReopenNoReaderNoticeTx), so the record says no delivery
-// while the copy waits, and the copy writes it when it ends.
+// under the row the store queued with it (observed). A successful publish writes delivered beside
+// its row's deletion (finishNoReaderNoticeTx). A later report for an architect that stopped with
+// its finished tree overwrites that delivery with an undelivered end (noReaderRecordEnded). The
+// write marks the publish processed under the mark a copy uses, so a second report of that publish
+// writes nothing over the end a later copy wrote. A re-hold that queues a copy clears the record
+// in the same transaction (store.ReopenNoReaderNoticeTx), so the record says no delivery while the
+// copy waits, and the copy writes it when it ends.
 func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reason, recipient string) error {
 	key := record.OutboxKey(reported.row)
 	issue, notice := reported.issue, reported.notice
@@ -536,6 +540,10 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		row, err := r.records.NoticeQueued(ctx, tx, reported.row, notice.Resends)
 		if err != nil || row == nil {
 			return err
+		}
+		if row.LeaseToken != "" && notice.Kind != record.WorkspaceNoReaderNotice {
+			// Nothing fences this publish's lease: its HTTP success finishes the row.
+			return nil
 		}
 		kept = true
 		if notice.Kind == record.WorkspaceNoReaderNotice && row.LeaseToken != "" {

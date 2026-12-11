@@ -44,8 +44,12 @@ body: |-
   A failed-forward report of a notice about an unreadable pod cannot become a recorded delivery
   when the successful HTTP answer arrives later. The delivery outcome commits with the row's
   deletion. An early failure keeps the original row on its existing wait instead of queuing a
-  second copy beside it; a later successful lease can still record delivery. A report after the
-  row finished keeps the idempotent copy path, without a resend-count limit.
+  second copy beside it; a later successful lease can still record delivery. A failed-forward
+  report of any notice whose row waits for its next attempt queues no copy, since that attempt
+  sends the notice again. A report that arrives while the publish of a notice of any other kind is
+  still in flight queues one copy, because the successful HTTP answer finishes that row although
+  the architect did not get the notice. A report after the row finished queues one copy, as
+  before, with no limit on resends.
 
   A waiting row is logged once when its wait starts (`outbox row waits`, at Info), once when it
   has waited 30 minutes, and once when it ends (`outbox row's wait ended`, at Info, with how long it
