@@ -514,17 +514,19 @@ func (h *holders) release() {
 	}
 }
 
-// probeRun is one probe with what its result needs from the observations: its backend and its
-// span on the observer's clock.
+// probeRun records one probe's result, backend, span on the observer's clock and whether it is
+// the bounded terminal measurement after an observed transaction end.
 type probeRun struct {
 	result     probeResult
 	pid        int32
 	start, end time.Time
+	terminal   bool
 }
 
 // probes are the reader and writer probes of one run on its relation: queued probes started once a
 // wait of the migration's transaction is observed, and back-to-back probes while that transaction
-// holds a lock that blocks a release's reads or writes, until it ends.
+// holds a lock that blocks a release's reads or writes, until it ends. A timed-out stream can
+// add one bounded terminal probe after the observed end.
 type probes struct {
 	ctx      context.Context
 	server   *server
@@ -582,7 +584,7 @@ func (p *probes) startQueued(tx transactionKey) {
 				return
 			}
 			defer func() { _ = conn.Close(context.Background()) }()
-			_ = p.probe(conn, kind, "queued", tx)
+			_, _ = p.probe(conn, kind, "queued", tx, false)
 		}()
 	}
 }
@@ -594,8 +596,7 @@ func (p *probes) queuedRecorded() bool {
 	return p.sent > 0 && p.inFlight == 0
 }
 
-// startLoops runs probes of each kind back to back, each starting as the one before returns, until
-// ended closes: the end of the transaction tx, which holds the lock.
+// startLoops starts each probe kind's loop for transaction tx; ended marks its observed end.
 func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {
 	for _, kind := range p.kinds() {
 		p.all.Add(1)
@@ -607,19 +608,33 @@ func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {
 				return
 			}
 			defer func() { _ = conn.Close(context.Background()) }()
-			for {
-				select {
-				case <-ended:
-					return
-				case <-p.ctx.Done():
-					return
-				default:
-				}
-				if err := p.probe(conn, kind, "granted", tx); err != nil {
-					return
-				}
-			}
+			p.loop(conn, kind, tx, ended)
 		}()
+	}
+}
+
+// loop sends one terminal probe after the observer saw the transaction end only if its latest
+// completed probe timed out. It keeps the kind's ordinary lock_timeout and is never retried.
+func (p *probes) loop(conn *pgx.Conn, kind string, tx transactionKey, ended <-chan struct{}) {
+	lastTimedOut := false
+	for {
+		if p.ctx.Err() != nil {
+			return
+		}
+		terminal := false
+		select {
+		case <-ended:
+			if !lastTimedOut {
+				return
+			}
+			terminal = true
+		default:
+		}
+		timedOut, err := p.probe(conn, kind, "granted", tx, terminal)
+		if err != nil || terminal {
+			return
+		}
+		lastTimedOut = timedOut
 	}
 }
 
@@ -640,14 +655,15 @@ func (p *probes) failed(kind, trigger string, tx transactionKey, err error) prob
 
 // probe runs one probe of kind on conn: a READ COMMITTED transaction of its own whose lock_timeout
 // is the kind's, the read or write lock's statement timed from its send to its return, then a
-// rollback. A failed rollback is recorded with any statement failure. An error other than the
-// probe's own lock_timeout ends a loop: one such failure already fails its verdict.
-func (p *probes) probe(conn *pgx.Conn, kind, trigger string, tx transactionKey) error {
+// rollback. A failed rollback is recorded with any statement failure. It returns whether the
+// statement timed out; an error other than the probe's own lock_timeout ends a loop.
+func (p *probes) probe(conn *pgx.Conn, kind, trigger string, tx transactionKey, terminal bool) (bool, error) {
 	statement, _ := holderStatement(kind, p.relation)
 	timeout := p.timeout(kind)
 	if _, err := conn.Exec(p.ctx, fmt.Sprintf("begin isolation level read committed; set local lock_timeout = %d", timeout.Milliseconds())); err != nil {
-		p.record(probeRun{result: p.failed(kind, trigger, tx, err)})
-		return err
+		result := p.failed(kind, trigger, tx, err)
+		p.record(probeRun{result: result, terminal: terminal})
+		return false, err
 	}
 	pid := int32(conn.PgConn().PID())
 	p.mu.Lock()
@@ -667,7 +683,7 @@ func (p *probes) probe(conn *pgx.Conn, kind, trigger string, tx transactionKey) 
 	case errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable:
 		result.TimedOut = true
 	case p.ctx.Err() != nil:
-		return p.ctx.Err()
+		return result.TimedOut, p.ctx.Err()
 	default:
 		result.Err = err.Error()
 	}
@@ -675,11 +691,11 @@ func (p *probes) probe(conn *pgx.Conn, kind, trigger string, tx transactionKey) 
 		err = errors.Join(err, rollbackErr)
 		result.Err = err.Error()
 	}
-	p.record(probeRun{result: result, pid: pid, start: start, end: start.Add(took)})
+	p.record(probeRun{result: result, pid: pid, start: start, end: start.Add(took), terminal: terminal})
 	if result.Err != "" {
-		return err
+		return result.TimedOut, err
 	}
-	return nil
+	return result.TimedOut, nil
 }
 
 func (p *probes) record(run probeRun) {
@@ -695,14 +711,19 @@ func (p *probes) results(polls []observation) []probeResult {
 	results := make([]probeResult, len(p.runs))
 	for i, run := range p.runs {
 		results[i] = run.result
-		if run.pid == 0 {
-			continue
-		}
-		for _, o := range polls {
-			if !o.Client.Before(run.start) && !o.Client.After(run.end.Add(pollInterval)) && slices.Contains(o.WaitingProbes, run.pid) {
-				results[i].ObservedWaiting = true
-				break
+		if run.pid != 0 {
+			for _, o := range polls {
+				if !o.Client.Before(run.start) && !o.Client.After(run.end.Add(pollInterval)) && slices.Contains(o.WaitingProbes, run.pid) {
+					results[i].ObservedWaiting = true
+					break
+				}
 			}
+		}
+		// A terminal probe's wait or failure can belong to a later transaction, not the
+		// one whose end started it. Keep the measurement and its failing verdict, without
+		// assigning that lock wait to the earlier transaction.
+		if run.terminal && (results[i].ObservedWaiting || results[i].TimedOut || results[i].Err != "") {
+			results[i].Transaction = ""
 		}
 	}
 	return results
@@ -722,10 +743,10 @@ type watched struct {
 // watch runs one apply child on database under observation every pollInterval, until it exits
 // and once more after. An observation that reads the concurrent drop's target's ACCESS EXCLUSIVE
 // with the index live or of unknown state is followed at once by one more whole observation
-// (unconfirmedDropHold). With p it starts the run's probes: queued ones once a wait of the
-// migration's transaction is observed, and back-to-back ones while a transaction holds a lock on
-// the probes' relation that blocks a release's reads or writes. With h it ends the holders as
-// policy says.
+// (unconfirmedDropHold). With p it starts queued probes once a migration wait is observed and
+// probe loops through a granted lock on the probes' relation. Both watch and reducer use row-level
+// identity correlation to keep eligible cleanup locks on their transaction. With h it ends the
+// holders as policy says.
 func (c *checker) watch(ctx context.Context, t *target, database, label string, p *probes, h *holders, o runOptions) watched {
 	var w watched
 	observer, err := c.server.connect(ctx, database, "application_name="+c.server.prefix+"_observer")
@@ -748,6 +769,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	defer ticker.Stop()
 	queuedFor := map[transactionKey]bool{}
 	loops := map[transactionKey]chan struct{}{}
+	identities := transactionIdentities{}
 	for exited := false; !exited; {
 		select {
 		case <-ch.done:
@@ -783,20 +805,30 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 		for _, sample := range samples[:count] {
 			w.polls = append(w.polls, sample)
 			present := map[transactionKey]bool{}
-			for _, row := range sample.Locks {
+			var aliases map[int]transactionKey
+			if p != nil {
+				aliases = identities.read(sample)
+			}
+			for i, row := range sample.Locks {
 				key := transactionKey{row.PID, row.Transaction}
+				if identity, ok := aliases[i]; ok {
+					key = identity
+				}
 				present[key] = true
+				// A cleared key that no earlier observation identifies stands for no transaction,
+				// so it starts no probes of its own; the reducer still judges its locks.
+				identified := !clearedTransaction(key.transaction)
 				if !row.Granted {
 					if w.waitAt.IsZero() {
 						w.waitAt = time.Now()
 					}
-					if p != nil && !queuedFor[key] {
+					if p != nil && identified && !queuedFor[key] {
 						queuedFor[key] = true
 						p.startQueued(key)
 					}
 					continue
 				}
-				if p == nil || row.LockType != "relation" || !shareOrStronger(row.Mode) || loops[key] != nil {
+				if p == nil || !identified || row.LockType != "relation" || !shareOrStronger(row.Mode) || loops[key] != nil {
 					continue
 				}
 				if owner, ok := t.Catalog.owner(row.Relation); ok && owner.Name == p.relation.Name {

@@ -785,3 +785,353 @@ func TestOnlyAnUnconfirmedDropHoldReadingAsksForAnotherObservation(t *testing.T)
 		})
 	}
 }
+
+// Cleanup can clear a transaction's local xid before its last granted locks disappear.
+// The watch and reducer continue only locks that transaction already held, keeping unmatched
+// cleanup evidence separate without shortening holds, losing waits or combining real transactions.
+func TestClearedTransactionCleanupKeepsItsAttempt(t *testing.T) {
+	t.Parallel()
+	const pid = 7
+	const file = "lock table things in share mode"
+	first := syntheticPoll(0, 1, open(pid, "3/19"), relationRow(pid, "3/19", thingsOID, "ShareLock", true),
+		waitingRow(pid, "3/19", thingsOID, "AccessExclusiveLock", -5))
+	first.Backends = []backendState{{PID: pid, XactStart: atPointer(-20), QueryStart: atPointer(-10), Query: file}}
+	cleanup := syntheticPoll(600, 601, relationRow(pid, "3/0", thingsOID, "ShareLock", true),
+		relationRow(pid, "3/0", 17002, "ShareRowExclusiveLock", true))
+	cleanup.Backends = first.Backends
+	lastCleanup := syntheticPoll(610, 611, open(pid, "3/0"), relationRow(pid, "3/0", thingsOID, "ShareLock", true))
+	lastCleanup.Backends = first.Backends
+	next := syntheticPoll(700, 701, open(pid, "3/20"), relationRow(pid, "3/20", thingsOID, "ShareLock", true))
+	next.Backends = []backendState{{PID: pid, XactStart: atPointer(695)}}
+	polls := []observation{first, cleanup, lastCleanup, syntheticPoll(620, 621), next, syntheticPoll(710, 711)}
+
+	// The watch uses these same row-level aliases online; the reducer replays them below.
+	identities := transactionIdentities{}
+	identities.read(first)
+	for _, sample := range []observation{cleanup, lastCleanup} {
+		aliases := identities.read(sample)
+		for i, row := range sample.Locks {
+			got, aliased := aliases[i]
+			if row.Relation == 17002 {
+				if aliased {
+					t.Fatalf("a lock the transaction never held was aliased to %+v", got)
+				}
+			} else if !aliased || got != (transactionKey{pid, "3/19"}) {
+				t.Fatalf("cleanup row %d's identity = %+v, want the preceding transaction 3/19", i, got)
+			}
+		}
+	}
+	// Deliberately unordered, as in the captured-observation tests.
+	reduced := reduceTimeline([]observation{polls[5], polls[2], polls[0], polls[4], polls[1], polls[3]}, nil, file)
+	if len(reduced) != 3 {
+		t.Fatalf("want two real attempts and one unmatched cleanup track: %+v", reduced)
+	}
+	tx := transactionOf(t, reduced, "3/19")
+	held := lockOf(t, reduced, "3/19", thingsOID, "ShareLock")
+	waited := lockOf(t, reduced, "3/19", thingsOID, "AccessExclusiveLock")
+	extra := lockOf(t, reduced, "3/0", 17002, "ShareRowExclusiveLock")
+	if tx.Committed || !tx.EndObserved || !tx.End.Equal(at(621)) ||
+		!held.GrantAfter.Equal(at(-10)) || !held.GrantBy.Equal(at(1)) || held.Hold != 631*time.Millisecond {
+		t.Errorf("cleanup shortened or restarted the hold: transaction %+v, lock %+v", tx, held)
+	}
+	if waited.Granted || waited.WaitStart == nil || !waited.WaitStart.Equal(at(-5)) ||
+		waited.WaitSeenEnd == nil || !waited.WaitSeenEnd.Equal(at(601)) {
+		t.Errorf("cleanup lost the failed acquisition wait: %+v", waited)
+	}
+	if raw := transactionOf(t, reduced, "3/0"); !raw.EndObserved || !raw.End.Equal(at(611)) ||
+		!extra.Granted || !extra.GrantAfter.Equal(at(-10)) || !extra.GrantBy.Equal(at(601)) || extra.Hold != 621*time.Millisecond {
+		t.Errorf("a lock first seen during cleanup lost its raw identity or conservative bracket: transaction %+v, lock %+v", raw, extra)
+	}
+	later := transactionOf(t, reduced, "3/20")
+	laterLock := lockOf(t, reduced, "3/20", thingsOID, "ShareLock")
+	if !later.End.Equal(at(711)) || !laterLock.GrantAfter.Equal(at(695)) || laterLock.Hold != 16*time.Millisecond {
+		t.Errorf("the later real attempt borrowed an earlier bound: transaction %+v, lock %+v", later, laterLock)
+	}
+	if report := judge(judgementOf(reduced, nil)); report.HoldTimer.passed() {
+		t.Error("the identified attempt's 631 ms SHARE hold passed the unchanged hold bound")
+	}
+	if cleanup.Locks[0].Transaction != "3/0" || lastCleanup.Locks[1].Transaction != "3/0" {
+		t.Error("identity correlation rewrote the raw observations")
+	}
+
+	for _, row := range []struct {
+		name             string
+		continuedCleanup bool
+	}{
+		{name: "mixed_sample"},
+		{name: "mixed_sample_then_cleanup", continuedCleanup: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			first := syntheticPoll(0, 1, open(pid, "3/19"), relationRow(pid, "3/19", thingsOID, "ShareLock", true))
+			first.Backends = []backendState{{PID: pid, XactStart: atPointer(-10)}}
+			mixed := syntheticPoll(10, 11, open(pid, "3/19"),
+				relationRow(pid, "3/0", thingsOID, "ShareLock", true),
+				relationRow(pid, "3/0", 17002, "ShareRowExclusiveLock", true),
+				relationRow(pid, "3/19", 17002, "ShareRowExclusiveLock", true))
+			mixed.Backends = first.Backends
+			identities := transactionIdentities{}
+			identities.read(first)
+			aliases := identities.read(mixed)
+			if len(aliases) != 2 || aliases[1] != (transactionKey{pid, "3/19"}) || aliases[2] != (transactionKey{pid, "3/19"}) {
+				t.Fatalf("mixed sample aliases = %+v, want only its two cleanup rows on 3/19", aliases)
+			}
+			polls := []observation{first, mixed}
+			end := 21.0
+			if row.continuedCleanup {
+				tail := syntheticPoll(20, 21, relationRow(pid, "3/0", thingsOID, "ShareLock", true),
+					relationRow(pid, "3/0", 17002, "ShareRowExclusiveLock", true))
+				tail.Backends = first.Backends
+				aliases := identities.read(tail)
+				if len(aliases) != 2 || aliases[0] != (transactionKey{pid, "3/19"}) || aliases[1] != (transactionKey{pid, "3/19"}) {
+					t.Fatalf("cleanup after a mixed sample lost its valid granted locks: %+v", aliases)
+				}
+				polls = append(polls, tail)
+				end = 31
+			}
+			polls = append(polls, syntheticPoll(end-1, end))
+			reduced := reduceTimeline(polls, nil, "")
+			if len(reduced) != 1 {
+				t.Fatalf("mixed cleanup produced more than one transaction: %+v", reduced)
+			}
+			tx := transactionOf(t, reduced, "3/19")
+			held := lockOf(t, reduced, "3/19", thingsOID, "ShareLock")
+			added := lockOf(t, reduced, "3/19", 17002, "ShareRowExclusiveLock")
+			if !tx.EndObserved || !tx.End.Equal(at(end)) || !held.GrantAfter.Equal(at(-10)) ||
+				!held.GrantBy.Equal(at(1)) || held.Hold != at(end).Sub(at(-10)) ||
+				!added.GrantAfter.Equal(at(0)) || !added.GrantBy.Equal(at(11)) || added.Hold != at(end).Sub(at(0)) {
+				t.Errorf("mixed cleanup lost the transaction end or its grant brackets: transaction %+v, held %+v, added %+v", tx, held, added)
+			}
+			if mixed.Locks[1].Transaction != "3/0" || mixed.Locks[2].Transaction != "3/0" {
+				t.Error("mixed identity correlation rewrote the raw observations")
+			}
+		})
+	}
+}
+
+func TestClearedTransactionIdentityNeedsContinuousEvidence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		edit    func(*observation, *observation)
+		between []observation
+		tracks  int
+	}{
+		{"same_transaction", nil, nil, 1},
+		{"same_transaction_mixed", func(_, tail *observation) {
+			tail.Locks = append(tail.Locks, open(7, "3/19"))
+		}, nil, 1},
+		{"missing_previous_start", func(first, _ *observation) {
+			first.Backends = nil
+		}, nil, 2},
+		{"missing_previous_start_mixed", func(first, tail *observation) {
+			first.Backends = nil
+			tail.Locks = append(tail.Locks, open(7, "3/19"))
+		}, nil, 2},
+		{"missing_cleanup_start", func(_, tail *observation) {
+			tail.Backends = nil
+		}, nil, 2},
+		{"changed_start", func(_, tail *observation) {
+			tail.Backends[0].XactStart = atPointer(5)
+		}, nil, 2},
+		{"changed_start_mixed", func(_, tail *observation) {
+			tail.Backends[0].XactStart = atPointer(5)
+			tail.Locks = append(tail.Locks, open(7, "3/19"))
+		}, nil, 2},
+		{"different_pid", func(_, tail *observation) {
+			tail.Locks[0].PID = 8
+		}, nil, 2},
+		{"different_slot", func(_, tail *observation) {
+			tail.Locks[0].Transaction = "4/0"
+		}, nil, 2},
+		{"empty_identity", func(_, tail *observation) {
+			tail.Locks[0].Transaction = ""
+		}, nil, 2},
+		{"observation_gap", nil, []observation{syntheticPoll(5, 6)}, 2},
+		{"current_real_transaction", func(_, tail *observation) {
+			tail.Locks = append(tail.Locks, open(7, "3/20"))
+		}, nil, 3},
+		{"conflicting_previous_identities", func(first, _ *observation) {
+			first.Locks = append(first.Locks, open(7, "3/20"))
+		}, nil, 3},
+		{"conflicting_current_identities", func(_, tail *observation) {
+			tail.Locks = append(tail.Locks, open(7, "3/19"), open(7, "3/20"))
+		}, nil, 3},
+		{"unheld_relation", func(_, tail *observation) {
+			tail.Locks[0].Relation = 17002
+		}, nil, 2},
+		{"unheld_mode", func(_, tail *observation) {
+			tail.Locks[0].Mode = "ShareRowExclusiveLock"
+		}, nil, 2},
+		{"unheld_locktype", func(_, tail *observation) {
+			tail.Locks[0].LockType = "extend"
+		}, nil, 2},
+		{"waiting_cleanup", func(_, tail *observation) {
+			tail.Locks[0].Granted = false
+			tail.Locks[0].WaitStart = atPointer(8)
+		}, nil, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			first := syntheticPoll(0, 1, open(7, "3/19"), relationRow(7, "3/19", thingsOID, "ShareLock", true))
+			first.Backends = []backendState{{PID: 7, XactStart: atPointer(-10)}}
+			tail := syntheticPoll(10, 11, relationRow(7, "3/0", thingsOID, "ShareLock", true))
+			tail.Backends = []backendState{{PID: 7, XactStart: atPointer(-10)}}
+			if row.edit != nil {
+				row.edit(&first, &tail)
+			}
+			polls := append([]observation{first}, row.between...)
+			polls = append(polls, tail, syntheticPoll(20, 21))
+			identities := transactionIdentities{}
+			for _, sample := range polls[:len(polls)-2] {
+				identities.read(sample)
+			}
+			aliases := identities.read(tail)
+			if got, aliased := aliases[0]; aliased != (row.tracks == 1) || aliased && got != (transactionKey{7, "3/19"}) {
+				t.Errorf("cleanup alias = %+v, present %t; want alias %t to 3/19", got, aliased, row.tracks == 1)
+			}
+			reduced := reduceTimeline(polls, nil, "")
+			if len(reduced) != row.tracks {
+				t.Fatalf("reduced %d tracks, want %d: %+v", len(reduced), row.tracks, reduced)
+			}
+			if row.tracks > 1 {
+				raw := tail.Locks[0]
+				held := lockOf(t, reduced, raw.Transaction, raw.Relation, raw.Mode)
+				if held.Granted != raw.Granted || held.LockType != raw.LockType || held.WaitStart != raw.WaitStart ||
+					raw.Granted && held.Hold == 0 || !raw.Granted && (held.Hold != 0 || held.WaitSeenEnd == nil || !held.WaitSeenEnd.Equal(at(21))) {
+					t.Errorf("unmatched cleanup evidence was discarded or changed: %+v", reduced)
+				}
+			}
+		})
+	}
+	t.Run("real_transactions_with_the_same_statement_start_stay_separate", func(t *testing.T) {
+		t.Parallel()
+		first := syntheticPoll(0, 1, open(7, "3/19"), relationRow(7, "3/19", thingsOID, "ShareLock", true))
+		second := syntheticPoll(10, 11, open(7, "3/20"), relationRow(7, "3/20", thingsOID, "ShareLock", true))
+		tail := syntheticPoll(20, 21, relationRow(7, "3/0", thingsOID, "ShareLock", true))
+		for _, poll := range []*observation{&first, &second, &tail} {
+			poll.Backends = []backendState{{PID: 7, XactStart: atPointer(-10)}}
+		}
+		reduced := reduceTimeline([]observation{first, second, tail, syntheticPoll(30, 31)}, nil, "")
+		if len(reduced) != 2 || !transactionOf(t, reduced, "3/19").End.Equal(at(11)) ||
+			!transactionOf(t, reduced, "3/20").End.Equal(at(31)) {
+			t.Errorf("cleanup combined two real virtual transactions: %+v", reduced)
+		}
+	})
+}
+
+// Drop-target cleanup rows stay on their raw track even when an ordinary held lock continues
+// the identified transaction. Each cleared drop sample must confirm itself; it cannot borrow or
+// veto the identified transaction's audit or dead sample, and cannot confirm that earlier hold.
+func TestCorrelatedCleanupKeepsTheDropConfirmationBoundary(t *testing.T) {
+	t.Parallel()
+	const droppedOID = uint32(17001)
+	cat := catalog{byOID: map[uint32]relationInfo{
+		thingsOID:  {OID: thingsOID, Name: "things", Kind: "r"},
+		droppedOID: {OID: droppedOID, Name: "dropped_idx", Kind: "i", Parent: thingsOID},
+	}}
+	for _, row := range []struct {
+		name    string
+		first   dropTargetState
+		cleanup dropTargetState
+		audit   bool
+	}{
+		{"audit_cannot_excuse_live_cleanup", dropTargetLive, dropTargetLive, true},
+		{"audit_cannot_excuse_unknown_cleanup", dropTargetLive, "", true},
+		{"dead_sample_cannot_excuse_live_cleanup", dropTargetDead, dropTargetLive, false},
+		{"dead_sample_cannot_excuse_unknown_cleanup", dropTargetDead, "", false},
+		{"cleanup_cannot_confirm_earlier_live_sample", dropTargetLive, dropTargetDead, false},
+		{"absent_cleanup_cannot_confirm_earlier_live_sample", dropTargetLive, dropTargetAbsent, false},
+		{"audit_and_self_confirmed_dead_cleanup", dropTargetLive, dropTargetDead, true},
+		{"audit_and_self_confirmed_absent_cleanup", dropTargetLive, dropTargetAbsent, true},
+		{"both_samples_confirm_themselves", dropTargetDead, dropTargetAbsent, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			held := relationRow(7, "3/19", droppedOID, "AccessExclusiveLock", true)
+			held.DropTargetState = row.first
+			cleared := relationRow(7, "3/0", droppedOID, "AccessExclusiveLock", true)
+			cleared.DropTargetState = row.cleanup
+			first := syntheticPoll(0, 1, open(7, "3/19"), held, relationRow(7, "3/19", thingsOID, "AccessShareLock", true))
+			tail := syntheticPoll(600, 601, cleared, relationRow(7, "3/0", thingsOID, "AccessShareLock", true))
+			first.Backends = []backendState{{PID: 7, XactStart: atPointer(-10)}}
+			tail.Backends = first.Backends
+			identities := transactionIdentities{}
+			identities.read(first)
+			aliases := identities.read(tail)
+			if len(aliases) != 1 || aliases[1] != (transactionKey{7, "3/19"}) {
+				t.Fatalf("drop-target cleanup was aliased or ordinary cleanup lost its identity: %+v", aliases)
+			}
+			var audit []auditRow
+			if row.audit {
+				audit = []auditRow{{At: at(5), PID: 7, Transaction: "3/19", Relation: droppedOID,
+					Mode: "AccessExclusiveLock", Granted: true, LockType: dropHoldAudit}}
+			}
+			reduced := reduceTimeline([]observation{first, tail, syntheticPoll(610, 611)}, audit, "")
+			if len(reduced) != 2 {
+				t.Fatalf("want the identified transaction and a raw drop-target cleanup track: %+v", reduced)
+			}
+			named := nameTransactions("cleanup drop", reduced, cat, nil, nil, droppedOID)
+			if len(named) != 2 {
+				t.Fatalf("named drop evidence lost a track: %+v", named)
+			}
+			confirmed := row.audit || row.first == dropTargetDead || row.first == dropTargetAbsent
+			cleanupConfirmed := row.cleanup == dropTargetDead || row.cleanup == dropTargetAbsent
+			for _, want := range []struct {
+				tx        string
+				grantBy   float64
+				confirmed bool
+				locks     int
+			}{
+				{"3/19", 1, confirmed, 2},
+				{"3/0", 601, cleanupConfirmed, 1},
+			} {
+				tx := transactionOf(t, reduced, want.tx)
+				lock := lockOf(t, reduced, want.tx, droppedOID, "AccessExclusiveLock")
+				if tx.Committed || !tx.EndObserved || !tx.End.Equal(at(611)) || !lock.Granted ||
+					lock.DropHoldConfirmed != want.confirmed || !lock.GrantAfter.Equal(at(-10)) ||
+					!lock.GrantBy.Equal(at(want.grantBy)) || lock.Hold != 621*time.Millisecond {
+					t.Errorf("cleanup changed transaction %s's drop confirmation or physical hold: transaction %+v, lock %+v", want.tx, tx, lock)
+				}
+				relation, object := "things", "dropped_idx"
+				if want.confirmed {
+					relation, object = "dropped_idx", ""
+				}
+				var locks []observedLock
+				for _, n := range named {
+					if n.Transaction == want.tx {
+						locks = n.Locks
+					}
+				}
+				if len(locks) != want.locks {
+					t.Fatalf("transaction %s has %+v, want %d named locks", want.tx, locks, want.locks)
+				}
+				var got observedLock
+				for _, namedLock := range locks {
+					if namedLock.Mode == "AccessExclusiveLock" {
+						got = namedLock
+					}
+				}
+				expected := observedLock{Relation: relation, Object: object, Mode: lock.Mode, Granted: lock.Granted,
+					WaitStart: lock.WaitStart, WaitSeenEnd: lock.WaitSeenEnd,
+					GrantAfter: lock.GrantAfter, GrantBy: lock.GrantBy, Hold: lock.Hold, Source: lock.Source}
+				if got != expected {
+					t.Errorf("transaction %s's named drop lock = %+v, want %+v", want.tx, got, expected)
+				}
+			}
+			j := judgementOf(nil, nil)
+			j.Statements = []pgmigrate.StatementLock{statementOf("drop index concurrently if exists dropped_idx", "things", "ShareUpdateExclusiveLock", pgmigrate.IndexBuildLockTimeout)}
+			j.List = everyPageList{"things": {Relation: "things", Source: "test"}}
+			j.Transactions = named
+			report := judge(j)
+			local := confirmed && cleanupConfirmed
+			if report.EveryPageList.passed() != local || report.HoldTimer.passed() != local ||
+				report.WriteBound.passed() != local {
+				t.Errorf("cleared evidence bypassed a table verdict: %+v", report)
+			}
+			if tail.Locks[0].Transaction != "3/0" || tail.Locks[1].Transaction != "3/0" {
+				t.Error("drop identity correlation rewrote the raw observations")
+			}
+		})
+	}
+}

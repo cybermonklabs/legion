@@ -121,6 +121,10 @@ The log lists the selector's inputs and the tables it kept.
 Each kept table gets two runs, each with fresh runner processes:
 a holder run, in which a READ COMMITTED reader holds `ACCESS SHARE` and a writer holds `ROW EXCLUSIVE` on the table from before the migration starts, and an unheld run with no holder.
 In both runs, reader and writer probes run back to back until the migration's transaction ends, each probe a short transaction of its own, timed from its send to its return.
+Each granted-lock probe stream sends one terminal probe after the observer sees the transaction end only when its latest completed probe timed out.
+That terminal probe keeps the probe's unchanged lock timeout and is never retried.
+This records the release after a timeout without treating a probe first sent after the end as evidence of the hold.
+A terminal probe that times out, fails or is observed waiting keeps its measurement and verdict but names no ended transaction, since a later transaction can already hold a lock there.
 
 Each added migration gets five verdicts for four rules, since the read bound has two:
 
@@ -142,6 +146,16 @@ Each added migration gets five verdicts for four rules, since the read bound has
 
 - `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer probe, whose own `lock_timeout` is 500 ms, times out, also while the migration holds a granted lock until its transaction ends.
 
+PostgreSQL can clear a transaction's local id before releasing its last locks, leaving `pg_locks.virtualtransaction` rows ending in `/0`.
+The observer and hold reducer read a granted cleanup row as part of the preceding identified transaction only for a lock that transaction was observed holding granted, with the same relation, lock type and mode.
+Its backend pid, backend slot and nonempty `xact_start` must match across consecutive observations.
+A sample that mixes the transaction's own valid virtual transaction with its cleanup rows is read the same way, including locks its own valid rows show granted in that sample.
+A different real virtual transaction or conflicting identities prevent correlation.
+The transaction's end includes eligible cleanup, and its held locks and acquisition waits stay measured.
+Distinct real virtual transactions remain separate even when they share a backend or statement start.
+Every unmatched cleanup row keeps its raw key and conservative lock evidence; it starts no probe stream as an independent attempt.
+Cleared relation `ACCESS EXCLUSIVE` rows and drop-target evidence are never correlated, including readings whose drop-target state is unknown.
+
 The rules read a lock on an index, a TOAST table or an owned sequence as a lock on its table.
 One hold is read on the index instead: a marked concurrent drop's `ACCESS EXCLUSIVE` on its own target index, in one transaction of one backend (its pid and virtual transaction), once that hold is confirmed.
 PostgreSQL commits the index dead (`pg_index.indislive` false) in the drop's second transaction and takes that lock only in its third, so it is the drop's last `ACCESS EXCLUSIVE`, on an index no session can use any more.
@@ -152,7 +166,8 @@ Once either confirms the hold, the whole hold is read on the index: an observati
 An observation that finds that lock with the index live or of unknown state is followed at once by one more whole observation, never by a catalog query of its own.
 A hold that neither confirms stays on the table, even beside a confirmed hold of another transaction or backend, before it or after it.
 A drop audit record of another index, another mode or a lock not granted confirms nothing, and neither does an observation that finds the request still waiting.
-An observation whose virtual transaction is empty names no hold the drop audit recorded; it is read on the index only where it finds the lock granted with the index dead or gone itself.
+An observation whose virtual transaction is empty or ends in `/0` names no hold the drop audit can confirm; it is read on the index only where it finds the lock granted with the index dead or gone itself.
+A live or unknown cleanup sample cannot borrow or veto the identified transaction's drop confirmation, and a dead or absent cleanup sample cannot confirm another track.
 The commit audit's records are kept apart from the drop audit's: none confirms a hold or vetoes one a drop audit record or granted dead-or-gone observation confirms.
 Every other lock on an index stays on its table: another mode on the target, any lock on another index, and every index lock of a migration that is not a marked concurrent drop.
 

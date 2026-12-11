@@ -276,10 +276,11 @@ type reducedLock struct {
 	// DropHoldConfirmed says this hold, the lock of this pid's one virtual transaction in this
 	// relation and mode, is confirmed: the drop audit recorded it granted (dropHoldAudit), or an
 	// observation saw it granted with the drop's target dead or absent in the statement that read
-	// it. A live or unknown observation of a confirmed hold read a snapshot taken before the dead
-	// state committed. A waiting sample alone confirms nothing, and neither does the version
-	// commit audit. nameTransactions reads this flag only on the admitted drop's exact target's
-	// ACCESS EXCLUSIVE.
+	// it. A live or unknown observation of a confirmed non-cleared hold read a snapshot taken
+	// before the dead state committed. Drop-target cleanup rows keep their raw identity and
+	// must each qualify on their own. A waiting sample alone and the version commit audit
+	// confirm nothing. nameTransactions reads this flag only on the admitted drop's exact
+	// target's ACCESS EXCLUSIVE.
 	DropHoldConfirmed bool
 }
 
@@ -300,6 +301,96 @@ type reducedTransaction struct {
 type transactionKey struct {
 	pid         int32
 	transaction string
+}
+
+// clearedTransaction names no live local transaction. During transaction cleanup PostgreSQL
+// can clear the local xid before the last relation locks disappear.
+func clearedTransaction(tx string) bool {
+	return tx == "" || strings.HasSuffix(tx, "/0")
+}
+
+type transactionIdentity struct {
+	key        transactionKey
+	start      time.Time
+	held       map[lockKey]bool
+	continuous bool
+	ambiguous  bool
+}
+
+// transactionIdentities keeps only the preceding observation's identifiable transactions.
+type transactionIdentities map[int32]transactionIdentity
+
+// read returns aliases by row index for granted /0 cleanup locks the identified transaction
+// already held, never for relation ACCESS EXCLUSIVE or drop-target rows. The same pid's nonempty
+// xact_start must continue without a gap and the backend slot must match. A mixed sample's single
+// real identity may continue the preceding one, but a different identity or conflicting identities
+// prevent aliases. Unmatched rows keep their raw identity and evidence; observations are never rewritten.
+func (previous transactionIdentities) read(o observation) map[int]transactionKey {
+	if len(o.Locks) == 0 {
+		clear(previous)
+		return nil
+	}
+	current := map[int32]transactionIdentity{}
+	for _, b := range o.Backends {
+		if b.XactStart != nil {
+			current[b.PID] = transactionIdentity{start: *b.XactStart}
+		}
+	}
+	for _, row := range o.Locks {
+		id, ok := current[row.PID]
+		if !ok || clearedTransaction(row.Transaction) {
+			continue
+		}
+		key := transactionKey{row.PID, row.Transaction}
+		if id.key.transaction != "" && id.key != key {
+			id.ambiguous = true
+		}
+		id.key = key
+		current[row.PID] = id
+	}
+	for pid, id := range current {
+		if last, ok := previous[pid]; ok && !id.ambiguous && id.start.Equal(last.start) &&
+			(id.key.transaction == "" || id.key == last.key) {
+			id.key, id.held, id.continuous = last.key, last.held, true
+			current[pid] = id
+		}
+	}
+	// Read all valid granted rows before the cleanup rows: pg_locks can mix the two identities
+	// while reading fast-path, virtualxid and main-table locks during transaction cleanup.
+	for _, row := range o.Locks {
+		id := current[row.PID]
+		if id.ambiguous || id.key.transaction == "" || !row.Granted || clearedTransaction(row.Transaction) {
+			continue
+		}
+		if id.held == nil {
+			id.held = map[lockKey]bool{}
+		}
+		id.held[lockKey{row.Relation, row.LockType, row.Mode}] = true
+		current[row.PID] = id
+	}
+	var aliases map[int]transactionKey
+	clear(previous)
+	for i, row := range o.Locks {
+		id := current[row.PID]
+		if id.ambiguous || id.key.transaction == "" {
+			continue
+		}
+		if clearedTransaction(row.Transaction) {
+			slot, cleared := strings.CutSuffix(row.Transaction, "/0")
+			previousSlot, _, _ := strings.Cut(id.key.transaction, "/")
+			if !id.continuous || !cleared || slot != previousSlot || row.DropTargetState != "" ||
+				(row.LockType == "relation" && row.Mode == "AccessExclusiveLock") ||
+				!row.Granted || !id.held[lockKey{row.Relation, row.LockType, row.Mode}] {
+				continue
+			}
+			if aliases == nil {
+				aliases = map[int]transactionKey{}
+			}
+			aliases[i] = id.key
+		}
+		previous[row.PID] = id
+	}
+	return aliases
 }
 
 type lockKey struct {
@@ -325,11 +416,17 @@ type lockKey struct {
 //     the last observation that saw it waiting, and it keeps its wait.
 //   - a request that waited records pg_locks' waitstart and the end of the first observation that
 //     no longer saw it waiting.
+//   - granted /0 cleanup rows for locks an identified transaction already held continue it under
+//     transactionIdentities.read's continuous pid, backend slot and xact_start evidence, including
+//     mixed samples of its real identity and cleanup. Its end includes that cleanup; relation
+//     ACCESS EXCLUSIVE rows, drop-target rows, distinct real virtual transactions and unmatched
+//     cleared evidence stay separate.
 //   - a hold, one transaction's lock in one relation and mode, is confirmed (DropHoldConfirmed)
 //     by a drop audit row of that pid, virtual transaction, relation and mode, granted, or by an
 //     observation that saw it granted with the drop's target dead or absent. A drop audit row is
 //     neither a lock nor a commit: it adds no transaction, lock or grant, and no commit audit row
-//     confirms a hold. An empty virtual transaction names no hold a drop audit row can confirm.
+//     confirms a hold. A cleared virtual transaction names no hold a drop audit row can confirm,
+//     and every drop-target sample on that raw track must qualify on its own.
 //
 // sqlPrefix is the migration file's text, whose send starts its statements.
 func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix string) []reducedTransaction {
@@ -345,8 +442,8 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 		// absent in the statement that read it.
 		sampledDead bool
 
-		// A cleared virtual transaction cannot correlate samples into a hold. Every sample in
-		// such a track must qualify on its own; one dead reading cannot excuse another.
+		// Drop-target cleanup rows keep their raw identity. Every sample in such a track
+		// must qualify on its own; one dead reading cannot excuse another.
 		unconfirmedClearedSample bool
 	}
 	type txTrack struct {
@@ -359,14 +456,19 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 	}
 	tracks := map[transactionKey]*txTrack{}
 	var order []transactionKey
+	identities := transactionIdentities{}
 	for i, p := range polls {
 		backends := map[int32]backendState{}
 		for _, b := range p.Backends {
 			backends[b.PID] = b
 		}
 		seen := map[transactionKey]map[lockKey]lockRow{}
-		for _, row := range p.Locks {
+		aliases := identities.read(p)
+		for rowIndex, row := range p.Locks {
 			key := transactionKey{row.PID, row.Transaction}
+			if identity, ok := aliases[rowIndex]; ok {
+				key = identity
+			}
 			if seen[key] == nil {
 				seen[key] = map[lockKey]lockRow{}
 			}
@@ -406,7 +508,7 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 				}
 				sampleConfirms := row.Granted && (row.DropTargetState == dropTargetDead || row.DropTargetState == dropTargetAbsent)
 				l.sampledDead = l.sampledDead || sampleConfirms
-				if (key.transaction == "" || strings.HasSuffix(key.transaction, "/0")) && !sampleConfirms {
+				if clearedTransaction(key.transaction) && !sampleConfirms {
 					l.unconfirmedClearedSample = true
 				}
 				if row.Granted {
@@ -466,7 +568,7 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 			}
 			audited[key] = append(audited[key], row)
 		case dropHoldAudit:
-			if row.Transaction != "" && !strings.HasSuffix(row.Transaction, "/0") {
+			if !clearedTransaction(row.Transaction) {
 				witnessed[key] = append(witnessed[key], row)
 			}
 		}
