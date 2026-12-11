@@ -21,16 +21,17 @@ single character takes the path it took before, and when another plugin's append
 moves the inserted text, no rule runs and the text stays as it came.
 
 Second, no input rule runs on a text that holds a line break. A rule's pattern reads the text
-before the caret as one line, so on such a text it matches the text's last line alone, or a run
-across the line break, neither of which a person typed as syntax: `Zed\n**More**` put in whole
-lost the delimiters around `More` and made it bold. `run` answers false at once for a text of more
-than one character that holds a line break (`\r` or `\n`), so the text stays as it came; a single
-`"\n"`, which the plugin's own Enter handler passes, takes the path it took before. The
-`compositionend` handler runs no rule when the composition's text (`event.data`) holds a line
-break, or when it is empty, since a cancelled composition committed no syntax. Otherwise a rule
-could consume literal delimiters already in the document after the cancellation restores them.
-`packages/proof-editor/src/whole-text-input.ts` puts multiline text in itself, and offers it to
-every `handleTextInput` but the rules'.
+before the caret as one line, so its match on such a text can run across the line break, which no
+person typed as syntax: the strong rule's match covers all of `**Zed\nMore**`, which, put in whole
+or composed, would lose its delimiters and make `Zed\nMore` bold. A match of the last line alone,
+the `**More**` of `Zed\n**More**`, covers less than the text, and the third change skips it. `run`
+answers false at once for a text of more than one character that holds a line break (`\r` or
+`\n`), so the text stays as it came; a single `"\n"`, which the plugin's own Enter handler passes,
+takes the path it took before. The `compositionend` handler runs no rule when the composition's
+text (`event.data`) holds a line break, or when it is empty, since a cancelled composition
+committed no syntax: otherwise a rule could consume literal delimiters already in the document
+after the cancellation restores them. `packages/proof-editor/src/whole-text-input.ts` puts
+multiline text in itself, and offers it to every `handleTextInput` but the rules'.
 
 Third, a rule applies to a text that arrives in one piece only where its match covers all of that
 text, as prosemirror-inputrules' own `run` requires (`match[0].length < text.length` skips a rule);

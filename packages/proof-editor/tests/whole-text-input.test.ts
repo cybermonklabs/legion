@@ -1585,8 +1585,11 @@ test("a composition whose text holds no line break is left as it stands", async 
 
 // One `handleTextInput` call, as ProseMirror makes for a text it reads back whole from the page:
 // no rule runs on a text that holds a line break, so neither the line before it nor the line after
-// it takes a mark, and every character stays as it came.
-for (const words of ["**Zed**\nMore", "Zed\n**More**"]) {
+// it takes a mark, and every character stays as it came. The strong rule's match covers all of
+// `**Zed\nMore**`, across its line break, so only `run`'s line-break check keeps that text as it
+// came. The match `**More**` covers the last line of `Zed\n**More**` alone, and `**Zed**` the first
+// line of `**Zed**\nMore`: their rows fail where a rule runs on one line of the text.
+for (const words of ["**Zed**\nMore", "Zed\n**More**", "**Zed\nMore**"]) {
   test(`${JSON.stringify(words)} put in whole as one text input runs no input rule`, async () => {
     await withMarksEditor(insideAParagraph.seed, ({ view }) => {
       const caret = insideAParagraph.caret(view.state.doc);
@@ -1600,16 +1603,23 @@ for (const words of ["**Zed**\nMore", "Zed\n**More**"]) {
   });
 }
 
-// The Markdown cannot tell this row's two outcomes apart: inside the span of the authorship mark
-// the writer writes `**More**` both for the typed delimiters and for `More` under the strong mark.
+// A composition's end runs the rules at the caret with no text pending, so `run`'s line-break check
+// never reads the composed text: only the `compositionend` handler's check keeps a composed
+// `**Zed\nMore**`, which the strong rule's match covers across its line break, as it came. The
+// match `**More**` of a composed `Zed\n**More**` covers its last line alone. Each goes in after
+// `Alpha `, since the strong rule's pattern opens no match right after a letter. The Markdown
+// cannot tell this row's outcomes apart: inside the span of the authorship mark the writer writes
+// the same delimiters for typed ones and for words under the strong mark.
 test("the end of a composition whose text holds a line break runs no input rule at the caret", async () => {
-  await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
-    placeCaret(view, before(view.state.doc, "Bravo") + "Bravo".length);
-    typeText(view, "Zed\n**More**", inputRulesOf(view));
-    const put = view.state.doc.toJSON();
-    compose(view, "compositionend", "Zed\n**More**");
-    // Waits for the input rules' run at the caret, in the `setTimeout` compositionend sets.
-    await endOfTask();
-    expect(view.state.doc.toJSON()).toEqual(put);
-  });
+  for (const words of ["Zed\n**More**", "**Zed\nMore**"]) {
+    await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+      placeCaret(view, insideAParagraph.caret(view.state.doc));
+      typeText(view, words, inputRulesOf(view));
+      const put = view.state.doc.toJSON();
+      compose(view, "compositionend", words);
+      // Waits for the input rules' run at the caret, in the `setTimeout` compositionend sets.
+      await endOfTask();
+      expect(view.state.doc.toJSON(), JSON.stringify(words)).toEqual(put);
+    });
+  }
 });
