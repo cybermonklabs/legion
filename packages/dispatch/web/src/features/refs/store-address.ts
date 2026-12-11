@@ -48,7 +48,7 @@ function isStoreId(kind: string, id: string): boolean {
  * The reference `value` names when it is a `dispatch://` reference to a node addressed by its
  * store id alone, written canonically (a finding's block id as `encodeBlockId` writes it), or
  * undefined when it names no such node. Text cites one only within the bounds the graph's index
- * keys, as the server's `text.inBound` reads them: a finding's block id of at most
+ * keys, as the server's `text.InBound` reads them: a finding's block id of at most
  * MAX_BLOCK_ID_BYTES, and a target id (`<kind id>`, or `lens/<uuid>#<block id>` for a finding)
  * that fits.
  */
