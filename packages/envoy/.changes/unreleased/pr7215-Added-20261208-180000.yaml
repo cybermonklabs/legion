@@ -21,6 +21,8 @@ body: |-
   A local action's cache restore reads `did not run` when the runner's paired `start-action` and `end-action` log records say it was skipped and contain no group.
   The reader matches invocations and restore records in source and log order, refusing an ambiguous match rather than assigning a later step's skip to an earlier one.
   A restore that ran still reads its hit or miss from its own group; a missing group without a skipped record remains `not read`.
+  The pi-legion database-cost completeness check reads the main lane's own Bun JUnit report from its source-selected Bazel result when the historical Bun-report artifact is absent.
+  Missing, malformed, ambiguous, mismatched, stale or cache-served applicable evidence remains a gap, and the existing package and non-skipped rig-batch checks still apply.
 time: 2026-12-08T18:00:00Z
 custom:
   Issue: pr7215

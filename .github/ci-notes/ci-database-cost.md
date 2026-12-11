@@ -283,6 +283,25 @@ Current reports count retained Go-run artifacts.
 Service-only artifacts supply no test timeline.
 An absent or file-empty directory skips upload, but never proves that a planned leg was empty.
 
+The `pi-legion` completeness reader first retains its historical `bun-test-reports-<job id>` route.
+Without that artifact, it reads only the rig's Bun target in the job's own source-bound Bazel leg.
+The source export includes `packages/pi-legion/BUILD.bazel` and `package.json`.
+A narrow declaration reader recognizes direct, unaliased `bun_test` calls with literal lane options and literal test files or the package's all-test glob with literal exclusions.
+It reads defaults from the pinned macro and requires the pinned `bazel/bun/defs.bzl` and `runner.sh` to match the canonical versions the reader understands.
+`bazel/coverage-list.py#bun_words` and `bazel/coverage-list.py#bun_tests` interpret the manifest command and its filters, so the main lane that selects `rig.test.ts`, not the score or skills-guard lane, supplies the report.
+Unsupported or ambiguous source declarations remain gaps; no BUILD code or Bazel query runs.
+
+That lane must have one fresh, unsharded, single-run, single-attempt result, with complete BEP selection, configuration, completion and summary provenance.
+Its job source and attempt must match the run, and its attempt start and invocation finish must lie in the job's recorded work window.
+The reader resolves the exact `test.xml` URI through the producer's testlogs-path reader and the leg's retained-output mapping, and checks the URI's target and configuration against the result and its sibling log.
+It never searches other jobs or output directories for replacement XML and requires no rig report from build-only targets.
+Missing or malformed XML, missing or duplicate source rig rows, mismatched outcomes, stale or ambiguous execution identities and cache-served results remain named gaps.
+The existing package checks still require each daemon package, and the existing `rig_rows_ran` interpretation requires every package of each positive and control batch whose testcase was not skipped.
+A genuinely skipped rig testcase imposes no batch it did not run.
+
+This is the retained-artifact trust model, not a byte-authentication claim.
+Where BEP supplies no report digest or length and the XML supplies no execution identity, the reader cannot independently detect arbitrary substituted XML bytes at the same legitimate retained path.
+
 Pack workflows check the output helper's exit before reading its result.
 Only a saved selection that did not reach the pack target permits no output.
 A selected target with no result, a missing output directory or a result with no tarball fails the step.

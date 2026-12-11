@@ -6,6 +6,7 @@ for a pin whose coverage-list predates canonical_go_mode, the reader's own cover
 the Go mode of its BEP and unit flags (Source.modes).
 """
 
+import ast
 import importlib.util
 import io
 import json
@@ -35,7 +36,8 @@ def source_snapshot(root, head):
     paths = ['.github/workflows', '.github/scripts', '.github/actions', '.github/go-legs.yaml',
              '.github/go-legs', '.github/ci-images.yaml', 'bazel', '.bazelrc',
              'packages/daemon/go.mod', 'packages/envoy/go.mod', 'packages/envoy/infra/go.mod',
-             'tools/go.mod', 'packages/pi-legion/scripts/skill-scenarios/rig.test.ts',
+             'tools/go.mod', 'packages/pi-legion/BUILD.bazel', 'packages/pi-legion/package.json',
+             'packages/pi-legion/scripts/skill-scenarios/rig.test.ts',
              'packages/pi-legion/scripts/skill-scenarios/label-texts.sh',
              'packages/envoy/internal/dispatch/legionfacts/plans_test.go',
              ':(exclude).github/scripts/testdata', ':(exclude)bazel/testdata']
@@ -152,6 +154,78 @@ class Source:
                             found.append(call)
         if variants is not None and not matched:
             raise ValueError(f'{job.name}: no concrete matrix identity matches the pinned workflow name')
+        return found
+
+    def rig_bun_targets(self, leg, file):
+        """Read the explicit Bun lanes of the rig's package, not a general BUILD evaluator.
+
+        Only literal lane options and literal srcs or the package's all-test glob are supported.
+        The macro must be the reader's canonical macro; its defaults come from that source.
+        coverage-list still interprets the manifest command and Bun's path filters."""
+        directory = 'packages/pi-legion'
+        build = self.repo.text(f'{directory}/BUILD.bazel')
+        macro = self.repo.text('bazel/bun/defs.bzl')
+        if build is None or any(self.repo.text(path) != (READER / path).read_text()
+                                for path in ('bazel/bun/defs.bzl', 'bazel/bun/runner.sh')):
+            raise ValueError('missing or unsupported pinned Bun macro/runner source')
+        tree = ast.parse(build)
+        imports = [node.value for node in tree.body
+                   if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                   and isinstance(node.value.func, ast.Name) and node.value.func.id == 'load'
+                   and (any(isinstance(arg, ast.Constant) and arg.value == 'bun_test' for arg in node.value.args[1:])
+                        or any(item.arg == 'bun_test' for item in node.value.keywords))]
+        if (len(imports) != 1 or imports[0].keywords or not imports[0].args
+                or ast.literal_eval(imports[0].args[0]) != '//bazel/bun:defs.bzl'
+                or any((isinstance(node, ast.Name) and node.id in ('bun_test', 'glob')
+                        and isinstance(node.ctx, ast.Store))
+                       or (isinstance(node, ast.FunctionDef) and node.name in ('bun_test', 'glob'))
+                       for node in ast.walk(tree))):
+            raise ValueError('the pinned rig package has no unambiguous canonical bun_test import')
+        definition = next(node for node in ast.parse(macro).body
+                          if isinstance(node, ast.FunctionDef) and node.name == 'bun_test')
+        defaults = dict(zip((arg.arg for arg in definition.args.args[-len(definition.args.defaults):]),
+                            definition.args.defaults))
+        found = []
+        seen = set()
+        for node in tree.body:
+            if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name) and node.value.func.id == 'bun_test'):
+                continue
+            options = {item.arg: item.value for item in node.value.keywords}
+            name = ast.literal_eval(options['name'])
+            label = f'//{directory}:{name}'
+            if label in seen:
+                raise ValueError(f'duplicate pinned Bun lane: {label}')
+            seen.add(label)
+            if len(options) != len(node.value.keywords):
+                raise ValueError(f'{label}: ambiguous pinned Bun lane attributes')
+            if label not in (leg.targets or []):
+                continue
+            if node.value.args or None in options or label not in leg.call['entry']['patterns']:
+                raise ValueError(f'{label}: no explicit source-bound Bun lane selection')
+            value = lambda key: ast.literal_eval(options.get(key, defaults.get(key)))
+            srcs = options['srcs']
+            relative = os.path.relpath(file, directory)
+            if isinstance(srcs, ast.List):
+                declared = relative in ast.literal_eval(srcs)
+            elif isinstance(srcs, ast.Call) and isinstance(srcs.func, ast.Name) and srcs.func.id == 'glob':
+                excludes = {item.arg: ast.literal_eval(item.value) for item in srcs.keywords}
+                if (len(srcs.args) != 1 or ast.literal_eval(srcs.args[0]) != ['**/*.test.ts']
+                        or set(excludes) - {'exclude'}
+                        or any(re.search(r'[*?\[\]]', item) for item in excludes.get('exclude', []))):
+                    raise ValueError(f'{label}: unsupported pinned Bun srcs glob')
+                declared = relative.endswith('.test.ts') and relative not in excludes.get('exclude', [])
+            else:
+                raise ValueError(f'{label}: unsupported pinned Bun srcs declaration')
+            workdir = value('directory')
+            workdir = directory if workdir is None else workdir or '.'
+            script, args = value('script'), value('bun_args')
+            command = (['bun', 'run', script] if script else ['bun', 'test']) + args
+            words = self.coverage.bun_words(self.checkout, workdir, command)
+            if words is None:
+                raise ValueError(f'{label}: the pinned manifest command is not a supported Bun test')
+            if declared and file in self.coverage.bun_tests(workdir, words, [file]):
+                found.append((label, workdir))
         return found
 
     def leg(self, job, unit, entry, row, step):
@@ -378,12 +452,12 @@ class Leg:
                 if not observed or observed[-1] != flag:
                     self.gap(f'BEP workload configuration differs from the source: {flag}')
 
-    def validate_results(self):
+    def validate_results(self, labels=None):
         if self.call['command'] != 'test':
             return
-        for label in self.go_targets:
+        for label in self.go_targets if labels is None else labels:
             if label not in self.targets:
-                self.gap(f'Go target is not in the saved planned workload: {label}')
+                self.gap(f'test target is not in the saved planned workload: {label}')
                 continue
             groups = {key[:2] for key, _ in self.results_by_label.get(label, [])}
             if not groups:
@@ -500,6 +574,61 @@ class Evidence:
                 self.gaps.append(f'not read: wrong source/unit/runner identity for uploaded {path.name}')
         except self.source.coverage.Failed as error:
             self.gaps.append(f'not read: {error}')
+
+    def bun_report(self, job, file):
+        """One fresh source-selected rig result's own XML; never a search of testlogs."""
+        try:
+            if self.source is None:
+                raise ValueError('no canonical Bazel source inventory')
+            if job.head_sha != self.run.meta.get('head_sha') or job.run_attempt != self.run.attempt:
+                raise ValueError('Bun job source/attempt identity differs from the run')
+            applicable = [(leg, label, directory) for leg in self.legs
+                          if leg.job is job and leg.call['command'] == 'test'
+                          for label, directory in self.source.rig_bun_targets(leg, file)]
+            if len(applicable) != 1:
+                raise ValueError(f'expected one source-selected rig Bun target, found {len(applicable)}')
+            leg, label, directory = applicable[0]
+            leg.validate_results([label])
+            if leg.gaps:
+                raise ValueError('; '.join(dict.fromkeys(leg.gaps)))
+            results = leg.results_by_label.get(label, [])
+            if len(results) != 1:
+                raise ValueError(f'{label}: missing or ambiguous Bun configuration/run/shard/attempt')
+            key, result = results[0]
+            if key[2:] != (1, 1, 1):
+                raise ValueError(f'{key}: no unique single-run unsharded Bun result')
+            summary = leg.summaries[key[:2]]
+            if (summary.get('overallStatus') != result.get('status')
+                    or summary.get('attemptCount', 1) != 1):
+                raise ValueError(f'{key}: Bun summary/result identity or status disagrees')
+            producer = self.source.producer
+            if producer is None:
+                raise ValueError(f'{label}: no source-bound test output path reader')
+            start = producer.attempt_start_us(result)
+            finish = producer.milliseconds_us((leg.finished or {}).get('finishTimeMillis'))
+            if (job.work_started is None or job.work_ended is None or start is None or finish is None
+                    or start < job.work_started * 1000000 or finish > job.work_ended * 1000000
+                    or start >= finish):
+                raise ValueError(f'{key}: stale or missing Bun invocation/job execution window')
+            outputs = [output for output in result.get('testActionOutput') or []
+                       if output.get('name') == 'test.xml']
+            if len(outputs) != 1:
+                raise ValueError(f'{key}: missing or ambiguous BEP test.xml output')
+            configuration, relative = producer.testlogs_path(outputs[0].get('uri', ''))
+            target_path = Path(label[2:].replace(':', '/'))
+            if (configuration != leg.configurations[key[1]].get('mnemonic')
+                    or relative != target_path / 'test.xml'):
+                raise ValueError(f'{key}: Bun XML target/configuration path differs from its BEP identity')
+            logs = [output for output in result.get('testActionOutput') or [] if output.get('name') == 'test.log']
+            if (len(logs) != 1 or producer.testlogs_path(logs[0].get('uri', ''))
+                    != (configuration, relative.with_suffix('.log'))):
+                raise ValueError(f'{key}: Bun XML/log result paths disagree')
+            path = leg.output_path(outputs[0]['uri'])
+            if not path.is_file():
+                raise ValueError(f'{key}: missing uploaded Bun test.xml')
+            return (path, directory, result), []
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, SyntaxError, StopIteration) as error:
+            return None, [f'{job.name}: not read: Bun report: {error}']
 
     def untimed(self, leg):
         """Use post-converted files for coverage/results only, never for times or test counts."""

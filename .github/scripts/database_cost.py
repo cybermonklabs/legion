@@ -23,8 +23,10 @@ run.json; each page of 100
 of its jobs as jobs-page-<p>.json (`.../runs/<id>/attempts/<n>/jobs?per_page=100&page=<p>`, as
 GitHub sends it, until the pages hold the attempt's total_count), each job's go test events
 artifact into go-test-events-<job id>/ (`gh run download <id> -R cybermonklabs/legion -n
-go-test-events-<job id> -D <dir>/go-test-events-<job id>`), the bun test report of each job of
+go-test-events-<job id> -D <dir>/go-test-events-<job id>`), the historical bun test report of each job of
 ci.yaml's pi-legion job into bun-test-reports-<job id>/ (artifact bun-test-reports-<job id>),
+the source-bound Bazel leg artifacts into bazel-bep-<job>-<unit>-<leg>/ (whose BEP-named test.xml
+supplies pi-legion's main Bun report when the historical artifact is absent),
 and the log of the job named `changes`, of a retained native control job, and of each job a cache restore step of whose workflow
 plan may have run, as the jobs page shows it (ran_restores: any the page does not show skipped; the
 reading restore_rows takes, whose outcome is in that log alone), and of each job a --log names
@@ -540,6 +542,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_router_outputs  # noqa: E402
 import go_cpu_record  # noqa: E402
 import database_cost_bazel  # noqa: E402
+import bun_test_record  # noqa: E402
 
 REPO = go_cpu_record.REPO
 JOBS_PAGE = 100
@@ -2352,6 +2355,26 @@ class Run:
                 self.lacks[job.id].append(f"{job.name}: {status[len('none: '):]}; this run holds no reading of the job")
         bun = self.into / f"bun-test-reports-{job.id}"
         job.bun = bun if bun.is_dir() else None
+        if job.bun is None and self.bazel is not None and job.suite == PI_LEGION_SUITE and job.ran:
+            report, problems = self.bazel.bun_report(job, RIG_TEST)
+            self.lacks[job.id].extend(problems)
+            if report is not None:
+                path, directory, result = report
+                rows, failed, why = bun_test_record.read_report(path, "test.xml")
+                if why is None and failed:
+                    why = "; ".join(failed)
+                if why is None:
+                    failures = any(row["status"] == "fail" for row in rows)
+                    if result.get("status") not in ("PASSED", "FAILED") or (result["status"] == "PASSED") == failures:
+                        why = "the Bun XML outcomes disagree with its BEP result"
+                    elif any(sum(row["file"] == posixpath.relpath(RIG_TEST, directory)
+                                 and row["name"].split(" > ")[-1] == batch["test"] for row in rows) != 1
+                             for batch in RIG_BATCHES):
+                        why = "the Bun XML has missing or ambiguous source rig rows"
+                if why is None:
+                    job.bun = path
+                else:
+                    self.lacks[job.id].append(f"{job.name}: not read: Bun report: {why}")
         log = self.into / f"job-{job.id}.log"
         job.log = log if log.is_file() else None
         status = record.get("log")
@@ -5018,7 +5041,7 @@ def parse_case_lines(log: Path) -> list[tuple[str, str, list[str], bool]]:
 
 def rig_rows_ran(bun: Path) -> set[str]:
     ran = set()
-    for path in sorted(bun.rglob("*.xml")):
+    for path in [bun] if bun.is_file() else sorted(bun.rglob("*.xml")):
         try:
             root = ElementTree.parse(path).getroot()
         except (ElementTree.ParseError, OSError):
@@ -5360,13 +5383,18 @@ class Document:
                  ["A job whose log the run does not hold is not listed: collect reads only the logs of the changes job, "
                   "the skip counter's, each job's whose cache restore step may have run and each job's its --log "
                   "names.", ""])
-        jobs = []
+        jobs, bun_reports = [], []
         for job in run.jobs:
             if not job.ran:
                 continue
             jobs.append([job.name, job.suite, job.events_status if job.artifact is None else "downloaded",
                          "yes" if job.bun else "no", "yes" if job.log else "no"])
-        self.add(Table("The jobs read", ["job", "suite", "go test events", "bun report", "log"], 1, jobs))
+            if job.suite == PI_LEGION_SUITE and job.bun is not None:
+                source = job.bun.relative_to(run.into).as_posix()
+                kind = "legacy report directory" if job.bun.is_dir() else "validated source-bound Bazel XML"
+                bun_reports.append(f"{job.name}: Bun report from `{source}` ({kind}).")
+        self.add(Table("The jobs read", ["job", "suite", "go test events", "bun report", "log"], 1, jobs),
+                 bun_reports + [""] if bun_reports else None)
         self.add(Table("The workload each job's workflow gives it", ["job", "variable", "counts", "value"], 2,
                        [[job.name, variable, counts, value] for job, (variable, counts, value) in self.model.workloads]),
                  ["Each variable of each job read that its workflow, its job or a step of it that ran sets, valued for "
