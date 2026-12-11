@@ -306,15 +306,31 @@ func drained(dials chan *listenedDial) []*listenedDial {
 
 // requireConnectedOnTheLastDial fails t unless dials, the dials who (the constructor or the
 // replacement) made through closingDial's listener, in the order the listener took them, are at
-// least two, the first one the listener closed and the last one it relayed, and localAddr, the
-// local address of the client's connection, is that last dial's: who tried again after the closed
-// dial, as often as its dials failed, and the client connected on the last one. Each failure names
-// every dial.
+// least two, the first one the listener closed and the last one it relayed. It waits for every
+// dial between them to be closed by the listener or have its relay end, then requires localAddr,
+// the local address of the client's connection, to be that last dial's. A relayed try can fail at
+// nats.go's real-clock connect timeout, so extra tries are allowed, but no abandoned try may stay
+// open beside the connection it returned. Each failure names the dials it found.
 func requireConnectedOnTheLastDial(t *testing.T, who string, dials []*listenedDial, localAddr string) {
 	t.Helper()
 	if len(dials) < 2 || !dials[0].closed || dials[len(dials)-1].closed {
 		t.Fatalf("%s's dials: %s; want at least two, the first one closed by the listener and the last one relayed", who, describeDials(dials))
 	}
+	testwait.Until(t, who+"'s abandoned intermediate dials to close (last read: open dials)", func() (string, bool) {
+		var open []*listenedDial
+		for _, dial := range dials[1 : len(dials)-1] {
+			if dial.closed {
+				continue
+			}
+			dial.mu.Lock()
+			ended := dial.ended != ""
+			dial.mu.Unlock()
+			if !ended {
+				open = append(open, dial)
+			}
+		}
+		return describeDials(open), len(open) == 0
+	})
 	if last := dials[len(dials)-1]; localAddr != last.from {
 		t.Fatalf("the client's connection is from %q, want from %s's last dial, from %s; %s's dials: %s", localAddr, who, last.from, who, describeDials(dials))
 	}
