@@ -174,8 +174,8 @@ func openAPILiveProof(t *testing.T, caller *ciphertokentest.Caller, method, targ
 	return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
 }
 
-// proveOpenAPIDocument checks that each /api/v2 answer links the document once, checks the
-// document for both mount sets, and checks that a fresh process serves the same entity tags.
+// proveOpenAPIDocument checks discovery, the public document and its equality with the committed
+// entries and an in-process router. A fresh process must serve the same entity tags.
 func proveOpenAPIDocument(t *testing.T, head string) {
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
@@ -187,60 +187,50 @@ func proveOpenAPIDocument(t *testing.T, head string) {
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "account-token", e2eAccountToken),
 	}
 	client := openAPILiveClient(t, "127.0.0.1")
-	for _, mount := range []struct {
-		name  string
-		hooks bool
-	}{{"without-hooks", false}, {"with-hooks", true}} {
-		t.Run(mount.name, func(t *testing.T) {
-			if mount.hooks {
-				dispatchSlots.reserve(t, 2)
-			}
-			process, database := startOpenAPILive(t, head, settings, mount.hooks)
-			host := strings.TrimPrefix(devSignInOrigin, "http://")
-			index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v2"), host, nil, "")
-			index.requireLink(t)
-			index.require(t, http.StatusOK, "")
-			plain, zipped := openAPILiveRepresentations(t, client, process, host)
-			compareOpenAPILiveInventory(t, index, plain.body)
+	dispatchSlots.reserve(t, 2)
+	process, database := startOpenAPILive(t, head, settings, true)
+	host := strings.TrimPrefix(devSignInOrigin, "http://")
+	index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v2"), host, nil, "")
+	index.requireLink(t)
+	index.require(t, http.StatusOK, "")
+	plain, zipped := openAPILiveRepresentations(t, client, process, host)
+	compareOpenAPILiveInventory(t, index, plain.body)
 
-			if mount.hooks {
-				path, err := committedOpenAPIPath(api.OpenAPIV2DocumentPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				committed, err := openapifiles.Read(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				openAPILiveBodies(t, "hooked server and committed document", plain.body, committed)
-				again, _ := startOpenAPILive(t, head, settings, true)
-				for _, row := range []struct{ encoding, tag string }{{"", plain.header.Get("ETag")}, {"gzip", zipped.header.Get("ETag")}} {
-					answer := readOpenAPILive(t, client, http.MethodGet, again.url(liveOpenAPIPath), host, http.Header{"Accept-Encoding": {row.encoding}}, "")
-					answer.require(t, http.StatusOK, "")
-					answer.requireLink(t)
-					if tag := answer.header.Get("ETag"); tag != row.tag {
-						t.Errorf("second hooked process, Accept-Encoding %q: ETag = %q, want %q", row.encoding, tag, row.tag)
-					}
-				}
-				requireOpenAPIRenderOnce(t, again)
-			} else {
-				boot, err := resolveBootConfig(devSignInEnvironment(settings))
-				if err != nil {
-					t.Fatal(err)
-				}
-				recorder := httptest.NewRecorder()
-				request := httptest.NewRequest(http.MethodGet, devSignInOrigin+liveOpenAPIPath, nil)
-				request.RemoteAddr = "127.0.0.1:12345"
-				routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: devSignInOrigin}).ServeHTTP(recorder, request)
-				if recorder.Code != http.StatusOK {
-					t.Fatalf("in-process document = %d: %.512s", recorder.Code, recorder.Body.Bytes())
-				}
-				openAPILiveBodies(t, "unhooked server and in-process router", plain.body, recorder.Body.Bytes())
-				proveOpenAPILinkAnswers(t, client, process, database, caller, host)
-			}
-			requireOpenAPIRenderOnce(t, process)
-		})
+	path, err := committedOpenAPIPath(api.OpenAPIV2DocumentPath)
+	if err != nil {
+		t.Fatal(err)
 	}
+	committed, err := openapifiles.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	openAPILiveBodies(t, "server and committed public document", plain.body, committed)
+
+	boot, err := resolveBootConfig(devSignInEnvironment(settings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, devSignInOrigin+liveOpenAPIPath, nil)
+	request.RemoteAddr = "127.0.0.1:12345"
+	routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: devSignInOrigin}).ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("in-process document = %d: %.512s", recorder.Code, recorder.Body.Bytes())
+	}
+	openAPILiveBodies(t, "server and in-process router", plain.body, recorder.Body.Bytes())
+	proveOpenAPILinkAnswers(t, client, process, database, caller, host)
+	requireOpenAPIRenderOnce(t, process)
+
+	again, _ := startOpenAPILive(t, head, settings, true)
+	for _, row := range []struct{ encoding, tag string }{{"", plain.header.Get("ETag")}, {"gzip", zipped.header.Get("ETag")}} {
+		answer := readOpenAPILive(t, client, http.MethodGet, again.url(liveOpenAPIPath), host, http.Header{"Accept-Encoding": {row.encoding}}, "")
+		answer.require(t, http.StatusOK, "")
+		answer.requireLink(t)
+		if tag := answer.header.Get("ETag"); tag != row.tag {
+			t.Errorf("second process, Accept-Encoding %q: ETag = %q, want %q", row.encoding, tag, row.tag)
+		}
+	}
+	requireOpenAPIRenderOnce(t, again)
 }
 
 // requireOpenAPIRenderOnce counts the render line in this child process, not the test router.

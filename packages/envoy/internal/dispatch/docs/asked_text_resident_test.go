@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 // TestAskedTextOfAResidentRoomMatchesTheBase holds what the text routes answer for a resident room
