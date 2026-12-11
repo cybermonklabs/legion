@@ -80,6 +80,7 @@ When the moved item is empty and no later siblings follow it, Markdown would end
 When `Tab` puts an item into an empty item that Markdown would end at a blank line, Dispatch removes the blank lines between the two, so the moved item lands in the empty item.
 A later line that the moved item's new list or item would take in, such as an item of the outer list written two spaces in, changes only its leading spaces, as much as it needs to keep the place Markdown gave it before the key.
 Where no change of leading spaces keeps that place, as for an indented code block after the list, the key changes nothing.
+In a textarea, the newline key on an empty item follows the same rule when it moves the item out of a sublist, removes its marker or ends the list.
 Other lines stay unchanged.
 Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.
 A standard `- ` marker adds two spaces.
