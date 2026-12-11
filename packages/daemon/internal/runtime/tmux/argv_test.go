@@ -160,8 +160,8 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 			// that ends in `;` goes as tmux's literal `\;`, as does a shell command that ends in `;`.
 			// A plain pair goes as it is.
 			name: "the pane's command, a value ending in ;",
-			got:  paneCommand([]string{"-e", "A=1", "-e", "LEGION_REVIEW_CLONE_ERROR=git fetch failed;"}, "exec omp;"),
-			want: []string{"-e", "A=1", "-e", `LEGION_REVIEW_CLONE_ERROR=git fetch failed\;`, "/bin/sh", "-c", `exec omp\;`},
+			got:  paneCommand([]string{"-e", "A=1", "-e", "B=x;"}, "exec omp;"),
+			want: []string{"-e", "A=1", "-e", `B=x\;`, "/bin/sh", "-c", `exec omp\;`},
 		},
 		{
 			// tmux strips the word's trailing `;`, then turns the `\` that ends what is left into

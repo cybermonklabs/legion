@@ -1012,13 +1012,12 @@ func mergeForwardNamedPullRequest(ctx context.Context, tx pgx.Tx, read func(cont
 	return pr, nil
 }
 
-// mergeForwardPullRequest is the pull request of issue key a merge-forward message about pull
-// request number is about (record.MergeForwardMessage.PullRequest): the issue's row of that number
-// among each task's (rows, pullRequestNumbered), nil for none. A pull request has one head branch,
-// so one row of the issue holds its number, while two tasks whose heads are one commit can each
-// hold an ask of that head, so the number and not the head finds the row. A reader that writes the
-// row back reads the rows whole (record.Store.TaskPullRequests: recordAskEnd); one that only
-// judges the message reads them alone (TaskPullRequestRows: MergeForwardAt).
+// mergeForwardPullRequest is the pull request of issue key numbered number among each task's rows
+// (rows, pullRequestNumbered), nil for none. A pull request has one head branch, so one row of the
+// issue holds its number, while two tasks whose heads are one commit can each hold a forward-merge
+// read of that head, so the number and not the head finds the row. Its one reader,
+// forwardMergeReadAt, passes the rows whole (record.Store.TaskPullRequests) where its caller writes
+// the row back, and the rows alone (TaskPullRequestRows) where its caller only judges the read.
 func mergeForwardPullRequest(ctx context.Context, tx pgx.Tx, rows func(context.Context, pgx.Tx, string) ([]record.PullRequest, error),
 	key string, number int) (*record.PullRequest, error) {
 	prs, err := rows(ctx, tx, key)

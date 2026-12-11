@@ -3,4 +3,4 @@ body: >-
   On tmux, a pane variable whose value ends in `;` no longer ends the command that opens the pane.
 time: 2026-12-10T00:42:15Z
 custom:
-    Issue: review-clone-recovers
+    Issue: tmux-pane-semicolon
