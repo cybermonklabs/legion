@@ -176,16 +176,31 @@ module merge_window_test {
 
   // A failed read of a prerequisite's blocked_by facts leaves its effective rank unread, as a failed read of its rank
   // does (R8): 2, whose change conflicts with 4's head, is Not judged on it, and so is 4 itself. A dependant whose rank
-  // was not read leaves its prerequisite's effective rank unread too.
+  // was not read leaves its prerequisite's effective rank unread too, even with every conflict answer clean.
+  // The prerequisite stays Not judged and its head fails, also through an unfinished intermediate prerequisite.
   run blockedByUnreadTest = {
     val raised = blockingFacts(Set("ACME-1"), false)
     val unread = { ...raised, prs: raised.prs.setBy(4, p => { ...p, rank: { ...p.rank, known: false, unread: "blocked-by" } }) }
     val dependantUnread = { ...raised, prs: raised.prs.setBy(1, p => { ...p, rank: { ...p.rank, known: false, unread: "rank" } }) }
+    val cleanDependantUnread = { ...dependantUnread, conflicts: Set(), prs: dependantUnread.prs
+      .setBy(1, p => { ...p, approvals: Set(1) }) }
+    val chain = blockingChainFacts(false)
+    val chainUnread = { ...chain, conflicts: Set(), prs: chain.prs
+      .setBy(1, p => { ...p, approvals: Set(1), rank: { ...p.rank, known: false, unread: "rank" } }) }
     all {
       assert(judge(unread, 2) == verdict(2, "not-judged", Set(), Set("blocked-by"))),
       assert(judge(unread, 4) == verdict(4, "not-judged", Set(), Set("blocked-by"))),
       assert(unreadRanks(effectiveRanks(dependantUnread, chainsOf(dependantUnread)).get(4)) == Set("rank")),
       assert(judge(dependantUnread, 2) == verdict(2, "not-judged", Set(), Set("rank"))),
+      assert(Set(1, 4).forall(n => ready(cleanDependantUnread.prs.get(n))) and cleanDependantUnread.prs.get(4).rank.known),
+      assert(judge(cleanDependantUnread, 4) == verdict(4, "not-judged", Set(), Set("rank"))),
+      assert(not(evaluateHead(cleanDependantUnread, 4).passes)),
+      assert(Set(1, 3).forall(n => ready(chainUnread.prs.get(n))) and Set(3, 4).forall(n => chainUnread.prs.get(n).rank.known)),
+      assert(blockedByLendersOf(chainUnread, 3) == Set(4)),
+      assert(blockedByLendersOf(chainUnread, 4) == Set(1)),
+      assert(unreadRanks(effectiveRanks(chainUnread, chainsOf(chainUnread)).get(3)) == Set("rank")),
+      assert(judge(chainUnread, 3) == verdict(3, "not-judged", Set(), Set("rank"))),
+      assert(not(evaluateHead(chainUnread, 3).passes)),
     }
   }
 
