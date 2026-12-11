@@ -89,6 +89,7 @@ go_test(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/pgplan",

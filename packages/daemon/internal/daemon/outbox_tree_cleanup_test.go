@@ -71,7 +71,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			if tc.deleteFailures > 0 {
 				rt.FailCleanupTree(errors.New("transient Sandbox delete failure"))
 			}
-			sup := newSupervisor(ctx, nil, "legion", t.TempDir(), quietLogger())
+			sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 			sup.deps = supervise.Deps{
 				Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -191,7 +191,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 
 			rt := fake.NewRuntime()
 			rt.InPod = tc.inPod
-			sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+			sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 			sup.deps = supervise.Deps{
 				Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -264,7 +264,7 @@ func TestANeverOpenedTreesLingerClosesFinishWithoutRetrying(t *testing.T) {
 		Status: "todo", DispatchStatus: "todo", HandedOver: true, Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, root)
 	st := outboxTreeStore(t, pool) // no slot ever opened the tree
-	sup := newSupervisor(ctx, nil, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},

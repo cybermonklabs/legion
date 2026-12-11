@@ -111,6 +111,7 @@ type Statement struct {
 	Args     []any
 	Writes   bool
 	Measured []Measurement
+	replay   []sentStatement
 }
 
 // Option sets one of a Meter's choices.
@@ -199,6 +200,64 @@ func (m *Meter) MeasureWith(ctx context.Context, pool *pgxpool.Pool, statement *
 	}
 	defer conn.Release()
 	return m.measureOn(ctx, conn, false, statement.SQL, statement.Args, form, settings)
+}
+
+// WritePair holds two measurements of one write on the same PostgreSQL backend.
+type WritePair struct {
+	First, Second Measurement
+	BackendPID    uint32
+}
+
+// MeasureWriteTwice repeats the same write measurement on one fresh copy and backend. It replays
+// the statements that preceded the original write, and each measurement rolls its own write back.
+func (m *Meter) MeasureWriteTwice(ctx context.Context, statement *Statement, form Form) (WritePair, error) {
+	var result WritePair
+	m.mu.Lock()
+	if m.measuring {
+		m.mu.Unlock()
+		return result, errors.New("pgplan: a measurement is already running")
+	}
+	if !statement.Writes || m.writesOn == nil {
+		m.mu.Unlock()
+		return result, errors.New("pgplan: a write and its copy factory are required")
+	}
+	m.measuring = true
+	replay := slices.Clone(statement.replay)
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.measuring = false
+		m.mu.Unlock()
+	}()
+	pool := m.writesOn(m.t)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return result, fmt.Errorf("acquire a connection for the write pair: %w", err)
+	}
+	defer conn.Release()
+	result.BackendPID = conn.Conn().PgConn().PID()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return result, fmt.Errorf("begin the write pair: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for _, sent := range replay {
+		if _, err := tx.Exec(ctx, sent.sql, sent.args...); err != nil {
+			return result, fmt.Errorf("replay %q before the write pair: %w", sent.sql, err)
+		}
+	}
+	result.First, err = m.measureOn(ctx, tx, true, statement.SQL, statement.Args, form, nil)
+	if err != nil {
+		return result, fmt.Errorf("measure the first write: %w", err)
+	}
+	if conn.Conn().PgConn().PID() != result.BackendPID {
+		return result, errors.New("pgplan: the write pair changed PostgreSQL backends")
+	}
+	result.Second, err = m.measureOn(ctx, tx, true, statement.SQL, statement.Args, form, nil)
+	if err != nil {
+		return result, fmt.Errorf("measure the second write: %w", err)
+	}
+	return result, nil
 }
 
 // Reset forgets the statements measured so far and the writes recorded, so the next store call
@@ -365,6 +424,7 @@ func (m *Meter) measureWrite(ctx context.Context, statement *Statement) {
 	}
 	m.mu.Lock()
 	replay := slices.Clone(m.forwarded)
+	statement.replay = replay
 	m.mu.Unlock()
 	for _, form := range []Form{Generic, Custom} {
 		measured, err := m.measureWriteForm(ctx, replay, statement, form)

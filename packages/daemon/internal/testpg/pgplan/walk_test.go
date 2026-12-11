@@ -270,6 +270,10 @@ func TestEqualityOnReadsTheConditionsPostgreSQLWrites(t *testing.T) {
 	}{
 		{"((issue = 'LEGION-7'::text) AND (project = 'legion'::text))", "issue", true},
 		{"((c.issue = $1) AND (c.project = $2))", "project", true},
+		{"(((issue)::text = (i_3.key)::text) AND (project = $1))", "issue", true},
+		{"(((c.issue)::text = ($1)::text) AND (project = $2))", "issue", true},
+		{"(((issue)::text >= ($1)::text) AND (project = $2))", "issue", false},
+		{"((project = (issue)::text) AND (other = $1))", "issue", false},
 		{"(issue = ANY ($1))", "issue", true},
 		{"((project = $1) AND ((token)::text > ($2)::text))", "token", false},
 		{"(md5(session) = md5($4))", "md5(session)", true},

@@ -103,6 +103,71 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	}
 }
 
+func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newObservedRig(t)
+	if _, err := r.pool.Exec(ctx, `insert into issues
+		(key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
+		values
+		('LEGION-99010','LEGION-99010',null,'LEGION','open','implementing',1,'in_progress','1',0,null),
+		('LEGION-99011','LEGION-99010','LEGION-99010','LEGION','carried','done',1,'done','2',0,null),
+		('LEGION-99012','LEGION-99012',null,'LEGION','old','done',1,'done','3',0,$1),
+		('LEGION-99013','LEGION-99013',null,'LEGION','ended','done',1,'done','4',0,$1),
+		('LEGION-99014','LEGION-99014',null,'LEGION','operator issue','done',1,'done','5',0,$1)`, observedAt.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority)
+		values ('legion', 'LEGION-99015', 1, 'operator')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into claims
+		(token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause,
+		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values
+		('carried-retired','legion','LEGION-99012','LEGION-99011','tester',1,'','','retired','carried failure','died',0,0,0,0),
+		('ended-retired','legion','LEGION-99013','LEGION-99013','tester',1,'','','retired','ended failure','died',0,0,0,0),
+		('operator-retired','legion','LEGION-99015','LEGION-99014','tester',1,'','','retired','operator failure','died',0,0,0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		whole, _, err := r.src.State(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, key := range []string{"LEGION-99011", "LEGION-99013", "LEGION-99014"} {
+			entry, ok := whole.Issues[key]
+			if !ok {
+				t.Fatalf("state has no %s", key)
+			}
+			got, _, err := r.src.Record(ctx, tx, key, nil)
+			if err != nil {
+				return err
+			}
+			stateJSON, _ := json.Marshal(entry)
+			recordJSON, _ := json.Marshal(got.Issues[key])
+			if string(stateJSON) != string(recordJSON) {
+				t.Errorf("%s record = %s; state = %s", key, recordJSON, stateJSON)
+			}
+		}
+		carried := whole.Issues["LEGION-99011"].Workers["tester"].Claim.Failure
+		if carried == nil || carried.Detail != "carried failure" {
+			t.Errorf("carried child's failure = %+v", carried)
+		}
+		operator := whole.Issues["LEGION-99014"].Workers["tester"].Claim.Failure
+		if operator == nil || operator.Detail != "operator failure" {
+			t.Errorf("open operator tree's failure = %+v", operator)
+		}
+		if _, ok := whole.Issues["LEGION-99013"].Workers["tester"]; ok {
+			t.Error("ended tree still shows its retired tester")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // historyKey is whether arg is an issue key of the history pgplan.HistoryFixture writes, LEGION-1000
 // to LEGION-2999, or a token of one.
 func historyKey(arg string) bool {

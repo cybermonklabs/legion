@@ -502,7 +502,7 @@ func fixtureRows(t *testing.T) []planRow {
 		one("internal/store Store.RecordClaimsTx 1",
 			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: planLive}, byIssueScan(3)),
 			tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
-				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", []string{"LEGION-44", "LEGION-46"})
+				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"})
 				return err
 			})),
 		// The live claims of the project, read through claims_live, or the claims of the issues the
@@ -639,10 +639,19 @@ func fixtureRows(t *testing.T) []planRow {
 }
 
 func projectRows() []planRow {
-	page := scans(pgplan.Scan{Index: "claims_project", Key: []string{"project"}, Range: "token", Rows: ClaimsPageLimit + 1})
+	shown := scans(
+		pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: pgplan.ProjectLegion},
+		pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.ProjectLegion},
+		pgplan.Scan{Index: "claims_issue", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
+		pgplan.Scan{Index: "claims_issue_lifecycle", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
+		pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: pgplan.ProjectLegion})
 	return []planRow{
-		one("internal/store Store.ClaimsPage 1", page, func(ctx context.Context, f *planFixture) error {
-			_, _, err := f.st.ClaimsPage(ctx, "legion", "", ClaimsPageLimit)
+		one("internal/store Store.ShownClaimsPage 1", shown, func(ctx context.Context, f *planFixture) error {
+			_, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit)
+			return err
+		}),
+		one("internal/store Store.ShownClaimsTx 1", shown, func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
 			return err
 		}),
 		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
@@ -655,9 +664,9 @@ func projectRows() []planRow {
 				return err
 			})
 		}),
-		one("internal/store recordedNames 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
+		one("internal/store recordedNames 1", shown, func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, _, _, err := recordedNames(ctx, tx, "legion")
+				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION", time.Now().UTC())
 				return err
 			})
 		}),

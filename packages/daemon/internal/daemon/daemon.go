@@ -306,6 +306,8 @@ type overrides struct {
 	// whether it logged or not (reportStranded); nil, in production, is nothing. The report runs
 	// beside the API, so a test that asserts on its line waits for this rather than for /healthz.
 	strandedReported func()
+	// strandedReportContext tags the advisory report's context for tests; nil leaves it unchanged.
+	strandedReportContext func(context.Context) context.Context
 	// beforeServingLatched runs once the goroutine that serves the API has begun and before the
 	// daemon's readiness latch is set (serve, servingLatch), on a context that ends when serving
 	// does, so a hook that waits never outlives the daemon's stop; nil, in production, is nothing.
@@ -1848,7 +1850,8 @@ type plan struct {
 	// enrolls no pod.
 	secretsLogin *cipher.Client
 	// strandedReported is overrides.strandedReported; nil runs nothing.
-	strandedReported func()
+	strandedReported      func()
+	strandedReportContext func(context.Context) context.Context
 	// beforeServingLatched is overrides.beforeServingLatched; nil runs nothing.
 	beforeServingLatched func(ctx context.Context)
 	// checkLaunch is overrides.checkLaunch; nil wraps the store with nothing, so every launch
@@ -2079,8 +2082,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
-		beforeServingLatched: o.beforeServingLatched,
-		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
+		strandedReportContext: o.strandedReportContext,
+		beforeServingLatched:  o.beforeServingLatched,
+		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
@@ -2793,7 +2797,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervising, cancel := context.WithCancel(context.Background())
 	draining, endDrain := context.WithCancel(context.Background())
 	tokens := api.NewBootTokens(st)
-	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
+	sup := newSupervisor(supervising, st, p.project, cfg.Project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen})
@@ -4066,6 +4070,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		// transaction refuses nothing but itself a second connection.
 		report, cancel := context.WithTimeout(store.ForConcurrentWorker(serving), strandedReportTimeout)
 		defer cancel()
+		if p.strandedReportContext != nil {
+			report = p.strandedReportContext(report)
+		}
 		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), p.clock.Now, s.log)
 		if p.strandedReported != nil {
 			p.strandedReported()
@@ -4716,19 +4723,16 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	// The whole state shows the claims of every issue the daemon records, so it reads every claim
-	// of the project, in one statement through claims_project (store.EveryClaimOfProjectTx).
-	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, s.projectToken)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	records := projectRecords{Store: s.records, project: s.project}
-	// The state's now is the daemon's one clock, which the wakes' stuck clocks are judged against;
-	// a source a test builds by hand reads the wall clock.
+	// The clock used for the claim selection is the same clock the projection sees.
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
 	}
+	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	records := projectRecords{Store: s.records, project: s.project}
 	// What nothing will wake, judged before the projection and handed to it: an issue whose
 	// claim is stranded carries that answer on its own view (api.WhyView), and the judgement is
 	// the daemon's own over the store, the gated steps and the released wakes, which
@@ -4928,7 +4932,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
-			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.recordIssues(key, issues, live))
+			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, now, s.recordIssues(key, issues, live))
 		},
 	})
 	if err != nil {
@@ -5039,13 +5043,13 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, s.projectToken)
-	if err != nil {
-		return api.State{}, nil, err
-	}
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
+	}
+	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
+	if err != nil {
+		return api.State{}, nil, err
 	}
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{
 		Tx: tx, Store: projectRecords{Store: s.records, project: s.project}, Project: s.project,

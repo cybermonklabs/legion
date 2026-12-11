@@ -5629,18 +5629,36 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 	return held == len(distinct), nil
 }
 
-// RecentClaimIssues is every issue of the Dispatch project whose key starts `<project>-` and
-// that has a claim that holds its role (roleHoldingStates), or a claim that changed at or after
-// since (claims.updated_at, which every claim write sets), in key order. The boot publishes each
-// of them, for what a release that published nothing, or published another set, left: the ones
-// whose role is held because a daemon that starts over their sessions has not published them yet,
-// a claim the idle release suspended under a release that left it out of the set among them, and
-// the recent ones because that release ended claims and published none of those ends.
-func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since time.Time) ([]string, error) {
-	rows, err := tx.Query(ctx, `select distinct issue from claims
-		where starts_with(issue, $1 || '-')
-			and (updated_at >= $2 or (state, suspended_by) in (select * from unnest($3::text[], $4::text[])))
-		order by issue`, dispatchProject, since, roleHoldingStates, roleHoldingSources)
+// RecentClaimIssues finds the shown claims' issues whose role is held or changed recently.
+// The issue-prefix range also includes claims held under another project token.
+func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error) {
+	project, err := claim.ProjectToken(dispatchProject)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `with roots as materialized (select distinct key from (`+storetext.ShownRoots+`) selected_roots),
+			live_issues as materialized (
+				select c.issue from claims c
+				where not c.retired and strpos(c.issue, '-') > 0 and c.issue collate "C" >= ($2 || '-') collate "C"
+					and c.issue collate "C" < ($2 || '.') collate "C"
+					and (c.updated_at >= $4 or (c.state, c.suspended_by) in (select * from unnest($5::text[], $6::text[])))
+				order by c.issue collate "C"
+			)
+			select distinct issue from (
+				select issue from live_issues
+				union all
+				select c.issue from roots cross join lateral (
+					select key from issues where tree = roots.key and project = $2 offset 0
+				) i cross join lateral (
+					select issue, updated_at from claims where issue collate "C" = i.key collate "C"
+						and strpos(issue, '-') > 0 and retired offset 0
+				) c where starts_with(c.issue, $2 || '-') and c.updated_at >= $4
+				union all
+				select c.issue from tree_lifecycles l cross join lateral (
+					select issue, updated_at from claims where tree = l.tree and retired offset 0
+				) c where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null
+					and starts_with(c.issue, $2 || '-') and c.updated_at >= $4
+			) shown order by issue`, project, dispatchProject, now, since, roleHoldingStates, roleHoldingSources)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
 	}

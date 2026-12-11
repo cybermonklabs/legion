@@ -663,11 +663,10 @@ func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim
 //
 // A request names what it asks for, and the route reads only that:
 // `token=<token>`, that claim of the daemon's project or none; `issue=<KEY>`, that issue's claims
-// in any state; or a keyset page, `limit` (1 to store.ClaimsPageLimit) claims whose token sorts
-// after `after` in byte order, whose answer names in `next` the token to ask after for the next
-// page while more follow. A request that names none of them, as the command-line tools already
-// deployed send, is answered every claim of the project, read in one statement. A token or an
-// issue beside another parameter, or a limit that is not a number from 1 to the page bound, is
+// in any state; or a keyset page, `limit` (1 to store.ClaimsPageLimit) shown claims whose token
+// sorts after `after` in byte order. A page names the next token while more follow. Without a
+// parameter, the route returns all shown claims: live claims and retired claims of open or
+// lingering trees. A token or an issue beside another parameter, or an invalid limit, is
 // refused with 400.
 //
 // The step record is the store's either way (supervise.Claim.Step), as it is in every other
@@ -706,11 +705,11 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 		claims, err = s.supervisor.IssueClaims(ctx, asked.issue)
 	case asked.page:
 		var more bool
-		if claims, more, err = s.supervisor.ClaimsPage(ctx, asked.after, asked.limit); more && len(claims) > 0 {
+		if claims, more, err = s.supervisor.ShownClaimsPage(ctx, asked.after, asked.limit); more && len(claims) > 0 {
 			next = string(claims[len(claims)-1].Token)
 		}
 	default:
-		claims, err = s.supervisor.EveryClaimOfProject(ctx)
+		claims, err = s.supervisor.ShownClaims(ctx)
 	}
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the claims")
@@ -733,8 +732,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	s.writeUnparsedAnswer(w, r, http.StatusOK, OperatorClaims{Claims: views, PodUpdateRounds: &rounds, Next: next})
 }
 
-// operatorClaimsRequest is what a request of the operator's list asks for: one token, one issue,
-// a keyset page, or, with none of them, every claim of the project.
+// operatorClaimsRequest is one token, one issue, a keyset page, or all shown claims.
 type operatorClaimsRequest struct {
 	token claim.Token
 	issue string

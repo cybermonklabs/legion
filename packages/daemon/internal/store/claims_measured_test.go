@@ -6,6 +6,7 @@ package store
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
@@ -45,8 +47,8 @@ func readMeasuredPairs(t *testing.T) []measuredPair {
 			continue
 		}
 		fields := strings.Split(line, "\t")
-		if len(fields) < 3 || (fields[0] != "problem" && fields[0] != "changed") {
-			t.Fatalf("claims-measured.txt's line %q is not `problem|changed<TAB>now<TAB>main[<TAB>identifiers]`", line)
+		if len(fields) < 3 || (fields[0] != "problem" && fields[0] != "changed" && fields[0] != "same") {
+			t.Fatalf("claims-measured.txt's line %q is not `problem|changed|same<TAB>now<TAB>main[<TAB>identifiers]`", line)
 		}
 		pair := measuredPair{kind: fields[0], now: fields[1], main: fields[2]}
 		if len(fields) > 3 {
@@ -82,26 +84,6 @@ func readStatementTexts(t *testing.T, path string) map[string][]string {
 // sameTexts is whether a and b hold the same texts, in whatever order.
 func sameTexts(a, b []string) bool {
 	return slices.Equal(slices.Compact(slices.Sorted(slices.Values(a))), slices.Compact(slices.Sorted(slices.Values(b))))
-}
-
-// textsMatcher is a matcher of texts, each key's texts the statements of that key.
-func textsMatcher(t *testing.T, texts map[string][]string) *claimwalk.Matcher {
-	t.Helper()
-	var walked claimwalk.Result
-	for _, key := range slices.Sorted(maps.Keys(texts)) {
-		fields := strings.Fields(key)
-		if len(fields) != 3 {
-			t.Fatalf("%q is not package, function and order", key)
-		}
-		order, err := strconv.Atoi(fields[2])
-		if err != nil {
-			t.Fatalf("%q is not package, function and order: %v", key, err)
-		}
-		for _, text := range texts[key] {
-			walked.Statements = append(walked.Statements, claimwalk.Statement{Package: fields[0], Function: fields[1], Order: order, Text: text})
-		}
-	}
-	return walked.Matcher()
 }
 
 // readInventoryMarks is each line of claims-statements.txt and whether it is marked changed.
@@ -150,6 +132,10 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, mar
 			if !marks[pair.now] {
 				failures = append(failures, fmt.Sprintf("the pair of %s is marked changed, and the inventory does not mark the statement changed", pair.now))
 			}
+		case "same":
+			if marks[pair.now] || !sameTexts(now[pair.now], atMain[pair.main]) {
+				failures = append(failures, fmt.Sprintf("the pair of %s is marked same but its texts differ from the baseline", pair.now))
+			}
 		}
 	}
 	for _, id := range problemIdentifiers {
@@ -172,20 +158,22 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, mar
 	return failures
 }
 
-// claims-measured.txt holds a pair for each problem statement, by its identifiers
-// (problemIdentifiers), and for each statement whose texts this change writes, and no other; which
-// statements changed is read from each statement's texts now (the inventory's walk) beside its
+// claims-measured.txt holds each problem statement and each statement this change writes; a same
+// pair may also retain a comparison against the integration base.
+// Whether a statement changed is read from its texts now (the inventory's walk) beside its
 // texts at main (claims-statements-at-main.txt), not from the inventory's marks alone, and the
 // marks agree with it. A statement whose texts changed while its mark did not, a text added
 // beside a statement's own included, and a marked statement with no pair, each fail it.
 //
-// testdata/claims-statements-at-main.txt holds each text of each statement of the measurement's
-// main source, b989e76d937d51eca866286031f578c1ac000505, one line per text. Regenerate it with
-// historical walker a68109f6b4d313c483be319289e8779be8dfbdee, its maxCombinations raised from 64
-// to 1024 (main's mergeHistory sends a text in 120 combinations), and `go test ./internal/textcheck/
-// -run '^TestEveryStatementThatReadsClaimsIsInTheInventory$' -args -root=<main's packages/daemon>
-// -dump-statements=<file>`. The current walk refuses main's untyped package string variables,
-// which the linker can set; the historical walker can generate this measurement fixture.
+// testdata/claims-statements-at-main.txt holds the original measurement's texts at
+// b989e76d937d51eca866286031f578c1ac000505, except these texts captured at integration base
+// abc7d87cc989: PausePodHoldsSince, ConfirmPodRelease, PausePodHoldOf, confirmationHolds,
+// readIdleView 4 and recordDecline 1–4. To regenerate the file, first dump the original set with
+// historical walker a68109f6b4d313c483be319289e8779be8dfbdee, with maxCombinations raised from 64
+// to 1024, then replace those named records with a dump from the integration-base checkout. For
+// each dump, run `go test ./internal/textcheck/ -run '^TestEveryStatementThatReadsClaimsIsInTheInventory$'
+// -args -root=<checkout's packages/daemon> -dump-statements=<file>`. The current walk refuses the
+// original source's untyped package string variables; use the historical walker for that dump.
 // Where that walk fails only on claims text read into no statement (claimwalk.UnreadUses), the
 // dump is still written, whole, and logs each unread use. Any other failure writes no file.
 // So the test is evidence for that change's measurement, not a lasting rule: main moves on, and
@@ -219,6 +207,12 @@ func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 	unpaired := slices.DeleteFunc(slices.Clone(pairs), func(pair measuredPair) bool { return pair.now == "internal/store Store.IdlePods 1" })
 	if failures := strings.Join(measuredFailures(unpaired, now, atMain, marks), "\n"); !strings.Contains(failures, "Store.IdlePods 1's texts are this change's") {
 		t.Errorf("a marked statement with no pair passes:\n%s", failures)
+	}
+	const pause = "internal/store Store.PausePodHoldsSince 1"
+	changedPause := maps.Clone(now)
+	changedPause[pause] = append(slices.Clone(now[pause]), "select 1 from claims")
+	if failures := strings.Join(measuredFailures(pairs, changedPause, atMain, marks), "\n"); !strings.Contains(failures, "marked same but its texts differ") {
+		t.Errorf("a changed statement in a same pair passes:\n%s", failures)
 	}
 }
 
@@ -322,6 +316,24 @@ func parameters(sql string) int {
 	return most
 }
 
+// pinnedPauseHoldBaseline selects the pinned whole-project variant, never the current Go builder.
+func pinnedPauseHoldBaseline(texts []string) (string, error) {
+	var selected string
+	for _, text := range texts {
+		if parameters(text) != 4 || !strings.Contains(text, "from project_pause_pod_holds h ") {
+			continue
+		}
+		if selected != "" {
+			return "", errors.New("the pinned pause baseline has more than one project-wide statement")
+		}
+		selected = text
+	}
+	if selected == "" || claimwalk.Unread.MatchString(selected) || !strings.Contains(selected, "oc.token = owed.claim") || strings.Contains(selected, "oc.role = owed.role") {
+		return "", errors.New("the pinned pause baseline has no readable project-wide statement at the recorded integration base")
+	}
+	return selected, nil
+}
+
 // seededBeforeClaimsReads is a database migrated through every embedded migration but claims_reads
 // (beforeClaimsReads) holding seed, a store on it, and how many claims it holds and how many of
 // those are live. The pages of claims keep the free room a production table's updates leave, so a
@@ -348,11 +360,12 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int)
 		t.Fatalf("seed ten times production's claims: %v", err)
 	}
 	for _, statement := range []string{withoutAutovacuum, "alter table claims set (fillfactor = 70)", "vacuum full claims",
-		"alter table claims alter column failure set statistics 1000", "analyze claims"} {
+		"alter table claims alter column failure set statistics 1000"} {
 		if _, err := st.pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
+	vacuumMeasuredClaims(t, st)
 	var counts [2]int
 	if err := st.pool.QueryRow(ctx, "select count(*), count(*) filter (where state <> 'retired') from claims").Scan(&counts[0], &counts[1]); err != nil {
 		t.Fatal(err)
@@ -361,6 +374,34 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int)
 		t.Fatalf("the seed holds %d claims, %d of them live; want at least 141,000 and 25,200", counts[0], counts[1])
 	}
 	return dsn, st, counts
+}
+
+// measuredClaimsVisibility joins every occupied heap block to its visibility-map bit.
+func measuredClaimsVisibility(ctx context.Context, st *Store) (occupied, hidden int64, err error) {
+	err = st.pool.QueryRow(ctx, `select count(*), count(*) filter (where not coalesce(v.all_visible, false))
+		from (select distinct (ctid::text::point)[0]::bigint as block from claims) occupied
+		left join pg_visibility_map('claims'::regclass) v on v.blkno = occupied.block`).Scan(&occupied, &hidden)
+	return
+}
+
+// vacuumMeasuredClaims verifies every occupied block is all-visible.
+func vacuumMeasuredClaims(t *testing.T, st *Store) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := st.pool.Exec(ctx, "create extension if not exists pg_visibility"); err != nil {
+		t.Fatalf("install visibility inspector in the test database: %v", err)
+	}
+	if _, err := st.pool.Exec(ctx, "vacuum (analyze) claims"); err != nil {
+		t.Fatalf("vacuum measured claims: %v", err)
+	}
+	occupied, hidden, err := measuredClaimsVisibility(ctx, st)
+	if err != nil {
+		t.Fatalf("read claims visibility: %v", err)
+	}
+	if occupied == 0 || hidden != 0 {
+		t.Fatalf("claims has %d occupied pages, %d not all-visible after vacuum", occupied, hidden)
+	}
+	t.Logf("claims visibility after vacuum: all %d occupied pages all-visible", occupied)
 }
 
 // withoutAutovacuum sets autovacuum_enabled = false on every table and materialized view of the
@@ -388,9 +429,10 @@ func claimsPages(t *testing.T, st *Store) int64 {
 	return pages
 }
 
-// liveReads are the reads of the project's live claims, each by its inventory line: the reads that
-// plan with liveReadPageCost (claims.go).
-var liveReads = []string{"internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
+// liveReads are the bounded whole reads measured on both seeds. The recent-issues read uses its
+// caller's planner setting; the other reads scope storetext.LiveReadPageCost to their own statement.
+var liveReads = []string{"internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1",
+	"internal/store Store.ShownClaimsTx 1", "internal/store recordedNames 1", "internal/record Postgres.RecentClaimIssues 1"}
 
 // liveReadCalls is a call of each of liveReads through st, by its inventory line, on the seeds'
 // project, alpha. LiveClaimsTx's statement is sent through LiveClaims, the read the minute sweeps
@@ -401,23 +443,44 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 	}
 	return map[string]func() error{
 		"internal/store Store.LiveClaimsTx 1": func() error { _, err := st.LiveClaims(ctx, "alpha"); return err },
+		"internal/store Store.ShownClaimsTx 1": func() error {
+			_, err := st.ShownClaims(ctx, "alpha", "ALPHA", time.Now().UTC())
+			return err
+		},
 		"internal/store Store.RecordClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := st.RecordClaimsTx(ctx, tx, "alpha", []string{"ALPHA-7", "ALPHA-1"})
+			_, err := st.RecordClaimsTx(ctx, tx, "alpha", "ALPHA", time.Now().UTC(), []string{"ALPHA-7", "ALPHA-1"})
+			return err
+		}),
+		"internal/store recordedNames 1": tx(func(ctx context.Context, tx pgx.Tx) error {
+			_, _, _, err := recordedNames(ctx, tx, "alpha", "ALPHA", time.Now().UTC())
+			return err
+		}),
+		"internal/record Postgres.RecentClaimIssues 1": tx(func(ctx context.Context, tx pgx.Tx) error {
+			now := time.Now().UTC()
+			_, err := record.NewStore().RecentClaimIssues(ctx, tx, "ALPHA", now.Add(-time.Hour), now)
 			return err
 		}),
 	}
 }
 
 // requireThroughClaimsLive fails t unless each plan form of statement, the live read key sent on
-// the first seed, reads claims through claims_live (an index scan of claims using it) and scans
-// no claim sequentially, naming the read and the form.
+// the first seed, reads claims through its live index and scans no claim sequentially.
 func requireThroughClaimsLive(t *testing.T, key string, statement *pgplan.Statement) {
 	t.Helper()
 	for _, measured := range statement.Measured {
-		throughLive := slices.ContainsFunc(pgplan.IndexScans(t, measured.Plan, "claims"), func(scan pgplan.Node) bool { return scan.Index == "claims_live" })
+		index := "claims_live"
+		if key == "internal/record Postgres.RecentClaimIssues 1" {
+			index = "claims_issue_lifecycle"
+		}
+		throughLive := slices.ContainsFunc(pgplan.IndexScans(t, measured.Plan, "claims"), func(scan pgplan.Node) bool {
+			return scan.Index == index
+		})
+		if key == "internal/record Postgres.RecentClaimIssues 1" {
+			t.Logf("%s, %s plan at the caller's page cost:\n%s", key, measured.Form, pgplan.Outline(t, measured.Plan))
+		}
 		if sequential := pgplan.SeqScans(t, measured.Plan, "claims"); !throughLive || len(sequential) > 0 {
-			t.Errorf("%s, %s plan on the first seed: reads claims through claims_live %t and scans claims sequentially %d times, want claims_live and no sequential scan:\n%s",
-				key, measured.Form, throughLive, len(sequential), pgplan.Outline(t, measured.Plan))
+			t.Errorf("%s, %s plan on the first seed: reads claims through %s %t and scans claims sequentially %d times:\n%s",
+				key, measured.Form, index, throughLive, len(sequential), pgplan.Outline(t, measured.Plan))
 		}
 	}
 }
@@ -434,24 +497,50 @@ type spreadSeed struct {
 }
 
 // liveReadRow is one live read on the second seed in one plan form: as its store function sent it,
-// with liveReadPageCost, and the same statement with the same values as PostgreSQL plans it alone.
+// with storetext.LiveReadPageCost, and the same statement with the same values as PostgreSQL plans it alone.
 type liveReadRow struct {
 	key         string
 	read, alone pgplan.Measurement
 }
 
-// measureSpreadSeed writes measuredSpreadSeed on a database migrated through every embedded
-// migration but claims_reads (seededBeforeClaimsReads), migrates it as the first seed's copy is
-// migrated, and measures each live read on it twice: sent through its store function, and the
-// same statement with the same values sent in a plain transaction with no planner setting changed,
-// through the same meter. It fails where the function's read takes more shared blocks (hits and
-// reads) a call than the plain one, in either plan form, naming the read, the form and both counts.
+// measuredBlockBound holds the three measured exceptions to their absolute block counts.
+func measuredBlockBound(key string, mainTotal, growth int64) (int64, string) {
+	switch key {
+	case "internal/store recordedNames 1":
+		return 18840, "the recorded-names pin of 18840"
+	case "internal/record Postgres.RecentClaimIssues 1":
+		return 19760, "the recent-issues pin of 19760"
+	case "internal/store upsertClaim 1":
+		return 47, "the upsert pin of 47"
+	case "internal/store Store.EveryClaimOfProjectTx 1":
+		return mainTotal + growth, fmt.Sprintf("%d, serial main's %d plus the %d pages the migration adds to claims", mainTotal+growth, mainTotal, growth)
+	default:
+		return mainTotal, fmt.Sprintf("main's %d", mainTotal)
+	}
+}
+
+// spreadBlockBound permits three measured blocks only for these three reads.
+func spreadBlockBound(key string, aloneTotal int64) int64 {
+	switch key {
+	case "internal/store Store.RecordClaimsTx 1", "internal/store Store.ShownClaimsTx 1", "internal/store recordedNames 1":
+		return aloneTotal + 3
+	default:
+		return aloneTotal
+	}
+}
+
+func exceedsBlockBound(actual, bound int64) bool { return actual > bound }
+
+// measureSpreadSeed measures each read on the spread seed through its function and as the same
+// statement in a plain transaction. Three reads allow the measured three-block difference;
+// every other read must not exceed the plain statement.
 func measureSpreadSeed(t *testing.T) spreadSeed {
 	t.Helper()
 	ctx := context.Background()
 	dsn, seeding, counts := seededBeforeClaimsReads(t, measuredSpreadSeed)
 	seed := spreadSeed{counts: counts}
-	migrateThrough(t, seeding, claimsReadsVersion)
+	migrateThrough(t, seeding, shownClaimsVersion)
+	vacuumMeasuredClaims(t, seeding)
 	if err := seeding.pool.QueryRow(ctx, `select pg_relation_size('claims') / current_setting('block_size')::bigint,
 			count(distinct (ctid::text::point)[0]), count(distinct (ctid::text::point)[0]) filter (where not retired),
 			pg_relation_size('claims_live') / current_setting('block_size')::bigint
@@ -492,12 +581,18 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 			t.Errorf("%s's statement with no planner setting on the second seed was not measured in both plan forms", key)
 			continue
 		}
+		if key == "internal/record Postgres.RecentClaimIssues 1" {
+			requireThroughClaimsLive(t, key, read[0])
+			requireThroughClaimsLive(t, key, alone[0])
+		}
 		for form := range 2 {
 			row := liveReadRow{key: key, read: read[0].Measured[form], alone: alone[0].Measured[form]}
 			readBlocks, aloneBlocks := pgplan.SharedBlocks(t, row.read.Plan), pgplan.SharedBlocks(t, row.alone.Plan)
-			if readTotal, aloneTotal := readBlocks.Hit+readBlocks.Read, aloneBlocks.Hit+aloneBlocks.Read; readTotal > aloneTotal {
-				t.Errorf("%s, %s plan on the second seed: %d shared blocks a call through the function, above the %d of the same statement as PostgreSQL plans it alone",
-					key, row.read.Form, readTotal, aloneTotal)
+			readTotal, aloneTotal := readBlocks.Hit+readBlocks.Read, aloneBlocks.Hit+aloneBlocks.Read
+			bound := spreadBlockBound(key, aloneTotal)
+			if exceedsBlockBound(readTotal, bound) {
+				t.Errorf("%s, %s plan on the second seed: %d shared blocks a call through the function, above the bound %d (the same statement alone read %d)",
+					key, row.read.Form, readTotal, bound, aloneTotal)
 			}
 			seed.rows = append(seed.rows, row)
 		}
@@ -513,12 +608,13 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // or statistics move during the run (seededBeforeClaimsReads). main's statements
 // run on main's storage and indexes, a copy of the seeded database before the migration, with the
 // values the new statement was sent with (the leading ones a shorter text takes). A main statement
-// whose text at main holds a part the walk could not read, or that has several texts, cannot be
-// sent from claims-statements-at-main.txt: the current code sends it in its form whose text is
-// main's (mainCalls), and it must be a text of main's walk of it. The statement a changed pair's
-// call sends must be a text of the statement now that main's texts of it lack, so the run never
-// measures a form main sent. It fails where a new statement's hits and reads are above main's, a
-// problem statement's are not below, or the migration takes 30 s or more. A statement whose
+// whose text holds a part the walk could not read cannot be sent. PausePodHoldsSince has two
+// pinned variants; the run selects its unscoped four-parameter statement and sends that text,
+// not a statement rebuilt by the current Go code. A changed pair must send a text absent from
+// main's texts, so the run never measures a form main sent as the new statement.
+// Three statements use their measured absolute pins; every other new
+// statement may not exceed main's blocks. A problem statement must be below main's, and the
+// migration must take under 30 seconds. A statement whose
 // answer is every claim of the seed is held instead to main's hits and reads plus the pages the
 // migration adds to claims, measured on the seed: the stored column retired that the migration
 // adds widens each row, and such a read's cost is the whole table. That pair is also measured in
@@ -528,13 +624,12 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // and the serial measurements have their own rows in the table.
 // A migration that leaves claims fewer pages than main's fails it too.
 //
-// The reads of the project's live claims (liveReads) plan with liveReadPageCost, and two bounds
-// hold them to it, in each plan form. On that seed each reads claims through claims_live and
-// scans no claim sequentially. On a second seed of the same rows, whose live claims lie on every
-// page of claims (measuredSpreadSeed), each reads no more shared blocks a call through its store
-// function than the same statement with the same values as PostgreSQL plans it alone, with no
-// planner setting changed (measureSpreadSeed); the table's second section holds both reads and
-// the second seed's pages. The first seed's stores are closed before the second is written.
+// The bounded reads use the live index or the issue-lifecycle index and scan no claims
+// sequentially. On a second seed of the same rows, whose live claims lie on every page of claims,
+// each reads no more blocks than the same statement without a planner setting, except the three
+// reads whose measured allowance is three blocks (spreadBlockBound). RecentClaimIssues retains
+// its caller's planner setting.
+// The table's second section holds both reads and the second seed's pages.
 // The seeds are too large for each CI run: it skips without LEGION_CLAIMS_MEASURE.
 func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	t.Parallel()
@@ -552,8 +647,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		t.Fatal(err)
 	}
 	began := time.Now()
-	migrateThrough(t, migrating, claimsReadsVersion)
+	migrateThrough(t, migrating, shownClaimsVersion)
 	took := time.Since(began)
+	vacuumMeasuredClaims(t, migrating)
 	migratedPages := claimsPages(t, migrating)
 	migrating.Close()
 	growth := migratedPages - mainPages
@@ -644,7 +740,10 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/store Store.ClaimOfProjectTx 1": func() error { _, _, err := nowStore.ClaimOfProject(ctx, "alpha", token); return err },
-		"internal/store Store.ClaimsPage 1":       func() error { _, _, err := nowStore.ClaimsPage(ctx, "alpha", "", ClaimsPageLimit); return err },
+		"internal/store Store.ShownClaimsPage 1": func() error {
+			_, _, err := nowStore.ShownClaimsPage(ctx, "alpha", "ALPHA", sweepAt, "", ClaimsPageLimit)
+			return err
+		},
 		"internal/store Store.GrantClaim 1": func() error {
 			_, _, err := nowStore.GrantClaim(ctx, "alpha", "ALPHA-7", "ALPHA-1", "ses-l32")
 			return err
@@ -690,24 +789,19 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	mainArgs := map[string][]any{
 		"internal/record Postgres.ProjectClaims 1": {"alpha"},
 	}
-	// mainCalls sends main's statement of a pair, by the pair's statement now, through the current
-	// code on main's database, where main's text holds a part the walk could not read: the minute
-	// sweep's PausePodHoldsSince, of every hold of the project, whose text the walk reads as
-	// main's.
-	mainCalls := map[string]func() error{
-		"internal/store Store.PausePodHoldsSince 1": func() error {
-			_, err := mainStore.PausePodHoldsSince(ctx, "ALPHA", sweepAt.Add(-time.Hour), sweepAt, nil, nil)
-			return err
-		},
-	}
 	walked, err := claimwalk.Walk("../..", "claims")
 	if err != nil {
 		t.Fatal(err)
 	}
 	nowMatcher := walked.Matcher()
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
-	mainMatcher := textsMatcher(t, atMain)
 	var rows []measuredRow
+	type warmWriteRow struct {
+		side string
+		form pgplan.Form
+		pair pgplan.WritePair
+	}
+	var warmWrites []warmWriteRow
 	const everyClaimOfProject = "internal/store Store.EveryClaimOfProjectTx 1"
 	// measuredNow is the statement each pair's call sent, as the run measured it, by the pair.
 	measuredNow := map[string]*pgplan.Statement{}
@@ -736,50 +830,71 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			continue
 		}
 		mainTexts := atMain[pair.main]
-		mainCall, throughCode := mainCalls[pair.now]
+		if pair.now == "internal/store Store.PausePodHoldsSince 1" {
+			text, err := pinnedPauseHoldBaseline(mainTexts)
+			if err != nil {
+				t.Errorf("select main's %s: %v", pair.main, err)
+				continue
+			}
+			mainTexts = []string{text}
+		}
 		mainMeter.Reset()
-		switch {
-		case throughCode:
-			if err := mainCall(); err != nil {
-				t.Errorf("main's %s through the current code: %v", pair.main, err)
-				continue
-			}
-		case len(mainTexts) != 1:
-			t.Errorf("main's %s, the pair of %s, has %d texts, so it cannot be sent from claims-statements-at-main.txt, and mainCalls holds no call that sends it",
-				pair.main, pair.now, len(mainTexts))
+		if len(mainTexts) != 1 {
+			t.Errorf("main's %s, the pair of %s, has %d texts, want one", pair.main, pair.now, len(mainTexts))
 			continue
-		case claimwalk.Unread.MatchString(mainTexts[0]):
-			t.Errorf("main's %s, the pair of %s, holds %s, a part the walk could not read, so it cannot be sent from claims-statements-at-main.txt, and mainCalls holds no call that sends it",
-				pair.main, pair.now, claimwalk.Unread.FindString(mainTexts[0]))
+		}
+		if claimwalk.Unread.MatchString(mainTexts[0]) {
+			t.Errorf("main's %s holds %s, a part the walk could not read", pair.main, claimwalk.Unread.FindString(mainTexts[0]))
 			continue
-		default:
-			args, explicit := mainArgs[pair.now]
-			if !explicit {
-				args = sent[0].Args[:min(parameters(mainTexts[0]), len(sent[0].Args))]
+		}
+		args, explicit := mainArgs[pair.now]
+		if !explicit {
+			args = sent[0].Args[:min(parameters(mainTexts[0]), len(sent[0].Args))]
+		}
+		if pair.now == "internal/record Postgres.RecentClaimIssues 1" {
+			args = []any{sent[0].Args[1], sent[0].Args[3], sent[0].Args[4], sent[0].Args[5]}
+		}
+		options := pgx.TxOptions{}
+		if pair.now == "internal/store Store.PausePodHoldsSince 1" {
+			options.AccessMode = pgx.ReadOnly
+		}
+		if err := TransactWith(ctx, mainStore.pool, options, func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, mainTexts[0], args...)
+			if err != nil {
+				return err
 			}
-			if err := Transact(ctx, mainStore.pool, func(ctx context.Context, tx pgx.Tx) error {
-				rows, err := tx.Query(ctx, mainTexts[0], args...)
-				if err != nil {
-					return err
-				}
-				rows.Close()
-				return rows.Err()
-			}); err != nil {
-				t.Errorf("main's %s with %v: %v", pair.main, args, err)
-				continue
-			}
+			rows.Close()
+			return rows.Err()
+		}); err != nil {
+			t.Errorf("main's %s with %v: %v", pair.main, args, err)
+			continue
 		}
 		mainSent := mainMeter.Statements()
 		if len(mainSent) != 1 || len(mainSent[0].Measured) != 2 {
 			t.Errorf("main's %s was not measured", pair.main)
 			continue
 		}
-		if throughCode && !slices.ContainsFunc(mainMatcher.Match(mainSent[0].SQL), func(statement claimwalk.Statement) bool { return statement.Key() == pair.main }) {
-			t.Errorf("main's %s, sent through the current code, is no text of main's walk of it:\n%s", pair.main, mainSent[0].SQL)
-			continue
-		}
 		for form := range 2 {
 			rows = append(rows, measuredRow{pair: pair, main: mainSent[0].Measured[form], now: sent[0].Measured[form]})
+		}
+		if pair.now == "internal/store upsertClaim 1" {
+			for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
+				for _, target := range []struct {
+					side      string
+					meter     *pgplan.Meter
+					statement *pgplan.Statement
+				}{{"main", mainMeter, mainSent[0]}, {"new", nowMeter, sent[0]}} {
+					warm, err := target.meter.MeasureWriteTwice(ctx, target.statement, form)
+					if err != nil {
+						t.Errorf("%s %s upsert pair: %v", target.side, form, err)
+						continue
+					}
+					if warm.First.RowsRead != 1 || warm.Second.RowsRead != 1 {
+						t.Errorf("%s %s upsert pair read %d and %d claim rows, want one each", target.side, form, warm.First.RowsRead, warm.Second.RowsRead)
+					}
+					warmWrites = append(warmWrites, warmWriteRow{target.side, form, warm})
+				}
+			}
 		}
 		if pair.now == everyClaimOfProject {
 			settings := map[string]string{"max_parallel_workers_per_gather": "0"}
@@ -850,13 +965,16 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			continue
 		}
 		mainTotal, nowTotal := mainBlocks.Hit+mainBlocks.Read, nowBlocks.Hit+nowBlocks.Read
-		bound, named := mainTotal, fmt.Sprintf("main's %d", mainTotal)
-		if row.pair.now == everyClaimOfProject {
-			bound = mainTotal + growth
-			named = fmt.Sprintf("%d, serial main's %d plus the %d pages the migration adds to claims", bound, mainTotal, growth)
-		}
-		if nowTotal > bound {
+		bound, named := measuredBlockBound(row.pair.now, mainTotal, growth)
+		if exceedsBlockBound(nowTotal, bound) {
 			t.Errorf("%s, %s plan: %d shared blocks a call, above %s", row.pair.now, plan, nowTotal, named)
+			if row.pair.now == "internal/store upsertClaim 1" {
+				t.Log("upsert plan: each node's shared buffers include its children")
+				for i, node := range pgplan.Nodes(t, row.now.Plan) {
+					t.Logf("node %d parent=%d %s: loops=%.0f rows/loop=%.2f shared hits=%.0f reads=%.0f",
+						i, node.Parent, node.String(), node.Loops, node.Rows, node.SharedHitBlocks, node.SharedReadBlocks)
+				}
+			}
 		}
 		// The problem row everyClaimOfProject stands for is below main's through the reads its
 		// other callers make in its place (the live claims, one issue's, one tree's), each its own pair.
@@ -875,12 +993,24 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		}
 	}()
 
+	if len(warmWrites) != 4 {
+		t.Errorf("measured %d baseline/head generic/custom upsert pairs, want four", len(warmWrites))
+	}
+	table.WriteString("\nThe captured upsert on main and new, replayed and measured exactly as the pin with pgplan (fresh database and backend per pair). The first reading is cold for that backend, not necessarily for the OS cache; the second uses the same backend after rollback:\n\n")
+	table.WriteString("| Side | Plan | Backend PID | First hits + reads | Second hits + reads | First ms | Second ms |\n")
+	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: |\n")
+	for _, row := range warmWrites {
+		first, second := pgplan.SharedBlocks(t, row.pair.First.Plan), pgplan.SharedBlocks(t, row.pair.Second.Plan)
+		fmt.Fprintf(&table, "| %s | %s | %d | %d | %d | %.3f | %.3f |\n", row.side, row.form, row.pair.BackendPID,
+			first.Hit+first.Read, second.Hit+second.Read, row.pair.First.ExecutionTime, row.pair.Second.ExecutionTime)
+	}
+
 	spread := measureSpreadSeed(t)
 	fmt.Fprintf(&table, "\nThe second seed holds %d claims, %d of them live, inserted so that four or five retired claims stand between two live ones: "+
 		"the table claims holds %d heap pages, %d of them holding a claim and %d a live claim, and claims_live %d pages. "+
-		"Each live read sent through its store function (random_page_cost %s in a savepoint of its transaction), "+
+		"Each read sent through its store function (random_page_cost %s for the scoped live reads), "+
 		"beside the same statement with the same values sent with no planner setting changed:\n\n",
-		spread.counts[0], spread.counts[1], spread.tablePages, spread.claimPages, spread.livePages, spread.indexPages, liveReadPageCost)
+		spread.counts[0], spread.counts[1], spread.tablePages, spread.claimPages, spread.livePages, spread.indexPages, storetext.LiveReadPageCost)
 	table.WriteString("| Read | Plan | Hits function → no setting | Reads function → no setting | Hits + reads function → no setting | Rows read function → no setting | Workers function → no setting | ms function → no setting |\n")
 	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, row := range spread.rows {

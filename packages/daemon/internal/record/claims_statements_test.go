@@ -182,8 +182,9 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			return err
 		}),
 		recordOne("internal/record Postgres.RecentClaimIssues 1",
-			pgplan.Bound{SeqRows: pgplan.FixtureLegion + pgplan.FixtureOther}, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := s.RecentClaimIssues(ctx, tx, "LEGION", since)
+			scansOf(pgplan.Scan{Index: "claims_issue_lifecycle", Rows: pgplan.FixtureLegion},
+				pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.FixtureLegion}), func(ctx context.Context, tx pgx.Tx) error {
+				_, err := s.RecentClaimIssues(ctx, tx, "LEGION", since, time.Now().UTC())
 				return err
 			}),
 		recordOne("internal/record Postgres.RoleHolders 1", scansOf(issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
@@ -255,7 +256,7 @@ func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 	var issues []string
 	inTx(t, st, func(tx pgx.Tx) {
 		var err error
-		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour))
+		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour), time.Now().UTC())
 		must(t, err)
 	})
 	if statements := meter.Statements(); len(statements) != 1 {
@@ -263,6 +264,86 @@ func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 	}
 	if !slices.Contains(issues, "LEGION-9000") || slices.Contains(issues, "LEGION-1") {
 		t.Errorf("RecentClaimIssues answered %v, want LEGION-9000, whose one recent claim is under the other token, and no issue whose claims are old and retired", issues)
+	}
+}
+
+// The recent-issue read keeps foreign-token live claims and lingering retired
+// claims, but not retired claims whose tree has ended.
+func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
+		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
+			'retired', 0, 0, 0, 0, now() - interval '2 days' from generate_series(1, 2500) as n;
+		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
+		select format('legion-other-other-%s-implementer', n), 'other', 'OTHER-' || n, 'OTHER-' || n, 'implementer', 0, '', '',
+			'idle', 0, 0, 0, 0, now() from generate_series(1, 3000) as n;
+		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at) values
+		('legion-other-legion-9000-implementer', 'other', 'LEGION-9000', 'LEGION-9000', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0, now()),
+		('legion-legion-legion-9001-implementer', 'legion', 'LEGION-9001', 'LEGION-9001', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('legion-legion-legion-9002-implementer', 'legion', 'LEGION-9002', 'LEGION-9002', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('legion-legion-legion-9003-implementer', 'legion', 'LEGION-9003', 'LEGION-9003', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0, now()),
+		('legion-other-legion-9004-implementer', 'other', 'LEGION-9004', 'LEGION-9004', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('open-retired', 'legion', 'LEGION-9005', 'LEGION-9005', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('slotted-retired', 'legion', 'LEGION-9006', 'LEGION-9006', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('carried-retired', 'legion', 'LEGION-9001', 'LEGION-9007', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('operator-retired', 'legion', 'LEGION-9008', 'LEGION-9008', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now());
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
+		('LEGION-9001', 'LEGION-9001', 'LEGION', 'ended', 'done', 0, 'done', '1', 0, now() - interval '1 hour'),
+		('LEGION-9002', 'LEGION-9002', 'LEGION', 'lingering', 'done', 0, 'done', '2', 0, now() + interval '1 hour'),
+		('LEGION-9004', 'LEGION-9004', 'LEGION', 'lingering', 'done', 0, 'done', '4', 0, now() + interval '1 hour'),
+		('LEGION-9005', 'LEGION-9005', 'LEGION', 'open', 'implementing', 0, 'in_progress', '5', 0, null),
+		('LEGION-9006', 'LEGION-9006', 'LEGION', 'slotted', 'done', 0, 'done', '6', 0, null),
+		('LEGION-9007', 'LEGION-9005', 'LEGION', 'carried', 'done', 0, 'done', '7', 0, null);
+		insert into slots (issue, index, admitted_at) values ('LEGION-9006', 0, now());
+		insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', 'LEGION-9008', 1, 'operator');
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select 'LEGION-'||n, 'LEGION-'||n, 'LEGION', 'closed', 'done', 0, 'done', n::text, 0
+		from generate_series(20000,24999) n;
+		analyze claims; analyze issues`); err != nil {
+		t.Fatal(err)
+	}
+	meter := pgplan.New(t, "claims")
+	var issues []string
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour), time.Now().UTC())
+		must(t, err)
+	})
+	statements := meter.Statements()
+	if len(statements) != 1 || len(statements[0].Measured) != 2 {
+		t.Fatalf("RecentClaimIssues sent %d claims statements, want one with two plans", len(statements))
+	}
+	for _, measured := range statements[0].Measured {
+		for _, relation := range []string{"claims", "issues"} {
+			if scans := pgplan.SeqScans(t, measured.Plan, relation); len(scans) != 0 {
+				t.Errorf("%s plan scans %s sequentially: %v\n%s", measured.Form, relation, scans, pgplan.Outline(t, measured.Plan))
+			}
+		}
+		claimScans := pgplan.IndexScans(t, measured.Plan, "claims")
+		if len(claimScans) == 0 {
+			t.Errorf("%s plan has no claims index scan", measured.Form)
+		}
+		for _, scan := range claimScans {
+			if scan.Index != "claims_issue_lifecycle" && scan.Index != "claims_issue" && scan.Index != "claims_tree" {
+				t.Errorf("%s plan reads claims through %s", measured.Form, scan.Index)
+			}
+		}
+		if measured.RowsRead > 10 || measured.HeapRowsFetched > 10 {
+			t.Errorf("%s plan read %d claims and fetched %d heap rows, want at most 10 for the eight matching claims",
+				measured.Form, measured.RowsRead, measured.HeapRowsFetched)
+		}
+	}
+	for _, key := range []string{"LEGION-9000", "LEGION-9002", "LEGION-9004", "LEGION-9005", "LEGION-9006", "LEGION-9007", "LEGION-9008"} {
+		if !slices.Contains(issues, key) {
+			t.Errorf("RecentClaimIssues omitted %s: %v", key, issues)
+		}
+	}
+	if slices.Contains(issues, "LEGION-9001") {
+		t.Errorf("RecentClaimIssues included the ended tree: %v", issues)
 	}
 }
 

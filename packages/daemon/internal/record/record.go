@@ -4890,9 +4890,8 @@ type Store interface {
 	// (supervise.HoldsRole), by role, that the claim holds (claim_sessions holds every name of it
 	// for that claim): the set a role-holder publication sends.
 	RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolder, error)
-	// RecentClaimIssues is every issue of the Dispatch project with a claim that holds its role, or
-	// a claim that changed at or after since, in key order: the issues the boot publishes.
-	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since time.Time) ([]string, error)
+	// RecentClaimIssues is the shown claims' issues that hold a role or changed since.
+	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error)
 	// StatePublished says whether the state events are on (Postgres.PublishState): the switch a
 	// writer reads before it judges an event of its own, the admission pass before its block
 	// (QueueAdmissionBlock).

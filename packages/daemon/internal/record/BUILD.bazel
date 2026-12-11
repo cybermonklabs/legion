@@ -178,6 +178,7 @@ go_test(
         "production_checks_test.go",
         "pull_request_key_test.go",
         "pull_request_tasks_test.go",
+        "recent_claim_cost_test.go",
         "record_test.go",
         "released_held_test.go",
         "rename_test.go",

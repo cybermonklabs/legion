@@ -798,7 +798,7 @@ func (m *newsModel) restart() {
 	}
 	deps := m.r.sup.deps
 	m.r.sup.stop()
-	sup := newSupervisor(context.Background(), nil, "legion", m.t.TempDir(), quietLogger())
+	sup := newSupervisor(context.Background(), nil, "legion", "LEGION", m.t.TempDir(), quietLogger())
 	deps.Conns = fake.NewConns()
 	// The booted daemon's timers are its own: a timer the stopped daemon armed is gone with its
 	// process, so the step that fires a ladder never fires one of those into the stopped machine.

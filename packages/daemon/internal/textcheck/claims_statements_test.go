@@ -95,19 +95,11 @@ func readInventory(t *testing.T, path string) map[string]inventoryLine {
 // migrations.Migration's SQL (claimwalk.Result.Migrations), which no plan row holds, since migration
 // time and its tests prove it.
 var claimKinds = []string{"token", "upsert", "boot-hash", "issue", "issue-probe", "issues", "session", "tree",
-	"tree-live", "live", "project", "project-page", "boot-database", "migration"}
+	"tree-live", "live", "shown", "project", "boot-database", "migration"}
 
-// everyClaimReaders are the functions that may read every claim of the project
-// (store.EveryClaimOfProject and EveryClaimOfProjectTx): the boot's machines and its stranded
-// report, the whole state and its view observed, the operator's list with no parameter, and the
-// supervisor's one forwarder for that list.
+// The boot alone retains the full project read.
 var everyClaimReaders = []string{
 	"internal/daemon openSupervision",
-	"internal/daemon reportStranded",
-	"internal/daemon source.State",
-	"internal/daemon source.ObservedState",
-	"internal/api server.list",
-	"internal/daemon supervisor.EveryClaimOfProject",
 }
 
 // everyClaimStandalone is the one call of the two reads that everyClaimReaders does not name, as
@@ -165,6 +157,30 @@ func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	}
 	for _, failure := range inventoryFailures(t, result, readInventory(t, filepath.Join(*claimsRoot, claimsInventory))) {
 		t.Error(failure)
+	}
+}
+
+// The boot's full restore and its legacy census are the only temporary
+// whole-project exceptions; all other whole answers use the shown set.
+func TestNoClaimStatementReadsTheWholeProject(t *testing.T) {
+	for key, line := range readInventory(t, filepath.Join(*claimsRoot, claimsInventory)) {
+		if line.kind == "project-page" ||
+			(line.kind == "project" && key != "internal/store Store.EveryClaimOfProjectTx 1") ||
+			(line.kind == "boot-database" && key != "internal/store Store.HasLegacySandboxClaims 1") {
+			t.Errorf("unexpected whole-project claim read %s (%s)", key, line.kind)
+		}
+	}
+	result, err := claimsWalk()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range result.Calls {
+		if call.Package+" "+call.Function+" "+call.Method == everyClaimStandalone {
+			continue
+		}
+		if call.Package != "internal/daemon" || call.Function != "openSupervision" {
+			t.Errorf("%s:%d: %s %s calls %s outside the boot", call.File, call.Line, call.Package, call.Function, call.Method)
+		}
 	}
 }
 

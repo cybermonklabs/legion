@@ -1643,10 +1643,19 @@ func (d *daemon) claims() []api.OperatorClaim {
 	return list.Claims
 }
 
-// claim is the operator's view of one claim.
+// claim is the operator's exact-token view, including a retired claim from an ended tree.
 func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	d.t.Helper()
-	return listedClaim(d.t, d.claims(), token)
+	path := "/legion/v1/operator/claims?" + url.Values{"token": {string(token)}}.Encode()
+	status, body := d.request(http.MethodGet, path, nil, true)
+	if status != http.StatusOK {
+		d.t.Fatalf("read claim %s = %d; body %s", token, status, body)
+	}
+	var list api.OperatorClaims
+	if err := json.Unmarshal(body, &list); err != nil {
+		d.t.Fatalf("decode claim %s: %v", body, err)
+	}
+	return listedClaim(d.t, list.Claims, token)
 }
 
 // listedClaim is one token's claim in a listing already read. A token the daemon does not list is

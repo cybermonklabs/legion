@@ -59,7 +59,7 @@ var _ supervise.Store = (*Store)(nil)
 // the working copy, and what that start answered (supervise.Delivery.StartAt), is the delivery's
 // start_at, null for every other task: a restart between the queue and the send still starts the
 // working copy first, and one after the start neither moves it again nor loses what moved.
-const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
+const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
 	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
@@ -86,7 +86,9 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
 	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
-	coalesce(d.plan_task, ''), coalesce(d.branch, '')
+	coalesce(d.plan_task, ''), coalesce(d.branch, '')`
+
+const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 
 // PutClaim persists an admitted claim's state: every write a claim's machine makes. A claim enters
@@ -847,28 +849,72 @@ const ClaimsPageLimit = 1000
 // its own. A stored locator that does not validate refuses the whole read, naming the claim: a
 // daemon that loaded it would believe in a process it has no way to act on.
 //
-// Only the three answers that hold every claim the daemon records may call it: the boot (the
-// supervisor's machines and the stranded report), the operator's list asked with no parameter, and
-// the whole state and its view observed (EveryClaimOfProjectTx). Every other caller reads the
-// claims its answer names: one claim, one issue's or a set of issues' claims, one tree's live
-// claims or the project's live claims.
+// Only the boot calls this read.
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return s.EveryClaimOfProjectTx(ctx, tx, project)
 	})
 }
 
-// EveryClaimOfProjectTx is EveryClaimOfProject through tx's snapshot. The whole state and the
-// stranded report read it with their durable issue and outbox reads, so a claim's state and the
-// queued start that might wake it cannot come from two moments.
+// EveryClaimOfProjectTx is the boot read through its read-only transaction.
 func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
 	return readClaims(ctx, tx, " where c.project = $1", project)
 }
 
+// ShownClaims reads live claims and retired claims of open or lingering trees.
+func (s *Store) ShownClaims(ctx context.Context, project, dispatchProject string, now time.Time) ([]supervise.Claim, error) {
+	return ReadOnly(ctx, s.pool, "read shown claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return s.ShownClaimsTx(ctx, tx, project, dispatchProject, now)
+	})
+}
+
+// ShownClaimsTx reads the shown claims through the caller's snapshot.
+func (s *Store) ShownClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, now time.Time) ([]supervise.Claim, error) {
+	return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
+		query := `with retired_tokens as materialized (` + storetext.ShownRetiredTokens + `)
+			select * from ((` + claimSelect + ` where c.project = $1 and not c.retired)
+			union all (` + claimColumns + ` from retired_tokens r
+				cross join lateral (select * from claims where token = r.token offset 0) c
+				left join pending_task_deliveries d on d.claim_token = c.token)) shown
+			order by token collate "C"`
+		return queryClaims(ctx, tx, query, project, dispatchProject, now)
+	})
+}
+
+// ShownClaimsPage reads a keyset page of the same claims in byte order.
+func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject string, now time.Time, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	if limit < 1 || limit > ClaimsPageLimit {
+		return nil, false, fmt.Errorf("a page of claims holds 1 to %d claims, not %d", ClaimsPageLimit, limit)
+	}
+	claims, err := ReadOnly(ctx, s.pool, "read a page of shown claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
+			query := `with live_claims as materialized (
+				select * from claims where project = $1 and not retired
+			), retired_tokens as materialized (` + storetext.ShownRetiredTokens + `)
+			select * from ((` + claimColumns + ` from live_claims c
+				left join pending_task_deliveries d on d.claim_token = c.token
+				where c.token > $4 collate "C" order by c.token collate "C" limit $5)
+				union all (` + claimColumns + ` from retired_tokens r
+				cross join lateral (select * from claims where token = r.token offset 0) c
+				left join pending_task_deliveries d on d.claim_token = c.token
+				where c.token > $4 collate "C" order by c.token collate "C" limit $5)) shown
+				order by token collate "C" limit $5`
+			return queryClaims(ctx, tx, query, project, dispatchProject, now, string(after), limit+1)
+		})
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if len(claims) > limit {
+		return claims[:limit], true, nil
+	}
+	return claims, false, nil
+}
+
 // LiveClaims reads every claim of project that is not retired, with its pending delivery, in token
 // order, through claims_live: what the minute sweeps and the pod update request act on. It is
-// LiveClaimsTx through a read-only transaction of its own, so it plans with random_page_cost at
-// liveReadPageCost, scoped to the read (liveRead), since under PostgreSQL's default the planner
+// LiveClaimsTx through a read-only transaction of its own, with the planner cost scoped to that
+// read (storetext.LiveRead), since under PostgreSQL's default the planner
 // reads the whole table instead once most of the project's claims are retired.
 func (s *Store) LiveClaims(ctx context.Context, project string) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read the live claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
@@ -879,7 +925,7 @@ func (s *Store) LiveClaims(ctx context.Context, project string) ([]supervise.Cla
 // LiveClaimsTx is LiveClaims through tx's snapshot, planned as LiveClaims plans, in a savepoint
 // of tx that it rolls back and releases. tx keeps its own random_page_cost and savepoint nesting.
 func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
-	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
+	return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
 		return readClaims(ctx, tx, " where c.project = $1 and not c.retired", project)
 	})
 }
@@ -927,20 +973,19 @@ func (s *Store) IssuesClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 	return readClaims(ctx, tx, " where c.issue = any($1) and c.project = $2", issues, project)
 }
 
-// RecordClaimsTx reads, through tx's snapshot, the claims one issue's record is built from: every
-// live claim of project (claims_live) and every claim of the named issues (claims_issue), the
-// record's own issue and its tree's members, each claim once, in the order readClaims gives, so
-// the first claim of a role is the one the whole state shows. The live arm holds each live claim
-// of the named issues, so the issues' arm reads their retired claims alone. It plans as LiveClaims
-// does, with random_page_cost at liveReadPageCost in a savepoint of tx that it rolls back and
-// releases (liveRead), so its live arm reads claims_live and tx keeps its own value.
-func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]supervise.Claim, error) {
+// RecordClaimsTx reads the project's live claims and shown retired claims of the named issues.
+func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, now time.Time, issues []string) ([]supervise.Claim, error) {
 	if issues == nil {
 		issues = []string{}
 	}
-	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
-		return queryClaims(ctx, tx, "("+claimSelect+" where c.project = $1 and not c.retired) union all ("+
-			claimSelect+" where c.issue = any($2) and c.project = $1 and c.retired) order by token", project, issues)
+	return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
+		return queryClaims(ctx, tx, `with roots as materialized (select distinct key from (`+
+			storetext.ShownRoots+`) shown_roots) select * from ((`+claimSelect+` where c.project = $1 and not c.retired)
+			union all (`+claimSelect+` where c.issue = any($4) and c.project = $1 and c.retired
+				and (exists (select 1 from issues i where i.key = c.issue and i.project = $2 and i.tree in (select key from roots))
+					or exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = c.tree
+						and l.authority = 'operator' and l.cleanup_confirmed_at is null)))) shown
+			order by token collate "C"`, project, dispatchProject, now, issues)
 	})
 }
 
@@ -986,31 +1031,13 @@ func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session st
 	if storetext.Changes(issue) || storetext.Changes(tree) || session == "" {
 		return supervise.Claim{}, false, nil
 	}
-	return firstClaim(s.readClaimsOnly(ctx, "read the claim of a session on "+issue,
-		" where c.issue = $1 and c.project = $2 and c.tree = $3 and md5(c.session) = md5($4) and c.session = $4 and c.session <> ''",
-		issue, project, tree, session))
-}
-
-// ClaimsPage is one page of the claims of project, in byte order of their tokens (the order of
-// Go's <, and of claims_project's "C" collation): at most limit claims whose token sorts after
-// after, the first page with the empty token, and whether more follow. limit runs from 1 to
-// ClaimsPageLimit; any other is refused. It reads limit+1 rows through claims_project, so the
-// answer says whether another page follows without a second statement.
-func (s *Store) ClaimsPage(ctx context.Context, project string, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	if limit < 1 || limit > ClaimsPageLimit {
-		return nil, false, fmt.Errorf("a page of claims holds 1 to %d claims, not %d", ClaimsPageLimit, limit)
-	}
-	claims, err := ReadOnly(ctx, s.pool, "read a page of the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
-		return queryClaims(ctx, tx, claimSelect+` where c.project = $1 and c.token > $2 collate "C" order by c.project, c.token collate "C" limit $3`,
-			project, string(after), limit+1)
+	claims, err := ReadOnly(ctx, s.pool, "read the claim of a session on "+issue, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return queryClaims(ctx, tx, `with issue_claims as materialized (
+			select * from claims where issue = $1 and project = $2
+		) `+claimColumns+` from issue_claims c left join pending_task_deliveries d on d.claim_token = c.token
+			where c.tree = $3 and c.session = $4 and c.session <> '' order by c.token`, issue, project, tree, session)
 	})
-	if err != nil {
-		return nil, false, err
-	}
-	if len(claims) > limit {
-		return claims[:limit], true, nil
-	}
-	return claims, false, nil
+	return firstClaim(claims, err)
 }
 
 // readClaimsOnly is readClaims in a read-only transaction of its own, named what.
@@ -1018,48 +1045,6 @@ func (s *Store) readClaimsOnly(ctx context.Context, what, filter string, args ..
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return readClaims(ctx, tx, filter, args...)
 	})
-}
-
-// liveReadPageCost is the random_page_cost the reads of the project's live claims plan with
-// (LiveClaims, LiveClaimsTx, RecordClaimsTx), a solid-state disk's value, where PostgreSQL's
-// default is 4. On a seed of 141,000 claims of one project, 25,200 of them live, PostgreSQL 18
-// planned each of those reads under its default as a parallel sequential scan of claims, 17,998
-// shared blocks a call, and not through claims_live, because its cost model supposes the live rows
-// spread over every page of the table. With this value the read of the live claims and their
-// deliveries is an index scan of claims_live merged with one scan of pending_task_deliveries:
-// 3,272 blocks a call on that seed, and 17,781 on a seed of the same counts whose live claims lie
-// on every page of the table, where the plan PostgreSQL makes alone reads 18,032. liveRead takes
-// it with set local in a savepoint of the read's transaction, claims_live_read, which it rolls
-// back to once the rows are read and then releases, so no other statement plans with it.
-const liveReadPageCost = "1.1"
-
-// liveRead answers read on tx with random_page_cost at liveReadPageCost inside claims_live_read.
-// It rolls back to that savepoint, undoing the setting and recovering a transaction a failed read
-// aborted, then releases it, so tx keeps its own random_page_cost and savepoint nesting.
-// read's claims and error are answered as read gives them. A savepoint that cannot be opened or
-// set fails the read, and so does one that cannot be rolled back or released after a read that
-// succeeded, since its setting or the savepoint may still stand.
-func liveRead(ctx context.Context, tx pgx.Tx, read func() ([]supervise.Claim, error)) ([]supervise.Claim, error) {
-	if _, err := tx.Exec(ctx, "savepoint claims_live_read"); err != nil {
-		return nil, fmt.Errorf("read claims: open the savepoint of random_page_cost: %w", err)
-	}
-	var claims []supervise.Claim
-	_, err := tx.Exec(ctx, "set local random_page_cost = "+liveReadPageCost)
-	if err != nil {
-		err = fmt.Errorf("read claims: set random_page_cost: %w", err)
-	} else {
-		claims, err = read()
-	}
-	if _, undone := tx.Exec(ctx, "rollback to savepoint claims_live_read"); undone != nil {
-		if err != nil {
-			return claims, err
-		}
-		return nil, fmt.Errorf("read claims: roll back the savepoint of random_page_cost: %w", undone)
-	}
-	if _, released := tx.Exec(ctx, "release savepoint claims_live_read"); released != nil && err == nil {
-		return nil, fmt.Errorf("read claims: release the savepoint of random_page_cost: %w", released)
-	}
-	return claims, err
 }
 
 // ClaimTx is the claim of token through tx, as the boot reads every claim: with its pending
