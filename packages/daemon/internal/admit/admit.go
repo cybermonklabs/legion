@@ -394,14 +394,10 @@ func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final fu
 	if err != nil {
 		return err
 	}
-	stood, err := a.lastStands(ctx, tx)
-	if err != nil {
+	if _, err := a.keepLastAcross(ctx, tx, func() error {
+		_, err := a.store.QueueAdmissionBlock(ctx, tx, a.project, judged.admission(a.cap).Block)
 		return err
-	}
-	if _, err := a.store.QueueAdmissionBlock(ctx, tx, a.project, judged.admission(a.cap).Block); err != nil {
-		return err
-	}
-	if err := a.rebaseOutput(ctx, tx, stood); err != nil {
+	}); err != nil {
 		return err
 	}
 	if a.lingerWake != nil {
@@ -866,18 +862,16 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 }
 
 // wakePassController is wakeController for serialized admission work. A controller notice is
-// output, not an owed start, so it keeps a judgement that stood before the enqueue. The exported
-// TellController also runs outside the fact lock and must not inspect or change a.last.
+// output, not an owed start, so it keeps a judgement that stood before the enqueue
+// (keepLastAcross). The exported TellController also runs outside the fact lock and must not
+// inspect or change a.last.
 func (a *Admission) wakePassController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
-	stood, err := a.lastStands(ctx, tx)
-	if err != nil {
-		return false, err
-	}
-	queued, err := a.wakeController(ctx, tx, notice, issue, dueAt)
-	if err != nil {
-		return false, err
-	}
-	return queued, a.rebaseOutput(ctx, tx, stood)
+	var queued bool
+	_, err := a.keepLastAcross(ctx, tx, func() (err error) {
+		queued, err = a.wakeController(ctx, tx, notice, issue, dueAt)
+		return err
+	})
+	return queued, err
 }
 
 // TellController queues notice on issue in the caller's transaction, for a caller outside any
@@ -3252,8 +3246,11 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if refreshable {
 			roundRead = a.last.passRead
 		}
+		// The keys the round promotes, and their entries, from which the round decides once its
+		// loop has ended whether the keyed refresh reads everything it wrote
+		// (promotionsRefreshSafe).
 		var promoted []string
-		var treeSizes map[string]int
+		var promotedEntries []record.LineEntry
 		// The holders as the ceiling counts them (record.HoldersOf, record.SlotRule.CapCounted):
 		// the project's slot rows, each holder once whatever its level, which grow with each grant.
 		held := record.HoldersOf(issues, slots)
@@ -3337,15 +3334,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					continue
 				}
 			}
-			if refreshable && treeSizes == nil && (candidate.Kind == record.LineAnswered || candidate.Kind == record.LineQueuedRoot) {
-				// Build membership cardinalities only once in a round, and only when a root
-				// reaches promotion. Each root's refresh-scope check then costs one lookup.
-				treeSizes = make(map[string]int)
-				for i := range issues {
-					treeSizes[issues[i].Tree]++
-				}
-			}
-			refreshable = refreshable && promotionRefreshSafe(treeSizes, candidate)
 			if candidate.Kind == record.LineQueuedRoot {
 				// Claims, tree lifecycles and the runtime key a tree by the normalized project
 				// token, not the Dispatch project key the issue record carries.
@@ -3552,9 +3540,14 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			admitted++
 			promoted = append(promoted, issue.Key)
+			promotedEntries = append(promotedEntries, candidate)
 		}
 		if len(promoted) != 0 {
-			read, err = a.refreshPromoted(ctx, tx, roundRead, promoted, refreshable)
+			// The refresh scope is decided from the round's promotions alone: a candidate the
+			// round passes over writes no issue row (a queued root that its tree's cleanup or the
+			// tree's other authority holds back among them, since treelifecycle.Open refuses
+			// before it writes), so it never turns the keyed refresh off.
+			read, err = a.refreshPromoted(ctx, tx, roundRead, promoted, refreshable && promotionsRefreshSafe(issues, promotedEntries))
 			if err != nil {
 				return admitted, released, err
 			}
@@ -3598,18 +3591,11 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 
 // reread takes this pass's shared reads again, after the pass has itself written something that
 // makes them stale: the project's live records, the slots, and the facts the line, the release
-// and the repair passes are all judged from.
+// and the repair passes are all judged from. It is the pass read (readLive) with no count, for a
+// caller that never asks whether the read still stands.
 func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []record.Slot, record.LineFacts, error) {
-	issues, err := a.store.LiveIssues(ctx, tx, a.project)
-	if err != nil {
-		return nil, nil, record.LineFacts{}, fmt.Errorf("list admission issues: %w", err)
-	}
-	slots, err := a.store.Slots(ctx, tx)
-	if err != nil {
-		return nil, nil, record.LineFacts{}, fmt.Errorf("list admission slots: %w", err)
-	}
-	facts, err := a.lineFacts(ctx, tx, issues)
-	return issues, slots, facts, err
+	read, err := a.readLive(ctx, tx, 0, false)
+	return read.issues, read.slots, read.facts, err
 }
 
 // lineFacts is the facts of this admission's pass for issues (record.ReadLineFacts), under the
