@@ -156,7 +156,7 @@ func planBlocks(t testing.TB, label string, plan json.RawMessage) float64 {
 	return nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 }
 
-func TestReuseReadsFewerThanFiftyBlocks(t *testing.T) {
+func TestReuseReadsWithinTheWholeCallAllowance(t *testing.T) {
 	t.Parallel()
 	m, _, _ := hotReadFixture(t)
 	runReusePlanCases(t, m.Store, 10000)

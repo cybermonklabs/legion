@@ -57,7 +57,7 @@ The document-service test groups have their own [native validation rules](ci-job
 `.github/go-legs.yaml` puts `internal/cipher/requests` in leg 2.
 Its unit step runs `TestTheNewQueriesAnswerWhatTodaysAnswer`,
 `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase`,
-`TestReuseReadsFewerThanFiftyBlocks` and `TestThePendingListReadsFewerThanFiftyBlocks`.
+`TestReuseReadsWithinTheWholeCallAllowance` and `TestThePendingListReadsFewerThanFiftyBlocks`.
 The first two read the selected baseline's query definitions through `baselineReadQueries` and
 `testbaseline.Commit`; the last two run the head broker's actual `migrate` command through
 `applyHotReadIndex`.

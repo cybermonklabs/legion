@@ -156,7 +156,7 @@ The full M3 run requires that reference to same-head M4 evidence.
 Its report keeps separate `c-hot-process`, `c-page-accounting` and `c-membership-migrate` verdicts and report paths.
 
 `plans` consumes `requests.test` and `store.test` in `--binaries` or its `plans` subdirectory.
-It runs `TestReuseReadsFewerThanFiftyBlocks`, `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase`, `TestTheNewQueriesAnswerWhatTodaysAnswer` and `TestThePlanSampleRecordsEachPageVariantBatchAndTheLegacyShapes` separately.
+It runs `TestReuseReadsWithinTheWholeCallAllowance`, `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase`, `TestTheNewQueriesAnswerWhatTodaysAnswer` and `TestThePlanSampleRecordsEachPageVariantBatchAndTheLegacyShapes` separately.
 An absent sampler executable or named test explicitly reports the missing S1 revised R13a producer as UNKNOWN.
 A package pass with no named test cannot replace it.
 
