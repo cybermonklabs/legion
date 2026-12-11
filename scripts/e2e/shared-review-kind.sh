@@ -343,6 +343,7 @@ namespace_tests=(
   TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace
   TestTheReviewersLaunchCommitGitRunsInTheRolesOwnUserNamespace
   TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch
+  TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns
 )
 namespace_pattern=$(IFS='|'; echo "${namespace_tests[*]}")
 if ! in_pod env TMPDIR="$namespace_dir" XDG_CACHE_HOME="$namespace_dir/cache" GITHUB_ACTIONS=true \

@@ -96,7 +96,7 @@ go_test(
         "work_test.go",
         "workspace_test.go",
     ],
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/daemon:docker/git",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
