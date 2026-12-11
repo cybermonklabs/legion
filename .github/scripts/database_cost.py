@@ -6278,10 +6278,344 @@ def same_identity(left: dict, right: dict) -> bool:
         return left.get("db_prefix") == right.get("db_prefix")
     return True
 
+def caller_path_references(context: dict, home: tuple) -> list:
+    """One reference view for a closed certificate, never a cached claim of reachability."""
+    return [reference for reference in caller_references(context, home)
+            if reference[0] not in context.get("pruned", ())]
+
+
+def caller_dead_ends(context: dict, certificate: dict, bodies: dict, emitters: set) -> frozenset:
+    """Recompute zero-reference free functions, with no native-entry or incomplete-file assumption."""
+    accounts = certificate.get("unreachable", [])
+    if not isinstance(accounts, list):
+        raise Failure("invalid unreachable accounts")
+    pruned = set()
+    for account in accounts:
+        home = account.get("file"), account.get("name")
+        if (home in pruned or home not in context["declarations"] or home in emitters
+                or not selector_evidence(account.get("evidence"), bodies, home)):
+            raise Failure("unbound unreachable declaration")
+        a, b = context["declarations"][home]
+        code = context["files"][home[0]][1]
+        name = home[1].partition("@")[0]
+        if ("." in name or name in ("main", "init") or name.startswith(("Test", "Benchmark", "Fuzz", "Example"))
+                or re.match(rf"func\s+{re.escape(name)}\s*[\[(]", code[a:b]) is None
+                or caller_references(context, home)):
+            raise Failure("declaration is not a zero-reference free function")
+        pruned.add(home)
+    if not pruned:
+        return frozenset()
+    repo, head = context["strings"].repo, context["strings"].head
+    for directory in context["directories"]:
+        expected = pin_go_files(repo, head, directory, False)
+        tests = pin_test_files(repo, head, directory) if directory in context["roots"] else []
+        if expected is None or tests is None or set(expected + tests) != {
+                rel for rel in context["files"] if (posixpath.dirname(rel) or ".") == directory}:
+            raise Failure("incomplete unreachable source membership")
+        if pin_commit(repo, head):
+            done = git_at(repo, "ls-tree", "-z", "--name-only", head, "--", f"{directory}/")
+            if done.returncode:
+                raise Failure("unreadable native source membership")
+            names = [os.fsdecode(name) for name in done.stdout.split(b"\0") if name]
+        elif repo.run_heads == {head}:
+            names = [entry.name for entry in (repo.root / directory).iterdir() if entry.is_file()]
+        else:
+            raise Failure("unreadable native source membership")
+        if any(posixpath.splitext(name)[1].lower() in (
+                ".s", ".c", ".h", ".cc", ".cpp", ".cxx", ".m", ".mm", ".f", ".for", ".syso")
+               for name in names):
+            raise Failure("native entry cannot prove a dead end")
+    for text, code, specs in context["files"].values():
+        if (any(path in ("C", "unsafe") for _, path in specs)
+                or any(not go_in_raw(code, match.start()) for match in re.finditer(
+                    r"(?m)^[ \t]*//(?:export\b|go:(?:linkname|wasmexport)\b)", text))):
+            raise Failure("foreign entry cannot prove a dead end")
+    return frozenset(pruned)
+
+
+def caller_body_tokens(context: dict, home: tuple) -> list:
+    """Positioned body tokens, sharing the literal and balanced-group readers."""
+    a, b = context["declarations"][home]
+    tokens = context["strings"].tokens(context["files"][home[0]][0], a, b)
+    # The final balanced brace group is the body, even after a brace-typed result.
+    words = [token[0] for token in tokens]
+    for index, word in enumerate(words):
+        if word == "{" and go_type_group(words, index)[1] == len(words):
+            return tokens[index + 1:-1]
+    raise Failure("unresolved function body")
+
+
+def caller_literals(context: dict, home: tuple) -> list[tuple[int, int, int]]:
+    """Function literals' signature start, body start and body end, in their enclosing declaration."""
+    tokens = caller_body_tokens(context, home)
+    words, result = [token[0] for token in tokens], []
+    for index, word in enumerate(words):
+        if word != "func" or index + 1 == len(words) or words[index + 1] != "(":
+            continue
+        _, cursor = go_type_group(words, index + 1)
+        while cursor < len(words) and words[cursor] != "{":
+            if words[cursor] in ("(", "["):
+                _, cursor = go_type_group(words, cursor)
+            else:
+                cursor += 1
+        if cursor == len(words):
+            raise Failure("unresolved function literal")
+        _, stop = go_type_group(words, cursor)
+        result.append((tokens[index][1], tokens[cursor][1], tokens[stop - 1][2]))
+    return result
+
+
+def caller_type_identity(context: dict, rel: str, node: tuple) -> tuple:
+    """Resolve a named type's owner; spelling alone never identifies a carrier."""
+    while node[0] in ("*", "array", "slice"):
+        node = node[1]
+    if node[0] != "name" or node[3]:
+        raise Failure("unresolved connection carrier ownership")
+    _, qualifier, name, _ = node
+    directory = posixpath.dirname(rel) or "."
+    if qualifier:
+        path = dict(context["files"][rel][2]).get(qualifier)
+        if path is None:
+            raise Failure("unresolved carrier import")
+        directories = [directory for directory, imported in context["imports"].items() if imported == path]
+        if not directories:
+            return path, name
+        directory = directories[0]
+    matches = [home for home, (a, _) in context["by_dir_decls"].get(directory, {}).items()
+               if home[1] == name and context["files"][home[0]][1].startswith("type", a)]
+    if len(matches) != 1:
+        raise Failure("unresolved connection carrier declaration")
+    return matches[0]
+
+
+def caller_result_type(context: dict, home: tuple) -> tuple | None:
+    """The first result of a bound function, using the same complete type grammar."""
+    a, b = context["declarations"][home]
+    tokens = go_type_tokens(context["files"][home[0]][0][a:b])
+    cursor = 1
+    if tokens[cursor] == "(":
+        _, cursor = go_type_group(tokens, cursor)
+    cursor += 1  # Function name.
+    if tokens[cursor] == "[":
+        _, cursor = go_type_group(tokens, cursor)
+    _, cursor = go_type_group(tokens, cursor)
+    if tokens[cursor] == "{":
+        return None
+    if tokens[cursor] == "(":
+        inner, _ = go_type_group(tokens, cursor)
+        parameters = go_parameters(inner)
+        return go_type_node(parameters[0][1]) if parameters else None
+    end = cursor
+    while end < len(tokens) and tokens[end] != "{":
+        end += 1
+    return go_type_node(tokens[cursor:end])
+
+
+def caller_receiver_start(tokens: list, dot: int) -> int:
+    """A method receiver's balanced primary, including calls, literals and indexes."""
+    cursor = dot - 1
+    if cursor < 0:
+        raise Failure("missing method receiver")
+    pairs = {")": "(", "]": "[", "}": "{"}
+    if tokens[cursor][0] in pairs:
+        stack = [tokens[cursor][0]]
+        cursor -= 1
+        while cursor >= 0 and stack:
+            word = tokens[cursor][0]
+            if word in pairs:
+                stack.append(word)
+            elif word in ("(", "[", "{"):
+                if word != pairs[stack.pop()]:
+                    raise Failure("unbalanced method receiver")
+            cursor -= 1
+        if stack:
+            raise Failure("unbalanced method receiver")
+        cursor += 1
+        if cursor and (re.fullmatch(r"[A-Za-z_]\w*", tokens[cursor - 1][0])
+                       or tokens[cursor - 1][0] in (")", "]")):
+            cursor = caller_receiver_start(tokens, cursor)
+    while cursor >= 2 and tokens[cursor - 1][0] == ".":
+        cursor = caller_receiver_start(tokens, cursor - 1)
+    return cursor
+
+
+def caller_calls(context: dict, home: tuple, start: int, end: int) -> list[dict]:
+    """Calls with exact argument positions; repository targets use actual reference edges.
+
+    Qualified external calls retain their import identity. A value call with unresolved ownership
+    is not silently treated as an external method or a statement-free helper.
+    """
+    text, code, specs = context["files"][home[0]]
+    a, b = context["declarations"][home]
+    tokens = context["strings"].tokens(text, a, b)
+    words = [token[0] for token in tokens]
+    directory = posixpath.dirname(home[0]) or "."
+    parameters, _, receiver = caller_signature(context, home)
+    types = caller_types(context, home[0])
+    plumbing = {name for name, _, node in parameters if types.plumbing(node, home[0])}
+    imports = dict(specs)
+    body = caller_body_tokens(context, home)
+    body_start = body[0][1] if body else b
+    calls = []
+    for index, token in enumerate(tokens[:-1]):
+        word, position, _ = token
+        if (not start <= position < end or position < body_start or words[index + 1] != "("
+                or not re.fullmatch(r"[A-Za-z_]\w*", word)
+                or (index and words[index - 1] == "func") or word in GO_KEYWORDS):
+            continue
+        arguments, stop = caller_arguments(tokens, index + 1, words)
+        qualified = index >= 2 and words[index - 1] == "."
+        begin = caller_receiver_start(tokens, index - 1) if qualified else index
+        recv = token_text(text, tokens[begin:index - 1]) if qualified else ""
+        path = imports.get(recv) if qualified and not caller_name_shadowed(context, home, recv) else None
+        targets = []
+        if path in context["imports"].values():
+            target_directory = next(d for d, imported in context["imports"].items() if imported == path)
+            target = context["by_dir_func"].get(target_directory, {}).get(word)
+            if target is not None:
+                targets = [target]
+        elif not qualified:
+            target = context["by_dir_func"].get(directory, {}).get(word)
+            if target is not None and not caller_name_shadowed(context, home, word):
+                targets = [target]
+        if qualified and path is None and recv not in plumbing:
+            # Private methods are package-scoped. Exported methods require a resolved receiver.
+            candidates = [target for target in context["declarations"]
+                          if target[1].endswith("." + word)
+                          and ((posixpath.dirname(target[0]) or ".") == directory or word[:1].isupper())]
+            if candidates:
+                owner = caller_value_owner(context, home, recv, position)
+                targets = [target for target in candidates if target[1].partition(".")[0] == owner[1]
+                           and (posixpath.dirname(target[0]) or ".") == (posixpath.dirname(owner[0]) or ".")]
+                if owner[0] not in context["files"]:
+                    path = owner[0]
+        edge_offset = tokens[begin][1] if path else (
+            tokens[index - 1][1] if qualified else position)
+        # caller_references is authoritative for the edge's exact source coordinate.
+        for target in targets:
+            references = [(offset, args) for caller, offset, args in caller_path_references(context, target)
+                          if caller == home and args == arguments]
+            if len(references) != 1:
+                raise Failure("unbound repository call edge")
+            edge_offset = references[0][0]
+        calls.append(dict(home=home, offset=edge_offset, member=word, receiver=recv, path=path,
+                          targets=targets, arguments=arguments, start=tokens[begin][1],
+                          end=tokens[stop - 1][2], plumbing=recv in plumbing))
+    return calls
+
+
+def caller_blocks(context: dict, home: tuple, position: int) -> tuple[int, ...]:
+    """Lexical brace owners at a source position, from the shared balanced token reader."""
+    tokens = caller_body_tokens(context, home)
+    words = [token[0] for token in tokens]
+    return tuple(token[1] for index, token in enumerate(tokens) if token[0] == "{"
+                 and token[1] <= position < tokens[go_type_group(words, index)[1] - 1][2])
+
+
+def caller_value_owner(context: dict, home: tuple, expression: str, position: int,
+                       seen: frozenset = frozenset()) -> tuple:
+    """Resolve receiver ownership from signatures and local constructions, not a name-wide field rule."""
+    marker = home, expression
+    if marker in seen or len(seen) > 32:
+        raise Failure("unresolved receiver ownership")
+    seen = seen | {marker}
+    rel = home[0]
+    a, b = context["declarations"][home]
+    text, code, specs = context["files"][rel]
+    expression = expression.strip()
+    # A primary with an index still has the named element's owner.
+    expression = re.sub(r"\[[^\[\]]*\]", "", expression)
+    parameters, _, receiver = caller_signature(context, home)
+    for name, _, node in parameters:
+        if name == expression:
+            forwarded = context.get("source_arguments", {}).get((home, name))
+            if forwarded is not None:
+                caller, actual, offset = forwarded
+                return caller_value_owner(context, caller, actual, offset, seen)
+            return caller_type_identity(context, rel, node)
+    if receiver == expression:
+        return caller_type_identity(context, rel, ("name", "", home[1].partition(".")[0], ()))
+    match = re.fullmatch(r"&?\s*(?:(\w+)\s*\.\s*)?(\w+)\s*\{[\s\S]*\}", expression)
+    if match:
+        return caller_type_identity(context, rel, ("name", match[1] or "", match[2], ()))
+    match = re.match(r"(?:(\w+)\s*\.\s*)?(\w+)\s*\(", expression)
+    if match:
+        qualifier, name = match.groups()
+        directory = posixpath.dirname(rel) or "."
+        if qualifier:
+            path = dict(specs).get(qualifier)
+            if path is None:
+                owner = caller_value_owner(context, home, qualifier, position, seen)
+                if owner[0] not in context["files"]:
+                    return owner
+                raise Failure("unresolved constructor import")
+            directories = [d for d, imported in context["imports"].items() if imported == path]
+            if not directories:
+                return path, ""  # A result of an external API, not a repository carrier.
+            directory = directories[0]
+        target = context["by_dir_func"].get(directory, {}).get(name)
+        if target is not None:
+            node = caller_result_type(context, target)
+            if node is not None:
+                return caller_type_identity(context, target[0], node)
+    if "." in expression:
+        prefix, _, field = expression.rpartition(".")
+        owner = caller_value_owner(context, home, prefix, position, seen)
+        if owner[0] not in context["files"]:
+            return owner
+        definition = caller_types(context, owner[0]).local(owner[1], ())[1]
+        if definition[0] == "struct":
+            fields = [node for member, node in definition[1] if member == field]
+            if len(fields) == 1:
+                return caller_type_identity(context, owner[0], fields[0])
+    if re.fullmatch(r"[A-Za-z_]\w*", expression):
+        # All earlier declarations of this local must agree; a shadow or replacement is not guessed away.
+        declared = re.findall(rf"\bvar\s+{re.escape(expression)}\s+([*\w.]+)(?=\s*(?:[=;\n]))", code[a:position])
+        owners = {caller_type_identity(context, rel, go_type_node(go_type_tokens(kind))) for kind in declared}
+        assignments = list(re.finditer(
+            rf"(?<![\w.]){re.escape(expression)}(?:\s*,\s*\w+)*\s*(?::=|=(?!=))\s*", code[a:position]))
+        scope = caller_blocks(context, home, position)
+        assignments = [assignment for assignment in assignments if
+                       scope[:len(caller_blocks(context, home, a + assignment.start()))] ==
+                       caller_blocks(context, home, a + assignment.start())]
+        declarations = [assignment for assignment in assignments if ":=" in assignment[0]]
+        if declarations:
+            nearest = max(declarations, key=lambda item: (
+                len(caller_blocks(context, home, a + item.start())), item.start()))
+            owners.clear()
+            assignments = [assignment for assignment in assignments if assignment.start() >= nearest.start()]
+        for assignment in assignments:
+            tokens = context["strings"].tokens(text, a + assignment.end(), b)
+            words = [token[0] for token in tokens]
+            stop = 0
+            while stop < len(tokens):
+                if words[stop] in ("(", "[", "{"):
+                    _, stop = go_type_group(words, stop)
+                elif words[stop] in (",", ";", "}"):
+                    break
+                else:
+                    stop += 1
+                if stop < len(tokens) and "\n" in text[tokens[stop - 1][2]:tokens[stop][1]]:
+                    break
+            owners.add(caller_value_owner(context, home, token_text(text, tokens[:stop]), position, seen))
+        if len(owners) == 1:
+            return next(iter(owners))
+        directory = posixpath.dirname(rel) or "."
+        globals_ = [target for target in context["by_dir_vars"].get(directory, ()) if target == expression]
+        if not assignments and globals_:
+            declarations = [(target, start, end) for target, (start, end) in context["by_dir_decls"][directory].items()
+                            if target[1] == expression]
+            if len(declarations) == 1:
+                target, start, end = declarations[0]
+                raw = context["files"][target[0]][0][start:end].partition("=")[2].strip()
+                return caller_value_owner(context, target, raw, end, seen)
+    raise Failure("unresolved receiver ownership")
+
+
 
 def caller_key_references(context: dict, home: tuple, key_parameter: int | None, key: str) -> list:
     """Filter callers of a key-parameterized emitter to those capable of passing this entry's key."""
-    references = caller_references(context, home)
+    references = caller_path_references(context, home)
     if key_parameter is None:
         return references
     matched = []
@@ -6316,6 +6650,523 @@ def caller_ownerless(context: dict, home: tuple, argument: list, seen: frozenset
         arguments is not None and positions[0] < len(arguments)
         and caller_ownerless(context, caller, arguments[positions[0]], seen | {home})
         for caller, _, arguments in references)
+
+
+def caller_span_interval(context: dict, home: tuple, offset: int) -> tuple[str, int, int]:
+    """Derive the assigned span and its lexical interval; a deferred End is not an early end."""
+    tokens = caller_body_tokens(context, home)
+    words = [token[0] for token in tokens]
+    index = next(index for index, token in enumerate(tokens) if token[1] == offset)
+    prefix = index - 2 if index >= 2 and words[index - 1] == "." else index
+    if prefix < 2 or words[prefix - 1] != ":=" or not re.fullmatch(r"[A-Za-z_]\w*", words[prefix - 2]):
+        raise Failure("unbound operation span")
+    span = words[prefix - 2]
+    _, stop = caller_arguments(tokens, index + 1, words)
+    literals = caller_literals(context, home)
+    enclosing = [(a, b) for _, a, b in literals if a <= offset < b]
+    end = min((b for a, b in enclosing), default=context["declarations"][home][1])
+    for cursor in range(stop, len(tokens) - 1):
+        position = tokens[cursor][1]
+        if position >= end:
+            break
+        if (words[cursor] == "End" and words[cursor - 2:cursor] == [span, "."]
+                and words[cursor + 1] == "(" and (cursor < 3 or words[cursor - 3] != "defer")
+                and not any(a <= position < b and not a <= offset < b for _, a, b in literals)):
+            end = tokens[cursor - 2][1]
+            break
+    return span, tokens[stop - 1][2], end
+
+
+def caller_formal_immutable(context: dict, home: tuple, identifier: str) -> None:
+    """A delegated input is never rebound, shadowed, addressed or captured by an escaping closure."""
+    a, b = context["declarations"][home]
+    code = context["files"][home[0]][1]
+    tokens = caller_body_tokens(context, home)
+    start = tokens[0][1] if tokens else b
+    escaped = re.escape(identifier)
+    if re.search(rf"&\s*{escaped}\b|(?<![\w.]){escaped}(?:\s*,\s*\w+)*\s*"
+                 rf"(?::=|=(?!=)|(?:[+*/%&|^\-]|<<|>>|&\^)=|\+\+|--)"
+                 rf"|\b(?:var|const)\s+(?:\(\s*)?{escaped}\b"
+                 rf"|\bfunc\s*\([^)]*\b{escaped}\b", code[start:b]):
+        raise Failure("mutable or shadowed delegated formal")
+    for literal, begin, end in caller_literals(context, home):
+        if not re.search(rf"\b{escaped}\b", code[begin:end]):
+            continue
+        # Only Statement's synchronous literal may capture the operation's connection/span.
+        if re.search(r"\.\s*Statement\s*\(\s*$", code[start:literal]) is None:
+            raise Failure("escaping delegated formal capture")
+
+
+def caller_operation_uses(context: dict, home: tuple, uses: object, nodes: dict,
+                          aliases: dict, allowed: set) -> set[int]:
+    """Exact receiver uses, with graph nodes or call-scoped formal bindings."""
+    if not isinstance(uses, list):
+        raise Failure("missing operation uses")
+    a, b = context["declarations"][home]
+    code = context["files"][home[0]][1]
+    covered = set()
+    for use in uses:
+        if type(use) is int:
+            if len(aliases) != 1:
+                raise Failure("ambiguous operation receiver")
+            identifier, offset = next(iter(aliases)), use
+        elif isinstance(use, dict):
+            identifier, offset = use.get("node"), use.get("offset")
+        else:
+            raise Failure("invalid operation use")
+        node = nodes.get(identifier)
+        value = aliases.get(identifier, node["value"] if node and node["home"] == home else None)
+        if (identifier not in allowed or value is None or type(offset) is not int or not a <= offset < b
+                or (offset != a and re.match(r"[\w.]", code[offset - 1]))):
+            raise Failure("unbound operation receiver")
+        match = re.match(rf"{re.escape(value)}\s*(\.\s*{CALLER_STATEMENT_METHODS}\s*\()", code[offset:b])
+        if match is None or offset + match.start(1) in covered:
+            raise Failure("foreign or repeated operation receiver")
+        covered.add(offset + match.start(1))
+    return covered
+
+
+def caller_statement_free(context: dict, home: tuple, bodies: dict,
+                          seen: frozenset = frozenset(), source: dict | None = None) -> None:
+    """Recompute repository helper closure; no undiscovered SQL or function-value work is harmless."""
+    if home in seen or len(seen) > 64 or not declares(bodies, *home):
+        raise Failure("unbound statement-free helper")
+    if source is not None:
+        parameters, _, _ = caller_signature(context, home)
+        arguments = dict(context.get("source_arguments", {}))
+        for (name, _, _), actual in zip(parameters, source["arguments"]):
+            arguments[home, name] = (source["home"], token_text(context["files"][source["home"][0]][0], actual), source["start"])
+        context = {**context, "source_arguments": arguments}
+    a, b = context["declarations"][home]
+    for call in caller_calls(context, home, a, b):
+        if call["targets"]:
+            for target in call["targets"]:
+                caller_statement_free(context, target, bodies, seen | {home}, call)
+        elif (re.fullmatch(CALLER_STATEMENT_METHODS, call["member"])
+              or (call["path"] and call["path"].startswith(("github.com/jackc/pgx", "database/sql"))
+                  and call["member"].startswith(("Connect", "Open", "New")))):
+            raise Failure("helper contains unaccounted connection work")
+        else:
+            caller_nonrepository_call(context, call, bodies, seen | {home})
+
+
+def caller_nonrepository_call(context: dict, call: dict, bodies: dict, seen: frozenset) -> None:
+    """Check the remaining call's source identity, including a local non-escaping error helper."""
+    if call["path"] or call["plumbing"] or call["member"] in GO_BUILTINS:
+        return
+    home = call["home"]
+    a, b = context["declarations"][home]
+    text, code, specs = context["files"][home[0]]
+    if call["receiver"]:
+        owner = caller_value_owner(context, home, call["receiver"], call["start"])
+        if owner[0] not in context["files"]:
+            return
+        # Promoted methods of an embedded external connection retain that external owner.
+        definition = caller_types(context, owner[0]).local(owner[1], ())[1]
+        if definition[0] == "struct" and any(
+                not field and caller_types(context, owner[0]).owns_connection(
+                    node[1] if node[0] == "*" else node, owner[0])
+                for field, node in definition[1]):
+            return
+        raise Failure("unresolved repository method work")
+    name = re.escape(call["member"])
+    literals = [(literal, begin, end) for literal, begin, end in caller_literals(context, home)
+                if re.search(rf"(?<![\w.]){name}\s*:=\s*$", code[a:literal])]
+    if len(literals) == 1:
+        literal, begin, end = literals[0]
+        for occurrence in re.finditer(rf"(?<![\w.]){name}\b", code[a:b]):
+            position = a + occurrence.start()
+            if position < literal and re.match(r"\s*:=\s*func\b", code[a + occurrence.end():literal + 4]):
+                continue
+            if re.match(r"\s*\(", code[a + occurrence.end():b]) is None:
+                raise Failure("escaping local helper")
+        for nested in caller_calls(context, home, begin, end):
+            if nested["targets"]:
+                for target in nested["targets"]:
+                    caller_statement_free(context, target, bodies, seen, nested)
+            elif re.fullmatch(CALLER_STATEMENT_METHODS, nested["member"]):
+                raise Failure("unaccounted local helper SQL")
+            else:
+                caller_nonrepository_call(context, nested, bodies, seen)
+        return
+    # The second result of these standard-library functions is their cancellation function.
+    aliases = [alias for alias, path in specs if path == "context"]
+    if aliases and re.search(
+            rf"\b\w+\s*,\s*{name}\s*(?::=|=(?!=))\s*"
+            rf"(?:{'|'.join(map(re.escape, aliases))})\s*\.\s*With(?:Cancel|Deadline|Timeout)\s*\(", code[a:b]):
+        assignments = list(re.finditer(rf"(?<![\w.]){name}\s*(?::=|=(?!=))", code[a:b]))
+        if len(assignments) != 1 or re.search(rf"&\s*{name}\b", code[a:b]):
+            raise Failure("mutable cancellation function")
+        return
+    directory = posixpath.dirname(home[0]) or "."
+    if any(target[1] == call["member"] and context["files"][target[0]][1].startswith("type", start)
+           for target, (start, _) in context["by_dir_decls"].get(directory, {}).items()):
+        return  # A type conversion, not a hidden function invocation.
+    raise Failure("unresolved function-value work")
+
+
+def caller_operation_work(context: dict, operation: dict, nodes: dict, bodies: dict) -> dict[tuple, set]:
+    """Validate the exact timed call tree, without imposing one origin on a shared callee's other calls."""
+    home = operation["file"], operation["name"]
+    connection = nodes[operation["connection"]]
+    allowed = set()
+
+    def ancestors(identifier):
+        if identifier not in allowed:
+            allowed.add(identifier)
+            for dependency in nodes[identifier]["inputs"]:
+                ancestors(dependency)
+    ancestors(connection["id"])
+    covered = defaultdict(set)
+    span, start, end = caller_span_interval(context, home, operation["offset"])
+    work = 0
+
+    def scope(current, account, aliases, span_value, begin, finish, parents):
+        nonlocal work
+        direct = caller_operation_uses(context, current, account.get("uses", []), nodes, aliases, allowed)
+        covered[current].update(direct)
+        work += len(direct)
+        delegates = account.get("delegates", [])
+        if not isinstance(delegates, list):
+            raise Failure("invalid operation delegates")
+        calls = caller_calls(context, current, begin, finish)
+        literals = caller_literals(context, current)
+        # A registered cleanup is a later operation; its body cannot borrow this interval.
+        delayed = [(a, b) for literal, a, b in literals
+                   if re.search(r"\.\s*Cleanup\s*\(\s*$", context["files"][current[0]][1][:literal])]
+        calls = [call for call in calls if not any(a <= call["start"] < b for a, b in delayed)]
+        used_edges, span_arguments, connection_arguments = set(), set(), set()
+        for delegate in delegates:
+            target = delegate.get("file"), delegate.get("name")
+            offset = delegate.get("offset")
+            if (target in parents or target not in context["declarations"]
+                    or not selector_evidence(delegate.get("evidence"), bodies, target)):
+                raise Failure("unbound operation delegate")
+            if any(arguments is None for _, _, arguments in caller_path_references(context, target)):
+                raise Failure("unresolved delegate function value")
+            edges = [call for call in calls if call["offset"] == offset and call["targets"] == [target]]
+            if len(edges) != 1 or offset in used_edges:
+                raise Failure("wrong operation delegate edge")
+            edge = edges[0]
+            used_edges.add(offset)
+            parsed, _, receiver = caller_signature(context, target)
+            if receiver:
+                raise Failure("delegated method requires an explicit value path")
+            names = [name for name, _, _ in parsed]
+            target_aliases, bound_parameters = {}, set()
+            bindings = delegate.get("bindings")
+            if not isinstance(bindings, list) or not bindings:
+                raise Failure("missing delegate argument flow")
+            for binding in bindings:
+                parameter, identifier = binding.get("parameter"), binding.get("input")
+                node = nodes.get(identifier)
+                if parameter not in names or parameter in bound_parameters or identifier not in allowed or node is None:
+                    raise Failure("unbound delegate connection argument")
+                position = names.index(parameter)
+                value = aliases.get(identifier, node["value"] if node["home"] == current else None)
+                arguments = edge["arguments"]
+                if value is None or position >= len(arguments) or token_text(
+                        context["files"][current[0]][0], arguments[position]) != value:
+                    raise Failure("foreign delegate connection argument")
+                caller_formal_immutable(context, target, parameter)
+                bound_parameters.add(parameter)
+                target_aliases[identifier] = parameter
+                connection_arguments.update(token[1] for token in arguments[position])
+            span_parameter = delegate.get("span")
+            target_span = None
+            if span_parameter is not None:
+                if span_parameter not in names or span_parameter in bound_parameters:
+                    raise Failure("invalid delegated span formal")
+                position = names.index(span_parameter)
+                if position >= len(edge["arguments"]):
+                    raise Failure("missing delegated span")
+                actual = token_text(context["files"][current[0]][0], edge["arguments"][position])
+                if actual not in (span_value, "nil"):
+                    raise Failure("substituted delegated span")
+                caller_formal_immutable(context, target, span_parameter)
+                span_arguments.update(token[1] for token in edge["arguments"][position])
+                target_span = span_parameter
+            needed = caller_connection_inputs(context, target) - ({span_parameter} if span_parameter else set())
+            if not needed <= bound_parameters:
+                raise Failure("incomplete delegate connection inputs")
+            ta, tb = context["declarations"][target]
+            body_tokens = caller_body_tokens(context, target)
+            scope(target, delegate, target_aliases, target_span,
+                  body_tokens[0][1] if body_tokens else tb, tb, parents | {target})
+        for call in calls:
+            if call["offset"] in used_edges:
+                continue
+            # The recorder consumes its synchronous Statement literal, not a foreign callback.
+            if call["receiver"] == span_value and call["member"] in ("End", "Statement"):
+                if call["member"] == "Statement" and not all(
+                        argument and argument[0][0] == "func" for argument in call["arguments"]):
+                    raise Failure("unknown statement callback")
+                continue
+            if call["targets"]:
+                for target in call["targets"]:
+                    caller_statement_free(context, target, bodies, source=call)
+            elif re.fullmatch(CALLER_STATEMENT_METHODS, call["member"]):
+                if not any(call["start"] <= offset < call["end"] for offset in direct):
+                    raise Failure("uncovered operation statement")
+            elif (call["path"] and call["path"].startswith(("github.com/jackc/pgx", "database/sql"))
+                  and call["member"].startswith(("Connect", "Open", "New"))):
+                if not any(node["home"] == current and node["id"] in allowed
+                           and node["offset"] <= call["start"] < node["offset"] + len(node["expression"])
+                           for node in nodes.values()):
+                    raise Failure("unbound delegated acquisition")
+            else:
+                caller_nonrepository_call(context, call, bodies, frozenset(parents))
+        if span_value is not None:
+            code = context["files"][current[0]][1]
+            for match in re.finditer(rf"(?<![\w.]){re.escape(span_value)}\b", code[begin:finish]):
+                position = begin + match.start()
+                if (position not in span_arguments and re.match(
+                        r"\s*\.\s*(?:Statement|End)\s*\(", code[begin + match.end():finish]) is None):
+                    raise Failure("unbound operation span use")
+        if current != home:
+            a, b = context["declarations"][current]
+            code = context["files"][current[0]][1]
+            actual = {a + match.start() for match in re.finditer(
+                rf"\.\s*{CALLER_STATEMENT_METHODS}\s*\(", code[a:b])}
+            if actual != direct:
+                raise Failure("incomplete delegated statement coverage")
+            # Connection-valued formals may only be receivers, graph construction inputs or bound delegates.
+            for identifier, value in aliases.items():
+                parameter = next(node for name, _, node in caller_signature(context, current)[0] if name == value)
+                if parameter[0] != "*":
+                    continue
+                body_tokens = caller_body_tokens(context, current)
+                for index, token in enumerate(body_tokens):
+                    if token[0] != value or (index and body_tokens[index - 1][0] == "."):
+                        continue
+                    if (token[1] in connection_arguments or (index + 1 < len(body_tokens)
+                            and body_tokens[index + 1][0] in (".", "!"))
+                            or any(node["home"] == current and node.get("role") != "parameter"
+                                   and node["offset"] <= token[1] < node["offset"] + len(node["expression"])
+                                   for node in nodes.values())):
+                        continue
+                    raise Failure("escaping delegated connection formal")
+
+    scope(home, operation, {connection["id"]: connection["value"]}, span, start, end, {home})
+    if not work:
+        raise Failure("operation has no covered work")
+    return covered
+
+
+def caller_carriers(context: dict, certificate: dict, nodes: dict, bodies: dict) -> set[tuple]:
+    """Bind non-exposed carrier types and their values using the existing connection graph."""
+    accounts = certificate.get("carriers", [])
+    if not isinstance(accounts, list):
+        raise Failure("invalid carrier accounts")
+    established = set()
+    if not accounts:
+        return established
+    argument_positions = set()
+
+    def bound_argument(caller, target, offset, parameter):
+        parameters, _, _ = caller_signature(context, target)
+        names = [name for name, _, _ in parameters]
+        actual = [arguments for source, position, arguments in caller_path_references(context, target)
+                  if source == caller and position == offset and arguments is not None]
+        if parameter not in names or len(actual) != 1 or names.index(parameter) >= len(actual[0]):
+            raise Failure("unbound carrier argument use")
+        argument_positions.update((caller, token[1]) for token in actual[0][names.index(parameter)])
+
+    for node in nodes.values():
+        if node.get("role") == "parameter":
+            _, _, receiver = caller_signature(context, node["home"])
+            if node["value"] == receiver:
+                continue
+            for binding in node.get("bindings", []):
+                bound_argument((binding["file"], binding["name"]), node["home"], binding["offset"], node["value"])
+
+    def delegate_arguments(caller, account):
+        for delegate in account.get("delegates", []):
+            target = delegate["file"], delegate["name"]
+            for binding in delegate.get("bindings", []):
+                bound_argument(caller, target, delegate["offset"], binding["parameter"])
+            delegate_arguments(target, delegate)
+    for operation in certificate.get("operations", []):
+        delegate_arguments((operation["file"], operation["name"]), operation)
+    for account in accounts:
+        home = account.get("file"), account.get("name")
+        if (home in established or home not in context["declarations"]
+                or not selector_evidence(account.get("evidence"), bodies, home)):
+            raise Failure("unbound private carrier type")
+        definition = caller_types(context, home[0]).local(home[1], ())[1]
+        if definition[0] != "struct":
+            raise Failure("connection carrier is not a structure")
+        constructors = account.get("constructors")
+        values = {identifier: node for identifier, node in nodes.items()
+                  if node.get("carrier") == {"file": home[0], "name": home[1]}}
+        if (not isinstance(constructors, list) or not constructors or not values
+                or len(set(constructors)) != len(constructors) or not set(constructors) <= values.keys()):
+            raise Failure("unbound carrier construction alternatives")
+        construction_nodes = [nodes[identifier] for identifier in constructors]
+        for node in construction_nodes:
+            expression = node["expression"]
+            tokens = context["strings"].tokens(expression)
+            words = [token[0] for token in tokens]
+            brace = words.index("{") if "{" in words else -1
+            if (node["value"] != "return" or brace < 1
+                    or caller_type_identity(context, node["file"], go_type_node(
+                        words[int(words[0] == "&"):brace])) != home):
+                raise Failure("foreign carrier constructor")
+            fields, stop = go_type_group(words, brace)
+            members = [part for part in go_type_split(fields) if part]
+            if (not members or any(len(part) < 3 or part[1] != ":" for part in members)
+                    or any(part[0] not in {name or (kind[1] if kind[0] == "*" else kind)[2]
+                                          for name, kind in definition[1]} for part in members)):
+                raise Failure("keyless or unknown carrier construction")
+        # Every type occurrence is a bound signature or one of these exact returned constructions.
+        directory = posixpath.dirname(home[0]) or "."
+        for rel, (text, code, specs) in context["files"].items():
+            own = ((posixpath.dirname(rel) or ".") == directory
+                   and go_package(code) == go_package(context["files"][home[0]][1]))
+            aliases = [alias for alias, path in specs if path == context["imports"][directory]
+                       and alias not in ("_", ".")]
+            if not own and (not home[1][:1].isupper() or not aliases):
+                continue
+            pattern = (rf"(?<![\w.]){re.escape(home[1])}\b" if own else
+                       rf"\b(?:{'|'.join(map(re.escape, aliases))})\s*\.\s*{re.escape(home[1])}\b")
+            for match in re.finditer(pattern, code):
+                if rel == home[0] and context["declarations"][home][0] <= match.start() < context["declarations"][home][1]:
+                    continue
+                if any(node["file"] == rel and node["offset"] <= match.start()
+                       < node["offset"] + len(node["expression"]) for node in construction_nodes):
+                    continue
+                owners = [(target, a, b) for target, (a, b) in context["by_file"][rel].items()
+                          if a <= match.start() < b]
+                if len(owners) != 1:
+                    raise Failure("unowned carrier occurrence")
+                target, a, b = owners[0]
+                if not declares(bodies, *target):
+                    raise Failure("unbound carrier occurrence")
+                if not code.startswith(("func", "var"), a):
+                    raise Failure("carrier type alias or aggregate escape")
+                if code.startswith("var", a):
+                    once = [node for node in values.values() if node["home"] == target and node.get("role") == "once"]
+                    if not once:
+                        raise Failure("global carrier escape")
+                    literal_start = code.find("func", a, b)
+                    body_start = code.find("{", literal_start, b)
+                    if not literal_start < match.start() < body_start:
+                        raise Failure("non-signature carrier occurrence")
+                    continue
+                body = caller_body_tokens(context, target)
+                body_start = body[0][1] if body else b
+                if match.start() >= body_start:
+                    raise Failure("unaccounted carrier construction, conversion or local")
+                parameters, _, receiver = caller_signature(context, target)
+                is_method = target[1].startswith(home[1] + ".")
+                if is_method:
+                    continue
+                # Only a graph-bound factory may return the carrier. No arbitrary input or exported signature.
+                if (any(home[1] in spelling for _, spelling, _ in parameters)
+                        or not any(node["home"] == target and node["value"] == "return" for node in values.values())
+                        or (not home[1][:1].isupper() and target[1][:1].isupper())):
+                    raise Failure("carrier signature exposure")
+        # Every carrier-valued local stays in graph expressions, field reads, or calls of its own methods.
+        for node in values.values():
+            if (node["value"] == "return" or not re.fullmatch(r"[A-Za-z_]\w*", node["value"])
+                    or node.get("role") == "once"):
+                continue
+            a, b = context["declarations"][node["home"]]
+            code = context["files"][node["file"]][1]
+            body = caller_body_tokens(context, node["home"])
+            start = body[0][1] if body else b
+            value = re.escape(node["value"])
+            if re.search(rf"&\s*{value}\b|(?<![\w.]){value}(?:\s*,\s*\w+)*\s*=(?!=)", code[start:b]):
+                raise Failure("mutable or escaping connection carrier")
+            for occurrence in re.finditer(rf"(?<![\w.]){value}\b", code[start:b]):
+                position = start + occurrence.start()
+                after = code[start + occurrence.end():b]
+                field = re.match(r"\s*\.\s*([A-Za-z_]\w*)", after)
+                if field is not None:
+                    member_names = {member or (kind[1] if kind[0] == "*" else kind)[2]
+                                    for member, kind in definition[1]}
+                    tail = after[field.end():]
+                    if (field[1] not in member_names or re.match(r"\s*(?:\.|[!=]=\s*nil\b)", tail)
+                            or (node["home"], position) in argument_positions):
+                        continue
+                    raise Failure("escaping carrier connection field")
+                if any(item["home"] == node["home"] and item.get("role") != "parameter"
+                       and (item["offset"] <= position < item["offset"] + len(item["expression"])
+                            or (item["value"] == node["value"] and re.match(
+                                r"(?:\s*,\s*\w+)*\s*(?::=|=(?!=))\s*$",
+                                code[start + occurrence.end():item["offset"]]) is not None))
+                       for item in nodes.values()):
+                    continue
+                raise Failure("unaccounted carrier alias, capture or escape")
+        established.add(home)
+    if any(node.get("carrier") and (node["carrier"].get("file"), node["carrier"].get("name")) not in established
+           for node in nodes.values()):
+        raise Failure("unaccounted connection carrier type")
+    return established
+
+
+def caller_closed_cleanup(context: dict, operations: list, nodes: dict, marker: str) -> bool:
+    """Derive capture identity; separate acquisition nodes prove origin, not physical session identity."""
+    classifications = set()
+    for drop in (operation for operation in operations if operation["kind"] == "drop"):
+        home = drop["file"], drop["name"]
+        creates = [operation for operation in operations
+                   if operation["kind"] == "create" and (operation["file"], operation["name"]) == home]
+        if not creates:
+            continue  # Drop-only proof still has its own operation and connection evidence.
+        if len(creates) != 1:
+            return False
+        create = creates[0]
+        text, code, _ = context["files"][home[0]]
+        literals = [(literal, a, b) for literal, a, b in caller_literals(context, home)
+                    if a <= drop["offset"] < b and re.search(r"\.\s*Cleanup\s*\(\s*$", code[:literal])]
+        if len(literals) != 1:
+            return False
+        registration, begin, finish = literals[0]
+        if not create["offset"] < registration:
+            return False
+        if create["connection"] == drop["connection"]:
+            classifications.add("same-connection")
+            continue
+        def acquisition(operation):
+            pending, found, seen = [operation["connection"]], [], set()
+            while pending:
+                identifier = pending.pop()
+                if identifier in seen:
+                    continue
+                seen.add(identifier)
+                node = nodes[identifier]
+                if (node["home"] == home and node["value"] != "return"
+                        and re.match(r"(?:\w+\.)?\w+\s*\(", node["expression"])):
+                    found.append(node)
+                else:
+                    pending.extend(node["inputs"])
+            return found[0] if len(found) == 1 else None
+        first, cleanup = acquisition(create), acquisition(drop)
+        if (first is None or cleanup is None or first["id"] == cleanup["id"]
+                or not first["offset"] < registration < begin <= cleanup["offset"] < finish):
+            return False
+        # The calls must bind the same source values, not two pools that happen to share a variable root.
+        local_inputs = lambda node: {identifier for identifier in node["inputs"]
+                                     if nodes[identifier]["home"] == home}
+        if (local_inputs(first) != local_inputs(cleanup) or not local_inputs(first)
+                or re.match(r"[\w.]+", first["expression"])[0] != re.match(r"[\w.]+", cleanup["expression"])[0]):
+            return False
+        arguments = context["strings"].tokens(cleanup["expression"])
+        words = [token[0] for token in arguments]
+        opened = words.index("(")
+        supplied, _ = caller_arguments(arguments, opened, words)
+        captures = {argument[0][0] for argument in supplied if argument and re.fullmatch(r"[A-Za-z_]\w*", argument[0][0])
+                    and argument[0][0] not in ("nil", "true", "false")}
+        for capture in captures:
+            escaped = re.escape(capture)
+            if re.search(rf"&\s*{escaped}\b|(?<![\w.]){escaped}(?:\s*,\s*\w+)*\s*"
+                         rf"(?::=|=(?!=)|(?:[+*/%&|^\-]|<<|>>|&\^)=|\+\+|--)"
+                         rf"|\bvar\s+{escaped}\b|\bfunc\s*\([^)]*\b{escaped}\b",
+                         code[registration:context["declarations"][home][1]]):
+                return False
+        classifications.add("reacquired-same-origin")
+    return len(classifications) <= 1 and marker == next(iter(classifications), "same-connection")
 
 
 def caller_closed_connections(context: dict, certificate: dict, bodies: dict, entry: dict,
@@ -6356,6 +7207,15 @@ def caller_closed_connections(context: dict, certificate: dict, bodies: dict, en
                                      rf"(?:\s*,\s*[A-Za-z_]\w*)*\s*(?::=|=(?!=))\s*$", before) is not None
             if not assigned:
                 raise Failure("unbound closed connection alias")
+        at = node.get("at")
+        if at is not None:
+            caller = at.get("file"), at.get("name")
+            edge = caller, at.get("offset")
+            if (home in context.get("closed_reverse", ()) or caller not in context["declarations"]
+                    or not selector_evidence([{"file": caller[0], "name": caller[1]}], bodies)
+                    or not any((source, position) == edge and arguments is not None
+                               for source, position, arguments in caller_path_references(context, home))):
+                raise Failure("unbound or reverse-closure forward coordinate")
         node = {**node, "home": home}
         nodes[identifier] = node
     visiting, established = set(), set()
@@ -6400,6 +7260,10 @@ def caller_closed_connections(context: dict, certificate: dict, bodies: dict, en
                 raise Failure("missing actual connection arguments")
             actual = {(caller, offset): arguments for caller, offset, arguments in caller_key_references(
                 context, home, key_parameters.get(home), entry["key"])}
+            if node.get("at") is not None:
+                at = node["at"]
+                selected = ((at["file"], at["name"]), at["offset"])
+                actual = {edge: arguments for edge, arguments in actual.items() if edge == selected}
             reviewed = set()
             for binding in bindings:
                 caller = binding.get("file"), binding.get("name")
@@ -6425,6 +7289,8 @@ def caller_closed_connections(context: dict, certificate: dict, bodies: dict, en
                 raise Failure("connection has no variable origin")
             for dependency in dependencies:
                 source = nodes[dependency]
+                if source["home"] == home and source.get("at") != node.get("at"):
+                    raise Failure("mixed forward-call connection scopes")
                 if source["home"] == home:
                     if source["value"] == "return" and role == "once":
                         if not re.search(rf"\breturn\s+{re.escape(source['expression'])}", expression):
@@ -6435,8 +7301,9 @@ def caller_closed_connections(context: dict, certificate: dict, bodies: dict, en
                 elif role in ("call", "connection", "derive", "capture") and (
                         source["value"] == "return" or source.get("role") == "once"):
                     if not any(caller == home and node["offset"] <= offset < node["offset"] + len(expression)
-                               and arguments is not None
-                               for caller, offset, arguments in caller_references(context, source["home"])):
+                               and arguments is not None and (source.get("at") is None or source["at"] == {
+                                   "file": caller[0], "name": caller[1], "offset": offset})
+                               for caller, offset, arguments in caller_path_references(context, source["home"])):
                         raise Failure("connection result is not the bound factory call")
                 else:
                     raise Failure("unresolved cross-declaration connection edge")
@@ -6471,12 +7338,28 @@ def caller_closed_connections(context: dict, certificate: dict, bodies: dict, en
             raise Failure("unknown closed connection role")
         visiting.remove(identifier)
         established.add(identifier)
+    for node in nodes.values():
+        if node.get("at") is None:
+            continue
+        group = {identifier for identifier, item in nodes.items()
+                 if item["home"] == node["home"] and item.get("at") == node["at"]}
+        returns = {identifier for identifier in group if nodes[identifier]["value"] == "return"}
+        consumed = {identifier for item in nodes.values() if item["home"] != node["home"]
+                    for identifier in item["inputs"] if identifier in returns}
+        reachable, pending = set(), list(consumed)
+        while pending:
+            identifier = pending.pop()
+            if identifier not in reachable and identifier in group:
+                reachable.add(identifier)
+                pending.extend(nodes[identifier]["inputs"])
+        if reachable != group:
+            raise Failure("unused forward-call connection coordinate")
 
     for identifier in nodes:
         establish(identifier)
     # Account for every assignment to each connection-bearing local, including writes after acquisition.
     for node in nodes.values():
-        if node["value"] in ("return", node["expression"]) or not re.fullmatch(r"[A-Za-z_]\w*", node["value"]):
+        if node["value"] == "return" or not re.fullmatch(r"[A-Za-z_]\w*", node["value"]):
             continue
         a, b = context["declarations"][node["home"]]
         code = context["files"][node["file"]][1]
@@ -6490,30 +7373,60 @@ def caller_closed_connections(context: dict, certificate: dict, bodies: dict, en
                    and item.get("role") != "parameter"}
         if any(a + match.end() not in covered for match in assignments):
             raise Failure("unaccounted closed connection write")
+    carriers = caller_carriers(context, certificate, nodes, bodies)
     fields = certificate.get("fields", [])
     if not isinstance(fields, list):
         raise Failure("missing connection carrier field accounts")
-    used_fields = {node["value"].split(".")[-1] for node in nodes.values()
-                   if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", node["value"])}
-    if {field.get("field") for field in fields} != used_fields or len(fields) != len(used_fields):
+    used_fields = set()
+    for node in nodes.values():
+        if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", node["value"]):
+            prefix, _, name = node["value"].rpartition(".")
+            used_fields.add((caller_value_owner(context, node["home"], prefix, node["offset"]), name))
+    for home in carriers:
+        definition = caller_types(context, home[0]).local(home[1], ())[1]
+        used_fields.update((home, member or (kind[1] if kind[0] == "*" else kind)[2])
+                           for member, kind in definition[1])
+    if {((field.get("file"), field.get("name")), field.get("field")) for field in fields} != used_fields or len(fields) != len(used_fields):
         raise Failure("unbound connection carrier fields")
     for field in fields:
         home = field.get("file"), field.get("name")
         name = field["field"]
-        if (not re.fullmatch(r"[a-z_]\w*", name) or not selector_evidence(field.get("evidence"), bodies, home)
-                or home not in context["declarations"] or not isinstance(field.get("initializers"), list)):
+        if (not re.fullmatch(r"[A-Za-z_]\w*", name) or not selector_evidence(field.get("evidence"), bodies, home)
+                or home not in context["declarations"] or not isinstance(field.get("initializers"), list)
+                or (name[:1].isupper() and (home not in carriers or home[1][:1].isupper()))):
             raise Failure("unproved connection carrier type")
-        a, b = context["declarations"][home]
-        code = context["files"][home[0]][1]
-        if not code.startswith("type", a) or not re.search(rf"\b{re.escape(name)}\s+", code[a:b]):
+        definition = caller_types(context, home[0]).local(home[1], ())[1]
+        members = {member or (kind[1] if kind[0] == "*" else kind)[2] for member, kind in definition[1]}
+        if definition[0] != "struct" or name not in members:
             raise Failure("missing actual connection field declaration")
         initializers = [nodes[identifier] for identifier in field["initializers"]]
-        for rel, (_, code, _) in context["files"].items():
+        directory = posixpath.dirname(home[0]) or "."
+        for rel, (text, code, _) in context["files"].items():
+            if (posixpath.dirname(rel) or ".") != directory:
+                continue  # Private field, or non-exposed private type, not a name-wide exemption.
             for start, end in go_field_writes(name, code):
-                if not any(node["file"] == rel and node["offset"] <= start
-                           and end <= node["offset"] + len(node["expression"])
-                           and node["value"] == "return" for node in initializers):
-                    raise Failure("mutable or escaping connection carrier")
+                if any(node["file"] == rel and node["offset"] <= start
+                       and end <= node["offset"] + len(node["expression"])
+                       and node["value"] == "return" for node in initializers):
+                    continue
+                # Ignore a construction of a source-resolved other type, never an unknown owner.
+                prefix = code[:start + int(code[start:start + 1] == "{")]
+                enclosing = list(re.finditer(r"([A-Za-z_]\w*(?:\.\w+)?)\s*\{[^{}]*$", prefix))
+                if code[start:start + 1] in ("{", ",") and enclosing:
+                    owner = caller_type_identity(context, rel, go_type_node(go_type_tokens(enclosing[-1][1])))
+                    if owner != home:
+                        continue
+                targets = [target for target, (a, b) in context["by_file"][rel].items() if a <= start < b]
+                if len(targets) == 1 and code[start:start + 1] == ".":
+                    tokens = context["strings"].tokens(text, context["declarations"][targets[0]][0], start)
+                    receiver_start = caller_receiver_start([*tokens, (".", start, start + 1)], len(tokens))
+                    try:
+                        owner = caller_value_owner(context, targets[0], token_text(text, tokens[receiver_start:]), start)
+                    except Failure:
+                        raise Failure("mutable or escaping connection carrier") from None
+                    if owner != home:
+                        continue
+                raise Failure("mutable or escaping connection carrier")
     pools = certificate.get("pools")
     if not isinstance(pools, list):
         raise Failure("missing closed pool lifetime accounts")
@@ -6539,7 +7452,7 @@ def caller_closed_connections(context: dict, certificate: dict, bodies: dict, en
                 or len(re.findall(r"\breturn\b", go_code(node["expression"]))) != len(returns)):
             raise Failure("incomplete OnceValues construction alternatives")
         # The function value must remain private and every use must invoke this exact immutable closure.
-        for caller, offset, arguments in caller_references(context, node["home"]):
+        for caller, offset, arguments in caller_path_references(context, node["home"]):
             if caller == node["home"] and offset < node["offset"]:
                 continue  # Its own declaration identifier.
             if arguments != [] or not declares(bodies, *caller):
@@ -6561,6 +7474,18 @@ def caller_closed_holds(binding: dict, entry: dict, bodies: dict, contexts: list
         sites = caller_matching_sites(context, entry["key"], entry["kinds"])
         expected_sites = {(home, offset, kind) for home, _, offset, _, kinds in sites
                           for kind in kinds.intersection(entry["kinds"])}
+        pruned = caller_dead_ends(context, certificate, bodies, {home for home, _, _ in expected_sites})
+        context = {**context, "pruned": pruned}
+        reverse, pending = set(), [home for home, _, _ in expected_sites]
+        wrapper_homes = {(wrapper.get("file"), wrapper.get("name")) for wrapper in certificate["wrappers"]}
+        while pending:
+            home = pending.pop()
+            if home in reverse:
+                continue
+            reverse.add(home)
+            if home not in wrapper_homes:
+                pending.extend(caller for caller, _, _ in caller_path_references(context, home))
+        context["closed_reverse"] = frozenset(reverse)
         key_parameters: dict[tuple, int] = {}
         for home, operation, _, arguments, _ in sites:
             position = caller_key_parameter(context, home, arguments[2]) if operation == "Start" else None
@@ -6617,25 +7542,13 @@ def caller_closed_holds(binding: dict, entry: dict, bodies: dict, contexts: list
             if operation["ownerless"] and not caller_ownerless(
                     context, home, site[3][0], key_parameter=key_parameters.get(home), key=entry["key"]):
                 return False
-            # Exact statement receiver accounts prevent a URL string from standing in for the actual pool.
-            uses = operation.get("uses")
-            if not isinstance(uses, list) or not uses:
-                return False
-            _, code, _ = context["files"][home[0]]
-            a, b = context["declarations"][home]
-            for offset in uses:
-                if (type(offset) is not int or not a <= offset < b
-                        or (offset != a and re.match(r"[\w.]", code[offset - 1]))):
-                    return False
-                match = re.match(
-                    rf"{re.escape(connection['value'])}\s*(\.\s*{CALLER_STATEMENT_METHODS}\s*\()",
-                    code[offset:b])
-                if match is None:
-                    return False
-                covered_dot_offsets[home].add(offset + match.start(1))
+            for carried_home, offsets in caller_operation_work(context, operation, nodes, bodies).items():
+                covered_dot_offsets[carried_home].update(offsets)
         if reviewed != expected_sites:
             return False
-        pending, closure, reached = [home for home, _, _ in expected_sites], set(), set()
+        if not caller_closed_cleanup(context, operations, nodes, binding["proof"]["cleanup"].get("captured")):
+            return False
+        pending, closure, reached, encountered = [home for home, _, _ in expected_sites], set(), set(), set()
         while pending:
             home = pending.pop()
             if home in closure:
@@ -6646,6 +7559,7 @@ def caller_closed_holds(binding: dict, entry: dict, bodies: dict, contexts: list
             if home in wrappers:
                 reached.add(home)
                 continue
+            encountered.update(caller for caller, _, _ in caller_references(context, home) if caller in pruned)
             references = caller_key_references(context, home, key_parameters.get(home), entry["key"])
             if not references:
                 return False
@@ -6653,18 +7567,18 @@ def caller_closed_holds(binding: dict, entry: dict, bodies: dict, contexts: list
                 if arguments is None:
                     return False
                 pending.append(caller)
-        if reached != wrappers:
+        if reached != wrappers or encountered != set(pruned):
             return False
         evidence = {(item["file"], item["name"]) for item in binding["proof"]["competing"]["evidence"]}
-        if not closure <= evidence:
+        if not closure | encountered <= evidence:
             return False
         # Every actual statement receiver in an emitter is covered, not just the first convenient use.
-        for home in {home for home, _, _ in expected_sites}:
+        for home in {home for home, _, _ in expected_sites} | set(covered_dot_offsets):
             a, b = context["declarations"][home]
             code = context["files"][home[0]][1]
             actual = {a + match.start() for match in re.finditer(
                 rf"\.\s*{CALLER_STATEMENT_METHODS}\s*\(", code[a:b])}
-            if not actual or actual != covered_dot_offsets[home]:
+            if actual != covered_dot_offsets[home]:
                 return False
     return True
 
@@ -6811,7 +7725,7 @@ def caller_variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> 
                for field in ("package", "exec_row", "pid", "test", "db")):
             return False
         if (proof["pool"].get("origin") != "variable" or proof["aliases"].get("mutable_escape") != "none"
-                or proof["cleanup"].get("captured") != "same-connection"
+                or (entry.get("mode") != "closed-wrapper" and proof["cleanup"].get("captured") != "same-connection")
                 or proof["competing"].get("complete") is not True):
             return False
         if entry.get("mode") == "closed-wrapper":
