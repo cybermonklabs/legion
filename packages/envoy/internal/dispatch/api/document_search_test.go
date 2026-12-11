@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -68,10 +69,16 @@ func (s documentSearchStatement) oracleArgs() []any {
 	return s.arguments
 }
 
-// documentSearchSeen binds the credential and snippet-origin arguments that follow each search
-// statement's own parameters. These reads prove no author and request no display trees.
+// documentSearchSeen is the acting credential, the caller's viewer and the snippet-origin flag and
+// cut every statement of this build binds after its own parameters (refs.VisibilityArg,
+// access.VisibilityArgument, appendSearchOrigins): these reads act for a credential that proves no
+// author, which is what a read of a corpus holding no author-private node answers for anyone, for
+// the server's viewer, which sees every project, and request no display trees. Search's own two
+// statements take them from searchQueryArguments; the related-item check's four are bound by hand
+// here, as the check binds them.
 func documentSearchSeen() []any {
-	return appendSearchOrigins(context.Background(), []any{refs.VisibilityArg(model.Actor{})}, false)
+	return appendSearchOrigins(context.Background(),
+		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}, false)
 }
 
 // documentSearchFixture is the corpus of R1's plan and equality tests: one project whose
@@ -188,7 +195,7 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the parameters main's text knows; this subject names no issue and no filter, so
 	// both sides of each comparison read the same rows.
-	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit}
+	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	searchArguments := searchQueryArguments(context.Background(), subject)
 	searchMeaningArguments := searchMeaningQueryArguments(context.Background(), subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments()
@@ -211,10 +218,11 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 			// Main's own meaning statement at 497581c7, written out whole (search_oracle_test.go):
 			// the older main's meaning arms read the whole-text rows this release deletes, for the
 			// reason document_search_oracle_test.go gives. It binds the eighteen ranking, filter
-			// and credential parameters, without the snippet-origin flag and cut.
+			// and credential parameters the statement does, without the viewer and the
+			// snippet-origin flag and cut, rather than main's eight.
 			oracle:          mainAt4975SearchQueryMeaningScoped,
 			arguments:       searchMeaningArguments,
-			oracleArguments: searchArgumentsWithoutOrigins(searchMeaningArguments),
+			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(searchMeaningArguments)),
 			holds:           documents,
 		},
 		{
@@ -230,7 +238,7 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 			statement:       relatedMeaningScopedQuery,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
 			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
-			oracleArguments: searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen())),
+			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen()))),
 			holds:           documents,
 		},
 		{

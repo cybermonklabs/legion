@@ -80,7 +80,8 @@ const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
        null::text, null::text[]`
 
 // searchArgumentsWithoutOrigins removes the two trailing snippet-origin arguments for frozen
-// statements that predate those inputs. The ranking, filters and credential stay unchanged.
+// statements that predate those inputs. The ranking, filters, credential and viewer stay
+// unchanged; withoutViewer then removes the viewer for a statement that predates it too.
 func searchArgumentsWithoutOrigins[T any](arguments []T) []T {
 	return arguments[:len(arguments)-2]
 }
@@ -2326,7 +2327,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								scope = project
 							}
 							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
-								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset}
+								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset, viewer: everyProjectViewer}
 								if filter.narrow != nil {
 									filter.narrow(&parameters)
 								}
@@ -2355,7 +2356,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 										"set local enable_bitmapscan = off",
 										searchWithoutUnindexedWindows)
 								}
-								want := readStatementAnswer(t, ctx, fixture.database, main, searchArgumentsWithoutOrigins(arguments), referenceSettings)
+								want := readStatementAnswer(t, ctx, fixture.database, main, withoutViewer(searchArgumentsWithoutOrigins(arguments)), referenceSettings)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 								if !slices.Equal(got.rows, want.rows) {
 									t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",
@@ -2496,7 +2497,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				continue
 			}
 			for _, page := range pages {
-				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset}
+				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset, viewer: everyProjectViewer}
 				if filter.narrow != nil {
 					filter.narrow(&parameters)
 				}
@@ -2520,7 +2521,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					live:       live,
 					arguments:  arguments,
 					settings:   settings,
-					main:       readStatementAnswer(t, ctx, w.database, main, searchArgumentsWithoutOrigins(arguments), settings),
+					main:       readStatementAnswer(t, ctx, w.database, main, withoutViewer(searchArgumentsWithoutOrigins(arguments)), settings),
 				})
 			}
 		}

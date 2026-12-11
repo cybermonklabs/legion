@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -45,7 +44,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 	vector := embed.Literal(queryVector())
 	arguments := searchMeaningQueryArguments(ctx,
-		searchParameters{text: "cached meaning", project: "CACHE", limit: 5}, queryVector(), (&fakeEmbedder{}).Identity())
+		searchParameters{text: "cached meaning", project: "CACHE", limit: 5, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
 	literals := make([]string, len(arguments))
 	for index, argument := range arguments {
 		literals[index] = searchSplitLiteral(t, argument, vector)
@@ -91,15 +90,17 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 }
 
 // The same prepared origin read takes its tree policy and cut from its arguments, with no
-// transaction setup. Both search argument builders bind them after the credential.
+// transaction setup. Both search argument builders bind them after the credential and the
+// caller's viewer, which q binds here as a search's own q does.
 func TestSearchSnippetOriginsAreStatementArguments(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const text = "- [ ] <!-- -->"
-	statement := `with r as (select 'document'::text as kind, '00000000-0000-4000-8000-000000000001'::text as id),
+	statement := `with q as (select $1::jsonb as viewer),
+r as (select 'document'::text as kind, '00000000-0000-4000-8000-000000000001'::text as id),
 txt as (select '` + text + `'::text as text),
 src as (select txt.text from txt)
-select origin.text, $2::timestamptz from r cross join txt cross join src
+select origin.text, $3::timestamptz from q cross join r cross join txt cross join src
 ` + searchOriginLateral(0)
 	cut := asof.CutAt(time.Unix(1700000000, 0))
 	for _, atCut := range []bool{false, true} {
@@ -108,9 +109,10 @@ select origin.text, $2::timestamptz from r cross join txt cross join src
 			ctx = asof.WithCut(ctx, cut)
 		}
 		for _, trees := range []bool{false, true} {
-			parameters := searchParameters{trees: trees}
+			parameters := searchParameters{trees: trees, viewer: everyProjectViewer}
 			keyword := searchQueryArguments(ctx, parameters)
 			meaning := searchMeaningQueryArguments(ctx, parameters, queryVector(), "origin-test")
+			// Each from the viewer, the parameter after the credential, on.
 			for _, arguments := range [][]any{keyword[searchSeenParam:], meaning[searchMeaningSeenParam:]} {
 				var source *string
 				var readCut *time.Time
@@ -213,7 +215,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	}
 	t.Logf("analyzed planner fixture: %s", fixture)
 	parameters := searchParameters{text: "unmatchedlexeme", project: "CACHE", limit: 5,
-		kinds: searchNoKind &^ (1 << searchMessageKind)}
+		kinds: searchNoKind &^ (1 << searchMessageKind), viewer: everyProjectViewer}
 	statement := parameters.kinds.statements().meaningScoped
 	settings := []string{
 		"set local hnsw.ef_search = 400",
@@ -231,13 +233,29 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 			t.Fatal("the fixture's materialized-parameter control already walks the kind index")
 		}
 	}
+	// Compare the same statement with its access tests made true. This is the
+	// pre-access-filter baseline, not a verbatim statement from main.
+	withoutAccess := strings.ReplaceAll(statement, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
+	baseline := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, withoutAccess, settings, arguments...)
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, settings, arguments...)
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 && node.Rows > 0 {
-			return
+	for _, candidate := range []struct {
+		name string
+		plan json.RawMessage
+	}{{"without access tests", baseline}, {"with access tests", plan}} {
+		nodes := explaintest.Nodes(t, candidate.plan)
+		found := false
+		for _, node := range nodes {
+			if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 && node.Rows > 0 {
+				t.Logf("%s: %s loops=%.0f rows=%.0f shared_hits=%.0f shared_reads=%.0f filter=%s",
+					candidate.name, node.Index, node.Loops, node.Rows, node.SharedHitBlocks, node.SharedReadBlocks, node.Filter)
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("%s: the large project's message arm never walked embeddings_cosine_message_block:\n%s", candidate.name, candidate.plan)
 		}
 	}
-	t.Fatalf("the large project's message arm never walked embeddings_cosine_message_block:\n%s", plan)
 }
 
 // TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan proves each meaning candidate CTE's own
@@ -345,7 +363,7 @@ func meaningPlanOf(
 	t.Helper()
 	const q = "index test"
 	return planTreeOf(t, database, statement, searchMeaningQueryArguments(t.Context(),
-		searchParameters{text: q, project: project, limit: searchDefaultLimit},
+		searchParameters{text: q, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer},
 		queryVector(), embedder.Identity()), settings...)
 }
 
@@ -396,14 +414,9 @@ func planTreeOf(
 // leg's design: a plan that reads embeddings whole takes far longer than the 300 ms grace of a
 // question's check (crossProjectGrace), the stage then answers with no cross-project item and
 // records no reason, since the leg is offered beside the check's own result and never decides it
-// (TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer). Production offers nothing of
-// another project, other_project_offers reads 0, and 0 is also what "no other project qualified"
-// reads. This case catches a statement whose order the index cannot serve. It does not catch a
-// planner that chooses to join first and order after, as the comment arm's did on the load-test
-// corpus, where it read 5,166 ms of a 5,351 ms statement (INFRA-988, searchMeaningCommentArm in
-// search.go): the three assertions below do not look for a join between the index scan and its
-// limit. TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin walks the plan for that, for the
-// issue arm alone.
+// (TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer). This case catches a statement
+// whose order the index cannot serve; it does not catch a planner that joins before ordering.
+// TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin checks that for the issue arm.
 //
 // enable_seqscan and enable_sort are off for this EXPLAIN only, for the reason the test at the
 // top of this file gives: a fixture's handful of rows is read whole and sorted however the
@@ -428,11 +441,9 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 		t.Fatalf("the answered question %s of XPLOT holds no embedded window, so the statement has nothing to plan for", offered)
 	}
 
-	// The five parameters relatedOtherProjects binds, in its own order: the question's vector,
-	// the project that asks, the embedder's identity, the floor and the depth.
-	root, planJSON := planTreeOf(t, database, relatedOtherProjectsSQL, []any{
-		embed.Literal(queryVector()), "XPLAN", embedder.Identity(), searchMeaningFloor, contracts.SearchKindDepth,
-	}, "set local enable_seqscan = off", "set local enable_sort = off")
+	root, planJSON := planTreeOf(t, database, relatedOtherProjectsSQL,
+		relatedOtherProjectsArguments(queryVector(), "XPLAN", embedder.Identity(), everyProjectViewer),
+		"set local enable_seqscan = off", "set local enable_sort = off")
 
 	if scan := root.find(func(node planNode) bool { return node.NodeType == "Seq Scan" }); scan != nil {
 		t.Errorf("the cross-project statement's plan reads %s with a Seq Scan, want every table read through an index:\n%s",
@@ -646,7 +657,7 @@ func TestASearchAtACutWalksEachArmThroughTheHNSWIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	statement := explaintest.Statement{SQL: bound, Args: searchMeaningQueryArguments(t.Context(),
-		searchParameters{text: "index test", limit: searchDefaultLimit}, queryVector(), embedder.Identity())}
+		searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), embedder.Identity())}
 	plan := explainSearch(t, database, statement,
 		append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
 	requireCutWalkPlan(t, database, plan, true)
@@ -832,7 +843,7 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "The astrolabe measures altitude.\n")
 
-	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit}
+	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	plan := planWithoutSeqScans(t, database, searchQuery, searchQueryArguments(t.Context(), parameters)...)
 
 	matched := false
@@ -1131,10 +1142,15 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // searchKinds.statements builds them for - in the generic plan a prepared statement settles on and
 // in the plan with the values the route binds, reads every table that grows with the data through
 // an index condition (explaintest.ScansWithoutIndexCond), and its meaning arms read no
-// artifact_versions. Every table the statements read grows with the data but projects, so the
-// reads allowed without an index condition are three: an HNSW Index Scan, which orders by a
-// distance and takes no condition (its "Order By" holds the distance); a Bitmap Index Scan of a
-// GIN index, a keyword arm's match; and a whole read of projects.
+// artifact_versions. Every table the statements read grows with the data but three, so the reads
+// allowed without an index condition are five: an HNSW Index Scan, which orders by a distance and
+// takes no condition (its "Order By" holds the distance); a Bitmap Index Scan of a GIN index, a
+// keyword arm's match; a whole read of projects; a whole read of session_projects_filled, the
+// marker of at most one row that the owner rule of a comment or an ask of no project reads
+// (access.SessionClause, searchOwnedReadable) to learn whether the session pairs' fill is done;
+// and a whole read of embeddings_project_key_backfill, the one row that says whether the label
+// fill is done, which the issue arm reads to learn whether unlabelled vectors may exist
+// (searchLabelFillDone).
 //
 // The fixture is newDocumentSearchFixture's two thousand documents, and two thousand each of
 // issues, comments, asks and messages and ten thousand document blocks beside them
@@ -1167,7 +1183,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	catalog := newPlanIndexCatalog(fixture.database)
 
 	subject := func(project string) searchParameters {
-		return searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit}
+		return searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	}
 	meaning := func(project string) []any {
 		return searchMeaningQueryArguments(t.Context(), subject(project), queryVector(), fixture.embedder.Identity())
@@ -1198,7 +1214,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 							_, method = catalog.of(t, node.Index)
 						}
 						switch {
-						case relation == "projects":
+						case relation == "projects", relation == "session_projects_filled", relation == "embeddings_project_key_backfill":
 						case node.Type == "Index Scan" && method == "hnsw" && strings.Contains(node.OrderBy, "<=>"):
 						case node.Type == "Bitmap Index Scan" && method == "gin":
 						default:
