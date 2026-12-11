@@ -23,7 +23,11 @@ A link the checkout tracks is that link again in the copy, so the index holds it
 `git_index` never goes with `checkout = True`, which runs in the checkout and makes no copy: `bazel/bun/defs.bzl` and `bazel/bun/runner.sh` refuse the pair.
 `bash bazel/bun/runner.test.sh` exercises this copy and the conflicting-option refusal on fixture repositories without starting Bazel or installing dependencies.
 
-A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
+A test that invokes the host `go` needs a writable Go build cache (`GOCACHE`).
+`packages/daemon/internal/textcheck`'s `TestMain` keeps a writable inherited cache.
+When an inherited absolute `GOCACHE` cannot be written, it creates an owned cache below `os.TempDir()` (which follows `TMPDIR`) and removes it after the tests.
+The package's `no-sandbox` parts keep their warm writable cache.
+Unset, relative, or `off` settings remain Go's to handle.
 
 Whole-tree source inputs (`//:tree`) omit Git administration, which source scanners do not need.
 `REPO.bazel` ignores an ordinary clone's root `.git` directory; root `//:all_files` excludes a linked worktree's root `.git` pointer file.
