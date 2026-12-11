@@ -433,6 +433,44 @@ func TestJSReadSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
+func TestProofFrontierGrantNamesOnlyTheConfiguredDispatchDurablesAndItsInbox(t *testing.T) {
+	grant, err := natsgrant.ProofFrontier([]string{"EXAMPLE", "SECOND"})
+	require.NoError(t, err)
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.>",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND.>",
+		},
+		Subscribe: []string{"_INBOX_proof_frontier.>"},
+	}, grant)
+}
+
+func TestProofFrontierGrantRefusesInvalidProjectLists(t *testing.T) {
+	for name, projects := range map[string][]string{
+		"nil list":       nil,
+		"empty list":     {},
+		"empty key":      {""},
+		"exchange scope": {"-"},
+		"wildcard":       {"*"},
+		"wildcard mixed": {"EXAMPLE", "*"},
+		"lowercase":      {"example"},
+		"repeated":       {"EXAMPLE", "EXAMPLE"},
+		"dotted":         {"EXAMPLE.SECOND"},
+		"unsorted":       {"SECOND", "EXAMPLE"},
+		"too many":       strings.Split("AA,AB,AC,AD,AE,AF,AG,AH,AI,AJ,AK,AL,AM,AN,AO,AP,AQ", ","),
+	} {
+		t.Run(name, func(t *testing.T) {
+			grant, err := natsgrant.ProofFrontier(projects)
+			require.Error(t, err)
+			require.Equal(t, natsgrant.Permissions{}, grant)
+		})
+	}
+}
+
 // collisions is each publish entry of grant that collides with a subject of forbidden, by
 // nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
 // with it.
@@ -668,18 +706,20 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 // moved, and the inboxes it still subscribes outside the root while its client moves
 // (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the daemon,
 // the edge listener's own machine's prefix, the measurement job's prefix before its move,
-// the JetStream reader's prefix (JSReadInbox), the leader step-down service's prefix
-// (StepDownInbox), the OSS Verify find-index runner's prefix (OSSVFindInbox) and the prefix of the
-// Job that makes its durable (OSSVFindConsumersInbox). For each row, every reply inbox of the
-// grant is under the root or one the row names; each one the row names is one the grant subscribes
-// and one the root's export does not reach; and a prefix under the root is reached by the root's
-// export and admitted by the grant. So a kind that subscribes any other inbox outside the root
-// fails, naming it. The control is the edge row's grant checked without its listing, which names
-// the edge's prefix.
+// the JetStream reader's prefix (JSReadInbox), the proof frontier service's prefix
+// (ProofFrontierInbox), the leader step-down service's prefix (StepDownInbox), the OSS Verify
+// find-index runner's prefix (OSSVFindInbox) and the prefix of the Job that makes its durable
+// (OSSVFindConsumersInbox). For each row, every reply inbox of the grant is under the root or one
+// the row names; each one the row names is one the grant subscribes and one the root's export does
+// not reach; and a prefix under the root is reached by the root's export and admitted by the
+// grant. So a kind that subscribes any other inbox outside the root fails, naming it. The control
+// is the edge row's grant checked without its listing, which names the edge's prefix.
 func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy", natsgrant.ReplyRoot)
 	export := natsgrant.ReplyRoot + ".>"
 	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	frontier, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
 	require.NoError(t, err)
 	rows := []struct {
 		name  string
@@ -703,6 +743,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// root. The reader only sends requests, and a request's reply comes back through the
 		// service import's response mapping, which needs no export (ReplyRoot).
 		{"jsread", natsgrant.JSRead(), "", []string{"_INBOX_legion_jsread.>"}},
+		{"proof-frontier", frontier, "", []string{"_INBOX_proof_frontier.>"}},
 		// The leader step-down service's prefix is the one the deployment's static user names; it
 		// shares the root's characters but not its token, so the root's export does not reach it.
 		// The service only sends requests, and a request's reply comes back through the service
@@ -1121,12 +1162,15 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
+	frontier, err := natsgrant.ProofFrontier([]string{"EX"})
+	require.NoError(t, err)
 	grants := map[string]natsgrant.Permissions{
 		"SessionPattern()":    natsgrant.SessionPattern(),
 		"Session(ses_a)":      session,
 		"Daemon()":            natsgrant.Daemon(),
 		"Measure()":           natsgrant.Measure(),
 		"JSRead()":            natsgrant.JSRead(),
+		"ProofFrontier(EX)":   frontier,
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),

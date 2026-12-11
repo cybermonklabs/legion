@@ -5579,18 +5579,18 @@ client on the server gets, other listeners' durable push deliveries included. Th
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
 
-Six grants have no static set, since no hub renders a user for them: the auth service alone
-answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread`,
-`stepdown`, `ossv-find` and `ossv-find-consumers`. The first two are each listed once, as
-`operator/-/*=<account>` and `probe/-/*=<account>`, `jsread` once for each account the
-deployment's Legion pods run under, as `jsread/-/*=<account>`, `stepdown` once for each account
-the operator's step-down command runs under, as `stepdown/-/*=<account>`, and `ossv-find` and
-`ossv-find-consumers` each for the one account of the OSS Verify find-index runner and of the Job
-that makes its consumer, as `ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>`.
-A client asks for a `stepdown` entry with the CONNECT user
-`stepdown` (`natscred.StepDownUser`, which `natscred.StepDown` presents) and for an entry of every
-other kind with the user `service`, so one account may be named in a `stepdown` entry and in one
-entry of another kind, the user `service` reaching the other (below).
+The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
+`ossv-find-consumers` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; none of those
+entries configures a static user. List `operator` and `probe` at most once each, as
+`operator/-/*=<account>` and `probe/-/*=<account>`. List `jsread/-/*=<account>` for each account
+the deployment's Legion pods run under, and `stepdown/-/*=<account>` for each account the
+operator's step-down command runs under. List `ossv-find/-/*=<account>` and
+`ossv-find-consumers/-/*=<account>` each for the one account of the OSS Verify find-index runner
+and of the Job that makes its consumer. List at most one `proof-frontier` entry for the dedicated
+Kubernetes workload below. A client asks for a `stepdown` entry with the CONNECT user `stepdown`
+(`natscred.StepDownUser`, which `natscred.StepDown` presents) and for an entry of every other kind
+with the user `service`. The user selects one entry when an account has both a `stepdown` entry
+and one entry of another kind.
 `natsgrant.Operator(phase)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
 hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
@@ -5670,6 +5670,27 @@ the grant cannot be held to projects: a `jsread` entry takes no machine id and `
 broker refuses one with a machine id or with `-` at its start, naming the entry. No project may be
 private while `BROKER_NATS_SERVICES` lists a `jsread` entry. This repository's auth service holds
 no privacy rule for any kind; the rule is the deployment repository's (dispatch://INFRA-6425, R7).
+
+The `proof-frontier` service can read Dispatch issue events for the start page. List at most one
+`proof-frontier/-/EXAMPLE,SECOND=system:serviceaccount:<namespace>:<name>` entry in
+`BROKER_NATS_SERVICES`. The first `-` means no machine ID. List 1–16 distinct uppercase project
+keys. The scope cannot be `*`, `-`, or empty.
+
+The grant allows consumer info, pull, and acknowledgement only for `proof-frontier-dispatch-<PROJECT>`
+on `ENVOY_NOTIFICATIONS`. Before adding the entry, verify that every listed durable exists on
+that stream, uses explicit acknowledgements, and has exactly the filter
+`notifications.dispatch.issue.<PROJECT>.>` with the same uppercase key as its name.
+The broker authorizes by durable name. It does not create consumers or check their filters.
+
+Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE` from the configured
+non-default Kubernetes ServiceAccount. Set the reply prefix to `_INBOX_proof_frontier`
+(`natsgrant.ProofFrontierInbox`). The grant subscribes only to `_INBOX_proof_frontier.>` and
+does not allow direct publishes to notification topics.
+
+Use the grant only on a patched NATS hub. A broker built before this grant does not know the
+`proof-frontier` kind and refuses to start while `BROKER_NATS_SERVICES` lists an entry of it,
+naming the entry. So add the entry only once a broker with this grant is running, and remove it
+before rolling back to a broker without it.
 
 `natsgrant.StepDown()` is the leader step-down service's grant, a copy, entry for entry, of the
 lists of the static user `envoy-stepdown` the deployment repository renders today. It publishes

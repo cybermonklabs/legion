@@ -965,14 +965,18 @@ type Config struct {
 	// seed the hub seals each request to. Each file is read at start and refused unless it holds
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
-	// whitespace-separated <kind>/<machine id or ->/<* or ->=<account> entries (dispatch,
-	// listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find or
-	// ossv-find-consumers; webhook-listener is the listener that receives GitHub's webhook, the
-	// one listener whose grant publishes GitHub's lane; jsread is the JetStream reader, whose grant
-	// reads every stream's and consumer's names and infos and no message (natsgrant.JSRead): its
-	// entry takes no machine id and refuses -, and a deployment lists one for each account its
-	// Legion pods run under; stepdown is the leader step-down service, whose grant only publishes
-	// the leader step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
+	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
+	// listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown,
+	// ossv-find or ossv-find-consumers; webhook-listener is the listener that receives GitHub's
+	// webhook, the one listener whose grant publishes GitHub's lane; jsread is the JetStream
+	// reader, whose grant reads every stream's and consumer's names and infos and no message
+	// (natsgrant.JSRead): its entry takes no machine id and refuses -, and a deployment lists one
+	// for each account its Legion pods run under; proof-frontier reads only the Dispatch consumers
+	// for its listed projects (natsgrant.ProofFrontier). List at most one
+	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
+	// -, or empty;
+	// stepdown is the leader step-down service, whose grant only publishes the leader
+	// step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
 	// stepdown (natscred.StepDownUser) where every other kind's is asked for with the user service,

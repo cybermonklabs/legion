@@ -975,6 +975,33 @@ func JSRead() Permissions {
 	}
 }
 
+// ProofFrontierInbox is the workload's reply prefix (nats.CustomInboxPrefix).
+const ProofFrontierInbox = "_INBOX_proof_frontier"
+
+// ProofFrontier grants consumer info, pull, and acknowledgement on ENVOY_NOTIFICATIONS
+// for proof-frontier-dispatch-<PROJECT> only. Projects must be nonempty, sorted, unique
+// uppercase keys. The grant subscribes only under ProofFrontierInbox. Use it only on
+// the patched NATS hub.
+func ProofFrontier(projects []string) (Permissions, error) {
+	if len(projects) == 0 {
+		return Permissions{}, errors.New("natsgrant: proof-frontier requires at least one project key")
+	}
+	if err := oauthwire.ValidProjects(projects); err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
+	}
+
+	const durablePrefix = bus.Stream + ".proof-frontier-dispatch-"
+	publish := make([]string, 0, 3*len(projects))
+	for _, project := range projects {
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+durablePrefix+project,
+			jsAPI+"CONSUMER.MSG.NEXT."+durablePrefix+project,
+			jsAck+durablePrefix+project+".>",
+		)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}, nil
+}
+
 // StepDownInbox is the leader step-down service's inbox prefix (nats.CustomInboxPrefix), the one
 // subscribe of its grant (StepDown), as the deployment repository's static user envoy-stepdown
 // names it. It is outside ReplyRoot: the client only sends requests, and a request's reply needs

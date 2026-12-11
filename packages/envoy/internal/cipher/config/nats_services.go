@@ -42,10 +42,11 @@ type NATSServiceKind string
 // and acknowledges them, and creates no consumer; the Job that makes that durable creates or
 // updates it and reads its info, and a create can read every message a filter subject it names
 // admits, and deliver each to a subject of its choosing, so the deployment runs an
-// ossv-find-consumers entry's account only in the Job of its apply. A client asks for a stepdown
-// entry with the CONNECT user natscred.StepDownUser, and for an entry of every other kind with
-// natscred.ServiceUser (User), so an account may hold one stepdown entry beside one entry of
-// another kind.
+// ossv-find-consumers entry's account only in the Job of its apply. The proof-frontier service
+// (natsgrant.ProofFrontier) reads only the Dispatch consumer for each project its entry names. A
+// client asks for a stepdown entry with the CONNECT user natscred.StepDownUser, and for every other
+// kind with natscred.ServiceUser (User), so an account may hold one stepdown entry beside one entry
+// of another kind.
 const (
 	NATSDispatch          NATSServiceKind = "dispatch"
 	NATSListener          NATSServiceKind = "listener"
@@ -53,6 +54,7 @@ const (
 	NATSDaemon            NATSServiceKind = "daemon"
 	NATSMeasure           NATSServiceKind = "measure"
 	NATSJSRead            NATSServiceKind = "jsread"
+	NATSProofFrontier     NATSServiceKind = "proof-frontier"
 	NATSStepDown          NATSServiceKind = "stepdown"
 	NATSOSSVFind          NATSServiceKind = "ossv-find"
 	NATSOSSVFindConsumers NATSServiceKind = "ossv-find-consumers"
@@ -61,9 +63,10 @@ const (
 	NATSEdgeListener      NATSServiceKind = "edge-listener"
 )
 
-// onlyOne reports whether a list may name kind once at most: the deployment has one operator
-// identity and one hold probe.
-func onlyOne(kind NATSServiceKind) bool { return kind == NATSOperator || kind == NATSProbe }
+// onlyOne reports whether a deployment may list at most one entry of kind.
+func onlyOne(kind NATSServiceKind) bool {
+	return kind == NATSOperator || kind == NATSProbe || kind == NATSProofFrontier
+}
 
 // NATSService is one BROKER_NATS_SERVICES entry, as ParseNATSServices reads it at load. It is the
 // one reading of an entry: the NATS auth service admits services by it, the broker's API reads the
@@ -83,11 +86,11 @@ type NATSService struct {
 	// Kubernetes account, those the entry names, or the first issuer of BROKER_K8S_OIDC_ISSUER
 	// alone where it names none; for a Google account, none.
 	Issuers []string
-	// AllProjects is the grant whole; otherwise the projects come from the broker's exchange
-	// list for Account, but for an edge listener, whose projects are Projects.
+	// AllProjects takes the kind's whole grant. When false, the grant uses Projects for
+	// edge-listener and proof-frontier, or the account's exchange projects for other kinds.
 	AllProjects bool
-	// Projects is the projects an edge listener's entry lists, sorted, each once; nil for every
-	// other kind.
+	// Projects lists the project keys in an edge-listener or proof-frontier entry, sorted and
+	// unique. It is nil when the entry lists no keys.
 	Projects []string
 	// Text is the entry as the setting gives it, which every refusal naming the entry quotes.
 	Text string
@@ -127,10 +130,12 @@ const (
 // taken from, which the identity provider of the account's kind, of identities, reads
 // (boot.Settings.EntryIssuers). An edge listener's entry writes, in place of * or -, the projects it
 // serves, and names its issuers as every other entry does:
-// edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]]. It
-// refuses, naming the entry: an entry of none of these forms or of an unknown kind, one ending in
-// "=" with no issuer name after it among them; a dispatch, listener, webhook-listener or
-// edge-listener entry with no machine id, and a daemon, measure, jsread, stepdown, ossv-find,
+// edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]]. A
+// proof-frontier entry also requires project keys in place of * or -:
+// proof-frontier/-/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]]. It refuses, naming
+// the entry: an entry of none of these forms or of an unknown kind, one ending in "=" with no
+// issuer name after it among them; a dispatch, listener, webhook-listener or edge-listener entry
+// with no machine id, and a daemon, measure, jsread, proof-frontier, stepdown, ossv-find,
 // ossv-find-consumers, operator or probe entry with one; an empty machine id, one holding a
 // wildcard, a space or a control character (natsgrant.ServiceMachineID), and one the listener
 // refuses (bus.CheckListenerMachineID: one holding the escape character '%', or whose durable name
@@ -143,17 +148,18 @@ const (
 // project, and cannot be held to projects; an ossv-find or ossv-find-consumers entry with -, since
 // its grant names a consumer of the notification stream, which serves every project, and cannot be
 // held to projects; an operator or probe entry with -, since the writer hold and the buckets
-// command reach no project's messages and no project scope can hold a stream create; a second
-// operator or probe entry, since a deployment has one operator identity and one probe; an edge
-// listener's entry with * or -, or whose projects are no list of at most oauthwire.MaxProjects
-// project keys named once each; an account ParseAccount refuses (a namespace's default account, a
-// Google default or service-agent account); the issuer names the account's provider refuses (one
-// BROKER_K8S_OIDC_ISSUER does not hold, one named twice, one on a google: entry, and any while that
-// list is one bare URL or unset); and an account given twice for one CONNECT user (User), since one
-// account connects as one service for each user: two stepdown entries of one account, or two of
-// one account of other kinds, naming both. An account may hold one stepdown entry beside one entry
-// of another kind, the user telling them apart. A deployment may list more than one jsread entry
-// and more than one stepdown entry, each its own account.
+// command reach no project's messages and no project scope can hold a stream create; a
+// proof-frontier entry with *, -, an empty scope, or a non-Kubernetes account; a second operator,
+// probe or proof-frontier entry, since a deployment has one identity of each; an edge listener's
+// entry with * or -; an edge-listener or proof-frontier entry whose projects are no list of at
+// most oauthwire.MaxProjects project keys named once each; an account ParseAccount refuses (a
+// namespace's default account, a Google default or service-agent account); the issuer names the
+// account's provider refuses (one BROKER_K8S_OIDC_ISSUER does not hold, one named twice, one on a
+// google: entry, and any while that list is one bare URL or unset); and an account given twice for
+// one CONNECT user (User), since one account connects as one service for each user: two stepdown
+// entries of one account, or two of one account of other kinds, naming both. An account may hold
+// one stepdown entry beside one entry of another kind, the user telling them apart. A deployment
+// may list more than one jsread entry and more than one stepdown entry, each its own account.
 func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, error) {
 	var services []NATSService
 	type asked struct{ user, account string }
@@ -180,7 +186,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<* or ->=<account> entries, an edge-listener entry's projects <KEY>[,<KEY>…] in place of * or -, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -205,7 +211,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
 		entry.MachineID = machineID
-	case NATSDaemon, NATSMeasure, NATSJSRead, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSOperator, NATSProbe:
+	case NATSDaemon, NATSMeasure, NATSJSRead, NATSProofFrontier, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSOperator, NATSProbe:
 		if machineID != noMachineID {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
 		}
@@ -213,8 +219,10 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		return NATSService{}, form()
 	}
 	switch {
-	case entry.Kind == NATSEdgeListener:
-		projects, err := edgeProjects(text, scope)
+	case entry.Kind == NATSEdgeListener && (scope == allProjectsScope || scope == exchangeScope):
+		return NATSService{}, fmt.Errorf("%s entry %q gives an edge listener %s, and an edge listener serves only the projects its entry names: write them as <KEY>[,<KEY>…]", NATSServicesVariable, text, scope)
+	case entry.Kind == NATSEdgeListener || entry.Kind == NATSProofFrontier:
+		projects, err := serviceProjects(text, scope)
 		if err != nil {
 			return NATSService{}, err
 		}
@@ -246,6 +254,9 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 	if err != nil {
 		return NATSService{}, err
 	}
+	if entry.Kind == NATSProofFrontier && !boot.IsPodKind(parsed.Kind) {
+		return NATSService{}, fmt.Errorf("%s entry %q must name a Kubernetes ServiceAccount", NATSServicesVariable, text)
+	}
 	entry.Account = parsed
 	if entry.Issuers, err = identities.EntryIssuers(parsed, NATSServicesVariable, text, names); err != nil {
 		return NATSService{}, err
@@ -253,15 +264,13 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 	return entry, nil
 }
 
-// edgeProjects reads an edge listener's scope, the projects it serves: project keys separated by
-// commas, at most oauthwire.MaxProjects, each named once, answered sorted. * and - are refused:
-// an edge listener serves only the projects its entry names.
-func edgeProjects(text, scope string) ([]string, error) {
-	if scope == allProjectsScope || scope == exchangeScope {
-		return nil, fmt.Errorf("%s entry %q gives an edge listener %s, and an edge listener serves only the projects its entry names: write them as <KEY>[,<KEY>…]", NATSServicesVariable, text, scope)
-	}
+// serviceProjects reads the explicit scope of an edge-listener or proof-frontier entry:
+// comma-separated project keys, sorted and unique, with the same bound as exchange project lists.
+func serviceProjects(text, scope string) ([]string, error) {
 	projects := strings.Split(scope, ",")
-	slices.Sort(projects)
+	if len(projects) <= oauthwire.MaxProjects {
+		slices.Sort(projects)
+	}
 	if err := oauthwire.ValidProjects(projects); err != nil {
 		return nil, fmt.Errorf("%s entry %q lists projects that are no list of project keys: %w", NATSServicesVariable, text, err)
 	}
