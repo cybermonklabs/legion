@@ -592,8 +592,10 @@ func TestAScopedRunsMeaningSearchFindsAPublicIssuePastAHiddenCrowd(t *testing.T)
 	)
 	processAllPending(t, rig.database, embedder)
 
+	// The author's credential lists HIDDEN too, so the caller may read it, and only the run's own
+	// scope, the author's project DEMO (goingScope), leaves it out of the search.
 	scoped := model.Actor{Kind: "session", ID: "ses-scoped", Owner: new("alice"), Project: new("DEMO"), Proven: true,
-		Credential: &model.Credential{Session: "ses-scoped", Projects: []string{"DEMO"}}}
+		Credential: &model.Credential{Session: "ses-scoped", Projects: []string{"DEMO", "HIDDEN"}}}
 	if keywords, err := rig.served.runGoingSearch(t.Context(), goingTestOrigin(), query, "", scoped.Recorded(), scoped, true); err != nil || len(keywords.Results) != 0 {
 		t.Fatalf("the keyword leg alone found %+v, %v; want nothing, so every hit below is the meaning leg's", keywords.Results, err)
 	}
@@ -643,8 +645,10 @@ func TestAScopedRunsKeywordSearchFindsAPublicIssuePastAHiddenCrowd(t *testing.T)
 	if total := goingSearchTotal(t, rig, unscoped, query); total != contracts.SearchKindDepth+2 {
 		t.Fatalf("the unscoped search counted %d matches, want %d, HIDDEN's crowd and OTHER-2, or the scoped count below proves nothing", total, contracts.SearchKindDepth+2)
 	}
+	// The author's credential lists HIDDEN too, so the caller may read it, and only the run's own
+	// scope, the author's project DEMO (goingScope), leaves it out of the search.
 	scoped := model.Actor{Kind: "session", ID: "ses-scoped", Owner: new("alice"), Project: new("DEMO"), Proven: true,
-		Credential: &model.Credential{Session: "ses-scoped", Projects: []string{"DEMO"}}}
+		Credential: &model.Credential{Session: "ses-scoped", Projects: []string{"DEMO", "HIDDEN"}}}
 	if ids := goingSearchIDs(t, rig, scoped, query); !slices.Equal(ids, []string{"OTHER-2"}) {
 		t.Errorf("the scoped search matched %v, want OTHER-2 alone: HIDDEN's issues, which the scope does not cover, took the bm25 read's candidates", ids)
 	}
