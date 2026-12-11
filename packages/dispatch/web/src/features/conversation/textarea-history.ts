@@ -176,7 +176,8 @@ let groups = 0;
 function within(range: TextRange, length: number): TextRange {
   const start = Math.min(range.start, length);
   const end = Math.min(range.end, length);
-  return range.backward === true && start < end ? { backward: true, end, start } : { end, start };
+  const { direction } = range;
+  return direction !== undefined && start < end ? { direction, end, start } : { end, start };
 }
 
 /** Times an input in epoch milliseconds, as `InputOptions.time` expects. A matching key supplies
@@ -452,7 +453,7 @@ class BoxHistory {
     if (restored !== null) target.writeBack(restored);
   }
 
-  private writeBack({ backward, end, start, text }: TextSnapshot): void {
+  private writeBack({ direction, end, start, text }: TextSnapshot): void {
     const { node } = this;
     const current = node.value;
     const shorter = Math.min(current.length, text.length);
@@ -481,7 +482,7 @@ class BoxHistory {
     } finally {
       this.writing = false;
     }
-    node.setSelectionRange(start, end, backward === true ? "backward" : undefined);
+    node.setSelectionRange(start, end, direction ?? "none");
     revealCaret(node);
     const at = selectionOf(node);
     this.changed = at;
@@ -529,7 +530,7 @@ class BoxHistory {
     const moved =
       at.start !== this.changed.start ||
       at.end !== this.changed.end ||
-      (at.backward === true) !== (this.changed.backward === true);
+      at.direction !== this.changed.direction;
     if (
       nativeEditOf(this.node) !== undefined ||
       OWN_STEP_INPUTS[type] === true ||

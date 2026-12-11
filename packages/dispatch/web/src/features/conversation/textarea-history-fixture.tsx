@@ -188,11 +188,6 @@ export function directedSelection(field: HTMLTextAreaElement): [number, number, 
   return [field.selectionStart, field.selectionEnd, field.selectionDirection];
 }
 
-/** `field`'s selection, and whether it moves from its start, as a backward selection does. */
-export function selectionBackward(field: HTMLTextAreaElement): [number, number, boolean] {
-  return [field.selectionStart, field.selectionEnd, field.selectionDirection === "backward"];
-}
-
 /** One input of an input method's composition: it writes `text` over its word, which starts at
  *  `from` and runs to the end of the box. */
 export function compose(field: HTMLTextAreaElement, from: number, text: string): void {

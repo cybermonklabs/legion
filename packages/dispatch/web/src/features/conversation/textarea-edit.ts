@@ -22,14 +22,13 @@ export function refusesTyping(field: HTMLTextAreaElement): boolean {
 
 /** The selection of `field`, held inside its text, in its direction: a value written with CR LF
  *  reads with LF alone, and a DOM that counts the CRs in the selection (happy-dom) would put it
- *  past the text's end. */
+ *  past the text's end. A selection of no text, or whose direction reads "none", has none. */
 export function selectionOf(field: HTMLTextAreaElement): TextRange {
   const { length } = field.value;
   const start = Math.min(field.selectionStart, length);
   const end = Math.min(field.selectionEnd, length);
-  return field.selectionDirection === "backward" && start < end
-    ? { backward: true, end, start }
-    : { end, start };
+  const direction = field.selectionDirection;
+  return direction !== "none" && start < end ? { direction, end, start } : { end, start };
 }
 
 /** One of the app's own native edits of a box (`insertTextCommand`): the selection the box held
@@ -179,8 +178,7 @@ export function replaceInTextarea(
     return "unavailable";
   }
   if (settled !== undefined) {
-    const direction = settled.backward === true ? "backward" : undefined;
-    field.setSelectionRange(settled.start, settled.end, direction);
+    field.setSelectionRange(settled.start, settled.end, settled.direction ?? "none");
   }
   return "made";
 }

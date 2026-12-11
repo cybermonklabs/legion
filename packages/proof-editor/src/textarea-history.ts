@@ -40,13 +40,15 @@ export function undoKeyOf(event: KeyboardEvent): UndoAction | null {
 }
 
 /** A selection in a box's text, in the offsets its `selectionStart` and `selectionEnd` read, and
- *  `backward` where the end it moves from - the one Shift with an arrow key moves, and the one an
- *  undo brings into view - is `start`, as its `selectionDirection` reads "backward". A selection of
- *  no text has no direction. */
+ *  its `direction`, as its `selectionDirection` reads it: "backward" where the end it moves from -
+ *  the one Shift with an arrow key moves, and the one an undo brings into view - is `start`,
+ *  "forward" where it is `end`, and none where the box reads "none": on macOS "forward" and "none"
+ *  differ in which end the next Shift with an arrow key moves. A selection of no text has no
+ *  direction. */
 export interface TextRange {
   start: number;
   end: number;
-  backward?: boolean;
+  direction?: "forward" | "backward";
 }
 
 /** A box's text and its selection. */
@@ -74,11 +76,13 @@ const schema = new Schema({
 const plugins = [history()];
 
 /** `range` as a selection of `doc`: anchored at its end and moving from its start where it is
- *  backward. */
+ *  backward, and anchored at its start otherwise. A selection of `doc` tells a backward selection
+ *  from one that is not, but not a forward one from one of no direction: the history keeps that
+ *  beside each selection it saves (`Held`). */
 function selectionAt(doc: Node, range: TextRange): TextSelection {
   const start = range.start + 1;
   const end = range.end + 1;
-  return range.backward === true
+  return range.direction === "backward"
     ? TextSelection.create(doc, end, start)
     : TextSelection.create(doc, start, end);
 }
@@ -139,20 +143,35 @@ function keptCompared(old: string, next: string, before: TextRange, after: TextR
   return [prefix, suffix];
 }
 
+/** A selection the history holds for one undo step, beside the one prosemirror-history saves for
+ *  the same step. A bookmark's anchor and head tell a backward selection from one that is not;
+ *  whether one that is not is forward or of no direction is kept here, for both selections. */
+interface Held {
+  /** The selection the history holds for the step. */
+  readonly selection: SelectionBookmark;
+  /** `selection`, where it is not backward, is forward rather than of no direction. */
+  readonly forward: boolean;
+  /** The same for the selection prosemirror-history saves for the step. */
+  readonly savedForward: boolean;
+}
+
 /** One box's undo history, fed each of the box's `input` events. As in a native box, an undo puts
  *  back the selection that stood before the step it takes back, and a redo the one the step ended
- *  at, wherever the box's selection stands when either runs. */
+ *  at, each in its direction, wherever the box's selection stands when either runs. */
 export class TextHistory {
   private state: EditorState;
   /** The selection each undo step ended at, oldest first, one for each step `undoDepth` counts:
    *  where the step's last input left it, or where it moved before the step closed (`select`).
    *  prosemirror-history saves the selection an undo finds as the one its redo puts back, so an
-   *  undo first takes this one. */
-  private endings: SelectionBookmark[] = [];
+   *  undo first takes this one. Its `savedForward` is that of the selection before the step's
+   *  first input, which prosemirror-history saves as the one the step's undo puts back. */
+  private endings: Held[] = [];
   /** The selection each step undone started from, oldest first, one for each step `redoDepth`
    *  counts: the one its undo put back. prosemirror-history saves the selection a redo finds as
-   *  the one the next undo puts back, so a redo first takes this one. */
-  private starts: SelectionBookmark[] = [];
+   *  the one the next undo puts back, so a redo first takes this one. Its `savedForward` is that
+   *  of the selection the step ended at, which prosemirror-history saves as the one the step's
+   *  redo puts back. */
+  private starts: Held[] = [];
   /** The last undo step is open: no close, undo, redo or reset has come since the input that
    *  recorded it. */
   private open = false;
@@ -208,11 +227,16 @@ export class TextHistory {
     const depth = undoDepth(this.state);
     this.state = this.state.apply(tr);
     // The same count of steps: the input joined the last step, which now ends where the input
-    // left the selection. A step that takes the count past prosemirror-history's depth cuts its
-    // oldest steps, and their endings go with them. Any step empties the redo stack.
+    // left the selection and still starts from the selection before its first input. A step that
+    // takes the count past prosemirror-history's depth cuts its oldest steps, and their endings go
+    // with them. Any step empties the redo stack.
     const steps = undoDepth(this.state);
-    if (steps === depth) this.endings.pop();
-    this.endings.push(this.state.selection.getBookmark());
+    const joined = steps === depth ? this.endings.pop() : undefined;
+    this.endings.push({
+      selection: this.state.selection.getBookmark(),
+      forward: after.direction === "forward",
+      savedForward: joined?.savedForward ?? before.direction === "forward",
+    });
     this.endings.splice(0, this.endings.length - steps);
     this.starts = [];
     this.open = true;
@@ -232,30 +256,37 @@ export class TextHistory {
     this.open = false;
   }
 
-  /** Takes back the last undo step: the text and the selection before the step's first input, or
-   *  null with nothing to undo. */
+  /** Takes back the last undo step: the text and the selection before the step's first input, in
+   *  its direction, or null with nothing to undo. */
   undo(): TextSnapshot | null {
     return this.run(undo, this.endings, this.starts);
   }
 
-  /** Puts back the last step undone: the text and the selection the step ended at, or null with
-   *  nothing to redo. */
+  /** Puts back the last step undone: the text and the selection the step ended at, in its
+   *  direction, or null with nothing to redo. */
   redo(): TextSnapshot | null {
     return this.run(redo, this.starts, this.endings);
   }
 
   /** Takes the box's selection `range`, which moved with no `input`. While the last undo step is
-   *  open, that is where the step ends, and a redo of it puts it back: a drop's selection settles
-   *  after the drop's `input`, as the drop's own end. After a close, a move of the selection
-   *  changes no step: no undo or redo reads it, since each puts back a selection of its step's
-   *  own. */
+   *  open, that is where the step ends, in its direction, and a redo of it puts it back: a drop's
+   *  selection settles after the drop's `input`, as the drop's own end. After a close, a move of
+   *  the selection changes no step: no undo or redo reads it, since each puts back a selection of
+   *  its step's own. */
   select(range: TextRange): void {
     this.place(selectionAt(this.state.doc, range));
-    if (this.open) this.endings[this.endings.length - 1] = this.state.selection.getBookmark();
+    if (!this.open) return;
+    const last = this.endings.length - 1;
+    this.endings[last] = {
+      ...this.endings[last],
+      selection: this.state.selection.getBookmark(),
+      forward: range.direction === "forward",
+    };
   }
 
   /** Sets the state's selection to `selection` in a transaction with no steps, which leaves the
-   *  history as it was. A selection that already stands, in the same direction, takes none. */
+   *  history as it was. A selection that already stands, with the same anchor and head, takes
+   *  none. */
   private place(selection: Selection): void {
     if (selection.eq(this.state.selection)) return;
     this.state = this.state.apply(this.state.tr.setSelection(selection));
@@ -266,28 +297,31 @@ export class TextHistory {
    *  So the command first takes the selection `from` holds for the step, and the selection it
    *  restores goes on `to`, for the command that moves the step back. A command moves one step
    *  while its stack holds one, and cuts none, since the two stacks together hold no more steps
-   *  than an input leaves: each array keeps one selection for each step of its stack. */
-  private run(
-    command: Command,
-    from: SelectionBookmark[],
-    to: SelectionBookmark[]
-  ): TextSnapshot | null {
+   *  than an input leaves: each array keeps one selection for each step of its stack. The step's
+   *  two selections trade places, and their directions with them: the one the command restores
+   *  is forward where the one prosemirror-history saved for the step was (`savedForward`). */
+  private run(command: Command, from: Held[], to: Held[]): TextSnapshot | null {
     const found = from.pop();
     if (found === undefined) return null;
     this.open = false;
-    this.place(found.resolve(this.state.doc));
+    this.place(found.selection.resolve(this.state.doc));
     const state = this.state;
     command(state, (tr) => {
       this.state = state.apply(tr);
     });
     const { selection } = this.state;
-    to.push(selection.getBookmark());
+    to.push({
+      selection: selection.getBookmark(),
+      forward: found.savedForward,
+      savedForward: found.forward,
+    });
     const { anchor, head } = selection;
     const restored = {
       text: this.text,
       start: Math.min(anchor, head) - 1,
       end: Math.max(anchor, head) - 1,
     };
-    return head < anchor ? { ...restored, backward: true } : restored;
+    if (head < anchor) return { ...restored, direction: "backward" };
+    return anchor < head && found.savedForward ? { ...restored, direction: "forward" } : restored;
   }
 }

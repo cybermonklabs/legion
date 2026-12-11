@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   TextHistory,
+  type TextRange,
   type TextSnapshot,
   type UndoAction,
   undoKeyOf,
@@ -108,7 +109,7 @@ test("deleting a selection in the middle of the text, undo gives it back selecte
 });
 
 test("a backward selection cut comes back backward on undo, and redo leaves the caret the cut left", () => {
-  const selected = { start: 4, end: 7, backward: true };
+  const selected: TextRange = { start: 4, end: 7, direction: "backward" };
   const history = new TextHistory("abc XYZ", selected);
   history.input(selected, { text: "abc ", start: 4, end: 4 }, { time: START });
   expect(history.undo()).toEqual({ text: "abc XYZ", ...selected });
@@ -116,10 +117,20 @@ test("a backward selection cut comes back backward on undo, and redo leaves the 
   expect(history.undo()).toEqual({ text: "abc XYZ", ...selected });
 });
 
+test("a run typed over a forward selection comes back selected forward on undo, though each later key found a caret", () => {
+  const selected: TextRange = { start: 4, end: 7, direction: "forward" };
+  const history = new TextHistory("abc XYZ", selected);
+  const typed = typeRun(history, { text: "abc XYZ", ...selected }, "ok", START);
+  expect(history.text).toBe("abc ok");
+  expect(history.undo()).toEqual({ text: "abc XYZ", ...selected });
+  expect(history.redo()).toEqual(typed);
+  expect(history.undo()).toEqual({ text: "abc XYZ", ...selected });
+});
+
 test("text typed over a selection whose direction alone changed comes back in that direction", () => {
   // The history stands at the word selected forward; the reader selects it again from its end.
-  const history = new TextHistory("one two", { start: 4, end: 7 });
-  const backward = { start: 4, end: 7, backward: true };
+  const history = new TextHistory("one two", { start: 4, end: 7, direction: "forward" });
+  const backward: TextRange = { start: 4, end: 7, direction: "backward" };
   history.input(backward, { text: "one 2", start: 5, end: 5 }, { time: START });
   expect(history.undo()).toEqual({ text: "one two", ...backward });
 });
@@ -131,7 +142,7 @@ test("undo gives back a step's first selection and redo its last, though the sel
   // which closes the step and changes no text.
   const selectHello = () => {
     history.close();
-    history.select({ start: 0, end: 5, backward: true });
+    history.select({ start: 0, end: 5, direction: "backward" });
   };
   selectHello();
   expect(history.undo()).toEqual({ text: "Hello", start: 5, end: 5 });
@@ -152,6 +163,19 @@ test("a selection that moves while its step is open is where the step ends, and 
   history.select({ start: 2, end: 2 });
   expect(history.undo()).toEqual({ text: "abcd", start: 0, end: 0 });
   expect(history.redo()).toEqual({ text: "abcd XY", start: 7, end: 7 });
+});
+
+test("a forward selection that moves while its step is open is where the step ends, and redo puts it back forward", () => {
+  // " XY" dropped at the end is selected when the drop's input comes, with no direction, and the
+  // selection settles on it forward before the step closes.
+  const [history, box] = open("abcd", 0);
+  history.input(box, { text: "abcd XY", start: 5, end: 7 }, { time: START });
+  history.select({ start: 5, end: 7, direction: "forward" });
+  history.close();
+  // A click once the step closed changes no step.
+  history.select({ start: 2, end: 2 });
+  expect(history.undo()).toEqual({ text: "abcd", start: 0, end: 0 });
+  expect(history.redo()).toEqual({ text: "abcd XY", start: 5, end: 7, direction: "forward" });
 });
 
 test("each of two steps undone and redone gives back its own selections, wherever the caret stood", () => {
@@ -181,7 +205,7 @@ test("each of two steps undone and redone gives back its own selections, whereve
 test("a step that leaves its text selected backward is redone with it selected backward", () => {
   // The input writes " three" and selects "three" from its end.
   const [history, box] = open("one two", 7);
-  const written = { text: "one two three", start: 8, end: 13, backward: true };
+  const written: TextSnapshot = { text: "one two three", start: 8, end: 13, direction: "backward" };
   history.input(box, written, { time: START });
   // Before each key the reader clicks in the text, which closes the step and changes no text.
   history.close();
@@ -190,6 +214,46 @@ test("a step that leaves its text selected backward is redone with it selected b
   history.close();
   history.select({ start: 2, end: 2 });
   expect(history.redo()).toEqual(written);
+});
+
+test("a step over a forward selection undoes to it forward and redoes to the forward selection it ended at, each time", () => {
+  // The input writes "three" over "two", both selected forward, as a list key carries a
+  // selection through its edit.
+  const selected: TextRange = { start: 4, end: 7, direction: "forward" };
+  const history = new TextHistory("one two", selected);
+  const written: TextSnapshot = { text: "one three", start: 4, end: 9, direction: "forward" };
+  history.input(selected, written, { time: START });
+  // Before each key the reader clicks in the text, which closes the step and changes no text.
+  const keys = [
+    [0, () => history.undo(), { text: "one two", ...selected }],
+    [2, () => history.redo(), written],
+    [1, () => history.undo(), { text: "one two", ...selected }],
+    [3, () => history.redo(), written],
+  ] as const;
+  for (const [caret, key, restored] of keys) {
+    history.close();
+    history.select({ start: caret, end: caret });
+    expect({ caret, restored: key() }).toEqual({ caret, restored });
+  }
+});
+
+test("a step over a selection of no direction undoes and redoes to selections of none, though a forward one stood at each key", () => {
+  // The input writes "three" over "two" and selects it, with no direction either time.
+  const selected = { start: 4, end: 7 };
+  const history = new TextHistory("one two", selected);
+  const written = { text: "one three", start: 4, end: 9 };
+  history.input(selected, written, { time: START });
+  // Before each key the reader selects "one" forward, which closes the step and changes no text.
+  const selectOne = () => {
+    history.close();
+    history.select({ start: 0, end: 3, direction: "forward" });
+  };
+  selectOne();
+  expect(history.undo()).toEqual({ text: "one two", ...selected });
+  selectOne();
+  expect(history.redo()).toEqual(written);
+  selectOne();
+  expect(history.undo()).toEqual({ text: "one two", ...selected });
 });
 
 test("steps past prosemirror-history's depth are cut, and the steps kept undo and redo in order", () => {

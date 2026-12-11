@@ -300,14 +300,9 @@ export function textareaListKey(
   // Where no edit is made, the box keeps the selection it had.
   const at = selectionOf(field);
   const settled = { ...at, end: edit.map(at.end), start: edit.map(at.start) };
-  // `replaceInTextarea` settles the carried selection as "backward" or "none", the directions the
-  // box's history holds, so the key puts back the raw direction it found: on macOS "forward" and
-  // "none" differ in which end the next Shift with an arrow key moves.
-  const { selectionDirection } = field;
   if (replaceInTextarea(field, edit.start, edit.end, edit.replacement, settled) !== "made") {
     return false;
   }
-  field.setSelectionRange(settled.start, settled.end, selectionDirection);
   moveTheBox(field, scrollTop - field.scrollTop);
   event.preventDefault();
   event.stopPropagation();
