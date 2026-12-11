@@ -44,6 +44,11 @@ func mathPropertySources() []string {
 		// whose dollar spelling reads back, and the same after a space, which only the editor makes.
 		"\\text{a\\\n\nb}", "\\text{\\\n\n\\$%c\nb\\verb=/;}=}|a\\\\",
 		"\\text{\\text{b}\\verb\\}$b;b+=\\b}", " \\text{\\text{b}\\verb\\}$b;b+=\\b}",
+		// The character `\char` takes after its backtick: an escaped pipe, which a cell writes as
+		// the pipe alone, and whitespace or a control space that ends the source, which is written
+		// as the character's number; then a control space and a control word's whitespace after it.
+		"\\char`\\|", "\\char`|", "\\char`\\|\\|b", "\\char` ", "\\char`\\ ", "\\char`\t", "\\char`\n",
+		"\\char` \\ ", "\\char`\\alpha ",
 	}
 	random := rand.New(rand.NewSource(2768))
 	alphabet := []string{"a", "x", "1", " ", "\\", "$", "{", "}", "_", "^", "\n", "`", "|", "*", "&", "\t"}
@@ -261,6 +266,7 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"a\\|%c\nb", true, "a\\Vert b"},
 	}, mathGroupedCanonicalRows()...)
 	rows = append(rows, mathCrossHeldDollarRows()...)
+	rows = append(rows, mathCharCharacterRows()...)
 	return append(rows, mathReadBackIdentityRows()...)
 }
 
@@ -334,6 +340,68 @@ func TestMathCanonicalDollarPairsAcrossHeldGroupsReadBack(t *testing.T) {
 	}
 }
 
+// mathCharCharacterRows holds sources whose `\char` takes, after its backtick, a token that a pass
+// would otherwise respell as another character, each outside a cell and in one. An escaped pipe
+// stays as it is outside a cell, where its dollar spelling reads back, and is the pipe alone in a
+// cell, where only an escaped pipe that is a command is written `\Vert`. Whitespace or a control
+// space that ends the source is written as the character's number, 32. The last two rows are
+// controls: a control space after the character `\char` takes is a command, written `\space`, and
+// whitespace after a control word `\char` takes is trimmed, since the character is that word's
+// first letter.
+func mathCharCharacterRows() []mathCanonicalRow {
+	var rows []mathCanonicalRow
+	for _, row := range []struct{ source, canonical, cellCanonical string }{
+		{"\\char`\\|", "\\char`\\|", "\\char`|"},
+		{"\\char`|", "\\char`|", "\\char`|"},
+		{"\\char`\\|\\|b", "\\char`\\|\\|b", "\\char`|\\Vert b"},
+		{"\\char` ", "\\char32", "\\char32"},
+		{"\\char`\\ ", "\\char32", "\\char32"},
+		{"\\char`\t", "\\char32", "\\char32"},
+		{"\\char`\n", "\\char32", "\\char32"},
+		{"\\char`\\\n", "\\char32", "\\char32"},
+		{"\\char` \\ ", "\\char` \\space", "\\char` \\space"},
+		{"\\char`\\alpha ", "\\char`\\alpha", "\\char`\\alpha"},
+	} {
+		rows = append(rows,
+			mathCanonicalRow{row.source, false, row.canonical},
+			mathCanonicalRow{row.source, true, row.cellCanonical},
+		)
+	}
+	return rows
+}
+
+// Each of those canonical forms is its own and reads back as the one formula of a paragraph or a
+// cell, and Render writes a formula holding the row's source so that it reads back as that form.
+// A no-break space, White_Space that the trim takes and KaTeX reads as a character of its own, is
+// written as its own number.
+func TestMathCharCharactersAreFixedReadBackAndAreWrittenAsTheirCanonicalForm(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	for _, row := range mathCharCharacterRows() {
+		requireCanonicalReadsBack(t, row.Source, row.Canonical, row.Cell)
+		template, err := Parse(inlineFormulaMarkdown("X", row.Cell))
+		if err != nil {
+			t.Fatal(err)
+		}
+		written, err := Render(withFormulaSource(t, template, "math_inline", row.Source))
+		if err != nil {
+			t.Fatalf("%q cell=%t: %v", row.Source, row.Cell, err)
+		}
+		back, err := Parse(written)
+		if err != nil {
+			t.Fatalf("%q cell=%t: %q does not read: %v", row.Source, row.Cell, written, err)
+		}
+		if sources := formulaSources(back, "math_inline"); !slices.Equal(sources, []string{row.Canonical}) {
+			t.Errorf("%q cell=%t writes %q, which reads %q, want one formula %q", row.Source, row.Cell, written, sources, row.Canonical)
+		}
+	}
+	for _, cell := range []bool{false, true} {
+		if got := CanonicalInlineSource("\\char`\u00a0", cell); got != "\\char160" {
+			t.Errorf("CanonicalInlineSource(%q, %t) = %q, want %q", "\\char`\u00a0", cell, got, "\\char160")
+		}
+	}
+}
+
 // mathDollarMacroRows holds typed sources whose macro takes, copies or redefines a bare `$`, or
 // that redefine `\(`. KaTeX expands the macro before it reads the dollar the canonical form
 // rewrites, so the rewrite can change what such a formula draws, a KaTeX error among them. Their
@@ -367,6 +435,10 @@ func TestMathDollarMacroRowsAreFixedAndReadBack(t *testing.T) {
 
 // mathCellVerbArgumentRow declares the sole verb of a named test-domain source as a macro or
 // accent argument. Only its cell form has the widened split exception; outside a cell it is strict.
+// Each row names what takes the verb: a user macro that drops its argument, the accent `\=`, a
+// macro that forwards a braced argument, and KaTeX's own `\char` macro, which pops the token after
+// its backtick unexpanded (src/macros.ts), here the verb token, and reads the character after that
+// token's backslash, so the source draws as `\char`v` and nothing of the verb's content.
 type mathCellVerbArgumentRow struct {
 	mathCanonicalRow
 	Name          string `json:"name"`
@@ -379,6 +451,7 @@ func mathCellVerbArgumentRows() []mathCellVerbArgumentRow {
 		{"user macro", `\def\a#1{}\a\verb!a\|b!x`, `\def\a#1{}\a\verb!a\!\verb!|b!x`},
 		{"accent", `\text{\=\verb!a\|b!}`, `\text{\=\verb!a\!\verb!|b!}`},
 		{"forwarding with braces", `\def\b#1{}\def\a#1{\b#1}\a{\verb!a\|b!}x`, `\def\b#1{}\def\a#1{\b#1}\a{\verb!a\!\verb!|b!}x`},
+		{"char macro", "\\char`\\verb!a\\|b!", "\\char`\\verb!a\\!\\verb!|b!"},
 	} {
 		rows = append(rows,
 			mathCellVerbArgumentRow{mathCanonicalRow{row.source, false, row.source}, row.name, "strict"},

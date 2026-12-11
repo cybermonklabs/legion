@@ -39,6 +39,7 @@ body: |-
   Inline source normalization preserves balanced text groups, one that opens inside a verb's content included, and verbatim percent signs, with a linear comment scan.
   Canonical inline verb sources take linear work on unclosed verbs, use only single-unit BMP fallback delimiters, and split content repeatedly when it exhausts every delimiter.
   Line folding preserves closed verb content even when earlier unclosed verbs reserve every available delimiter.
+  Canonical inline sources keep the character that `\char` takes after its backtick: in a table cell an escaped pipe there is written as the pipe alone (`\char`\|` is `\char`|`) instead of `\Vert`, and whitespace or a control space there that ends the source is written as the character's number (`\char`\ ` is `\char32`) instead of being trimmed or written `\space`.
   Both writers protect formula boundaries from later braces while preserving live typed source and following comment positions.
   Paragraph hard breaks before inline HTML end the formula's written line in both writers.
   HTML on the next line leaves the earlier formula's source unchanged.

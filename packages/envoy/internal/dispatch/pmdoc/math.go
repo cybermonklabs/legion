@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -569,7 +570,8 @@ func readsBackAsItself(source string, cell bool) bool {
 // feed follows is kept. Then White_Space (unicode.IsSpace) at either end is dropped, as both
 // parsers' dollar rules refuse it beside a dollar. An ending control space (an unescaped backslash
 // then space, tab, LF or CR) is written `\space`; any other ending unescaped backslash is dropped,
-// since it would escape the closing `$`. A verb region that ends the source keeps all its bytes.
+// since it would escape the closing `$`. A verb region that ends the source keeps all its bytes,
+// and a token `\char` takes there keeps its character (below).
 // Each remaining LF or CR, with the whitespace around it outside verb regions, is written as one
 // space: an inline formula's dollars hold one line. The fold reads the regions once, leaving
 // their whitespace delimiters intact until respelling (`\verb a ` then LF then `b` becomes
@@ -641,9 +643,22 @@ func readsBackAsItself(source string, cell bool) bool {
 // is inside a held group and is written `\$` outside one, since `\char` reads the control symbol
 // `\$` as the same character.
 //
+// That character is the token's first UTF-16 unit, or the unit after its backslash, and U+0020
+// for a run of whitespace and for a control space. No pass changes it. Where the end trim would
+// take it, with the whitespace, the control space or the backslash before White_Space that ends
+// the source, the backtick and the token are written as the character's decimal number, which
+// the macro reads as the same character: `\char` ` and `\char`\ ` are `\char32`. A `\char` whose
+// backtick ends the source is a KaTeX error, and `\char`\space` draws `s`. The trim takes only
+// whitespace after the character off a longer token (`\char`\alpha ` is `\char`\alpha`). A verb
+// token that `\char` takes is the argument of a macro, so in a table cell its split falls under
+// the split exception below (`\char`\verb!a\|b!` draws `v`; its cell form
+// `\char`\verb!a\!\verb!|b!` draws `v`, then `|b`).
+//
 // In a table cell an escaped `|`, with its last backslash, is written `\Vert`, followed by a space
-// where a letter or `@` follows. A cell escapes each remaining `|` and reads that backslash off
-// again (unescapeTablePipes); `\\|` would end the cell in both parsers.
+// where a letter or `@` follows; one that `\char` takes as its character is written as the `|`
+// alone, the same character, where `\char`\Vert` would draw `V` (`\char`\|` is `\char`|`). A cell
+// escapes each remaining `|` and reads that backslash off again (unescapeTablePipes); `\\|` would
+// end the cell in both parsers.
 //
 // KaTeX draws a valid source and its canonical form alike, with five exceptions: inside text-mode
 // arguments (`\text{…}`, `\fbox{…}`, `\colorbox` and others), a space or a control word before a
@@ -695,8 +710,14 @@ func canonicalInlinePass(source string, cell bool) (string, bool) {
 }
 
 // cellVerts is source with each `|` that ends an odd run of backslashes written, with that last
-// backslash, `\Vert`, and a space after it where a letter or `@` follows (CanonicalInlineSource).
+// backslash, `\Vert`, and a space after it where a letter or `@` follows; a `\|` that `\char`
+// takes as its character (charTokens) is written as the `|` alone (CanonicalInlineSource).
 func cellVerts(source string) string {
+	// The verbs are read only for a source that may hold a `\char`.
+	var chars []charToken
+	if strings.Contains(source, `\char`) {
+		chars = charTokens(source, closedVerbs(source))
+	}
 	var out strings.Builder
 	written := 0
 	for index := range len(source) {
@@ -707,9 +728,16 @@ func cellVerts(source string) string {
 			out.Grow(len(source) + 8)
 		}
 		out.WriteString(source[written : index-1])
-		out.WriteString(`\Vert`)
-		if next := index + 1; next < len(source) && controlWordLetter(source[next]) {
-			out.WriteByte(' ')
+		for len(chars) > 0 && chars[0].end <= index {
+			chars = chars[1:]
+		}
+		if len(chars) > 0 && chars[0].start == index-1 {
+			out.WriteByte('|')
+		} else {
+			out.WriteString(`\Vert`)
+			if next := index + 1; next < len(source) && controlWordLetter(source[next]) {
+				out.WriteByte(' ')
+			}
 		}
 		written = index + 1
 	}
@@ -1057,6 +1085,17 @@ func verbRegions(source string) map[int]int {
 		regions[verb.start] = verb.end
 	})
 	return regions
+}
+
+// closedVerbs is the verb tokens of source that a delimiter closes, in order.
+func closedVerbs(source string) []verbToken {
+	var verbs []verbToken
+	eachVerb(source, func(verb verbToken) {
+		if verb.end >= 0 {
+			verbs = append(verbs, verb)
+		}
+	})
+	return verbs
 }
 
 // verbDelimiters is the list of canonical verb delimiters, in preference order.
@@ -1682,7 +1721,7 @@ type inlineDollar struct {
 // which dollars Markdown holds, in verb content too. Verb regions hide their braces and dollars
 // from pairing, but only a held group keeps their dollars bare. The one scan visits held groups'
 // content rather than skipping them, so it can pair a dollar inside one with a partner beyond it.
-// The token `\char` takes after its backtick (charTokenAt, charTokenEnd) is data: no `\char` starts
+// The token `\char` takes after its backtick (charTokens) is data: no `\char` starts
 // inside it, a brace in it opens or closes no group, and a dollar in it pairs with nothing. A run
 // of backslashes counts every byte here, a verb region's too, as Markdown's dollar rule reads it: a
 // `$` it reads as escaped needs no backslash, and one it reads bare outside a held group gets one.
@@ -1691,21 +1730,13 @@ func unescapedDollars(source string) []inlineDollar {
 		return nil
 	}
 	held := heldTextGroups(source)
-	// The verb regions in order, each read once, by the loop where it starts.
-	var verbs []verbToken
-	eachVerb(source, func(verb verbToken) {
-		if verb.end >= 0 {
-			verbs = append(verbs, verb)
-		}
-	})
+	// The verb regions in order, each read once, by the loop where it starts, and the tokens
+	// `\char` takes, each left behind once the loop passes its end.
+	verbs := closedVerbs(source)
+	chars := charTokens(source, verbs)
 	var dollars []inlineDollar
 	pending := []int{-1}
 	backslashes, verbEnd, heldEnd := 0, 0, 0
-	// charStart and charEnd bound the token the last `\char` read takes as its character.
-	charStart, charEnd := 0, 0
-	// escaped is whether an odd run of backslashes, which holds no byte of a verb region, ends
-	// right before index, as KaTeX's lexer reads it (withoutComments).
-	escaped := false
 	for index := 0; index < len(source); index++ {
 		if len(verbs) > 0 && verbs[0].start == index {
 			verbEnd = max(verbEnd, verbs[0].end)
@@ -1718,12 +1749,10 @@ func unescapedDollars(source string) []inlineDollar {
 				heldEnd = held[index]
 			}
 		}
-		consumed := charStart <= index && index < charEnd
-		if char == '\\' && index >= verbEnd && !escaped && !consumed {
-			if at := charTokenAt(source, index); at > 0 {
-				charStart, charEnd = at, charTokenEnd(source, at, verbs)
-			}
+		for len(chars) > 0 && chars[0].end <= index {
+			chars = chars[1:]
 		}
+		consumed := len(chars) > 0 && chars[0].start <= index
 		switch {
 		case index < verbEnd:
 			if char == '$' && backslashes%2 == 0 && heldEnd == 0 {
@@ -1766,9 +1795,43 @@ func unescapedDollars(source string) []inlineDollar {
 		} else {
 			backslashes = 0
 		}
-		escaped = char == '\\' && index >= verbEnd && !escaped
 	}
 	return dollars
+}
+
+// charToken is the token a `\char` takes as its character: start is the offset just past that
+// `\char`'s backtick (charTokenAt) and end the token's exclusive end (charTokenEnd).
+type charToken struct{ start, end int }
+
+// charTokens is the token each `\char` of source takes as its character, in order; verbs are
+// source's closed verb tokens, in order (closedVerbs). A `\char` is read at a backslash that no
+// odd run of backslashes escapes, as KaTeX's lexer reads it (withoutComments), outside verb
+// regions and outside the token an earlier `\char` takes. Every pass that must keep such a token
+// reads it here. The one scan is linear, and a source that holds no `\char` is not scanned.
+func charTokens(source string, verbs []verbToken) []charToken {
+	if !strings.Contains(source, `\char`) {
+		return nil
+	}
+	var tokens []charToken
+	verbEnd, charEnd := 0, 0
+	// escaped is whether an odd run of backslashes, which holds no byte of a verb region, ends
+	// right before index.
+	escaped := false
+	for index := range len(source) {
+		if len(verbs) > 0 && verbs[0].start == index {
+			verbEnd = max(verbEnd, verbs[0].end)
+			verbs = verbs[1:]
+		}
+		backslash := source[index] == '\\'
+		if backslash && index >= verbEnd && !escaped && index >= charEnd {
+			if at := charTokenAt(source, index); at > 0 {
+				charEnd = charTokenEnd(source, at, verbs)
+				tokens = append(tokens, charToken{at, charEnd})
+			}
+		}
+		escaped = backslash && index >= verbEnd && !escaped
+	}
+	return tokens
 }
 
 // charTokenAt is the offset just past the backtick of a `\char` that KaTeX reads at index, an
@@ -1848,29 +1911,65 @@ func charTokenEnd(source string, at int, verbs []verbToken) int {
 	return end
 }
 
+// takenCharNumber is the decimal number of the character KaTeX's `\char` macro reads from token,
+// the last token a `\char` of source takes, where a trim that keeps source up to end would take
+// that character with it: the token's first UTF-16 unit, or the one after its backslash, and 32
+// for a run of whitespace and for a control space, whose token texts are a space and a backslash
+// then a space (src/Lexer.ts). ok is false where source holds no such token, where the trim
+// leaves the character, and where the token is a backslash alone, which has none.
+func takenCharNumber(source string, token charToken, end int) (number string, ok bool) {
+	at := token.start
+	if at < token.end && source[at] == '\\' {
+		at++
+	}
+	if end > at || at >= token.end {
+		return "", false
+	}
+	char, _ := utf8.DecodeRuneInString(source[at:])
+	if strings.ContainsRune(" \t\n\r", char) {
+		char = ' '
+	}
+	return strconv.Itoa(int(verbUnit(char))), true
+}
+
 // trimInlineSource is source with the whitespace at either end and an ending backslash that
 // escapes nothing taken off, until neither is left, and an ending control space written `\space`:
 // `x \` loses its backslash, then its space, and `x\ ` is `x\space`. The last verb region keeps
-// all its bytes, none of which is part of the ending run of backslashes (CanonicalInlineSource).
+// all its bytes, none of which is part of the ending run of backslashes. Where that would take
+// the character of the token the last `\char` takes, the `\char`'s backtick and that token are
+// written as the character's number instead (takenCharNumber): `\char` ` and `\char`\ ` are
+// `\char32` (CanonicalInlineSource).
 func trimInlineSource(source string) string {
 	source = strings.TrimLeftFunc(source, unicode.IsSpace)
+	verbs := closedVerbs(source)
 	verbEnd := 0
-	for _, end := range verbRegions(source) {
-		verbEnd = max(verbEnd, end)
+	if len(verbs) > 0 {
+		// The verbs are in order and apart, so the last one ends last.
+		verbEnd = verbs[len(verbs)-1].end
 	}
+	var taken charToken
+	if chars := charTokens(source, verbs); len(chars) > 0 {
+		taken = chars[len(chars)-1]
+	}
+	whole := source
 	for {
 		end := max(len(strings.TrimRightFunc(source, unicode.IsSpace)), verbEnd)
 		run := 0
 		for end-run > verbEnd && source[end-run-1] == '\\' {
 			run++
 		}
-		if run%2 == 0 {
-			return source[:end]
+		space := run%2 == 1 && end < len(source) && strings.IndexByte(" \t\n\r", source[end]) >= 0
+		if run%2 == 1 && !space {
+			source = source[:end-1]
+			continue
 		}
-		if end < len(source) && strings.IndexByte(" \t\n\r", source[end]) >= 0 {
+		if number, ok := takenCharNumber(whole, taken, end); ok {
+			return whole[:taken.start-1] + number
+		}
+		if space {
 			return source[:end] + "space"
 		}
-		source = source[:end-1]
+		return source[:end]
 	}
 }
 

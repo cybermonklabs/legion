@@ -248,6 +248,41 @@ test("macro and accent verb arguments agree with Go, are fixed and read back as 
   }
 });
 
+// The character a `\char` takes after its backtick keeps its canonical spelling through the
+// creating engine: an escaped pipe, which a cell writes as the pipe alone, and whitespace, a
+// control space or a no-break space that ends the source, written as the character's number. Each
+// form is its own canonical form, reads back as one formula, and is what the writer writes of the
+// source.
+test("the character a char takes is written as its canonical form and reads back as one formula", async () => {
+  const engine = await creatingEngine();
+  const rows: [string, boolean, string][] = [
+    ["\\char`\\|", false, "\\char`\\|"],
+    ["\\char`\\|", true, "\\char`|"],
+    ["\\char`\\|\\|b", true, "\\char`|\\Vert b"],
+    ["\\char` ", false, "\\char32"],
+    ["\\char`\\ ", false, "\\char32"],
+    ["\\char`\t", false, "\\char32"],
+    ["\\char`\n", false, "\\char32"],
+    ["\\char`\\ ", true, "\\char32"],
+    ["\\char`\u00a0", false, "\\char160"],
+    ["\\char`\u00a0", true, "\\char160"],
+  ];
+  for (const [source, cell, canonical] of rows) {
+    const forms = [canonicalInlineSource(source, cell), canonicalInlineSource(canonical, cell)];
+    expect([source, cell, ...forms]).toEqual([source, cell, canonical, canonical]);
+    expectCanonicalReadBack(engine, canonical, cell);
+    const template = engine.parseMarkdown(
+      cell ? inlineContainers["table cell"] : inlineContainers["top level"]
+    );
+    const tree = withSource(template, "math_inline", source);
+    const read = formulaSources(
+      engine.parseMarkdown(engine.serializeMarkdown(tree)),
+      "math_inline"
+    );
+    expect([source, cell, read]).toEqual([source, cell, [canonical]]);
+  }
+});
+
 test("exhausted-delimiter splits read back in a cell and outside one", async () => {
   const engine = await creatingEngine();
   for (const { canonical, cell } of mathLargeCanonicalRows) {

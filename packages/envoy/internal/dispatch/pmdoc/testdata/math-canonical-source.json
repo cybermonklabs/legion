@@ -1446,6 +1446,106 @@
       "canonical": "\\char`\\$x\\char`\\$"
     },
     {
+      "source": "\\char`\\|",
+      "cell": false,
+      "canonical": "\\char`\\|"
+    },
+    {
+      "source": "\\char`\\|",
+      "cell": true,
+      "canonical": "\\char`|"
+    },
+    {
+      "source": "\\char`|",
+      "cell": false,
+      "canonical": "\\char`|"
+    },
+    {
+      "source": "\\char`|",
+      "cell": true,
+      "canonical": "\\char`|"
+    },
+    {
+      "source": "\\char`\\|\\|b",
+      "cell": false,
+      "canonical": "\\char`\\|\\|b"
+    },
+    {
+      "source": "\\char`\\|\\|b",
+      "cell": true,
+      "canonical": "\\char`|\\Vert b"
+    },
+    {
+      "source": "\\char` ",
+      "cell": false,
+      "canonical": "\\char32"
+    },
+    {
+      "source": "\\char` ",
+      "cell": true,
+      "canonical": "\\char32"
+    },
+    {
+      "source": "\\char`\\ ",
+      "cell": false,
+      "canonical": "\\char32"
+    },
+    {
+      "source": "\\char`\\ ",
+      "cell": true,
+      "canonical": "\\char32"
+    },
+    {
+      "source": "\\char`\t",
+      "cell": false,
+      "canonical": "\\char32"
+    },
+    {
+      "source": "\\char`\t",
+      "cell": true,
+      "canonical": "\\char32"
+    },
+    {
+      "source": "\\char`\n",
+      "cell": false,
+      "canonical": "\\char32"
+    },
+    {
+      "source": "\\char`\n",
+      "cell": true,
+      "canonical": "\\char32"
+    },
+    {
+      "source": "\\char`\\\n",
+      "cell": false,
+      "canonical": "\\char32"
+    },
+    {
+      "source": "\\char`\\\n",
+      "cell": true,
+      "canonical": "\\char32"
+    },
+    {
+      "source": "\\char` \\ ",
+      "cell": false,
+      "canonical": "\\char` \\space"
+    },
+    {
+      "source": "\\char` \\ ",
+      "cell": true,
+      "canonical": "\\char` \\space"
+    },
+    {
+      "source": "\\char`\\alpha ",
+      "cell": false,
+      "canonical": "\\char`\\alpha"
+    },
+    {
+      "source": "\\char`\\alpha ",
+      "cell": true,
+      "canonical": "\\char`\\alpha"
+    },
+    {
       "source": "\\verb?a?",
       "cell": false,
       "canonical": "\\verb?a?"
@@ -7785,6 +7885,20 @@
       "cell": true,
       "canonical": "\\def\\b#1{}\\def\\a#1{\\b#1}\\a{\\verb!a\\!\\verb!|b!}x",
       "name": "forwarding with braces",
+      "accepted_scope": "cell-verb-argument"
+    },
+    {
+      "source": "\\char`\\verb!a\\|b!",
+      "cell": false,
+      "canonical": "\\char`\\verb!a\\|b!",
+      "name": "char macro",
+      "accepted_scope": "strict"
+    },
+    {
+      "source": "\\char`\\verb!a\\|b!",
+      "cell": true,
+      "canonical": "\\char`\\verb!a\\!\\verb!|b!",
+      "name": "char macro",
       "accepted_scope": "cell-verb-argument"
     }
   ],

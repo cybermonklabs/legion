@@ -6,7 +6,7 @@ import { mathCanonicalData } from "./math-testdata";
 
 // Go owns each source, both canonical forms and the scope of its drawing exception.
 test("cell macro and accent argument splits may draw differently but both forms draw", async () => {
-  expect(mathCanonicalData.cell_verb_arguments.length).toBe(6);
+  expect(mathCanonicalData.cell_verb_arguments.length).toBe(8);
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;
     const draw = (source: string) => drawn(target, source);
@@ -25,6 +25,33 @@ test("cell macro and accent argument splits may draw differently but both forms 
         expect([name, cell, after]).toEqual([name, false, before]);
       }
     }
+  });
+});
+
+// KaTeX's `\char` macro pops the token after its backtick unexpanded (src/macros.ts) and reads the
+// character after that token's backslash. In the declared row that token is the source's only
+// verb, so the source draws as `\char`v`, with nothing of the verb's content: the macro takes the
+// verb. The cell split leaves the macro the first piece, so the cell form draws the same `v` and
+// then the second piece, and outside a cell the source keeps its bytes and its drawing.
+test("the char macro takes the declared row's only verb as its character", async () => {
+  const rows = mathCanonicalData.cell_verb_arguments.filter(({ name }) => name === "char macro");
+  expect(rows.map(({ source, cell }) => [source, cell])).toEqual([
+    ["\\char`\\verb!a\\|b!", false],
+    ["\\char`\\verb!a\\|b!", true],
+  ]);
+  await withDomWindow((window) => {
+    const target = window.document.createElement("span") as unknown as HTMLElement;
+    const draw = (source: string) => drawn(target, source);
+    const letter = draw("\\char`v");
+    expect(letter).not.toBeNull();
+    for (const { source, canonical, cell } of rows) {
+      expect([cell, draw(source)]).toEqual([cell, letter]);
+      expect([cell, draw(canonical) === letter]).toEqual([cell, !cell]);
+    }
+    // The macro's character is the verb's `v`: the cell form draws that letter, then the second
+    // piece as a verb of its own, and the verb alone draws its own content.
+    expect(draw("\\char`\\verb!a\\!\\verb!|b!")).toBe(draw("\\char`v\\verb!|b!"));
+    expect(draw("\\verb!a\\|b!")).not.toBe(letter);
   });
 });
 

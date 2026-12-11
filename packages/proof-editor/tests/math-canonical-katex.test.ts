@@ -241,6 +241,47 @@ test("a dollar pair across a Markdown-held text group keeps its KaTeX math body"
   });
 });
 
+// The token a `\char` takes after its backtick is data (KaTeX's src/macros.ts): an escaped pipe
+// there in a cell, and whitespace or a control space there that ends the source. Each canonical
+// form keeps that character, so it draws exactly as its source and is its own canonical form. The
+// last two rows are controls: a control space after the character is a command, and the whitespace
+// after a control word `\char` takes is no part of the character. The forms these sources took
+// before draw another character, or nothing.
+test("KaTeX draws the character a char takes alike where a cell or the end trim respells its token", async () => {
+  const rows: [string, boolean, string][] = [
+    ["\\char`\\|", true, "\\char`|"],
+    ["\\char`\\|\\|b", true, "\\char`|\\Vert b"],
+    ["\\char` ", false, "\\char32"],
+    ["\\char`\\ ", false, "\\char32"],
+    ["\\char`\t", false, "\\char32"],
+    ["\\char`\n", false, "\\char32"],
+    ["\\char`\\\n", false, "\\char32"],
+    ["\\char` ", true, "\\char32"],
+    ["\\char`\\ ", true, "\\char32"],
+    ["\\char` \\ ", false, "\\char` \\space"],
+    ["\\char`\\alpha ", false, "\\char`\\alpha"],
+  ];
+  await withDomWindow((window) => {
+    const target = window.document.createElement("span") as unknown as HTMLElement;
+    const draw = (source: string) => drawn(target, source);
+    for (const [source, cell, canonical] of rows) {
+      const forms = [canonicalInlineSource(source, cell), canonicalInlineSource(canonical, cell)];
+      expect([source, cell, ...forms]).toEqual([source, cell, canonical, canonical]);
+      const before = draw(source);
+      expect([source, before === null]).toEqual([source, false]);
+      expect([source, cell, draw(canonical)]).toEqual([source, cell, before]);
+    }
+    // The character is a bar in the first rows and a space, number 32, in the next.
+    expect(draw("\\char`\\|")).toBe(draw("\\char124"));
+    expect(draw("\\char` ")).toBe(draw("\\char32"));
+    const vert = draw("\\char`\\Vert");
+    expect([vert === null, vert === draw("\\char`\\|")]).toEqual([false, false]);
+    const space = draw("\\char`\\space");
+    expect([space === null, space === draw("\\char`\\ ")]).toEqual([false, false]);
+    expect(draw("\\char`")).toBeNull();
+  });
+});
+
 test("the classifier refuses each wrong canonical form beside the difference an exception explains", async () => {
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;

@@ -490,6 +490,51 @@
     "cell_canonical": "\\text{\\text{b}\\verb|}\\$b;b+=|b}"
   },
   {
+    "source": "\\char`\\|",
+    "canonical": "\\char`\\|",
+    "cell_canonical": "\\char`|"
+  },
+  {
+    "source": "\\char`|",
+    "canonical": "\\char`|",
+    "cell_canonical": "\\char`|"
+  },
+  {
+    "source": "\\char`\\|\\|b",
+    "canonical": "\\char`\\|\\|b",
+    "cell_canonical": "\\char`|\\Vert b"
+  },
+  {
+    "source": "\\char` ",
+    "canonical": "\\char32",
+    "cell_canonical": "\\char32"
+  },
+  {
+    "source": "\\char`\\ ",
+    "canonical": "\\char32",
+    "cell_canonical": "\\char32"
+  },
+  {
+    "source": "\\char`\t",
+    "canonical": "\\char32",
+    "cell_canonical": "\\char32"
+  },
+  {
+    "source": "\\char`\n",
+    "canonical": "\\char32",
+    "cell_canonical": "\\char32"
+  },
+  {
+    "source": "\\char` \\ ",
+    "canonical": "\\char` \\space",
+    "cell_canonical": "\\char` \\space"
+  },
+  {
+    "source": "\\char`\\alpha ",
+    "canonical": "\\char`\\alpha",
+    "cell_canonical": "\\char`\\alpha"
+  },
+  {
     "source": "* ",
     "canonical": "*",
     "cell_canonical": "*"

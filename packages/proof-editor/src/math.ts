@@ -77,6 +77,13 @@ const controlWordLetter = /[A-Za-z@]/;
  * splitting that verb may change the drawing, but both source and canonical form must draw without
  * an error; and in a text-mode argument, a control space whose whitespace holds two or more LF
  * bytes loses a space, since KaTeX draws the whitespace from the second LF on as a space of its own.
+ *
+ * Every pass keeps the character of the token KaTeX's `\char` macro takes after its backtick
+ * (charTokens). In a cell an escaped `|` there is written as the `|` alone, where `\Vert` would
+ * draw `V`. Where the end trim would take that character, the backtick and the token are written
+ * as its decimal number, which the macro reads as the same character: `\char`\ ` is `\char32`. A
+ * verb token `\char` takes is a macro's argument, so its cell split falls under the split
+ * exception.
  */
 export function canonicalInlineSource(source: string, cell = false): string {
   let [canonical, closed] = canonicalInlinePass(source, cell);
@@ -156,17 +163,26 @@ function escapedDollars(source: string): string {
 
 /**
  * `source` with each `|` that ends an odd run of backslashes written, with that last backslash,
- * `\Vert`, and a space after it where a letter or `@` follows.
+ * `\Vert`, and a space after it where a letter or `@` follows; a `\|` that `\char` takes as its
+ * character (charTokens) is written as the `|` alone.
  */
 function cellVerts(source: string): string {
+  // The verbs are read only for a source that may hold a `\char`.
+  const chars = source.includes("\\char") ? charTokens(source, closedVerbs(source)) : [];
+  let taken = 0;
   let verts = "";
   let written = 0;
   let backslashes = 0;
   for (let index = 0; index < source.length; index++) {
     const char = source.charAt(index);
     if (char === "|" && backslashes % 2 === 1) {
-      const space = controlWordLetter.test(source.charAt(index + 1)) ? " " : "";
-      verts += `${source.slice(written, index - 1)}\\Vert${space}`;
+      while (taken < chars.length && chars[taken].end <= index) taken++;
+      verts += source.slice(written, index - 1);
+      if (taken < chars.length && chars[taken].start === index - 1) {
+        verts += "|";
+      } else {
+        verts += controlWordLetter.test(source.charAt(index + 1)) ? "\\Vert " : "\\Vert";
+      }
       written = index + 1;
     }
     backslashes = char === "\\" ? backslashes + 1 : 0;
@@ -448,6 +464,15 @@ function verbRegions(source: string): Map<number, number> | undefined {
     if (verb.end >= 0) regions.set(verb.start, verb.end);
   });
   return regions;
+}
+
+/** The verb tokens of `source` that a delimiter closes, in order. */
+function closedVerbs(source: string): VerbToken[] {
+  const verbs: VerbToken[] = [];
+  eachVerb(source, (verb) => {
+    if (verb.end >= 0) verbs.push(verb);
+  });
+  return verbs;
 }
 
 // The list of canonical verb delimiters, in preference order.
@@ -1053,7 +1078,7 @@ interface InlineDollar {
  * Markdown holds, in verb content too. Verb regions hide their braces and dollars from pairing,
  * but only a held group keeps their dollars bare. The one scan visits held groups' content rather
  * than skipping them, so it can pair a dollar inside one with a partner beyond it.
- * The token `\char` takes after its backtick (charTokenAt, charTokenEnd) is data: no `\char` starts
+ * The token `\char` takes after its backtick (charTokens) is data: no `\char` starts
  * inside it, a brace in it opens or closes no group, and a dollar in it pairs with nothing. A run
  * of backslashes counts every unit here, a verb region's too, as Markdown's dollar rule reads it: a
  * `$` it reads as escaped needs no backslash, and one it reads bare outside a held group gets one.
@@ -1062,36 +1087,24 @@ function unescapedDollars(source: string): InlineDollar[] {
   const dollars: InlineDollar[] = [];
   if (!source.includes("$")) return dollars;
   const held = heldTextGroups(source);
-  // The verb regions in order, each read once, by the loop where it starts.
-  const verbs: VerbToken[] = [];
-  eachVerb(source, (verb) => {
-    if (verb.end >= 0) verbs.push(verb);
-  });
+  // The verb regions in order, each read once, by the loop where it starts, and the tokens
+  // `\char` takes, each left behind once the loop passes its end.
+  const verbs = closedVerbs(source);
+  const chars = charTokens(source, verbs);
   const pending = [-1];
   let backslashes = 0;
   let verbEnd = 0;
   let heldEnd = 0;
-  // The bounds of the token the last `\char` read takes as its character.
-  let charStart = 0;
-  let charEnd = 0;
-  // Whether an odd run of backslashes, which holds no unit of a verb region, ends right before
-  // `index`, as KaTeX's lexer reads it (withoutComments).
-  let escaped = false;
   let next = 0;
+  let taken = 0;
   for (let index = 0; index < source.length; index++) {
     if (verbs[next]?.start === index) verbEnd = Math.max(verbEnd, verbs[next++].end);
     const char = source.charAt(index);
     if (index >= heldEnd) {
       heldEnd = char === "\\" && backslashes % 2 === 0 ? (held?.get(index) ?? 0) : 0;
     }
-    const consumed = charStart <= index && index < charEnd;
-    if (char === "\\" && index >= verbEnd && !escaped && !consumed) {
-      const at = charTokenAt(source, index);
-      if (at > 0) {
-        charStart = at;
-        charEnd = charTokenEnd(source, at, verbs[next]);
-      }
-    }
+    while (taken < chars.length && chars[taken].end <= index) taken++;
+    const consumed = taken < chars.length && chars[taken].start <= index;
     if (index < verbEnd) {
       if (char === "$" && backslashes % 2 === 0 && heldEnd === 0) {
         dollars.push({ at: index, replacement: "$", held: 0 });
@@ -1121,9 +1134,48 @@ function unescapedDollars(source: string): InlineDollar[] {
       }
     }
     backslashes = char === "\\" ? backslashes + 1 : 0;
-    escaped = char === "\\" && index >= verbEnd && !escaped;
   }
   return dollars;
+}
+
+/**
+ * The token a `\char` takes as its character: `start` is the offset just past that `\char`'s
+ * backtick (charTokenAt) and `end` the token's exclusive end (charTokenEnd).
+ */
+interface CharToken {
+  start: number;
+  end: number;
+}
+
+/**
+ * The token each `\char` of `source` takes as its character, in order; `verbs` are the source's
+ * closed verb tokens, in order (closedVerbs). A `\char` is read at a backslash that no odd run of
+ * backslashes escapes, as KaTeX's lexer reads it (withoutComments), outside verb regions and
+ * outside the token an earlier `\char` takes. Every pass that must keep such a token reads it
+ * here. The one scan is linear, and a source that holds no `\char` is not scanned.
+ */
+function charTokens(source: string, verbs: VerbToken[]): CharToken[] {
+  const tokens: CharToken[] = [];
+  if (!source.includes("\\char")) return tokens;
+  let verbEnd = 0;
+  let charEnd = 0;
+  // Whether an odd run of backslashes, which holds no unit of a verb region, ends right before
+  // `index`.
+  let escaped = false;
+  let next = 0;
+  for (let index = 0; index < source.length; index++) {
+    if (verbs[next]?.start === index) verbEnd = Math.max(verbEnd, verbs[next++].end);
+    const backslash = source.charCodeAt(index) === 92;
+    if (backslash && index >= verbEnd && !escaped && index >= charEnd) {
+      const at = charTokenAt(source, index);
+      if (at > 0) {
+        charEnd = charTokenEnd(source, at, verbs[next]);
+        tokens.push({ start: at, end: charEnd });
+      }
+    }
+    escaped = backslash && index >= verbEnd && !escaped;
+  }
+  return tokens;
 }
 
 /**
@@ -1183,25 +1235,52 @@ function charTokenEnd(source: string, at: number, verb: VerbToken | undefined): 
 }
 
 /**
+ * The decimal number of the character KaTeX's `\char` macro reads from `token`, the last token a
+ * `\char` of `source` takes, where a trim that keeps `source` up to `end` would take that
+ * character with it: the token's first unit, or the one after its backslash, and 32 for a run of
+ * whitespace and for a control space, whose token texts are a space and a backslash then a space
+ * (src/Lexer.ts). Undefined where the trim leaves the character, and where the token is a
+ * backslash alone, which has none.
+ */
+function takenCharNumber(source: string, token: CharToken, end: number): string | undefined {
+  const at = source.charAt(token.start) === "\\" ? token.start + 1 : token.start;
+  if (end > at || at >= token.end) return undefined;
+  return String(" \t\n\r".includes(source.charAt(at)) ? 32 : source.charCodeAt(at));
+}
+
+/**
  * `source` without edge whitespace and an ending backslash that escapes nothing, until neither,
  * with an ending control space written `\space`: `x \` is `x`, and `x\ ` is `x\space`. The last
- * verb region keeps all its units, none of which is part of the ending run of backslashes.
+ * verb region keeps all its units, none of which is part of the ending run of backslashes. Where
+ * that would take the character of the token the last `\char` takes, the `\char`'s backtick and
+ * that token are written as the character's number instead (takenCharNumber): `\char` ` and
+ * `\char`\ ` are `\char32`.
  */
 function trimInlineSource(source: string): string {
   let start = 0;
   while (start < source.length && whiteSpace.test(source.charAt(start))) start++;
   const kept = source.slice(start);
-  let verbEnd = 0;
-  for (const end of verbRegions(kept)?.values() ?? []) verbEnd = Math.max(verbEnd, end);
+  const verbs = closedVerbs(kept);
+  // The verbs are in order and apart, so the last one ends last.
+  const verbEnd = verbs[verbs.length - 1]?.end ?? 0;
+  const chars = charTokens(kept, verbs);
+  const taken: CharToken | undefined = chars[chars.length - 1];
   let rest = kept.length;
   for (;;) {
     let end = rest;
     while (end > verbEnd && whiteSpace.test(kept.charAt(end - 1))) end--;
     let run = 0;
     while (end - run > verbEnd && kept.charCodeAt(end - run - 1) === 92) run++;
-    if (run % 2 === 0) return kept.slice(0, end);
-    if (end < rest && " \t\n\r".includes(kept.charAt(end))) return `${kept.slice(0, end)}space`;
-    rest = end - 1;
+    const space = run % 2 === 1 && end < rest && " \t\n\r".includes(kept.charAt(end));
+    if (run % 2 === 1 && !space) {
+      rest = end - 1;
+      continue;
+    }
+    if (taken !== undefined) {
+      const number = takenCharNumber(kept, taken, end);
+      if (number !== undefined) return kept.slice(0, taken.start - 1) + number;
+    }
+    return space ? `${kept.slice(0, end)}space` : kept.slice(0, end);
   }
 }
 
