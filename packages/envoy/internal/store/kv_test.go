@@ -3304,12 +3304,9 @@ func (kv *historyFailKeyValue) History(string, ...natsgo.WatchOpt) ([]natsgo.Key
 	return nil, kv.err
 }
 
-// TestMain removes the NATS server the package's tests share (testnats.Main), which declares 1,024
-// accounts from its start (testnats.Accounts): each test and subtest that connects takes an account
-// of its own (testnats.URL), and this package's run asks for more than the 256 a server starts
-// with, so without them a reload that declares more would hold every client of the server while
-// the tests run beside each other.
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m, testnats.Accounts(1024))) }
+// TestMain removes the NATS server the package's tests share (testnats.Main).
+// Each test and subtest that connects takes an account of its own (testnats.URL).
+func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 // The registry's clock stamps what it records: an interest's UpdatedAt and a role claim's
 // ClaimedAt come from the clock Open was given, as the grace window does.
