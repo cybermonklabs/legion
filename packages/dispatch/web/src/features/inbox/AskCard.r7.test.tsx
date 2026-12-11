@@ -3,6 +3,8 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -195,6 +197,70 @@ test("`b` over an empty box refuses and sends nothing", async () => {
     expect(card().getByText("Write something first.")).toBeTruthy();
     expect(posted).not.toHaveBeenCalled();
   } finally {
+    view.unmount();
+  }
+});
+
+// `b` pressed from Answer with it anyway sends the box as a question back, and the question's
+// landing takes the offered pair away with the button that held the focus: the focus goes on to a
+// control of the card that stays, never to the page body.
+test("`b` on Answer with it anyway hands the focus on once its question back lands", async () => {
+  const user = userEvent.setup();
+  const landing = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockImplementation(() => landing.promise);
+  const sentBack: Comment = {
+    anchor: null,
+    ask_id: "ask-1",
+    author: { id: "alice", kind: "user" },
+    body: "Can we wait for the freeze?",
+    created_at: "2026-10-08T04:00:00Z",
+    edited_at: null,
+    id: "question-back",
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+    ...commentDeliveryFields(),
+  };
+  const asked = openAsk({ options: [] });
+  // The page's main content, as the shell draws it: the region a held control hands the focus on
+  // in. The thread is read again once the question lands.
+  const { view } = renderCard(
+    <KeymapProvider>
+      <main>
+        <AskCard
+          ask={asked}
+          getAskThread={async () => thread(asked)}
+          initialThread={thread(asked)}
+        />
+      </main>
+    </KeymapProvider>
+  );
+  try {
+    const box = await card().findByLabelText("Your answer");
+    await user.click(box);
+    await user.paste("Can we wait for the freeze?");
+    await user.click(card().getByRole("button", { name: "Answer" }));
+    // The question-shaped words offer the pair, with Ask back instead focused; Tab moves on.
+    await waitFor(() =>
+      expect(card().getByRole("button", { name: "Ask back instead" })).toHaveFocus()
+    );
+    await user.tab();
+    const anyway = card().getByRole("button", { name: "Answer with it anyway" });
+    expect(anyway).toHaveFocus();
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await act(async () => landing.resolve(sentBack));
+    await waitFor(() => expect(anyway).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    const active = document.activeElement;
+    expect(active).not.toBe(document.body);
+    expect(screen.getByTestId("ask-ask-1").contains(active)).toBe(true);
+  } finally {
+    landing.resolve(sentBack);
     view.unmount();
   }
 });

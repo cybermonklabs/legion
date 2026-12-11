@@ -538,9 +538,8 @@ for (const label of [
   });
 }
 
-// The question's options default to Ship and Hold. Ask back instead asks for none: only an ask with
-// no options offers that choice for question-shaped words, since one with options asks back while
-// nothing is picked.
+// Ask back instead asks for no options: only an ask with no options offers that choice for
+// question-shaped words, since one with options asks back while nothing is picked.
 async function seedAsk(
   options: readonly { label: string }[] = [{ label: "Ship" }, { label: "Hold" }]
 ) {

@@ -1,5 +1,6 @@
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
+import { armHeldControl } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
@@ -164,7 +165,12 @@ export function useAskCardMenu({
       askBackRefused?.();
       return;
     }
-    // An offered choice stays until the question lands, so its focused button hands focus on then.
+    // A key presses no control, so it arms none of the hand-offs a press arms. The question's
+    // landing takes an offered choice away with its focused button, so the control `b` acted
+    // from is armed here, as `e` arms the Inbox column's: the focus then goes on to a control that
+    // stays rather than to the page body.
+    const active = document.activeElement;
+    if (active !== null && root?.contains(active) === true) armHeldControl(active);
     sendClarification();
   };
   // Whether the action sends a question back, read as the form's held values are (`held` in
