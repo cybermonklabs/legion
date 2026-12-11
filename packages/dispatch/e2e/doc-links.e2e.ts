@@ -7,17 +7,23 @@
  * for one, over the world `e2e/doc-links-seed.ts` seeds.
  *
  * It runs only where `DOC_LINKS_MODE` names a mode, and skips otherwise, so no lane runs it by
- * accident; `e2e/acceptance/README.md` has the two commands.
+ * accident; `e2e/README.md` has the two commands.
  *
  * - `base`, at the commit of `main` the change starts from. It records what each link draws - its
- *   text, its title and its target, every seeded id written as its token - what the single read
- *   of each of the four records with no text answers, and every request of every step. It holds
- *   the check's negative control: the first load sends a single read for each of the 150 linked
- *   comments and a question-map read for each of the 40 ask blocks, so (1) fails, and the tab
- *   shown again after 35 s reads the Conversation's linked comment, ask and message again, so (5)
- *   fails. A base run that sees either step pass fails, as does a failed scope precondition.
+ *   text, its title and its target, every seeded id written as its token - what each open-ask card
+ *   of the issue margin draws, what the single read of each of the four records with no text
+ *   answers, and every request of every step. It holds the check's negative control: the first
+ *   load sends a single read for each of the 150 linked comments, a question-map read for each of
+ *   the 40 ask blocks, and two single reads of each of their 40 open asks, the reads the margin's
+ *   cards send (each card's thread, and the ask its option's `#id` names), so (1) fails, and the
+ *   tab shown again after 35 s reads the Conversation's linked comment, ask and message again, so
+ *   (5) fails. A base run that sees either step pass fails, as does a failed scope precondition.
  * - `head`, at the pull request's head, with `DOC_LINKS_BASE` naming the ledger a base run wrote.
- *   Every step must pass, and what each link draws must be what the base run recorded.
+ *   Every step must pass, and what each link and each margin card draws must be what the base run
+ *   recorded.
+ *
+ * Every load opens with the review margin open, which the run records for each context, holds to
+ * at base, and counts as a failure of the step at head.
  *
  * Every step writes what it saw into the ledger, `doc-links-<mode>.json` in `DOC_LINKS_OUT` and
  * in the row's output directory, beside every request of every context in
@@ -25,14 +31,15 @@
  * what it saw. The steps' screenshots are in the row's output directory (`testInfo.outputPath`),
  * and the row's trace is the one Playwright's configuration records.
  *
- * (1) counts every request of a document view's load that reads several links, whatever it reads,
- * and every single read of a family the check names - a comment, an ask, a message, a question
- * map, an issue summary, a project document's summary or a block (`e2e/doc-links-network.ts`) -
- * whatever record it names: the document's links, the asks its ask blocks' `#id`s name, their
- * question maps and any other. It leaves out only the graph read of the link written with a
- * shortened id, which the check names, the page's own issue summary, which no link names, and a
- * graph read of an address no link writes; the ledger lists each with the reason. Each request that
- * reads several links but the last of its route must be full against every item any later one
+ * (1) counts every request of a page's load that reads several records, whatever it reads, and
+ * every single read of a family the check names - a comment, an ask, a message, a question map,
+ * an issue summary, a project document's summary or a block (`e2e/doc-links-network.ts`) -
+ * whatever record it names and whichever part of the page sends it: the document's links, the
+ * asks its ask blocks' `#id`s name, their question maps, the page's own issue summary and any
+ * other, the margin's open-ask cards' reads among them. It leaves out only the graph read of the
+ * link written with a shortened id, which the check names, and a graph read of an address no link
+ * writes, of no family the check names; the ledger lists each with the reason. Each request that
+ * reads several records but the last of its route must be full against every item any later one
  * reads, the whole record behind the shortened id and the `#id`s' asks and maps among them.
  *
  * Each bounded wait runs from the moment its step's cause happened, never from when the driver got
@@ -86,6 +93,8 @@ import {
 import {
   type Drawn,
   expectPostsUnmounted,
+  type MarginCard,
+  marginState,
   normalizerOf,
   openConversation,
   openDocument,
@@ -93,6 +102,7 @@ import {
   type Pointer,
   type PostKind,
   readDocLinks,
+  readMarginCards,
   readPointers,
   readPostLinks,
   same,
@@ -116,7 +126,10 @@ import { LOAD_QUIET_MS } from "./traffic";
 import { asUser } from "./users";
 
 /** The ledger's schema, which a head run refuses a base ledger of any other. */
-const SCHEMA = "c-doc-links/2";
+const SCHEMA = "c-doc-links/3";
+/** The steps whose negative control a base run must observe, (1) and (5): a head is held only to a
+ *  base ledger that records each, each passed, and no other. */
+const NEGATIVE_CONTROLS = ["s1", "s5"] as const;
 const MODES = ["base", "head"] as const;
 type Mode = (typeof MODES)[number];
 const REQUESTED = process.env.DOC_LINKS_MODE ?? "";
@@ -134,10 +147,12 @@ const CUT_MS = 20_000;
 const TITLE_MS = 5_000;
 const FEED_RETURN_MS = 10_000;
 /** The bound of a wait the check names no bound for: the reads after the failures are removed,
- *  a page's live socket opening or closing, and the new title a base run records as the edit's. */
+ *  a page's live socket opening or closing, the new title a base run records as the edit's, and
+ *  the margin's cards drawn while the reads of several records are held. */
 const RECOVERY_MS = 15_000;
 const FEED_WAIT_MS = 60_000;
 const BASE_EDIT_MS = 30_000;
+const DRAW_MS = 60_000;
 /** How often a bounded wait reads what it waits for, and how long one reading may run past the
  *  wait's deadline before the wait itself fails. */
 const POLL_MS = 100;
@@ -183,8 +198,12 @@ interface Drawings {
   pointers: Record<string, unknown[]>;
   /** (3): each Conversation post's links to the four records it cites. */
   conversation: Record<string, unknown[]>;
+  /** (3): each open-ask card of the margin's Needs you list, by its ask, once the load settled. */
+  margin: Record<string, MarginCard>;
   /** (4): every link paragraph while its title reads are held. */
   held: unknown[];
+  /** (4): each margin card while the reads of several records are held. */
+  held_margin: Record<string, MarginCard>;
   /** (8): each Conversation post's links while the reads of three of them fail, and which of the
    *  four records it cites the page was answered for meanwhile. */
   failing: Record<string, unknown[]>;
@@ -233,17 +252,23 @@ interface Load {
   readonly links: number;
   readonly load_ms: number;
   readonly multi: readonly Record<string, unknown>[];
+  /** How many single reads named an open ask the margin draws a card for, and how many of those
+   *  asks two or more such reads named. */
+  readonly open_ask_single_reads: number;
+  readonly open_asks_read_singly_twice: number;
   readonly reference_reads: number;
   readonly requests: readonly unknown[];
   readonly single_comment_targets: number;
   readonly uncovered: readonly unknown[];
 }
 
-/** (1) on one page: its record, its failures, and what its single reads and question maps read. */
+/** (1) on one page: its record, its failures, what its single reads and question maps read, and
+ *  how many single reads named each open ask. */
 interface LoadReading {
   readonly failures: string[];
   readonly json: Load;
   readonly mapKeys: ReadonlySet<string>;
+  readonly openAskReads: Readonly<Record<string, number>>;
   readonly singleKeys: ReadonlySet<string>;
 }
 
@@ -266,6 +291,8 @@ interface Run {
   /** (1)'s record of each page's load, and its failures, which both loads add to. */
   readonly loads: Record<string, Load>;
   readonly loadFailures: string[];
+  /** Whether the review margin stood open as each context's page loaded, by context. */
+  readonly marginStates: Record<string, "absent" | "open" | "shut">;
 }
 
 /** One fresh browser context of alice's, its page and the ledger of its requests. */
@@ -311,7 +338,7 @@ interface TrackedResult {
 
 test.skip(
   REQUESTED === "",
-  "c-doc-links runs only where DOC_LINKS_MODE names base or head (e2e/acceptance/README.md)"
+  "c-doc-links runs only where DOC_LINKS_MODE names base or head (e2e/README.md)"
 );
 
 function runInputs(): Inputs {
@@ -335,6 +362,25 @@ function runInputs(): Inputs {
       `${basePath} is no finished base ledger of ${SCHEMA}: schema ${base.schema}, mode ` +
         `${base.mode}, error ${base.error}`
     );
+  }
+  // The base asserts its controls only after it has written its ledger (`judge`), so a ledger
+  // can hold a control that failed to see its step fail; a head held to it would prove nothing.
+  const controls: Partial<Record<string, Verdict>> = base.negative_controls ?? {};
+  const unobserved = [
+    ...NEGATIVE_CONTROLS.flatMap((step) => {
+      const control = controls[step];
+      if (control === undefined) return [`the negative control of ${step} is missing`];
+      if (control.pass === true) return [];
+      const failures = (control.failures ?? []).join("; ");
+      return [`the negative control of ${step} did not observe its failure (${failures})`];
+    }),
+    ...Object.keys(controls)
+      .filter((step) => !NEGATIVE_CONTROLS.some((one) => one === step))
+      .map((step) => `it holds a negative control of ${step}, which the check names none of`),
+  ];
+  if (unobserved.length > 0) {
+    const why = unobserved.join("; ");
+    throw new Error(`${basePath} is no base ledger a head can be held to: ${why}`);
   }
   return { base, basePath, mode, out };
 }
@@ -428,6 +474,25 @@ async function heldBy(deadline: number, holds: () => Promise<boolean>): Promise<
     )
     .toBe(true);
   return first.at;
+}
+
+/** `heldBy` for several readings at once, each read until it holds, all by the one `deadline`:
+ *  when each first held, or null for each that did not, by the same rule. */
+async function heldEach(
+  deadline: number,
+  readings: Readonly<Record<string, () => Promise<boolean>>>
+): Promise<Record<string, number | null>> {
+  const at: Record<string, number | null> = {};
+  for (const name of Object.keys(readings)) at[name] = null;
+  await heldBy(deadline, async () => {
+    for (const [name, holds] of Object.entries(readings)) {
+      if (at[name] !== null || !(await holds())) continue;
+      const now = Date.now();
+      if (now <= deadline) at[name] = now;
+    }
+    return Object.values(at).every((one) => one !== null);
+  });
+  return at;
 }
 
 /** One request as a step's record writes it. */
@@ -622,6 +687,97 @@ function linkIndex(run: Run, key: string): number {
   return index;
 }
 
+/** Whether the review margin stands open as `opened`'s page loads, which the check opens every
+ *  load with (`marginState`): recorded for the context, held to at base, and at head a failure of
+ *  the step, which this answers. A page that draws neither of the margin's controls within the
+ *  expect timeout has no margin at all, which is recorded as `absent`. */
+async function marginOpen(run: Run, opened: Opened): Promise<string[]> {
+  let state: "absent" | "open" | "shut";
+  try {
+    state = await marginState(opened.page);
+  } catch {
+    state = "absent";
+  }
+  run.marginStates[opened.name] = state;
+  const failures: string[] = [];
+  const fact = `the review margin is open as ${opened.name} loads (it is ${state})`;
+  scoped(run, failures, state === "open", fact);
+  return failures;
+}
+
+/** The open asks of the first issue, each of which its margin's Needs you list draws a card for:
+ *  each ask block's ask, and the Conversation's ask. */
+function openAsks(run: Run): string[] {
+  return [...Object.values(run.world.first.blockAsks), run.world.first.posts.ask];
+}
+
+/** The margin's Needs you cards as a ledger writes them, by each ask's token. */
+async function marginDrawn(run: Run, page: Page): Promise<Record<string, MarginCard>> {
+  // One instant's reading is the record here: each caller has settled the page first, or reads
+  // again inside a bounded wait until what it waits for holds.
+  const cards = await readMarginCards(page);
+  return run.normalize(cards) as Record<string, MarginCard>;
+}
+
+/** Each card where the margin `now` draws `part` of it unlike `want`, or draws it where `want`
+ *  does not or the other way round, at most 12 of them. */
+function marginUnlike(
+  now: Readonly<Record<string, MarginCard>>,
+  want: Readonly<Record<string, MarginCard>>,
+  part: (card: MarginCard) => unknown = (card) => card
+): unknown[] {
+  const found: unknown[] = [];
+  for (const card of new Set([...Object.keys(want), ...Object.keys(now)])) {
+    if (found.length >= 12) break;
+    const drawn = now[card];
+    const wanted = want[card];
+    if (drawn !== undefined && wanted !== undefined && same(part(drawn), part(wanted))) continue;
+    found.push({
+      card,
+      now: drawn === undefined ? null : part(drawn),
+      want: wanted === undefined ? null : part(wanted),
+    });
+  }
+  return found;
+}
+
+/** What a card's thread is: the words of each reply it draws. */
+function threadOf(card: MarginCard): unknown {
+  return card.thread;
+}
+
+/** Whether the margin card of the ask that holds two replies draws each reply's words in its
+ *  thread. */
+function repliesDrawn(run: Run, cards: Readonly<Record<string, MarginCard>>): boolean {
+  const thread = cards[String(run.normalize(run.world.replied.ask))]?.thread ?? [];
+  return run.world.replied.texts.every((text) => thread.some((reply) => reply.includes(text)));
+}
+
+/** What (4) asks of the margin's cards `now`, drawn while the reads of several records are held,
+ *  that they lack: a card for each ask base drew one for and none other, each with its question
+ *  and as many option rows as base drew. */
+function heldMarginProblems(
+  now: Readonly<Record<string, MarginCard>>,
+  want: Readonly<Record<string, MarginCard>>
+): string[] {
+  const problems: string[] = [];
+  const drawn = Object.keys(now).sort();
+  const wanted = Object.keys(want).sort();
+  if (!same(drawn, wanted)) {
+    problems.push(`the margin draws ${drawn.length} cards, not the ${wanted.length} base drew`);
+  }
+  for (const [card, base] of Object.entries(want)) {
+    const one = now[card];
+    if (one === undefined) continue;
+    if (one.question === "") problems.push(`the card of ${card} draws no question`);
+    if (one.options.length !== base.options.length) {
+      const count = `${one.options.length} options, not ${base.options.length}`;
+      problems.push(`the card of ${card} draws ${count}`);
+    }
+  }
+  return problems;
+}
+
 /** Sends `write` and answers when it was sent and when its answer came. */
 async function timed(write: () => Promise<unknown>) {
   const startedAt = Date.now();
@@ -697,12 +853,10 @@ async function afterWrite(
   return { ...tracked, name: record.name, times };
 }
 
-/** Why (1) leaves a single read out: the shortened id's graph read, which the check leaves out;
- *  the page's own issue summary, a part of the page's header that no link names; a graph read of
- *  an address no link of the page writes; or a read of no family the check names. */
-function excludedWhy(read: Read, issue: string): string {
+/** Why (1) leaves a single read out: the shortened id's graph read, which the check leaves out; a
+ *  graph read of an address no link of the page writes; or a read of no family the check names. */
+function excludedWhy(read: Read): string {
   if (read.family === "prefix-graph") return "the graph read of the shortened id";
-  if (read.key === readKeys.summary(issue)) return "the page's own issue summary";
   if (read.family === "graph") return "a graph read of an address no link of the page writes";
   return `a ${read.family} read, of no family the check names`;
 }
@@ -717,22 +871,24 @@ function scopeOf(read: Read, links: ReadonlySet<string>, scope: ReadonlySet<stri
 }
 
 /** (1) on one page: every reference read its load sent, from the start of the load until it
- *  settled - every request that reads several links, whatever it reads, and every single read of
- *  a family the check names, the asks and question maps of the ask blocks' `#id`s among them -
- *  but the shortened id's graph read and the page's own issue summary; how each request that
- *  reads several links keeps the bounds and fills; what each answered and weighed; and which
- *  links no counted read read. `scope` is what the page reads besides its links' targets. */
+ *  settled, from any part of the page - every request that reads several records, whatever it
+ *  reads, and every single read of a family the check names, the asks and question maps of the
+ *  ask blocks' `#id`s, the margin's open-ask cards' reads and the page's own issue summary among
+ *  them - but the shortened id's graph read; how each request that reads several records keeps
+ *  the bounds and fills; what each answered and weighed; which links no counted read read; and
+ *  how many single reads named each of `openAskKeys`, the asks the margin draws a card for.
+ *  `scope` is what the page reads besides its links' targets. */
 function loadOf(
   run: Run,
   page: SeededPage,
   entries: readonly Entry[],
   startedAt: number,
-  scope: ReadonlySet<string>
+  scope: ReadonlySet<string>,
+  openAskKeys: ReadonlySet<string>
 ): LoadReading {
   const links = new Set(page.links.map((link) => link.key));
   const addresses = new Set(page.links.map((link) => link.written));
   const counts = (read: Read) => {
-    if (read.key === readKeys.summary(page.issue)) return false;
     if (read.family === "graph") return addresses.has(read.key.slice("graph:".length));
     return COUNTED_FAMILIES[read.family] === true;
   };
@@ -750,7 +906,7 @@ function loadOf(
   for (const entry of multi) {
     if (entry.outcome === "ok") continue;
     const answered = entry.status ?? entry.failure ?? entry.outcome;
-    failures.push(`${page.issue}: request ${entry.seq}, which reads several links, ${answered}`);
+    failures.push(`${page.issue}: request ${entry.seq}, which reads several records, ${answered}`);
   }
   for (const one of fullness) {
     if (!one.withinBounds) {
@@ -777,6 +933,12 @@ function loadOf(
   );
   const comments = singleReads.filter((one) => one.family === "comment");
   const askMaps = countedReads.filter((one) => one.key.startsWith("map:ask:"));
+  const openAskReads = tally(
+    singleReads
+      .filter((one) => one.family === "ask" && openAskKeys.has(one.key))
+      .map((one) => one.key)
+  );
+  const openAskCounts = Object.values(openAskReads);
   return {
     failures,
     json: {
@@ -787,7 +949,7 @@ function loadOf(
       counted_reads_by_scope: tally(countedReads.map((one) => scopeOf(one, links, scope))),
       excluded_reads: excluded.map((entry) => ({
         request: brief(run, entry),
-        why: entry.reads.map((one) => excludedWhy(one, page.issue)),
+        why: entry.reads.map((one) => excludedWhy(one)),
       })),
       fullness,
       issue: page.issue,
@@ -808,12 +970,15 @@ function loadOf(
         wire_body_bytes: entry.wireBodyBytes,
         wire_header_bytes: entry.wireHeaderBytes,
       })),
+      open_ask_single_reads: openAskCounts.reduce((sum, count) => sum + count, 0),
+      open_asks_read_singly_twice: openAskCounts.filter((count) => count >= 2).length,
       reference_reads: counted.length,
       requests: counted.map((entry) => brief(run, entry)),
       single_comment_targets: new Set(comments.map((one) => one.key)).size,
       uncovered: uncovered.map((link) => run.normalize(link.written)),
     },
     mapKeys: new Set(askMaps.map((one) => one.key)),
+    openAskReads,
     singleKeys: new Set(singleReads.map((one) => one.key)),
   };
 }
@@ -916,16 +1081,20 @@ async function firstLoad(run: Run): Promise<void> {
     const startedAt = Date.now();
     await test.step("(1) the first document view loads", async () => {
       await openDocument(a.page, world.first.issue, world.first.links.length);
+      run.loadFailures.push(...(await marginOpen(run, a)));
       await expectPostsUnmounted(a.page, world.first.posts);
       await settle(a, "the first document view's load", async () => [
         await readDocLinks(a.page),
         await readPointers(a.page),
+        await readMarginCards(a.page),
       ]);
       await expectPostsUnmounted(a.page, world.first.posts);
     });
     await a.ledger.finished();
     const askScope = new Set(Object.values(world.first.blockAsks).map((id) => readKeys.ask(id)));
-    const load = loadOf(run, world.first, [...a.ledger.entries], startedAt, askScope);
+    const openAskKeys = new Set(openAsks(run).map((id) => readKeys.ask(id)));
+    const entries = [...a.ledger.entries];
+    const load = loadOf(run, world.first, entries, startedAt, askScope, openAskKeys);
     run.loads.first = load.json;
     run.loadFailures.push(...load.failures);
     if (run.mode === "base") {
@@ -935,12 +1104,22 @@ async function firstLoad(run: Run): Promise<void> {
       const missedMaps = Object.values(world.first.blockAsks).filter(
         (id) => !load.mapKeys.has(readKeys.map("ask", id))
       );
+      // Each margin card reads its ask's thread, and the ask its option's `#id` names, the next
+      // block's: two single reads of each block's ask, which the document's own ask blocks and
+      // `#id`s share by their query keys, so no surface of the page reads one a third time.
+      const readOnce = [...askScope].filter((key) => (load.openAskReads[key] ?? 0) < 2);
       const control: string[] = [];
       if (missedComments.length > 0) {
         control.push(`${missedComments.length} linked comments had no single read of their own`);
       }
       if (missedMaps.length > 0) {
         control.push(`${missedMaps.length} ask blocks had no question-map read of their own`);
+      }
+      if (readOnce.length > 0) {
+        control.push(
+          `${readOnce.length} of the 40 open asks of the ask blocks had fewer than two single ` +
+            "reads (each margin card's thread, and the ask its option's #id names)"
+        );
       }
       if (load.failures.length === 0) control.push("(1) passed on the first document view");
       run.written.negative_controls.s1 = { failures: control, pass: control.length === 0 };
@@ -969,6 +1148,29 @@ async function firstLoad(run: Run): Promise<void> {
     scoped(run, s3Failures, unnamed.length === 0, named);
     run.written.drawings.pointers = normalizedLists(run, blocks);
 
+    // The load above settled with the margin drawing the same cards twice in a row.
+    const margin = await marginDrawn(run, a.page);
+    run.written.drawings.margin = margin;
+    const cardIds = openAsks(run).map((id) => String(run.normalize(id)));
+    const drawnIds = Object.keys(margin);
+    const everyCard = same([...drawnIds].sort(), [...cardIds].sort());
+    const listed =
+      `the margin's Needs you list draws a card for each of the ${cardIds.length} open asks and ` +
+      `no other (it draws ${drawnIds.length})`;
+    scoped(run, s3Failures, everyCard, listed);
+    const unasked = Object.entries(world.first.blockAsks)
+      .filter(([block, ask]) => {
+        const question = margin[String(run.normalize(ask))]?.question ?? "";
+        return !question.includes(`block ${block} go`);
+      })
+      .map(([block]) => block);
+    const asked = `each ask block's margin card draws its question (not ${unasked.join(" ")})`;
+    scoped(run, s3Failures, unasked.length === 0, asked);
+    const replied =
+      `the margin card of ${world.replied.block}'s ask draws the words of both its replies in ` +
+      "its thread";
+    scoped(run, s3Failures, repliesDrawn(run, margin), replied);
+
     await test.step("(3) the Conversation's posts come on screen", async () => {
       await openConversation(a.page, world.first.posts);
       await settle(a, "the Conversation", () => postLinks(run, a.page));
@@ -984,7 +1186,12 @@ async function firstLoad(run: Run): Promise<void> {
     }
     run.written.drawings.conversation = normalizedLists(run, conversation);
     const { document, pointers: pointersDrawn } = run.written.drawings;
-    const unknown = unknownIds([document, pointersDrawn, run.written.drawings.conversation]);
+    const unknown = unknownIds([
+      document,
+      pointersDrawn,
+      run.written.drawings.conversation,
+      margin,
+    ]);
     const minted = `the drawings hold no id the seed did not mint (${unknown.join(" ")})`;
     scoped(run, s3Failures, unknown.length === 0, minted);
 
@@ -998,20 +1205,24 @@ async function firstLoad(run: Run): Promise<void> {
         )
       ),
       document: differences(document, run.expected.document),
+      margin: marginUnlike(margin, run.expected.margin),
       pointers: Object.keys(world.first.blockAsks).flatMap((block) =>
         differences(run.written.drawings.pointers[block] ?? [], run.expected.pointers[block] ?? [])
       ),
     };
     for (const [surface, found] of Object.entries(unlike)) {
       if (found.length === 0) continue;
-      s3Failures.push(`the ${surface} draws ${found.length} or more links unlike base`);
+      const what = surface === "margin" ? "cards" : "links";
+      s3Failures.push(`the ${surface} draws ${found.length} or more ${what} unlike base`);
     }
     // `expectPostsUnmounted` held each post at no element through the load, and
     // `openConversation` found each at one once it opened.
     run.written.steps.s3 = {
       document_links: links.length,
+      margin_cards: drawnIds.length,
       posts_mounted_once_opened: POST_KINDS.length,
       posts_mounted_through_the_load: 0,
+      replied_card_thread: margin[String(run.normalize(world.replied.ask))]?.thread ?? null,
       titled_links: titled,
       unknown_ids: unknown,
       unlike,
@@ -1031,10 +1242,12 @@ async function secondLoad(run: Run): Promise<void> {
     const startedAt = Date.now();
     await test.step("(1) the second document view loads", async () => {
       await openDocument(b.page, world.second.issue, world.second.links.length);
+      run.loadFailures.push(...(await marginOpen(run, b)));
       await settle(b, "the second document view's load", () => readDocLinks(b.page));
     });
     await b.ledger.finished();
-    const load = loadOf(run, world.second, [...b.ledger.entries], startedAt, new Set());
+    const entries = [...b.ledger.entries];
+    const load = loadOf(run, world.second, entries, startedAt, new Set(), new Set());
     run.loads.second = load.json;
     run.loadFailures.push(...load.failures);
     await shot(run, b, "loaded");
@@ -1068,7 +1281,11 @@ async function hiddenWindow(run: Run, opened: Opened) {
   };
 }
 
-/** (4) and (5) on the first document view, in one fresh context. */
+/** (4) and (5) on the first document view, in one fresh context. (4) holds every request that
+ *  reads several records, the reads the check names; it holds too every single read of the first
+ *  page's links, of the asks its ask blocks' `#id`s name and every question-map read, which a base
+ *  build sends in their place, so the base records what the page draws while none of those reads
+ *  has answered. */
 async function heldThenHidden(run: Run): Promise<void> {
   const { world } = run;
   const c = await open(run, "held");
@@ -1076,23 +1293,26 @@ async function heldThenHidden(run: Run): Promise<void> {
     const prefix = world.short.written;
     const hold = await holdRequests(c.page, (url) => {
       if (!url.pathname.startsWith("/api/")) return false;
-      const { reads } = classify(url, prefix);
-      return reads.some((one) => one.family === "question-map" || run.firstScope.has(one.key));
+      const { multi, reads } = classify(url, prefix);
+      return (
+        multi !== null ||
+        reads.some((one) => one.family === "question-map" || run.firstScope.has(one.key))
+      );
     });
     const s4Failures: string[] = [];
-    await test.step("(4) the document draws with its title reads held", async () => {
+    await test.step("(4) the page draws with its reads of several records held", async () => {
       await openDocument(c.page, world.first.issue, world.first.links.length);
+      s4Failures.push(...(await marginOpen(run, c)));
       await expectPostsUnmounted(c.page, world.first.posts);
     });
-    // One instant's reading is the record here: the document is drawn and every title read the
-    // page sent so far is held, which `outstanding` reads beside it.
+    // One instant's reading is the record here: the document is drawn and every read the page
+    // sent so far is held, which `outstanding` reads beside it.
     const held = await readDocLinks(c.page);
-    const linkKeys = new Set(world.first.links.map((link) => link.key));
-    const outstanding = hold.held.filter((route) =>
-      classify(new URL(route.request().url()), prefix).reads.some((one) => linkKeys.has(one.key))
-    ).length;
-    await shot(run, c, "held");
-    if (outstanding < 1) s4Failures.push("no title read was outstanding while the links drew");
+    const heldReads = hold.held.map((route) => classify(new URL(route.request().url()), prefix));
+    const outstanding = heldReads.filter((one) => one.multi !== null).length;
+    if (outstanding < 1) {
+      s4Failures.push("no request that reads several records was outstanding while the page drew");
+    }
     const undrawn = held.filter((link, index) => {
       const drawn = link.title ?? link.anchor;
       const written = world.first.links[index]?.written;
@@ -1102,26 +1322,67 @@ async function heldThenHidden(run: Run): Promise<void> {
     const untitled = held.filter((link) => link.title === null).length;
     scoped(run, s4Failures, untitled > 0, "a link draws no title while its read is held");
     run.written.drawings.held = held.map((link) => run.normalize(link));
+    // The margin's cards draw their questions and options from the issue's ask list, which no
+    // held read carries, so they are waited for while every held read is held still.
+    const marginDrawnAt = await heldBy(
+      Date.now() + DRAW_MS,
+      async () =>
+        heldMarginProblems(await marginDrawn(run, c.page), run.expected.margin).length === 0
+    );
+    const marginHeld = await marginDrawn(run, c.page);
+    run.written.drawings.held_margin = marginHeld;
+    const marginHeldProblems = heldMarginProblems(marginHeld, run.expected.margin);
+    if (marginDrawnAt === null) {
+      s4Failures.push(
+        `the margin's cards were not drawn with their questions and options while the reads ` +
+          `were held: ${marginHeldProblems.slice(0, 3).join("; ")}`
+      );
+    }
+    await shot(run, c, "held");
     const heldFamilies = tally(
       hold.held.flatMap((route) =>
-        classify(new URL(route.request().url()), prefix).reads.map((one) => one.family)
+        classify(new URL(route.request().url()), prefix).reads.map((read) => read.family)
       )
     );
+    const stillHeld = hold.held.length;
     const releasedAt = Date.now();
     await hold.release();
-    const titledAt = await heldBy(releasedAt + TITLE_MS, async () =>
-      same(await documentDrawn(run, c.page), run.expected.document)
-    );
+    const shown = await heldEach(releasedAt + TITLE_MS, {
+      document: async () => same(await documentDrawn(run, c.page), run.expected.document),
+      margin: async () => {
+        const cards = await marginDrawn(run, c.page);
+        const threads = marginUnlike(cards, run.expected.margin, threadOf);
+        return threads.length === 0 && repliesDrawn(run, cards);
+      },
+    });
+    const titledAt = shown.document ?? null;
+    const threadedAt = shown.margin ?? null;
     const titledMs = titledAt === null ? null : titledAt - releasedAt;
+    const threadedMs = threadedAt === null ? null : threadedAt - releasedAt;
     await shot(run, c, "released");
     const unlike = differences(await documentDrawn(run, c.page), run.expected.document);
+    const marginAfter = await marginDrawn(run, c.page);
+    const threadsUnlike = marginUnlike(marginAfter, run.expected.margin, threadOf);
     if (titledMs === null) {
       s4Failures.push(`${unlike.length} or more links drew no base title within ${TITLE_MS} ms`);
     }
+    if (threadedMs === null) {
+      s4Failures.push(
+        `${threadsUnlike.length} or more margin cards drew no base thread, or the replied card ` +
+          `not both replies' words, within ${TITLE_MS} ms`
+      );
+    }
     run.written.steps.s4 = {
       held_families: heldFamilies,
-      held_requests: hold.held.length,
+      held_multi_reads: outstanding,
+      held_requests: stillHeld,
+      margin_cards_while_held: Object.keys(marginHeld).length,
+      margin_held_problems: marginHeldProblems,
+      margin_threads_unlike_base_after_release: threadsUnlike,
       outstanding_while_drawn: outstanding,
+      replied_card_thread_after_release:
+        marginAfter[String(run.normalize(world.replied.ask))]?.thread ?? null,
+      threads_within_ms: threadedMs,
       titled_within_ms: titledMs,
       unlike_base_after_release: unlike,
       untitled_while_held: untitled,
@@ -1136,7 +1397,9 @@ async function heldThenHidden(run: Run): Promise<void> {
     const documentWindow = await hiddenWindow(run, c);
     const multiShown = documentWindow.shown.filter((entry) => entry.multi !== null);
     if (multiShown.length > 0) {
-      s5Failures.push(`${multiShown.length} requests read several links once the document showed`);
+      s5Failures.push(
+        `${multiShown.length} requests read several records once the document showed`
+      );
     }
     await test.step("(5) the Conversation's posts come on screen", async () => {
       await openConversation(c.page, world.first.posts);
@@ -1187,8 +1450,18 @@ async function heldThenHidden(run: Run): Promise<void> {
  *  drawing of it while its read was held (`drawings.held`), the one base state with no answer,
  *  since base sends no read of several links to fail; a Conversation link base also had no answer
  *  for draws base's own failing drawing (`drawings.failing`). A Conversation link base was answered
- *  for while failing and this run was not has no base drawing to match, and fails. The context is
- *  fresh, so no answer of an earlier read is in its cache. */
+ *  for while failing and this run was not has no base drawing to match, and fails. A document
+ *  link counts as answered only by a read that had ended with a status when the document was read:
+ *  a read the Conversation sends after it answers nothing the document drew then. The context is
+ *  fresh, so no answer of an earlier read is in its cache.
+ *
+ *  While the reads fail, each of the four families is held to its own form: at least one failed
+ *  request of several records, and of a single ask, comment and message read, and no successful
+ *  one. Once the failures end and the tab is shown, a family is read again by any successful
+ *  request that carries it, whatever its form: a request of several records for that family, and
+ *  for the ask, the comment and the message a single read or a request of several records that
+ *  names the record; the ledger records which form read each (`read_again_by`). A page that turns
+ *  off the focus read of a failed read reads none of them again, and fails. */
 async function failedThenShown(run: Run): Promise<void> {
   const { world } = run;
   const f = await open(run, "failures");
@@ -1206,14 +1479,28 @@ async function failedThenShown(run: Run): Promise<void> {
       const { multi, reads } = classify(url, prefix);
       return multi !== null || reads.some((one) => failingKeys.has(one.key));
     });
+    const s8Opened: string[] = [];
     await test.step("(8) the document view loads while reads fail", async () => {
       await openDocument(f.page, world.first.issue, world.first.links.length);
+      s8Opened.push(...(await marginOpen(run, f)));
       await expectPostsUnmounted(f.page, world.first.posts);
       await settle(f, "the document view under failures", () => readDocLinks(f.page));
     });
     // The view settled, quiet for longer than a failed read's retry waits (500 ms), so every
     // failed read of the document has ended.
     const documentFailing = await documentDrawn(run, f.page);
+    const documentDrawnAt = Date.now();
+    await f.ledger.finished();
+    // What the page had been answered for when the document was read: the reads that had ended
+    // with a status by then. A read the Conversation sends below answers nothing drawn here.
+    const documentAnswered = new Set(
+      f.ledger.entries
+        .filter(
+          (entry) =>
+            entry.status !== null && entry.endedAt !== null && entry.endedAt <= documentDrawnAt
+        )
+        .flatMap((entry) => entry.reads.map((one) => one.key))
+    );
     await test.step("(8) the Conversation's posts come on screen", async () => {
       await openConversation(f.page, world.first.posts);
       await settle(f, "the Conversation under failures", () => postLinks(run, f.page));
@@ -1239,7 +1526,7 @@ async function failedThenShown(run: Run): Promise<void> {
         ? entry.multi !== null
         : entry.multi === null && entry.reads.some((one) => one.key === failing[family]);
     const families = ["multi", ...Object.keys(failing)];
-    const s8Failures: string[] = [];
+    const s8Failures: string[] = [...s8Opened];
     const attempts = Object.fromEntries(
       families.map((family) => [
         family,
@@ -1258,7 +1545,7 @@ async function failedThenShown(run: Run): Promise<void> {
       }
     }
     const documentWant = world.first.links.map((link, index) =>
-      answered.has(link.key) ? run.expected.document[index] : run.expected.held[index]
+      documentAnswered.has(link.key) ? run.expected.document[index] : run.expected.held[index]
     );
     const documentUnlike = differences(documentFailing, documentWant);
     if (documentUnlike.length > 0) {
@@ -1304,12 +1591,22 @@ async function failedThenShown(run: Run): Promise<void> {
       await setHidden(f.page, true);
       await setHidden(f.page, false);
     });
-    const readAgain = () =>
-      families.every((family) =>
-        f.ledger.entries
-          .slice(shownFrom)
-          .some((entry) => ofFamily(family, entry) && entry.outcome === "ok")
-      );
+    // The form of the first successful request since the tab showed that reads `family` again,
+    // single or of several records, or null for none.
+    const readAgainBy = (family: string): "multi" | "single" | null => {
+      const entry = f.ledger.entries
+        .slice(shownFrom)
+        .find(
+          (one) =>
+            one.outcome === "ok" &&
+            (family === "multi"
+              ? one.multi !== null
+              : one.reads.some((read) => read.key === failing[family]))
+        );
+      if (entry === undefined) return null;
+      return entry.multi === null ? "single" : "multi";
+    };
+    const readAgain = () => families.every((family) => readAgainBy(family) !== null);
     const recoveredAt = await heldBy(shownAt + RECOVERY_MS, async () => {
       if (!readAgain()) return false;
       const drawnDocument = await documentDrawn(run, f.page);
@@ -1326,6 +1623,7 @@ async function failedThenShown(run: Run): Promise<void> {
       conversation_unlike_base: conversationUnlike,
       document_unlike_base: documentUnlike,
       read_again: readAgain(),
+      read_again_by: Object.fromEntries(families.map((family) => [family, readAgainBy(family)])),
       recovered_within_ms: recoveredAt === null ? null : recoveredAt - shownAt,
       requests_after_show: f.ledger.entries.slice(shownFrom).map((entry) => brief(run, entry)),
     };
@@ -1340,8 +1638,10 @@ async function editedEvents(run: Run): Promise<void> {
   const { world } = run;
   const d = await open(run, "events");
   try {
+    const s6Opened: string[] = [];
     await test.step("(6) the document view loads", async () => {
       await openDocument(d.page, world.first.issue, world.first.links.length);
+      s6Opened.push(...(await marginOpen(run, d)));
       await expectPostsUnmounted(d.page, world.first.posts);
       await settle(d, "the document view", () => readDocLinks(d.page));
       await liveFrame(d, 0, "events_start", "the live feed never started");
@@ -1414,11 +1714,8 @@ async function editedEvents(run: Run): Promise<void> {
     const record = (done: readonly { name: string; result: TrackedResult; times: unknown }[]) =>
       Object.fromEntries(done.map((one) => [one.name, { ...one.result, write: one.times }]));
     run.written.steps.s6 = { edits: record(edits), posts: record(posts) };
-    verdict(
-      run,
-      "6",
-      [...edits, ...posts].flatMap((one) => one.failures)
-    );
+    const writeFailures = [...edits, ...posts].flatMap((one) => one.failures);
+    verdict(run, "6", [...s6Opened, ...writeFailures]);
   } finally {
     await close(run, d);
   }
@@ -1548,8 +1845,10 @@ async function feedGaps(run: Run): Promise<void> {
   const { world } = run;
   const e = await open(run, "feed");
   try {
+    const s7Opened: string[] = [];
     await test.step("(7) the document view loads", async () => {
       await openDocument(e.page, world.first.issue, world.first.links.length);
+      s7Opened.push(...(await marginOpen(run, e)));
       await expectPostsUnmounted(e.page, world.first.posts);
       await settle(e, "the document view", () => readDocLinks(e.page));
       await liveFrame(e, 0, "events_start", "the live feed never started");
@@ -1572,7 +1871,7 @@ async function feedGaps(run: Run): Promise<void> {
       }));
     await shot(run, e, "after-incomplete-replay");
     run.written.steps.s7 = { complete, incomplete };
-    verdict(run, "7", [...complete.failures, ...incomplete.failures]);
+    verdict(run, "7", [...s7Opened, ...complete.failures, ...incomplete.failures]);
   } finally {
     await close(run, e);
   }
@@ -1583,7 +1882,7 @@ async function feedGaps(run: Run): Promise<void> {
 function judge(written: Written): void {
   if (written.mode === "base") {
     const controls = Object.keys(written.negative_controls).sort();
-    expect(controls, "the negative controls the base run read").toEqual(["s1", "s5"]);
+    expect(controls, "the negative controls the base run read").toEqual([...NEGATIVE_CONTROLS]);
     for (const [step, control] of Object.entries(written.negative_controls)) {
       expect.soft(control.failures, `base: the negative control of ${step}`).toEqual([]);
     }
@@ -1602,6 +1901,7 @@ function summaryOf(written: Written, loads: Readonly<Record<string, Load>>): str
     by_family: load.by_family,
     by_scope: load.counted_reads_by_scope,
     multi: load.multi,
+    open_ask_single_reads: load.open_ask_single_reads,
     page,
     reads: load.reference_reads,
   }));
@@ -1618,6 +1918,7 @@ test("c-doc-links: a document's link titles are read together, and a reference a
   test.setTimeout(45 * 60_000);
   const inputs = runInputs();
   const loads: Record<string, Load> = {};
+  const marginStates: Record<string, "absent" | "open" | "shut"> = {};
   const written: Written = {
     base_ledger: inputs.basePath,
     bounds: {
@@ -1633,6 +1934,8 @@ test("c-doc-links: a document's link titles are read together, and a reference a
       failing: {},
       failing_answered: [],
       held: [],
+      held_margin: {},
+      margin: {},
       pointers: {},
     },
     error: null,
@@ -1643,7 +1946,7 @@ test("c-doc-links: a document's link titles are read together, and a reference a
     seed: null,
     server_time: SERVER_TIME,
     started_at: new Date().toISOString(),
-    steps: { s1: loads },
+    steps: { margin_open: marginStates, s1: loads },
     verdicts: {},
   };
   const network: string[] = [];
@@ -1670,6 +1973,7 @@ test("c-doc-links: a document's link titles are read together, and a reference a
       firstScope,
       loadFailures: [],
       loads,
+      marginStates,
       mode: inputs.mode,
       network,
       normalize: normalizerOf(world.tokens),

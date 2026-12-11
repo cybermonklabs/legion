@@ -388,46 +388,6 @@ Once the whole list is in, nothing reads the first page again: a refresh, `listA
 use the whole read. The wait adds no request to an ordinary load or to an action on a table whose
 whole read is in.
 
-`e2e/doc-links.e2e.ts` drives `c-doc-links` in Chromium at 1280 by 800.
-It runs all eight steps against the real stack, with fresh contexts where the check requires them, and skips unless `DOC_LINKS_MODE` is set.
-The fixture has the two documents, linked records, 40 ask blocks and Conversation posts the check names.
-It seeds through the API except for the second feed cut: `scale-seed.ts::writeCommentsWithEvents` inserts 3,050 comments and their real events in one transaction, so the writes can finish within the 20-second cut.
-Each cut restores the network on its own 20-second schedule and fails if its writes have not finished.
-
-Run the same four `e2e/doc-links*.ts` files first at the commit of `main` the change starts from, then at the pull request's head.
-The base run records each link's text, title and target with minted ids normalized to tokens.
-It must observe both negative controls: at least 150 linked single-comment reads and 40 ask-map reads on the first load, and the Conversation's linked post reads repeated after a tab is hidden for 35 seconds.
-The head compares its links with that ledger and requires all eight steps to pass.
-Every nonfinal batch is checked against every later item on the same route, including prefix-dependent and `#id` reads; every batch must keep both bounds.
-
-From `packages/dispatch`:
-
-```bash
-mkdir -p "$TMPDIR/doc-links/base" &&
-  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DOC_LINKS_MODE=base \
-  DOC_LINKS_OUT="$TMPDIR/doc-links/base" \
-  bun run e2e -- --project=chromium --workers=1 --retries=0 \
-  --output="$TMPDIR/doc-links/base/playwright" e2e/doc-links.e2e.ts \
-  2>"$TMPDIR/doc-links/base/run.stderr"
-mkdir -p "$TMPDIR/doc-links/head" &&
-  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DOC_LINKS_MODE=head \
-  DOC_LINKS_OUT="$TMPDIR/doc-links/head" DOC_LINKS_BASE="$TMPDIR/doc-links/base/doc-links-base.json" \
-  bun run e2e -- --project=chromium --workers=1 --retries=0 \
-  --output="$TMPDIR/doc-links/head/playwright" e2e/doc-links.e2e.ts \
-  2>"$TMPDIR/doc-links/head/run.stderr"
-```
-
-The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts` and `doc-links-page.ts` under `e2e/` before it runs.
-`DOC_LINKS_OUT` is an absolute output directory; `DOC_LINKS_BASE` names the base ledger in head mode.
-Optional `DOC_LINKS_COMMIT` names the served commit in the ledger.
-Run outside the issue pod: the driver builds the stack, waits through the specified focus windows and cuts, and writes the replay fixture.
-`--retries=0` preserves the first attempt's evidence.
-
-Each mode writes `doc-links-<mode>.json`, `doc-links-<mode>-network.jsonl` and the steps' screenshots before asserting the verdict, including on failure; the row's trace is the one the Playwright configuration records.
-The JSON records each step, excluded reads, bounds, batch fullness, response bytes, headers and browser resource timings.
-Each initial batch carries its own User-Agent, `doc-links/<mode>/<context>/multi-<n>`, so its server access-log line supplies `elapsed_ms`, `db_ms`, `db_wait_ms` and `bytes`.
-Browser resource timing is not server time; a one-stack run writes the server's log to its own stderr.
-
 `e2e/acceptance/priority-page-production.sh` is the driver of the check `c-paged-page-production`:
 it measures in production the server's time for the read the priority page draws its first rows
 from, the page's own first request for its table's rows, which it sends itself through the API,

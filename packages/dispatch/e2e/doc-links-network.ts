@@ -138,7 +138,7 @@ function namedRead(reference: string): Read {
 /** A request that reads several links: the parameter that names them, each value, how many
  *  characters each writes into the query string (`<param>=<encoded>`), and the length of the
  *  query string the request sent, without its `?`. */
-export interface Multi {
+interface Multi {
   readonly param: string;
   readonly items: readonly string[];
   readonly itemChars: readonly number[];
@@ -146,7 +146,7 @@ export interface Multi {
 }
 
 /** What one request reads: the reads it carries, and the multi read it is, or null. */
-export interface Classified {
+interface Classified {
   readonly multi: Multi | null;
   readonly reads: readonly Read[];
 }
@@ -181,7 +181,7 @@ export function classify(url: URL, prefix: string): Classified {
 
 /** One member of a multi read's answer, where the answer is a page of `items`, each naming the
  *  read it answers and that read's status and body. */
-export interface BatchItem {
+interface BatchItem {
   readonly read: string | null;
   readonly status: number | null;
   readonly body: unknown;
@@ -189,7 +189,7 @@ export interface BatchItem {
 
 /** The browser's own resource timing of a request, in milliseconds from its start: the network
  *  as the browser saw it, never the server's own time. */
-export interface BrowserTiming {
+interface BrowserTiming {
   readonly requestStartMs: number;
   readonly responseStartMs: number;
   readonly responseEndMs: number;
@@ -225,7 +225,7 @@ export interface Entry {
 }
 
 /** One frame of a live socket (`/ws/live`) a page received, or the socket's close. */
-export interface LiveFrame {
+interface LiveFrame {
   readonly at: number;
   readonly socket: number;
   readonly type: string;
@@ -442,7 +442,7 @@ export async function tagMultiReads(
 }
 
 /** Requests of a page held unanswered until `release`. */
-export interface Hold {
+interface Hold {
   /** The requests held, in the order they were sent; none is answered before `release`. */
   readonly held: readonly Route[];
   /** Lets every held request through, and every later one. */

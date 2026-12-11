@@ -13,6 +13,12 @@
  *  (`a.dispatch-reference`), which hides the anchor's words. A `#id` in an ask block's options is
  *  read wherever it is drawn: as a title the editor draws over the block's own text, and as a link
  *  of the block's card (`AskOptionList`), each found by the block ask its target names.
+ *
+ *  The issue margin is the review margin's column beside the page (`MarginSheet.tsx`, the
+ *  complementary region `Review margin`). Its Needs you list draws one card for each open ask of
+ *  the issue (`MarginAskCard` in `features/margin/CommentsTab.tsx`, each the element whose
+ *  `data-margin-section` is `needs-you` and whose `data-margin-item` is the ask's id, around
+ *  `AskCard`'s compact card).
  */
 
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -34,7 +40,7 @@ export interface Drawn {
 
 /** One paragraph of the document that holds a link: the link mark's address, its anchor, and the
  *  title the editor draws over it, if any. */
-export interface DocLink {
+interface DocLink {
   readonly written: string | null;
   readonly anchor: Drawn;
   readonly title: Drawn | null;
@@ -188,6 +194,75 @@ export async function openConversation(page: Page, posts: ConversationPosts): Pr
     await turn.scrollIntoViewIfNeeded();
     await expect(turn, `the ${kind} post on screen`).toBeInViewport();
   }
+}
+
+/** Whether the review margin is open at this width: its column draws the control that hides it,
+ *  and the rail it collapses to draws the one that shows it (`Margin.tsx`). Read once the page
+ *  shows one of the two, since the margin's code arrives after the first paint
+ *  (`MarginColumn.tsx`). */
+export function marginState(page: Page): Promise<"open" | "shut"> {
+  return settledState("the review margin", [
+    ["open", page.getByRole("button", { exact: true, name: "Hide margin" })],
+    ["shut", page.getByRole("button", { exact: true, name: "Show margin" })],
+  ]);
+}
+
+/** One open-ask card of the margin's Needs you list, as the reader sees it: its question (the
+ *  card's `[data-ask-question]`), the words of each option row (each `label` around an input
+ *  named `ask-<id>`, as `AskChoiceRow` draws them, Other among them), the references each option
+ *  draws in its words (`[data-dispatch-ref]` and `[data-dispatch-missing]`, as a rendered body
+ *  draws a reference), and the words of each reply its thread draws (each `li[data-reply]` of the
+ *  section `thread-<id>`, `AskThread`), the reply's own body alone, with no byline or time.
+ *  `thread` is null where the card draws no thread at all. */
+export interface MarginCard {
+  readonly question: string;
+  readonly options: readonly string[];
+  readonly optionTitles: readonly (readonly Drawn[])[];
+  readonly thread: readonly string[] | null;
+}
+
+/** Every card of the margin's Needs you list, by the id of the ask it holds, in the order the
+ *  list draws them; none where the page draws no review margin (`aside[data-margin-sheet]` named
+ *  `Review margin`), which the caller's own check of the margin's state reports, so the read
+ *  never waits on a region that is not there. */
+export function readMarginCards(page: Page): Promise<Record<string, MarginCard>> {
+  return page.evaluate((): Record<string, MarginCard> => {
+    const margin = document.querySelector('aside[data-margin-sheet][aria-label="Review margin"]');
+    if (margin === null) return {};
+    const words = (element: Element | null | undefined) =>
+      (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const drawn = (element: Element): Drawn => ({
+      href: element.getAttribute("href"),
+      label: element.getAttribute("aria-label"),
+      missing: element.hasAttribute("data-dispatch-missing"),
+      target:
+        element.getAttribute("data-dispatch-ref") ?? element.getAttribute("data-dispatch-missing"),
+      text: words(element),
+      title: element.getAttribute("title"),
+    });
+    const cards: Record<string, MarginCard> = {};
+    for (const card of Array.from(margin.querySelectorAll('[data-margin-section="needs-you"]'))) {
+      const id = card.getAttribute("data-margin-item") ?? "";
+      const rows = Array.from(card.querySelectorAll(`input[name="ask-${id}"]`)).flatMap((input) => {
+        const row = input.closest("label");
+        return row === null ? [] : [row];
+      });
+      const thread = card.querySelector(`[data-testid="thread-${id}"]`);
+      const references = "[data-dispatch-ref], [data-dispatch-missing]";
+      cards[id] = {
+        optionTitles: rows.map((row) => Array.from(row.querySelectorAll(references)).map(drawn)),
+        options: rows.map((row) => words(row)),
+        question: words(card.querySelector("[data-ask-question]")),
+        thread:
+          thread === null
+            ? null
+            : Array.from(thread.querySelectorAll("li[data-reply]")).map((reply) =>
+                words(reply.firstElementChild)
+              ),
+      };
+    }
+    return cards;
+  });
 }
 
 /** Sets the page's `document.visibilityState`, as a tab put behind another and brought back,

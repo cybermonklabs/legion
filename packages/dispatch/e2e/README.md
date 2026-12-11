@@ -450,6 +450,56 @@ bun run build:web
 bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
 ```
 
+`e2e/doc-links.e2e.ts` drives `c-doc-links` in Chromium at 1280 by 800.
+It runs all eight steps against the real stack, with fresh contexts where the check requires them, and skips unless `DOC_LINKS_MODE` is set.
+The fixture has the two documents, linked records, 40 ask blocks and Conversation posts the check names.
+The 40 block asks and the Conversation's ask are open, so the issue margin's Needs you list draws a card for each, and the seed writes two replies with known text on the ask of block `q5` before any load.
+It seeds through the API except for the second feed cut: `scale-seed.ts::writeCommentsWithEvents` inserts 3,050 comments and their real events in one transaction, so the writes can finish within the 20-second cut.
+Each cut restores the network on its own 20-second schedule and fails if its writes have not finished.
+
+Run the same four `e2e/doc-links*.ts` files first at the commit of `main` the change starts from, then at the pull request's head.
+Every load opens with the review margin open; the run records its state for each context, the base fails if it is not open, and at the head it fails the step.
+The base run records each link's text, title and target, and each margin card's question, options, option titles and thread, with minted ids normalized to tokens.
+It must observe both negative controls: on the first load at least 150 linked single-comment reads, 40 ask-map reads, and two single reads of each of the 40 open block asks, which the margin's cards send; and the Conversation's linked post reads repeated after a tab is hidden for 35 seconds.
+The base writes its ledger before it asserts those controls, so the head checks them too: it refuses a base ledger unless `negative_controls` holds exactly `s1` and `s5`, each with `pass: true`, and its error names each control that is missing or did not observe its failure.
+The base also fails unless the margin draws a card for each open ask and the card of `q5`'s ask shows both replies' text.
+At the base, the document's ask blocks share the margin cards' query keys, so the ledger counts single reads of the open asks without naming the surface that sent each.
+The head compares its links and margin cards with that ledger and requires all eight steps to pass.
+Step (1) counts every request that reads several records, and every single read of the kinds the check names from any part of the page, the margin's open-ask cards and the page's own issue summary included.
+It lists, and does not count, only the shortened id's graph read and a graph read of an address no link writes.
+Every nonfinal batch is checked against every later item on the same route, including prefix-dependent and `#id` reads; every batch must keep both bounds.
+Step (4) holds every request that reads several records, plus the single reads and question-map reads a base build sends in their place.
+While they are held, each margin card must draw its question and as many options as at the base; within 5 seconds of the release, each card's thread must match the base and the `q5` card must show both replies.
+The ledger's schema is `c-doc-links/3`, and a head refuses a base ledger of any other schema.
+
+From `packages/dispatch`:
+
+```bash
+mkdir -p "$TMPDIR/doc-links/base" &&
+  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DOC_LINKS_MODE=base \
+  DOC_LINKS_OUT="$TMPDIR/doc-links/base" \
+  bun run e2e -- --project=chromium --workers=1 --retries=0 \
+  --output="$TMPDIR/doc-links/base/playwright" e2e/doc-links.e2e.ts \
+  2>"$TMPDIR/doc-links/base/run.stderr"
+mkdir -p "$TMPDIR/doc-links/head" &&
+  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DOC_LINKS_MODE=head \
+  DOC_LINKS_OUT="$TMPDIR/doc-links/head" DOC_LINKS_BASE="$TMPDIR/doc-links/base/doc-links-base.json" \
+  bun run e2e -- --project=chromium --workers=1 --retries=0 \
+  --output="$TMPDIR/doc-links/head/playwright" e2e/doc-links.e2e.ts \
+  2>"$TMPDIR/doc-links/head/run.stderr"
+```
+
+The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts` and `doc-links-page.ts` under `e2e/` before it runs.
+`DOC_LINKS_OUT` is an absolute output directory; `DOC_LINKS_BASE` names the base ledger in head mode.
+Optional `DOC_LINKS_COMMIT` names the served commit in the ledger.
+Run outside the issue pod: the driver builds the stack, waits through the specified focus windows and cuts, and writes the replay fixture.
+`--retries=0` preserves the first attempt's evidence.
+
+Each mode writes `doc-links-<mode>.json`, `doc-links-<mode>-network.jsonl` and the steps' screenshots before asserting the verdict, including on failure; the row's trace is the one the Playwright configuration records.
+The JSON records each step, excluded reads, bounds, batch fullness, response bytes, headers and browser resource timings.
+Each initial batch carries its own User-Agent, `doc-links/<mode>/<context>/multi-<n>`, so its server access-log line supplies `elapsed_ms`, `db_ms`, `db_wait_ms` and `bytes`.
+Browser resource timing is not server time; a one-stack run writes the server's log to its own stderr.
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,

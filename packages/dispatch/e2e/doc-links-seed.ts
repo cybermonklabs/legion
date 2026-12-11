@@ -12,9 +12,11 @@
  *  - CORE-13, the first issue: its spec links 230 records, one link per paragraph, each written
  *    as its own address (`[dispatch://…](dispatch://…)`, the autolink a document stores), and
  *    then holds 40 ask blocks `q1` to `q40`, whose first option writes `#q<n+1>` (`q40`'s writes
- *    `#q1`), a question block of the same document; its Conversation holds one comment, one ask
- *    and one message, each linking the Conversation's readable comment, ask and message and the
- *    deleted comment;
+ *    `#q1`), a question block of the same document; each block's ask is open, so the issue
+ *    margin's Needs you list draws a card for each, and the ask of `q5` holds two replies with
+ *    known words, written as the API writes an ask's reply (a comment with its `ask_id`); its
+ *    Conversation holds one comment, one ask and one message, each linking the Conversation's
+ *    readable comment, ask and message and the deleted comment, the ask open too;
  *  - CORE-14, the second issue: its spec links 15 comments, 4 asks, 1 message and 1 summary;
  *  - five project documents the first document links, and one more whose ten paragraphs it links
  *    as blocks.
@@ -88,6 +90,14 @@ const WRITERS = 6;
 /** The issue key no issue holds. CORE holds fourteen issues, so this one never exists. */
 const MISSING_ISSUE = "CORE-999";
 
+/** The ask block whose ask holds two replies, and their words: one block the steps edit nothing
+ *  of, so its margin card's thread stands as the seed wrote it. */
+const REPLIED_BLOCK = "q5";
+const REPLY_TEXTS = [
+  "The first reply on block q5 keeps its words.",
+  "The second reply on block q5 keeps its words.",
+] as const;
+
 /** The agent session the noise is written as, so it is neither the reader's nor the records'. */
 const NOISE_WRITER: Actor = {
   id: "e2e-doc-links-noise",
@@ -96,13 +106,13 @@ const NOISE_WRITER: Actor = {
 };
 
 /** Which kind of record a link names. */
-export type LinkFamily = "ask" | "block" | "comment" | "document" | "message" | "summary";
+type LinkFamily = "ask" | "block" | "comment" | "document" | "message" | "summary";
 
 /** The kinds of post a link can name by its id. */
 type PostKind = "ask" | "comment" | "message";
 
 /** One link a seeded document writes, in the order of its paragraphs. */
-export interface SeededLink {
+interface SeededLink {
   /** The address the link's words and target both are. */
   readonly written: string;
   /** What the link reads, keyed as `readKeys` keys a read. */
@@ -126,7 +136,7 @@ export interface ConversationPosts {
 }
 
 /** A post written with known words and then deleted: its id, those words, and its single read. */
-export interface DeletedPost {
+interface DeletedPost {
   readonly id: string;
   readonly text: string;
   readonly read: string;
@@ -159,6 +169,13 @@ export interface DocLinksWorld {
   };
   /** The readable comment, ask and message the Conversation's posts link. */
   readonly linked: ConversationPosts;
+  /** The ask block whose ask holds two replies, its ask, and the replies' words in the order
+   *  they were written. */
+  readonly replied: {
+    readonly ask: string;
+    readonly block: string;
+    readonly texts: readonly string[];
+  };
   /** Each id the seed minted, to the token a ledger writes in its place. */
   readonly tokens: Readonly<Record<string, string>>;
 }
@@ -473,6 +490,13 @@ export async function seedDocLinks(): Promise<DocLinksWorld> {
     token(ask.id, `block-ask-${block}`);
   }
 
+  const repliedAsk = blockAsks[REPLIED_BLOCK];
+  if (repliedAsk === undefined) throw new Error(`setup: no ask block ${REPLIED_BLOCK}`);
+  for (const [index, body] of REPLY_TEXTS.entries()) {
+    const reply = await createComment(first.key, { ask_id: repliedAsk, body }, referenceAgent);
+    token(reply.id, `block-ask-${REPLIED_BLOCK}-reply-${index + 1}`);
+  }
+
   const cited = [
     post("comment", linkedComment.id),
     post("ask", linkedAsk.id),
@@ -529,6 +553,7 @@ export async function seedDocLinks(): Promise<DocLinksWorld> {
       issueRead: `/api/v1/issues/${MISSING_ISSUE}/summary`,
     },
     noise: noise.key,
+    replied: { ask: repliedAsk, block: REPLIED_BLOCK, texts: REPLY_TEXTS },
     second: { issue: second.key, links: secondLinks },
     short: { id: short.id, written: post("comment", prefix) },
     target: target.key,
