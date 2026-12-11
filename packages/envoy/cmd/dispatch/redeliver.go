@@ -59,6 +59,24 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 // migrates nothing. It connects to envoy.natsUrls as the nkey user NATS_NKEY_SEED_FILE (or
 // NATS_NKEY_SEED) names and never runs envoy.natsSeed, so a run against a NATS that requires a
 // user needs NATS_NKEY_SEED_FILE.
+//
+// Its sweep, --dry-run included, opens the redelivery bucket as the server's sweeper does
+// (webhookSweeper, redeliver.OpenState), at the copies ENVOY_NATS_REPLICAS names. It reads that
+// value through bus.ParseNATSReplicas, which takes a whole number from 1 to 5 and reads unset or
+// blank as 1: any other value ends the command with exit 1, naming the setting and the value,
+// before it connects to NATS. Run it with the server's value: a bucket it raises above that value
+// stays there, since no open and no keeper lowers copies, and one it creates below it stays below
+// until the server's keeper raises it (dispatchStreamOptions). The command runs no keeper of its
+// own: it connects through bus.Connect, which starts none.
+//
+// A raise of the bucket that the NATS grant refuses, a grant without
+// $JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery, ends at once, and the error the command
+// prints carries `raise KV_envoy_webhook_redelivery: ENVOY_NATS_REPLICAS=<n>: ` and then the
+// server's refusal (bus.EnsureKeyValue):
+// `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery"`.
+// A raise the server leaves unanswered is a timeout, not a refusal, and names no setting: it is
+// sent again until the open's hang guard passes, 36 s, and then ends naming the guard and
+// `raise KV_envoy_webhook_redelivery: the update drew no answer when the wait ended`.
 func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(out)
