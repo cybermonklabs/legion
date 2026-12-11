@@ -53,6 +53,7 @@ go_test(
         "start_test.go",
         "summary_test.go",
         "verdict_suite_test.go",
+        "verify_order_test.go",
         "verify_test.go",
         "verify_watch_test.go",
         "waits_backoff_test.go",

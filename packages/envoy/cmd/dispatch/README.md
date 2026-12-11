@@ -950,12 +950,13 @@ That layer takes a place right after them.
 A layer that waits for a layer below it that cannot be freed in the pass, one with no approval for instance, or that is Not judged, takes no next place and is left out of the count.
 A line of a pull request that waits for a layer below it names that layer and that the pull request cannot enter the queue before it, and no number that moves as the queue does, so the queue's moves patch nothing of it.
 
-A head whose conclusion or title changes gets a new run, and one whose summary alone changes has its run patched, so the CI settlement that wakes a Legion merger comes only when the verdict does.
+A head whose conclusion changes, whose posted run is not confirmed, or that has no posted run gets a new run, and one whose title or summary alone changes has its run patched (title and summary, which the posted verdict's row then keeps), so a change of the holders the title names makes no new run, and the CI settlement that wakes a Legion merger comes only when the verdict does.
+Each run the window creates logs `dispatch: merge window: create a check run` with the head, the run's id and its reason: `conclusion changed`, `posted run not confirmed` or `no posted run`.
 The title of a wait for the queue cap names no number that moves as the queue does.
 A wait's summary can change with the queue's length, places taken first, places given, places needed or count waiting above.
 The window patches that summary while the head's conclusion and title stay the same.
 A change of the pull requests at a head can change both its places needed and its title.
-A new title gets a new run.
+A new title with the same conclusion is patched too, on a confirmed run, as above.
 Within a pass, the window posts every repository's new runs before any patch: each installation's new runs as soon as its repositories are judged, in the one order below, then every repository's patches, every patch but those of a wait's numbers first, failures first (a hold, a wait for a layer below it, and a queue stay's patch whatever the title of the run it keeps, all on the whole of each limit), then the patches of a wait's numbers, the head whose run was posted longest ago first across the repositories.
 A patch of a wait's numbers reserves an attempt only while the installation's attempts of the last minute are fewer than 30 and of the last hour fewer than 200, half of each limit below, so new runs always keep at least half of each limit and post first in a pass; a patch the half refuses waits, as any refused post does, until an attempt frees.
 While the half and the limits allow, waiting heads' numbers refresh stalest first across the repositories, at no more than 200 patches an hour; when new runs alone fill a limit, as when every head is posted again after a deploy, the numbers wait and the titles stay right.
@@ -1403,14 +1404,14 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Each check keeps optional `app_id` and `merge_window` fields, a settlement claim keeps an optional `id`, and the record keeps optional `settled_hash`, the last published settlement's snapshot.
   The writer takes a check's App from its observation and keeps its `merge_window` mark only while `check_run_id` is unchanged.
   A claim keeps its `id` while it stands.
-  A CI change that re-arms the head clears `settled_hash`, as does a change to an existing record's snapshot.
+  A CI change that re-arms the head clears `settled_hash`, as does a change to an existing record's snapshot, with one exception: a `merge-window` run the listener marks as the merge window's own, in place of no run or of an earlier marked run, is left out of the snapshot (`State.snapshot`), and on a settled head it re-arms the record but keeps the verified `settled_hash`.
   Restoring `app_id` alone writes the App without changing the generation, claim, quiet period or settled hash.
-  This release marks no run, mints no claim ID and sets no `settled_hash`.
-  All four fields leave snapshot hashing unchanged, and every run still contributes, including a marked `merge-window` run.
+  Only the listener marks a run (`ENVOY_MERGE_WINDOW_APP_ID`); Dispatch's writer keeps a stored mark and sets none.
+  The listener gives a verify claim a random `id` when it takes the claim (`ClaimSettlement`), and sets `settled_hash` only when it publishes a verified settlement, or settles a verified snapshot again (`MarkSettled`).
 
 - With `ENVOY_CI_VERIFY=on` on the listener, a head's settlement is published only after a GitHub read that began after the listener asked for one (`packages/envoy/internal/cistore/verify.go`, `cireconcile.Reconciler.Verify`).
   A record cannot tell "no more checks" from "their webhooks never reached me": on 2026-11-22 the listener answered GitHub 503 for about a minute while NATS moved, a pass then wrote the runs that had finished in that minute, and the store announced `checks settled` on heads whose CI GitHub was still running.
-  When a head is ready to settle and the listener holds its claim, the listener publishes nothing yet: it writes a verify request, the key `verify.<the record's key>` of the CI bucket, naming the settlement episode (the claim's generation), and keeps the KV revision that write got.
+  When a head is ready to settle and the listener holds its claim, the listener publishes nothing yet: it writes a verify request, the key `verify.<the record's key>` of the CI bucket, naming the claim's random ID as `claim_id` and its generation as `generation`, and keeps the KV revision that write got.
 
 - The verify loop (`cireconcile.Reconciler.Verify`) runs every 5 seconds (`cireconcile.VerifyInterval`) in each Dispatch process: it lists the verify requests, each at the revision the bucket holds it at and with the identity of the stream it was read in, and at most once a minute the read requests (below), with no lease; a pass that lists none takes no lease and logs nothing.
   It lists the verify requests from the process's one watch of the verify keys (`cistore.VerifyWatch`), which the first pass makes and which follows every put and delete of the bucket for the process's life: a new watch of the bucket's last message on each key starts at the stream's first sequence, and every answered request leaves a delete marker for the bucket's 7-day TTL, so the server serves each new watch by walking the stream from its oldest verify message.
@@ -1424,6 +1425,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A read request waits 10 minutes before the listener writes it and is no answer a listener holds a settlement on, so the minute costs nothing a person sees.
 
 - A verify pass that lists some requests answers them under the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own, the verify requests first, and reads each head from GitHub whole: every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, with no ETag.
+  It answers the verify requests in two groups, each oldest first: first every request of a head that is the current head of an open pull request by Dispatch's own row of it (`pull_request_heads`), then every request of a head that row says merged, closed or moved on to another head commit, since a listener that restarts asks about every head of every record it holds, most of them heads no one waits on (`cireconcile.Reconciler.answerVerify`).
+  A head Dispatch holds no row of, or whose row it cannot read, counts as open, and every request of either group still gets its whole GitHub read.
+  Before each read of the second group, where the pass has read GitHub since it last listed, the pass lists the requests again and answers first the requests of open heads written since, so a head asked about during a long pass waits for the read under way and not for the backlog.
   It writes what it read by the pass's own rules, the runs in one compare-and-swap, and then writes the request's revision and the stream identity as the record's `verified_rev` and `verified_stream` (`cistore.Writer.MarkVerified`): the revision it read before the GitHub read, kept through every retry of that write and never read again after the GitHub read.
   `MarkVerified` refuses an answer read in a stream the bucket is no longer held in, since a bucket deleted and created again numbers its revisions from 1 again.
   A read that fails, a listing that does not end, and a write that does not land write no `verified_rev`; an answer read whole counts even when it is empty.
@@ -1434,20 +1438,67 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A write of what GitHub answered past the record's bound is no failure: the store writes the record marked Overflowed, which never settles, and the listener lets its claim go when it sees that.
   The loop deletes an answered request only where the key still holds it at that revision (`cistore.Writer.DoneVerifying`), so a request written meanwhile stays for its next read; a request it deleted, or found gone, leaves the watch at once, so one removed with no delete marker, by a purge of its key, is not listed again.
 
-- The listener publishes once the record's `verified_rev` is at or past the revision of its claim's request and below the record's own revision, its `verified_stream` is the bucket's stream now, the record is still ready to settle on what the read merged in, and the record still carries the exact claim it asked under, with more than 30 seconds of the claim's life left; that check reads the record fresh, and it is the authorization point (`cistore.Store.ClaimStillHeld`).
+- The listener publishes once the record's `verified_rev` is at or past the revision of its episode's request and below the record's own revision, its `verified_stream` is the bucket's stream now, the record is still ready to settle on what the read merged in, and the record still carries the exact claim ID, generation and snapshot it asked under, as the listener last wrote it (the claim's `claimed_at`), with more than 30 seconds of the claim's life left; that check reads the record fresh, and it is the authorization point (`cistore.Store.ClaimStillHeld`).
   An authorization read that fails keeps the wait and looks again a second later.
   A run the read found unfinished re-arms the record, which moves its generation and takes the claim away, so nothing is published and the head waits for that run; an answer for a claim that has gone authorizes nothing, and the record's next claim writes a request of its own, which no earlier answer reaches.
-  The claim's generation, not its snapshot, carries the claim: a record whose runs or statuses change and come back to what they were no longer carries it, though it hashes as it did.
-  The listener writes one request for each claim and never writes it again, so Dispatch's answer counts however long it takes without the listener adding GitHub reads by rewriting a waiting request.
+  Within a surviving claim ID, the claim's generation, not its snapshot, records changes: a record whose runs or statuses change and come back to what they were no longer carries it, though it hashes as it did.
+  A deleted or expired record can be recreated with the same generation, snapshot and clock, but its next verify claim has a fresh ID, so an earlier incarnation's request and holder authorize nothing.
+
+- Only the listener may first mark a run as the merge window's own.
+  The run must be named `merge-window`, and its App must match the listener's `ENVOY_MERGE_WINDOW_APP_ID`.
+  A marked run is left out of the snapshot.
+  While a head's claim waits on its verify answer, that run moves no generation and writes no request.
+  The settlement published on the answer names the window's newest run.
+  On a settled head a marked run re-arms the record.
+  If that snapshot was verified, the listener settles again without a verify request because the CI runs have not changed.
+  A settlement published with verify off establishes no verified snapshot (`cistore.State.SettledHash`), so it cannot authorize a later no-request settlement.
+  Every settlement still requires a ready record: `cistore.Store.ClaimStillHeld` refuses overflowed records and unfinished runs, including the window's.
+  With `ENVOY_MERGE_WINDOW_APP_ID` unset, the listener marks no run.
+  Every writer preserves the stored mark for the same `CheckRunID`, including an absent mark (`cistore.Store.applyCheckRun`).
+  A window run first found by Dispatch after a lost webhook is ordinary and can re-arm the head once.
+  An otherwise unchanged observation of that run from a later webhook preserves the absent mark and does not re-arm the record merely to restore it.
+  Changes to its timestamp, status, conclusion or URL still re-arm the record as ordinary observations.
+
+- The listener writes one request for each verify claim's ID and generation and never writes it again, so Dispatch's answer counts however long it takes without the listener adding GitHub reads by rewriting a waiting request.
+  A claim that runs out keeps its request only while its ID survives: refresh and takeover preserve that ID, and a restarted listener adopts a stored request only with the same nonempty ID and generation.
+  After a stall longer than the claim's life, the listener takes its claim again and waits on the same request; a restarted listener, or another one, takes the claim over with a compare-and-swap of its `claimed_at`, keeping its ID and generation (`cistore.Store.TakeOverClaim`).
+  The earlier holder can no longer publish, refresh, give up, release or mark that claim.
+  A matching request is also adopted when its Put succeeded but the reply was lost.
+  A legacy claim, or one whose ID an older writer dropped, must first be reclaimed.
+  Reclaim moves the record's generation, so an earlier generation-only holder can no longer authorize, refresh, give up, release or mark it.
+  A later pass claims the moved record with a fresh ID and request, never an authorization fallback.
+  All ownership checks keep strict ID equality.
+  With an older Dispatch that drops claim IDs, a listener of this build settles no head with verify on.
   Dispatch keeps its own retries after failures and while check suites run.
-  While the request waits unanswered the listener keeps its claim: every 2 minutes it refreshes the claim, which lives 4 minutes with verify on rather than twice the debounce, logs `checks verify request unanswered` at WARN, and reads whether the bucket still holds the request.
+
+- Deploy Dispatch before this listener release.
+  The rollout has these gates:
+
+  1. Merge a separate record-writer PR from `main`.
+     It must teach every record writer to preserve `Check.AppID`, `Check.MergeWindow`, `SettlementClaim.ID` and `State.SettledHash`.
+     Every write of the same `CheckRunID` must preserve the stored mark.
+     Dispatch must never first mark a run.
+     Ordinary CI changes must clear verified provenance.
+
+  2. Merge `main` forward into the listener PR after the record-writer PR merges.
+
+  3. Deploy Dispatch with the record-writer change.
+     The architect accepts the listener PR only after Dispatch's `/healthz` reports a commit that includes the record-writer PR's merge.
+     Only then may this listener deploy.
+
+  A rollback of Dispatch below that release requires rolling the listener back first.
+  A first-release replica can still hold a claim during a rolling listener update.
+  After a newer replica writes a marked run, that holder can wait up to `verifyClaimWindow` (4 minutes).
+
+- While the request waits unanswered the listener keeps its claim: every 2 minutes it refreshes the claim, which lives 4 minutes with verify on rather than twice the debounce, logs `checks verify request unanswered` at WARN, and reads whether the bucket still holds the request.
   Every 10 minutes of waiting it also logs one ERROR, `checks verify still unanswered; the listener keeps the head's claim until Dispatch answers`, naming the head and how long it has waited.
-  When the bucket no longer holds the request, the listener reads the record fresh, since Dispatch writes its answer before it deletes the request it answered.
+
+- When the bucket no longer holds the request, the listener reads the record fresh, since Dispatch writes its answer before it deletes the request it answered.
   With no answer there, Dispatch deleted the request when it gave its read up, and the listener gives the episode up: one ERROR, `checks verify gave up; the head is not announced until Dispatch answers a later episode`, the claim released and the record marked (`verify_stopped`, `verify_stops`, `verify_retry_at`).
   No listener claims the head again for 5 minutes after the first give-up of its snapshot, twice as long after each further one, up to 30 minutes; then a new episode asks.
   A new observation, which changes the snapshot, starts an episode at once; a head whose last observation is the bucket's TTL (7 days) old is given up for good at the request's next 2-minute look, so its record expires.
   With Dispatch down nothing is published, and each waiting head is published once Dispatch answers, with no new observation of it.
-  A wait the listener drops deletes its own request.
+  A wait the listener drops deletes its own request only where no claim can adopt it any more: the record is gone, carries another claim ID or generation, is settled, or is no longer ready.
 
 - A read takes the commit statuses of a head only where the App's token for that repository holds Commit statuses at read (`githubapp.Client.RepositoryTokenWithStatuses`).
   An installation-token mint asks only for the reads that installation grants at read or write, within actions, checks, contents, issues, metadata, pull requests and statuses.

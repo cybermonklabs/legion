@@ -5,11 +5,16 @@
 // readiness rule.
 package mergewindow
 
-import "time"
+import (
+	"time"
 
-// CheckRunName is the name of the check run the window posts, and its one home: delivery never
-// names it.
-const CheckRunName = "merge-window"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+// CheckRunName is the name of the check run the window posts: delivery never names it. It is the
+// shared contracts.MergeWindowCheck, which the listener's CI store reads to tell the window's own
+// run from the CI runs of a head.
+const CheckRunName = contracts.MergeWindowCheck
 
 // GitHubCaller is the caller kind of every call the merge window makes to GitHub
 // (githubrate.WithCaller): the reconcile's complete passes and refreshes
