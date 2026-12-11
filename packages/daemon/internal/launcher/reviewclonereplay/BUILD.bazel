@@ -14,6 +14,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/launcher/reviewclonereplay",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/workspace",
