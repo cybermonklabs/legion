@@ -44,11 +44,11 @@ The question and one recommendation (`skill://dispatch-writing-specs`).
 - When you stop work on an issue before it is done, release your claim and say why in a comment. Set its status to the one it had when you took it (`todo` for an issue from the queue). Change no priority or board rank.
 - Record each wait in that comment.
   A wait on any project's issue also goes in a `blocked_by` link, except one only another change's deploy needs, where the same deploy workflows apply both: it holds nothing.
-  Within the existing credential authority boundary, keep a reviewed scoped provider or secret-store read: real preview, missing-value handling, secret marking, one mechanism in preview and update, only existing credential-preview skips; add no publication stack or broader producer-state/key access.
-  Future or unlisted reads keep that boundary; a common store or plain output grants nothing; a separately reviewed stack reference is permitted there, neither a grant nor required.
-  Preview, outside those skips, reads the actual property; only update refuses a stale value, ordering the deploys.
-  Keep a real scoped read that fails preview on an absent resource, and its red preview: record and investigate that defect, with no link, hold or defect-closure gate.
-  Ordinary CI and merge rules apply; green after the other change deploys closes no defect: only an authorized repair passing preview with the resource still absent does.
+  Within the existing credential authority boundary, keep a reviewed scoped provider or secret-store read: missing-value handling, secret marking, one preview/update mechanism, only existing credential-preview skips (current code whose preview makes no credential call); no publication stack or broader producer-state/key access.
+  Future or unlisted reads keep that boundary; a common store or plain output grants nothing; a separately reviewed stack reference is permitted there, no grant and not required.
+  Outside those skips preview reads the actual property; only update refuses a stale value, ordering deploys.
+  Keep a real scoped read failing preview on an absent resource, and its failure: record and investigate that defect, with no link, hold or defect-closure gate.
+  Ordinary CI and merge rules apply; green after the other deploy closes no defect: only an authorized repair passing preview with the resource absent does.
   Research the concrete path before escalating a choice.
   A Legion role records such a wait or defect as `skill://legion-architect/references/decomposition.md`, "Recording a wait on other work", says.
 - `dispatch issue-update --blocked-by` replaces the issue's whole list, so read that list first. A one-project credential links another project's issue too, but an issue of a private project it does not name answers as one that does not exist.
