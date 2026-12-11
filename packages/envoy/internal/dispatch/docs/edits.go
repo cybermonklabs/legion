@@ -1388,6 +1388,14 @@ type editBatch struct {
 	// batch - every insertion is that operation's, with nothing to diff - from the rest.
 	operations int
 	written    []operationWrite
+	// moves keeps the trees on either side of each actual move. The writer cuts and pastes
+	// these separately inside its one transaction; a final-tree diff can relabel live Yjs types.
+	moves []batchMove
+}
+
+type batchMove struct {
+	from, to *batchTree
+	block    string
 }
 
 // operationWrite is one operation's W: the blocks whose own inline content it wrote. A block the
@@ -1909,6 +1917,7 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 	}
 	removed := make(map[string]batchRemoval)
 	var unchanged []int
+	var moves []batchMove
 	written := make([]operationWrite, len(ops))
 	// Which blocks each operation wrote, told apart only when there is more than one operation to
 	// tell apart: blockText is every block's own inline content, carried forward operation by
@@ -1985,7 +1994,11 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 				}
 			}
 		}
+		prior := tree
 		tree = tree.next(next, wrote)
+		if op.Op == "move" && !next.EqualWithBlockIDs(prior.node) {
+			moves = append(moves, batchMove{from: prior, to: tree, block: op.Block})
+		}
 	}
 	return editBatch{
 		tree:       tree.node,
@@ -1994,6 +2007,7 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 		unchanged:  unchanged,
 		operations: len(ops),
 		written:    written,
+		moves:      moves,
 	}, nil
 }
 

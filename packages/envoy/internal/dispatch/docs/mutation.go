@@ -2363,7 +2363,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 			}
 			outcome.UnguardedBlocks = unguarded
 			mutationErr = recordInsertedText(ctx, artifactID, "", fragment, since, batch.writes, func() error {
-				if err := pmdoc.UpdateDocument(transaction, fragment, written); err != nil {
+				if err := batch.write(transaction, fragment, written); err != nil {
 					return err
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2422,6 +2422,77 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdo
 	return outcome, written, nil
 }
 
+// write gives each move its cut and paste before writing the rest of the batch. A final-tree-only
+// diff pairs same-kind siblings across a move and gives their live text types to different block
+// ids. Cutting the removal root first replaces only the moved subtree, just as the page's
+// dispatchMove does. Every step is on applyLive's private fork in the caller's one Yjs transaction.
+// The batch's final validation and pre-write refusals run first; no observer sees a cut state.
+func (b editBatch) write(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, written pmdoc.ValidDocument) error {
+	if len(b.moves) == 0 || b.tree.EqualWithBlockIDs(b.beforeTree) {
+		return pmdoc.UpdateDocument(transaction, fragment, written)
+	}
+	held := b.beforeTree
+	for _, move := range b.moves {
+		before, err := move.from.validated("BlockRemoval")
+		if err != nil {
+			return err
+		}
+		if held != move.from.node {
+			if err := pmdoc.UpdateDocumentHolding(transaction, fragment, before, b.beforeTree); err != nil {
+				return err
+			}
+		}
+		path, err := before.BlockRemoval(move.block, nil)
+		if err != nil {
+			return err
+		}
+		if err := cutBatchMove(transaction, fragment, path); err != nil {
+			return err
+		}
+		if move.to.node == b.tree {
+			return pmdoc.UpdateDocumentHolding(transaction, fragment, written, b.beforeTree)
+		}
+		after, err := move.to.validated("UpdateDocument")
+		if err != nil {
+			return err
+		}
+		if err := pmdoc.UpdateDocumentHolding(transaction, fragment, after, b.beforeTree); err != nil {
+			return err
+		}
+		held = move.to.node
+	}
+	return pmdoc.UpdateDocumentHolding(transaction, fragment, written, b.beforeTree)
+}
+
+// cutBatchMove removes the element at BlockRemoval's path, including any list, item or quote the
+// move empties. Every parent on such a path holds blocks, not inline content. Empty Y texts at
+// those levels read as no pmdoc child, so count elements rather than raw Yjs child indexes.
+func cutBatchMove(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, path []int) error {
+	for depth, index := range path {
+		var element *crdt.YXmlElement
+		at, block := -1, 0
+		fragment.EachChild(func(raw int, child crdt.XMLNode) bool {
+			if candidate, ok := child.(*crdt.YXmlElement); ok {
+				if block == index {
+					element, at = candidate, raw
+					return false
+				}
+				block++
+			}
+			return true
+		})
+		if element == nil {
+			return fmt.Errorf("%w: no element at move removal path %v", pmdoc.ErrSchema, path)
+		}
+		if depth == len(path)-1 {
+			fragment.Delete(transaction, at, 1)
+			return nil
+		}
+		fragment = &element.YXmlFragment
+	}
+	return fmt.Errorf("%w: empty move removal path", pmdoc.ErrSchema)
+}
+
 // applyOpsUnconditional preserves the precondition-free edit path's existing
 // validation and live-mutation behavior. Its mutate callback below reads and writes applyLive's
 // own fork, never the live room directly: applyLive refuses an unjoined context (errUnjoined) and
@@ -2457,7 +2528,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		return recordInsertedText(ctx, artifactID, "", fragment, since, batch.writes, func() error {
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
-				if updateErr = pmdoc.UpdateDocument(transaction, fragment, written); updateErr != nil {
+				if updateErr = batch.write(transaction, fragment, written); updateErr != nil {
 					return
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)

@@ -51,6 +51,16 @@ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDo
 	return writeDocument(txn, frag, want.doc, heldInFragment(frag))
 }
 
+// UpdateDocumentHolding is UpdateHolding for an already validated document, as UpdateDocument
+// is Update's validated form. held is the document before the caller's private cut: pasting a
+// moved block keeps its staged elements even while frag temporarily holds none of them.
+func UpdateDocumentHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
+	if err := updateShape(txn, frag, want.doc); err != nil {
+		return err
+	}
+	return writeDocument(txn, frag, want.doc, func() *Node { return held })
+}
+
 func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if txn == nil || frag == nil || want == nil {
 		return fmt.Errorf("%w: Update requires transaction, fragment, and document", ErrSchema)
