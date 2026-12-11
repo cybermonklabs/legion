@@ -93,6 +93,7 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 
 // A turn can end after its retro's completion has closed the issue's claim.
 func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -129,6 +130,7 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 // A failed retirement write can leave the machine retired while the row still holds its live
 // state (TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored). Recreate those two readings.
 func TestClaimActivityWhenRetirementIsOwedNamesTheRetiredClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
