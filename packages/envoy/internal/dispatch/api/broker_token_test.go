@@ -200,6 +200,14 @@ func liveDaemonToken(jkt string) ciphertoken.Introspection {
 	return token
 }
 
+// liveIssueCreateToken is the broker's answer for a marked project controller's own token:
+// ProjectScopeNamed for project under dynamic session, holding ScopeIssueCreate alone.
+func liveIssueCreateToken(jkt, project, session string) ciphertoken.Introspection {
+	token := liveNamedToken(jkt)
+	token.Session, token.Projects, token.Scope = session, []string{project}, ciphertoken.ScopeIssueCreate
+	return token
+}
+
 // machineLoginToken is the broker's answer for a machine login's own access token: the
 // credential the agent-secrets helper holds to ask the broker for everything else. It is live
 // and bound to the caller's key like any other, and the broker names no session, no person and

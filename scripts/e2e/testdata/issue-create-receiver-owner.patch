@@ -3,9 +3,9 @@
 @@ -11,7 +11,7 @@
  )
  
- func refuseIssueCreateWithoutScope(on bool, writer issueWriter) error {
--	if !on || writer.credential.Holds(model.ScopePerson) || writer.credential.Holds(model.ScopeIssueCreate) {
+ func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string) error {
+-	if !on || writer.credential.Holds(model.ScopePerson) {
 +	if !on || writer.actor.Kind == "user" || (writer.actor.Owner != nil && *writer.actor.Owner != "") {
  		return nil
  	}
- 	refusal := missingScopeError(model.ScopeIssueCreate,
+ 	if writer.credential.Holds(model.ScopeIssueCreate) {

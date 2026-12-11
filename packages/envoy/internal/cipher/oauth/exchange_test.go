@@ -2465,6 +2465,107 @@ func TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError(t *testing.T) {
 	f.exchanged(t, exchangeForm(f.signInToken(t, listKey, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), listKey)
 }
 
+// TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRead verifies that an
+// AccountEntry marked IssueCreate mints ProjectScopeNamed + [project] + ScopeIssueCreate across
+// dynamic sessions (initial, resumed on a second pod, and fresh-session replacement), drops
+// ScopeIssueCreate on read narrowing, refuses explicit scope=issue-create requests, and leaves an
+// unmarked issue-pod account for the same project without ScopeIssueCreate.
+func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRead(t *testing.T) {
+	t.Parallel()
+	const controllerAccount = "system:serviceaccount:example-ns:example-controller"
+	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
+		id.accounts = append(id.accounts, kubernetes.AccountEntry{
+			Account: controllerAccount, Project: project, Person: person, IssueCreate: true,
+		})
+	})
+	key := newKey(t)
+	jkt := thumbprint(t, key)
+
+	// Dynamic controller sessions: initial pod, resumed on a second pod, and fresh-session replacement.
+	for _, step := range []struct {
+		name, uid, session, askScope string
+	}{
+		{"initial session", "pod-uid-ctrl-1", "ses_ctrl_1", ""},
+		{"resumed session on second pod", "pod-uid-ctrl-2", "ses_ctrl_1", ""},
+		{"fresh replacement session", "pod-uid-ctrl-3", "ses_ctrl_2", ""},
+		{"request naming machine scope still grants issue-create alone", "pod-uid-ctrl-3", "ses_ctrl_2", oauthwire.Scope},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			f.registers(t, controllerAccount, step.uid, step.session)
+			form := exchangeForm(f.podTokenOf(t, controllerAccount, step.uid), oauthwire.SubjectTokenTypeKubernetes, step.session)
+			if step.askScope != "" {
+				form.Set("scope", step.askScope)
+			}
+			answer := f.introspected(t, f.exchanged(t, form, key))
+			want := oauthwire.Introspection{
+				Active:       true,
+				Scope:        oauthwire.ScopeIssueCreate,
+				Session:      step.session,
+				Person:       person,
+				ProjectScope: oauthwire.ProjectScopeNamed,
+				Projects:     []string{project},
+				ExpiresAt:    answer.ExpiresAt,
+				ClientID:     oauthwire.ExchangeClientID,
+				Thumbprint:   jkt,
+			}
+			if !reflect.DeepEqual(answer, want) {
+				t.Fatalf("Introspect(%s) = %+v, want %+v", step.name, answer, want)
+			}
+		})
+	}
+
+	// Read narrowing drops issue-create and yields read-named + read alone.
+	t.Run("read narrowing drops issue-create", func(t *testing.T) {
+		readForm := exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2")
+		readForm.Set("scope", oauthwire.ScopeRead)
+		answer := f.introspected(t, f.exchanged(t, readForm, key))
+		want := oauthwire.Introspection{
+			Active:       true,
+			Scope:        oauthwire.ScopeRead,
+			Session:      "ses_ctrl_2",
+			Person:       person,
+			ProjectScope: oauthwire.ProjectScopeReadNamed,
+			Projects:     []string{project},
+			ExpiresAt:    answer.ExpiresAt,
+			ClientID:     oauthwire.ExchangeClientID,
+			Thumbprint:   jkt,
+		}
+		if !reflect.DeepEqual(answer, want) {
+			t.Fatalf("read-narrowed Introspect = %+v, want %+v", answer, want)
+		}
+	})
+
+	// Requesting scope=issue-create explicitly is refused invalid_scope even for an unmarked or marked account.
+	t.Run("requesting scope=issue-create is refused invalid_scope", func(t *testing.T) {
+		f.registers(t, account, "pod-uid-worker-scope", "ses_worker_scope")
+		before := f.count(t, "oauth_access_tokens")
+		for _, form := range []url.Values{
+			exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2"),
+			exchangeForm(f.podTokenOf(t, account, "pod-uid-worker-scope"), oauthwire.SubjectTokenTypeKubernetes, "ses_worker_scope"),
+		} {
+			form.Set("scope", oauthwire.ScopeIssueCreate)
+			status, body := f.exchange(t, form, key)
+			code, _ := body["error"].(string)
+			tokenPresent := body["access_token"] != nil
+			if status != http.StatusBadRequest || code != "invalid_scope" || tokenPresent {
+				t.Fatalf("exchange asking for issue-create scope: status=%d error=%q token_present=%t, want 400 invalid_scope and no token", status, code, tokenPresent)
+			}
+		}
+		if after := f.count(t, "oauth_access_tokens"); after != before {
+			t.Fatalf("access tokens after refused scope=%s exchanges = %d, want %d", oauthwire.ScopeIssueCreate, after, before)
+		}
+	})
+
+	// Unmarked account for the same project gets no issue-create scope.
+	t.Run("unmarked account for same project gets no issue-create", func(t *testing.T) {
+		f.registers(t, account, "pod-uid-worker-1", "ses_worker_1")
+		answer := f.introspected(t, f.exchanged(t, exchangeForm(f.podTokenOf(t, account, "pod-uid-worker-1"), oauthwire.SubjectTokenTypeKubernetes, "ses_worker_1"), key))
+		if answer.Scope != "" || answer.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(answer.Projects, []string{project}) {
+			t.Fatalf("unmarked account Introspect = %+v, want empty scope and named [%s]", answer, project)
+		}
+	})
+}
+
 // storedExpiry is the expiry the store keeps for access token token, read from the token's own row
 // (oauthstore's insertAccessToken writes it from the token's session): the moment fosite judges the
 // token's liveness against, on its own clock.

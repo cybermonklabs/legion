@@ -97,7 +97,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller); err != nil {
+	input.Project = strings.TrimSpace(input.Project)
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -125,7 +126,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	input.Project = strings.TrimSpace(input.Project)
 	input.Title = strings.TrimSpace(input.Title)
 	parentKey := ""
 	if input.Parent != nil {

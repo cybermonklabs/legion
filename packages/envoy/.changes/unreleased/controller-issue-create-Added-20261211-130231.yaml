@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` grants opted-in dedicated Kubernetes controller accounts
+  the `issue-create` scope from their existing project-and-person entries.
+  Tokens preserve the controller's actual dynamic session identity across resumes and replacements.
+  With `DISPATCH_ISSUE_CREATE_SCOPE` enabled, the grant permits issue creation only in that exact project.
+  Read narrowing removes `issue-create`, legacy entry syntax is unchanged, and enforcement remains off by default.
+time: 2026-12-11T13:02:31Z
+custom:
+  Issue: controller-issue-create

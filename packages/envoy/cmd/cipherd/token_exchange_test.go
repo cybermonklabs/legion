@@ -1850,6 +1850,114 @@ func TestAPodsEntryNamingAPrivateProjectIsHeldToItsPerson(t *testing.T) {
 	}
 }
 
+// TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions is the live end-to-end
+// proof of BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS on the compiled cipherd binary: a marked project
+// controller service account keeps dynamic session names across initial launch, resume on a second
+// pod, and fresh-session replacement on a third pod, introspecting with scope issue-create and its
+// single named project; read narrowing drops issue-create; and an unmarked issue-pod account for
+// the same project receives no issue-create scope.
+func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *testing.T) {
+	t.Parallel()
+	const (
+		controllerAccount = "system:serviceaccount:example-ns:example-controller"
+		firstSession      = "ses_ctrl_live_1"
+		replacementSess   = "ses_ctrl_live_2"
+		workerSession     = "ses_worker_live_1"
+	)
+	databaseURL := storetest.URL(t)
+	cluster, github := oidctest.New(t), oidctest.New(t)
+	clusterKey := cluster.PublishKey(t, "cluster-key")
+	github.PublishKey(t, "github-key")
+
+	key := proofKey(t)
+	jkt, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
+	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
+
+	env := append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
+		"BROKER_EXCHANGE_ACCOUNTS="+controllerAccount+"="+project+"="+person+" "+podAccount+"="+project+"="+person,
+		"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS="+controllerAccount,
+		"BROKER_POD_REGISTRARS="+registrarAccount+"="+controllerAccount+" "+registrarAccount+"="+podAccount,
+	)
+	broker := startBroker(t, brokerOptions{Env: env})
+	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "accounts": 2})
+	live := newLiveBroker(broker.Addr, key)
+
+	exchangeAndIntrospect := func(t *testing.T, account, podUID, session, askScope string) map[string]any {
+		t.Helper()
+		live.registered(t, mintPodToken(t, cluster, clusterKey, account, enrolmentAudience, podUID), session, registrarToken)
+		form := exchangeForm(mintPodToken(t, cluster, clusterKey, account, exchangeAudience, podUID), session)
+		if askScope != "" {
+			form = with(form, "scope", askScope)
+		}
+		status, body := live.exchange(t, form)
+		if status != http.StatusOK {
+			t.Fatalf("exchange for %s (%s) = %d (error=%v), want 200", account, session, status, body["error"])
+		}
+		token, _ := body["access_token"].(string)
+		if token == "" {
+			t.Fatalf("exchange for %s (%s) returned no access token", account, session)
+		}
+		istatus, ibody := live.introspect(t, token, apiToken)
+		if istatus != http.StatusOK || ibody["active"] != true {
+			t.Fatalf("introspect for %s (%s) = %d active=%v, want 200 active=true", account, session, istatus, ibody["active"])
+		}
+		return ibody
+	}
+
+	// Dynamic controller sessions: initial launch, resume on a second pod, and fresh-session replacement.
+	for _, step := range []struct {
+		name, uid, session string
+	}{
+		{"initial controller session", "pod-uid-ctrl-1", firstSession},
+		{"resumed controller session on second pod", "pod-uid-ctrl-2", firstSession},
+		{"fresh-session replacement on third pod", "pod-uid-ctrl-3", replacementSess},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			ibody := exchangeAndIntrospect(t, controllerAccount, step.uid, step.session, "")
+			for _, check := range []struct {
+				field     string
+				got, want any
+			}{
+				{"session", ibody["session"], step.session},
+				{"person", ibody["person"], person},
+				{"projects", fmt.Sprint(ibody["projects"]), "[" + project + "]"},
+				{"project_scope", ibody["project_scope"], oauthwire.ProjectScopeNamed},
+				{"scope", ibody["scope"], oauthwire.ScopeIssueCreate},
+				{"jkt", ibody["jkt"], jkt},
+			} {
+				if check.got != check.want {
+					t.Errorf("%s: introspection %s = %v, want %v", step.name, check.field, check.got, check.want)
+				}
+			}
+		})
+	}
+
+	// Read narrowing drops issue-create.
+	t.Run("read narrowing drops issue-create", func(t *testing.T) {
+		ibody := exchangeAndIntrospect(t, controllerAccount, "pod-uid-ctrl-3", replacementSess, oauthwire.ScopeRead)
+		if ibody["project_scope"] != oauthwire.ProjectScopeReadNamed || ibody["scope"] != oauthwire.ScopeRead {
+			t.Errorf("read-narrowed introspection project_scope=%v scope=%v, want %q and %q",
+				ibody["project_scope"], ibody["scope"], oauthwire.ProjectScopeReadNamed, oauthwire.ScopeRead)
+		}
+	})
+
+	// Unmarked issue-pod account for the same project gets no issue-create scope.
+	t.Run("unmarked issue-pod account receives no issue-create scope", func(t *testing.T) {
+		ibody := exchangeAndIntrospect(t, podAccount, "pod-uid-worker-1", workerSession, "")
+		if ibody["project_scope"] != oauthwire.ProjectScopeNamed || fmt.Sprint(ibody["projects"]) != "["+project+"]" {
+			t.Errorf("unmarked worker introspection project_scope=%v projects=%v, want %q [%s]",
+				ibody["project_scope"], ibody["projects"], oauthwire.ProjectScopeNamed, project)
+		}
+		if scope, _ := ibody["scope"].(string); scope != "" {
+			t.Errorf("unmarked worker introspection scope = %q, want empty", scope)
+		}
+	})
+}
+
 // googleExchangeEnv is exchangeEnv with the Google half configured: the issuer standing in for
 // Google's, the audience a machine's identity token must carry, the two fleets, the pins of the
 // first, and the person and project the first writes for. The second fleet is listed with no pin

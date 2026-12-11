@@ -1433,3 +1433,103 @@ func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 		t.Fatalf("Live with the address's bucket spent = %v, want ErrRateLimited", err)
 	}
 }
+
+// TestNamedTokenIssueCreateScope verifies that a named token carrying ScopeIssueCreate sets
+// Caller.IssueCreate (and without it leaves IssueCreate false), that callerOf scans every scope
+// word without early returns, and that read-narrowed, personless, public-job, results and approve
+// tokens carrying ScopeIssueCreate are refused with ErrNotASession.
+func TestNamedTokenIssueCreateScope(t *testing.T) {
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.ServesReadOnly = true
+		o.ServesResults = true
+		o.ServesApproveOnly = true
+	})
+	caller := newSigner(t)
+
+	withIssueCreate := liveToken(caller.jkt, time.Hour)
+	withIssueCreate.Scope = ciphertoken.ScopeIssueCreate
+	rig.broker.Says("named-issue-create", withIssueCreate)
+	got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "named-issue-create"))
+	if err != nil {
+		t.Fatalf("Verify(named with issue-create) = %v, want acceptance", err)
+	}
+	if !got.IssueCreate || got.LegionStatus || got.ProjectScope != ciphertoken.ProjectScopeNamed || !slices.Equal(got.Projects, withIssueCreate.Projects) {
+		t.Fatalf("Verify(named with issue-create) = %+v, want IssueCreate=true, LegionStatus=false, named %v", got, withIssueCreate.Projects)
+	}
+
+	withoutIssueCreate := liveToken(caller.jkt, time.Hour)
+	withoutIssueCreate.Scope = ""
+	rig.broker.Says("named-without-issue-create", withoutIssueCreate)
+	got, err = rig.verifier.Verify(t.Context(), caller.at(resourcePath, "named-without-issue-create"))
+	if err != nil {
+		t.Fatalf("Verify(named without issue-create) = %v, want acceptance", err)
+	}
+	if got.IssueCreate {
+		t.Fatalf("Verify(named without issue-create) = %+v, want IssueCreate=false", got)
+	}
+
+	// callerOf scans every scope word without returning early on legion-status.
+	bothScopes := liveToken(caller.jkt, time.Hour)
+	bothScopes.Scope = ciphertoken.ScopeLegionStatus + " " + ciphertoken.ScopeIssueCreate
+	rig.broker.Says("named-both-scopes", bothScopes)
+	got, err = rig.verifier.Verify(t.Context(), caller.at(resourcePath, "named-both-scopes"))
+	if err != nil {
+		t.Fatalf("Verify(named with legion-status and issue-create) = %v, want acceptance", err)
+	}
+	if !got.LegionStatus || !got.IssueCreate {
+		t.Fatalf("Verify(named with legion-status and issue-create) = %+v, want both flags read", got)
+	}
+
+	readNamed := liveToken(caller.jkt, time.Hour)
+	readNamed.ProjectScope = oauthwire.ProjectScopeReadNamed
+	readNamed.Scope = ciphertoken.ScopeRead + " " + ciphertoken.ScopeIssueCreate
+
+	readPerson := liveToken(caller.jkt, time.Hour)
+	readPerson.ProjectScope, readPerson.Projects = oauthwire.ProjectScopeReadPerson, nil
+	readPerson.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopePerson + " " + ciphertoken.ScopeIssueCreate
+
+	personlessNoProject := liveToken(caller.jkt, time.Hour)
+	personlessNoProject.Person, personlessNoProject.Service, personlessNoProject.Projects = "", "system:serviceaccount:example-ns:example-public", nil
+	personlessNoProject.Scope = ciphertoken.ScopeIssueCreate
+
+	personlessJob := liveToken(caller.jkt, time.Hour)
+	personlessJob.Person, personlessJob.Service = "", "system:serviceaccount:example-ns:example-job"
+	personlessJob.Scope = ciphertoken.ScopeIssueCreate
+
+	publicJob := liveToken(caller.jkt, time.Hour)
+	publicJob.Person, publicJob.Service, publicJob.ProjectScope, publicJob.Projects = "", "system:serviceaccount:example-ns:example-job", ciphertoken.ProjectScopePublic, nil
+	publicJob.Scope = ciphertoken.ScopeIssueCreate
+
+	resultsWithIssueCreate := liveToken(caller.jkt, time.Hour)
+	resultsWithIssueCreate.ProjectScope = ciphertoken.ProjectScopeResults
+	resultsWithIssueCreate.CI = resultsRun()
+	resultsWithIssueCreate.Scope = ciphertoken.ScopeResults + " " + ciphertoken.ScopeIssueCreate
+
+	approveWithIssueCreate := liveToken(caller.jkt, time.Hour)
+	approveWithIssueCreate.ProjectScope, approveWithIssueCreate.Projects = ciphertoken.ProjectScopePerson, nil
+	approveWithIssueCreate.Scope = oauthwire.ScopePerson + " " + ciphertoken.ScopeApprove + " " + ciphertoken.ScopeIssueCreate
+
+	for name, answer := range map[string]ciphertoken.Introspection{
+		"read-narrowed named token holding issue-create":        readNamed,
+		"read-narrowed person token holding issue-create":       readPerson,
+		"personless named account token holding issue-create":   personlessNoProject,
+		"personless named job token holding issue-create":       personlessJob,
+		"public job token holding issue-create":                 publicJob,
+		"results token holding issue-create":                    resultsWithIssueCreate,
+		"confirmed box sign-in approve token with issue-create": approveWithIssueCreate,
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := "refused-issue-create-" + strings.ReplaceAll(name, " ", "-")
+			rig.broker.Says(token, answer)
+			if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Errorf("Verify(%s) = %v, want ErrNotASession", name, err)
+			}
+			if _, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Errorf("Live(%s) = %v, want ErrNotASession", name, err)
+			}
+			if _, err := ciphertoken.SessionCaller(answer); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Errorf("SessionCaller(%s) = %v, want ErrNotASession", name, err)
+			}
+		})
+	}
+}

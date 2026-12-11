@@ -1218,10 +1218,12 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 // narrowed trade and for exchange.ProjectScopeNone, the read entry's decision;
 // oauthwire.ScopePerson beside read for a narrowed person-scoped token that names its person, the
 // one kind of token that acts for that person; oauthwire.ScopeResults for
-// exchange.ProjectScopeResults, the result entry's decision; and oauthwire.ScopeLegionStatus for a
+// exchange.ProjectScopeResults, the result entry's decision; oauthwire.ScopeLegionStatus for a
 // named token that is not narrowed and whose claims.LegionStatus is set, the decision of a Legion
-// daemon's own entry (kubernetes's isLegionDaemon). A Dispatch sign-in's token is granted the
-// scopes its person approved (below), and every other token no scope.
+// daemon's own entry (kubernetes's isLegionDaemon); and oauthwire.ScopeIssueCreate for a named
+// single-project person-backed token that is not narrowed and whose claims.IssueCreate is set,
+// the decision of an account entry marked by BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS. A Dispatch
+// sign-in's token is granted the scopes its person approved (below), and every other token no scope.
 // exchange.ProjectScopePublic, a job entry's decision, is written as oauthwire.ProjectScopePublic
 // with the entry's whole list, no legacy claim, which holds a named token's one project alone,
 // and no scope, since oauthwire.ScopeRead is a read entry's and a narrowed trade's, and a job's
@@ -1255,6 +1257,11 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 // decision this broker never makes, and the refusal keeps such a Claims from minting a token that
 // holds the scope.
 //
+// claims.IssueCreate requires exchange.ProjectScopeNamed with exactly one project, a non-empty
+// Person, no Consented sign-in scopes and no LegionStatus; any other shape is a server error that
+// names it, and nothing is written or granted. When narrowed to reading, it is granted read alone
+// and never oauthwire.ScopeIssueCreate.
+//
 // Any other value, exchange.ProjectScopeUnset included, is a server error that names it, and
 // nothing is written or granted: every exchange constructor sets the scope, so an unset one is a
 // decision nobody made and the broker's own failure rather than a token whose empty list reads as
@@ -1271,6 +1278,10 @@ func writeProjectScope(request oauth2.Requester, session *oauthstore.ExchangeSes
 		return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %d (%s) with a run (%t), and a run goes beside the results scope alone", int(claims.Scope), claims.Scope, claims.CI != nil)
 	}
 	delete(session.Extra, oauthwire.ClaimCI)
+	if claims.IssueCreate && (claims.Consented != nil || claims.Scope != exchange.ProjectScopeNamed || len(claims.Projects) != 1 || claims.Person == "" || claims.LegionStatus) {
+		return oauth2.ErrServerError.WithDebugf("the exchange decided %s beside project scope %d (%s), %d projects, person %t, consented %t, %s %t for %s, and this broker grants %s to a named single-project person-backed token without %s alone",
+			oauthwire.ScopeIssueCreate, int(claims.Scope), claims.Scope, len(claims.Projects), claims.Person != "", claims.Consented != nil, oauthwire.ScopeLegionStatus, claims.LegionStatus, claims.Principal, oauthwire.ScopeIssueCreate, oauthwire.ScopeLegionStatus)
+	}
 	if claims.Consented != nil {
 		if claims.Scope != exchange.ProjectScopePerson || claims.Person == "" {
 			return oauth2.ErrServerError.WithDebugf("a Dispatch sign-in claim is not person scoped for %s", claims.Principal)
@@ -1324,6 +1335,9 @@ func writeProjectScope(request oauth2.Requester, session *oauthstore.ExchangeSes
 	}
 	if claims.LegionStatus && !read {
 		request.GrantScope(oauthwire.ScopeLegionStatus)
+	}
+	if claims.IssueCreate && !read {
+		request.GrantScope(oauthwire.ScopeIssueCreate)
 	}
 	session.Extra[ClaimProjects] = oauthwire.JoinProjects(claims.Projects)
 	// A named token naming one project also stores it under the claim a broker before the list

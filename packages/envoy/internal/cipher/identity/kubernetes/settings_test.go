@@ -325,3 +325,196 @@ func TestMentionsSaysWhatEachEntryGivesTheAccount(t *testing.T) {
 		t.Errorf("Mentions of a google account = %+v, want none", got)
 	}
 }
+
+// TestLoadMarksIssueCreateAccounts pins BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: whitespace-separated
+// Kubernetes service account subjects mark matching BROKER_EXCHANGE_ACCOUNTS entries with
+// IssueCreate = true without changing BROKER_EXCHANGE_ACCOUNTS entry syntax, leaving unmarked
+// entries untouched. It refuses missing exchange audience, malformed or default service accounts,
+// duplicates, accounts not in BROKER_EXCHANGE_ACCOUNTS (unlisted, read-only, or job accounts), and
+// matching BROKER_EXCHANGE_ACCOUNTS entries that lack a project, lack a person, or fix a session.
+func TestLoadMarksIssueCreateAccounts(t *testing.T) {
+	const (
+		controllerA = "system:serviceaccount:example-ns:example-controller-a"
+		controllerB = "system:serviceaccount:example-ns:example-controller-b"
+		worker      = "system:serviceaccount:example-ns:example-worker"
+		daemon      = "system:serviceaccount:example-ns:example-daemon"
+		publicSA    = "system:serviceaccount:example-ns:example-public"
+		personless  = "system:serviceaccount:example-ns:example-personless"
+		fixed       = "system:serviceaccount:example-ns:example-fixed"
+		reader      = "system:serviceaccount:example-ns:example-reader"
+		unlisted    = "system:serviceaccount:example-ns:example-unlisted"
+	)
+	base := func() map[string]string {
+		e := withExchange()
+		e["BROKER_EXCHANGE_ACCOUNTS"] = strings.Join([]string{
+			controllerA + "=PROJA=ada@example.com",
+			controllerB + "=PROJB=ada@example.com",
+			worker + "=PROJA=ada@example.com",
+			daemon + "=PROJA=ada@example.com=legion-daemon:PROJA",
+			publicSA + "==ada@example.com",
+			personless + "==",
+			fixed + "=PROJA=ada@example.com=fixed-session",
+		}, " ")
+		e["BROKER_EXCHANGE_READ_ACCOUNTS"] = reader + "=example-reader=example-reader-session"
+		e["BROKER_EXCHANGE_JOB_ACCOUNTS"] = jobAccount + "=PROJA"
+		return e
+	}
+
+	// Unset and whitespace-only leave every account unmarked.
+	for _, raw := range []string{"", " \n\t "} {
+		e := base()
+		e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = raw
+		c, err := kubernetes.LoadConfig(getenv(e))
+		if err != nil {
+			t.Fatalf("LoadConfig(BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS=%q): %v", raw, err)
+		}
+		for _, entry := range c.Accounts {
+			if entry.IssueCreate {
+				t.Errorf("account %s marked IssueCreate when BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS=%q", entry.Account, raw)
+			}
+		}
+	}
+
+	// Valid marking: marks only the listed controller accounts, leaving workers and other entries unmarked.
+	e := base()
+	e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = " " + controllerA + "\n\t" + controllerB + " "
+	c, err := kubernetes.LoadConfig(getenv(e))
+	if err != nil {
+		t.Fatalf("LoadConfig with valid BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: %v", err)
+	}
+	gotMarked := map[string]bool{}
+	for _, entry := range c.Accounts {
+		if entry.IssueCreate {
+			gotMarked[entry.Account] = true
+		}
+	}
+	wantMarked := map[string]bool{controllerA: true, controllerB: true}
+	if !reflect.DeepEqual(gotMarked, wantMarked) {
+		t.Fatalf("marked IssueCreate accounts = %v, want %v", gotMarked, wantMarked)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		env   func() map[string]string
+		names []string
+	}{
+		{
+			name: "missing exchange audience with cluster issuer",
+			env: func() map[string]string {
+				e := withK8sIssuer()
+				e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = controllerA
+				return e
+			},
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_K8S_AUDIENCE"},
+		},
+		{
+			name: "missing cluster issuer and exchange audience",
+			env: func() map[string]string {
+				return map[string]string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS": controllerA}
+			},
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_K8S_AUDIENCE"},
+		},
+		{
+			name: "malformed subject",
+			env: func() map[string]string {
+				e := base()
+				e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = "example-controller"
+				return e
+			},
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", `"example-controller"`},
+		},
+		{
+			name: "namespace default service account",
+			env: func() map[string]string {
+				e := base()
+				e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = "system:serviceaccount:example-ns:default"
+				return e
+			},
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "default"},
+		},
+		{
+			name: "duplicate account",
+			env: func() map[string]string {
+				e := base()
+				e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = controllerA + " " + controllerA
+				return e
+			},
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", controllerA, "twice"},
+		},
+		{
+			name: "unlisted account",
+			env: func() map[string]string {
+				e := base()
+				e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = unlisted
+				return e
+			},
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", unlisted, "BROKER_EXCHANGE_ACCOUNTS"},
+		},
+		{
+			name: "read account",
+			env: func() map[string]string {
+				e := base()
+				e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = reader
+				return e
+			},
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", reader, "BROKER_EXCHANGE_READ_ACCOUNTS", "BROKER_EXCHANGE_ACCOUNTS"},
+		},
+		{
+			name: "job account",
+			env: func() map[string]string {
+				e := base()
+				e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = jobAccount
+				return e
+			},
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", jobAccount, "BROKER_EXCHANGE_JOB_ACCOUNTS", "BROKER_EXCHANGE_ACCOUNTS"},
+		},
+		{
+			name: "shared public-session account with no project",
+			env: func() map[string]string {
+				e := base()
+				e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = publicSA
+				return e
+			},
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", publicSA, "BROKER_EXCHANGE_ACCOUNTS", "project"},
+		},
+		{
+			name: "personless account entry",
+			env: func() map[string]string {
+				e := base()
+				e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = personless
+				return e
+			},
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", personless, "BROKER_EXCHANGE_ACCOUNTS"},
+		},
+		{
+			name: "account entry fixing a session",
+			env: func() map[string]string {
+				e := base()
+				e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = fixed
+				return e
+			},
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", fixed, "BROKER_EXCHANGE_ACCOUNTS", "fixed-session"},
+		},
+		{
+			name: "daemon account entry fixing legion-daemon session",
+			env: func() map[string]string {
+				e := base()
+				e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = daemon
+				return e
+			},
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", daemon, "BROKER_EXCHANGE_ACCOUNTS", "legion-daemon:PROJA"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := kubernetes.LoadConfig(getenv(tc.env())); err == nil {
+				t.Fatalf("LoadConfig(%s) succeeded, want refusal", tc.name)
+			} else {
+				for _, want := range tc.names {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("LoadConfig(%s) refused with %q, which does not name %q", tc.name, err, want)
+					}
+				}
+			}
+		})
+	}
+}

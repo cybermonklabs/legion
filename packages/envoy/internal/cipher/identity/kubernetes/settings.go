@@ -36,7 +36,8 @@ const defaultServiceAccount = "default"
 // LoadConfig reads this provider's own variables from getenv, in the order config.Load read them:
 // BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE (each needing the other),
 // BROKER_EXCHANGE_K8S_AUDIENCE, BROKER_EXCHANGE_K8S_ISSUER, BROKER_EXCHANGE_ACCOUNTS,
-// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_K8S_AUDIENCE and
+// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS,
+// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS, BROKER_NATS_K8S_AUDIENCE and
 // BROKER_POD_REGISTRATION_AUDIENCE. The job entries join Accounts after BROKER_EXCHANGE_ACCOUNTS'
 // own, so New numbers a job entry after every other account entry.
 func LoadConfig(getenv func(string) string) (Config, error) {
@@ -128,6 +129,32 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("BROKER_EXCHANGE_JOB_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present")
 	}
 	if err := listingRefusal(c.Accounts, c.Reads, jobs); err != nil {
+		return Config{}, err
+	}
+	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: the Kubernetes service accounts of project
+	// controllers whose exchanged tokens hold the OAuth scope issue-create when not narrowed to
+	// reading, whitespace-separated system:serviceaccount:<namespace>:<name> subjects, such as
+	// system:serviceaccount:example-ns:example-controller. Each listed account must match an entry
+	// already in BROKER_EXCHANGE_ACCOUNTS that names one project and a person and fixes no
+	// session, so the controller keeps its own dynamic session across resume and fresh-session
+	// replacement while Dispatch holds its issue-create grant strictly to that one project. This
+	// is a setting of its own rather than a field on BROKER_EXCHANGE_ACCOUNTS so an older broker
+	// build keeps reading BROKER_EXCHANGE_ACCOUNTS unchanged during a rollout or rollback. Refused
+	// at start, naming this setting and the account: an account that is not
+	// system:serviceaccount:<namespace>:<name>, or is a namespace's default account; an account
+	// listed twice; an account not listed in BROKER_EXCHANGE_ACCOUNTS (including one listed only
+	// in BROKER_EXCHANGE_READ_ACCOUNTS or BROKER_EXCHANGE_JOB_ACCOUNTS); and a matching
+	// BROKER_EXCHANGE_ACCOUNTS entry that names no project, names no person, or fixes a session.
+	// Needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods
+	// present. Unset, no account entry is granted issue-create.
+	issueCreate, err := parseIssueCreateAccounts("BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", getenv("BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"))
+	if err != nil {
+		return Config{}, err
+	}
+	if len(issueCreate) > 0 && c.ExchangeAudience == "" {
+		return Config{}, fmt.Errorf("BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present")
+	}
+	if err := markIssueCreateAccounts("BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", issueCreate, c.Accounts, c.Reads, jobs); err != nil {
 		return Config{}, err
 	}
 	c.Accounts = append(c.Accounts, jobs...)
@@ -536,6 +563,72 @@ func listingRefusal(accounts []AccountEntry, reads []ReadEntry, jobs []AccountEn
 		if err := list("BROKER_EXCHANGE_JOB_ACCOUNTS", entry.Account, "one account mints one kind of token, and only a job's names the account as its service and carries projects"); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// parseIssueCreateAccounts reads setting's whitespace-separated Kubernetes service account
+// subjects, BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS, in order. It refuses, naming setting and the
+// account: an account that is not AccountForm or is a namespace's default account
+// (podAccountRefusal), and an account listed twice.
+func parseIssueCreateAccounts(setting, value string) ([]string, error) {
+	var accounts []string
+	seen := map[string]bool{}
+	for _, account := range strings.Fields(value) {
+		if err := podAccountRefusal(setting, account, account); err != nil {
+			return nil, err
+		}
+		if seen[account] {
+			return nil, fmt.Errorf("%s names the service account %s twice; name each account once", setting, account)
+		}
+		seen[account] = true
+		accounts = append(accounts, account)
+	}
+	return accounts, nil
+}
+
+// markIssueCreateAccounts marks each account in issueCreate on its matching BROKER_EXCHANGE_ACCOUNTS
+// entry with IssueCreate = true. It refuses any account not listed in accounts (distinguishing read
+// and job accounts when present) and any matching account entry that lacks a project, lacks a
+// person, or fixes a session.
+func markIssueCreateAccounts(setting string, issueCreate []string, accounts []AccountEntry, reads []ReadEntry, jobs []AccountEntry) error {
+	if len(issueCreate) == 0 {
+		return nil
+	}
+	index := make(map[string]int, len(accounts))
+	for i, entry := range accounts {
+		index[entry.Account] = i
+	}
+	readListed := make(map[string]bool, len(reads))
+	for _, entry := range reads {
+		readListed[entry.Account] = true
+	}
+	jobListed := make(map[string]bool, len(jobs))
+	for _, entry := range jobs {
+		jobListed[entry.Account] = true
+	}
+	for _, account := range issueCreate {
+		i, listed := index[account]
+		if !listed {
+			switch {
+			case readListed[account]:
+				return fmt.Errorf("%s names the service account %s, which is listed in BROKER_EXCHANGE_READ_ACCOUNTS and not BROKER_EXCHANGE_ACCOUNTS; only a BROKER_EXCHANGE_ACCOUNTS entry naming one project and a person with no fixed session may hold %s", setting, account, oauthwire.ScopeIssueCreate)
+			case jobListed[account]:
+				return fmt.Errorf("%s names the service account %s, which is listed in BROKER_EXCHANGE_JOB_ACCOUNTS and not BROKER_EXCHANGE_ACCOUNTS; only a BROKER_EXCHANGE_ACCOUNTS entry naming one project and a person with no fixed session may hold %s", setting, account, oauthwire.ScopeIssueCreate)
+			default:
+				return fmt.Errorf("%s names the service account %s, which no BROKER_EXCHANGE_ACCOUNTS entry lists; list it in BROKER_EXCHANGE_ACCOUNTS with one project and a person and no fixed session first", setting, account)
+			}
+		}
+		entry := &accounts[i]
+		switch {
+		case entry.Project == "":
+			return fmt.Errorf("%s names the service account %s, whose BROKER_EXCHANGE_ACCOUNTS entry names no project; %s requires an entry bound to one project", setting, account, oauthwire.ScopeIssueCreate)
+		case entry.Person == "":
+			return fmt.Errorf("%s names the service account %s, whose BROKER_EXCHANGE_ACCOUNTS entry names no person; %s requires an entry naming a person", setting, account, oauthwire.ScopeIssueCreate)
+		case entry.Session != "":
+			return fmt.Errorf("%s names the service account %s, whose BROKER_EXCHANGE_ACCOUNTS entry fixes the session %q; %s requires an entry with no fixed session", setting, account, entry.Session, oauthwire.ScopeIssueCreate)
+		}
+		entry.IssueCreate = true
 	}
 	return nil
 }

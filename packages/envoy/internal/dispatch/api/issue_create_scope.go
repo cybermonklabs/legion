@@ -10,9 +10,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func refuseIssueCreateWithoutScope(on bool, writer issueWriter) error {
-	if !on || writer.credential.Holds(model.ScopePerson) || writer.credential.Holds(model.ScopeIssueCreate) {
+func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string) error {
+	if !on || writer.credential.Holds(model.ScopePerson) {
 		return nil
+	}
+	if writer.credential.Holds(model.ScopeIssueCreate) {
+		if writer.callerProject == "" || writer.callerProject == project {
+			return nil
+		}
+		refusal := missingScopeError(model.ScopeIssueCreate,
+			"this credential's "+model.ScopeIssueCreate+" scope is bound to project "+writer.callerProject+
+				" and cannot create issues in another project")
+		refusal.code = apicode.IssueCreateScopeRequired
+		return refusal
 	}
 	refusal := missingScopeError(model.ScopeIssueCreate,
 		"issue creation needs a credential that holds the "+model.ScopePerson+

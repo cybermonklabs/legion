@@ -183,10 +183,10 @@ var proofAlgorithmNames = func() []string {
 
 // Caller is who a verified token names, whether that token only reads, only writes results
 // (ResultsOnly), is an approve-only token (ApproveOnly) or a confirmed box sign-in's token that
-// holds approve (Approve), and whether it holds the scope legion-status: what a writer is
-// recorded under, and whether Dispatch holds its person, and nothing else the broker's answer
-// carries. It never carries the token. A Dispatch sign-in's Caller also carries its non-nil
-// Consented scope set.
+// holds approve (Approve), and whether it holds the scope legion-status (LegionStatus) or
+// issue-create (IssueCreate): what a writer is recorded under, and whether Dispatch holds its
+// person, and nothing else the broker's answer carries. It never carries the token. A Dispatch
+// sign-in's Caller also carries its non-nil Consented scope set.
 type Caller struct {
 	// Session is the session the writes are recorded as, which a Caller always names: an answer
 	// naming none is ErrNotASession and never reaches one.
@@ -272,6 +272,12 @@ type Caller struct {
 	// word and decides nothing with it: the reader decides what it allows (Dispatch,
 	// brokerTokenActor). A reader that ignores it reads the token as it reads one without it.
 	LegionStatus bool
+	// IssueCreate is true when the broker's answer's Scope holds the word ScopeIssueCreate on an
+	// ordinary (non-consented) token. The broker grants that scope to a marked project
+	// controller's own account entry alone. This package reads the word and decides nothing with
+	// it: the reader decides what it allows (Dispatch, brokerTokenActor). A Dispatch sign-in's
+	// consented token carries its approved scopes in Consented instead.
+	IssueCreate bool
 }
 
 // Options is what a Verifier needs. BrokerURL, Account, Origins, Replay and Address are required.

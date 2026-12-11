@@ -254,6 +254,20 @@ func New(c Config) (*Provider, error) {
 		if err := exchange.CheckGrant(where, entry.Person, entry.Project, entry.Job, entry.Session, true); err != nil {
 			return nil, err
 		}
+		if entry.IssueCreate {
+			switch {
+			case entry.Job.Listed():
+				return nil, fmt.Errorf("exchange: %s: a job entry cannot carry %s", where, oauthwire.ScopeIssueCreate)
+			case entry.Project == "":
+				return nil, fmt.Errorf("exchange: %s: %s requires an entry that names one project", where, oauthwire.ScopeIssueCreate)
+			case entry.Person == "":
+				return nil, fmt.Errorf("exchange: %s: %s requires an entry that names a person", where, oauthwire.ScopeIssueCreate)
+			case entry.Session != "":
+				return nil, fmt.Errorf("exchange: %s: %s cannot be set on an entry that fixes a session (%q)", where, oauthwire.ScopeIssueCreate, entry.Session)
+			case isDefaultServiceAccount(entry.Account):
+				return nil, DefaultAccountRefusal("exchange: "+where, entry.Account)
+			}
+		}
 		if _, listed := p.accounts[entry.Account]; listed {
 			return nil, fmt.Errorf("exchange: %s: the account is listed twice, and one account writes as one identity", where)
 		}
