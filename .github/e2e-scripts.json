@@ -310,6 +310,17 @@
       "jj": true
     },
     {
+      "script": "turn-hold-delivery.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "TURN_HOLD_DELIVERY_EVIDENCE_DIR",
+      "timeout_minutes": 35,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, the worker image's jj, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/turn-hold-delivery.sh; install-omp gives it the pinned Oh My Pi, install-jj the worker image's jj, CI's service is the PostgreSQL, the script installs the nats-server it needs with go install, the driver makes its own origin, clones and jj workspaces under TMPDIR, and each pane's model is an HTTP stand-in of the driver's own, so it needs no model route, no tmux and no container",
+      "jj": true
+    },
+    {
       "script": "live-rig-smoke.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
