@@ -65,14 +65,9 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped. A rollback past the release before runs this way back first.
--- Next run 20261208114023_production_check_result_floor, then
--- 20261206031656_next_change_follows_repo, then
--- 20261204192929_pull_requests_by_repository_and_number, then 20261208143936_step_commits.
--- Next run 20261207052802_status_write_ids' conversion for each project that rolls back.
--- Then run 20261206053940_sign_off_wake, followed by 20261203182606_release_suspends_claims
--- and the remaining ways back in the order its rollback page gives.
--- Run each only where the store recorded it and the destination release does not hold it.
+-- database stopped, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1,
+-- in its place among the ways back of the rollback ("The ways back a rollback runs" in
+-- docs/kubernetes.md).
 -- It first prints three lists that a person keeps, as notices:
 -- each open request of a person with its asker; each request that no change carries yet, whoever
 -- asked, with its issue's phase and the status Dispatch shows (a door keeps such a request on a

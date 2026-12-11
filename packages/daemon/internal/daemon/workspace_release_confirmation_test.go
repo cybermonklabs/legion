@@ -1,0 +1,510 @@
+package daemon
+
+// A person's confirmation that the workspace of a pod no path can read may go
+// (store.Store.ConfirmPodRelease) lets the act over that very pod go on, once, under the act's own
+// fences, and is recorded as used by that act. A start or a turn after it, another pod, or a read
+// that finds work ends its authority. And whatever let an act through, a clean read or a
+// confirmation, the act takes the pod it read or nothing.
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const (
+	// confirmedBy is the person whose word a test's confirmation records, and confirmedSource the
+	// reference to that word.
+	confirmedBy     = "a-person"
+	confirmedSource = "dispatch://LEGION-1/ask/7"
+)
+
+// confirmRelease records, as the operator's route does, that a person confirmed that the
+// workspace of issue's pod may go.
+func confirmRelease(t *testing.T, st *store.Store, issue, pod string) store.PodReleaseConfirmation {
+	t.Helper()
+	confirmed, _, err := st.ConfirmPodRelease(context.Background(), "legion", store.PodReleaseRequest{Issue: issue, PodUID: pod,
+		By: store.PauseActor{Kind: store.PauseByOperator}, ConfirmedBy: confirmedBy, Source: confirmedSource,
+		Reason: "The person read the pod and lets its workspace go."})
+	if err != nil {
+		t.Fatalf("confirm the release of %s's pod %s: %v", issue, pod, err)
+	}
+	return confirmed
+}
+
+// confirmationNow is the confirmation id of issue as the store's records hold it now.
+func confirmationNow(t *testing.T, st *store.Store, issue string, id int64) store.PodReleaseConfirmation {
+	t.Helper()
+	records, err := st.WorkspaceReleaseRecords(context.Background(), "legion", issue)
+	if err != nil {
+		t.Fatalf("read the records of %s: %v", issue, err)
+	}
+	for _, c := range records.Confirmations {
+		if c.ID == id {
+			return c
+		}
+	}
+	t.Fatalf("the records of %s = %+v, want confirmation %d among them", issue, records.Confirmations, id)
+	return store.PodReleaseConfirmation{}
+}
+
+// wantUsed holds confirmation id of issue to one used by act, with its person and its moment.
+func wantUsed(t *testing.T, st *store.Store, issue string, id int64, act store.PodReleaseAct) {
+	t.Helper()
+	got := confirmationNow(t, st, issue, id)
+	if got.UsedAct != act || got.UsedAt.IsZero() || got.ConfirmedBy != confirmedBy || got.Source != confirmedSource || got.ConfirmedAt.IsZero() {
+		t.Fatalf("the confirmation reads %+v, want it used by %s with its person %q, its reference and both moments", got, act, confirmedBy)
+	}
+}
+
+// wantUnused holds confirmation id of issue to one no act used.
+func wantUnused(t *testing.T, st *store.Store, issue string, id int64) {
+	t.Helper()
+	if got := confirmationNow(t, st, issue, id); got.UsedAct != "" || !got.UsedAt.IsZero() {
+		t.Fatalf("the confirmation reads %+v, want no act to have used it", got)
+	}
+}
+
+// The idle release of a pod no path can read keeps the pod until a person confirms; the next pass
+// releases it, its teardown takes the pod, and the confirmation reads used by the idle release.
+func TestNoReaderConfirmationAllowsIdleRelease(t *testing.T) {
+	t.Parallel()
+	rig, out := idleReleaseOverRead(t, readsNoReader)
+	wantNoReaderKept(t, out, readerPod, store.PodReleaseIdleRelease)
+	confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
+
+	rig.w.releaseIdlePods(context.Background())
+	rig.drain(t)
+	if suspended := suspendedPods(rig); suspended != 1 {
+		t.Fatalf("Sandbox teardowns = %d after the confirmation, want one", suspended)
+	}
+	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
+		t.Fatalf("teardowns asked = %v, want the release's", asked)
+	}
+	if reads := roleReads(rig); reads != 2 {
+		t.Fatalf("the workspace was read %d times, want twice: the release reads before it goes on, the confirmation notwithstanding", reads)
+	}
+	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseIdleRelease)
+}
+
+// The close of a left pod no path can read keeps the pod until a person confirms; the next passes
+// stop its planner and suspend its Sandbox, and the confirmation reads used by the close.
+func TestNoReaderConfirmationAllowsLeftPodClose(t *testing.T) {
+	t.Parallel()
+	rig, out := leftPodCloseOverRead(t, readsNoReader)
+	wantNoReaderKept(t, out, readerPod, store.PodReleaseLeftPodClose)
+	parked := suspendedPods(rig)
+	confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
+
+	idlePasses(rig)
+	rig.drain(t)
+	if suspended := suspendedPods(rig); suspended != parked+1 {
+		t.Fatalf("Sandbox suspensions = %d after the confirmation, want the park's and the close's (%d)", suspended, parked+1)
+	}
+	if got := rig.machine.Claim(); got.State != supervise.StateSuspended {
+		t.Fatalf("the planner = %s, want it stopped by the close", got.State)
+	}
+	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseLeftPodClose)
+}
+
+// The controller's round over a drift that does not break the pod keeps a pod no path can read
+// until a person confirms; the next round the controller asks for replaces it, the confirmation
+// reads used by the update round, and the architect's workspace-taken notice says the replacement
+// went on by that person's confirmation, naming the person and the reference, not a clean read.
+func TestNoReaderConfirmationAllowsNonbreakingReplacement(t *testing.T) {
+	t.Parallel()
+	rig, out := controllersRoundOverRead(t, readsNoReader)
+	wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
+	// The sweeps after the keep settle the round's end, and the implementer's turn after them lets
+	// the next round's ask reach its session again, as in round_unread_disk_test.go; the person
+	// confirms after that turn, so it is no turn after the confirmation. This rig's asks start no
+	// turn of their own, which a live session's would (TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne).
+	rig.noRoundOver("after the keep", claim.RoleImplementer, claim.RoleTester)
+	rig.turn(claim.RoleImplementer, nil)
+	confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
+
+	rig.answerControllersRound(claim.RoleImplementer, claim.RoleTester)
+	rig.awaitReplacement(1, "by the person's confirmation")
+	rig.roundEnded(claim.RoleImplementer)
+	wantUsed(t, rig.st, podUpdateIssue, confirmed.ID, store.PodReleaseUpdateRound)
+	taken := rig.architectNotices(record.WorkspaceTakenNotice)
+	if len(taken) != 1 {
+		t.Fatalf("workspace-taken notices = %+v, want one", taken)
+	}
+	for _, want := range []string{"a person confirmed that the workspace can go", confirmedBy, confirmedSource} {
+		if !strings.Contains(taken[0].Reason, want) {
+			t.Fatalf("the workspace-taken notice reads %q, want it to say %q", taken[0].Reason, want)
+		}
+	}
+}
+
+// A confirmation is consent to the pod as the person saw it, so what comes after it ends its
+// authority, and the next pass keeps the pod: a turn of a role of the issue, a start of a role's
+// process, another pod in the old pod's place, and a later read that finds work. In each the
+// confirmation stays on record unused.
+func TestPodReleaseConfirmationCannotAuthorizeLaterWorkOrAnotherPod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		after func(t *testing.T, rig *idleRig)
+		// check holds what the pass after it left beside the kept pod and the unused confirmation.
+		check func(t *testing.T, rig *idleRig, out readerOutcome)
+	}{
+		{name: "a_new_turn", after: turnSinceTheDecline},
+		{name: "a_new_start", after: func(t *testing.T, rig *idleRig) {
+			// A start row below the next release's own rows, above the one the confirmation was
+			// taken at, as a start that ran between the two does.
+			if _, err := rig.pool.Exec(context.Background(), `update claims set last_start_row = $2 where token = $1`,
+				string(rig.token), rig.sequenceValue(t, "outbox")); err != nil {
+				t.Fatalf("record a start of %s: %v", rig.token, err)
+			}
+		}},
+		{name: "another_pod", after: func(t *testing.T, rig *idleRig) {
+			rig.rt.ScriptIssuePod(rig.issue.Key, readerOtherPod)
+			readsNoReader(rig.rt.Runtime, rig.issue.Key, readerOtherPod)
+		}, check: func(t *testing.T, rig *idleRig, out readerOutcome) {
+			if out.reason != pods.DeclineWorkspaceNoReader || out.pod != readerOtherPod || len(out.records.Observations) != 2 {
+				t.Fatalf("the decline reads %q of pod %q and the records are %+v, want the new pod %s declined and recorded as a read of its own",
+					out.reason, out.pod, out.records.Observations, readerOtherPod)
+			}
+		}},
+		{name: "a_later_read_that_finds_work", after: func(t *testing.T, rig *idleRig) {
+			readsUnpushed(rig.rt.Runtime, rig.issue.Key, readerPod)
+		}, check: func(t *testing.T, rig *idleRig, out readerOutcome) {
+			if out.reason != pods.DeclineUnpushedWork {
+				t.Fatalf("the decline reads %q, want %s: a read that finds work keeps the pod whatever a person confirmed", out.reason, pods.DeclineUnpushedWork)
+			}
+			if _, _, err := rig.st.ConfirmPodRelease(context.Background(), "legion", store.PodReleaseRequest{Issue: rig.issue.Key, PodUID: readerPod,
+				By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "again"}); !errors.Is(err, store.ErrPodReleaseNotNoReader) {
+				t.Fatalf("a confirmation over the read that found work = %v, want %v", err, store.ErrPodReleaseNotNoReader)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, out := idleReleaseOverRead(t, readsNoReader)
+			wantNoReaderKept(t, out, readerPod, store.PodReleaseIdleRelease)
+			confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
+			tc.after(t, rig)
+			rig.w.releaseIdlePods(context.Background())
+			rig.drain(t)
+			if reads := roleReads(rig); reads != 2 {
+				t.Fatalf("the workspace was read %d times, want twice: the pass after the change reads the pod again", reads)
+			}
+			out = readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
+			if out.acted {
+				t.Fatal("the release took the pod by a confirmation that no longer holds")
+			}
+			wantUnused(t, rig.st, rig.issue.Key, confirmed.ID)
+			if tc.check != nil {
+				tc.check(t, rig, out)
+				return
+			}
+			if out.reason != pods.DeclineWorkspaceNoReader || out.pod != readerPod || len(out.records.Observations) != 1 {
+				t.Fatalf("the decline reads %q of pod %q and the records are %+v, want the pod kept again with no second record",
+					out.reason, out.pod, out.records.Observations)
+			}
+		})
+	}
+}
+
+// A confirmation moves none of a project pause's fences:
+//
+//   - a_pause_holds_a_confirmed_release: while the project is paused, no idle release is marked,
+//     so the confirmed pod stays and the confirmation is unused; once the pause ends, the next pass
+//     releases the pod by it;
+//   - an_unused_disk_needs_an_all_heads_read: the last word over an unused post-pause disk
+//     (unusedDiskRefusal) takes a confirmation only over the read of every head that found no
+//     reader, never over a read of the ordinary scope, and never in place of a confirmation;
+//   - a_confirmed_all_heads_round_replaces_the_held_pod: the round over a held pod only its own
+//     waiting launch keeps reads every head and finds no reader, keeps the pod and tells both
+//     recipients, and the sweep opens no other round over it while that keep stands
+//     (podHolds.keptForWaitingLaunch); a person's confirmation ends the keep, and the next round
+//     replaces the pod by it, under the round's last word.
+func TestNoReaderConfirmationPreservesPauseAndAllHeadsFences(t *testing.T) {
+	t.Parallel()
+	t.Run("a_pause_holds_a_confirmed_release", func(t *testing.T) {
+		t.Parallel()
+		rig, _ := idleReleaseOverRead(t, readsNoReader)
+		confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
+		pause := openLegionPause(t, rig.pool, time.Now().UTC())
+		rig.w.releaseIdlePods(context.Background())
+		rig.drain(t)
+		if suspended := suspendedPods(rig); suspended != 0 {
+			t.Fatalf("Sandbox teardowns while the project is paused = %d, want none", suspended)
+		}
+		wantUnused(t, rig.st, rig.issue.Key, confirmed.ID)
+		endLegionPause(t, rig.pool, pause, time.Now().UTC())
+		rig.w.releaseIdlePods(context.Background())
+		rig.drain(t)
+		if suspended := suspendedPods(rig); suspended != 1 {
+			t.Fatalf("Sandbox teardowns once the pause ended = %d, want one", suspended)
+		}
+		wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseIdleRelease)
+	})
+
+	t.Run("an_unused_disk_needs_an_all_heads_read", func(t *testing.T) {
+		t.Parallel()
+		clock := roundClock{now: podUpdateStart, holds: podHolds{{UnusedSince: podUpdateStart.Add(-time.Minute)}}}
+		noReader := noReaderRead(podUpdateIssue, podUpdatePod)
+		confirmation := &heldConfirmation{ID: 1, ConfirmedBy: confirmedBy, Source: confirmedSource, ConfirmedAt: podUpdateStart}
+		for _, tc := range []struct {
+			name    string
+			read    workspaceRead
+			refused bool
+		}{
+			{name: "an_ordinary_read_with_a_confirmation", read: workspaceRead{err: noReader, confirmed: confirmation}, refused: true},
+			{name: "an_all_heads_read_with_no_confirmation", read: workspaceRead{allHeads: true, err: noReader}, refused: true},
+			{name: "an_all_heads_ordinary_failed_read_with_a_confirmation", read: workspaceRead{allHeads: true,
+				err: errors.New("the launcher answered nothing"), confirmed: confirmation}, refused: true},
+			{name: "an_all_heads_read_that_found_no_reader_with_a_confirmation", read: workspaceRead{allHeads: true, err: noReader, confirmed: confirmation}},
+			{name: "control:_an_all_heads_clean_read", read: workspaceRead{allHeads: true}},
+		} {
+			err := unusedDiskRefusal(podUpdateIssue, clock, tc.read)
+			if refused := errors.Is(err, errReplacementNotDue); refused != tc.refused {
+				t.Errorf("%s: the last word answered %v, want it refused %t", tc.name, err, tc.refused)
+			}
+		}
+	})
+
+	t.Run("a_confirmed_all_heads_round_replaces_the_held_pod", func(t *testing.T) {
+		t.Parallel()
+		rig := heldWaitingLaunchRig(t, readsNoReader)
+		reads := func() int { return len(rig.rt.CallsOf("PodWorkspaceWork")) }
+		rig.tick()
+		rig.awaitSwept(claim.RoleImplementer, "the round to read the held pod's disk and keep it",
+			func(c supervise.Claim) bool { return reads() == 1 && c.UpdateRound == "" })
+		out := readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
+		wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
+		for _, notice := range rig.notices() {
+			if notice.Kind == record.UpdateStalledNotice {
+				t.Fatalf("the controller was queued %+v, want no update-stalled notice: the pair of a pod no path can read takes its place", notice)
+			}
+		}
+		rig.tick()
+		rig.tick()
+		if got := reads(); got != 1 {
+			t.Fatalf("the held pod's disk was read %d times after two more sweeps, want once: the controller was told, and no timer reads it again", got)
+		}
+		confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
+		rig.awaitReplacement(1, "by the person's confirmation of the held pod")
+		if calls := rig.rt.CallsOf("PodWorkspaceWork"); len(calls) != 2 || !calls[1].AllHeads {
+			t.Fatalf("the held pod's disk was read %+v, want a second read of every head before the replacement", calls)
+		}
+		wantUsed(t, rig.st, podUpdateIssue, confirmed.ID, store.PodReleaseUpdateRound)
+		if end := podHoldEnd(t, rig.pool, podUpdateIssue); end != string(store.PausePodHoldDeleted) {
+			t.Fatalf("the pause's hold of the replaced pod ended %q, want %q", end, store.PausePodHoldDeleted)
+		}
+	})
+}
+
+// holdPodSwap has rig's runtime hold readerOtherPod in place of readerPod just before its next
+// teardown or suspension asks the store, under the pod lock the act takes, as a relaunch that
+// replaced the pod after the check leaves it.
+func holdPodSwap(rig *idleRig) {
+	rig.rt.mu.Lock()
+	defer rig.rt.mu.Unlock()
+	rig.rt.beforeAuthorize = func() { rig.rt.ScriptIssuePod(rig.issue.Key, readerOtherPod) }
+}
+
+// wantPodSwapSpared holds rig to an act that took nothing once the pod it read was replaced: no
+// teardown or suspension past baseline carried out, the store asked and refused, and the runtime
+// still holding the pod that arrived after the check.
+func wantPodSwapSpared(t *testing.T, rig *idleRig, baseline int) {
+	t.Helper()
+	if suspended := suspendedPods(rig); suspended != baseline {
+		t.Fatalf("Sandbox teardowns and suspensions = %d, want %d: the pod that arrived after the check was taken", suspended, baseline)
+	}
+	if refused := rig.rt.refusals(); refused == 0 {
+		t.Fatal("the act's teardown never asked the store under the pod lock, so this case proves nothing")
+	}
+	if pod, read := rig.rt.IssuePod(rig.issue.Key); !read || pod != readerOtherPod {
+		t.Fatalf("the runtime holds pod %q, want %s, the pod that arrived after the check, standing", pod, readerOtherPod)
+	}
+}
+
+// Whatever let an act through — a clean read, made through the fallback reader of the pod and
+// naming it, or a person's confirmation over a read that found no reader — the act takes the pod
+// it read or nothing. Each row replaces the pod after the check and before the act's last word:
+//
+//   - the idle release, whose teardown is bound to the pod the release was marked over
+//     (record.IssueRelease.PodUID), cancels and takes nothing;
+//   - the close of a left pod, whose suspension is bound to the pod the check read
+//     (record.IssueSuspend.PodUID), takes nothing;
+//   - the round over a drift that does not break the pod: a replacement by issue asks the runtime
+//     for the round's pod alone (runtime.IssuePodReplacer), and a replacement through a process
+//     the process's own pod, so the runtime replaces nothing of the pod in its place, and the last
+//     word that would use the confirmation is never asked.
+func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testing.T) {
+	t.Parallel()
+	t.Run("idle_release_after_a_clean_fallback_read", func(t *testing.T) {
+		t.Parallel()
+		rig := newIdleRig(t)
+		rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
+		readsClean(rig.rt.Runtime, rig.issue.Key, readerPod)
+		holdPodSwap(rig)
+		rig.w.releaseIdlePods(context.Background())
+		rig.drain(t)
+		wantPodSwapSpared(t, rig, 0)
+		if rig.marked(t) {
+			t.Fatal("the release's mark outlived its cancelled teardown")
+		}
+	})
+	t.Run("idle_release_by_a_confirmation", func(t *testing.T) {
+		t.Parallel()
+		rig, _ := idleReleaseOverRead(t, readsNoReader)
+		confirmRelease(t, rig.st, rig.issue.Key, readerPod)
+		holdPodSwap(rig)
+		rig.w.releaseIdlePods(context.Background())
+		rig.drain(t)
+		wantPodSwapSpared(t, rig, 0)
+	})
+	t.Run("left_pod_close_after_a_clean_fallback_read", func(t *testing.T) {
+		t.Parallel()
+		rig := leftPodCloseRig(t)
+		parked := suspendedPods(rig)
+		readsClean(rig.rt.Runtime, rig.issue.Key, readerPod)
+		holdPodSwap(rig)
+		idlePasses(rig)
+		rig.drain(t)
+		wantPodSwapSpared(t, rig, parked)
+	})
+	t.Run("left_pod_close_by_a_confirmation", func(t *testing.T) {
+		t.Parallel()
+		rig, _ := leftPodCloseOverRead(t, readsNoReader)
+		parked := suspendedPods(rig)
+		confirmRelease(t, rig.st, rig.issue.Key, readerPod)
+		holdPodSwap(rig)
+		idlePasses(rig)
+		rig.drain(t)
+		wantPodSwapSpared(t, rig, parked)
+	})
+	t.Run("nonbreaking_replacement_after_a_clean_read", func(t *testing.T) {
+		t.Parallel()
+		rig := newPodUpdateRig(t, controllers(answeredThenSuspended(claim.RoleTester)),
+			controllers(podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false)))
+		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+		readsClean(rig.rt, podUpdateIssue, podUpdatePod)
+		rig.rt.HoldReplaceIssuePod(func() { rig.rt.ScriptIssuePod(podUpdateIssue, readerOtherPod) })
+		testwait.Eventually(t, "the replacement by issue to ask the runtime", func() bool {
+			rig.tick()
+			return len(rig.byIssueAsks()) > 0
+		})
+		if made := rig.rt.CallsOf("ReplaceIssuePod"); len(made) != 0 {
+			t.Fatalf("the runtime replaced %+v, want nothing: the pod in the round pod's place arrived after the read", made)
+		}
+		if pod, read := rig.rt.IssuePod(podUpdateIssue); !read || pod != readerOtherPod {
+			t.Fatalf("the issue's Sandbox holds pod %q, want %s standing", pod, readerOtherPod)
+		}
+	})
+	t.Run("nonbreaking_replacement_by_a_confirmation", func(t *testing.T) {
+		t.Parallel()
+		rig, _ := controllersRoundOverRead(t, readsNoReader)
+		rig.noRoundOver("after the keep", claim.RoleImplementer, claim.RoleTester)
+		rig.turn(claim.RoleImplementer, nil)
+		confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
+		rig.rt.HoldReplacePod(func() { rig.rt.FindNoPodToReplace(true) })
+		rig.answerControllersRound(claim.RoleImplementer, claim.RoleTester)
+		testwait.Eventually(t, "the replacement through a process to ask the runtime", func() bool {
+			if len(rig.rt.CallsOf("ReplacePodNoPod")) > 0 {
+				return true
+			}
+			rig.tick()
+			return len(rig.rt.CallsOf("ReplacePodNoPod")) > 0
+		})
+		if made := rig.replacements(); len(made) != 0 {
+			t.Fatalf("the runtime replaced %+v, want nothing: the process's pod was no longer there", made)
+		}
+		wantUnused(t, rig.st, podUpdateIssue, confirmed.ID)
+	})
+}
+
+// A round over live roles asks each role, and the ask starts a turn of the role's session before
+// the round's read, so a confirmation a person gave before that round is no consent to it: the
+// round keeps the pod again and tells nobody again. The pod ends by its idle release instead, once
+// a person confirms after the last turn: the controller confirms once the pod is idle, as “A pod
+// no reader can read” in docs/kubernetes.md says.
+//
+//   - a_round_over_live_roles_keeps_the_pod: the controller's round keeps a pod no path can read; a
+//     person confirms; the implementer's turn stands for the next round's ask reaching its session;
+//     that round keeps the pod, replaces nothing, leaves the confirmation unused, and writes no
+//     second record of the read, so no second pair of notices;
+//   - the_idle_release_takes_the_pod_by_a_fresh_confirmation: the decline that round's keep writes
+//     (recordPodKept's noReaderDecline, act update_round) stands on the idle release's pod; a
+//     confirmation given before the implementer's last turn keeps the pod at the release's check,
+//     with no second record; a confirmation given after it, the pod idle, lets the next pass release
+//     the pod, and that confirmation alone reads used, by the idle release.
+func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *testing.T) {
+	t.Parallel()
+	t.Run("a_round_over_live_roles_keeps_the_pod", func(t *testing.T) {
+		t.Parallel()
+		rig, out := controllersRoundOverRead(t, readsNoReader)
+		wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
+		rig.noRoundOver("after the keep", claim.RoleImplementer, claim.RoleTester)
+		stale := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
+		rig.turn(claim.RoleImplementer, nil)
+		rig.answerControllersRound(claim.RoleImplementer, claim.RoleTester)
+		rig.roundEndsKept("over a confirmation a turn made stale", claim.RoleImplementer, claim.RoleTester)
+		if got := rig.workspaceReads(); got != 2 {
+			t.Fatalf("the rounds read the workspace %d times, want twice", got)
+		}
+		out = readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
+		wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
+		if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 2 {
+			t.Fatalf("workspace-no-reader rows = %d, want the first pair alone", queued)
+		}
+		wantUnused(t, rig.st, podUpdateIssue, stale.ID)
+	})
+	t.Run("the_idle_release_takes_the_pod_by_a_fresh_confirmation", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		rig := newIdleRig(t)
+		rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
+		readsNoReader(rig.rt.Runtime, rig.issue.Key, readerPod)
+		// The round's keep an hour ago, so the implementer's turn after it ended before the
+		// session's last report, which leaves the pod quiet for the idle release.
+		kept, err := noReaderDecline(rig.issue.Key, claim.RoleImplementer, store.PodReleaseUpdateRound, time.Now().UTC().Add(-time.Hour),
+			noReaderRead(rig.issue.Key, readerPod), store.DeclinedWork{}, roundNoReaderFacts(supervise.PodRound(readerPod), requestedPodUpdateReasons, workspaceRead{}, nil)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if told, err := rig.st.DeclinePodReplacement(ctx, "legion", rig.issue.Key, kept); err != nil || !told {
+			t.Fatalf("record the round's keep = %t, %v; want it recorded with its pair of notices", told, err)
+		}
+		// The round's notices run long before the idle release, as an hour after the keep.
+		rig.drain(t)
+		stale := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
+		turnSinceTheDecline(t, rig)
+		rig.w.releaseIdlePods(ctx)
+		rig.drain(t)
+		out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
+		if out.acted || out.reason != pods.DeclineWorkspaceNoReader || len(out.records.Observations) != 1 ||
+			out.records.Observations[0].Operation != store.PodReleaseUpdateRound {
+			t.Fatalf("the release deleted the pod %t, the decline reads %q and the records are %+v; want the pod kept with the round's one record",
+				out.acted, out.reason, out.records.Observations)
+		}
+		if reads := roleReads(rig); reads != 1 {
+			t.Fatalf("the workspace was read %d times, want once by the release's check; holds %+v, rows %v", reads, rig.records(t).Holds, rig.rows(t))
+		}
+		wantUnused(t, rig.st, rig.issue.Key, stale.ID)
+
+		fresh := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
+		rig.w.releaseIdlePods(ctx)
+		rig.drain(t)
+		if suspended := suspendedPods(rig); suspended != 1 {
+			t.Fatalf("Sandbox teardowns = %d after the fresh confirmation, want one", suspended)
+		}
+		wantUsed(t, rig.st, rig.issue.Key, fresh.ID, store.PodReleaseIdleRelease)
+		wantUnused(t, rig.st, rig.issue.Key, stale.ID)
+	})
+}

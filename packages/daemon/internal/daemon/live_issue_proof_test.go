@@ -235,7 +235,7 @@ func (p *liveIssueProof) publishPush(from, to, headSubject, sender string) {
 	if err != nil {
 		p.t.Fatalf("encode the push payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.push.branch.legion/%s", p.subjectRepo(), p.key)
+	subject := fmt.Sprintf("%s.push.branch.legion/%s", p.githubSubjectPrefix(), p.key)
 	p.publish(subject, "github", fmt.Sprintf("push-%d-%s", p.number, to), string(payload))
 }
 
@@ -263,7 +263,7 @@ func (p *liveIssueProof) publishBasePush() {
 	if err != nil {
 		p.t.Fatalf("encode the base push payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.push.branch.%s", p.subjectRepo(), p.base)
+	subject := fmt.Sprintf("%s.push.branch.%s", p.githubSubjectPrefix(), p.base)
 	p.publish(subject, "github", fmt.Sprintf("base-push-%d-%d", p.number, p.seq), string(payload))
 }
 

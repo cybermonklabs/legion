@@ -201,24 +201,22 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			hold, dropped := &outboxHold{}, &consumerDrop{}
+			hold, deferred := &outboxHold{}, &productionEventGate{}
 			r, checks, tester, oldOpening, oldID := productionRecoveryRig(t, func(r *ownerStepsRig) {
+				deferred.proxy(t, r)
 				r.tune = func(o *overrides) {
-					o.holdOutbox, o.dropConsumedEvent = hold.holds, dropped.drops
+					o.holdOutbox = hold.holds
 				}
 			})
-			// Drop only first delivery. Replays below keep the real issue sequence and payload
-			// but use fresh envelopes, so the workflow's floor, not intake dedup, is exercised.
+			// Refuse the selected event's read-back until its replay below. It remains stored
+			// in Dispatch but unapplied, so the workflow's result floor sees its first delivery.
 			delayedResult := func(check, verdict string) string {
 				t.Helper()
-				before := dropped.count()
-				dropped.arm(func(fact intake.Fact) bool {
-					result, ok := fact.(intake.DispatchResultChanged)
-					return ok && result.Key == r.key && result.Check == check && result.Verdict == verdict
-				})
+				before := deferred.count()
+				deferred.arm(check, verdict)
 				result := checks.recordCheck(check, verdict, doneByChecksMergeCommit)
 				testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the first delivery of "+result+" to be deferred", func() bool {
-					return dropped.count() == before+1
+					return deferred.count() == before+1
 				})
 				return result
 			}
@@ -341,20 +339,46 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 					assertion, look, failure.ID, generation, parent.Merge.SHA)
 				return opening, id
 			}
-			// Replays keep the Dispatch event's sequence but use a fresh envelope, exercising the
-			// workflow's per-check fence rather than only intake's envelope deduplication.
-			dispatchEvent := func(event doneByChecksEvent, label string) time.Time {
-				return replayProductionEvent(t, checks, tester, event, label)
+			// Replays retain the stored event and its canonical envelope identity. An event
+			// deferred before application exercises the workflow's per-check result floor.
+			dispatchEvent := func(event doneByChecksEvent) time.Time {
+				deferred.release(event.ID)
+				return replayProductionEvent(t, checks, event)
 			}
 			readOnly := func(label string) {
 				t.Helper()
-				at := dispatchEvent(doneByChecksEvent{ID: 1, Seq: 1, Type: "deploy.recorded", Payload: json.RawMessage(`{}`)}, label)
+				// An artifact.version of the Verification document queues a close read without
+				// recording a result. Append only prose, leaving every check block unchanged.
+				artifact, versions, err := checks.documentListing(r.key, "verification-md")
+				if err != nil || len(versions) == 0 {
+					t.Fatalf("find the Verification document for %s: versions %v, error %v", label, versions, err)
+				}
+				version := versions[len(versions)-1]
+				markdown, err := checks.versionMarkdown(artifact, version)
+				if err != nil {
+					t.Fatal(err)
+				}
+				architect := r.worker(claim.RoleArchitect)
+				checks.awaitHolds(architect)
+				if status, body := checks.editDocument(r.key, architect, "verification.md", markdown+"\n\n"+label+"\n"); status != http.StatusCreated {
+					t.Fatalf("append Verification prose for %s = %d %s, want 201", label, status, body)
+				}
+				at := checks.awaitApplied("the Verification prose edit for "+label, r.key, func(event doneByChecksEvent) bool {
+					var payload struct {
+						ArtifactID string `json:"artifact_id"`
+						Version    struct {
+							Number int `json:"number"`
+						} `json:"version"`
+					}
+					return event.Type == "artifact.version" && json.Unmarshal(event.Payload, &payload) == nil &&
+						payload.ArtifactID == artifact && payload.Version.Number == version+1
+				})
 				checks.awaitCloseRead(r.key, label, at, eachPasses(doneByChecksCheck))
 			}
 			replayResult := func(result, label string) {
 				t.Helper()
 				event := resultEvent(result)
-				at := dispatchEvent(event, label)
+				at := dispatchEvent(event)
 				checks.awaitCloseRead(r.key, label, at, eachPasses(doneByChecksCheck))
 			}
 			freshRead := func(what string) string {
@@ -389,7 +413,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 					if event.Seq > before.ResultFloor || before.ResultFloor == 0 {
 						t.Fatalf("%s: acknowledged result %s at %d is outside closing floor %d", label, result, event.Seq, before.ResultFloor)
 					}
-					at := dispatchEvent(event, label+" "+result)
+					at := dispatchEvent(event)
 					checks.awaitCloseRead(r.key, label, at, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
 				}
 				after := readProductionCheck(t, r.st.Pool(), r.records, r.key)
@@ -765,8 +789,8 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 
 // A writer can commit between the report's Dispatch snapshot and its local close. That cursor is
 // a causal prefix, not an atomic close: delivery after close requests one look, while delivery
-// before close is spent without another look. Both use the same actual result and a fresh replay
-// envelope, so neither case is proved merely by intake's envelope deduplication.
+// before close is spent without another look. Both use the same actual result and its canonical
+// replay envelope, with first delivery deferred before application only in the after-close case.
 func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 	t.Parallel()
 	for _, whileOpen := range []bool{false, true} {
@@ -778,14 +802,14 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			t.Parallel()
 			var afterSnapshot atomic.Pointer[func(*http.Response) error]
 			var pauseOutbox atomic.Bool
-			hold, dropped := &outboxHold{}, &consumerDrop{}
+			hold, deferred := &outboxHold{}, &productionEventGate{}
 			r, checks, tester, originalOpening, originalID := productionRecoveryRig(t, func(r *ownerStepsRig) {
 				productionPrefixProxy(t, r, &afterSnapshot)
+				deferred.proxy(t, r)
 				r.tune = func(o *overrides) {
 					o.holdOutbox = func(row record.OutboxRow) bool {
 						return hold.holds(row) || pauseOutbox.Load() && row.Issue == r.key
 					}
-					o.dropConsumedEvent = dropped.drops
 				}
 			})
 			checks.reportLook(tester, originalOpening, 1, originalID, "fail", nil)
@@ -851,17 +875,14 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			}()
 			floor := testwait.ReceiveWithin(t, stepRecordsWait, "the report's Dispatch snapshot", "the report has not yet applied", reached)
 			if !whileOpen {
-				dropped.arm(func(fact intake.Fact) bool {
-					result, ok := fact.(intake.DispatchResultChanged)
-					return ok && result.Key == r.key && result.Check == doneByChecksCheck && result.Verdict == "fail"
-				})
+				deferred.arm(doneByChecksCheck, "fail")
 			}
 			concurrent := checks.record("fail", doneByChecksMergeCommit)
 			if whileOpen {
 				checks.awaitResultFact(concurrent)
 			} else {
 				testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the concurrent result's first delivery to be deferred", func() bool {
-					return dropped.count() == 1
+					return deferred.count() == 1
 				})
 			}
 			event := productionResultEvent(t, checks, concurrent)
@@ -884,7 +905,8 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			pauseOutbox.Store(false)
 			replay := func(label string) {
 				t.Helper()
-				applied := replayProductionEvent(t, checks, tester, event, label)
+				deferred.release(event.ID)
+				applied := replayProductionEvent(t, checks, event)
 				checks.awaitCloseRead(r.key, label, applied, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
 			}
 			replay("the concurrent event after close")
@@ -962,6 +984,115 @@ func productionPrefixProxy(t *testing.T, r *ownerStepsRig, hook *atomic.Pointer[
 	r.cfg.DispatchURL = server.URL
 }
 
+// productionEventGate refuses only the read-back of each selected result until release. Unlike
+// dropping a workflow handler, the failed read leaves the stored event unmarked and unacknowledged,
+// so its canonical replay still reaches the real consumer and workflow. Other facts, including
+// Verification document versions, pass through unchanged.
+type productionEventGate struct {
+	mu             sync.Mutex
+	check, verdict string
+	held           map[int64]bool
+	deferred       int
+}
+
+func (g *productionEventGate) arm(check, verdict string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.check, g.verdict = check, verdict
+}
+
+func (g *productionEventGate) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.deferred
+}
+
+func (g *productionEventGate) release(id int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.held == nil {
+		g.held = map[int64]bool{}
+	}
+	g.held[id] = false
+}
+
+func (g *productionEventGate) blocks(event doneByChecksEvent) bool {
+	if event.Type != "result.recorded" {
+		return false
+	}
+	var result struct {
+		Check   string `json:"check_block_id"`
+		Verdict string `json:"verdict"`
+	}
+	if json.Unmarshal(event.Payload, &result) != nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if held, known := g.held[event.ID]; known {
+		return held
+	}
+	if g.check == "" || result.Check != g.check || result.Verdict != g.verdict {
+		return false
+	}
+	if g.held == nil {
+		g.held = map[int64]bool{}
+	}
+	g.held[event.ID] = true
+	g.check, g.verdict = "", ""
+	g.deferred++
+	return true
+}
+
+func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig) {
+	t.Helper()
+	target, err := url.Parse(r.cfg.DispatchURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	eventRead := func(request *http.Request) bool {
+		return request.Method == http.MethodGet && request.URL.Path == "/api/v1/issues/"+r.key+"/events" &&
+			request.URL.Query().Get("ids") != ""
+	}
+	director := proxy.Director
+	proxy.Director = func(request *http.Request) {
+		director(request)
+		if eventRead(request) {
+			request.Header.Set("Accept-Encoding", "identity")
+		}
+	}
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if response.StatusCode != http.StatusOK || !eventRead(response.Request) {
+			return nil
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil {
+			return err
+		}
+		response.Body = io.NopCloser(bytes.NewReader(body))
+		var events []doneByChecksEvent
+		if err := json.Unmarshal(body, &events); err != nil {
+			return err
+		}
+		for _, event := range events {
+			if g.blocks(event) {
+				return fmt.Errorf("the proof defers read-back of stored Dispatch event %d", event.ID)
+			}
+		}
+		return nil
+	}
+	server := httptest.NewServer(proxy)
+	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.check, g.verdict, g.held = "", "", nil
+	})
+	r.cfg.DispatchURL = server.URL
+}
+
 // A pass at the same commit does not supersede a code check's earlier failure.
 func productionConflict(check string) func(doneByChecksRead) error {
 	return func(read doneByChecksRead) error {
@@ -1010,18 +1141,44 @@ func productionResultEvent(t *testing.T, checks *doneByChecksRig, result string)
 	return event
 }
 
-func replayProductionEvent(t *testing.T, checks *doneByChecksRig, tester *stepClaimant, event doneByChecksEvent, label string) time.Time {
+// replayProductionEvent republishes the exact stored event, including its original actor and
+// time, under Dispatch's canonical envelope ID. Intake still reads it back and applies it once.
+// A replay of an applied event waits for the consumer's duplicate log, not its old processed row.
+func replayProductionEvent(t *testing.T, checks *doneByChecksRig, event doneByChecksEvent) time.Time {
 	t.Helper()
-	payload, err := json.Marshal(map[string]any{
-		"id": event.ID, "issue_key": checks.key, "seq": event.Seq, "type": event.Type, "notify": true,
-		"created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"actor":      map[string]string{"kind": "session", "id": tester.session}, "payload": event.Payload,
-	})
+	var stored []json.RawMessage
+	if err := checks.personRead(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", checks.key, event.ID), &stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 1 {
+		t.Fatalf("read stored Dispatch event %d of %s: got %d events, want one", event.ID, checks.key, len(stored))
+	}
+	id := intake.DispatchEventID(event.ID)
+	applied, err := intake.Applied(t.Context(), checks.st.Pool(), "dispatch", []string{id})
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := checks.publish("notifications.dispatch.issue."+checks.key+"."+event.Type, "dispatch", label, string(payload))
-	return checks.awaitProcessed("dispatch", id)
+	duplicates := func() int {
+		count := 0
+		for _, entry := range logLines[struct {
+			Source  string `json:"source"`
+			EventID string `json:"event_id"`
+		}](checks.stepRecordsRig, "an intake fact was delivered again and dropped as already applied") {
+			if entry.Source == "dispatch" && entry.EventID == id {
+				count++
+			}
+		}
+		return count
+	}
+	before := duplicates()
+	checks.publishEnvelope("notifications.dispatch.issue."+checks.key+"."+event.Type, "dispatch", id, string(stored[0]))
+	at := checks.awaitProcessed("dispatch", id)
+	if applied[id] {
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the consumer to deduplicate "+id, func() bool {
+			return duplicates() > before
+		})
+	}
+	return at
 }
 
 // Zero on an older check is unknown, not evidence that its result was recorded later. Preserve
@@ -1029,22 +1186,20 @@ func replayProductionEvent(t *testing.T, checks *doneByChecksRig, tester *stepCl
 // supplies a floor that suppresses both the older result and its own delayed failure.
 func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 	t.Parallel()
-	hold, dropped := &outboxHold{}, &consumerDrop{}
+	hold, deferred := &outboxHold{}, &productionEventGate{}
 	r, checks, tester, oldOpening, oldID := productionRecoveryRig(t, func(r *ownerStepsRig) {
+		deferred.proxy(t, r)
 		r.tune = func(o *overrides) {
-			o.holdOutbox, o.dropConsumedEvent = hold.holds, dropped.drops
+			o.holdOutbox = hold.holds
 		}
 	})
 	deferResult := func() string {
 		t.Helper()
-		before := dropped.count()
-		dropped.arm(func(fact intake.Fact) bool {
-			result, ok := fact.(intake.DispatchResultChanged)
-			return ok && result.Key == r.key && result.Check == "c-sibling" && result.Verdict == "fail"
-		})
+		before := deferred.count()
+		deferred.arm("c-sibling", "fail")
 		result := checks.recordCheck("c-sibling", "fail", doneByChecksMergeCommit)
 		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the legacy result's first delivery to be deferred", func() bool {
-			return dropped.count() == before+1
+			return deferred.count() == before+1
 		})
 		return result
 	}
@@ -1065,7 +1220,8 @@ func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 	replay := func(result, label string) {
 		t.Helper()
 		event := productionResultEvent(t, checks, result)
-		at := replayProductionEvent(t, checks, tester, event, label)
+		deferred.release(event.ID)
+		at := replayProductionEvent(t, checks, event)
 		checks.awaitCloseRead(r.key, label, at, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
 	}
 	replay(legacyResult, "an older zero-floor failure retains the unfenced trigger")

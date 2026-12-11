@@ -392,7 +392,6 @@ docs/rollbacks/20261206053940_sign_off_wake.md	no
 docs/rollbacks/20261207001429_production_check_of_each_merge.md	no
 docs/rollbacks/20261207052802_status_write_ids.md	no
 docs/rollbacks/20261207090000_request_asker.md	no
-docs/rollbacks/20261208114023_production_check_result_floor.md	no
 docs/rollbacks/20261208143936_step_commits.md	no
 docs/rollbacks/20261209121943_production_close_notice.md	no
 docs/rollbacks/README.md	no
@@ -2105,7 +2104,6 @@ packages/pi-legion/AGENTS.md	no
 packages/pi-legion/README.md	no
 packages/pi-legion/scripts/forward-count/fixtures/README.md	no
 packages/pi-legion/scripts/skill-scenarios/controls/separate-pod-head/README.md	no
-packages/pi-legion/scripts/skill-scenarios/fixtures/separate-pod/README.md	no
 packages/pi-legion/scripts/skill-scenarios/judge-prompts.ts	no
 packages/pi-legion/scripts/skill-scenarios/worlds/separate-pod/repo/README.md	no
 packages/pi-shared/AGENTS.md	no

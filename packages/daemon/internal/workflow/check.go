@@ -253,8 +253,11 @@ func (e *Engine) closeEarlierCheck(ctx context.Context, tx pgx.Tx, issue record.
 	return nil
 }
 
-// earlierRunsOpenChecks is each open check of issue of an earlier run (ranAgain), which a leave
-// with no merge of the run closes (closeCheckOfARunThatLeft).
+// earlierRunsOpenChecks is each open check of issue of an earlier run (ranAgain). The new run's
+// merge can replace them. If the new run leaves without opening a replacement check,
+// closeCheckOfARunThatLeft closes them as not run. A merge into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) replaces them at the leave only where a later merge
+// already carried the change out of other issues' branches (checkPathsAtClose).
 func (e *Engine) earlierRunsOpenChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.ProductionCheck, error) {
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
@@ -416,10 +419,12 @@ const checkTaskLead = "Production check of "
 // checks passes, a fail for a requirement observed as not met, which starts a next change for an
 // ordinary check and leaves a reassessment's next change open, and a pending for
 // a requirement still unobserved, which on the last look closes the check as not run.
+// A check with subject production or graph records its fail at the merge commit where Dispatch
+// names no deploy of its program, or one that does not hold the merge: Dispatch then reads the
+// check as not known (no_deploy, deploy_not_merged), and the report carries the fail.
 // It says nothing of a closed issue. Each sentence the task writes itself holds at most 25 words
-// and no semicolon: the bound
-// does not hold for what it quotes verbatim, the issue's title, a wake's detail, a carried
-// failure's text or a failed read's diagnostic.
+// and no semicolon: the bound does not hold for what it quotes verbatim, the issue's title, a
+// wake's detail, a carried failure's text or a failed read's diagnostic.
 //
 // target is the merge production must carry and the after_merge result basis; "" keeps the
 // recorded merge. default_branch results still use the recorded merge. The production check's
@@ -484,7 +489,10 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	text.WriteString("\nDo what the deployment instructions say to reach production and read whether production carries the merge. " +
 		"Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing. " +
 		"Report pass once each check you run has a result that passes at its commit. " +
-		"Report fail for a requirement observed as not met, and record that check's result as a fail with dispatch result. ")
+		"Report fail for a requirement observed as not met, and record that check's result as a fail with dispatch result. " +
+		"A production or graph check's fail goes at the merge commit where dispatch results names no deploy of its program. " +
+		"It goes there too where that deploy does not hold the merge. " +
+		"Dispatch then reads that check as not known, and your report carries the fail. ")
 	if len(reassessment) > 0 {
 		text.WriteString("A fail leaves this next change open for its corrective work. Send it to no controller. ")
 	} else {
@@ -512,11 +520,12 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 
 // resultCommit is where a check's result is recorded (D5, fact 8): a check of the code, at a commit
 // of the merge's branch that holds the merge, and a check of production or of the graph, at the
-// commit of the build the live system runs, which holds the merge.
+// commit dispatch results names as its program's deploy, the build the live system runs, which
+// must hold the merge.
 func resultCommit(block dispatch.CheckBlock, merge string) string {
 	switch block.Subject {
 	case dispatch.CheckSubjectProduction, dispatch.CheckSubjectGraph:
-		return "the commit of the build the live system runs, which holds merge commit " + merge
+		return "the commit dispatch results names as its program's deploy, which must hold merge commit " + merge
 	default:
 		return "a commit of the merge's branch that holds merge commit " + merge
 	}
@@ -845,7 +854,9 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // the check as not run. Every other look names when the check is next looked at (nameWake: the
 // clamped wake the record already carries, with reason as what wakes it), which is the one thing
 // that starts the look after this one — nothing else reads production any more. An issue whose
-// work runs again keeps the wake and suspends nobody. An issue that is still waiting
+// work runs again keeps the wake and suspends nobody. Its check closes when the new run's merge
+// enters verifying (closeEarlierCheck), when the run leaves without a replacement check
+// (closeCheckOfARunThatLeft), or at its bound (checkBound). An issue that is still waiting
 // suspends the checking role only when no other look needs it and it does not serve
 // a retro. A closed issue also releases its pod after the last active look. In verifying,
 // the architect and the merger can still need the pod, so idle release frees it instead.
@@ -1029,8 +1040,8 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 // checkReported's), and logs the close with the issue and the merge commit, and with replacedBy,
 // the merge commit of the later merge whose check replaces it (openCheck, closeEarlierCheck),
 // where one does: "" for every other close. It closes no claim and suspends nothing, which is what
-// a close at a replacement and at a run's leave with no merge want (openCheck, closeEarlierCheck,
-// leave); every other close adds the end of the checking role's part in the check (checkClosed),
+// a replacement or a run's leave without a replacement check needs (openCheck, closeEarlierCheck,
+// leave). Every other close adds the end of the checking role's part in the check (checkClosed),
 // through closeCheck or, for a report, checkReported itself.
 func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome, replacedBy string) error {
 	now := e.now()

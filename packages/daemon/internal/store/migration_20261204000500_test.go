@@ -18,12 +18,8 @@ const stackedMergeSnapshotsVersion = 20261204000500
 // a failure to read that block names it.
 const stackedMergeSnapshotsRelease = "the release that clears stacked merge snapshots"
 
-// runTheStackedMergeSnapshotsWayBack runs the way back of the release that clears stacked merge
-// snapshots on conn, which a rollback past it runs after the ways back of the releases that
-// reached main later: request asker, result floor, next change follows repo, pull requests by
-// repository and number, step commits, status write ids for each project that rolls back, sign-off
-// wake, the three of runTheClaimTokenWaysBack and the other newer releases above it, in that order,
-// before the tree run's way back and the older ones.
+// runTheStackedMergeSnapshotsWayBack runs this migration's way back on conn. A rollback runs it
+// in the place the store's recorded application order determines, before the tree run's way back.
 func runTheStackedMergeSnapshotsWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease), ""); err != nil {
