@@ -223,7 +223,7 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 // at revision, the summary loop's own: a request written since is another listener's, or a later
 // one, and stays.
 func (s *Store) dropRequest(key string, revision uint64) {
-	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	kv := s.kv()
 	_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (struct{}, error) {
@@ -250,9 +250,9 @@ func (s *Store) leaderRequest(ctx context.Context, key string) (nats.KeyValueEnt
 // gone. A request another listener wrote since is held too, and an answer to it reaches the older
 // one; a request Dispatch deleted, or one the bucket's MaxAge expired, is not.
 func (s *Store) requestHeld(key string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	read, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
-	_, err := s.leaderRequest(ctx, key)
+	_, err := s.leaderRequest(read, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}
@@ -343,13 +343,13 @@ func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 // it holds it at, the episode it asks for, and the identity of the stream it was read in: what an
 // answer to it carries (MarkVerified). It lists them from the process's one watch of them
 // (VerifyWatch), which the first listing makes and every later one reads, within ctx and
-// RecordWait. A listing waits, within both, for any read of the bucket whole under way to follow
-// it: the watch's first read, or one a repair or a re-read began. If the listing cannot read a
-// copy that follows the stream within those bounds, it returns an error, not a partial list.
-// The watch follows the bucket a moment behind its writes, so a request written as a listing
-// runs may be listed only by the next one.
+// RecordWait on the writer's clock. A listing waits, within both, for any read of the bucket whole
+// under way to follow it: the watch's first read, or one a repair or a re-read began. If the listing
+// cannot read a copy that follows the stream within those bounds, it returns an error, not a
+// partial list. The watch follows the bucket a moment behind its writes, so a request written as a
+// listing runs may be listed only by the next one.
 func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
-	ctx, cancel := context.WithTimeout(ctx, RecordWait)
+	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	return w.requests.list(ctx, w.store.kv())
 }
@@ -373,7 +373,7 @@ var errStreamChanged = errors.New("cistore: the CI bucket was created again sinc
 // the bucket no longer holds is not made again for it. It answers whether the write changed the
 // record.
 func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
-	read, cancel := context.WithTimeout(ctx, RecordWait)
+	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	current, err := streamIdentity(read, w.store.kv())
 	cancel()
 	if err != nil {
@@ -486,7 +486,7 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 // the head meanwhile. A request written or found is never written again under its claim
 // (checkVerify).
 func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
-	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	ctx, cancel := z.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	revision, err := z.store.episodeRequest(ctx, key, wait.generation, wait.claimID)
 	if err != nil {

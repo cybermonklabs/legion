@@ -55,6 +55,7 @@ go_test(
         "record_bound_test.go",
         "record_fields_test.go",
         "record_runs_test.go",
+        "record_wait_bound_test.go",
         "render_test.go",
         "rewatch_bench_test.go",
         "settlement_fixture_test.go",

@@ -1,28 +1,28 @@
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
-import { type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import {
+  type MutationKey,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
-import { api, issueStateRequest, type WriteBounds } from "../../api/client";
+import { api, issueStateRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  Agent,
-  Artifact,
-  CommentWithTrees,
-  MessageDelivery,
-  MessageDeliveryMode,
-  MessageWithTrees,
-  UserState,
-} from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { PinButton } from "../../components/PinButton";
+import type { Artifact, UserState } from "../../api/types";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
-import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
-  surfaceMutedHoverBg,
   textMutedOnCanvas,
   textPrimaryOnSurface,
   textPrimaryOnSurfaceMuted,
@@ -31,76 +31,44 @@ import {
   borderDefault,
   card,
   dangerText,
-  linkText,
   primaryButtonBg,
   primaryButtonHoverBg,
   secondaryButtonBorder,
   surfaceMutedBg,
-  textMutedOnSurface,
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { deliveryAttempts } from "../agents/attempts";
-import { placeInView } from "../doc/readers-place";
-import { AskCard } from "../inbox/AskCard";
+import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
-import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
-import { ThreadCard } from "../margin/ThreadCard";
-import { type CommentActionFailure, useCommentActionQueue } from "../margin/useCommentActionQueue";
-import type { Thread as CommentThread } from "../margin/useMarginItems";
-import {
-  AgentName,
-  type AgentPart,
-  AgentParts,
-  type AgentText,
-  useAgentText,
-} from "../refs/AgentName";
-import { CopyRefButton } from "../refs/CopyRefButton";
-import { MarkdownBody } from "../refs/MarkdownBody";
-import { PostBody } from "../refs/PostBody";
-import { EditedMark } from "../refs/PostMarks";
-import { buildIssuePath } from "../refs/page-routes";
-import { sessionOfAddress } from "../refs/party-mention";
-import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { documentItemPath } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
-import { textSourceOf } from "../refs/text-references";
+import { isPinnedConversation, stateForIssue } from "../issue/pins";
+import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
-import { type DwellRef, useDwell } from "../shell/useDwell";
+import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { quoteInto } from "../threads/quote-reply";
-import { QuotableText } from "../threads/SelectedWordsBar";
-import { threadLayout } from "../threads/thread-layout";
-import { useThreadOrder } from "../threads/thread-order";
-import { useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
-import { Avatar } from "./Avatar";
+import { CommentTurn, type QuoteReply } from "./ConversationCards";
+import {
+  type ConversationActions,
+  type ConversationTurnProps,
+  DrawnTurns,
+  type TurnShared,
+} from "./ConversationTurns";
 import { type ReplyTarget, replyParentOf } from "./composer-model";
 import {
+  activityFrontier,
+  conversationCommentsQuery,
+  useCommentRows,
+} from "./conversation-comments";
+import {
   buildConversations,
-  type CommentDeliveryAttempt,
   type Conversation,
   type ConversationFilter,
-  commentDeliveries,
   focusConversation,
-  handoffFields,
+  isUnread,
   listedReplies,
-  type MessageConversation,
   matchesFilter,
 } from "./conversation-model";
-import {
-  deliveryMode,
-  duplicateText,
-  endedByDeleteText,
-  failureGuidance,
-  isSafeRetry,
-  MODE_LABELS,
-  queuedParts,
-  resendable,
-  withGuidance,
-} from "./delivery";
 import {
   redirectedReplyTarget,
   useHeldReplyTo,
@@ -110,18 +78,10 @@ import {
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
-import { ReplyButton } from "./ReplyButton";
-import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
-import type { CarriedBlockIds } from "./send-request";
-import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
+import { useNearCards } from "./near-cards";
+import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
-import { useAgents } from "./useAgents";
-import {
-  phoneThreadComposerKey,
-  threadRepliesSendKey,
-  threadReplySendKey,
-  usePhoneThread,
-} from "./usePhoneThread";
+import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
 
 interface ConversationTabProps {
   /** Every artifact on the issue by id - uploads and images as well as documents, which is
@@ -143,960 +103,9 @@ const FILTERS: readonly { readonly label: string; readonly value: ConversationFi
   { label: "Closed", value: "closed" },
 ];
 
-/** A delivery's address as `AgentParts` draws it: a `session:` address is that session, drawn
- *  by `AgentName`; a role address stays text. */
-function targetPart(target: string | null): AgentPart {
-  if (target === null) return "agent";
-  const sessionId = sessionOfAddress(target);
-  return sessionId === undefined ? target : { sessionId, storedTitle: undefined };
-}
-
-/** The session a thread's newest attempt reached, or the target it was aimed at: what the card
- *  and its delivery lines call the recipient. */
-function recipientOf(deliveries: readonly MessageDelivery[], target: string | null): AgentPart {
-  const last = deliveries.at(-1);
-  return last === undefined || last.session_id === ""
-    ? targetPart(target)
-    : { sessionId: last.session_id, storedTitle: undefined };
-}
-
-/** The mark an unread conversation carries: its newest activity is at or after the reader's
- *  watermark (`user_issue_state.last_read_seq`). It is exactly as tall as the `text-sm` line it
- *  sits in (`h-5`, that line's 20 px box) and centred in it rather than aligned on its own
- *  baseline, which in an `items-baseline` byline would push the pill down and grow the row by a
- *  pixel. So a byline holding the mark is already the height it will be once the read mark
- *  clears it a second later, and no card moves under a reader's finger. */
-function UnreadMark(): ReactNode {
-  return (
-    <span
-      className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs leading-none font-semibold ${surfaceMutedBg} ${linkText}`}
-    >
-      New
-    </span>
-  );
-}
-
-/**
- * Where the mark goes on a card that draws no metadata line to carry it: over the card's
- * top-right corner, out of the flow, as an ask's own urgency notch hangs over its top-left
- * (`AskCard`). The read mark clears about a second after the card is on screen, and a mark
- * with a block of its own would drop every card under it by that block's height as it went,
- * under a finger already reaching for one. The 8 px lift leaves the mark's lower half inside
- * the card's own top padding, so it covers no text, and `z-[1]` paints it over a card that is
- * positioned itself (`AskCard` again) while staying under the docked composer's `z-[8]`, which
- * the list scrolls behind on a phone.
- */
-const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
-
-/** The delivery a reply into this thread inherits: the root's target, in the mode of the
- *  thread's most recent attempt (root or any reply). */
-function threadDelivery(root: MessageConversation): ReplyTarget["thread"] | undefined {
-  if (root.kind !== "targeted-message" || root.root.target === null) {
-    return undefined;
-  }
-  let last: MessageDelivery | undefined;
-  for (const attempt of [
-    ...(root.root.deliveries ?? []),
-    ...root.replies.flatMap((reply) => reply.deliveries ?? []),
-  ]) {
-    if (last === undefined || compareTimestamps(attempt.created_at, last.created_at) >= 0) {
-      last = attempt;
-    }
-  }
-  const mode = last === undefined ? undefined : deliveryMode(last.delivery);
-  return { delivery: mode ?? "steer", target: root.root.target };
-}
-
-/** What the composer quotes when the reader replies to `message`. */
-function replyTargetFor(
-  message: MessageWithTrees,
-  root: MessageConversation,
-  issueKey: string
-): ReplyTarget {
-  const thread = threadDelivery(root);
-  return {
-    actor: message.author,
-    excerpt: message.body,
-    excerptTree: message.body_tree,
-    id: message.id,
-    parentKind: "message",
-    to: buildIssuePath({ id: message.id, key: issueKey, kind: "message" }),
-    ...(thread === undefined ? {} : { thread }),
-  };
-}
-
-/** Quote reply on a message's words (`threads/quote-reply.ts`): the docked composer answers
- *  `target`, and the words' Markdown blocks go at the end of what it holds. */
-type QuoteReply = (target: ReplyTarget, blocks: readonly string[]) => void;
-
-/** A reply in a thread as the Conversation renders it: the quoted parent links to that turn,
- *  a delivered reply (a human's follow-up on a targeted thread) shows its attempt and keeps the
- *  retry row while unanswered, and every reply can be replied to, on a closed issue too. */
-function ConversationReply({
-  agents,
-  currentReplyId,
-  issueKey,
-  markRef,
-  onQuoteReply,
-  onReply,
-  reply,
-  replyDisabled,
-  root,
-}: {
-  agents: readonly Agent[] | undefined;
-  currentReplyId: string | undefined;
-  issueKey: string;
-  /** The shared thread read mark (`useMarkThreadRead`), on the thread's newest reply. */
-  markRef?: DwellRef;
-  onReply: (target: ReplyTarget) => void;
-  /** Quote reply on the reply's words, in a reply to it; absent while no reply can start. */
-  onQuoteReply: QuoteReply | undefined;
-  reply: MessageWithTrees;
-  replyDisabled: boolean;
-  root: MessageConversation;
-}): ReactNode {
-  const queryClient = useQueryClient();
-  const text = useAgentText();
-  const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
-  });
-  const capabilities = capabilitiesForTarget(root.root.target, agents);
-  const lastAttempt = (reply.deliveries ?? []).at(-1);
-  const answer = root.replies.find(
-    (candidate) => candidate.in_reply_to === reply.id && candidate.author.kind === "session"
-  );
-  const parent = [root.root, ...root.replies].find((node) => node.id === reply.in_reply_to);
-  return (
-    <ReplyTurn
-      actions={<CopyRefButton route={{ id: reply.id, key: issueKey, kind: "message" }} />}
-      at={reply.created_at}
-      author={reply.author}
-      body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(replyTargetFor(reply, root, issueKey), blocks)
-          }
-        >
-          <PostBody
-            deleted={postDeletion(reply)}
-            markdown={reply.body}
-            source={textSourceOf("message", reply.id, issueKey)}
-            surface="conversation-reply"
-            tree={reply.body_tree}
-          />
-        </QuotableText>
-      }
-      current={reply.id === currentReplyId}
-      deleted={postDeletion(reply)}
-      edited={reply.edited_at}
-      markRef={markRef}
-      delivery={
-        lastAttempt === undefined
-          ? undefined
-          : {
-              answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], targetName),
-              retry: {
-                canAside: capabilities?.includes("aside") !== false,
-                canBtw: capabilities?.includes("btw") !== false,
-                canSteer: capabilities?.includes("steer") !== false,
-                onRetry: retry.mutate,
-                retrying: retry.isPending,
-              },
-              targetName,
-            }
-      }
-      onReply={() => onReply(replyTargetFor(reply, root, issueKey))}
-      quote={{
-        author: parent?.author,
-        block: reply.reply_block,
-        deleted: postDeletion(parent),
-        edited: parent?.edited_at,
-        excerpt: parent?.body ?? "",
-        excerptTree: parent?.body_tree,
-        source: textSourceOf("message", parent?.id, issueKey),
-        to:
-          reply.in_reply_to === null
-            ? undefined
-            : buildIssuePath({ id: reply.in_reply_to, key: issueKey, kind: "message" }),
-      }}
-      replyDisabled={replyDisabled}
-      turnID={conversationItemId("message", reply.id)}
-    />
-  );
-}
-
-function Thread({
-  agents,
-  currentReplyId,
-  issueKey,
-  onQuoteReply,
-  onReply,
-  replyDisabled,
-  root,
-}: {
-  agents: readonly Agent[] | undefined;
-  currentReplyId: string | undefined;
-  issueKey: string;
-  onQuoteReply: QuoteReply | undefined;
-  onReply: (target: ReplyTarget) => void;
-  replyDisabled: boolean;
-  root: MessageConversation;
-}): ReactNode {
-  // The shared thread read mark: the thread is read once its newest reply has been on screen.
-  // It watches that reply's own element, so a thread taller than the screen still clears.
-  const newest = root.replies.at(-1);
-  const markRef = useMarkThreadRead({
-    enabled: true,
-    newestShownAt: newest?.created_at,
-    owner: { issue: issueKey },
-    threadId: root.root.id,
-  }).ref;
-  // A thread in the Conversation folds nothing: the reader's order alone places its replies
-  // (`features/threads/thread-layout.ts`).
-  const [threadOrder] = useThreadOrder();
-  const { shown } = threadLayout({ collapse: false, order: threadOrder, replies: root.replies });
-  if (root.replies.length === 0) return null;
-  return (
-    <ThreadReplies>
-      {shown.map((reply) => (
-        <ConversationReply
-          agents={agents}
-          currentReplyId={currentReplyId}
-          issueKey={issueKey}
-          key={reply.id}
-          markRef={reply === newest ? markRef : undefined}
-          onQuoteReply={onQuoteReply}
-          onReply={onReply}
-          reply={reply}
-          replyDisabled={replyDisabled}
-          root={root}
-        />
-      ))}
-    </ThreadReplies>
-  );
-}
-
-function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean }): ReactNode {
-  return <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />;
-}
-
-/** A message's text and quote target, shared by ordinary and targeted message turns. Each kind
- *  is a row of the reading list, which a mount names in its own `surface` as written, so each
- *  kind has its mount. */
-function MessageTurnText({
-  issueKey,
-  item,
-  onQuoteReply,
-}: {
-  issueKey: string;
-  item: Extract<Conversation, { kind: "message" | "targeted-message" }>;
-  onQuoteReply: QuoteReply | undefined;
-}): ReactNode {
-  const deleted = postDeletion(item.root);
-  const source = textSourceOf("message", item.root.id, issueKey);
-  return (
-    <QuotableText
-      onQuote={
-        onQuoteReply === undefined || deleted !== null
-          ? undefined
-          : (blocks) => onQuoteReply(replyTargetFor(item.root, item, issueKey), blocks)
-      }
-    >
-      {item.kind === "message" ? (
-        <PostBody
-          deleted={deleted}
-          markdown={item.root.body}
-          source={source}
-          surface="conversation-message"
-          tree={item.root.body_tree}
-        />
-      ) : (
-        <PostBody
-          deleted={deleted}
-          markdown={item.root.body}
-          source={source}
-          surface="conversation-targeted-message"
-          tree={item.root.body_tree}
-        />
-      )}
-    </QuotableText>
-  );
-}
-
-function MessageTurn({
-  agents,
-  current,
-  currentReplyId,
-
-  issueKey,
-  item,
-  onPin,
-  onQuoteReply,
-  onReply,
-  pinned,
-  register,
-  replyDisabled,
-}: {
-  agents: readonly Agent[] | undefined;
-  current: boolean;
-  currentReplyId: string | undefined;
-
-  issueKey: string;
-  item: Extract<Conversation, { kind: "message" }>;
-  onPin: () => void;
-  /** Quote reply on the message's words, in a reply to it; absent while no reply can start. */
-  onQuoteReply: QuoteReply | undefined;
-  onReply: (target: ReplyTarget) => void;
-  pinned: boolean;
-  register?: DwellRef;
-  replyDisabled: boolean;
-}): ReactNode {
-  const author = item.root.author;
-  return (
-    <li
-      aria-current={current ? "true" : undefined}
-      className={`group mt-2 rounded-lg px-2 py-1 ${surfaceMutedHoverBg}`}
-      data-turn={item.id}
-      ref={register}
-    >
-      <div className="flex gap-3">
-        <Avatar actor={author} />
-        <div className="min-w-0 flex-1">
-          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
-            <AgentName actor={author} className="font-semibold" inline />
-            <span>
-              <Timestamp at={item.root.created_at} />
-              <EditedMark at={item.root.edited_at} deleted={postDeletion(item.root)} />
-            </span>
-            {item.unread ? <UnreadMark /> : null}
-          </p>
-          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
-        </div>
-        <TurnActions>
-          <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
-          {postDeletion(item.root) === null ? (
-            <ReplyButton
-              disabled={replyDisabled}
-              onClick={() => onReply(replyTargetFor(item.root, item, issueKey))}
-            />
-          ) : null}
-          <TurnPin onPin={onPin} pinned={pinned} />
-        </TurnActions>
-      </div>
-      <Thread
-        agents={agents}
-        currentReplyId={currentReplyId}
-        issueKey={issueKey}
-        onQuoteReply={onQuoteReply}
-        onReply={onReply}
-        replyDisabled={replyDisabled}
-        root={item}
-      />
-    </li>
-  );
-}
-
-/** How a handoff shows JSON: an array or object field. */
-const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
-
-/** A handoff's body, fetched when the reader expands its card: each top-level field a labelled
- *  row, the `proof` list one row per entry. A version never changes once written, so the read
- *  is kept for the page's life. The words a session wrote - a field's string, a proof entry, or
- *  a body that is not a JSON object - are drawn by the renderer from the reading the server
- *  sends for each (`field_trees`, keyed by the text's JSON Pointer into the body, `""` for the
- *  whole of it), so a reference in them reads as its target's name and the page parses none of
- *  them. A tree is looked up among the answer's own keys alone, so no key reads a member every
- *  object inherits. A field of JSON is the session's data and is shown as the JSON it is (the
- *  reading list's `conversation-handoff-data`). */
-function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): ReactNode {
-  const handoff = useQuery({
-    queryKey: ["handoff", handoffId],
-    queryFn: () => api.getHandoff(handoffId),
-    staleTime: Number.POSITIVE_INFINITY,
-  });
-  const fields = useMemo(
-    () => (handoff.data === undefined ? undefined : handoffFields(handoff.data.body)),
-    [handoff.data]
-  );
-  if (handoff.isPending) {
-    return (
-      <p className={`mt-2 text-sm ${textMutedOnSurface}`} id={id}>
-        Loading handoff…
-      </p>
-    );
-  }
-  if (handoff.isError) {
-    return (
-      <p className={`mt-2 text-sm ${dangerText}`} id={id}>
-        Could not load the handoff.
-      </p>
-    );
-  }
-  const trees = handoff.data.field_trees;
-  if (fields === undefined) {
-    return (
-      <div className="mt-2 text-sm" data-handoff-raw id={id}>
-        <MarkdownBody
-          markdown={handoff.data.body}
-          surface="conversation-handoff-body"
-          tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
-        />
-      </div>
-    );
-  }
-  return (
-    <dl className={`mt-2 flex flex-col gap-2 text-sm ${textPrimaryOnSurface}`} id={id}>
-      {fields.map(({ field, label, path, shape, text }) => (
-        <div data-handoff-field={field} key={`${field}/${label}`}>
-          <dt className={`font-medium ${textMutedOnSurface}`}>{label}</dt>
-          <dd className="min-w-0">
-            {shape === "prose" ? (
-              <MarkdownBody
-                markdown={text}
-                surface="conversation-handoff-body"
-                tree={trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined}
-              />
-            ) : shape === "json" ? (
-              // The session's data, as the JSON it is: the reading list's
-              // `conversation-handoff-data`.
-              <pre className={handoffPre}>{text}</pre>
-            ) : (
-              <span className="break-words whitespace-pre-wrap">
-                {/* A number, a boolean or null, as its JSON text: the reading list's
-                    `conversation-handoff-data`. */}
-                {text}
-              </span>
-            )}
-          </dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-/** One version of a phase handoff: which phase and version, the session that wrote it and when.
- *  Nobody replies to a handoff, so the card's only control besides its pin is the disclosure
- *  that reads its body. */
-function HandoffTurn({
-  current,
-  item,
-  onPin,
-  pinned,
-  register,
-}: {
-  current: boolean;
-  item: Extract<Conversation, { kind: "handoff" }>;
-  onPin: () => void;
-  pinned: boolean;
-  register?: DwellRef;
-}): ReactNode {
-  const [expanded, setExpanded] = useState(false);
-  // The card a handoff's page address names opens its fields for the reader who followed it.
-  useEffect(() => {
-    if (current) setExpanded(true);
-  }, [current]);
-  const fieldsId = useId();
-  const { author, phase, version } = item.handoff;
-  return (
-    <li
-      aria-current={current ? "true" : undefined}
-      className={`group mt-2 rounded-lg px-2 py-1 ${surfaceMutedHoverBg}`}
-      data-turn={item.id}
-      ref={register}
-    >
-      <div className="flex gap-3">
-        <Avatar actor={author} />
-        <div className="min-w-0 flex-1">
-          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
-            <AgentName actor={author} className="font-semibold" inline />
-            <Timestamp at={item.handoff.created_at} />
-            {item.unread ? <UnreadMark /> : null}
-          </p>
-          <p className={`font-medium ${textPrimaryOnSurface}`}>
-            {phase} handoff, version {version}
-          </p>
-          <button
-            aria-controls={expanded ? fieldsId : undefined}
-            aria-expanded={expanded}
-            className={`min-h-8 text-sm font-medium ${linkText}`}
-            onClick={() => setExpanded((open) => !open)}
-            type="button"
-          >
-            {expanded ? "Hide fields" : "Show fields"}
-          </button>
-          {expanded ? <HandoffFields handoffId={item.handoff.id} id={fieldsId} /> : null}
-        </div>
-        <TurnActions>
-          <TurnPin onPin={onPin} pinned={pinned} />
-        </TurnActions>
-      </div>
-    </li>
-  );
-}
-
-/** What the composer quotes when the reader replies to `comment`: its author, and the
- *  mentions the reply starts with, each named as the mention picker names it (`sessionText`). */
-function commentReplyTarget(
-  comment: CommentWithTrees,
-  text: Pick<AgentText, "sessionText">,
-  issueKey: string
-): ReplyTarget {
-  const author = comment.author;
-  const targets =
-    author.kind === "session"
-      ? [`session:${author.id}`]
-      : (comment.mentions ?? []).map((mention) => mention.target);
-  const mentions = [...new Set(targets)].map((target) => {
-    const sessionId = sessionOfAddress(target);
-    return {
-      target,
-      title:
-        sessionId === undefined
-          ? target.slice("role:".length)
-          : text.sessionText(sessionId, undefined),
-    };
-  });
-  return {
-    actor: author,
-    excerpt: comment.body,
-    excerptTree: comment.body_tree,
-    id: comment.id,
-    mentions,
-    parentKind: "comment",
-    to: buildIssuePath({ id: comment.id, key: issueKey, kind: "comment" }),
-  };
-}
-
-/** A comment's mention deliveries, each with its Retry while `isSafeRetry` holds for it. While a
- *  retry's write is out (`retrying`), every Retry of the list is held (`heldPress`), as the
- *  targeted-message card's retry row is held (`DeliveryRetry`), not disabled. The pressed one
- *  keeps the focus and its Tab stop, and a press of any of them sends nothing. */
-function CommentDeliveryList({
-  agents,
-  deleted,
-  deliveries,
-  onRetry,
-  retrying,
-}: {
-  agents: readonly Agent[] | undefined;
-  /** The comment's deletion, where its author deleted it (`postDeletion`): a deleted comment's
-   *  mention is sent again in no mode (`resendable`). */
-  deleted: PostDeletion | null;
-  deliveries: readonly CommentDeliveryAttempt[];
-  onRetry: (delivery: CommentDeliveryAttempt) => void;
-  retrying: boolean;
-}): ReactNode {
-  if (deliveries.length === 0) return null;
-  // Asked once for the comment: every attempt of a deleted comment offers no Retry and earns none
-  // of the guidance that names one, so the attempt its delete ended reads the delete's words alone.
-  const offered = resendable(deleted);
-  return (
-    <ul
-      aria-label="Mention deliveries"
-      className={`mt-2 space-y-1 text-xs ${textSecondaryOnSurface}`}
-    >
-      {deliveries.map((delivery) => {
-        const capabilities = capabilitiesForTarget(delivery.target, agents);
-        const outcome = {
-          state: delivery.state,
-          createdAt: delivery.created_at,
-          duplicate: delivery.duplicate,
-          answeredWithError: delivery.answeredWithError,
-          error: delivery.error,
-        };
-        // The same rule the targeted-message card applies: a mention's Retry re-sends its own
-        // mode under its own key, so it is offered only while `isSafeRetry` holds, and the
-        // guidance beside it names that Retry or a new comment, both of which a closed issue
-        // takes too.
-        const safeRetry = offered && isSafeRetry(outcome);
-        const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
-        const guidance = offered ? failureGuidance(outcome, "mention") : undefined;
-        const recipient = targetPart(delivery.target);
-        // A send the post's delete ended did not fail: the delete ended it. Its line says so where
-        // the state stands, in the words the targeted message card says it in, as the Pinned and
-        // Activity tabs say it, and says nothing after them.
-        const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
-        return (
-          <li
-            className="flex flex-wrap items-center gap-x-2"
-            key={`${delivery.target}:${delivery.attempt}`}
-          >
-            <span>
-              <AgentParts parts={[recipient]} /> ·{" "}
-              {delivery.state === "queued" ? (
-                <AgentParts parts={queuedParts(recipient)} />
-              ) : delivery.duplicate === true ? (
-                duplicateText
-              ) : ended ? (
-                endedByDeleteText
-              ) : (
-                delivery.state
-              )}
-              {delivery.error === null || ended
-                ? ""
-                : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
-              {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
-            </span>
-            {!canRetry || !safeRetry ? null : (
-              <button
-                className={`min-h-8 font-medium ${linkText}`}
-                {...heldPress(retrying, () => onRetry(delivery))}
-                type="button"
-              >
-                Retry
-              </button>
-            )}
-            {canRetry ? null : (
-              <span className={textMutedOnSurface}>
-                <AgentParts
-                  parts={[recipient, ` no longer supports ${MODE_LABELS[delivery.delivery]}.`]}
-                />
-              </span>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-function CommentTurn({
-  actionFailure,
-  agents,
-  issueArtifacts,
-  composerClassName,
-  current,
-  currentReplyId,
-  editingCommentId,
-  expanded,
-  forceExpanded = false,
-  hideReplyComposer = false,
-  hideUnreadMark = false,
-  isClosed,
-  isPhone = false,
-  issueKey,
-  item,
-  onAction,
-  onEditingChange,
-  onPhoneThreadToggle,
-  onPin,
-  onReply,
-  onRetryAction,
-  pendingAction,
-  pinned,
-  register,
-  replyDisabled,
-  sendKey,
-  setExpanded,
-  viewerLogin,
-}: {
-  actionFailure: CommentActionFailure | undefined;
-  /** The roster delivery capabilities are judged against; `undefined` while the agent list's
-   *  read is not current, when every capability is unknown (`capabilitiesForTarget`). */
-  agents: readonly Agent[] | undefined;
-  issueArtifacts: ConversationTabProps["issueArtifacts"];
-  composerClassName?: string;
-  current: boolean;
-  /** The reply a deep link named, marked inside the thread. */
-  currentReplyId: string | undefined;
-  /** The comment whose editor is open in the thread. The tab owns it, so the phone thread view's
-   *  card, drawn afresh each time the view opens, finds the editor the reader left open. */
-  editingCommentId: string | undefined;
-  /** Whether the reader has the thread open inline. The tab owns it, so a comment whose thread is
-   *  open stays in the list whoever resolves it (`shown`), with its reply and the reply's send. */
-  expanded: boolean;
-  forceExpanded?: boolean;
-  hideReplyComposer?: boolean;
-  /** Drops the card's `New` mark. The phone thread dialog sets it: the reader has the
-   *  conversation open and is reading it, so the badge says nothing above the card they are in,
-   *  and a card that never draws one cannot move the thread's rows when it goes. The mark is
-   *  written from that same card a second after it is on screen, and the `lastReadSeq` it moves
-   *  is in the `unreadBoundary` read's key, so the read re-enters `isPending`, `unreadFrom` goes
-   *  undefined and every `New` unmounts - under whatever the reader is pressing in the thread. */
-  hideUnreadMark?: boolean;
-  isClosed: boolean;
-  isPhone?: boolean;
-  issueKey: string;
-  item: Extract<Conversation, { kind: "comment" }>;
-  onAction: (id: string, kind: "accept" | "reject" | "resolve" | "reopen") => void;
-  onEditingChange: (id: string | undefined) => void;
-  onPhoneThreadToggle?: () => void;
-  onPin: () => void;
-  /** Starts a reply, and says whether it did: a send that is out refuses it. On a phone a comment's
-   *  reply is its thread's, so the host opens the thread with it. */
-  onReply: (target: ReplyTarget) => boolean;
-  onRetryAction: () => void;
-  pendingAction: boolean;
-  pinned: boolean;
-  register?: DwellRef;
-  replyDisabled: boolean;
-  /** The tab's send name, beneath which the thread card's own reply composer names its send
-   *  (`threadReplySendKey`). */
-  sendKey: MutationKey;
-  setExpanded: (expanded: boolean) => void;
-  viewerLogin: string;
-}): ReactNode {
-  const queryClient = useQueryClient();
-  const agentText = useAgentText();
-  const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
-  /** One attempt of a comment edit's save, under the composer's key (`sendRequest`). */
-  const editComment = useCallback(
-    async (id: string, body: string, carried: CarriedBlockIds | undefined, bounds: WriteBounds) => {
-      setSavingCommentEditId(id);
-      try {
-        const comment = await api.editComment(id, { body, ...carried }, bounds);
-        await queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-        return comment;
-      } finally {
-        setSavingCommentEditId(undefined);
-      }
-    },
-    [issueKey, queryClient]
-  );
-  const replySendKey = useMemo(
-    () => threadReplySendKey(sendKey, item.root.id),
-    [item.root.id, sendKey]
-  );
-  // Collapse thread waits for the reply until its deadline, so its answer lands where it was sent;
-  // past it the reader may leave, and the held-send store keeps the reply for the thread's return.
-  const { sending: replySending, sendingNow: replySendingNow } = useSending(replySendKey, {
-    untilDeadline: true,
-  });
-  const retryGuard = useSubmitGuard();
-  const retry = useKeyedWrite({
-    label: (delivery: CommentDeliveryAttempt) =>
-      `Delivery of the comment to ${agentText.part(targetPart(delivery.target))} again, as ${MODE_LABELS[delivery.delivery]}`,
-    onSettled: () => retryGuard.release(),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
-    method: "POST",
-    write: (delivery, bounds) =>
-      api.createCommentDelivery(delivery.comment_id, delivery.target, delivery.delivery, bounds),
-  });
-  const thread: CommentThread = {
-    anchor: item.root.anchor,
-    key: item.root.id,
-    lastReplyAt: item.replies.at(-1)?.created_at,
-    replies: [...item.replies],
-    resolved: item.closed,
-    root: { comment: item.root, kind: "comment" },
-  };
-  const deliveriesFor = (commentId: string): readonly CommentDeliveryAttempt[] =>
-    commentDeliveries(
-      (commentId === item.root.id
-        ? item.root
-        : item.replies.find((reply) => reply.id === commentId)
-      )?.deliveries ?? []
-    );
-  const anchorArtifact =
-    item.root.anchor === null ? undefined : issueArtifacts.get(item.root.anchor.artifact_id);
-  const artifactSlug = anchorArtifact?.slug;
-  const currentExpanded = forceExpanded || expanded;
-  const toggleThread = () => {
-    // A thread whose own reply is out stays open, from Send's own task on, until the send's
-    // deadline (`replySendingNow`'s `untilDeadline`).
-    if (currentExpanded && replySendingNow()) return;
-    if (forceExpanded || (isPhone && !expanded)) {
-      onPhoneThreadToggle?.();
-      return;
-    }
-    setExpanded(!expanded);
-  };
-  // Quote reply on the thread's words goes where a reply to it goes: the composer already
-  // answering it (the docked one), on a phone the thread's own composer, which its Reply opens,
-  // and otherwise the card's reply box, opened. None while a send of the tab's is out, the
-  // card's own reply among them (`replyDisabled`).
-  const quoteReply = (blocks: readonly string[]) => {
-    if (isPhone) {
-      if (onReply(commentReplyTarget(item.root, agentText, issueKey))) {
-        quoteInto(phoneThreadComposerKey(sendKey), blocks);
-      }
-      return;
-    }
-    if (hideReplyComposer) {
-      quoteInto(sendKey, blocks);
-      return;
-    }
-    if (!currentExpanded) setExpanded(true);
-    quoteInto(replySendKey, blocks);
-  };
-  return (
-    <li
-      aria-current={current ? "true" : undefined}
-      className="relative my-2"
-      data-turn={item.id}
-      ref={register}
-    >
-      {item.unread && !hideUnreadMark ? (
-        <div className={CORNER_MARK}>
-          <UnreadMark />
-        </div>
-      ) : null}
-      <ThreadCard
-        actionFailure={actionFailure}
-        artifactSlug={artifactSlug}
-        composerClassName={composerClassName}
-        currentReplyId={currentReplyId}
-        expanded={currentExpanded}
-        hovered={false}
-        hideReplyComposer={hideReplyComposer}
-        isClosed={isClosed}
-        editingCommentId={editingCommentId}
-        savingCommentEditId={savingCommentEditId}
-        onAction={onAction}
-        onEdit={editComment}
-        onEditingChange={onEditingChange}
-        onRetryAction={onRetryAction}
-        onQuoteReply={replyDisabled ? null : quoteReply}
-        onToggle={toggleThread}
-        owner={{ key: issueKey, kind: "issue" }}
-        pendingAction={pendingAction}
-        pulseOrphanBlock={false}
-        // A reply the card keeps while its thread is closed comes back with Expand thread: the
-        // turn's Reply answers through another composer.
-        reopenControl="Expand thread"
-        replyMutationKey={replySendKey}
-        showReference={false}
-        renderDeliveries={(comment) => (
-          <CommentDeliveryList
-            agents={agents}
-            deleted={postDeletion(comment)}
-            deliveries={deliveriesFor(comment.id)}
-            onRetry={(delivery) => retryGuard.guard(() => retry.mutate(delivery))}
-            retrying={retry.isPending}
-          />
-        )}
-        thread={thread}
-        viewerLogin={viewerLogin}
-      />
-      {item.root.anchor === null || anchorArtifact === undefined ? null : (
-        <Link
-          className={`ml-3 text-sm ${linkText}`}
-          to={documentItemPath(anchorArtifact, { id: item.root.id, kind: "comment" })}
-        >
-          View in document
-        </Link>
-      )}
-      <div className="flex justify-end gap-1">
-        {forceExpanded ? null : (
-          <button
-            aria-expanded={currentExpanded}
-            className={`min-h-8 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${linkText}`}
-            disabled={currentExpanded && replySending}
-            onClick={toggleThread}
-            type="button"
-          >
-            {currentExpanded ? "Collapse thread" : "Expand thread"}
-          </button>
-        )}
-        <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "comment" }} />
-        {postDeletion(item.root) === null ? (
-          <ReplyButton
-            disabled={replyDisabled}
-            onClick={() => {
-              if (onReply(commentReplyTarget(item.root, agentText, issueKey)) && !isPhone) {
-                setExpanded(true);
-              }
-            }}
-          />
-        ) : null}
-        <TurnPin onPin={onPin} pinned={pinned} />
-      </div>
-    </li>
-  );
-}
-
-function TargetedMessageTurn({
-  agents,
-  current,
-  currentReplyId,
-  issueKey,
-  item,
-  onQuoteReply,
-  onReply,
-  register,
-  replyDisabled,
-}: {
-  agents: readonly Agent[] | undefined;
-  current: boolean;
-  currentReplyId: string | undefined;
-  issueKey: string;
-  item: Extract<Conversation, { kind: "targeted-message" }>;
-  /** Quote reply on the message's words, in a reply to it; absent while no reply can start. */
-  onQuoteReply: QuoteReply | undefined;
-  onReply: (target: ReplyTarget) => void;
-  register?: DwellRef;
-  replyDisabled: boolean;
-}): ReactNode {
-  const queryClient = useQueryClient();
-  const text = useAgentText();
-  const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(item.root.id, delivery, bounds),
-  });
-  const capabilities = capabilitiesForTarget(item.root.target, agents);
-  const asker = item.root.author;
-
-  return (
-    <TargetedMessageCard
-      answeredBy={item.answer?.author}
-      body={
-        <>
-          <p className={`flex flex-wrap items-center gap-x-2 text-sm ${textSecondaryOnSurface}`}>
-            <AgentName actor={asker} className="font-semibold" inline />
-            <span>
-              <Timestamp at={item.root.created_at} />
-              <EditedMark at={item.root.edited_at} deleted={postDeletion(item.root)} />
-            </span>
-            <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
-            {item.unread ? <UnreadMark /> : null}
-          </p>
-          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
-        </>
-      }
-      canAside={capabilities?.includes("aside") !== false}
-      canBtw={capabilities?.includes("btw") !== false}
-      canSteer={capabilities?.includes("steer") !== false}
-      current={current}
-      deleted={postDeletion(item.root)}
-      deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName)}
-      header={<Avatar actor={asker} />}
-      onReply={() => onReply(replyTargetFor(item.root, item, issueKey))}
-      onRetry={retry.mutate}
-      register={register}
-      replyDisabled={replyDisabled}
-      retrying={retry.isPending}
-      targetName={targetName}
-      thread={
-        <Thread
-          agents={agents}
-          currentReplyId={currentReplyId}
-          issueKey={issueKey}
-          onQuoteReply={onQuoteReply}
-          onReply={onReply}
-          replyDisabled={replyDisabled}
-          root={item}
-        />
-      }
-      turnID={item.id}
-    />
-  );
-}
-
 /**
  * The issue's Conversation. Its groups, in this order (the layout rule of
- * `packages/dispatch/web/src/AGENTS.md`, dispatch://INFRA-5200):
+ * `packages/dispatch/web/src/AGENTS.md`):
  *
  * 1. Composer: the docked `MentionComposer`. From `sm` up it sticks to the top of the column;
  *    below `sm` it is fixed at the foot of the screen, in the foot's page layer
@@ -1108,7 +117,9 @@ function TargetedMessageTurn({
  *    the screen, so it never covers the card it points at; at a narrow width it stands at the
  *    right edge of the content column, above the composer and the status corner.
  * 4. Turn list: the cards, newest first, one per line at every width; each card lays out its own
- *    groups, and a long word wraps inside its card.
+ *    groups, and a long word wraps inside its card. A line above it says each read that failed;
+ *    the cards are drawn a few at a time, and a line under it says older comments are on their
+ *    way while pages of them are out, or how many could not be read.
  * 5. Phone thread: below the phone breakpoint, an opened thread is a full-screen view over the
  *    list with its own composer at the foot; the list stays mounted under it, inert, and Back
  *    returns to it as it was.
@@ -1137,11 +148,9 @@ export function ConversationTab({
   // Comments whose card's own reply the store holds, out or refused.
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
-  // The four reads the list is built from, each the issue's whole set: a conversation is listed
-  // however old it is, which no window of the event log could promise.
-  // The comments are the read the margin already holds for this issue, under the key it owns
-  // (`features/margin/useMarginItems.ts`): the same request, shared rather than fetched and
-  // stored a second time. The asks are not: this tab draws each ask's thread and asks the list
+  // The four reads the list is built from, each the issue's whole set once it has answered: a
+  // conversation is listed however old it is, which no window of the event log could promise.
+  // The asks are a read of this tab's own: this tab draws each ask's thread and asks the list
   // for it, where the margin and a document's decision blocks render the ask alone and read
   // `["asks", issueKey]` without one. Hence a key of its own - beneath that prefix, so every
   // `invalidateQueries({ queryKey: ["asks", key] })` already written reaches this read too.
@@ -1149,10 +158,21 @@ export function ConversationTab({
     queryKey: ["asks", issueKey, "thread"],
     queryFn: () => api.listIssueAskThreads(issueKey, "all"),
   });
-  const comments = useQuery({
-    queryKey: ["comments", issueKey],
-    queryFn: () => api.listComments(issueKey),
-  });
+  // The comments come a page of threads at a time, the newest activity first, and the tab walks
+  // every page itself (below), drawing what has come while the rest is out: the largest issue
+  // holds over a thousand threads, and one read of them all, drawn at once, would hold the page
+  // for seconds.
+  // The route answers no comment on an ask: the asks read carries those, in each ask's thread.
+  const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
+  const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
+  // The next page while one follows, the last read of one did not fail, and no read of the pages
+  // is out: a refetch of the pages (an event's, a write's) is let finish rather than cancelled
+  // by the next page's read, which would start over from the page it stands on.
+  useEffect(() => {
+    if (hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage();
+  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError]);
+  const frontier = activityFrontier(comments.data, isFetchNextPageError);
+  const commentRows = useCommentRows(comments.data);
   const messages = useQuery({
     queryKey: ["issue-messages", issueKey],
     queryFn: () => api.listIssueMessages(issueKey),
@@ -1162,6 +182,19 @@ export function ConversationTab({
     queryKey: ["handoffs", issueKey],
     queryFn: () => api.listHandoffs(issueKey),
   });
+  // The list is on the page once each of the four reads has answered its first time, the comments
+  // with their first page; until then `loading` hides it and withholds
+  // `latestItemSeq`, so the two cannot drift apart. A read that failed hides nothing: the list
+  // draws what the others returned and says which failed, so the first placement is spent on
+  // the newest card of what is drawn. The number is the newest activity's own millisecond, since
+  // the list is ordered by activity. Passed while a read is still pending, the hook's first
+  // placement would find no card and scroll to the top, and a read answering last without
+  // changing the newest time would leave the reader there. A read counts once it has
+  // answered, with its data or its failure (TanStack's `isFetched`), whatever it does after:
+  // TanStack puts a failed read that holds no answer back to `pending` while it is fetched again
+  // (a window focus, a Retry), and a list taken down for that would come back with the reader at
+  // the top of the page and nothing to place them at the newest card (`e2e/phone-landing.e2e.ts`).
+  const loading = ![asks, comments, messages, handoffs].every((read) => read.isFetched);
   const issueState = stateForIssue(state, issueKey);
   const lastReadSeq = issueState.last_read_seq;
   // The watermark as a moment: the first event the reader has not read. One row - the list is
@@ -1181,19 +214,23 @@ export function ConversationTab({
     () =>
       buildConversations({
         asks: asks.data ?? [],
-        comments: comments.data ?? [],
+        comments: commentRows,
         messages: messages.data ?? [],
         handoffs: handoffs.data ?? [],
-        unreadFrom,
       }),
-    [asks.data, comments.data, handoffs.data, messages.data, unreadFrom]
+    [asks.data, commentRows, handoffs.data, messages.data]
   );
   // The messages and comments the issue's reads hold, whatever the filter shows of them: a draft
   // a composer keeps for one goes back by its Reply, and one kept for a reply the reads no longer
-  // hold is drawn itself (`ListedReplies`).
+  // hold is drawn itself (`ListedReplies`). Only once the messages and every page of the comments
+  // have answered: until then a reply the reads do not hold yet may be one they will, and a host
+  // that lists nothing lists every reply as standing (`MentionComposer`'s `listed`).
   const listed = useMemo(
-    () => listedReplies(messages.data ?? [], comments.data ?? []),
-    [comments.data, messages.data]
+    () =>
+      messages.data === undefined || comments.data === undefined || hasNextPage
+        ? undefined
+        : listedReplies(messages.data, commentRows),
+    [commentRows, comments.data, hasNextPage, messages.data]
   );
   const [filter, setFilter] = useState<ConversationFilter>("all");
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
@@ -1233,12 +270,31 @@ export function ConversationTab({
     () =>
       focusConversation(focusItemId, {
         asks: asks.data ?? [],
-        comments: comments.data ?? [],
+        comments: commentRows,
         messages: messages.data ?? [],
         handoffs: handoffs.data ?? [],
       }),
-    [asks.data, comments.data, focusItemId, handoffs.data, messages.data]
+    [asks.data, commentRows, focusItemId, handoffs.data, messages.data]
   );
+  // A refreshed comments page can narrow the frontier after older cards were already revealed.
+  // Keep those cards eligible across every conversation kind; the reader's filter still applies.
+  const revealed = useRef<{ issueKey: string; ids: ReadonlySet<string> } | undefined>(undefined);
+  const reached = useMemo(
+    () =>
+      frontier === undefined
+        ? conversations
+        : conversations.filter(
+            (conversation) =>
+              (revealed.current?.issueKey === issueKey &&
+                revealed.current.ids.has(conversation.id)) ||
+              compareTimestamps(conversation.at, frontier) >= 0
+          ),
+    [conversations, frontier, issueKey]
+  );
+  useEffect(() => {
+    if (loading) return;
+    revealed.current = { issueKey, ids: new Set(reached.map((conversation) => conversation.id)) };
+  }, [issueKey, loading, reached]);
   const shown = useMemo(
     () =>
       // One pass over the list in the order `buildConversations` gave it, newest activity first:
@@ -1246,7 +302,7 @@ export function ConversationTab({
       // its thread open inline or full-screen, the phone thread composer holding a reply to it,
       // or its card's own reply held, out or refused, for its thread to show again - and keeps
       // its place in that order rather than falling in behind the conversations the filter took.
-      conversations.filter(
+      reached.filter(
         (conversation) =>
           matchesFilter(conversation, filter) ||
           (conversation.kind === "comment" &&
@@ -1254,20 +310,25 @@ export function ConversationTab({
               phone.holds(conversation.root.id) ||
               heldCardReplies.some((held) => held.request.replyTo?.id === conversation.root.id)))
       ),
-    [conversations, filter, heldCardReplies, openThreads, phone.holds]
+    [filter, heldCardReplies, openThreads, phone.holds, reached]
   );
+  // The card a link names (`focus`) once the list has drawn it (`DrawnTurns`), which a card far
+  // down the list is some steps after it is shown. What reads the list as a whole - the unread
+  // count, the jump, a landing's filter - reads `shown`; what needs a card on the page waits for
+  // this.
+  const [drawnFocus, setDrawnFocus] = useState<string>();
   // Counted over the list as shown, which is the list the pill acts on: it jumps to the first
   // card on the page, so a count taken over the whole set would name unread conversations the
   // filter is hiding and land on a card carrying no `New` mark.
-  const unreadCount = shown.filter((conversation) => conversation.unread).length;
+  const unreadCount = shown.filter((conversation) => isUnread(conversation.at, unreadFrom)).length;
   // A landing overrides the filter: arriving at a conversation the current bucket hides resets
   // it to All, so a link never fails to land.
   useEffect(() => {
     if (focus === undefined || filter === "all") return;
     if (shown.some((conversation) => conversation.id === focus.id)) return;
-    if (!conversations.some((conversation) => conversation.id === focus.id)) return;
+    if (!reached.some((conversation) => conversation.id === focus.id)) return;
     setFilter("all");
-  }, [conversations, filter, focus, shown]);
+  }, [filter, focus, reached, shown]);
   const phoneThread = useMemo(
     () =>
       phone.id === undefined
@@ -1309,12 +370,11 @@ export function ConversationTab({
     return reply.id === target.id;
   };
   // Quote reply on a message's words: the docked composer answers the message, and the words go
-  // at the end of what it holds (`threads/quote-reply.ts`). None while a send of the tab's is out.
-  const quoteMessage: QuoteReply | undefined = composerSending
-    ? undefined
-    : (target, blocks) => {
-        if (beginReply(target)) quoteInto(sendKey, blocks);
-      };
+  // at the end of what it holds (`threads/quote-reply.ts`). None while a send of the tab's is out:
+  // the cards offer it only while none is (`ConversationTurn`'s `composerSending`).
+  const quoteMessage: QuoteReply = (target, blocks) => {
+    if (beginReply(target)) quoteInto(sendKey, blocks);
+  };
   // The thread composer shows in the thread its reply answers, unless the reader's Cancel reply
   // put it away there (`parked`).
   const phoneReplyTargetsThread =
@@ -1330,7 +390,7 @@ export function ConversationTab({
   // carried there (`usePhoneThread`'s `cancelReply`), and Use it here would write over it.
   let parkedNotice: ReactNode;
   if (phone.parked !== undefined && phone.replyTo !== null) {
-    const parkedFor = listed.get(phone.replyTo.id);
+    const parkedFor = listed === undefined ? "standing" : listed.get(phone.replyTo.id);
     parkedNotice =
       parkedFor === "standing" ? (
         <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
@@ -1351,19 +411,36 @@ export function ConversationTab({
         />
       );
   }
-  // The list is on the page only once all four reads answer: `loading` and `failed` both hide it
-  // (the early returns below) and withhold `latestItemSeq`, so the two cannot drift apart. The
-  // number is the newest activity's own millisecond, since the list is ordered by activity.
-  // Passed while a read is still pending, the hook's first placement would find no card and
-  // scroll to the top, and a read answering last without changing the newest time would leave
-  // the reader there (INFRA-303).
-  const loading = asks.isPending || comments.isPending || messages.isPending || handoffs.isPending;
-  const failed = asks.isError || comments.isError || messages.isError || handoffs.isError;
-  const newestShown = loading || failed ? undefined : shown.at(0);
+  const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
-  // The list of turns, held in state so the hook watches the node the list has now: the list is
-  // unmounted while the reads are out or failed.
+  // Each read that failed, as the list says so: a first read that failed, or a read again of it
+  // (an event's) - which leaves what it returned before on the list. A page of older comments
+  // that failed is said under the list instead, where its threads would be. A failed read that is
+  // fetched again is `pending` while it is out, so its line goes until it answers.
+  const failures = [
+    comments.isError && !isFetchNextPageError ? "Could not load the comments." : undefined,
+    asks.isError ? "Could not load the questions." : undefined,
+    messages.isError ? "Could not load the messages." : undefined,
+    handoffs.isError ? "Could not load the handoffs." : undefined,
+  ].filter((failure) => failure !== undefined);
+  const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
+  // The list of turns, held in state so the hooks watch the node the list has now: the list is
+  // unmounted while the reads are out.
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);
+  // The box that carries the turns, read at each use as the follow hook reads its own
+  // (`theBoxThatCarriesThem`): a reading column carries them only once they overflow it
+  // (`whatScrolls`), so a card growing in a read of its own can hand them from the window to it.
+  const turnScroller = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        return turnList === null ? null : whatScrolls(turnList);
+      },
+    }),
+    [turnList]
+  );
+  // Which cards have come near the screen: a card far from it holds the reads of the references
+  // it draws until it does (`near-cards.tsx`).
+  const nearCards = useNearCards(turnList);
   const follow = useFollowLatest({
     enabled: visible,
     latestItemSeq,
@@ -1371,19 +448,17 @@ export function ConversationTab({
     onFirstPlacement,
     ownSendCount,
   });
-  const { agents: listedAgents, current: agentsCurrent } = useAgents(visible);
-  // Delivery capabilities come only from a current list: one that is refilling or unreachable
-  // leaves every mode unknown, never "not supported".
-  const agents = agentsCurrent ? listedAgents : undefined;
+  // One store for the tab's life, which the context below hands down unchanged: a change of the
+  // agent list (`TabAgents`, which reads it) or the boundary tells the components that read it,
+  // and draws neither the tab nor any card (`tab-values.ts`).
+  const tabValues = useTabValuesStore(unreadFrom);
   const scrolledToFocus = useRef<string | undefined>(undefined);
   // `Jump to latest` is a float of the foot's top layer (`hooks/useFootInset.ts` lists the foot's
   // layers and the elements in each) while it shows, which is only once the reads have loaded and
   // while no part of the newest card is in the visible band: a reader who sees the card the pill
-  // carries them to has nothing to jump to, and the pill would cover that card
-  // (dispatch://INFRA-5200).
+  // carries them to has nothing to jump to, and the pill would cover that card.
   const jumpShown =
     !loading &&
-    !failed &&
     visible &&
     phoneThread === undefined &&
     !follow.atTop &&
@@ -1396,11 +471,13 @@ export function ConversationTab({
     if (!visible || focus === undefined || scrolledToFocus.current === focus.id) {
       return;
     }
-    // Nothing to anchor on until the card the link names is on the page; the landing effect
-    // resets the filter for one the current bucket hides, and `shown` brings this effect back.
-    // `shown` also changes whenever a thread opens (`openThreads` is one of its inputs), which
-    // is when a named reply's own row mounts.
-    if (!shown.some((conversation) => conversation.id === focus.id)) {
+    // Nothing to anchor on until the card the link names is on the page: drawn, which a card far
+    // down the list is some steps after it is shown (`drawnFocus`), and still shown, which the
+    // list says of a card that has left it a commit after it left. The landing effect resets the
+    // filter for one the current bucket hides, and the card's draw brings this effect back.
+    // `shown` also changes whenever a thread opens (`openThreads` is one of its inputs), which is
+    // when a named reply's own row mounts.
+    if (drawnFocus !== focus.id || !shown.some((conversation) => conversation.id === focus.id)) {
       return;
     }
     // The reply the link names is the anchor when it names one; a card with no reply named, or
@@ -1420,7 +497,7 @@ export function ConversationTab({
         scrolledToFocus.current = focus.id;
       }
     }
-  }, [focus, shown, visible]);
+  }, [drawnFocus, focus, shown, visible]);
 
   // A link to a comment (`/issues/<key>/comments/<id>`, from a Replies row, the Inbox, search or
   // a copied reference) opens that comment's thread as it lands, so its replies are on screen:
@@ -1429,6 +506,7 @@ export function ConversationTab({
   const openedFocusThread = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!visible || focus === undefined || openedFocusThread.current === focus.id) return;
+    if (drawnFocus !== focus.id) return;
     const root = shown.find(
       (item): item is Extract<Conversation, { kind: "comment" }> =>
         item.kind === "comment" && item.id === focus.id
@@ -1437,7 +515,7 @@ export function ConversationTab({
     openedFocusThread.current = focus.id;
     if (isPhoneViewport) phone.open(root.root.id);
     else setThreadOpen(root.root.id, true);
-  }, [focus, isPhoneViewport, phone.open, setThreadOpen, shown, visible]);
+  }, [drawnFocus, focus, isPhoneViewport, phone.open, setThreadOpen, shown, visible]);
 
   // The issue's read mark, and the only writer of it: the newest conversation three-quarters on
   // screen for a second reads the issue through its head. A single watermark cannot say "I read
@@ -1504,330 +582,305 @@ export function ConversationTab({
       op: isPinnedConversation(dismissed, id) ? "unpin" : "pin",
     }));
 
-  if (loading) {
-    return <p className={textMutedOnCanvas}>Loading conversation…</p>;
-  }
-  if (failed) {
-    return <p className={dangerText}>Could not load the conversation.</p>;
-  }
+  // The cards' controls, as this render defines them, which the one object every card holds
+  // (`actions`) calls through: set in a layout effect, so a press after any commit reaches the
+  // closures of that commit.
+  const latestActions: ConversationActions = {
+    commentAction: (id, kind) => commentActions.mutateItem({ id, kind }),
+    openPhoneThread: phone.open,
+    phoneReply: phone.beginReply,
+    pin: pinConversation,
+    quote: quoteMessage,
+    reply: beginReply,
+    retryCommentAction: commentActions.retryItem,
+    setEditing,
+    setThreadOpen,
+  };
+  const actionsNow = useRef(latestActions);
+  useLayoutEffect(() => {
+    actionsNow.current = latestActions;
+  });
+  const actions = useMemo(
+    (): ConversationActions => ({
+      commentAction: (id, kind) => actionsNow.current.commentAction(id, kind),
+      openPhoneThread: (rootId) => actionsNow.current.openPhoneThread(rootId),
+      phoneReply: (target) => actionsNow.current.phoneReply(target),
+      pin: (id) => actionsNow.current.pin(id),
+      quote: (target, blocks) => actionsNow.current.quote(target, blocks),
+      reply: (target) => actionsNow.current.reply(target),
+      retryCommentAction: () => actionsNow.current.retryCommentAction(),
+      setEditing: (rootId, id) => actionsNow.current.setEditing(rootId, id),
+      setThreadOpen: (rootId, open) => actionsNow.current.setThreadOpen(rootId, open),
+    }),
+    []
+  );
+  const viewerLogin = viewer.data?.login ?? "";
+  const shared = useMemo(
+    (): TurnShared => ({
+      actions,
+      composerSending,
+      isClosed,
+      issueArtifacts,
+      viewerLogin,
+    }),
+    [actions, composerSending, isClosed, issueArtifacts, viewerLogin]
+  );
+  // Each card's props, as this render defines them (`DrawnTurns`).
+  const turnProps = (item: Conversation): ConversationTurnProps => {
+    const current = item.id === focus?.id;
+    const comment = item.kind === "comment" ? item : undefined;
+    return {
+      actionFailure:
+        comment !== undefined && commentActions.actionFailure?.id === comment.root.id
+          ? commentActions.actionFailure
+          : undefined,
+      asksUpdatedAt: item.kind === "ask" ? asks.dataUpdatedAt : 0,
+      current,
+      currentReplyId: current ? focus?.replyId : undefined,
+      editingCommentId: comment === undefined ? undefined : editingIn.get(comment.root.id),
+      expanded: comment !== undefined && openThreads.has(comment.root.id),
+      hideReplyComposer:
+        comment !== undefined &&
+        replyTo?.parentKind === "comment" &&
+        replyTo.id === comment.root.id,
+      isPhoneViewport,
+      issueKey,
+      item,
+      pendingAction: comment !== undefined && commentActions.pendingActionIds.has(comment.root.id),
+      pinned: isPinnedConversation(issueState.dismissed ?? [], item.id),
+      // A thread covering the list hides its copy of the newest card, so that copy gives up the
+      // mark's ref while one is open; the thread's own card carries it below.
+      register: item.id === newestId && phoneThread === undefined ? registerNewest : undefined,
+      sendKey,
+      shared,
+    };
+  };
 
-  // The reader's card keeps its viewport position across live updates - a reply arriving while
-  // they browse, a pin reflow, the failed-operations banner, a card moving bucket - except while
-  // they follow the newest conversation, where an arrival simply appears in place.
+  // The reader's card, including a visible focused control inside it, keeps its viewport position
+  // across live updates and children's asynchronous reads. Own anchoring uses that reading point
+  // rather than the browser's choice of a node near the top. Following the newest conversation,
+  // a hidden tab or a covering phone thread disables it and gives native anchoring back.
   return (
-    <ViewportAnchor
-      as="section"
-      className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
-      enabled={() => !follow.pinnedToTop()}
-      item="data-turn"
-      label="Conversation"
-    >
-      {/* Mounted, and hidden, while a phone thread covers it: its draft, a send it has out, that
-          send's refusal and its reply are all still there on Back. A closed issue takes comments
-          and message replies, so it shows and sends there as on an open one (`closed` hides only
-          the kinds a closed issue refuses). `contents`, so the composer's own box stays the one
-          that sticks. The thread composer's Cancel reply puts its draft here (`intake`). */}
-      <div className="contents" hidden={phoneThread !== undefined}>
-        <MentionComposer
-          box="conversation-composer"
-          closed={isClosed}
-          docked
-          intake={phone.dockedIntake}
-          listed={listed}
-          mutationKey={sendKey}
-          notice={parkedNotice}
-          onCancelReply={() => setReplyTo(null)}
-          onClose={() => setReplyTo(null)}
-          onSent={() => {
-            setReplyTo(null);
-            setOwnSendCount((count) => count + 1);
-          }}
-          owner={{ issueKey, kind: "issue" }}
-          replyParent={replyParentOf(replyTo, comments.data ?? [], messages.data ?? [])}
-          replyTo={replyTo}
-        />
-      </div>
-      {/* All / Open / Closed, the one control over the list. It starts on All every visit: a
-          reader who filtered yesterday still meets the whole conversation today. */}
-      <div className="flex items-center justify-end">
-        <fieldset
-          aria-label="Conversations"
-          className={`flex rounded-md border ${secondaryButtonBorder}`}
+    <TabValuesContext.Provider value={tabValues}>
+      <TabAgents store={tabValues} visible={visible} />
+      {loading ? (
+        <p className={textMutedOnCanvas}>Loading conversation…</p>
+      ) : (
+        <ViewportAnchor
+          as="section"
+          className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
+          enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
+          item="data-turn"
+          label="Conversation"
+          ownsScrollAnchoring="document"
+          scroller={turnScroller}
         >
-          {FILTERS.map(({ label, value }) => (
+          {/* Mounted, and hidden, while a phone thread covers it: its draft, a send it has out, that
+            send's refusal and its reply are all still there on Back. A closed issue takes comments
+            and message replies, so it shows and sends there as on an open one (`closed` hides only
+            the kinds a closed issue refuses). `contents`, so the composer's own box stays the one
+            that sticks. The thread composer's Cancel reply puts its draft here (`intake`). */}
+          <div className="contents" hidden={phoneThread !== undefined}>
+            <MentionComposer
+              box="conversation-composer"
+              closed={isClosed}
+              docked
+              intake={phone.dockedIntake}
+              listed={listed}
+              mutationKey={sendKey}
+              notice={parkedNotice}
+              onCancelReply={() => setReplyTo(null)}
+              onClose={() => setReplyTo(null)}
+              onSent={() => {
+                setReplyTo(null);
+                setOwnSendCount((count) => count + 1);
+              }}
+              owner={{ issueKey, kind: "issue" }}
+              replyParent={replyParentOf(replyTo, commentRows, messages.data ?? [])}
+              replyTo={replyTo}
+            />
+          </div>
+          {/* All / Open / Closed, the one control over the list. It starts on All every visit: a
+            reader who filtered yesterday still meets the whole conversation today. */}
+          <div className="flex items-center justify-end">
+            <fieldset
+              aria-label="Conversations"
+              className={`flex rounded-md border ${secondaryButtonBorder}`}
+            >
+              {FILTERS.map(({ label, value }) => (
+                <button
+                  aria-pressed={filter === value}
+                  className={`min-h-11 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
+                    filter === value
+                      ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}`
+                      : textSecondaryOnCanvas
+                  }`}
+                  key={value}
+                  onClick={() => setFilter(value)}
+                  type="button"
+                >
+                  {label}
+                </button>
+              ))}
+            </fieldset>
+          </div>
+          {/* The pill floats at an edge the docked composer leaves free, so it covers none of the
+            composer's controls; below `sm` that edge is the right edge of the content column
+            itself rather than a margin outside it, which is why a card under the pill is covered
+            at all. The pill is a float of the foot's top layer (`web/src/hooks/useFootInset.ts`
+            lists the foot's layers and the elements in each): it stands 1rem above the status
+            layer's property, which the hook chooses so the pill lies over no foot element and
+            stays on the screen, however a refusal's row grows a composer, and never lower than its
+            floor (`--foot-floor`, which its classes set per breakpoint). The list scrolls behind the
+            pill as it scrolls behind any floating control, so a card crossing that foot band passes
+            under it: while the card is there the pill covers its Reply and Pin. That cover lasts no
+            longer than the passage - scrolling the card on clears it, and so does the pill's own
+            tap, which jumps to the latest and takes the pill off the screen. The newest card is
+            never one of them: the pill is gone while any part of that card is in the visible band
+            (`newestCardOnScreen`), because a reader who can see the card the pill carries them to
+            has nothing to jump to, and a pill over it would cover the one card whose Accept and
+            Reject, or whose Reply and Pin, the reader is looking at - however tall the card is.
+            A thread opened full-screen covers the Conversation the pill acts on, and its own
+            composer sits at the foot, so the pill waits for Back. */}
+          {jumpShown ? (
             <button
-              aria-pressed={filter === value}
-              className={`min-h-11 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
-                filter === value
-                  ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}`
-                  : textSecondaryOnCanvas
-              }`}
-              key={value}
-              onClick={() => setFilter(value)}
+              className={`fixed right-6 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
+              data-testid="jump-to-latest"
+              onClick={follow.jumpToLatest}
+              ref={jumpRef}
               type="button"
             >
-              {label}
+              Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
             </button>
+          ) : null}
+          {/* Each read that failed, said above the cards the other reads returned. */}
+          {failures.map((failure) => (
+            <p className={`text-sm ${dangerText}`} key={failure} role="alert">
+              {failure}
+            </p>
           ))}
-        </fieldset>
-      </div>
-      {/* The pill floats at an edge the docked composer leaves free, so it covers none of the
-          composer's controls; below `sm` that edge is the right edge of the content column
-          itself rather than a margin outside it, which is why a card under the pill is covered
-          at all. The pill is a float of the foot's top layer (`web/src/hooks/useFootInset.ts`
-          lists the foot's layers and the elements in each): it stands 1rem above the status
-          layer's property, which the hook chooses so the pill lies over no foot element and
-          stays on the screen, however a refusal's row grows a composer, and never lower than its
-          floor (`--foot-floor`, which its classes set per breakpoint). The list scrolls behind the
-          pill as it scrolls behind any floating control, so a card crossing that foot band passes
-          under it: while the card is there the pill covers its Reply and Pin. That cover lasts no
-          longer than the passage - scrolling the card on clears it, and so does the pill's own
-          tap, which jumps to the latest and takes the pill off the screen. The newest card is
-          never one of them: the pill is gone while any part of that card is in the visible band
-          (`newestCardOnScreen`), because a reader who can see the card the pill carries them to
-          has nothing to jump to, and a pill over it would cover the one card whose Accept and
-          Reject, or whose Reply and Pin, the reader is looking at - however tall the card is
-          (dispatch://INFRA-5200). A thread opened
-          full-screen covers the Conversation the pill acts on, and its own composer sits at the
-          foot, so the pill waits for Back. */}
-      {jumpShown ? (
-        <button
-          className={`fixed right-6 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
-          data-testid="jump-to-latest"
-          onClick={follow.jumpToLatest}
-          ref={jumpRef}
-          type="button"
-        >
-          Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
-        </button>
-      ) : null}
-      <ol
-        // The hook watches this list's newest card for the pill (`use-follow-latest.ts`).
-        ref={setTurnList}
-        aria-hidden={phoneThread === undefined ? undefined : true}
-        aria-label="Conversation turns"
-        className="flex flex-col gap-1"
-        inert={phoneThread === undefined ? undefined : true}
-      >
-        {shown.map((item) => {
-          const current = item.id === focus?.id;
-          const currentReplyId = current ? focus?.replyId : undefined;
-          const pinned = isPinnedConversation(issueState.dismissed ?? [], item.id);
-          // A thread covering the list hides its copy of the newest card, so that copy gives
-          // up the mark's ref while one is open; the thread's own card carries it below.
-          const register =
-            item.id === newestId && phoneThread === undefined ? registerNewest : undefined;
-
-          if (item.kind === "targeted-message") {
-            return (
-              <TargetedMessageTurn
-                agents={agents}
-                current={current}
-                currentReplyId={currentReplyId}
-                issueKey={issueKey}
-                item={item}
-                key={item.id}
-                onQuoteReply={quoteMessage}
-                onReply={beginReply}
-                register={register}
-                replyDisabled={composerSending}
-              />
-            );
-          }
-          if (item.kind === "message") {
-            return (
-              <MessageTurn
-                agents={agents}
-                issueKey={issueKey}
-                current={current}
-                currentReplyId={currentReplyId}
-                item={item}
-                key={item.id}
-                onPin={() => pinConversation(item.id)}
-                onQuoteReply={quoteMessage}
-                onReply={beginReply}
-                pinned={pinned}
-                register={register}
-                replyDisabled={composerSending}
-              />
-            );
-          }
-          if (item.kind === "handoff") {
-            return (
-              <HandoffTurn
-                current={current}
-                item={item}
-                key={item.id}
-                onPin={() => pinConversation(item.id)}
-                pinned={pinned}
-                register={register}
-              />
-            );
-          }
-          if (item.kind === "comment") {
-            return (
-              <CommentTurn
-                actionFailure={
-                  commentActions.actionFailure?.id === item.root.id
-                    ? commentActions.actionFailure
-                    : undefined
-                }
-                hideReplyComposer={replyTo?.parentKind === "comment" && replyTo.id === item.root.id}
-                agents={agents}
-                issueArtifacts={issueArtifacts}
-                isPhone={isPhoneViewport}
-                onPhoneThreadToggle={() => phone.open(item.root.id)}
-                onAction={(id, kind) => commentActions.mutateItem({ id, kind })}
-                current={current}
-                currentReplyId={currentReplyId}
-                editingCommentId={editingIn.get(item.root.id)}
-                expanded={openThreads.has(item.root.id)}
-                onEditingChange={(id) => setEditing(item.root.id, id)}
-                onRetryAction={commentActions.retryItem}
-                pendingAction={commentActions.pendingActionIds.has(item.root.id)}
-                isClosed={isClosed}
-                issueKey={issueKey}
-                item={item}
-                key={item.id}
-                onPin={() => pinConversation(item.id)}
-                onReply={isPhoneViewport ? phone.beginReply : beginReply}
-                pinned={pinned}
-                register={register}
-                replyDisabled={composerSending}
-                sendKey={sendKey}
-                setExpanded={(open) => setThreadOpen(item.root.id, open)}
-                viewerLogin={viewer.data?.login ?? ""}
-              />
-            );
-          }
-          return (
-            <li
-              aria-current={current ? "true" : undefined}
-              className="my-2 flex gap-3"
-              data-turn={item.id}
-              key={item.id}
-              ref={register}
+          <ol
+            // The hooks watch this list's newest card for the pill (`use-follow-latest.ts`) and each
+            // card's nearness to the screen (`near-cards.tsx`).
+            ref={setTurnList}
+            aria-hidden={phoneThread === undefined ? undefined : true}
+            aria-label="Conversation turns"
+            className="flex flex-col gap-1"
+            inert={phoneThread === undefined ? undefined : true}
+          >
+            <DrawnTurns
+              cards={nearCards}
+              focusId={focus?.id}
+              onFocusDrawn={setDrawnFocus}
+              resetKey={`${issueKey} ${filter}`}
+              shown={shown}
+              turnProps={turnProps}
+            />
+          </ol>
+          {/* The older comment threads: said to be on their way while pages of them are out, and
+            how many could not be read where a page of them failed. */}
+          {isFetchNextPageError ? (
+            <p className={`text-sm ${dangerText}`} role="alert">
+              Could not load {olderLeft} older comment {olderLeft === 1 ? "thread" : "threads"}.
+            </p>
+          ) : hasNextPage ? (
+            <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+              Loading older comments…
+            </p>
+          ) : null}
+          {/* The thread view stays mounted, hidden, while its reply composer holds a reply: Back, or
+            another comment's thread, leaves that composer - its draft, a send it has out and the
+            send's refusal - where reopening the comment's thread finds it. Its Cancel reply is the
+            reader's own move to the issue's address, so the draft goes to the docked composer
+            (`cancelReply`), or, while that one holds a draft of its own, stays put away here for
+            the comment's Reply; a send that landed, or a Discard, leaves nothing to carry
+            (`endReply`). */}
+          {phoneThread === undefined && phone.replyTo === null ? null : (
+            <section
+              aria-label="Thread"
+              aria-modal="true"
+              className={`fixed inset-0 z-20 flex flex-col ${card}`}
+              hidden={phoneThread === undefined}
+              ref={phoneThreadDialog.containerRef}
+              role="dialog"
             >
-              <div className="min-w-0 flex-1">
-                {/* The wrapper takes the card's own top margin, which an urgent ask carries for
-                    its notch, so the corner mark sits on the card's edge either way. */}
-                <div className="relative">
-                  {item.unread ? (
-                    <div className={CORNER_MARK}>
-                      <UnreadMark />
-                    </div>
-                  ) : null}
-                  {/* The margin shows this same open ask beside the document, so a full
-                      two-row composer here is the question, its options and its answer
-                      controls twice on one screen. The list is the record: it carries the
-                      compact density, whose options answer in one click and whose note field
-                      stays behind its own disclosure. The row's own thread seeds the card, so a
-                      page of asks makes no per-ask thread request. */}
-                  <AskCard
-                    ask={item.ask}
-                    currentReplyId={currentReplyId}
-                    initialThread={{ ask: item.ask, ...item.ask.thread }}
-                    initialThreadUpdatedAt={asks.dataUpdatedAt}
-                    markRead
-                    thread="collapsed"
-                    variant="compact"
+              <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
+                <button
+                  className={`min-h-11 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${textPrimaryOnSurface}`}
+                  disabled={phone.cardReplySending}
+                  onClick={phone.leave}
+                  type="button"
+                >
+                  Back
+                </button>
+              </header>
+              {phoneThread === undefined ? null : (
+                <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32">
+                  <CommentTurn
+                    actionFailure={
+                      commentActions.actionFailure?.id === phoneThread.root.id
+                        ? commentActions.actionFailure
+                        : undefined
+                    }
+                    issueArtifacts={issueArtifacts}
+                    composerClassName={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                    current={phoneThread.id === focus?.id}
+                    currentReplyId={phoneThread.id === focus?.id ? focus?.replyId : undefined}
+                    viewerLogin={viewerLogin}
+                    editingCommentId={editingIn.get(phoneThread.root.id)}
+                    expanded={openThreads.has(phoneThread.root.id)}
+                    forceExpanded
+                    hideReplyComposer={phoneReplyTargetsThread}
+                    hideUnreadMark
+                    isClosed={isClosed}
+                    issueKey={issueKey}
+                    item={phoneThread}
+                    isPhone
+                    key={phoneThread.id}
+                    onAction={(id, kind) => commentActions.mutateItem({ id, kind })}
+                    onEditingChange={(id) => setEditing(phoneThread.root.id, id)}
+                    onPhoneThreadToggle={phone.leave}
+                    onRetryAction={commentActions.retryItem}
+                    pendingAction={commentActions.pendingActionIds.has(phoneThread.root.id)}
+                    onPin={() => pinConversation(phoneThread.id)}
+                    onReply={phone.beginReply}
+                    pinned={isPinnedConversation(issueState.dismissed ?? [], phoneThread.id)}
+                    register={phoneThreadIsNewest ? registerNewest : undefined}
+                    replyDisabled={composerSending}
+                    sendKey={sendKey}
+                    setExpanded={(open) => setThreadOpen(phoneThread.root.id, open)}
+                  />
+                </ol>
+              )}
+              {phone.replyTo === null ? null : (
+                <div hidden={!phoneReplyTargetsThread}>
+                  <MentionComposer
+                    box="phone-thread-composer"
+                    closed={isClosed}
+                    frame={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                    intake={phone.threadIntake}
+                    listed={listed}
+                    mutationKey={phone.composerKey}
+                    onCancelReply={phone.cancelReply}
+                    onClose={phone.endReply}
+                    onSent={() => {
+                      phone.endReply();
+                      setOwnSendCount((count) => count + 1);
+                    }}
+                    owner={{ issueKey, kind: "issue" }}
+                    replyParent={replyParentOf(phone.replyTo, commentRows, messages.data ?? [])}
+                    replyTo={phone.replyTo}
                   />
                 </div>
-              </div>
-              <TurnPin onPin={() => pinConversation(item.id)} pinned={pinned} />
-            </li>
-          );
-        })}
-      </ol>
-      {/* The thread view stays mounted, hidden, while its reply composer holds a reply: Back, or
-          another comment's thread, leaves that composer - its draft, a send it has out and the
-          send's refusal - where reopening the comment's thread finds it. Its Cancel reply is the
-          reader's own move to the issue's address, so the draft goes to the docked composer
-          (`cancelReply`), or, while that one holds a draft of its own, stays put away here for
-          the comment's Reply; a send that landed, or a Discard, leaves nothing to carry
-          (`endReply`). */}
-      {phoneThread === undefined && phone.replyTo === null ? null : (
-        <section
-          aria-label="Thread"
-          aria-modal="true"
-          className={`fixed inset-0 z-20 flex flex-col ${card}`}
-          hidden={phoneThread === undefined}
-          ref={phoneThreadDialog.containerRef}
-          role="dialog"
-        >
-          <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
-            <button
-              className={`min-h-11 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${textPrimaryOnSurface}`}
-              disabled={phone.cardReplySending}
-              onClick={phone.leave}
-              type="button"
-            >
-              Back
-            </button>
-          </header>
-          {phoneThread === undefined ? null : (
-            <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32">
-              <CommentTurn
-                actionFailure={
-                  commentActions.actionFailure?.id === phoneThread.root.id
-                    ? commentActions.actionFailure
-                    : undefined
-                }
-                agents={agents}
-                issueArtifacts={issueArtifacts}
-                composerClassName={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
-                current={phoneThread.id === focus?.id}
-                currentReplyId={phoneThread.id === focus?.id ? focus?.replyId : undefined}
-                viewerLogin={viewer.data?.login ?? ""}
-                editingCommentId={editingIn.get(phoneThread.root.id)}
-                expanded={openThreads.has(phoneThread.root.id)}
-                forceExpanded
-                hideReplyComposer={phoneReplyTargetsThread}
-                hideUnreadMark
-                isClosed={isClosed}
-                issueKey={issueKey}
-                item={phoneThread}
-                isPhone
-                key={phoneThread.id}
-                onAction={(id, kind) => commentActions.mutateItem({ id, kind })}
-                onEditingChange={(id) => setEditing(phoneThread.root.id, id)}
-                onPhoneThreadToggle={phone.leave}
-                onRetryAction={commentActions.retryItem}
-                pendingAction={commentActions.pendingActionIds.has(phoneThread.root.id)}
-                onPin={() => pinConversation(phoneThread.id)}
-                onReply={phone.beginReply}
-                pinned={isPinnedConversation(issueState.dismissed ?? [], phoneThread.id)}
-                register={phoneThreadIsNewest ? registerNewest : undefined}
-                replyDisabled={composerSending}
-                sendKey={sendKey}
-                setExpanded={(open) => setThreadOpen(phoneThread.root.id, open)}
-              />
-            </ol>
+              )}
+            </section>
           )}
-          {phone.replyTo === null ? null : (
-            <div hidden={!phoneReplyTargetsThread}>
-              <MentionComposer
-                box="phone-thread-composer"
-                closed={isClosed}
-                frame={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
-                intake={phone.threadIntake}
-                listed={listed}
-                mutationKey={phone.composerKey}
-                onCancelReply={phone.cancelReply}
-                onClose={phone.endReply}
-                onSent={() => {
-                  phone.endReply();
-                  setOwnSendCount((count) => count + 1);
-                }}
-                owner={{ issueKey, kind: "issue" }}
-                replyParent={replyParentOf(phone.replyTo, comments.data ?? [], messages.data ?? [])}
-                replyTo={phone.replyTo}
-              />
-            </div>
-          )}
-        </section>
+          {/* Nothing to list only where every read answered and no page of older comments is out. */}
+          {shown.length === 0 && failures.length === 0 && !hasNextPage ? (
+            <p className={textMutedOnCanvas}>No conversations yet.</p>
+          ) : null}
+        </ViewportAnchor>
       )}
-      {shown.length === 0 ? <p className={textMutedOnCanvas}>No conversations yet.</p> : null}
-    </ViewportAnchor>
+    </TabValuesContext.Provider>
   );
 }

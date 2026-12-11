@@ -58,8 +58,8 @@ func claimWindowHead(t *testing.T, listenerApp string) *windowHead {
 	t.Cleanup(cleanup)
 	fake := verifyFake()
 	h := &windowHead{
-		s:      openStore(t, conn, WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(fake)), WithMergeWindowApp(listenerApp)),
-		writer: dispatchWriter(t, conn, WithWriterClock(stampsOn(fake))),
+		s:      openStore(t, conn, WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(t, fake)), WithMergeWindowApp(listenerApp)),
+		writer: dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake))),
 		pub:    &recPub{},
 		fake:   fake,
 		ciOK:   recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z"),
@@ -448,7 +448,7 @@ func TestAnUnverifiedSettlementNeedsAVerifyRequestBeforeResettling(t *testing.T)
 	t.Cleanup(cleanup)
 	fake := verifyFake()
 	h := &windowHead{
-		s:      openStore(t, conn, WithTTL(time.Hour), WithClock(stampsOn(fake)), WithMergeWindowApp(windowApp)),
+		s:      openStore(t, conn, WithTTL(time.Hour), WithClock(stampsOn(t, fake)), WithMergeWindowApp(windowApp)),
 		writer: dispatchWriter(t, conn),
 		pub:    &recPub{},
 		fake:   fake,
@@ -465,7 +465,7 @@ func TestAnUnverifiedSettlementNeedsAVerifyRequestBeforeResettling(t *testing.T)
 		t.Fatalf("verify-off publication wrote request %d, want none", revision)
 	}
 
-	h.s = openStore(t, conn, WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(fake)), WithMergeWindowApp(windowApp))
+	h.s = openStore(t, conn, WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(t, fake)), WithMergeWindowApp(windowApp))
 	waitHeadCached(t, func(st State) bool { return st.SettledEmitted }, h.s)
 	h.z = testSummarizer(h.s, 0)
 	h.window = windowRun(2, "success", "2026-11-22T00:08:00Z", windowApp)

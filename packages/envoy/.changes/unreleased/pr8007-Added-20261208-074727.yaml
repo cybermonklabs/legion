@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Dispatch writes a `github-native-cost-receipt/v1` JSON line to stderr for each GitHub HTTP attempt
+  that its shared rate counter sees: the attempt with its caller, installation and API, its
+  answer, its REST request unit or received GraphQL `rateLimit.cost`, or that it got no answer.
+  It keeps a received GraphQL price also when an error returns beside it, or when the pacing wait
+  after it is canceled. Each process opens its stream with a random execution ID, writes a
+  checkpoint each minute, and closes it at an orderly shutdown. `cmd/github-native-cost` reads an
+  approved `github-native-cost-manifest/v1` interval with the shared reader
+  `githubrate.ReadNativeCost`, and prints JSON with PASS (exit 0), FAIL (exit 3), or UNKNOWN (exit 4)
+  when the evidence is incomplete.
+  The merge window's conflict query now asks GitHub for its `rateLimit { cost }`.
+  The `github_rate_reading` line and its own-call counts do not change.
+time: 2026-12-08T07:47:27Z
+custom:
+    Issue: pr8007
