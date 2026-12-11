@@ -3885,30 +3885,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 	}
-	if payload.FirstMessageStart() {
-		if r.engine == nil {
-			return fmt.Errorf("recheck the first-message start %d: no workflow engine", row.ID)
-		}
-		var valid bool
-		err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			current, err := r.records.Issue(ctx, tx, row.Issue)
-			if err != nil || current == nil || current.Tree != payload.Tree ||
-				current.GenerationOf("start", payload.Role) != payload.Generation {
-				return err
-			}
-			role, agent, found, err := r.engine.FirstMessageWorker(ctx, tx, *current, token)
-			valid = found && role == payload.Role && agent == payload.Agent
-			return err
-		})
-		if err != nil {
-			return fmt.Errorf("recheck the first-message start %d: %w", row.ID, err)
-		}
-		if !valid {
-			r.log.Info("first-message start no longer names a live task role; finished without acting",
-				"row", row.ID, "issue", issue.Key, "role", payload.Role)
-			return nil
-		}
-	}
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
