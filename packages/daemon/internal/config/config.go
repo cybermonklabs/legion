@@ -297,13 +297,6 @@ type Config struct {
 	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
 	// the file says the daemon does.
 	ControllerLaunch ControllerLaunch
-	// ControllerP0 is `controller_p0`: whether the daemon publishes the registered controller's
-	// session to Dispatch, where it lets that session's broker credential make work of the project
-	// P0 with no `p0` scope (internal/daemon's publishProjectController). Off by default, and then
-	// each publication clears the binding, so Dispatch refuses the controller's P0 write as any
-	// other role's. Only a daemon under DispatchTokenBroker publishes at all: under the shared token
-	// the key changes nothing, which the loader warns of (resolveControllerP0).
-	ControllerP0 bool
 	// ControllerTurnBound is `controller_turn_bound_minutes`: how long a turn of the daemon's own
 	// controller (`controller: daemon`) may stay open before its keeper ends that launch, whether
 	// or not steps still arrive in the turn, and counts the end against the session
@@ -1804,16 +1797,17 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	return nil
 }
 
-// controllerP0WithoutBroker is the warning of `controller_p0: true` beside a shared Dispatch token.
-const controllerP0WithoutBroker = "setting controller_p0 changes nothing while dispatch_token_broker is not true: Dispatch lets the controller make work P0 only with a broker credential that proves the controller's session, and the daemon publishes that session only under dispatch_token_broker"
+// controllerP0Obsolete is the warning of a file that still sets `controller_p0`, which no longer
+// changes anything (resolveControllerP0).
+const controllerP0Obsolete = "controller_p0 is obsolete and changes nothing: under dispatch_token_broker the daemon publishes the registered controller's session at every start, and Dispatch lets that session's broker credential write its own project's settings and make its work P0; delete the key"
 
-// resolveControllerP0 settles `controller_p0`, off unless the file sets it true. Beside a shared
-// Dispatch token it is taken with a warning rather than refused, so a deployment can turn it on
-// before it moves to dispatch_token_broker, and the two changes need not ship together.
+// resolveControllerP0 warns of a file that still sets `controller_p0`, true or false: the key
+// once decided whether the daemon published the registered controller's session to Dispatch, and
+// every daemon under dispatch_token_broker now publishes it at every start. The file loads, so a
+// deployment's file need not change with the release.
 func resolveControllerP0(file fileConfig, cfg *Config) {
-	cfg.ControllerP0 = file.ControllerP0 != nil && *file.ControllerP0
-	if cfg.ControllerP0 && !cfg.DispatchTokenBroker {
-		cfg.Warnings = append(cfg.Warnings, controllerP0WithoutBroker)
+	if file.ControllerP0 != nil {
+		cfg.Warnings = append(cfg.Warnings, controllerP0Obsolete)
 	}
 }
 
