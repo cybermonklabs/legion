@@ -3400,6 +3400,38 @@ for (const row of cases)
     rowLimit("short")
   );
 
+for (const [name, declaration, refused] of [
+  ["a choice-label function beside a global undefined prop passes", "", false],
+  [
+    "a choice-label function beside shadowed undefined holding a function fails",
+    "const undefined = (label: string) => label;",
+    true,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      built.files["features/consumer/Choice.tsx"] =
+        'export function Choice(p: {labelOf: (status: "todo") => string; onPick?: (label: string) => string}) { const label = p.labelOf("todo"); return <span>{p.onPick ? p.onPick(label) : label}</span>; }';
+      built.files["features/consumer/Consumer.tsx"] +=
+        `import {Choice} from "./Choice"; import {statusLabel} from "../project/board-model"; export function Head() { ${declaration} return <Choice labelOf={statusLabel} onPick={undefined}/>; }\n`;
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/consumer\/Consumer\.tsx:\d+: outside-the-set status: status words through an unread render of <Choice>$/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 for (const [name, change, expected] of [
   [
     "duplicate-definition",
