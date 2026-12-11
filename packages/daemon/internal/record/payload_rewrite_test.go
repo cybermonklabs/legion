@@ -8,10 +8,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/testoutbox"
 )
 
 func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 	t.Parallel()
+	t.Run("source-inventory", func(t *testing.T) { testoutbox.RequireRewriteInventory(t) })
 	ctx := context.Background()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {

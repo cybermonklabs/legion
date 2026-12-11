@@ -11,10 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testoutbox"
 )
 
 func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 	t.Parallel()
+	t.Run("source-inventory", func(t *testing.T) { testoutbox.RequireRewriteInventory(t) })
 	ctx := context.Background()
 	st := migratedStore(t)
 	var id int64
