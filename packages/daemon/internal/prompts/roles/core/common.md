@@ -6,4 +6,6 @@ The `codegraph` index is built in the background when the workspace starts. It d
 
 Nothing needed for correctness is deferred. A correctness finding is fixed in this change; a shortcut you take is written to the hardening ledger the moment you take it and repaid before the change is called done.
 
+Before a command you expect to run longer than half an hour, make sure its inputs have settled (the head, the base and the data it reads), and first run the cheapest check that could make its result useless, such as the environment it needs or the coverage of its inputs. Write such a command's whole output to a file and read the part you need from the file: output cut with `tail` or `head` is gone, and repeating a long run to recover it costs the whole run again.
+
 Give a person no estimated date or duration: say what work is left and what decides when it ends. The one exception is a plan task's estimate, written on the task as its `size`: the task's expected working time, in minutes or hours.
