@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  A topology table declares the JetStream stores that no serving process makes: the CI revisions
+  stream `ENVOY_CI_REVISIONS` (interest retention, no age limit, discard new, a byte limit sized
+  from measured readings) with Dispatch's pull durable `dispatch-ci-revisions`, the bucket
+  `envoy_listener`, the stream `ENVOY_MEASURE` and the bucket `legion_tasks`. `envoy-infra topology
+  check` reads each store's and consumer's configuration as nats-server returns it, compares every
+  key of it, and prints each difference named by its JSON key, changing nothing: a key the table
+  declares against its declared value, and every other key, but the server's own `_nats.` metadata,
+  against the value nats-server gives a create that omits it. `envoy-infra topology apply` makes
+  each store and consumer the hub lacks and moves each differing key of an existing one to its
+  declared value or that default; it deletes nothing, never lowers a limit or a replica count, and
+  refuses a change nats-server cannot make in place. Both connect through the auth service with
+  `--token-file`, or as a static user with `--seed-file`, retry an
+  authorization refusal every 10 seconds for `--admit-wait`, and read `ENVOY_CONSUMER_NAMES`: in
+  the `fresh` mode they make no durable and report a missing one as owed to Dispatch. The auth
+  service admits a `BROKER_NATS_SERVICES` entry of kind `topology`, with no machine id and `*`
+  alone, answered with `natsgrant.Topology()`, which makes and updates only the declared streams
+  and their declared consumers, by name. The test auth service calloutd admits listed services by
+  their token files (`-services`, `-service-tokens`, `-refuse-services-for`).
+time: 2026-12-09T22:00:57Z
+custom:
+    Issue: INFRA-8492
