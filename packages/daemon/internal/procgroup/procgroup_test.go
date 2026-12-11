@@ -466,13 +466,10 @@ func TestAChildThatHandlesSIGTERMRemovesItsLockBeforeTheRunEnds(t *testing.T) {
 		var waitForGroup sync.Once
 		sleep := func(d time.Duration) {
 			waitForGroup.Do(func() {
-				deadline := time.Now().Add(StopGrace)
-				for !errors.Is(syscall.Kill(-cmd.Process.Pid, 0), syscall.ESRCH) {
-					if !time.Now().Before(deadline) {
-						t.Errorf("the child's group still exists after waiting %s of real time with the fake grace clock held", StopGrace)
-						return
-					}
-					time.Sleep(time.Millisecond)
+				if !testwait.Holds(StopGrace, testwait.Poll, func() bool {
+					return errors.Is(syscall.Kill(-cmd.Process.Pid, 0), syscall.ESRCH)
+				}) {
+					t.Errorf("the child's group still exists after waiting %s of real time with the fake grace clock held", StopGrace)
 				}
 			})
 			fakeElapsed.Add(int64(d))
