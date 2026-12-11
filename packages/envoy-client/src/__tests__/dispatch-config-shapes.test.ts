@@ -239,7 +239,11 @@ describe("config setting shapes through the CLI", () => {
     const unset = await run("unset", "delivery-rank-order", "--project", "CORE");
     expect(unset.code, unset.stdout + unset.stderr).toBe(0);
     await expectValue("delivery-rank-order", "priority_first");
-    expect(requests.filter(({ method }) => method === "PUT").map(({ path, body }) => ({ path, rank_order: body?.rank_order }))).toEqual([
+    expect(
+      requests
+        .filter(({ method }) => method === "PUT")
+        .map(({ path, body }) => ({ path, rank_order: body?.rank_order }))
+    ).toEqual([
       { path: "/api/v1/projects/CORE/delivery-rank-order", rank_order: "board_rank_alone" },
       { path: "/api/v1/projects/CORE/delivery-rank-order", rank_order: "priority_first" },
     ]);
@@ -257,7 +261,11 @@ describe("config setting shapes through the CLI", () => {
     const cleared = await run("get", "new-issue");
     expect(cleared.code).toBe(0);
     expect(JSON.parse(cleared.stdout)).toEqual({ label: "", session: "" });
-    expect(requests.filter(({ method }) => method === "PUT").map(({ path, body }) => ({ path, label: body?.label, session: body?.session }))).toEqual([
+    expect(
+      requests
+        .filter(({ method }) => method === "PUT")
+        .map(({ path, body }) => ({ path, label: body?.label, session: body?.session }))
+    ).toEqual([
       { path: "/api/v1/settings/new-issue", label: "intake", session: "session-1" },
       { path: "/api/v1/settings/new-issue", label: "", session: "" },
     ]);

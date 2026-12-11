@@ -2,6 +2,7 @@ kind: Added
 body: |-
   Add `dispatch config` to read and change Dispatch settings.
   Project settings use `--project`; writes carry the acting session and preserve Dispatch's refusals.
+  Use `dispatch config` for proven-sessions and source writes; the previous write commands are retired.
 time: 2026-12-11T07:02:38Z
 custom:
   Issue: pr8865

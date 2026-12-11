@@ -18,7 +18,10 @@ export async function specSourceCommand(context: CommandContext): Promise<Dispat
       text:
         sources.length === 0
           ? `${project} names no spec source.`
-          : [`Spec sources of ${project}:`, ...sources.map((source) => `- ${sourceLine(source)}`)].join("\n"),
+          : [
+              `Spec sources of ${project}:`,
+              ...sources.map((source) => `- ${sourceLine(source)}`),
+            ].join("\n"),
       details: {
         project,
         sources: sources.map(({ repo, branch, enabled }) => ({ repo, branch, enabled })),

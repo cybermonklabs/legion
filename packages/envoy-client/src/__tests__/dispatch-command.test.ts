@@ -134,7 +134,10 @@ describe("the dispatch command surface", () => {
   });
 
   test("a bare config value explains the accepted positional form", () => {
-    const result = parseCommand(["config", "set", "legion-daemon", "-", "--project", "CORE"], noFiles);
+    const result = parseCommand(
+      ["config", "set", "legion-daemon", "-", "--project", "CORE"],
+      noFiles
+    );
     expect(result.kind).toBe("refused");
     if (result.kind === "refused") {
       expect(result.problems.join(" ")).toContain("<value>");
@@ -266,7 +269,12 @@ describe("the dispatch command surface", () => {
       for (const action of ["add", "remove"]) {
         const { result, requests } = run(
           tool,
-          { action, project: "CORE", repo: "acme/infra", ...(action === "add" ? { branch: "main" } : {}) },
+          {
+            action,
+            project: "CORE",
+            repo: "acme/infra",
+            ...(action === "add" ? { branch: "main" } : {}),
+          },
           () => Response.json({})
         );
         await expect(result).rejects.toThrow();
@@ -1425,9 +1433,9 @@ describe("proven sessions in config and project listings", () => {
       () => Response.json(projectBody(false))
     );
     const answered = await result;
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual([
-      "DELETE /api/v1/projects/CORE/proven-sessions?session=session-1",
-    ]);
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
+      ["DELETE /api/v1/projects/CORE/proven-sessions?session=session-1"]
+    );
     expect(JSON.parse(answered.text)).toEqual(projectBody(false));
   });
 
@@ -1438,7 +1446,12 @@ describe("proven sessions in config and project listings", () => {
     ] as const) {
       const { result } = run(
         "dispatch_config",
-        { action, setting: "proven-sessions", project: "CORE", ...(value === undefined ? {} : { value }) },
+        {
+          action,
+          setting: "proven-sessions",
+          project: "CORE",
+          ...(value === undefined ? {} : { value }),
+        },
         () => Response.json({ code, error: message }, { status: 403 })
       );
       await expect(result, action).rejects.toThrow(`${code}: ${message}`);
@@ -1507,10 +1520,12 @@ describe("spec source listing and config removal", () => {
       () => new Response(null, { status: 204 })
     );
     const answered = await result;
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual([
-      "DELETE /api/v1/projects/CORE/spec-sources/acme/app?session=session-1",
-    ]);
-    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({ actor: { kind: "session", id: "session-1" } });
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
+      ["DELETE /api/v1/projects/CORE/spec-sources/acme/app?session=session-1"]
+    );
+    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+      actor: { kind: "session", id: "session-1" },
+    });
     expect(JSON.parse(answered.text)).toBeNull();
     expect(answered.details).toEqual({ setting: "spec-sources/acme/app", value: null });
   });
@@ -1622,11 +1637,22 @@ describe("architecture source listing and config writes", () => {
 
   test("invalid config source paths and values are refused before any request", async () => {
     for (const [args, message] of [
-      [{ action: "set", project: "CORE", setting: "architecture-sources/acme", value: "main" }, "Use architecture-sources/owner/name to name a source."],
-      [{ action: "unset", project: "CORE", setting: "architecture-sources/acme" }, "Use architecture-sources/owner/name to name a source."],
-      [{ action: "set", project: "CORE", setting: "architecture-sources/acme/infra", value: " " }, "A source branch must not be blank."],
+      [
+        { action: "set", project: "CORE", setting: "architecture-sources/acme", value: "main" },
+        "Use architecture-sources/owner/name to name a source.",
+      ],
+      [
+        { action: "unset", project: "CORE", setting: "architecture-sources/acme" },
+        "Use architecture-sources/owner/name to name a source.",
+      ],
+      [
+        { action: "set", project: "CORE", setting: "architecture-sources/acme/infra", value: " " },
+        "A source branch must not be blank.",
+      ],
     ] as const) {
-      const { result, requests } = run("dispatch_config", args, () => Response.json(architectureSource()));
+      const { result, requests } = run("dispatch_config", args, () =>
+        Response.json(architectureSource())
+      );
       await expect(result, JSON.stringify(args)).rejects.toThrow(message);
       expect(requests, JSON.stringify(args)).toEqual([]);
     }
@@ -1635,7 +1661,12 @@ describe("architecture source listing and config writes", () => {
   test("a refusal of add or remove keeps the server's code and status, and prints the code before its message", async () => {
     for (const [args, status, code, error] of [
       [
-        { action: "set", project: "CORE", setting: "architecture-sources/acme/infra", value: "main" },
+        {
+          action: "set",
+          project: "CORE",
+          setting: "architecture-sources/acme/infra",
+          value: "main",
+        },
         409,
         "SOURCE_ACCESS",
         "the GitHub App cannot read acme/infra",

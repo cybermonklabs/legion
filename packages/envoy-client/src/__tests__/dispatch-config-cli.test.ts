@@ -257,12 +257,12 @@ describe("dispatch config through the CLI", () => {
   });
 
   test.each([
-    ["set", "not-a-setting", "value", "--project", "CORE"],
-    ["set", "legion-daemon", "https://daemon.internal.example"],
-    ["set", "architecture-sources/owner/repo", " ", "--project", "CORE"],
-    ["set", "delivery", "[]"],
-    ["unset", "default-assignee", "--project", "CORE"],
-  ])("refuses invalid config inputs before making a request: %j", async (...args) => {
+    { args: ["set", "not-a-setting", "value", "--project", "CORE"] },
+    { args: ["set", "legion-daemon", "https://daemon.internal.example"] },
+    { args: ["set", "architecture-sources/owner/repo", " ", "--project", "CORE"] },
+    { args: ["set", "delivery", "[]"] },
+    { args: ["unset", "default-assignee", "--project", "CORE"] },
+  ])("refuses invalid config inputs before making a request: %j", async ({ args }) => {
     const result = await run("config", ...args);
     expect(result.code).toBe(2);
     expect(requests).toEqual([]);

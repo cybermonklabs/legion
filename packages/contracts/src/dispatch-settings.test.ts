@@ -38,8 +38,7 @@ const OMITTED_V2: Record<string, string> = {
     "Operational controller publication, not a configuration setting.",
   "POST /api/v2/projects/{key}/architecture-syncs":
     "Imports architecture sources; dispatch architecture-sync sends the equivalent v1 action.",
-  "POST /api/v2/projects/{key}/artifacts":
-    "Creates an artifact, not a configuration setting.",
+  "POST /api/v2/projects/{key}/artifacts": "Creates an artifact, not a configuration setting.",
   "POST /api/v2/projects/{key}/delivery-rank":
     "Computes a delivery order without writing a setting.",
   "POST /api/v2/projects/{key}/related-searches":
@@ -78,7 +77,7 @@ function declaredOperations(
   const declared = new Set<string>();
   for (const entry of entries) {
     declared.add(`GET /api/v1${entry.read}`);
-    if (entry.shape !== "readonly") declared.add(`PUT /api/v1${entry.write}`);
+    declared.add(`PUT /api/v1${entry.write}`);
     if (entry.unset === "delete" || entry.unset === "source")
       declared.add(`DELETE /api/v1${entry.write}`);
   }
@@ -124,35 +123,48 @@ test("a new project-setting family is detected and an omitted operational route 
 });
 
 test("v2 setting and project write routes have a declared v1 twin or an explicit omission", () => {
-  const v2 = (JSON.parse(
-    openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi-v2.json"))
-  ) as { paths: OpenApiPaths }).paths;
+  const v2 = (
+    JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi-v2.json"))) as {
+      paths: OpenApiPaths;
+    }
+  ).paths;
   const declared = declaredOperations(Object.values(DISPATCH_SETTINGS));
   const candidates = Object.entries(v2).flatMap(([path, methods]) =>
     Object.keys(methods)
-      .filter((method) =>
-        path.startsWith("/api/v2/settings/") ||
-        (path.startsWith("/api/v2/projects/{key}") && method !== "get")
+      .filter(
+        (method) =>
+          path.startsWith("/api/v2/settings/") ||
+          (path.startsWith("/api/v2/projects/{key}") && method !== "get")
       )
       .map((method) => `${method.toUpperCase()} ${path}`)
   );
   expect(candidates.length).toBeGreaterThan(10);
   expect(candidates).toContain("GET /api/v2/settings/text-model");
   expect(candidates).toContain("GET /api/v2/settings/credential-broker");
-  expect(candidates.filter((operation) =>
-    !OMITTED_V2[operation] && !declared.has(operation.replace("/api/v2/", "/api/v1/"))
-  )).toEqual([]);
-  expect(Object.entries(OMITTED_V2).every(([operation, reason]) => candidates.includes(operation) && reason.length > 0)).toBe(true);
+  expect(
+    candidates.filter(
+      (operation) =>
+        !OMITTED_V2[operation] && !declared.has(operation.replace("/api/v2/", "/api/v1/"))
+    )
+  ).toEqual([]);
+  expect(
+    Object.entries(OMITTED_V2).every(
+      ([operation, reason]) => candidates.includes(operation) && reason.length > 0
+    )
+  ).toBe(true);
 });
 
 test("every declared v1 operation is present in the server catalogue", () => {
-  const v1 = (JSON.parse(
-    openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi.json"))
-  ) as { paths: OpenApiPaths }).paths;
-  const missing = (operations: Iterable<string>) => [...operations].filter((operation) => {
-    const [method = "", path = ""] = operation.split(" ");
-    return !Object.hasOwn(v1[path] ?? {}, method.toLowerCase());
-  });
+  const v1 = (
+    JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi.json"))) as {
+      paths: OpenApiPaths;
+    }
+  ).paths;
+  const missing = (operations: Iterable<string>) =>
+    [...operations].filter((operation) => {
+      const [method = "", path = ""] = operation.split(" ");
+      return !Object.hasOwn(v1[path] ?? {}, method.toLowerCase());
+    });
   const declared = declaredOperations(Object.values(DISPATCH_SETTINGS));
   expect(missing(declared)).toEqual([]);
   expect(missing([...declared, "GET /api/v1/settings/nonexistent"])).toEqual([
@@ -163,7 +175,12 @@ test("every declared v1 operation is present in the server catalogue", () => {
 test("new-issue write schema requires non-null label and session strings", () => {
   for (const file of ["dispatch-openapi.json", "dispatch-openapi-v2.json"]) {
     const doc = JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as {
-      components: { schemas: Record<string, { properties: Record<string, { type?: unknown }>; required?: string[] }> };
+      components: {
+        schemas: Record<
+          string,
+          { properties: Record<string, { type?: unknown }>; required?: string[] }
+        >;
+      };
     };
     const schema = doc.components.schemas["PutNewIssueSettingsInput"];
     expect(schema).toBeDefined();

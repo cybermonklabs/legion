@@ -1381,7 +1381,7 @@ function configProblem(value: unknown): string | undefined {
   if (action !== "set" && action !== "unset") return "Choose list, get, set or unset.";
   if ((action === "set") !== (typeof input.value === "string"))
     return "set requires a value; unset takes none.";
-  if (entry.shape === "readonly" || (action === "unset" && entry.unset === "unsupported"))
+  if (action === "unset" && entry.unset === "unsupported")
     return `${name} cannot be changed that way.`;
   if (entry.shape === "source") {
     if (!SOURCE_REPO_PATTERN.test(source.join("/")))
@@ -1420,8 +1420,10 @@ function configProblem(value: unknown): string | undefined {
         (parsed === null ||
           typeof parsed !== "object" ||
           Array.isArray(parsed) ||
-          typeof (parsed as Record<string, unknown>).label !== "string" ||
-          typeof (parsed as Record<string, unknown>).session !== "string")
+          !("label" in parsed) ||
+          typeof parsed.label !== "string" ||
+          !("session" in parsed) ||
+          typeof parsed.session !== "string")
       )
         return "Expected a JSON object with string label and session.";
     } catch {

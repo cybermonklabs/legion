@@ -165,12 +165,10 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
 
 /** Each row of {@link WRITE_ROUTES} in its order, with its pattern split at `/` once, here. */
 const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
-const SETTING_WRITE_SEGMENTS = Object.values(DISPATCH_SETTINGS)
-  .filter((entry) => entry.shape !== "readonly")
-  .map((entry) => {
-    const pattern = `/api/v1${entry.write}`;
-    return { entry, pattern, segments: pattern.split("/") };
-  });
+const SETTING_WRITE_SEGMENTS = Object.values(DISPATCH_SETTINGS).map((entry) => {
+  const pattern = `/api/v1${entry.write}`;
+  return { entry, pattern, segments: pattern.split("/") };
+});
 
 /** The first matching named write and any matching config setting; `{name}` matches one segment. */
 export function writeRoute(method: string, path: string): WriteRoute | undefined {

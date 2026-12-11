@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   The Codex `dispatch` tool runs `dispatch config` to read and change settings.
+  The retired `project-update` write is no longer exposed.
 time: 2026-12-11T07:21:51Z
 custom:
   Issue: pr8865

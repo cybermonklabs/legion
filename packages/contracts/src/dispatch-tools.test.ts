@@ -351,14 +351,33 @@ describe("dispatchToolSpecs", () => {
   test("config validates writable rank order and new-issue values", () => {
     const schema = schemaFor("dispatch_config");
     for (const value of ["priority_first", "board_rank_alone"]) {
-      expect(schema.safeParse({ action: "set", setting: "delivery-rank-order", value, project: "CORE" }).success).toBe(true);
+      expect(
+        schema.safeParse({ action: "set", setting: "delivery-rank-order", value, project: "CORE" })
+          .success
+      ).toBe(true);
     }
-    expect(schema.safeParse({ action: "set", setting: "delivery-rank-order", value: "other", project: "CORE" }).success).toBe(false);
-    expect(schema.safeParse({ action: "unset", setting: "delivery-rank-order", project: "CORE" }).success).toBe(true);
+    expect(
+      schema.safeParse({
+        action: "set",
+        setting: "delivery-rank-order",
+        value: "other",
+        project: "CORE",
+      }).success
+    ).toBe(false);
+    expect(
+      schema.safeParse({ action: "unset", setting: "delivery-rank-order", project: "CORE" }).success
+    ).toBe(true);
     for (const value of ['{"label":"new","session":"sess-1"}', '{"label":"","session":""}']) {
       expect(schema.safeParse({ action: "set", setting: "new-issue", value }).success).toBe(true);
     }
-    for (const value of ['{}', '{"label":"new"}', '{"label":1,"session":""}', '[]', 'null', 'bad']) {
+    for (const value of [
+      "{}",
+      '{"label":"new"}',
+      '{"label":1,"session":""}',
+      "[]",
+      "null",
+      "bad",
+    ]) {
       expect(schema.safeParse({ action: "set", setting: "new-issue", value }).success).toBe(false);
     }
     expect(schema.safeParse({ action: "unset", setting: "new-issue" }).success).toBe(true);
@@ -437,7 +456,9 @@ describe("dispatchToolSpecs", () => {
   });
 
   test("project-update is not offered as a tool", () => {
-    expect(dispatchToolSpecs.map((spec): string => spec.name)).not.toContain("dispatch_project_update");
+    expect(dispatchToolSpecs.map((spec): string => spec.name)).not.toContain(
+      "dispatch_project_update"
+    );
   });
 
   test("dispatch_search rejects a one-character query and a limit above 50", () => {

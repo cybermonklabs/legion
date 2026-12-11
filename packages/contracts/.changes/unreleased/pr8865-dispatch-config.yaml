@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   Declare Dispatch settings and the `dispatch_config` command.
+  Delivery-rank order and new-issue defaults are writable; source write actions and `dispatch_project_update` are retired.
 time: 2026-12-11T07:02:38Z
 custom:
   Issue: pr8865
