@@ -47,12 +47,9 @@ const auditProjectionCursor = "audit_projection_v1"
 // statement carries the same number, so observers need no query or transaction ID to join it.
 var projectionReads atomic.Uint64
 
-// projectionStatement labels the existing DECLARE only. Its explicit DescribeExec mode uses
-// an unnamed statement, not a cache entry for each read. No additional statement or bind is sent.
+// projectionStatement labels a DECLARE with its read/fill identity. Its explicit DescribeExec mode
+// uses an unnamed statement, not a cache entry for each read.
 func projectionStatement(sql string, read uint64, fill int) string {
-	if read == 0 {
-		return sql
-	}
 	var buf [96]byte
 	label := append(buf[:0], " /* audit_projection_read "...)
 	label = strconv.AppendUint(label, read, 10)

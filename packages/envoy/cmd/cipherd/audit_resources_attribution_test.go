@@ -22,8 +22,8 @@ const (
 	resourceMeasuredScalarBytes int64 = 8_388_641
 )
 
-// These are the safe join columns of the existing fill logs and relay records. Neither
-// SQL, parameters nor native payloads are retained in the attribution evidence.
+// These are the safe join columns of the fill logs and relay records. Neither SQL,
+// parameters nor native payloads are retained in the attribution evidence.
 type resourceRowIdentity struct {
 	Generation string `json:"generation"`
 	At         string `json:"at"`
@@ -34,19 +34,110 @@ func resourceIdentity(id audit.ProjectionIdentity) resourceRowIdentity {
 	return resourceRowIdentity{audit.SourceGeneration(id.SourceGeneration).String(), id.At.UTC().Format(time.RFC3339Nano), id.AuditID}
 }
 
-func resourceNativeIdentity(c [][]byte) (resourceRowIdentity, bool) {
-	if len(c) < 4 || len(c[0]) != 16 || len(c[1]) != 8 || len(c[2]) != 8 || len(c[3]) != 2 {
-		return resourceRowIdentity{}, false
+// The columns of a native row of a projection's source query, by position: the audit row's
+// identity and the record kind; on a span row, its coordinates, its descriptor metadata and its
+// data; on the header, from resourceColumnCounts on, each segment's span count.
+const (
+	resourceColumnGeneration = iota
+	resourceColumnAt
+	resourceColumnAuditID
+	resourceColumnKind
+	resourceColumnSegment
+	resourceColumnOrdinal
+	resourceColumnSequence
+	resourceColumnPiece
+	resourceColumnOffset
+	resourceColumnSpanKind
+	resourceColumnLength
+	resourceColumnPieceBytes
+	resourceColumnBoolean
+	resourceColumnData
+	resourceColumnCounts
+	resourceColumns = 22
+)
+
+// The record kinds of a native row: its audit row's header, or one span of its projection.
+const (
+	resourceHeaderRecord int16 = iota
+	resourceSpanRecord
+)
+
+// resourceColumnWidth is the binary width of each fixed-width column, by position.
+var resourceColumnWidth = [resourceColumnData]int{
+	resourceColumnGeneration: 16, resourceColumnAt: 8, resourceColumnAuditID: 8, resourceColumnKind: 2,
+	resourceColumnSegment: 2, resourceColumnOrdinal: 8, resourceColumnSequence: 8, resourceColumnPiece: 8,
+	resourceColumnOffset: 8, resourceColumnSpanKind: 2, resourceColumnLength: 8, resourceColumnPieceBytes: 4,
+	resourceColumnBoolean: 1,
+}
+
+// resourceNativeHead is a kept native DataRow head of a projection's source query, decoded: its
+// audit row and record kind; where placed, its segment and ordinal, each -1 where both are NULL,
+// as on the header; and where span, a span row's other coordinates, its descriptor metadata and
+// its data column's width, which can count bytes beyond the kept head. It holds no payload byte.
+type resourceNativeHead struct {
+	row          resourceRowIdentity
+	kind         int16
+	placed, span bool
+	segment      int16
+	ordinal      int64
+	sequence     int64
+	piece        int64
+	offset       int64
+	spanKind     int16
+	length       int64
+	pieceBytes   int32
+	boolean      bool
+	payloadWidth int32
+}
+
+// resourceNativeHeadOf decodes head, of which projectionPrefixColumns reads the complete leading
+// columns. It is false where the row's identity does not decode to a positive audit id; a column
+// of another width than resourceColumnWidth leaves placed or span false.
+func resourceNativeHeadOf(head []byte) (resourceNativeHead, bool) {
+	c, widths := projectionPrefixColumns(head)
+	fixed := func(from, through int) bool {
+		for i := from; i <= through; i++ {
+			if i >= len(c) || len(c[i]) != resourceColumnWidth[i] {
+				return false
+			}
+		}
+		return true
 	}
-	var generation [16]byte
-	copy(generation[:], c[0])
-	micros := int64(binary.BigEndian.Uint64(c[1]))
+	if !fixed(resourceColumnGeneration, resourceColumnKind) {
+		return resourceNativeHead{}, false
+	}
+	micros := int64(binary.BigEndian.Uint64(c[resourceColumnAt]))
 	// Reject timestamptz infinities and overflow before translating PostgreSQL's epoch.
 	if micros > math.MaxInt64-resourcePostgresEpochMicros || micros == math.MinInt64 {
-		return resourceRowIdentity{}, false
+		return resourceNativeHead{}, false
 	}
-	id := audit.ProjectionIdentity{SourceGeneration: generation, AuditID: int64(binary.BigEndian.Uint64(c[2])), At: time.UnixMicro(micros + resourcePostgresEpochMicros)}
-	return resourceIdentity(id), id.AuditID > 0
+	id := audit.ProjectionIdentity{AuditID: int64(binary.BigEndian.Uint64(c[resourceColumnAuditID])), At: time.UnixMicro(micros + resourcePostgresEpochMicros)}
+	if id.AuditID <= 0 {
+		return resourceNativeHead{}, false
+	}
+	copy(id.SourceGeneration[:], c[resourceColumnGeneration])
+	h := resourceNativeHead{row: resourceIdentity(id), kind: int16(binary.BigEndian.Uint16(c[resourceColumnKind])), segment: -1, ordinal: -1}
+	switch {
+	case fixed(resourceColumnSegment, resourceColumnOrdinal):
+		h.placed = true
+		h.segment = int16(binary.BigEndian.Uint16(c[resourceColumnSegment]))
+		h.ordinal = int64(binary.BigEndian.Uint64(c[resourceColumnOrdinal]))
+	case len(c) > resourceColumnOrdinal:
+		h.placed = c[resourceColumnSegment] == nil && c[resourceColumnOrdinal] == nil
+	}
+	if !fixed(resourceColumnSegment, resourceColumnBoolean) || len(widths) <= resourceColumnData || c[resourceColumnBoolean][0] > 1 {
+		return h, true
+	}
+	h.span = true
+	h.sequence = int64(binary.BigEndian.Uint64(c[resourceColumnSequence]))
+	h.piece = int64(binary.BigEndian.Uint64(c[resourceColumnPiece]))
+	h.offset = int64(binary.BigEndian.Uint64(c[resourceColumnOffset]))
+	h.spanKind = int16(binary.BigEndian.Uint16(c[resourceColumnSpanKind]))
+	h.length = int64(binary.BigEndian.Uint64(c[resourceColumnLength]))
+	h.pieceBytes = int32(binary.BigEndian.Uint32(c[resourceColumnPieceBytes]))
+	h.boolean = c[resourceColumnBoolean][0] != 0
+	h.payloadWidth = widths[resourceColumnData]
+	return h, true
 }
 
 type resourceFillKey struct {
@@ -86,6 +177,46 @@ type resourceNativeMove struct {
 	To               int64 `json:"to_native_row"`
 }
 
+// resourcePortal follows a source operation's portal through its statements: at is the native
+// row it stands on, 0 before its first.
+type resourcePortal struct{ at int64 }
+
+// step moves p over q, the normalized text of a statement that answered rows native rows. A per-row
+// fill's MOVE ABSOLUTE puts p on its target (moved). A FETCH of either portal answers the rows
+// after from, which is where p stood or 0 on FETCH ABSOLUTE 1, and leaves p on its last row
+// (fetched). Any other statement leaves p where it stands.
+func (p *resourcePortal) step(q string, rows int) (from int64, moved, fetched bool) {
+	from = p.at
+	if target, ok := exportAbsolute(q, "move absolute ", " in "+auditFillCursor); ok {
+		p.at = target
+		return from, true, false
+	}
+	if !strings.HasPrefix(q, "fetch ") || !auditProjectionSQL(q) {
+		return from, false, false
+	}
+	if q == "fetch absolute 1 from "+auditFillCursor {
+		from = 0
+	}
+	p.at = from + int64(rows)
+	return from, false, true
+}
+
+// resourceFetch is one FETCH of a per-row fill's portal: its statement ordinal; move, the index in
+// the operation's Moves of the MOVE ABSOLUTE that was the portal's step right before it, -1 where
+// there was none; and the native rows whose kept heads decoded, in order.
+type resourceFetch struct {
+	ordinal int
+	move    int
+	rows    []resourceFetchedRow
+}
+
+// resourceFetchedRow is one native row a FETCH answered: the portal's row number for it and its
+// decoded kept head.
+type resourceFetchedRow struct {
+	position int64
+	head     resourceNativeHead
+}
+
 type resourceSourceObservation struct {
 	resourceFillKey
 	Native       resourceNativeOperation `json:"native"`
@@ -103,6 +234,10 @@ type resourceSourceObservation struct {
 	Moves        []resourceNativeMove `json:"moves,omitempty"`
 	Closed       bool                 `json:"closed"`
 	Joined       bool                 `json:"joined"`
+	// answered holds each FETCH of a per-row fill's portal with the native rows it answered
+	// (resourceFetch), which resourceObservedRewind reads; a run keeps none, and the evidence does
+	// not keep it.
+	answered []resourceFetch
 }
 
 type resourceFillObservation struct {
@@ -179,7 +314,8 @@ func resourceFillObservations(log string, txs []pgrelay.Transaction) resourceAtt
 		op := resourceSourceObservation{Kind: kind, Statements: len(tx.Statements), Closed: !tx.End.IsZero(), Begin: tx.Begin, End: tx.End}
 		op.Native = resourceNativeOperation{Conn: tx.Conn, PID: tx.PID, BeginOrdinal: tx.Statements[0].Ordinal, DeclareOrdinal: -1, CloseOrdinal: -1, EndOrdinal: tx.Statements[len(tx.Statements)-1].Ordinal}
 		labelled := false
-		position := int64(0)
+		var portal resourcePortal
+		lastMove := -1
 		for _, s := range tx.Statements {
 			q := sourceSQL(s.SQL)
 			if strings.Contains(q, "from audit ") || strings.Contains(q, "from audit as ") {
@@ -200,36 +336,38 @@ func resourceFillObservations(log string, txs []pgrelay.Transaction) resourceAtt
 			if op.Native.CloseOrdinal < 0 && (q == "close "+auditFillCursor || q == "close "+auditRunCursor || q == "rollback") {
 				op.Native.CloseOrdinal = s.Ordinal
 			}
-			if strings.HasPrefix(q, "move absolute ") {
-				if target, ok := exportAbsolute(q, "move absolute ", " in "+auditFillCursor); ok {
-					op.Moves = append(op.Moves, resourceNativeMove{StatementOrdinal: s.Ordinal, From: position, To: target})
-					position = target
-				}
+			from, moved, fetched := portal.step(q, s.Rows)
+			if moved {
+				lastMove = len(op.Moves)
+				op.Moves = append(op.Moves, resourceNativeMove{StatementOrdinal: s.Ordinal, From: from, To: portal.at})
 			}
-			if !strings.HasPrefix(q, "fetch ") || !auditProjectionSQL(q) {
+			if !fetched {
 				continue
 			}
 			op.Fetches++
 			if op.FirstFetchNS == 0 && !s.End.IsZero() {
 				op.FirstFetchNS = s.End.Sub(s.Start).Nanoseconds()
 			}
-			if q == "fetch absolute 1 from "+auditFillCursor {
-				position = 0
-			}
-			position += int64(s.Rows)
 			op.NativeRows += s.Rows
 			op.MaxRow = max(op.MaxRow, s.MaxRow)
 			if s.Rows != len(s.Heads) {
 				problem("native FETCH lacks retained identity headers")
 			}
-			for _, h := range s.Heads {
-				columns, _ := projectionPrefixColumns(h)
-				row, ok := resourceNativeIdentity(columns)
+			fetch := resourceFetch{ordinal: s.Ordinal, move: lastMove}
+			lastMove = -1
+			for i, h := range s.Heads {
+				head, ok := resourceNativeHeadOf(h)
 				if !ok {
 					problem("native FETCH has an undecodable row identity")
 					continue
 				}
-				op.Fetched = resourceAppendRow(op.Fetched, row)
+				op.Fetched = resourceAppendRow(op.Fetched, head.row)
+				if kind == "fill" {
+					fetch.rows = append(fetch.rows, resourceFetchedRow{position: from + int64(i) + 1, head: head})
+				}
+			}
+			if kind == "fill" {
+				op.answered = append(op.answered, fetch)
 			}
 		}
 		if labelled {
@@ -237,8 +375,8 @@ func resourceFillObservations(log string, txs []pgrelay.Transaction) resourceAtt
 		}
 		out.Sources = append(out.Sources, op)
 	}
-	// The run's complete selected identities come from the existing source operation's log,
-	// not its first/last id range and not the rows a FETCH happened to reach.
+	// The run's complete selected identities come from the source operation's log, not the rows
+	// a FETCH happened to reach.
 	for _, line := range recordsWith(log, "audit projection run", nil) {
 		read, ok := resourceLogInt(line, "read")
 		pid, pidOK := resourceLogInt(line, "backend_pid")
@@ -371,6 +509,58 @@ func resourceFillObservations(log string, txs []pgrelay.Transaction) resourceAtt
 	return out
 }
 
+// resourceSameSources compares the completed source set around a broker-log read. Sampler
+// transactions can advance independently; they contribute neither source membership nor fills.
+func resourceSameSources(before, after []pgrelay.Transaction) bool {
+	isSource := func(tx pgrelay.Transaction) bool {
+		kind := sourceKindOf(tx)
+		return kind == "fill" || kind == "run" || kind == "discovery"
+	}
+	for i, j := 0, 0; ; i, j = i+1, j+1 {
+		for i < len(before) && !isSource(before[i]) {
+			i++
+		}
+		for j < len(after) && !isSource(after[j]) {
+			j++
+		}
+		if i == len(before) || j == len(after) {
+			return i == len(before) && j == len(after)
+		}
+		a, b := before[i], after[j]
+		if a.Conn != b.Conn || a.PID != b.PID || a.Begin != b.Begin || a.End != b.End || len(a.Statements) != len(b.Statements) {
+			return false
+		}
+		for k, s := range a.Statements {
+			other := b.Statements[k]
+			if s.Ordinal != other.Ordinal || s.End != other.End || s.Ready != other.Ready {
+				return false
+			}
+		}
+	}
+}
+
+// resourceSnapshotReady also waits for a source BEGIN whose DECLARE is still inside a copied
+// hook. pgrelay appends that DECLARE after the hook returns, so sourceKindOf cannot name it yet.
+func resourceSnapshotReady(txs []pgrelay.Transaction) bool {
+	if resourceOpenSources(txs) != 0 {
+		return false
+	}
+	for _, tx := range txs {
+		if tx.End.IsZero() && len(tx.Statements) > 0 && sourceSQL(tx.Statements[0].SQL) == runSQLBegin {
+			return false
+		}
+	}
+	return true
+}
+
+func resourceSnapshotAttribution(log string, txs []pgrelay.Transaction, quiet bool) resourceAttribution {
+	a := resourceFillObservations(log, txs)
+	if !quiet {
+		a.Problems = append(a.Problems, "source snapshot did not reach quiescence before the measurement deadline")
+	}
+	return a
+}
+
 func (a resourceAttribution) selectionStatus() (auditStatus, string) {
 	if a.SelectionViolation {
 		return auditFail, "observed multiple native selections for a caller fill"
@@ -396,19 +586,41 @@ type resourceBackendRow struct {
 	Statements     int                 `json:"source_statements_including_full_shared_runs"`
 }
 
-// resourceMeasurementBoundary is the last recorded statement ordinal on each connection
-// immediately before the backend hook registers. New connections have no excluded prefix.
-// A registration-gap statement remains in scope and makes missing coverage UNKNOWN.
-type resourceMeasurementBoundary map[int]int
+// resourceMeasurementBoundary bounds the backend hook's window by connection ordinals.
+// Before excludes the recorded prefix at registration. Through includes statements that started
+// by the cut, including statements recorded after the hook stopped. A gap at either end therefore
+// requires backend coverage; a source declared after the cut does not.
+type resourceMeasurementBoundary struct {
+	Before  map[int]int
+	Through map[int]int
+	CutAt   time.Time
+}
 
 func resourceBackendBoundary(statements []pgrelay.Statement) resourceMeasurementBoundary {
-	boundary := resourceMeasurementBoundary{}
+	boundary := resourceMeasurementBoundary{Before: map[int]int{}}
 	for _, s := range statements {
-		if last, exists := boundary[s.Conn]; !exists || s.Ordinal > last {
-			boundary[s.Conn] = s.Ordinal
+		if last, exists := boundary.Before[s.Conn]; !exists || s.Ordinal > last {
+			boundary.Before[s.Conn] = s.Ordinal
 		}
 	}
 	return boundary
+}
+
+// finish reads the completed relay snapshot, not the momentary statement list at the cut:
+// pgrelay records a statement after calling its copied hooks outside the relay lock.
+func (b *resourceMeasurementBoundary) finish(txs []pgrelay.Transaction, cut time.Time) {
+	b.CutAt = cut
+	b.Through = map[int]int{}
+	for _, tx := range txs {
+		for _, s := range tx.Statements {
+			if s.Start.After(cut) {
+				continue
+			}
+			if last, exists := b.Through[s.Conn]; !exists || s.Ordinal > last {
+				b.Through[s.Conn] = s.Ordinal
+			}
+		}
+	}
 }
 
 func (b resourceMeasurementBoundary) includes(source resourceSourceObservation) bool {
@@ -416,8 +628,15 @@ func (b resourceMeasurementBoundary) includes(source resourceSourceObservation) 
 	if ordinal < 0 {
 		ordinal = source.Native.BeginOrdinal
 	}
-	last, exists := b[source.Native.Conn]
-	return !exists || ordinal > last
+	last, exists := b.Before[source.Native.Conn]
+	if exists && ordinal <= last {
+		return false
+	}
+	if b.Through == nil {
+		return true
+	}
+	last, exists = b.Through[source.Native.Conn]
+	return exists && ordinal <= last
 }
 
 func resourceBackendSource(op backendOperation, sources []resourceSourceObservation) (resourceSourceObservation, int) {
@@ -437,10 +656,10 @@ func resourceBackendSource(op backendOperation, sources []resourceSourceObservat
 // The row totals overlap and must never be summed to obtain the database total.
 func resourceBackendAttribution(operations []backendOperation, a resourceAttribution, boundary resourceMeasurementBoundary) ([]backendOperation, []resourceBackendRow, error) {
 	if len(a.Problems) > 0 {
-		return operations, nil, fmt.Errorf("row/read/fill attribution is incomplete: %s", a.Problems[0])
+		return nil, nil, fmt.Errorf("row/read/fill attribution is incomplete: %s", a.Problems[0])
 	}
-	if boundary == nil {
-		return operations, nil, fmt.Errorf("backend measurement boundary is missing")
+	if boundary.Before == nil {
+		return nil, nil, fmt.Errorf("backend measurement boundary is missing")
 	}
 	rowScope := map[resourceRowIdentity]uint8{}
 	for _, source := range a.Sources {
@@ -451,7 +670,7 @@ func resourceBackendAttribution(operations []backendOperation, a resourceAttribu
 		for _, row := range source.Selected {
 			rowScope[row] |= scope
 			if rowScope[row] == 3 {
-				return operations, nil, fmt.Errorf("row %d has sources on both sides of the measurement boundary", row.AuditID)
+				return nil, nil, fmt.Errorf("row %d has sources on both sides of the measurement boundary", row.AuditID)
 			}
 		}
 	}
@@ -462,10 +681,10 @@ func resourceBackendAttribution(operations []backendOperation, a resourceAttribu
 		op := &operations[i]
 		source, matches := resourceBackendSource(*op, a.Sources)
 		if matches != 1 || !boundary.includes(source) || source.Native.DeclareOrdinal < 0 || !source.Joined || len(source.Selected) == 0 || op.CloseOrdinal != source.Native.CloseOrdinal {
-			return operations, nil, fmt.Errorf("backend operation %d has no unique native row membership", op.Serial)
+			return nil, nil, fmt.Errorf("backend operation %d has no unique native row membership", op.Serial)
 		}
 		if seen[source.Native] {
-			return operations, nil, fmt.Errorf("backend operation %d repeats a native operation", op.Serial)
+			return nil, nil, fmt.Errorf("backend operation %d repeats a native operation", op.Serial)
 		}
 		seen[source.Native] = true
 		op.Read, op.Fill, op.Kind, op.Rows, op.Fetched = source.Read, source.Fill, source.Kind, source.Selected, source.Fetched
@@ -491,7 +710,7 @@ func resourceBackendAttribution(operations []backendOperation, a resourceAttribu
 	}
 	for _, source := range a.Sources {
 		if boundary.includes(source) && !seen[source.Native] {
-			return operations, nil, fmt.Errorf("measured native source on connection %d DECLARE ordinal %d has no backend operation", source.Native.Conn, source.Native.DeclareOrdinal)
+			return nil, nil, fmt.Errorf("measured native source on connection %d DECLARE ordinal %d has no backend operation", source.Native.Conn, source.Native.DeclareOrdinal)
 		}
 	}
 	return operations, rows, nil
@@ -499,8 +718,11 @@ func resourceBackendAttribution(operations []backendOperation, a resourceAttribu
 
 // PostgreSQL resource timestamps have millisecond precision. Match their whole precision
 // interval against the measured DECLARE start and the joined native transaction's end.
-// Adjacent/overlapping candidates are unknown, never the latest PID timestamp by guess.
-func resourceBackendLogCosts(operations []backendOperation, sources []resourceSourceObservation, logs []auditPGLog) error {
+// Adjacent/overlapping candidates are unknown, never the latest PID timestamp by guess. An
+// unmeasured source can exclude a log only when it uniquely contains the whole precision interval
+// and the native boundary proves that source is outside the measurement window.
+func resourceBackendLogCosts(operations []backendOperation, sources []resourceSourceObservation, boundary resourceMeasurementBoundary, logs []auditPGLog) error {
+	costed := slices.Clone(operations)
 	for _, l := range logs {
 		chosen, candidates, owned := -1, 0, false
 		for i, op := range operations {
@@ -521,14 +743,67 @@ func resourceBackendLogCosts(operations []backendOperation, sources []resourceSo
 		if !owned {
 			continue
 		}
-		if candidates != 1 {
+		outside, excluded := 0, false
+		for _, source := range sources {
+			// In-window sources without an operation are rejected by the coverage join below.
+			if source.Native.PID != l.PID || boundary.includes(source) || slices.ContainsFunc(operations, func(op backendOperation) bool {
+				return op.PID == source.Native.PID && op.Conn == source.Native.Conn && op.DeclareOrdinal == source.Native.DeclareOrdinal
+			}) {
+				continue
+			}
+			if source.Begin.IsZero() || source.End.IsZero() || l.At.IsZero() {
+				return fmt.Errorf("backend resource log lacks a unique bounded native operation")
+			}
+			logEnd := l.At.Add(time.Millisecond)
+			if logEnd.After(source.Begin) && !l.At.After(source.End) {
+				outside++
+				excluded = boundary.Before != nil && source.Closed && source.Joined &&
+					source.Native.DeclareOrdinal >= 0 && !l.At.Before(source.Begin) && !logEnd.After(source.End)
+			}
+		}
+		if candidates == 0 && outside == 1 && excluded {
+			continue
+		}
+		if candidates != 1 || outside != 0 {
 			return fmt.Errorf("backend resource log has %d operation candidates at its timestamp precision", candidates)
 		}
 		if l.Kind == "temp" {
-			operations[chosen].TemporaryBytes += l.Bytes
+			costed[chosen].TemporaryBytes += l.Bytes
 		} else {
-			operations[chosen].MemoryContexts = max(operations[chosen].MemoryContexts, l.Bytes)
+			costed[chosen].MemoryContexts = max(costed[chosen].MemoryContexts, l.Bytes)
 		}
 	}
+	copy(operations, costed)
 	return nil
+}
+
+func resourceBackendUnknown(measured []backendOperation, boundary resourceMeasurementBoundary) map[string]any {
+	return map[string]any{"operations": measured, "measurement_boundary": boundary.Before, "measurement_boundary_through": boundary.Through, "measurement_cut_at": boundary.CutAt, "row_attribution": "UNKNOWN"}
+}
+
+// resourceBackendReport keeps costs and joins private until every operation and source is
+// accounted for. An error publishes the measured operations without either enrichment.
+func resourceBackendReport(measured []backendOperation, attribution resourceAttribution, boundary resourceMeasurementBoundary, logs []auditPGLog) (map[string]any, error) {
+	unknown := func(err error) (map[string]any, error) {
+		return resourceBackendUnknown(measured, boundary), err
+	}
+	operations := slices.Clone(measured)
+	if err := resourceBackendLogCosts(operations, attribution.Sources, boundary, logs); err != nil {
+		return unknown(err)
+	}
+	if len(operations) == 0 {
+		return unknown(fmt.Errorf("no source backend operation was measured"))
+	}
+	var cumulativeTemp int64
+	for _, op := range operations {
+		if !op.ResetOK || op.End.IsZero() || op.MemoryContexts == 0 {
+			return unknown(fmt.Errorf("backend %d operation %d lacks reset, end or memory-context observation", op.PID, op.Serial))
+		}
+		cumulativeTemp += op.TemporaryBytes
+	}
+	joined, rows, err := resourceBackendAttribution(operations, attribution, boundary)
+	if err != nil {
+		return unknown(err)
+	}
+	return map[string]any{"operations": joined, "measurement_boundary": boundary.Before, "measurement_boundary_through": boundary.Through, "measurement_cut_at": boundary.CutAt, "rows": rows, "cumulative_backend_temp_bytes": cumulativeTemp}, nil
 }

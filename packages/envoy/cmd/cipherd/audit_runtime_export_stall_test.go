@@ -32,25 +32,35 @@ var exportNetworkProperties = []string{"release-availability", "no-source-during
 // cuts records <key>_read_failed, as any failed read does.
 const exportStallReadBound = 5 * time.Second
 
-// exportAwaitAction receives one value from ch for at most exportActionBound, or what is left of
-// the child's deadline less testwait.Margin when that is sooner, and answers it and true; at the
-// bound it answers the zero value and false. It never fails r.t: a stall is its caller's to record.
-func exportAwaitAction[T any](r *exportRig, ch <-chan T) (T, bool) {
+// exportAwaitAction receives values from ch until keep accepts one, or accepts the first when keep
+// is nil. All values share exportActionBound, or what is left of the child's deadline less
+// testwait.Margin when that is sooner. At the bound it checks for ready values once more. It never
+// fails r.t: a stall is its caller's to record. keep releases any hold it rejects.
+func exportAwaitAction[T any](r *exportRig, ch <-chan T, keep func(T) bool) (T, bool) {
 	bound := time.NewTimer(testwait.Bounded(r.t, exportActionBound, testwait.Margin))
 	defer bound.Stop()
-	select {
-	case value := <-ch:
-		return value, true
-	case <-bound.C:
+	for passed := false; ; {
+		var value T
+		if passed {
+			// Take a value that came beside the timer, without waiting again after a rejection.
+			select {
+			case value = <-ch:
+			default:
+				var zero T
+				return zero, false
+			}
+		} else {
+			select {
+			case value = <-ch:
+			case <-bound.C:
+				passed = true
+				continue
+			}
+		}
+		if keep == nil || keep(value) {
+			return value, true
+		}
 	}
-	// The bound has passed: ask once more, so a value that came beside the timer is taken.
-	select {
-	case value := <-ch:
-		return value, true
-	default:
-	}
-	var zero T
-	return zero, false
 }
 
 // actionStalled records each of owed UNKNOWN in exporter-action-stalled when broker 0's exporter,

@@ -424,7 +424,7 @@ Header counts and coordinates hold through end of input, and each complete row e
 Its `judged` group writes the oversized judged row as `export-large` does, with a source request and writer transaction of its own, before its export brokers start; two 1-GiB brokers then each read the whole row into an archive of its own, and each read and its contained verifier must equal the row's independent reference.
 A missing row precondition makes that group's `judged-large-reference` UNKNOWN.
 Each row is selected at most once per source operation (`one-selection-per-row`): each caller fill selects its row and portal once across every pure Window, and each run declares its NO SCROLL portal once, sends FETCH FORWARD alone and answers each row's header and spans once, through the replays of a run-served unfinished PEM header candidate while its run's cursor still reads the rows after it.
-The existing fill logs and native DECLAREs carry the same process-local numeric read/fill identity.
+The fill logs and native DECLAREs carry the same process-local numeric read/fill identity.
 Repeated reads and retries have distinct read identities.
 Each reader's evidence joins caller fills and their pure Window counts to decoded native row identities and exact relay connection, PID and statement ordinals.
 Run logs retain the actual selected identities, and native headers show which members the cursor reached.
@@ -433,10 +433,20 @@ An observed extra selection remains a failure.
 
 Backend reports retain each operation's original reset, memory, temporary-file and timing observations.
 They join operations through the relay's connection, PID and DECLARE ordinal, and include complete-row cumulative costs across measured reads and retries.
-The report records each connection's last observed statement ordinal immediately before the backend hook registers.
-Every later native source operation must have exactly one backend record, including operations on new connections.
+`measurement_boundary` records each connection's last observed statement ordinal immediately before the backend hook registers.
+The cut stops admitting new measured sources, and drains admitted source completions and callbacks before it stops the sampler.
+The fixture sets one completion deadline immediately before the cut: three minutes from that point, or the test binary's deadline less one second when that is sooner.
+A later cut or the cleanup keeps the first cut's deadline.
+The drain, the sampler's stop and the source snapshot's quiescence wait share that deadline, which does not time each observation read.
+The cut cancels observation I/O after the drain finishes or gives up.
+A read that this cancellation ends does not make a drained measurement UNKNOWN, and a read that fails while observation is open does.
+`measurement_boundary_through` records each connection's last statement ordinal that started by the cut, read from the completed relay snapshot, and `measurement_cut_at` records the cut time.
+Coverage follows each native source operation's DECLARE start, not the hook's admission.
+Every source operation whose DECLARE ordinal is in the measurement window, after `measurement_boundary` and at most `measurement_boundary_through` on its connection, must have exactly one backend record, including operations on new connections.
+A DECLARE that started by the cut but whose callback the cut refused still needs that record, and is UNKNOWN without one; a source declared after the cut needs none.
 Missing or duplicate coverage is UNKNOWN.
-A row with source operations on both sides of that boundary has no complete-row cost and is UNKNOWN.
+A row whose source operations straddle registration or the cut, some inside the measurement window and some outside it, has no complete-row cost and is UNKNOWN.
+PASS publishes complete costs and joins, while UNKNOWN retains the raw measured operations and the measurement-window provenance in `measurement_boundary`, `measurement_boundary_through` and `measurement_cut_at`.
 Each selected run member includes the full run cost as `SHARED`, including prefetch, a dropped row and later per-row fallback.
 No run cost is divided or discounted.
 These row totals overlap and must not be added together.

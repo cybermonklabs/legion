@@ -203,9 +203,9 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 				return pgrelay.Steering{Rewrite: func(k byte, b []byte) (byte, []byte, bool) {
 					if k == 'D' {
 						cols, err := pgrelay.DataRowColumns(b)
-						if err == nil && len(cols) == 22 && len(cols[20]) == 8 {
-							v := binary.BigEndian.Uint64(cols[20])
-							binary.BigEndian.PutUint64(cols[20], v+1)
+						if err == nil && len(cols) == resourceColumns && len(cols[resourceColumnCounts+6]) == 8 {
+							count := cols[resourceColumnCounts+6]
+							binary.BigEndian.PutUint64(count, binary.BigEndian.Uint64(count)+1)
 							seeded.mark(s.Conn, s.Ordinal)
 							return k, pgrelay.EncodeDataRow(cols), false
 						}
@@ -444,8 +444,32 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 			}
 		}
 	}
-	txs := r.relays[0].Transactions()
-	attribution := resourceFillObservations(r.brokers[0].Log(), txs)
+	// Close backend source admission before taking the common source/log snapshot. Measured
+	// sources, their completion callbacks and the sampler drain first; Report keeps its connection.
+	deadline := time.Now().Add(testwait.Bounded(t, 3*time.Minute, time.Second))
+	if backend != nil {
+		backend.Cut(deadline)
+	}
+	var txs []pgrelay.Transaction
+	var sourceLog string
+	quiet := testwait.Holds(time.Until(deadline), 100*time.Millisecond, func() bool {
+		txs = r.relays[0].Transactions()
+		if !resourceSnapshotReady(txs) {
+			return false
+		}
+		sourceLog = r.brokers[0].Log()
+		after := r.relays[0].Transactions()
+		// A round that starts during the reads must not put a later source's log in an earlier
+		// transaction snapshot. The next poll reads the completed source set together.
+		return resourceSnapshotReady(after) && resourceSameSources(txs, after)
+	})
+	if !quiet {
+		sourceLog = r.brokers[0].Log()
+	}
+	if backend != nil {
+		backend.boundary.finish(txs, backend.cutAt)
+	}
+	attribution := resourceSnapshotAttribution(sourceLog, txs, quiet)
 	status, why := attribution.selectionStatus()
 	resourceRecord(e, selected, "one-selection-per-row", "caller-fill-boundary", status, why, "each row/read/fill joins its actual native transaction, one selection and portal across every pure Window", attribution)
 	if selected["one-selection-per-row"] {
@@ -462,12 +486,12 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		reads := resourceRunReads(txs)
 		served, open := resourceRunServedOpen(txs, published[candidate].Identity)
 		replays, replay := resourceRowReplays(t, r, published[candidate])
-		perRow, left := resourceRowPerRowServed(r.brokers[0].Log(), published[candidate].Identity)
+		perRow, left := resourceRowPerRowServed(sourceLog, published[candidate].Identity)
 		observed := map[string]any{"runs": reads, "candidate_served_by_a_run": served, "run_open_through_its_projection": open, "candidate_replays": replay, "candidate_per_row_fills": perRow, "candidate_left_a_run": left}
 		status, why := resourceGate(served && open && replays && perRow == 0 && !left, "no run was seen serving the replaying candidate row with its transaction open while the row's projection ran", reads.ok())
 		resourceRecord(e, selected, "one-selection-per-row", "run-rows", status, why, "each run transaction declares its NO SCROLL portal once, sends FETCH FORWARD alone and no other selection, and its FETCHes answer each row's header and spans once, through the replays of a run-served row", observed)
 	}
-	rewind, rewindJoined := resourceObservedRewind(txs, resourceIdentity(published[0].Identity), attribution)
+	rewind, rewindJoined := resourceObservedRewind(resourceIdentity(published[0].Identity), attribution)
 	rewindStatus, rewindWhy := resourceGate(rewindJoined, "the measured row lacks an unambiguous native read/fill join", rewind.MaxBackward > 8192)
 	resourceRecord(e, selected, "rewind-same-portal", "measured-8388641-byte-scalar", rewindStatus, rewindWhy, "backward native reposition of this published row's exact 8388641-byte scalar inside one fill exceeds 8192 bytes; redacted interval [11,31)", rewind)
 	resourceJudge(e, selected, "continuity-check", "native-header-and-absolute", complete, "all header/count and coordinate checks passed through full EOF", map[string]any{"rows": pieces, "complete": complete})
@@ -598,15 +622,16 @@ func installResourceReplayRewrite(relay *pgrelay.Relay, changed *resourceSeedRew
 				return pgrelay.Steering{Rewrite: func(k byte, b []byte) (byte, []byte, bool) {
 					if k == 'D' {
 						cols, err := pgrelay.DataRowColumns(b)
-						if err == nil && len(cols) == 22 && len(cols[13]) > 0 {
-							// place is the payload through column 8: the column count, then the
-							// row's identity and span coordinates, each with its length.
+						if err == nil && len(cols) == resourceColumns && len(cols[resourceColumnData]) > 0 {
+							// place is the payload through resourceColumnOffset: the column count,
+							// then the row's identity and span coordinates, each with its length.
 							place := 2
-							for _, col := range cols[:9] {
+							for _, col := range cols[:resourceColumnOffset+1] {
 								place += 4 + len(col)
 							}
 							if changed.targets(b[:place]) {
-								cols[13][len(cols[13])-1] ^= 1
+								data := cols[resourceColumnData]
+								data[len(data)-1] ^= 1
 								changed.mark(s.Conn, s.Ordinal)
 								return k, pgrelay.EncodeDataRow(cols), false
 							}

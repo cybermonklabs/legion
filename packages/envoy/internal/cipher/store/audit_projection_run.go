@@ -253,7 +253,7 @@ func (r *AuditProjectionRun) Row(identity audit.ProjectionIdentity) (*AuditProje
 	}
 	row = r.entry(r.next)
 	r.next++
-	return &AuditProjectionRunRow{run: r, index: r.next - 1, row: row}, nil
+	return &AuditProjectionRunRow{run: r, index: r.next - 1, row: row, readID: projectionReads.Add(1)}, nil
 }
 
 // Close ends the run: an open transaction closes its cursor and commits, or rolls back when ctx
@@ -683,9 +683,6 @@ func (w *AuditProjectionRunRow) Window(ctx context.Context, dst []byte) (n int, 
 		return 0, false, w.err
 	}
 	r := w.run
-	if w.readID == 0 {
-		w.readID = projectionReads.Add(1)
-	}
 	w.fills++
 	startWindows := w.windows
 	defer func() {
