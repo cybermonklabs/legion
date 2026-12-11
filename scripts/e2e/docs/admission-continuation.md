@@ -44,8 +44,10 @@ A skipped test or an empty selection cannot print the script's final `admission 
 The daemon runs through `run`, real workflow construction, migrations, admission, HTTP routes, worker streams and outbox lanes.
 The handover setup is `personHandoverRig`; the agents are `stepRecordsRig`'s protocol-speaking claimants.
 In the first two steps only the agent-runtime boundary records rather than launches agents.
-The five admission readings come from the approved `overrides.admissionSignals` callback to `Admission.UseSignals`, with a recorded reading and a limit for every `signals.Names()` entry.
-Production leaves that callback nil; this proof claims no production signal collection.
+The five admission readings come from the approved `overrides.admissionSignals` proof hook, with a recorded reading and a limit for every `signals.Names()` entry.
+The daemon registers a concrete transaction-aware `Admission.UseSignals` callback that forwards only the pass time to this private hook.
+The hook receives no context, transaction or other SQL-capable object.
+Production leaves that hook nil; this proof claims no production signal collection.
 The names are crossed in the package's own order.
 
 The three steps are:

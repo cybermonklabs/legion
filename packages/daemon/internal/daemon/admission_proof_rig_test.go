@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -89,7 +87,7 @@ func (s *proofSignals) bind(name string) {
 	s.mu.Unlock()
 }
 
-func (s *proofSignals) read(_ context.Context, _ pgx.Tx, at time.Time) (signals.Snapshot, bool, error) {
+func (s *proofSignals) read(at time.Time) (signals.Snapshot, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	readings := make(map[string]signals.Reading, len(signals.Names()))
