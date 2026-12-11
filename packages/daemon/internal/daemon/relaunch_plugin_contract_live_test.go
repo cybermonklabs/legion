@@ -318,11 +318,17 @@ func (l *contractProofLive) tune(r *idleWakeRig) {
 		front.Close()
 		transport.CloseIdleConnections()
 	})
+	// The Sandbox runtime tells each pane the board's Dispatch URL. The real plugins also read
+	// their identity, open asks and delivered answers there; this proof's front answers those
+	// reads with no work for the agent and delegates every other request to the strict board.
+	dispatch := httptest.NewServer(contractProofDispatch{board: r.board})
+	t.Cleanup(dispatch.Close)
 	pinned := l.pinned
 	r.launchTools = func(o *sandbox.Options) {
 		o.Tools.Legion = l.adapterTool
 		o.Agent = slices.Clone(l.agent)
 		o.DaemonURL = front.URL
+		o.DispatchURL = dispatch.URL
 		o.Plugins = &pinned
 	}
 	r.wrapRuntime = func(rt *sandbox.Runtime) legionruntime.Runtime {
@@ -743,6 +749,55 @@ func (c contractProofCalls) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	maps.Copy(w.Header(), answered.Header())
 	w.WriteHeader(answered.Code)
 	_, _ = w.Write(answered.Body.Bytes())
+}
+
+// contractProofDispatch answers only the three background reads the real plugins make of Dispatch:
+// whoami for the rig's shared credential, and open asks and delivered answers with nothing for the
+// session. Every other request reaches the board unchanged, which still fails the test on a route
+// it does not serve. Only this proof's panes use this front; the daemon and every other test keep
+// the board's own URL.
+type contractProofDispatch struct {
+	board http.Handler
+}
+
+func (d contractProofDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodGet {
+		d.board.ServeHTTP(w, req)
+		return
+	}
+	var answer any
+	switch req.URL.Path {
+	case "/api/v1/whoami":
+		// A shared token proves no person, service, session, project or historical cut and has no
+		// scopes (Dispatch's whoamiAgent); no origins are configured for this stand-in.
+		answer = map[string]any{
+			"kind": "agent", "owner": nil, "service": nil, "session": nil, "project": nil,
+			"scopes": []string{}, "cut": nil, "sign_in_required": false,
+		}
+	case "/api/v1/asks/open":
+		answer = map[string]any{
+			"session_id": req.URL.Query().Get("author_session"),
+			"as_of":      time.Now().UTC().Format(time.RFC3339Nano),
+			"asks":       []any{}, "count": 0, "opened_since": false,
+			"waiting_on_agent": 0, "waiting_on_human": 0,
+		}
+	default:
+		session, matched := strings.CutPrefix(req.URL.Path, "/api/v1/agents/")
+		session, answers := strings.CutSuffix(session, "/answers")
+		if !matched || !answers || session == "" || strings.Contains(session, "/") {
+			d.board.ServeHTTP(w, req)
+			return
+		}
+		since := req.URL.Query().Get("since")
+		if since == "" {
+			since = time.Now().UTC().Add(-72 * time.Hour).Format(time.RFC3339Nano)
+		}
+		answer = map[string]any{
+			"session_id": session, "since": since, "items": []any{}, "total": 0,
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(answer)
 }
 
 // heardRegistration counts a registration the daemon took from a real pane, which the rig's
