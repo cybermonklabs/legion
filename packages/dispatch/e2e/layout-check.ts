@@ -166,6 +166,8 @@ function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
  *  face, drawn or not, so it is `pinFontFaces`' check, made by a row before its text draws, and
  *  not a layout reading's (`expectDrawnInPinnedFaces`). */
 async function expectPinnedFacesLoaded(page: Page): Promise<void> {
+  // One read is enough: the page awaits each face's own load before it answers, and the
+  // verdict below is the original assertion.
   const { unloaded, diagnostics } = await page.evaluate(
     async ({ faces, sheetId }) => {
       type ReturnedFaceDiagnostic = { family?: string; weight?: string; status?: string };
