@@ -8,7 +8,7 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 
 ## Which steps run in the pool, and in which group
 
-lint queues its thirty independent check commands through the harness pool, longest first,
+lint queues its twenty-nine independent check commands through the harness pool, longest first,
 each multi-line script an exported shell function as in envoy-go-build, in two groups.
 Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step,
 the base-commit fetch and setup-bazel: the install gives them node_modules; the bun.lock check rewrites
@@ -16,25 +16,35 @@ bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a m
 step finds main's commit under the group and fetches it; the fetch step fetches each base commit
 the daemon API contract check, ShellCheck and the quality report compare with that the checkout
 lacks; and setup-bazel puts bazel on the PATH. The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
-no pooled command fetches with a depth. Six are queued after setup-go and the `go-notices` restore,
+no pooled command fetches with a depth. Five are queued after setup-go and the `go-notices` restore,
 since every command that runs `go` takes the PATH and cache they leave. The daemon API contract
 check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.
 
-The steps that ask Bazel about the tree are three of those commands.
-One Bazel server runs one command at a time, and a second command waits for the first.
-The image trigger check and `bazel/test-inventory.sh` run no go command, so one command runs the
-two, one after the other, queued in the first group: the graph's first load, most of the image
-trigger check's time, runs while setup-go and the `go-notices` restore run, and the two hold one
-slot of the pool where a command for each would hold a second slot while it waited.
-The Gazelle diff and the inventory cases of `.github/scripts/ci-bazel-jobs.test.sh` are queued
-after the restore, each as a command of its own with its own bound (4 and 10 minutes): the Go
-name lists case runs go through `.github/scripts/go_build_tags.py`, which can fetch a toolchain
-into the module cache the restore extracts into. The inventory's command is named by the
-harness's path, as the pool's harness commands are, so its record reads as that harness's verdict
-(`.github/scripts/go_cpu_record.py#POOL_GROUP`). The Gazelle diff is queued first: each of the two
-can wait for another command that holds the Bazel server, and its bound is the shorter.
+The steps that ask Bazel about the tree are two of those commands, and each runs its checks one
+after another.
+The image trigger check and `bazel/test-inventory.sh` run no go command, so their command is queued
+in the first group: the graph's first load, most of the image trigger check's time, runs while
+setup-go and the `go-notices` restore run.
+The Gazelle diff and the inventory cases of `.github/scripts/ci-bazel-jobs.test.sh` are the second
+command, queued after the restore: the Go name lists case runs go through
+`.github/scripts/go_build_tags.py`, which can fetch a toolchain into the module cache the restore
+extracts into.
+One Bazel server runs one command at a time, and a second command waits for the first, so a
+bound that started before such a wait would count it: the test inventory ran past its 2 minutes
+once, after 284.7 seconds in its entry, while separate entries for the Gazelle diff and the
+inventory cases held the server.
+So the first command holds `$RUNNER_TEMP/bazel-server.lock` (`flock`) while it runs, and the second
+takes that lock before its first Bazel command; each check's bound (2 minutes for the test
+inventory, 4 for the Gazelle diff, 10 for the inventory cases) is a `timeout` from that check's own
+start, and the second command has no bound of its own, so the wait for the lock is bounded by the
+job's.
+The first command is queued second of the first group and starts at once, long before the second
+is queued, so it takes the lock first.
+Each command fails when any of its checks failed, and runs the checks after a failed one.
+The second command is named by the inventory harness's path, as the pool's harness commands are,
+so its record reads as that harness's verdict (`.github/scripts/go_cpu_record.py#POOL_GROUP`).
 As plain steps after the boundary step, the four ran after every other step: on 40 pull-request
 runs they took 3.4 minutes at the median, the image trigger check 198 seconds of it, while the
 pool had already ended its last command.
@@ -135,4 +145,4 @@ Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go p
 It does not filter packages by the changed paths and does not write into the checkout.
 A difference or a failed Gazelle command fails lint and therefore ci-ok.
 The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.
-It runs in the pool, in the command queued after the `go-notices` restore, after the inventory cases, with the caches ci-caches.yaml fills, and before the pool's wait.
+It runs in the pool, first in the command queued after the `go-notices` restore and before the inventory cases, with the caches ci-caches.yaml fills, and before the pool's wait.
