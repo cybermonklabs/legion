@@ -61,9 +61,9 @@ func (s *server) writeReceiptRetry() time.Duration {
 	return max(writeReceiptMinGap, min(time.Minute, s.writeReceiptHorizon()/10))
 }
 
-// writtenDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/written. A caller with no
-// Authorization header is refused before its body is read (403 ACCEPT_FORBIDDEN), as accept and
-// recover refuse one. Only the accepting session may confirm its native transcript write (403
+// writtenDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/written. It refuses a request
+// without an Authorization header (403 ACCEPT_FORBIDDEN) before it decodes the JSON body, as
+// accept and recover do. Only the accepting session may confirm its native transcript write (403
 // ACCEPT_FORBIDDEN); a missing message or attempt is 404 MESSAGE_NOT_FOUND. It answers 200 the
 // attempt and stored body, idempotently. Receipt evidence never replaces a reply, host failure or
 // withdrawal, and a pending attempt's state remains the delivery sender's to settle. A receipt
