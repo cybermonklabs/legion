@@ -40,7 +40,9 @@ Each of those values is set on that one client, and no verdict of those rows rea
 The connect timeout (`Options.Timeout`) defaults to `connectTimeout` (5 s) on a bus connection, or nats.go's `DefaultTimeout` (2 s) on a raw connection.
 It runs on the real clock and can end a dial or handshake on correct code.
 A row whose verdict it could change counts only facts the timeout cannot change, not an exact number of dials or requests.
-Those facts include connections the server admitted, open tunnels, and the first dial closed with the last relayed.
+Those facts include connections that sent the server a request, open tunnels, and the first dial closed with the last relayed.
+A row that counts admitted connections gives its connection the test's own give-up.
+The handshake can time out after the server admits CONNECT but before the client reads PONG.
 A row that reads exactly one reconnect, or holds a handshake, gives its connection the test's own give-up with `testnats.OwnConnectTimeout` for an existing connection, `WithConnectTimeout` for a bus client's first and fresh recovery or replacement connections, or `nats.Timeout(UntilGiveUp(t))` when creating a raw connection.
 `WithConnectTimeout` also sets the direct and SOCKS5 dial bounds and applies to `Dial`; a shorter caller deadline still wins.
 The stopped-dial row, `TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError`, sets `WithConnectTimeout` to its give-up and always awaits the abandoned connection's close callbacks before reading its error log.
