@@ -116,7 +116,7 @@ readonly nats_port
   fail "the Envoy listener or fixturebuckets did not build"
 # No listener creates a bucket it copies: the smoke provisions its own server with
 # them before the listener starts.
-"${workdir}/fixturebuckets" -url "nats://127.0.0.1:${nats_port}" >"${workdir}/fixturebuckets.log" 2>&1 ||
+"${workdir}/fixturebuckets" -url "nats://${nats_host}:${nats_port}" >"${workdir}/fixturebuckets.log" 2>&1 ||
   fail "fixturebuckets could not provision the smoke's nats-server: $(cat "${workdir}/fixturebuckets.log")"
 env PORT=0 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=session-title-smoke \
   NATS_URLS="nats://${nats_host}:${nats_port}" \

@@ -30,7 +30,7 @@
 # commit, and runs it on each NATS server before the first listener there (provision_buckets); it
 # needs nothing but go to build. A listener of an older commit, such as either above, creates its
 # buckets itself and its tree holds no fixturebuckets: the script builds none for it and starts its
-# listeners on bare servers, as it always has. The command is never built from this checkout for
+# listeners on bare servers. The command is never built from this checkout for
 # another commit's listener, and a failed build or provisioning fails the run.
 #
 # Environment:

@@ -170,7 +170,9 @@ A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
 `dev-broker.sh` starts the local broker stack.
 See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
 Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
-It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
+`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`;
+it prints the commands to preserve its databases and move them to a container with the setting.
+The broker script waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
 
 `lib/rig-banner.sh` reads this script's banner, and `dev-stack.sh`'s and `dev-airlock.sh`'s, from the banner's own block of the log alone, once its last line is written, and refuses a log that holds the banner's first line twice.
@@ -1813,6 +1815,10 @@ it is restored, whether or not the restore succeeded. `DISPATCH_CORPUS_CONTAINER
 `DISPATCH_CORPUS_DATABASE` (default `dispatch_corpus`) name the copy. Run again while the container
 holds the database, it prints the URL and restores nothing; `docker rm -f -v <container>` deletes the
 copy and its data volume.
+A stopped corpus container created without `pg_textsearch.compress_segments=off` is not started.
+Choose another `DISPATCH_CORPUS_CONTAINER` and port to restore a new copy without deleting the old one.
+`corpus-copy.test.sh` checks both paths with stand-in storage and Docker commands.
+CI runs it as `//packages/envoy/scripts:corpus_copy_test`.
 
 `corpus-copy.sh` restores the dump with `restore-dispatch-dump.sh <dump-file> [database-name]`,
 which restores one dump on any server: into a database of its own on the server
