@@ -4,13 +4,15 @@ import "slices"
 
 // SettleDerived gives changed lists their read-back spreads and changed table cells
 // their column's alignment before an edit's stored text is judged. It also clears the checkbox
-// of each task item in a changed block that holds another block after its empty first paragraph
+// of each task item the edit changed that holds another block after its empty first paragraph
 // (emptiedTask): the renderer writes that item as the plain item, the same list with its box
 // removed (renderer.list), so the tree returned holds the item its stored text reads back as.
 // The items under that item and beside it keep their boxes. A task item emptied of its only
 // paragraph keeps its box, and the stored text's judgement (RefuseMisreadStored) still refuses it.
-// An unchanged identified block keeps a derived value its prior text already misread, and a
-// document-level block the edit left unchanged keeps every box, an emptied task item's included.
+// An unchanged identified block keeps a derived value its prior text already misread, and so does
+// an unchanged item (heldDerived.unchanged): an emptied task item the edit left as it was keeps its
+// box, whose plain read-back its prior text already had, so an ask holding that item keeps the
+// fingerprint it had before the edit (docs' refuseChangedAsks).
 // Both input trees remain unchanged. readBack is the read-back of a document-level block
 // that the batch's checks already made (docs' blockReadBacks), taken rather than rendering
 // and parsing the block again; nil reads each block back here (ReadBackBlock).
@@ -20,6 +22,12 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 	}
 	tops := blocksByID(before.Children)
 	var held *heldDerived
+	heldBefore := func() *heldDerived {
+		if held == nil {
+			held = newHeldDerived(before, readBack)
+		}
+		return held
+	}
 	out := doc
 	for index, block := range doc.Children {
 		if !holdsDerived(block) {
@@ -31,10 +39,7 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 		var settled map[*Node]*Node
 		if back := readBack(block).Block; back != nil {
 			blockDerivedDifferences(block, back, func(node, read *Node, _ string) {
-				if held == nil {
-					held = newHeldDerived(before, readBack)
-				}
-				if held.kept(node) {
+				if heldBefore().kept(node) {
 					return
 				}
 				if settled == nil {
@@ -43,13 +48,23 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 				settled[node] = read
 			})
 		}
-		if len(settled) == 0 && !holdsEmptiedTask(block) {
+		var emptied map[*Node]bool
+		Walk(block, func(node *Node) bool {
+			if emptiedTask(node) && !heldBefore().unchanged(node) {
+				if emptied == nil {
+					emptied = map[*Node]bool{}
+				}
+				emptied[node] = true
+			}
+			return true
+		})
+		if len(settled) == 0 && len(emptied) == 0 {
 			continue
 		}
 		if out == doc {
 			out = &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 		}
-		out.Children[index] = withDerived(block, settled)
+		out.Children[index] = withDerived(block, settled, emptied)
 	}
 	return out
 }
@@ -62,15 +77,6 @@ func emptiedTask(node *Node) bool {
 	}
 	_, task := attrsOf[ListItemAttrs](node.Attrs.Core).Checked.Get()
 	return task
-}
-
-func holdsEmptiedTask(block *Node) bool {
-	found := false
-	Walk(block, func(node *Node) bool {
-		found = emptiedTask(node)
-		return !found
-	})
-	return found
 }
 
 func derivedAttribute(nodeType string) string {
@@ -117,7 +123,9 @@ func blocksByID(blocks []*Node) map[string]*Node {
 	return byID
 }
 
-func withDerived(node *Node, settled map[*Node]*Node) *Node {
+// withDerived is a copy of node whose nodes in settled take their read-back's derived attribute and
+// whose task items in emptied lose their box.
+func withDerived(node *Node, settled map[*Node]*Node, emptied map[*Node]bool) *Node {
 	out := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Text: node.Text, Marks: cloneMarks(node.Marks)}
 	if read, ok := settled[node]; ok {
 		switch derivedAttribute(node.Type) {
@@ -130,13 +138,13 @@ func withDerived(node *Node, settled map[*Node]*Node) *Node {
 			out.Attrs = out.Attrs.withoutCarried("alignment")
 		}
 	}
-	if emptiedTask(node) {
+	if emptied[node] {
 		out.Attrs = out.Attrs.WithoutTaskChecked()
 	}
 	if len(node.Children) > 0 {
 		out.Children = make([]*Node, len(node.Children))
 		for index, child := range node.Children {
-			out.Children[index] = withDerived(child, settled)
+			out.Children[index] = withDerived(child, settled, emptied)
 		}
 	}
 	return out
@@ -159,11 +167,10 @@ func newHeldDerived(before *Node, readBack func(*Node) BlockReadBack) *heldDeriv
 }
 
 func (held *heldDerived) kept(node *Node) bool {
-	id := node.ID()
-	previous, ok := held.derived[id]
-	if !ok || !previous.Equal(node) {
+	if !held.unchanged(node) {
 		return false
 	}
+	id := node.ID()
 	block := held.blocks[id]
 	stale, read := held.stale[block]
 	if !read {
@@ -171,6 +178,12 @@ func (held *heldDerived) kept(node *Node) bool {
 		held.stale[block] = stale
 	}
 	return stale == nil || stale[id]
+}
+
+// unchanged reports whether before holds node as it is: a node of node's id Equal to it.
+func (held *heldDerived) unchanged(node *Node) bool {
+	previous, ok := held.derived[node.ID()]
+	return ok && previous.Equal(node)
 }
 
 func staleBlockDerived(block *Node, readBack func(*Node) BlockReadBack) map[string]bool {

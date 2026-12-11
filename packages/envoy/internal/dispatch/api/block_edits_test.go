@@ -577,12 +577,55 @@ func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T)
 	}
 }
 
+// A task item a browser emptied above a list of its own keeps the box the browser left on it when
+// an edit changes another item of its list. The edit changes the list's document-level block but
+// not that item, whose plain read-back its stored text already had, so the edit is taken and the
+// room's live tree keeps the item as the browser holds it.
+func TestDocumentEditsOfAnItemBesideAnEmptiedTaskKeepItsBox(t *testing.T) {
+	t.Parallel()
+	documentService, handler, _ := browserDocumentService(t)
+	issue := createInteractionIssue(t, handler, "LS", "a sibling of an emptied task", "- [ ] Task\n  - sub\n- [x] Body.\n")
+	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+	testcleanup.Add(t, peer.close)
+	const emptiedWords = "Task"
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		if !replaceInTextRun(tree, emptiedWords, "") {
+			return fmt.Errorf("no text run of the browser peer's document holds %q", emptiedWords)
+		}
+		return nil
+	})
+	peer.barrier(t)
+	const emptied = "- - sub\n"
+	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), emptied+"- [x] Body.\n"; stored != want {
+		t.Fatalf("after the browser emptied the task the document reads %q, want %q", stored, want)
+	}
+	response := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": "Changed."}},
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("replace beside the emptied task: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), emptied+"- [x] Changed.\n"; stored != want {
+		t.Fatalf("the edit stored %q, want %q", stored, want)
+	}
+	peer.barrier(t)
+	live, err := pmdoc.Read(peer.doc.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatalf("read the browser peer's tree: %v", err)
+	}
+	if items, want := listItemBoxes(live), []string{"[ ] ", "sub", "[x] Changed."}; !slices.Equal(items, want) {
+		t.Errorf("the live tree holds the list items %q, want %q", items, want)
+	}
+}
+
 // A document whose stored tree already holds a task item emptied above a list of its own, as the
 // test hook writes one with no editor, takes an edit of a paragraph outside that list: the list is
-// stored as it was, the plain item over the task under it, which keeps its box.
+// stored as it was, the plain item over the task under it, and the room's live tree keeps both
+// items' boxes, the emptied item's included.
 func TestDocumentEditsBesideAStoredEmptiedTaskAreTaken(t *testing.T) {
 	t.Parallel()
-	handler, _ := newTestHandlerWithTestHooks(t)
+	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true, browserPeers: true})
+	documentService := deps.Docs.(*docs.Service)
 	issue := createInteractionIssue(t, handler, "TEST", "A stored emptied task", "Intro.\n")
 	hook := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/_test/emptied-task"
 	if injected := dispatchRequest(t, handler, http.MethodPost, hook, nil, "alice"); injected.Code != http.StatusNoContent {
@@ -592,6 +635,8 @@ func TestDocumentEditsBesideAStoredEmptiedTaskAreTaken(t *testing.T) {
 	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "Intro.\n\n"+list; stored != want {
 		t.Fatalf("after the hook the document is stored as %q, want %q", stored, want)
 	}
+	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+	testcleanup.Add(t, peer.close)
 	edited := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
 		"ops": []map[string]any{{"op": "replace", "find": "Intro.", "with": "Changed."}},
 	})
@@ -600,6 +645,14 @@ func TestDocumentEditsBesideAStoredEmptiedTaskAreTaken(t *testing.T) {
 	}
 	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "Changed.\n\n"+list; stored != want {
 		t.Fatalf("the edit stored %q, want %q", stored, want)
+	}
+	peer.barrier(t)
+	live, err := pmdoc.Read(peer.doc.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatalf("read the browser peer's tree: %v", err)
+	}
+	if items, want := listItemBoxes(live), []string{"[ ] ", "[ ] B"}; !slices.Equal(items, want) {
+		t.Errorf("the live tree holds the list items %q, want %q", items, want)
 	}
 }
 
