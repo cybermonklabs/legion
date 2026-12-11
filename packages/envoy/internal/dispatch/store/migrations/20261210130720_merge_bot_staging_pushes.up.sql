@@ -5,7 +5,8 @@
 create table merge_bot_staging_pushes (
     repo text not null,
     staging uuid not null,
-    n int not null,
+    -- Recovery push ordinals have no 32-bit protocol limit.
+    n bigint not null,
     ref text not null,
     reason text not null,
     retry jsonb not null default '[]',

@@ -5,6 +5,8 @@
 -- staging already present. Apply before stage/land activation, while production
 -- remains off/print, so no production staging history needs this backfill.
 alter table merge_bot_stagings add column tree_heads_recorded_at timestamptz;
+-- This release creates the staging table; no released binary writes it.
+-- squawk-ignore require-concurrent-index-creation
 create index merge_bot_stagings_tree_heads_pending on merge_bot_stagings (repo, ended_at, id)
 where ended_at is not null and verdict in ('passed', 'lands') and tree_heads_recorded_at is null;
 
@@ -12,6 +14,8 @@ create table merge_bot_staging_prefixes (
     repo text not null,
     prefix_key text not null,
     staging uuid not null,
+    -- Prefix length is bounded by jsonb_array_length, which returns integer.
+    -- squawk-ignore prefer-bigint-over-int
     prefix_length int not null,
     is_whole boolean not null,
     primary key (repo, prefix_key, staging),

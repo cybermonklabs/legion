@@ -5,7 +5,8 @@
 create table merge_bot_staging_cancels (
     repo text not null,
     staging uuid not null,
-    n int not null,
+    -- Match the recovery push ordinal, which has no 32-bit protocol limit.
+    n bigint not null,
     run bigint not null,
     work text not null,
     observed_at timestamptz not null default now(),

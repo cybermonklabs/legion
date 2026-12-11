@@ -12,8 +12,13 @@
 alter table merge_bot_staging_claims
     add column half_cursor_at timestamptz,
     add column half_cursor_id uuid,
+    -- mergebot.splitStaging creates at most two halves; zero denotes no cursor.
+    -- squawk-ignore prefer-bigint-over-int
     add column half_cursor_ordinal integer;
 alter table merge_bot_staging_left add column told_at timestamptz;
+-- These are GitHub PullRequest.number values, signed 32-bit GraphQL Ints.
+-- https://docs.github.com/en/graphql/reference/other#int
+-- squawk-ignore prefer-bigint-over-int
 alter table merge_bot_stagings add column told_members integer[] not null default '{}';
 
 update merge_bot_staging_left l set told_at=t.told_at from merge_bot_tells t
@@ -38,8 +43,12 @@ $$;
 create trigger merge_bot_notice_told after insert on merge_bot_tells
 for each row execute function merge_bot_mark_notice_told();
 
+-- This release creates the departure table; no released binary writes it.
+-- squawk-ignore require-concurrent-index-creation
 create index merge_bot_staging_left_untold on merge_bot_staging_left(repo,staging,number)
 where told_at is null;
+-- This release creates the staging table; no released binary writes it.
+-- squawk-ignore require-concurrent-index-creation
 create index merge_bot_stagings_untold_members on merge_bot_stagings(repo,id)
 where verdict in ('unknown','stalled') and cardinality(told_members)<
     case when jsonb_typeof(members)='array' then jsonb_array_length(members) else 0 end;

@@ -6,6 +6,9 @@
 create table merge_bot_staging_left (
     repo text not null,
     staging uuid not null,
+    -- GitHub PullRequest.number is a signed 32-bit GraphQL Int.
+    -- https://docs.github.com/en/graphql/reference/other#int
+    -- squawk-ignore prefer-bigint-over-int
     number int not null,
     head text not null,
     issue_key text not null,
