@@ -75,8 +75,10 @@
 #       for that boot alone. Any other value is refused by name, before the server starts.
 #
 #       BASELINE_NATS_URL, unset or empty to keep NATS disabled as before. A caller that needs the
-#       real agent stream supplies nats://127.0.0.1:<port> for that boot. The server then receives
-#       NATS_URLS and DISPATCH_NATS_DISABLED=0; another host or a port outside 1..65535 is refused.
+#       real agent stream supplies nats://<address>:<port> for that boot, the address an IPv4
+#       loopback one: natsd listens on a loopback address it claims for itself, never 127.0.0.1 on
+#       Linux (packages/envoy/internal/testnats/cmd/natsd). The server then receives NATS_URLS and
+#       DISPATCH_NATS_DISABLED=0; another host or a port outside 1..65535 is refused.
 #
 #       The database is the run's when the run gives one. `c-decisions-converted` and `c-derived`
 #       each drop and create an empty database of their own and hand it to their driver as
@@ -398,6 +400,14 @@ baseline_read_extra_env() {
   done <<<"$BASELINE_EXTRA_ENV"
 }
 
+# baseline_loopback_nats_url URL: whether URL is nats://<an IPv4 loopback address>:<port>, each
+# octet at most 255 and the port 1 to 65535.
+baseline_loopback_nats_url() {
+  [[ "$1" =~ ^nats://127\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3}):([1-9][0-9]{0,4})$ ]] &&
+    ((10#${BASH_REMATCH[1]} <= 255 && 10#${BASH_REMATCH[2]} <= 255 && 10#${BASH_REMATCH[3]} <= 255 &&
+      10#${BASH_REMATCH[4]} <= 65535))
+}
+
 # baseline_boot NAME BINARY DATABASE_URL: starts BINARY against DATABASE_URL, logging to
 # $baseline_work/logs/NAME.log, and waits for the server's own
 #     msg="dispatch: listening" addr=127.0.0.1:<port>
@@ -426,9 +436,8 @@ baseline_boot() {
   local name="$1" binary="$2" database_url="$3"
   local envoy_url="${BASELINE_ENVOY_URL:-http://127.0.0.1:1}"
   local nats_url="${BASELINE_NATS_URL:-}"
-  [[ -z "$nats_url" || "$nats_url" =~ ^nats://127\.0\.0\.1:[1-9][0-9]{0,4}$ ]] &&
-    [[ -z "$nats_url" || "${nats_url##*:}" -le 65535 ]] ||
-    baseline_refuse "BASELINE_NATS_URL must be nats://127.0.0.1:<port>"
+  [[ -z "$nats_url" ]] || baseline_loopback_nats_url "$nats_url" ||
+    baseline_refuse "BASELINE_NATS_URL must be nats://<an IPv4 loopback address>:<port>"
   [[ "$envoy_url" =~ ^http://127\.0\.0\.1:[1-9][0-9]{0,4}$ && "${envoy_url##*:}" -le 65535 ]] ||
     baseline_refuse "BASELINE_ENVOY_URL must be http://127.0.0.1:<port>, a listener on this machine's loopback"
   local held_port_program="$baseline_workspace/scripts/e2e/lib/held-port.py"
