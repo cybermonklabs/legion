@@ -138,7 +138,10 @@ func openElementAt(parent int, name, path string) (int, error) {
 // (VolumeTrimDelete): a directory's names are all read before any of them is removed, so one
 // buffer serves the whole tree.
 func removeEntryAt(dir *os.File, name string, names []byte) error {
-	removal := treeRemoval{names: names}
+	// A deleter's removal has no hook before its rmdir. The nil is written out because the claims
+	// walk (internal/textcheck/claimwalk) resolves a function field only through what non-test
+	// code stores in it.
+	removal := treeRemoval{names: names, beforeRemoveDir: nil}
 	return removal.removeAt(dir, name)
 }
 

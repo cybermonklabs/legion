@@ -329,13 +329,16 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 // be a view of the container the launcher's process reaches without having chosen it. The pack's
 // program is git from the launcher's PATH, the image's own.
 func newGitLockSweep(log func(format string, args ...any), start procgroup.Starter, cover RoleCover, cfg gitLockConfig) *gitLockSweep {
+	// The removal is defaulted on cfg, not on the sweep, so non-test code stores os.Remove in
+	// gitLockConfig.remove: the claims walk (internal/textcheck/claimwalk) resolves a function
+	// field only through what non-test code stores in it, and only tests store any other removal.
+	if cfg.remove == nil {
+		cfg.remove = os.Remove
+	}
 	s := &gitLockSweep{
 		proc: cmp.Or(cfg.proc, gitLockProc), guard: gitLockGuard, interval: cmp.Or(cfg.interval, gitLockInterval),
 		recheck: cmp.Or(cfg.recheck, gitLockRecheck), remove: cfg.remove, now: time.Now, log: log,
 		git: "git", start: start, launch: cfg.launch, cover: cover, firstBound: gitLockFirstPassBound,
-	}
-	if s.remove == nil {
-		s.remove = os.Remove
 	}
 	if s.launch == nil {
 		s.launch = packLaunch
