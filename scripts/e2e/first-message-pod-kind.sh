@@ -29,10 +29,25 @@ evidence=${FIRST_MESSAGE_POD_EVIDENCE_DIR:-$(mktemp -d "$base/first-message-pod-
 mkdir -p "$evidence" "$work/tmp" "$work/storage"
 pg="first-message-pod-pg-$$"
 cleanup() {
-  status=$?
-  kind_sandbox_teardown "$status" "$evidence"
-  docker rm -f "$pg" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  local status=$?
+  if [ "$status" -ne 0 ] && [ -n "$kind_cluster" ]; then
+    kind_k -n legion logs --all-containers --prefix --tail=-1 -l legion.dev/project \
+      >"$evidence/pod-logs.txt" 2>&1 || echo "could not read all pod logs" >&2
+  fi
+  kind_sandbox_teardown "$status" "$evidence" || status=1
+  if docker inspect "$pg" >/dev/null 2>&1; then
+    docker rm -f "$pg" >/dev/null || status=1
+  fi
+  # The kind volume and Go module cache contain root-owned or read-only entries.
+  if docker run --rm --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
+      chown -R "$(id -u):$(id -g)" "$work" &&
+      chmod -R u+rwX "$work" && rm -rf "$work"; then
+    :
+  else
+    echo "could not remove the run's work directory $work" >&2
+    status=1
+  fi
+  exit "$status"
 }
 trap cleanup EXIT
 kind_sandbox_install_kind "$work"

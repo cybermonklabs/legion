@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -75,7 +76,15 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	r.cfg.EnvoyURL = podHTTPForward(t, host, r.front.url)
 	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = podHTTPForward(t, host, r.scratch.base), r.rt.dispatchTokenFile
 	r.cfg.NatsURLs = []string{podURLForward(t, host, r.nats.url)}
-	remoteDSN := podURLForward(t, host, r.cfg.PostgresDSN)
+	storeURL, err := url.Parse(r.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("parse the test store URL: %v", err)
+	}
+	sessionDSN, err := testdb.DatabaseURL(r.cfg.PostgresDSN, strings.TrimPrefix(storeURL.Path, "/"))
+	if err != nil {
+		t.Fatalf("derive the plain session database URL: %v", err)
+	}
+	remoteDSN := podURLForward(t, host, sessionDSN)
 	rc, err := kubeClient(*r.cfg.Runtime.Kubernetes)
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +156,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 			t.Fatalf("claim %s exists before a message", token)
 		}
 	}
-	sessions, err := ompsessions.ConnectURL(ctx, r.cfg.PostgresDSN)
+	sessions, err := ompsessions.ConnectURL(ctx, sessionDSN)
 	if err != nil {
 		t.Fatalf("open session store: %v", err)
 	}
