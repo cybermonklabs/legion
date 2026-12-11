@@ -1,7 +1,5 @@
 package textcheck
 
-//ci:reads packages/daemon/internal/daemon/*.go TestEverySweepConsumerTakesTheSweepsList walks the non-test .go files of packages/daemon/internal/daemon (../daemon)
-
 import (
 	"fmt"
 	"go/ast"

@@ -1,7 +1,5 @@
 package textcheck
 
-//ci:reads packages/daemon/**/*.go TestEveryStatementThatReadsClaimsIsInTheInventory walks every non-test .go file under packages/daemon (../..)
-
 import (
 	"bufio"
 	"errors"

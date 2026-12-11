@@ -1,7 +1,5 @@
 package claimwalk
 
-//ci:reads packages/daemon/internal/store/testdata/claims-statements-at-main.txt TestEachInventoryTextReadsTheTable reads each text through ../../store/testdata
-
 import (
 	"errors"
 	"os"
