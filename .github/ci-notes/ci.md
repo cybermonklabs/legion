@@ -1056,7 +1056,7 @@ nothing of it (the next section says why the job exists). On the daily run it ru
 `private-names (schedule)`, and a failure of it shows in the run's conclusion.
 `formal-models-deep` runs model deep parts on the daily and weekly schedules and on a deep dispatch.
 It runs on no pull request or merge group, and no gate, approval or merge waits for it.
-Plan-workflow has 519 parts after a compile, with provisional limits of 360 minutes per part and a limit of 283 minutes for the compile, twice its job's measured time (#what-formal-models-deep-runs).
+The jobs, dependencies and limits of plan-workflow's 519 logical parts are described in #what-formal-models-deep-runs.
 The verdict's `needs:` would wait for those parts, so it waits for none of them.
 The job carries no ci-ok-report step and receives no `ci-ok-changes`.
 A failed part fails its leg and the run, whose failed conclusion is the alert (#what-formal-models-deep-runs).
@@ -3632,7 +3632,7 @@ Each module keeps the instances used only by its own tests.
 Both modules import plan_form, examples and `named`, and both hold the same instance `session` of session-loss because tests of both use it.
 A count-based estimate adds the unsplit module's 68 s of load to a proportional share of its 197 s of tests, giving about 172 s and 161 s.
 Neither module has a hosted time yet.
-The approved leg holds all 33 properties, noLostWork, externalInterruption and defectNotice among them, in one simulator run of plan_workflow.qnt at seed 0x6542, 2,000 samples and 30 steps.
+The approved leg holds all 34 properties, lastStepPass, noLostWork, externalInterruption and defectNotice among them, in one simulator run of plan_workflow.qnt at seed 0x6542, 2,000 samples and 30 steps.
 No fast step expects an R2 property of the approved text to break.
 The leg reports the grouped property-list result, names every property checked and keeps counterexample traces.
 A successful conjunction certifies all listed properties within that run's bounds.
@@ -3640,6 +3640,8 @@ A failed group does not certify the other properties.
 The approved leg uploads its traces as `trace-plan-workflow-approved-<attempt>`, the trace of a hold run that broke a property.
 The eleven legs of the witness job keep all 43 witness checks, three or four to a leg, grouped so that the slowest measured times of each group's checker steps sum to at most 240 s (the table below).
 Every witness check runs 2,000 samples of 30 steps at seed 0x6542, except didOwnDefectRecovery's 50 steps, its step's `WITNESS_STEPS`, since a run that reaches that witness takes more than 30 steps.
+The existing didMerge call also witnesses lastStepPass: workflow_test.qnt's independentMerged path reaches Done after a successful declared final-step report, as didMergeTest checks.
+No additional witness call or job is needed.
 Each witness check first runs in the simulator, then uses TLC fallback on the same invariant if the simulator gives `ok`.
 The fallback uses a 2G heap and one worker.
 Simulator `violation` with a trace of at least one state whose status is `violation`, or TLC exit 12, passes that check; a simulator `violation` with no trace, which Quint gives where the module's init admits no state, fails it with no TLC run, and so do simulator errors and every other TLC exit; a simulator `violation` with a trace of the status `ok`, which Quint gives where a later sample's init gives no state, is no verdict, as `ok` is, so TLC decides.
@@ -3658,7 +3660,7 @@ plan_workflow.qnt's init draws one setup of all of them, so the approved leg's r
 gen/texts.ts writes each fixture's main module, `fixture_<fixture>_approved.qnt` with each `-` of the name an `_`, by its `write` command, and gen/texts.test.ts fails where a committed module differs from its output.
 Each module binds the one workflow to that one setup of FIXTURES, with its own bounds, proposals and reduction flag, REDUCE_ALL, the witness flags, no plan and no fault: REDUCE_ALL reduces the setup where it reduces, and every move interleaves where it does not.
 Its init starts from `onlyElement(wf::setups)`, so a run ends with Quint's status error, never a pass, where Legion admits no setup of that name or more than one; a name that FIXTURES lacks and a setup that Legion refuses both leave none.
-A leg typechecks its module, then holds all 33 properties there at seed 0x6542, 2,000 samples and 30 steps, and uploads the trace of a hold run that broke a property as `trace-plan-workflow-fixtures-<fixture>-<attempt>`.
+A leg typechecks its module, then holds all 34 properties there at seed 0x6542, 2,000 samples and 30 steps, and uploads the trace of a hold run that broke a property as `trace-plan-workflow-fixtures-<fixture>-<attempt>`.
 composition-needs, composition-cycle and composition-missing instead typecheck in one leg, the part `typecheck`, and hold in another, the part `hold`, which uploads the trace: in one leg their two steps took 250 s, 261 s and 290 s in run 48364514902, and each hold alone took at most 238 s.
 The three are only in the matrix's `include`, since GitHub merges an entry of `include` that keeps a listed fixture into that fixture's leg rather than adding a leg.
 Each of their legs names its part, so each step's `if:` and the outcomes step's `--leg` read it; a leg that kept the typecheck with no part would have the hold step's `if:` name the three fixtures.
@@ -3789,17 +3791,17 @@ The deep run's schedules, compile, 519 approved-only parts and reporting are des
 Its setups are examples.qnt's FIXTURES, WITNESSES and REFUSED_EXAMPLES at their own bounds, filtered by the model's existing admission rules.
 The normal hold binds empty fault/focus constants, so refused examples add no initial states.
 The refusal checks below bind one refused setup and only its approved refusal bypass.
-The approved, fixture, setups, family, corpus and simulator holds share one YAML anchor for HOLDS, the 28 hold properties, including noLostWork, externalInterruption and defectNotice, and add the same five formerly violate properties.
+The approved, fixture, setups, family, corpus and simulator holds share one YAML anchor for HOLDS, the 29 hold properties, including lastStepPass, noLostWork, externalInterruption and defectNotice, and add the same five formerly violate properties.
 The family, shards and corpus plans have no composition input or later version, so no composition or disposition result rests on them.
 The ordinary holds expect no violation.
-Each refusal probe checks all 33 properties and expects its measured verdict, as #what-formal-models-deep-runs describes.
+Each refusal probe checks every property that the family data module declares, with the named-result requirements described in #what-formal-models-deep-runs.
 No expected family-plan violation step is configured.
 Historical variant results do not establish the current lists or limits.
 
 Version 37 runs only in the fixed-action tests of findings 1 to 7.
 The four variants have no production legs, parts or declarations; the model's README preserves their measured results, plans, traces and commits as historical evidence.
 Each checker step has one declaration in .dispatch/spec/plan-workflow.yaml under the check-run name of the job that holds it, with no matrix leg, and each checker step of a fixture leg has one for each fixture.
-The model has 94 fast checks and 520 deep checker steps, 614 declarations in total: thirteen checker steps in the legs of the job of the caller's id, one in each leg of model-plan-workflow-tests and of model-plan-workflow-composition-tests, 43 in the legs of model-plan-workflow-witnesses, three or four to a leg, and two in each fixture leg but the leg of composition-interruption-scope at 0x6543 and each leg of one part, which hold one.
+The model has 94 fast checks and 532 deep checker steps, 626 declarations in total: thirteen checker steps in the legs of the job of the caller's id, one in each leg of model-plan-workflow-tests and of model-plan-workflow-composition-tests, 43 in the legs of model-plan-workflow-witnesses, three or four to a leg, and two in each fixture leg but the leg of composition-interruption-scope at 0x6543 and each leg of one part, which hold one.
 The jobs still run the ordinary Bun commands and .github/scripts/quint-check.sh, not a separate model runner.
 
 ## The Lean model of the airlock, and why its fuzz run is two minutes
@@ -3879,37 +3881,39 @@ The called file's `models` input excludes the legs of every model it does not na
   - `plan-workflow-setups-approved`: fourteen check results from the two existing holds and twelve separate refusal probes.
     A non-check step compiles deep.qnt once with the patched compiler after starting Apalache.
     The normal hold and every refusal probe use that same module through the shared checker's data-binding mode.
-    The normal hold binds DROP and FOCUS to empty strings and checks all 33 properties from every admitted setup at its own bounds.
-    Its result at the refusal measurement head is still uncompleted: it enumerates initial states.
-    No check before the merge waits for it.
+    The normal hold binds DROP and FOCUS to empty strings and checks every property that the family data module declares from every admitted setup at its own bounds.
+    A successful refusal probe is not a pass of the normal hold; the current compiled module still needs its own completed normal hold.
     The family hold remains on the separate compiled family module, with INFRA-1232 normal as data at the family's bounds.
     The helper .github/scripts/plan-workflow-refusal.sh takes PROBE, generates both bindings through the family generator's probe command, and reads the deep compile's SHA-256 sidecar.
     It checks every property family_data.qnt declares, in order, with DROP=ProbeDrop and FOCUS=ProbeFocus.
     The shared checker refuses a missing compiled module or a different digest before TLC starts.
     Each focus has its own step under `check-plan-workflow-setups-refusal-<focus>` and its own declaration/result with the existing `-approved` suffix.
-    Eleven probes require exit 12 and a named break of a listed invariant.
-    The steps-and-owner check instead expects the measured hold, labelled a bounded Refusals counterfactual coverage limitation in tests/models/plan-workflow/README.md#refusals.
-    The sub-owner branch bypasses step entry, so the declared tester never runs.
-    This hold establishes neither safe execution of both declarations nor that the refusal is unnecessary.
-    That table records all twelve outcomes, bounds, reason sets and measurement identity.
+    All twelve probes require exit 12 and a named break of a listed invariant.
+    The steps-and-owner check requires the new lastStepPass break: the sub-owner branch bypasses step entry, and the declared tester remains Idle with no successful own report at Done.
+    The unchanged setup and execution are workflow_test.qnt's ignoredDeclaredTesterTest; only its admission refusal is bypassed.
+    The README preserves the historical all-33 hold at scratch head 88c4da75, 43 states generated, 16 distinct, depth 8, before this audit existed.
+    That old hold establishes neither safe execution of both declarations nor that the refusal is unnecessary; no exhaustive 34-property result is inferred.
     Each of the three keyed probes keeps own-pass enabled and disables only the keyed refusal and substitution.
-    Beside its probe, the same check runs the same all-33 violation command with substitution enabled.
+    It passes only on its prescribed Completion break: completionOnFixtures for both-author, completion for ineligible and review-by-implementer, never noOwnPass or another listed invariant.
+    Beside its probe, the same check runs the same all-property violation command with substitution enabled.
     This control must fail with checker exit 1 after a completed no-error TLC search, TLC exit 0, a positive distinct total and an empty queue, with no invariant break.
     An arbitrary tool failure, killed checker, empty search or truncated output cannot pass the control.
     A failed primary probe still fails the check after a valid control.
     Both logs and any violation traces stay under the existing trace artifact, with distinct probe and substitution-control prefixes.
     The focused helper test uses the real generator/checker and only a bounded external TLC fake, so it establishes no model verdict.
+    It accepts each prescribed Completion break and rejects a different listed invariant or the other Completion name, even after a good substitution control.
+    Completion is the approved keyed-refusal interpretation; noOwnPass held in the historical probes, and the separate c-properties two-protection-off control still must break noOwnPass.
     These probes run in daily/dispatch setups only, never in weekly compile/shards/equality runs.
   - `plan-workflow-corpus-INFRA-4681-normal-approved`, `plan-workflow-corpus-INFRA-3193-normal-approved` and
     `plan-workflow-corpus-INFRA-3585-normal-approved`: one TLC check per corpus plan alone, on the compiled module with the plan as data.
-  - `plan-workflow-simulator-approved`: one check of sim_deep.qnt at seed 0x6542, 2,000 samples and 60 steps, which holds all 33 properties; it installs no Java and reads no compiled module.
-  - `plan-workflow-equal-shard-approved-0`: .github/scripts/plan-workflow-equality.sh holds all 33 on shard 0 of the 512 twice: on the patched compile of shards/approved_0.qnt and on the compiled family module with the same plans as data.
+  - `plan-workflow-simulator-approved`: one check of sim_deep.qnt at seed 0x6542, 2,000 samples and 60 steps, which holds all 34 properties; it installs no Java and reads no compiled module.
+  - `plan-workflow-equal-shard-approved-0`: .github/scripts/plan-workflow-equality.sh holds every property that the family data module declares on shard 0 of the 512 twice: on the patched compile of shards/approved_0.qnt and on the compiled family module with the same plans as data.
     Its `run` mode attempts both routes even after the first fails, then compares their logs.
 - INFRA-1232 normal is the other logical equality part, in three jobs with unchanged properties and bounds:
   - plan-workflow-equal-1232-compile has no dependencies, so it starts alongside the family compile.
-    It installs the patched compile, starts Apalache and holds all 33 on family_1232_approved.qnt through the shared equality script's `compile` mode, with a 360-minute limit.
+    It installs the patched compile, starts Apalache and holds every property that the family data module declares on family_1232_approved.qnt through the shared equality script's `compile` mode, with a 360-minute limit.
   - plan-workflow-equal-1232-data needs only plan-workflow-compile, not the other equality route.
-    It downloads the compiled module and SHA-256, writes INFRA-1232 normal's data module with the family generator and holds all 33 through the script's `data` mode, with a 240-minute limit.
+    It downloads the compiled module and SHA-256, writes INFRA-1232 normal's data module with the family generator and holds every declared property through the script's `data` mode, with a 240-minute limit.
     It transpiles nothing and starts no Apalache server.
   - plan-workflow-equal-1232 needs both routes and uses the script's `compare` mode.
     Its job and comparison step use `always()`, retaining the model and scope gates, so a route's failure or cancellation cannot skip the declared check.
@@ -3920,10 +3924,7 @@ The called file's `models` input excludes the legs of every model it does not na
   The first line of each route log names the route and its properties, and the last gives quint-check.sh's exit status, so a route that did not end leaves a log with no last line.
   Both equality parts pass only where the two logs name the same properties, give the exit status 0, hold a TLC search that ended with no error, at least one distinct state and none left on queue, and agree in states generated, distinct states and depth.
   Route jobs have no check step or declaration; only comparison reports INFRA-1232 equality.
-  The split is why: in run [48592901212](https://github.com/cybermonklabs/legion/actions/runs/48592901212) at `69d6e487`, on `ubuntu-24.04-arm`, INFRA-1232 normal's one-job part (job [149438874721](https://github.com/cybermonklabs/legion/actions/runs/48592901212/job/149438874721)) compiled family_1232_approved.qnt in 8,391 s, held all 33 on it with 8,599,492 states generated, 654,852 distinct states and depth 113 in 7,220 s of TLC, and was cancelled at GitHub's 360-minute job limit 5,946 s into the data route, with no comparison.
-  The compile route alone, 15,611 s, fits one job, and the data route needs no compile of its own, so the two run beside each other.
-  The corpus README's older table gives INFRA-1232 normal 13,082 states in 27 s and INFRA-4681 normal 137,504 in 95 s; commit `e0d42d1d2b05` added those rows from runs at model head `997cc243` (2026-11-30) with one failed report per step, every other bound 0 and that model's hold invariants, so they measure no part of today's model.
-  Shard 0's equality part stays one job: in the same run (job [149438874746](https://github.com/cybermonklabs/legion/actions/runs/48592901212/job/149438874746)) each route counted 497,824 states generated, 35,432 distinct states and depth 55, after an 8,402 s compile and TLC runs of 240 s and 242 s.
+  The split's reason and the run that measured it are in tests/models/plan-workflow/README.md, "The deep run's parts".
 - `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-511`: one TLC check per shard of the family's 16,377 plans, 32 plans to shard 504 and 31 from 505.
   Each part first writes its shard with `bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 512 <shard>`, then holds every property family_data.qnt declares.
   GitHub runs at most 256 legs of one matrix, so the shards are two jobs with distinct check-run names, plan-workflow-shards-0 for shards 0..255 and plan-workflow-shards-256 for 256..511; a leg is (first, x, y), the shard first + x + y.
@@ -3931,7 +3932,7 @@ The called file's `models` input excludes the legs of every model it does not na
   Each job's max-parallel is 16, 32 in all, which leaves pull-request CI the runners it holds at busy hours.
   The values that differ between runner routes are each in one place in the file: the runner label, the anchor `tlc-runner` at plan-workflow-compile; the shard jobs' matrix layout; and their max-parallel, the anchor `shard-parallel`.
   A part that passes 4 hours is a finding that splits the family further.
-- The family, shards and standalone corpus plans have no later versions and no composition input, and hold the same 33 properties, so no composition or disposition result rests on them.
+- The family, shards and standalone corpus plans have no later versions and no composition input, and hold every property that the family data module declares, so no composition or disposition result rests on them.
   The jobs' per-scope classification changes no generator catalogue or export.
   New whole-module results and timings remain unmeasured.
 
@@ -3962,7 +3963,7 @@ Every job that reports checks installs the Go that packages/envoy/go.mod names t
 since both reporting steps build commands of it; the airlock-fuzz leg runs go test with it too.
 A matrix plan-workflow part's step after its install, .github/scripts/plan-workflow-deep-part.sh, reads the part's kind, text, shard and plan off its leg's matrix.
 It writes them to the job's environment with PART, OUTCOMES_MODEL, OUTCOMES_JOB, OUTCOMES_LEG and OUTCOMES_SUFFIX, HOLDS, the fast run's HOLDS anchor, the paths of the compiled module and the data module and the generator's arguments for a part on the compiled module, and, for a part that is no shard, the keep lists of its text.
-The script holds the keep lists DEEP_KEEPS, FAMILY_KEEPS, CORPUS_KEEPS and SIM_KEEPS, which the step's env held.
+The script holds the keep lists FAMILY_KEEPS, CORPUS_KEEPS and SIM_KEEPS, which the step's env held.
 Each is a JSON object of the formerly violate properties a text keeps, by text.
 Keeping the lists in the script leaves ci-job-models.yaml within 64,000 bytes.
 It writes an empty kind where the install failed, so no checker step of the part runs, while the outcomes step still reads the part's leg and suffix.

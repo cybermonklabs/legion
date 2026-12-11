@@ -11,19 +11,21 @@ A model of a protocol across products lives under `tests/models/<protocol>/`, an
 
 ## The plan-workflow model
 
-The approved source targets root spec v47 under issue spec v43, Verification v42 and plan v73.
-It exports 33 properties and 43 witness predicates; their proof and CI/declaration synchronization are separate from source declarations.
-The job structure and counts below are the CI's after the v40/v36 property and witness mapping, not a passing result.
+The approved source targets root spec v47 under issue spec v44, Verification v42 and plan v77.
+It exports 34 properties and 43 witness predicates; their proof and CI/declaration synchronization are separate from source declarations.
+The job structure and counts below describe the current CI configuration, not a passing result.
 The fast check is five jobs under the one `ci.yaml` job: `model-plan-workflow` with the legs `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`, `model-plan-workflow-tests` with the legs `workflow`, `rules` and `faults`, `model-plan-workflow-composition-tests` with the legs `workflow`, `continuation` and `faults`, `model-plan-workflow-witnesses` with a leg for each of eleven witness groups, and `model-plan-workflow-fixtures` with a leg for each of fifteen generated fixture cases, a second, at seed 0x6543, for `composition-interruption-scope`, a second for each of `composition-needs` and `composition-cycle`, whose typecheck and hold take a leg each, and a second and a third for `composition-missing`, whose typecheck takes a leg and whose hold two, one at each seed.
-The approved-source procedure typechecks every main module, runs the model tests, checks all 33 properties, reaches all 43 witnesses, and tests and typechecks the generators.
-Every hold must include `noLostWork`, `externalInterruption` and the independent `defectNotice`; an old 32-property result proves no 33-property conjunction.
+The approved-source procedure typechecks every main module, runs the model tests, checks all 34 properties, reaches all 43 witnesses, and tests and typechecks the generators.
+Every hold must include `lastStepPass`, `noLostWork`, `externalInterruption` and the independent `defectNotice`; an old 33-property result proves no 34-property conjunction.
+`lastStepPass` independently audits newly Done tasks' final declared-group reports at their current head and graph revisions, with no report obligation for step-free owners and no change to admission or runtime rules.
+The unchanged ignored-Tester execution supplies its fault proof; the existing independent merge supplies its `didMerge` witness.
 `model-plan-workflow-tests` runs `workflow_test.qnt`, `workflow_rules_test.qnt` and `faults_test.qnt`, and `model-plan-workflow-composition-tests` runs `v44_test.qnt`, `v44_continuation_test.qnt` and `faults_v44_test.qnt`, one test module to a leg, including the disposition, composition, interruption and noticed-owner repair cases.
 The catalog has 135 rules, seven refusal faults and four action faults, 146 planted faults in all: 130 name a breaking property and 16 explain why none breaks.
 Three faults with missing properties have fixed-action behavior controls for pending-check notices, post-close retro recipients and refusal completeness.
 `workflow_test.qnt` and `workflow_rules_test.qnt` hold, in their order, the tests of the one module whose `quint test` call took 261 s in run 48364514902.
 `v44_test.qnt` and `v44_continuation_test.qnt` hold, in their order, the tests of the one module whose `quint test` call took 264 s in run 48396934736.
 The eleven witness legs run three or four witnesses each, grouped so that each leg's checker steps, each at its slowest measured time, sum to at most 240 s.
-Each of the fifteen existing generated fixture facades now declares all 33 properties, and its CI hold names the added property too.
+Each of the fifteen existing generated fixture facades declares all 34 properties, and its CI hold names the added property too.
 `gen/texts.ts write` writes those modules, and each module's init fails every run, with Quint's status error, where Legion admits no setup of the fixture's name or more than one.
 The fifteen generated fixture facades include `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
 `composition-interruption-defect`, `composition-interruption-defect-route` and `composition-interruption-own-defect` are whole-model/fixed-test setups, not additional generated facades or fixture legs.
@@ -54,7 +56,7 @@ The weekly schedule runs the family compile, 512 shard parts at most 32 at once,
 The daily schedule runs the family compile and five daily parts, with no equality job, so it still makes two compiles.
 A deep dispatch runs the family compile, the five daily parts and four equality jobs, plus the other selected models; `formal-models-shards=true` adds the 512 shard parts.
 The simulator uses seed 0x6542, 2,000 samples and 60 steps.
-The approved-source deep procedures check all 33 properties on the setups, simulator, families, shards and standalone corpus modules.
+The approved-source deep procedures check all 34 properties on the setups, simulator, families, shards and standalone corpus modules.
 The latter three have no composition input, so no composition or disposition result rests on them; the independent role-defect notice property also applies outside compositions.
 The setups use TLC directly, and the simulator's one check runs in Quint's simulator alone.
 Only the exhaustive plan-workflow routes install Java and Apalache; the family compile, the setups part and the equality compile routes also install the patched compile and start the shared server.
@@ -66,7 +68,7 @@ Old variant measurements do not prove these lists or limits.
 The family run at `81e94ca5` broke `onlyAllowedStarts` on fifteen shards, a model defect that commit `133718cd` fixes (the model's README, "Provisional v40 evidence before the final head").
 The setups part has no expected family-plan violation run.
 The retained parts keep their result ids and TLC trace uploads.
-The CI has 94 fast checks and 520 deep checker steps, 614 declarations in total, with the v40/v36 property/witness mapping; that mapping is not a passing result.
+The CI has 94 fast checks and 532 deep checker steps, 626 declarations in total, with the current property/witness mapping; that mapping is not a passing result.
 The approved fast leg, each fixture leg and each deep part upload the traces that their runs keep.
 The shared outcomes/results steps read the declarations in [`.dispatch/spec/plan-workflow.yaml`](../../.dispatch/spec/plan-workflow.yaml), each under the check-run name of the job that holds its step, with no matrix leg.
 The target `//.github/ci/jobs:formal-models-deep_steps` holds the model and the Bun setup that writes its shards.

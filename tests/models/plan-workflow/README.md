@@ -3,7 +3,7 @@
 A Quint model targeting dispatch://INFRA-3570/spec at its newest approved version, v47.
 The only production text is `approved`.
 It represents tasks, canonical child workflows, qualified needs, steps and sessions, attestation, returns, CI fixes, merges, retros, later plans, retained work and external interruption.
-The issue is dispatch://INFRA-6542, approved spec v43, Verification v42 and execution plan v73.
+The issue is dispatch://INFRA-6542, approved spec v44, Verification v42 and execution plan v77.
 The root's v44 disposition approval remains dispatch://INFRA-3570/ask/f5bc1abb-8287-4c3b-a2df-466a3c8e612c.
 The earlier scope approval remains dispatch://INFRA-6542/comment/f16c07b2-ce44-4fc3-89cf-a7661a7ec2da.
 The current scope approval is dispatch://INFRA-6542/comment/1f6c41e8-3432-4b12-b190-63398a1790a5.
@@ -11,7 +11,7 @@ R32's approval is dispatch://INFRA-6534/ask/cd30e62e-9f3c-48cf-a743-8720f26236d7
 The own-defect scope and independent Defect notice property are approved in dispatch://INFRA-6542/comment/a7df72c2-b874-4860-ba64-ece0de11bd63 and bound by dispatch://INFRA-6542/comment/05a05084-c8d8-400b-ad61-ef6927a006f3.
 The two-seed interruption-scope hold is approved in dispatch://INFRA-6542/comment/0f5b24ba-52c5-4d6b-a3ad-33ca2efe129f and bound by plan v67.
 The two-seed composition-missing hold is approved in dispatch://INFRA-6542/comment/cd3416d9-a4dd-45a3-ba5a-828af846aaf4 and bound by plan v70.
-This candidate exports 33 properties and 43 witness predicates.
+This candidate exports 34 properties and 43 witness predicates.
 The CI/declaration update maps both into the job inventory below, which records no passing result.
 
 The reconciled runtime/CI snapshot below used base `a7a81c02addeb042a6d803eae70cff86d9095661`, owner-repair patch `b285bf01668b6c09a15e555762cc80b5c18671d233982e4d4dfcb6f5ba50948c` and CI patch `ec8798ca3c08da7a32fb62c4b6c93b6c9408763357b1e7b8711718926e992efa`.
@@ -21,7 +21,7 @@ Those snapshot hashes and job counts identify earlier source, not this candidate
 The earlier v44 evidence archive has SHA-256 `b830af35f0f4405a3ee7cf28feb024d0b4dcb61632e96e58e8afcfcb0f182a8d`.
 Its 16-state manual-parent-close trace remains historical evidence before external interruption.
 The owner-repair snapshot has a measured 46-state Completion counterexample; it is retained below as pre-v40 evidence, not proof that a lawful owner recovery was absent.
-The 33-property candidate, compiler-option proof, final-head holds and hosted timing measurements have no passing result recorded here.
+The 34-property candidate, compiler-option proof, final-head holds and hosted timing measurements have no passing result recorded here.
 No generic whole-model hold or complete-domain claim is made.
 No model-to-daemon refinement check is claimed.
 
@@ -32,7 +32,7 @@ Those results do not transfer to v47 or to this candidate.
 
 ## Run it
 
-The approved integration procedure checks all 33 properties, including `noLostWork`, `externalInterruption` and `defectNotice`.
+The approved integration procedure checks all 34 properties, including `lastStepPass`, `noLostWork`, `externalInterruption` and `defectNotice`.
 No approved-text command expects lost work.
 Only the `disposition-required` guard-off control expects the retained-domain loss.
 Historical commands below are not current procedures.
@@ -87,7 +87,7 @@ cd tests/models/plan-workflow
 ../../../.github/scripts/quint-check.sh test v44_continuation_test.qnt --seed 0x6542 --samples 1
 ../../../.github/scripts/quint-check.sh test faults_v44_test.qnt --seed 0x6542 --samples 1
 
-ALL_PROPERTIES='attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases returnAccounting verificationLifecycle defectNotice versionEditable versionOwned versionReferences identity composedWaits handoverAndClaims childWaitsAndReadiness dispositionRetained externalInterruption attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck'
+ALL_PROPERTIES='attestedDone lastStepPass noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases returnAccounting verificationLifecycle defectNotice versionEditable versionOwned versionReferences identity composedWaits handoverAndClaims childWaitsAndReadiness dispositionRetained externalInterruption attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck'
 ../../../.github/scripts/quint-check.sh hold plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 $ALL_PROPERTIES
 # Run this command separately for each source name in the Witnesses table but didOwnDefectRecovery.
 ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback --heap 2G --workers 1 'not(<witness>)'
@@ -111,8 +111,8 @@ The shared deadline preload supplies one 60-second guard per test.
 The reporting step's grouped result names all checked properties.
 A failed conjunction preserves its counterexample, but certifies none of the other conjuncts.
 
-The job/leg and declaration counts in the following inventory describe the CI after the v40/v36 mapping update.
-It includes the added property and both added witnesses; no successful 33-property check is inferred from that inventory.
+The following inventory describes the current jobs, legs and check declarations.
+It includes all 34 properties and 43 witnesses; no successful 34-property check is inferred from that inventory.
 The fifteen matrix names are `disposition-cancel`, `disposition-invalid`, `disposition-check`, `composition-needs`, `composition-cycle`, `composition-missing`, `composition-handover`, `composition-subset`, `composition-views`, `composition-default-child`, `composition-readiness`, `composition-legacy`, `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
 There are five fast job definitions and 94 fast check declarations.
 The main job has five legs, `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`.
@@ -167,7 +167,7 @@ The INFRA-1232 normal jobs have check-run names `formal-models-deep / plan-workf
   In a build Job of 4 CPUs, a compile takes about an hour whatever its plans: 3,812 s for this module with none, and 3,822 s and 3,881 s for one and eight plans.
   GitHub's runner is slower: on `ubuntu-24.04-arm` in run 48592901212, the compile step took 8,438 s and the job 8,484 s, 141.4 minutes, so the job's limit is 283 minutes, twice that.
 - The setups part compiles `deep.qnt` once in a non-check step, with the patched compile, into `$RUNNER_TEMP/compiled/deep.tla`.
-  The existing normal check holds all 33 properties on that module with `DROP` and `FOCUS` bound to empty strings.
+  The existing normal check holds all 34 properties on that module with `DROP` and `FOCUS` bound to empty strings.
   Each of the twelve refusal checks below uses the same compile with its own data bindings.
   `.github/scripts/plan-workflow-refusal.sh` generates each data module and reads every property from `family_data.qnt`, in declaration order.
   The family hold remains on the separate compiled family module with INFRA-1232 normal as data, at the family's unchanged bounds.
@@ -176,16 +176,17 @@ The INFRA-1232 normal jobs have check-run names `formal-models-deep / plan-workf
   The shards are two matrices of 256 legs, GitHub's bound on one matrix, at most 16 running at once in each, 32 in all.
   That bound is one run's: a weekly run and a dispatch with `formal-models-shards=true` that overlap can each run 32.
 - The three corpus parts hold INFRA-4681 normal, INFRA-3193 normal and INFRA-3585 normal as separate exhaustive inputs, each on the compiled module with the plan as data.
-- The simulator procedure checks all 33 on `sim_deep.qnt`, seed `0x6542`, 2,000 samples, 60 steps.
-- The two equality parts compile on purpose: each holds all 33 properties on the compile of a module that holds its plans and on the compiled family module with the same plans as data, and passes only where both route logs name the same properties, give the exit status 0, end a TLC search with no error and at least one distinct state, and agree in states generated, distinct states and depth (`.github/scripts/plan-workflow-equality.sh`).
+- The simulator procedure checks all 34 on `sim_deep.qnt`, seed `0x6542`, 2,000 samples, 60 steps.
+- The two equality parts compile on purpose: each holds all 34 properties on the compile of a module that holds its plans and on the compiled family module with the same plans as data, and passes only where both route logs name the same properties, give the exit status 0, end a TLC search with no error and at least one distinct state, and agree in states generated, distinct states and depth (`.github/scripts/plan-workflow-equality.sh`).
   Shard 0 of the 512, `shards/approved_0.qnt`, is one job with `run`, which tries the data route even after the compile route fails.
   INFRA-1232 normal, `family_1232_approved.qnt`, is three jobs: `plan-workflow-equal-1232-compile` needs no job and runs `compile`; `plan-workflow-equal-1232-data` needs only `plan-workflow-compile` and runs `data`, which transpiles nothing and starts no Apalache server; `plan-workflow-equal-1232` needs both, runs `compare` on their two logs and reports the check.
   The comparison runs where a route failed, was cancelled or kept no log, and fails there.
 
-INFRA-1232 normal's part is split because one job does not hold it: in run [48592901212](https://github.com/cybermonklabs/legion/actions/runs/48592901212) at `69d6e487`, job [149438874721](https://github.com/cybermonklabs/legion/actions/runs/48592901212/job/149438874721) on `ubuntu-24.04-arm` compiled `family_1232_approved.qnt` in 8,391 s, held all 33 properties with 8,599,492 states generated, 654,852 distinct states and depth 113 in 7,220 s of TLC, and was cancelled at GitHub's six-hour job limit during the data route, before any comparison.
+INFRA-1232 normal's part is split because one job does not hold it: in run [48592901212](https://github.com/cybermonklabs/legion/actions/runs/48592901212) at `69d6e487`, job [149438874721](https://github.com/cybermonklabs/legion/actions/runs/48592901212/job/149438874721) on `ubuntu-24.04-arm` compiled `family_1232_approved.qnt` in 8,391 s, held all 33 properties with 8,599,492 states generated, 654,852 distinct states and depth 113 in 7,220 s of TLC, and was cancelled at GitHub's six-hour job limit 5,946 s into the data route, before any comparison.
+The compile route alone took 15,611 s and fits one job; the data route needs no compile of its own, so the two run beside each other.
 The split's wall time and the comparison job's time are not measured yet.
 In the same run, shard 0's equality job [149438874746](https://github.com/cybermonklabs/legion/actions/runs/48592901212/job/149438874746) passed: each route counted 497,824 states generated, 35,432 distinct states and depth 55, after an 8,402 s compile and TLC runs of 240 s and 242 s.
-The corpus README's older table gives INFRA-1232 normal 13,082 states in 27 s and INFRA-4681 normal 137,504 in 95 s; commit `e0d42d1d2b05` added those rows from runs at model head `997cc243` (2026-11-30), with one failed report per step, every other bound 0 and that model's hold invariants, so they measure no part of today's model.
+The corpus README's older table includes runs from model head `997cc243` (2026-11-30), with one failed report per step, every other bound 0 and that model's hold invariants; those measurements cover no part of today's model.
 
 The weekly run makes three compiles, `family_data.qnt` once and the two equality modules; the daily run makes two, `family_data.qnt` once and `deep.qnt` for the setups; and a deep dispatch makes all four.
 A deep setup includes the fixture's own budgets even when the facade's global versions/stops bound is zero.
@@ -275,8 +276,8 @@ The new `composition-interruption-defect-route` and `composition-interruption-ow
 
 ### Refusals
 
-All twelve probes below were measured at scratch head `88c4da75bf9b139053c11caef529e355a13cd333`, in build Job `infra6542-probes-zzkjk`.
-Each row checks all 33 properties together on one compile of `deep.qnt`.
+The historical twelve-probe measurement below used scratch head `88c4da75bf9b139053c11caef529e355a13cd333`, in build Job `infra6542-probes-zzkjk`.
+Each measured row checked the old 33 properties together on one compile of `deep.qnt`; it covers neither `lastStepPass` nor the monitor-expanded compiled module.
 The job for every row is `formal-models-deep / plan-workflow-tlc`, in its daily/dispatch `plan-workflow-setups-approved` leg.
 Weekly runs have no setups leg and run no refusal probe.
 Each row has its own step, declaration and result, with the check ID shown below.
@@ -289,7 +290,7 @@ Runtime rules remain enabled except that the three keyed-as-written probes disab
 Their `own-pass` rule stays enabled.
 Structural probes bypass exactly the listed refusal reason sets, not every refusal.
 
-| Focus | Refusal reason set | Bounds / reduction | Expected verdict | Observed break or hold | Distinct / depth | Check ID |
+| Focus | Refusal reason set | Bounds / reduction | Historical expected verdict | Historical break or hold | Distinct / depth | Check ID |
 | --- | --- | --- | --- | --- | --- | --- |
 | `both-author` | `attester-keyed` | `noBounds`, `k=1` / reduced | violation | `completionOnFixtures` | 17 / 13 | `plan-workflow-setups-refusal-both-author-approved` |
 | `ineligible` | `attester-keyed` | `noBounds` / reduced | violation | `completion` | 11 / 9 | `plan-workflow-setups-refusal-ineligible-approved` |
@@ -304,22 +305,23 @@ Structural probes bypass exactly the listed refusal reason sets, not every refus
 | `refused-merge` | `merge-wait`, `wait-cycle` | `noBounds` / reduced | violation | `completionOnFixtures` | 6 / 5 | `plan-workflow-setups-refusal-refused-merge-approved` |
 | `needs-part` | `needs-part`, `wait-cycle` | `noBounds` / reduced | violation | `completionOnFixtures`, initial state | not emitted / not emitted | `plan-workflow-setups-refusal-needs-part-approved` |
 
-**Bounded Refusals finding: `steps-and-owner` is a counterfactual coverage limitation.**
-The search held all 33 properties, generated 43 states, found 16 distinct states and exhausted its queue at depth 8.
-Its CI check expects that hold and fails on a property break.
+**Historical missing-audit finding: `steps-and-owner`.**
+The old 33-property search held, generated 43 states, found 16 distinct states and exhausted its queue at depth 8.
 The sub-owner branch of `startTask` bypasses `enter`, so this plan's declared `Tester` step never runs.
-The hold therefore does not check execution of both declarations or establish that executing both is safe.
-It is a counterfactual coverage limitation, not a definitive Refusals defect or proof that the refusal is unnecessary.
-The measured hold, all rules and bindings remain unchanged.
-
+That hold establishes neither safe execution of both declarations nor that the refusal is unnecessary.
+`workflow_test.qnt::ignoredDeclaredTesterTest` now takes the unchanged `REFUSED_EXAMPLES` setup through `startTask(0)`, `ciReport(0,"pass")`, `subReport(0)`, `lastDone(0)` and `merge(0)`, with only `refuse-steps-and-owner` bypassed.
+At Done the declared Tester is still Idle with `noRep`; the independent transition audit records `lastStepPass`, while `attestedDone`, `attestedMerge` and `noOwnPass` retain their behavior.
+The current CI probe therefore requires a named `lastStepPass` break while checking all 34 properties, not the historical hold.
+No exhaustive 34-property measurement is recorded here; the setup, bounds, reductions, refusal and runtime rules are unchanged.
 The three keyed probes break completion, not `noOwnPass`.
 At the same head and bounds, `noOwnPass` alone exhaustively held for each keyed focus with substitution disabled.
 With `DROP=refuse-attester-keyed`, substitution stays enabled.
 Both the `noOwnPass`-only command and the same all-33 violation command then failed after completed nonempty holds: 44 distinct states for `both-author`, 26 for `ineligible` and 23 for `review-by-implementer`.
 These are separate facts, not an own-work violation.
-The root's disposition of the keyed own-work wording remains pending.
-
-Each keyed check runs its all-33 substitution-on control beside the primary probe.
+Spec v44 and task v74 approve Completion as the property protected by these keyed refusals, not an own-work violation.
+The separate `c-properties` control still disables both own-pass and substitution and must break `noOwnPass`.
+Each current keyed check runs all 34 properties and accepts only its prescribed named break: `completionOnFixtures` for `both-author`, `completion` for `ineligible` and `review-by-implementer`.
+It runs the same all-property violation command with substitution enabled as its negative control.
 The helper accepts that expected failure only on checker exit 1, a completed no-error TLC line, TLC's real exit-0 line, a positive distinct total, an empty queue and no invariant break.
 It rejects tool failures, killed runs, missing modules/data, empty searches and incomplete logs.
 A failed primary probe still fails the check after a valid control.
@@ -336,7 +338,7 @@ Set `PROBE` to any focus in the table, or to `hold` for the existing normal setu
 The helper generates `probe_data.tla` under a focus-specific runner temporary directory and binds both `DROP=ProbeDrop` and `FOCUS=ProbeFocus`.
 It reads the compile's SHA-256 sidecar, and the shared checker refuses a missing module or a different digest.
 It performs no compile, retry or alternate check.
-An expected violation passes only on TLC exit 12 with one of the listed invariants named as broken.
+An expected violation requires TLC exit 12 and a listed invariant named as broken; the keyed probes and `steps-and-owner` additionally require their exact names above.
 The normal hold with empty bindings is still uncompleted at the measurement head, not a pass inferred from these probes.
 
 
@@ -358,7 +360,7 @@ The normal hold with empty bindings is still uncompleted at the measurement head
 | File | What it holds |
 | --- | --- |
 | `plan_form.qnt` | Plan, StepDef, Composition, Proposal, WorkRef and Disposition types. Canonical origins, alias resolution, composed needs and event wait graph. |
-| `workflow.qnt` | The shared state machine, guards, actions, independent transition audits, 33 exported properties and 43 witness predicates. |
+| `workflow.qnt` | The shared state machine, guards, actions, independent transition audits, 34 exported properties and 43 witness predicates. |
 | `examples.qnt` | Existing plans, preserved historical finding fixtures, bounded proposals, dispositions and composition inputs. |
 | `v44_cases.qnt` | Fixed-action helpers that call the same workflow. It disables reduction for those tests, rather than defining a second scheduler. |
 | `v44_test.qnt`, `v44_continuation_test.qnt` | Plan/refusal regressions, retained-work controls, interruption scope/recovery, labelled handover and noticed-owner repair scenarios. `v44_continuation_test.qnt` holds the later tests of the one module `v44_test.qnt` was, in their order, from the requests for new work on, so that each module's `quint test` call fits in a leg of its own. |
@@ -506,7 +508,7 @@ Actual remote tags, credentials, namespace and branch-deletion survival are [v-w
 
 ## Properties
 
-The candidate exports 33 properties; every ordinary hold must name all of them. The configured source, CI jobs and check declarations are not measured hold results and prove no runtime result.
+The candidate exports 34 properties (29 holds and five formerly violate properties); every ordinary hold must name all of them. The configured source, CI jobs and check declarations are not measured hold results and prove no runtime result.
 The historical `hold`/`violate` labels below belong to old generator catalogs and measured revisions only.
 `broken` reads effects and accumulates violations. Current-state properties inspect available actions and terminal states.
 An independent monitor is not a completed check run.
@@ -515,6 +517,7 @@ A property with no reached composition case establishes no composition behavior.
 | Property | Actual monitor or predicate |
 | --- | --- |
 | `attestedDone` | Newly Done implementation work requires `certificateRun` for its exact task/run, including current revisions and an independent covering pass. The owner-only experiment is exempt. |
+| `lastStepPass` | On each newly Done transition, every member of the final declared group must be Reported, have a successful own report and have read a superset of the current task head and graph revisions (`readHead`). Step-free tasks owe no report, but declared steps of a sub-owner are not exempt. The audit uses structural group facts and recorded reports, not admission, `lastAtHead`, `finishChecks` or `rule`; it latches through the existing `viol` set. Earlier groups, incomplete/interrupted tasks and already Done/retired runs are not re-audited, and reporter identity need not match the current manager. |
 | `attestedMerge` | Every newly merged implementation commit is audited against `certificateRun` for its retained task/run provenance. |
 | `attestedMergeOnFixtures` | The preceding audit only on `Setup.twins` naming it. |
 | `noOwnPass` | Each newly recorded Pass is compared with actual historical commit authors of implementation behavior outside main at the read. |
@@ -642,7 +645,7 @@ Of the first table below, the rows `new-work-request`, `defect-returned`, `defec
 | `composition-invalidate` | `invalidatedChildHoldsOnlyItsConsumerTest` | childWaitsAndReadiness / invalidation-scoped |
 | Existing `session-loss` | `retroByLastImplementersCurrentAgentTest` | oneRetroPerMerge / retro-agent |
 
-The shared workflow exports 33 properties and 43 witness predicates; the tables name source cases, not passing outcomes.
+The shared workflow exports 34 properties and 43 witness predicates; the tables name source cases, not passing outcomes.
 Every test of the second table is in `v44_continuation_test.qnt` but `laterCheckResultReopensProductionLookTest` and `unrelatedCheckCannotReopenProductionLookTest`, which are in `v44_test.qnt`.
 
 | Setup or variant | Positive regression in `v44_continuation_test.qnt` or `v44_test.qnt` | Fault or audit |
@@ -684,7 +687,7 @@ A typecheck does not reach a witness.
 
 | Witness | The case it reaches | For the properties |
 | --- | --- | --- |
-| `didMerge` | a task merged | `mergeOrder`, `attestedMerge` |
+| `didMerge` | a task merged; `workflow_test.qnt::didMergeTest` reuses `independentMerged` to reach a successful declared final report and Done | `mergeOrder`, `attestedMerge`, `lastStepPass` |
 | `didRetro` | a merger and its retro started | `oneRetroPerMerge` |
 | `didMergeRefused` | GitHub refused a merge and the task returned | `oneRetroPerMerge`, `doneStays` |
 | `didClose` | root issue 0 closed during this run, not merely in the input history | `closeOnlyWhenDone`, `noLostWork`, `completion`, `attestedDone` |
@@ -743,6 +746,8 @@ Of these, 130 name a breaking property and 16 give a `why`; three of the latter 
 `gen/faults.test.ts` reads workflow declarations and the fixed-action test imports/assertions.
 It compares rule/refusal/action names, fixtures, property names and actual test coverage.
 No new program checks the prose clause map.
+The existing `refuse-steps-and-owner` fault also breaks `lastStepPass` on `REFUSED_EXAMPLES`' unchanged `steps-and-owner` setup in `workflow_test.qnt::ignoredDeclaredTesterTest`.
+Its primary `owner-and-implementation`/`completionOnFixtures` mapping and all existing fault tests remain unchanged.
 
 The table below retains every catalog rule and its single-fault explanation.
 The earlier source archive records 67 fault cases, and the later catalog-migration run records 69. Neither count is a result for this source.
@@ -768,7 +773,7 @@ Only the targeted cases under Results have recorded outcomes for this source.
 | `preserve-done` (R7) | a Done task neither returns nor stops | `doneStays` | `shared-stops`<br>`faults_test.qnt::preserveDoneTest`<br>`faults_test.qnt::preserveDoneReducedTest`<br>`faults_deep_test.qnt::preserveDoneDeepTest` |
 | `rejoin-repaired` (R24) | an attesting task runs again only after each target it failed passed its implementation again | No property: v-confirm-stale runs a stale pass again: the pass of a re-read before the repair goes stale once the repair lands, and runs again at the head that holds it | No catalog fixture<br>Behavior-only or redundant rule, not a breaking fixed-action test. |
 | `take-offer` (R24) | an agent takes a head only when Legion told it one | `measureDecreases` | No catalog fixture<br>`faults_test.qnt::takeOfferTest`<br>`faults_test.qnt::takeOfferReducedTest`<br>`faults_deep_test.qnt::takeOfferDeepTest` |
-| `last-at-head` (R7) | a task finishes only when its last group read its head | No property: no property reads the head that a task's last group read; attestedDone reads the attesters' passes | No catalog fixture<br>Behavior-only or redundant rule, not a breaking fixed-action test. |
+| `last-at-head` (R7) | a task finishes only when its last group read its head | No claimed guard-mutation break: `lastStepPass` now audits those reports, but `finishChecks` independently rejects stale steps | No catalog fixture<br>No counterexample from dropping only this guard is established. |
 | `all-attesters` (R7, R24, R26) | a task finishes only when each step that attests it has a current pass by an agent that wrote none of it | `attestedDone` | `after-attester`<br>`faults_test.qnt::allAttestersTest`<br>`faults_test.qnt::allAttestersReducedTest`<br>`faults_deep_test.qnt::allAttestersDeepTest` |
 | `no-open-fix` (R7a) | a task finishes only when no fix of it waits or runs | `doneStays` | `shared-part`<br>`faults_test.qnt::noOpenFixTest`<br>`faults_test.qnt::noOpenFixReducedTest`<br>`faults_deep_test.qnt::noOpenFixDeepTest` |
 | `current-ci` (R7, R7a) | a task finishes only when CI passed at its head | `completionOnFixtures` | `stopped`<br>`faults_test.qnt::currentCiTest`<br>`faults_test.qnt::currentCiReducedTest`<br>`faults_deep_test.qnt::currentCiDeepTest` |
@@ -1063,9 +1068,9 @@ Finding codes refer to the source limitations below. They are not permitted gaps
 | `R7.L67.S4` — Legion reads these states as Dispatch publishes them. | External mechanism | — | — | External: Dispatch derives individual non-CI check states. Quint consumes one verdict per testing step. [v-fix] |
 | `R7.L67.S5` — The agent of any other step reports that the step passed or failed. | doPass / doReportFailure | onlyAllowedStarts | return-destination | Reports are abstract inputs. Actual report authorization is external [v-return]. |
 | `R7.L67.S6` — Legion starts the next step when a step passed, also while a fix runs or waits (R7a). | enter / acquire / settle | onlyAllowedStarts | group-reported | Stated |
-| `R7.L67.S7` — A task is done when four things hold at the head of the task. | targets / certificateRun / attestedRun / mergerStarts | attestedDone, attestedMerge | all-attesters | finishChecks combines modeled finish conditions for the bound run. Actual non-CI check scope uses [v-checks-scope]. |
-| `R7.L67.S8.C1` — Its last step passed there | lastAtHead / staleSteps / confirm | No independent monitor | last-at-head, v-confirm-stale | Behavior only: last-at-head has the cataloged missing-property explanation. completion detects specified stuck stale-pass fixtures, not every last-group read. |
-| `R7.L67.S8.C2` — no later change of its work made that pass stale (R24) | lastAtHead / staleSteps / confirm | No independent monitor | last-at-head, v-confirm-stale | Behavior only: last-at-head has the cataloged missing-property explanation. completion detects specified stuck stale-pass fixtures, not every last-group read. |
+| `R7.L67.S7` — A task is done when four things hold at the head of the task. | targets / certificateRun / attestedRun / mergerStarts / broken | attestedDone, attestedMerge, lastStepPass | all-attesters, refuse-steps-and-owner | The independent transition audit reads final declared reports, not finish guards. Actual non-CI check scope uses [v-checks-scope]. |
+| `R7.L67.S8.C1` — Its last step passed there | lastAtHead / staleSteps / confirm / broken | lastStepPass | refuse-steps-and-owner | ignoredDeclaredTesterTest reaches Done with the unchanged declared Tester Idle/noRep and records the violation. |
+| `R7.L67.S8.C2` — no later change of its work made that pass stale (R24) | lastAtHead / staleSteps / confirm / broken | lastStepPass | last-at-head, v-confirm-stale | lastStepCurrentHeadAuditTest and joinedLastStepReportAuditTest test newly-Done audit inputs at reached completion boundaries; no last-at-head mutation kill is claimed. |
 | `R7.L67.S9` — Each step that attests it gave it a current pass at a head that holds the head of the task (R24). | targets / certificateRun / attestedRun / requiredAt | attestedDone, attestedMerge | all-attesters | Pass target and reporter carry run IDs. |
 | `R7.L67.S10` — Each `before_merge` check of the branch of the task reads yes there (R27). | External mechanism | — | — | External: Dispatch branch/head check comparison. An aggregate testing verdict is not a per-check monitor. [v-checks-scope] |
 | `R7.L67.S11` — No fix runs or waits. | finishChecks / fix | doneStays | no-open-fix | Stated |
@@ -1079,7 +1084,7 @@ Finding codes refer to the source limitations below. They are not permitted gaps
 | `R7.L67.S18` — Legion starts a task when each task that it needs passed its last step. | startTask / needsAllow / inputHead | startOrder | start-needs | Stated |
 | `R7.L67.S19.C1` — Where a task that it needs merges by itself, a task that attests that task starts then too | startTask / needsAllow / inputHead | startOrder | start-needs | Stated |
 | `R7.L67.S19.C2` — any other task starts when that merge is on main | startTask / needsAllow / inputHead | startOrder | start-needs | Stated |
-| `R7.L67.S20` — A task that merges by itself merges only once each step that attests it and its last step have a current pass at its head (R24). | certificateRun / attestedRun / mergerStarts / lastAtHead | attestedDone, attestedMerge | all-attesters | last-at-head retains its non-attesting last-read monitor limit. |
+| `R7.L67.S20` — A task that merges by itself merges only once each step that attests it and its last step have a current pass at its head (R24). | certificateRun / attestedRun / mergerStarts / lastAtHead / broken | attestedDone, attestedMerge, lastStepPass | all-attesters, refuse-steps-and-owner | The newly-Done audit includes merge transitions and every member of the final joined group. |
 | `R7.L67.S21` — A task that needs a step that attests starts from the head that the step passed (R24). | startTask / inputHead / earlySatisfied | attestedMerge | v-adopt-head | Stated |
 | `R7.L67.S22` — When a step failed, Legion returns the task to an earlier step, as it returns an issue to an earlier phase today. | localReturn / ownReturn / settle / resetTarget | onlyAllowedStarts | return-destination, v3-return-together | Stated |
 | `R7.L67.S23` — That step is the one that the report of the failed step names. | localReturn / ownReturn / settle / resetTarget | onlyAllowedStarts | return-destination, v3-return-together | Stated |
@@ -1262,7 +1267,7 @@ Finding codes refer to the source limitations below. They are not permitted gaps
 | `R14.L115.S5.C1` — It refuses a role that neither the deployment nor the plan defines | declarationRefusals / admits | onlyAllowedStarts | declaration-admission | Stated |
 | `R14.L115.S5.C2` — a model that the deployment does not list | declarationRefusals / admits | onlyAllowedStarts | declaration-admission | Stated |
 | `R14.L115.S6` — It refuses one agent on roles of two models. | declarationRefusals / admits | onlyAllowedStarts | declaration-admission | Stated |
-| `R14.L115.S7` — It refuses a task with both steps and a sub-owner. | refusalsAt / admits | completionOnFixtures | refuse-steps-and-owner | Stated |
+| `R14.L115.S7` — It refuses a task with both steps and a sub-owner. | refusalsAt / admits / broken | completionOnFixtures, lastStepPass | refuse-steps-and-owner | The primary owner-and-implementation control and the ignored declared Tester execution cover separate consequences. |
 | `R14.L115.S8.C1` — It refuses an implementation task that no step attests | planRefusals / refusalsAt / targets / certificateRun | attestedDone | refuse-unattested | The independent certificate audit detects the planted unattested admission. |
 | `R14.L115.S8.C2` — a step that attests a task while it names the key of an implementation step of that task (R24) | refusalsAt / admits | No independent monitor | refuse-attester-keyed | Behavior only: v-substitute independently supplies an agent if this refusal is dropped. |
 | `R14.L115.S9` — It refuses a plan in which a step that attests a task that merges by itself needs, directly or through other tasks, a task that waits for that merge. | resolveAlias / resolveWork / compositionRefusals / composedPlan / waitCycle | composedWaits | composition-resolves, composition-cycle | Local fixed-plan refusals use refuse-wait-cycle, version-wait-cycle and add-wait-cycle. refuse-merge-wait is redundant. |
@@ -1514,7 +1519,7 @@ Finding codes refer to the source limitations below. They are not permitted gaps
 | `R24.L167.S11.C2` — it takes it before its task is done | doTakeHead / earlySatisfied / finishChecks | attestedMerge | take-offer, v-adopt-head | Stated |
 | `R24.L167.S12` — For a task at its merge, the merger takes it (R13). | doTakeHead / earlySatisfied / finishChecks | attestedMerge | take-offer, v-adopt-head | Stated |
 | `R24.L167.S13` — A task is not done, and does not merge, until its head holds the head of each task that it builds on and that a step attests, and each step that attests that task has a current pass at that head. | doTakeHead / earlySatisfied / finishChecks | attestedMerge | take-offer, v-adopt-head | Stated |
-| `R24.L167.S14` — It is also not done until each step that attests it and its last step have a current pass at its own head. | certificateRun / attestedRun / mergerStarts / lastAtHead | attestedDone, attestedMerge | all-attesters | last-at-head still has no dedicated last-read monitor. |
+| `R24.L167.S14` — It is also not done until each step that attests it and its last step have a current pass at its own head. | certificateRun / attestedRun / mergerStarts / lastAtHead / broken | attestedDone, attestedMerge, lastStepPass | all-attesters, refuse-steps-and-owner | The independent audit checks the final declared group's own successful current reads, including graph revisions. |
 | `R24.L167.S15` — A task whose steps attest other tasks and that has no implementation step is done only once each task that it attests is done. | targetsDone / finishChecks | completionOnFixtures | v-targets-done | Stated |
 | `R24.L169.S1` — The third group of an experiment (R19) is outside this rule and R26. | admits / certificateRun / Composition.experiment | attestedDone | declaration-admission | The owner-only exception is explicit. |
 
@@ -2224,7 +2229,7 @@ Each table cell carrying a fix outcome is an operational clause. Its Returns cel
 ## Source findings and abstraction limits
 
 Source-backed mappings and measured checks have separate scopes.
-No completed result is recorded for this 33-property candidate.
+No completed whole-model result is recorded for this 34-property candidate.
 The older owner-repair measurement contains the pre-v40 Completion counterexample below; it is not an external-mechanism gap.
 
 ### Owner-repair fixture Completion finding
@@ -2337,7 +2342,8 @@ These are source mappings and deterministic regression paths, not a generic hold
 ### Monitor and fault limits
 
 The catalog retains reasons for genuinely missing monitors and redundant rules.
-They include last-group read, repeated CI notice, defect-report phase, readonly cleanup replay, merger start time and replay-ended notice.
+They include repeated CI notice, defect-report phase, readonly cleanup replay, merger start time and replay-ended notice.
+The last-group-read monitor gap is closed by `lastStepPass`; a counterexample from dropping only `last-at-head` remains unestablished because stale-step guards also protect completion.
 The old reasons for rerun-failure-goes-on and return-waits-fix are false for the corrected monitor: both break returnAccounting.
 Their existing dropped-rule runs retain exact `viol == Set("returnAccounting")`.
 The catalog/module migration moved both runs to `faults_v44_test.qnt` without changing their behavior and added explicit `not(returnAccounting)` assertions.
@@ -2460,12 +2466,12 @@ Historical tables retain their measured sources and do not supply these results.
 
 | Current run or evidence | Remaining measurement |
 | --- | --- |
-| Five fast job definitions, with fifteen generated fixture facades in nineteen fixture legs | Candidate outcomes and hosted checker times for the configured jobs. Every ordinary hold must check all 33 properties. F-INTERRUPTION-DEFECT remains pre-v40 measured evidence. |
-| Deep setups and family | Final-head 33-property grouped holds, states, elapsed times and measured limits. No standalone approved-text expected loss. |
+| Five fast job definitions, with fifteen generated fixture facades in nineteen fixture legs | Candidate outcomes and hosted checker times for the configured jobs. Every ordinary hold must check all 34 properties. F-INTERRUPTION-DEFECT remains pre-v40 measured evidence. |
+| Deep setups and family | Final-head 34-property grouped holds, states, elapsed times and measured limits. No standalone approved-text expected loss. |
 | Configured 512 family shards | Measure at the final v47 candidate; a shard part that passes four hours splits the family further. Keep every plan; no new cutoff or successful result is claimed. |
-| Three standalone corpus parts | Final-head grouped 33-property results, states, elapsed times and measured limits. |
+| Three standalone corpus parts | Final-head grouped 34-property results, states, elapsed times and measured limits. |
 | Other ten corpus plans | New approved-source sizing and samples. Historical bounds establish no new cutoff. |
-| sim_deep.qnt | Final-head grouped 33-property sampled hold, trace on failure, elapsed time and limit; no TLC expected-loss fallback. |
+| sim_deep.qnt | Final-head grouped 34-property sampled hold, trace on failure, elapsed time and limit; no TLC expected-loss fallback. |
 | Approved p6031 and removed-rule controls | Final-head approved result and both specified controls. The replay control must strand the tester outside its group with the issue open. |
 
 The final approved-text evidence must name its measured commit and actual trace before `c-candidates` can pass.

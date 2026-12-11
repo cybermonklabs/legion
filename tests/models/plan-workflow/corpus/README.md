@@ -38,12 +38,12 @@ of that document: 14 plans, 8 normal and 6 optimized for speed.
 
 ## The modules that check each plan, and its last measured run
 
-The approved target is root spec v47, issue spec v43, Verification v42 and plan v73.
+The approved target is root spec v47, issue spec v44, Verification v42 and plan v77.
 The only production text remains `approved`. The Modules column names configured inputs, not completed results for this candidate.
 INFRA-1232 normal is in `plan_workflow.qnt` and `deep.qnt`.
 The `checks-test` leg of `model-plan-workflow` also runs its `shapeTest`.
 The deep setups part checks it alone at the family's bounds on the compiled `family_data.qnt` with the plan as data, through the data-binding TLC kind (`quint-check.sh tlc-data`), in the job `plan-workflow-tlc` of the daily run and a deep dispatch.
-The equality check `plan-workflow-equal-corpus-infra1232-normal-approved` checks the same plan and all 33 properties again in the weekly run and a deep dispatch, at the family's bounds: on the compile of `family_1232_approved.qnt` in the job `plan-workflow-equal-1232-compile`, on the compiled `family_data.qnt` with the plan as data in `plan-workflow-equal-1232-data`, and by comparing the two logs in `plan-workflow-equal-1232`, which reports the check.
+The equality check `plan-workflow-equal-corpus-infra1232-normal-approved` checks the same plan and all 34 properties again in the weekly run and a deep dispatch, at the family's bounds: on the compile of `family_1232_approved.qnt` in the job `plan-workflow-equal-1232-compile`, on the compiled `family_data.qnt` with the plan as data in `plan-workflow-equal-1232-data`, and by comparing the two logs in `plan-workflow-equal-1232`, which reports the check.
 The three other normal plans with corpus parts are INFRA-4681, INFRA-3193 and INFRA-3585.
 Each corpus part checks its plan alone at the family's bounds on the compiled `family_data.qnt` with the plan as data, in the job `plan-workflow-tlc` of the daily run and a deep dispatch; the fast check typechecks the generated `corpus_INFRA_<n>_normal_approved.qnt` module that holds the same plan.
 `sim_deep.qnt` includes all fourteen plans through `all.qnt`.
@@ -72,11 +72,11 @@ Root v45's R32 changes how a Bazel-target check result is produced, derived and 
 The model takes that result as an input. Its head binding, attestation, failure/fix, notices and close remain workflow behavior.
 The model README gives the separate R32 clause delta and [v-ci-target] and [v-ci-target-production] links.
 Those are agreed external proofs, not claims of merged implementation or passing outcomes.
-The source-backed interruption and repair paths are described in the model README. This 33-property candidate has no completed full-batch, final-head or compiler-option proof recorded.
+The source-backed interruption and repair paths are described in the model README. This 34-property candidate has no completed full-batch, final-head or compiler-option proof recorded.
 
 Final-head approved-text measurements remain pending for all fourteen corpus plans.
-Every approved-source hold must check all 33 properties, including `noLostWork`, `externalInterruption` and `defectNotice`.
-The source exports 43 witness predicates; the five-job/fifteen-facade/94-fast/520-deep inventory describes the 33-property/43-witness CI after the mapping update.
+Every approved-source hold must check all 34 properties, including `lastStepPass`, `noLostWork`, `externalInterruption` and `defectNotice`.
+The source exports 43 witness predicates; the five-job/fifteen-facade/94-fast/532-deep inventory describes the 34-property/43-witness CI after the mapping update.
 The new owner-7 route and one-credit resume cases, like `composition-interruption-defect`, are whole-model/fixed-test setups rather than new generated facades.
 The earlier v44 evidence archive identified in `../README.md` records the 16-state manual-parent-close counterexample in its whole-model, deep-simulator and isolated composition-readiness holds.
 No generic whole-model hold or complete-domain claim follows from passing fixed-action modules.
@@ -160,8 +160,7 @@ The result columns below are historical.
 Their `approved` text was root version 37, not the current approved model.
 Each initial run used one failed report per step and other bounds 0.
 TLC checked the hold properties within 1,800 s.
-Commit `e0d42d1d2b05` added the table on 2026-12-06.
-The INFRA-1232 normal figure of 13,082 states in 27 s and INFRA-4681 normal figure of 137,504 states in 95 s came from model head `997cc243` (2026-11-30), not the current 33-property family run.
+The INFRA-1232 normal figure of 13,082 states in 27 s and INFRA-4681 normal figure of 137,504 states in 95 s came from model head `997cc243` (2026-11-30); they measure no part of the current model.
 They do not establish which current input is smallest.
 Where it did not finish, the simulator checked each invariant at seed `0x6542`, 500 samples and 200 steps.
 dispatch://INFRA-6542/artifact/report-md gives every row and trace.
