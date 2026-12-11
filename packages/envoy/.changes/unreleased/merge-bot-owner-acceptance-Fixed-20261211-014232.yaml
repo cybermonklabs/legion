@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Printed merge-bot groups require a passing owner acceptance step when the issue's
+  plan names one. Acceptance follows the window's approval carry across base merges;
+  an own commit after acceptance needs another pass. Missing step evidence is not ready.
+time: 2026-12-11T01:42:32Z
+custom:
+  Issue: merge-bot-owner-acceptance

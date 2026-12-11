@@ -884,6 +884,14 @@ The evaluator's `OnEvaluation` hook keeps the evaluated snapshot before check pu
 `OnPass` supplies liveness on unchanged passes, and `WantsJudgement` limits optional recording metadata to enabled bot repositories.
 The bot's own loop performs the GitHub reads outside the evaluator's passes.
 Its candidate readiness requires an affirmative mergeability answer at the current pull-request head and base branch, not merely the window's queued readiness.
+Its issue acceptance is separate from the `before_merge` gate.
+`api.GateReader.ResultsAt` reads the newest plan and step records that `dispatch steps` prints (`workflowstore.AcceptanceSteps`).
+If that plan contains `acceptance:owner`, each such step's newest matching run in the plan's generation must have passed at the current head, or at an earlier head carried by the window's approval carry (`conflicts.Client.ForwardMerges`).
+The bot uses that shared carry's answer at the judged head of the pull request's own base branch, including a lower layer's branch in a stack, rather than a separate carry rule.
+A passed run without its full end commit proves no head.
+A default plan is a plan too; an issue with no plan or no `acceptance:owner` step, and a pull request with no Dispatch issue, has no acceptance requirement.
+An applicable acceptance that does not pass leaves the head out with `issue_acceptance_not_passed`, apart from `issue_results_not_passed` for the `before_merge` checks.
+A failed plan, step, carry or check read leaves the facts unread and the head out.
 Only when a configured repository is in print mode, boot reads the database clock once before starting its loops.
 Failure to read that clock stops boot.
 The process's evaluator snapshot accepts an affirmative pair only if `mergeable_read_at` is at or after that process start.
