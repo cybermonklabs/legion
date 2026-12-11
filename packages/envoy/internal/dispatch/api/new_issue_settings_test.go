@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -100,8 +101,10 @@ func TestNewIssueSettingsRefuseUnavailableDatabase(t *testing.T) {
 			request.Header.Set("Content-Type", "application/json")
 			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 			if tc.method == http.MethodPut {
-				label, session := "intake", ""
-				request = withDecodedV2(request, &v2Request{body: putNewIssueSettingsInput{Label: &label, Session: &session}, bodyRead: true})
+				request = withDecodedV2(request, &v2Request{
+					body: putNewIssueSettingsInput{Label: "intake", Session: ""}, bodyRead: true,
+					members: map[string]json.RawMessage{"label": []byte(`"intake"`), "session": []byte(`""`)},
+				})
 			}
 			answer := httptest.NewRecorder()
 			tc.handler(answer, request)
@@ -115,13 +118,12 @@ func TestNewIssueSettingsRefuseUnavailableDatabase(t *testing.T) {
 func TestSettingsWriteHandlersUseDecodedBody(t *testing.T) {
 	t.Parallel()
 	s := &server{}
-	label, session := "intake", ""
 	for _, tc := range []struct {
 		name    string
 		body    any
 		handler http.HandlerFunc
 	}{
-		{"new-issue", putNewIssueSettingsInput{Label: &label, Session: &session}, s.putNewIssueSettings},
+		{"new-issue", putNewIssueSettingsInput{Label: "intake", Session: ""}, s.putNewIssueSettings},
 		{"rank-order", deliveryRankOrderInput{RankOrder: "priority_first"}, s.putDeliveryRankOrder},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,7 +131,10 @@ func TestSettingsWriteHandlersUseDecodedBody(t *testing.T) {
 			request.Header.Set("Content-Type", "application/json")
 			request.SetPathValue("key", "CORE")
 			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
-			request = withDecodedV2(request, &v2Request{body: tc.body, bodyRead: true})
+			request = withDecodedV2(request, &v2Request{
+				body: tc.body, bodyRead: true,
+				members: map[string]json.RawMessage{"label": []byte(`"intake"`), "session": []byte(`""`)},
+			})
 			answer := httptest.NewRecorder()
 			tc.handler(answer, request)
 			if code, _ := refusalOf(t, answer); answer.Code != http.StatusServiceUnavailable || code != "DATABASE_UNAVAILABLE" {

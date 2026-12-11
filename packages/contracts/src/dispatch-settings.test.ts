@@ -159,3 +159,17 @@ test("every declared v1 operation is present in the server catalogue", () => {
     "GET /api/v1/settings/nonexistent",
   ]);
 });
+
+test("new-issue write schema requires non-null label and session strings", () => {
+  for (const file of ["dispatch-openapi.json", "dispatch-openapi-v2.json"]) {
+    const doc = JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as {
+      components: { schemas: Record<string, { properties: Record<string, { type?: unknown }>; required?: string[] }> };
+    };
+    const schema = doc.components.schemas["PutNewIssueSettingsInput"];
+    expect(schema).toBeDefined();
+    expect(schema?.required).toContain("label");
+    expect(schema?.required).toContain("session");
+    expect(schema?.properties["label"]?.type).toBe("string");
+    expect(schema?.properties["session"]?.type).toBe("string");
+  }
+});

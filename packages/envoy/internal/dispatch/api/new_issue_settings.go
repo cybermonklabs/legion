@@ -107,8 +107,8 @@ func (s *server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type putNewIssueSettingsInput struct {
-	Label   *string      `json:"label" required:"true"`
-	Session *string      `json:"session" required:"true"`
+	Label   string       `json:"label" required:"true"`
+	Session string       `json:"session" required:"true"`
 	Actor   *model.Actor `json:"actor"`
 }
 
@@ -118,11 +118,14 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if input.Label == nil || input.Session == nil {
+	decoded, _ := decodedV2(r) // v2Body above guarantees the decoded request exists.
+	label, hasLabel := decoded.members["label"]
+	session, hasSession := decoded.members["session"]
+	if !hasLabel || !hasSession || string(label) == "null" || string(session) == "null" {
 		writeError(w, r, apicode.InvalidBody, "label and session are required; send an empty string to clear either")
 		return
 	}
-	set, problem := newIssueSettingsFrom(*input.Label, *input.Session)
+	set, problem := newIssueSettingsFrom(input.Label, input.Session)
 	switch problem {
 	case "label":
 		writeError(w, r, apicode.InvalidBody, "label must be a label an issue may carry, or empty for none")

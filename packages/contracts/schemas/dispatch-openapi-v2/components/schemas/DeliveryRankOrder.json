@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "project": {
+      "type": "string"
+    },
+    "rank_order": {
+      "enum": [
+        "priority_first",
+        "board_rank_alone"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "rank_order"
+  ],
+  "type": "object"
+}

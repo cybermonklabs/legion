@@ -108,7 +108,7 @@
     "x-write-scope": "deployment"
   },
   "delete": {
-    "description": "Stop reading this project's Legion daemon; what was already read stays. A bearer names its session in actor. 404 NOT_FOUND when the project names none, 400 INVALID_PROJECT for a key that is not a project key and 404 PROJECT_NOT_FOUND for a project that does not exist. This setting belongs to the deployment. A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT, even for the named project. This write appends no event.",
+    "description": "Stop reading this project's Legion daemon; what was already read stays. A bearer names its session in actor. A non-JSON body is ignored and logged with the caller. 404 NOT_FOUND when the project names none, 400 INVALID_PROJECT for a key that is not a project key and 404 PROJECT_NOT_FOUND for a project that does not exist. This setting belongs to the deployment. A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT, even for the named project. This write appends no event.",
     "operationId": "deleteApiV1ProjectsByKeyLegionDaemon",
     "parameters": [
       {
