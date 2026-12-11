@@ -2111,6 +2111,973 @@ func TestAReviewCloneWhoseJJWorkingCopyIsStaleIsBroughtToTheNextHead(t *testing.
 	}
 }
 
+// steppedRunner runs each command through step, which runs it through Runner (run) or answers it
+// in its place.
+type steppedRunner struct {
+	Runner
+	step func(command Command, run func() (Result, error)) (Result, error)
+}
+
+func (r steppedRunner) Run(ctx context.Context, command Command) (Result, error) {
+	return r.step(command, func() (Result, error) { return r.Runner.Run(ctx, command) })
+}
+
+// remakeLines is each line of logged that says the review clone is made again.
+func remakeLines(logged []string) []string {
+	var lines []string
+	for _, line := range logged {
+		if strings.Contains(line, "made again") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// treeFiles is each entry of names, paths under root, by its slash-separated path from root, as
+// fixturegit.Snapshot reads it: a directory's whole tree, a file's content, and nothing for a path
+// that is not there.
+func treeFiles(t *testing.T, root string, names ...string) map[string]fixturegit.Entry {
+	t.Helper()
+	files := map[string]fixturegit.Entry{}
+	for _, name := range names {
+		for path, entry := range fixturegit.Snapshot(t, filepath.Join(root, name)) {
+			files[filepath.ToSlash(filepath.Join(name, path))] = entry
+		}
+	}
+	return files
+}
+
+// sharedCloneRecord is the shared clone's refs and its .git/shallow, byte for byte, which no review
+// provision may change.
+func (f reviewFixture) sharedCloneRecord(t *testing.T) map[string]fixturegit.Entry {
+	t.Helper()
+	return treeFiles(t, f.request.Clone, ".git/refs", ".git/packed-refs", ".git/shallow")
+}
+
+// reviewCloneRecord is the refs, the HEAD and the .jj of the review clone at dir, byte for byte;
+// without jj's index (.jj/repo/index) where index is false, which a refresh's `jj debug reindex`
+// writes again before the refresh's last steps.
+func reviewCloneRecord(t *testing.T, dir string, index bool) map[string]fixturegit.Entry {
+	t.Helper()
+	files := treeFiles(t, dir, ".git/refs", ".git/packed-refs", ".git/HEAD", ".jj")
+	if !index {
+		for path := range files {
+			if path == ".jj/repo/index" || strings.HasPrefix(path, ".jj/repo/index/") {
+				delete(files, path)
+			}
+		}
+	}
+	return files
+}
+
+// reviewCloneMark names a file a test writes into a review clone's .git (markReviewClone): a
+// refresh leaves it there, and a clone made again does not hold it.
+const reviewCloneMark = "test-mark"
+
+// markReviewClone writes reviewCloneMark into the .git of the review clone at dir.
+func markReviewClone(t *testing.T, dir string) {
+	t.Helper()
+	writeFiles(t, dir, map[string]string{filepath.Join(".git", reviewCloneMark): "the clone before the provision\n"})
+}
+
+// stillMarked is whether the review clone at dir still holds the file markReviewClone wrote.
+func stillMarked(t *testing.T, dir string) bool {
+	t.Helper()
+	_, err := os.Lstat(filepath.Join(dir, ".git", reviewCloneMark))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+// stagingSiblings is each temporary sibling of the review clone at dir, as makeReviewClone names
+// one (reviewStagingSuffix) or an earlier release named one (oldReviewStagingPrefix).
+func stagingSiblings(t *testing.T, dir string) []string {
+	t.Helper()
+	var siblings []string
+	for _, pattern := range []string{dir + reviewStagingSuffix + "*", dir + oldReviewStagingPrefix + "*"} {
+		matched, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		siblings = append(siblings, matched...)
+	}
+	return siblings
+}
+
+// requireLaunchEnded fails the test unless the provision of the review clone at dir that answered
+// err and logged logged ended the launch: it answered an error, logged no clone made again, and
+// left the clone there as it was, holding the file markReviewClone wrote and its record what
+// before was (reviewCloneRecord, with jj's index where index is true), with no temporary sibling
+// beside it.
+func requireLaunchEnded(t *testing.T, dir string, err error, logged []string, before map[string]fixturegit.Entry, index bool) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("the provision answered no error, want the launch ended")
+	}
+	if lines := remakeLines(logged); len(lines) > 0 {
+		t.Errorf("the provision logged %q, want no clone made again", lines)
+	}
+	if !stillMarked(t, dir) {
+		t.Errorf("the review clone at %s no longer holds the file the test wrote in its .git, want the clone left there", dir)
+	}
+	for _, change := range fixturegit.Changes(dir, before, reviewCloneRecord(t, dir, index)) {
+		t.Errorf("the provision %s, want the clone as it was", change)
+	}
+	if siblings := stagingSiblings(t, dir); len(siblings) > 0 {
+		t.Errorf("the provision left %q beside the review clone", siblings)
+	}
+}
+
+// noLazyFetch is the fixture's git for a read of what a review clone holds alone: it fetches no
+// object the clone lacks from its promisor remote, the shared clone (GIT_NO_LAZY_FETCH), so a read
+// of a commit the clone lacks answers that it lacks it.
+func (f reviewFixture) noLazyFetch() fixturegit.Runner { return f.setup.With("GIT_NO_LAZY_FETCH=1") }
+
+// holds is whether the repository at dir holds commit as a commit, read without fetching it.
+func (f reviewFixture) holds(dir, commit string) bool {
+	_, err := f.noLazyFetch().Try(dir, f.git, "cat-file", "-e", commit+"^{commit}")
+	return err == nil
+}
+
+// packInto copies into the review clone at f.request.Dir, from the shared clone, the objects of the
+// commits `git rev-list <tip> ^<without>` lists there, and nothing of without's history: git's own
+// pack of that range (`pack-objects --revs`), indexed into the review clone (`index-pack --stdin`).
+// The oldest commit of the range still names its parent, so the clone then holds a commit whose
+// parent it lacks, which no fetch of git's leaves.
+func (f reviewFixture) packInto(t *testing.T, tip, without string) {
+	t.Helper()
+	var stderr strings.Builder
+	pack := exec.Command(f.git, "pack-objects", "--revs", "--stdout")
+	pack.Dir, pack.Env, pack.Stdin, pack.Stderr = f.request.Clone, f.setup.Env, strings.NewReader(tip+"\n^"+without+"\n"), &stderr
+	packed, err := pack.Output()
+	if err != nil {
+		t.Fatalf("git pack-objects --revs of %s ^%s in %s: %v\n%s", tip, without, f.request.Clone, err, stderr.String())
+	}
+	index := exec.Command(f.git, "index-pack", "--stdin")
+	index.Dir, index.Env, index.Stdin = f.request.Dir, f.noLazyFetch().Env, strings.NewReader(string(packed))
+	if output, err := index.CombinedOutput(); err != nil {
+		t.Fatalf("git index-pack --stdin of %s ^%s in %s: %v\n%s", tip, without, f.request.Dir, err, output)
+	}
+}
+
+// plantGap gives the review clone ref at tip, a commit of the shared clone, holding tip and its
+// parent and not its grandparent, which it answers: the pack of tip ^tip~2 (packInto), then ref
+// set to tip. It checks that shape before any provision reads the clone.
+func (f reviewFixture) plantGap(t *testing.T, ref, tip string) string {
+	t.Helper()
+	dir := f.request.Dir
+	parent := f.setup.Run(f.request.Clone, f.git, "rev-parse", tip+"~1")
+	grandparent := f.setup.Run(f.request.Clone, f.git, "rev-parse", tip+"~2")
+	f.packInto(t, tip, grandparent)
+	f.noLazyFetch().Run(dir, f.git, "update-ref", ref, tip)
+	if !f.holds(dir, tip) || !f.holds(dir, parent) || f.holds(dir, grandparent) {
+		t.Fatalf("the review clone holds %s: %t, its parent %s: %t, its grandparent %s: %t; want the first two and not the third, else this row plants no missing ancestor",
+			tip, f.holds(dir, tip), parent, f.holds(dir, parent), grandparent, f.holds(dir, grandparent))
+	}
+	return grandparent
+}
+
+// sharedCommits commits n commits in the shared clone alone, the first a child of f.first and each
+// after it a child of the one before, each with f.first's tree; points the shared clone's ref at
+// the last; and answers them oldest first. Origin holds none of them, so no fetch of origin's
+// branches brings one to a review clone.
+func (f reviewFixture) sharedCommits(t *testing.T, ref string, n int) []string {
+	t.Helper()
+	tree := f.setup.Run(f.request.Clone, f.git, "rev-parse", f.first+"^{tree}")
+	commits := make([]string, 0, n)
+	parent := f.first
+	for i := 1; i <= n; i++ {
+		parent = f.setup.Run(f.request.Clone, f.git, "commit-tree", "-p", parent, "-m", fmt.Sprintf("%s %d", ref, i), tree)
+		commits = append(commits, parent)
+	}
+	f.setup.Run(f.request.Clone, f.git, "update-ref", ref, parent)
+	return commits
+}
+
+// earlierReleaseUploadPack is the upload-pack legion-v26.106.2 named for a review clone: git's
+// own, with object filters allowed.
+const earlierReleaseUploadPack = "git -c uploadpack.allowFilter=true upload-pack"
+
+// earlierReleaseClone makes the review clone at f.request.Dir as legion-v26.106.2 made one: `git
+// clone --no-checkout --filter=blob:none` of the shared clone, which takes the commits and trees of
+// its whole history, with no shallow root; the ref of the head under review at the head; a
+// checkout of the head; and jj colocated with it.
+func (f reviewFixture) earlierReleaseClone(t *testing.T) {
+	t.Helper()
+	dir := f.request.Dir
+	parent := filepath.Dir(dir)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.setup.Run(parent, f.git, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--upload-pack="+earlierReleaseUploadPack,
+		"--config", "remote.origin.uploadpack="+earlierReleaseUploadPack, sharedCloneURL(f.request.Clone), dir)
+	f.setup.Run(dir, f.git, "update-ref", reviewHeadRef, f.request.Head)
+	f.setup.Run(dir, f.git, "checkout", "--quiet", "--detach", f.request.Head)
+	initJJ := fixturegit.JJInit(dir, true)
+	initJJ[0] = f.jj
+	f.setup.Run(parent, initJJ...)
+}
+
+// staleBranch is a branch beside the issue's that origin deleted while the shared clone kept its
+// tracking ref, ref, at b3 (replayStaleBranch): b2 is b3's parent and b1 b2's, each a shallow root
+// of the shared clone; head is the head under review after.
+type staleBranch struct {
+	ref, b1, b2, b3, head string
+}
+
+// replayStaleBranch replays on f's origin and shared clone the life of a branch beside the issue's,
+// `<issue branch>.behavior`, as a tree's roles fetch it into the shared clone: the branch at b1,
+// above b0, fetched at depth one, so the shared clone never holds b0; its advance to b2, fetched
+// at depth one again, so the shared clone's .git/shallow lists b1 and b2; b3, a child of b2,
+// force-pushed over a sibling of its own and fetched with no depth; the issue's branch moved to the
+// next head under review and fetched by name; and the branch deleted at origin, while the shared
+// clone keeps its tracking ref at b3. launch, where it is not nil, is called after each of the two
+// depth-one fetches, with what it follows.
+func (f reviewFixture) replayStaleBranch(t *testing.T, launch func(what string)) staleBranch {
+	t.Helper()
+	issue := Bookmark(f.request.Issue)
+	name := issue + ".behavior"
+	clone := f.request.Clone
+	stale := staleBranch{ref: "refs/remotes/origin/" + name}
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "-b", name, f.base)
+	f.commit(t, "base\nb0\n")
+	stale.b1 = f.commit(t, "base\nb0\nb1\n")
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", issue)
+	f.setup.Run(clone, f.git, "fetch", "--quiet", "--depth", "1", "origin", name)
+	if launch != nil {
+		launch("after the branch's first fetch")
+	}
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", name)
+	stale.b2 = f.commit(t, "base\nb0\nb1\nb2\n")
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", issue)
+	f.setup.Run(clone, f.git, "fetch", "--quiet", "--depth", "1", "origin", name)
+	if launch != nil {
+		launch("after the branch's advance")
+	}
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", name)
+	f.commit(t, "base\nb0\nb1\nb2\nb3, force-pushed over\n")
+	f.setup.Run(f.origin, f.git, "reset", "--quiet", "--hard", stale.b2)
+	stale.b3 = f.commit(t, "base\nb0\nb1\nb2\nb3\n")
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", issue)
+	f.setup.Run(clone, f.git, "fetch", "--quiet", "--prune", "origin")
+	stale.head = f.commit(t, "base\nfirst\nsecond\n")
+	f.setup.Run(clone, f.git, "fetch", "--quiet", "origin", issue)
+	f.setup.Run(f.origin, f.git, "branch", "--quiet", "-D", name)
+	if at := f.setup.Run(clone, f.git, "rev-parse", stale.ref); at != stale.b3 {
+		t.Fatalf("the shared clone's %s stands at %s, want b3 %s", stale.ref, at, stale.b3)
+	}
+	shallow, err := os.ReadFile(filepath.Join(clone, ".git", "shallow"))
+	if roots := OutputLines(string(shallow)); err != nil || !slices.Contains(roots, stale.b1) || !slices.Contains(roots, stale.b2) {
+		t.Fatalf("the shared clone's .git/shallow lists %q (%v), want b1 %s and b2 %s", roots, err, stale.b1, stale.b2)
+	}
+	return stale
+}
+
+// plantStaleBranch puts into the review clone of f, made by earlierReleaseClone before the history
+// of stale, what legion-v26.106.2's refresh fetch left in such a clone on that history, without
+// running that fetch, which on that state forks lazy fetches of what it lacks until forks fail:
+// the pack of b3's history above b1 (packInto) and the tracking ref at b3. It checks that state
+// before any provision reads it: the clone holds b2 and b3 and not b1, lists no shallow root, and
+// git's walk of every ref fails on b2's parent.
+func (f reviewFixture) plantStaleBranch(t *testing.T, stale staleBranch) {
+	t.Helper()
+	dir := f.request.Dir
+	f.packInto(t, stale.b3, stale.b1)
+	f.noLazyFetch().Run(dir, f.git, "update-ref", stale.ref, stale.b3)
+	if !f.holds(dir, stale.b2) || !f.holds(dir, stale.b3) || f.holds(dir, stale.b1) {
+		t.Fatalf("the planted review clone holds b2 %s: %t, b3 %s: %t, b1 %s: %t; want b2 and b3 alone",
+			stale.b2, f.holds(dir, stale.b2), stale.b3, f.holds(dir, stale.b3), stale.b1, f.holds(dir, stale.b1))
+	}
+	if _, err := os.Lstat(filepath.Join(dir, ".git", "shallow")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the planted review clone's .git/shallow: %v, want none", err)
+	}
+	output, err := f.noLazyFetch().Try(dir, f.git, "rev-list", "--count", "--all")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 128 || !strings.Contains(output, "Failed to traverse parents of commit "+stale.b2) {
+		t.Fatalf("git rev-list --count --all in the planted review clone = %v\n%s\nwant exit 128 failing to traverse the parents of b2 %s", err, output, stale.b2)
+	}
+}
+
+// A review clone whose git lacks an ancestor of a ref it holds is made again, and the next launch
+// starts. The fixture replays the history after which the shared clone keeps the tracking ref of a
+// branch origin deleted, at a commit whose history it holds only down to its shallow roots
+// (replayStaleBranch). In the row `clone that main makes`, the provision makes the clone after
+// the branch's first fetch, brings it to the head after the branch's advance, and at two launches
+// after the deletion, and each stands on the head with no clone made again: the clone's history of
+// that ref stops at a shallow root. In the row `clone that legion-v26.106.2 made`, the clone is
+// that release's (earlierReleaseClone), made before the branch existed, and holds b2 and b3 without
+// b1 and with no shallow root, so git reads b1 as a commit it lacks rather than a root
+// (plantStaleBranch). The first launch after the deletion logs one line, naming the ref and b1,
+// makes the clone again, and stands on the head; the new clone holds the ref, the head's, the
+// default branch's and the issue's branch's, each where the shared clone records it, and git walks
+// every ref of it whole. The next launch stands on the head with no clone made again. No
+// provision changes the shared clone's refs or .git/shallow.
+func TestAReviewCloneThatLacksAnAncestorOfAStaleRefIsMadeAgainAndTheNextLaunchStarts(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		earlier bool
+	}{
+		{"clone that main makes", false},
+		{"clone that legion-v26.106.2 made", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			var logged []string
+			f.request.Log = func(line string) { logged = append(logged, line) }
+			// launch provisions the review clone at the request's head, fails the test where it is
+			// refused, stands elsewhere or changes the shared clone's refs or .git/shallow, and
+			// answers the lines that say the clone is made again and whether it was provisioned.
+			launch := func(what string) ([]string, bool) {
+				t.Helper()
+				shared := f.sharedCloneRecord(t)
+				logged = nil
+				if _, err := ProvisionReviewClone(context.Background(), f.run, f.request); err != nil {
+					t.Errorf("ProvisionReviewClone %s, at %s: %v", what, f.request.Head, err)
+					return nil, false
+				}
+				if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != f.request.Head {
+					t.Errorf("the review clone stands on %s %s, want the head %s", at, what, f.request.Head)
+				}
+				for _, change := range fixturegit.Changes(f.request.Clone, shared, f.sharedCloneRecord(t)) {
+					t.Errorf("the provision %s %s, in the shared clone", what, change)
+				}
+				return remakeLines(logged), true
+			}
+			unremade := func(what string) {
+				t.Helper()
+				if lines, _ := launch(what); len(lines) > 0 {
+					t.Errorf("the provision %s logged %q, want no clone made again", what, lines)
+				}
+			}
+			var stale staleBranch
+			if row.earlier {
+				f.earlierReleaseClone(t)
+				stale = f.replayStaleBranch(t, nil)
+			} else {
+				stale = f.replayStaleBranch(t, unremade)
+			}
+			f.request.Head = stale.head
+			if !row.earlier {
+				unremade("at the first launch after the branch left origin")
+				unremade("at the next launch")
+				return
+			}
+			f.plantStaleBranch(t, stale)
+			t.Logf("b1 %s, b2 %s, b3 %s, the head %s", stale.b1, stale.b2, stale.b3, stale.head)
+			if lines, provisioned := launch("at the first launch after the branch left origin"); provisioned {
+				if len(lines) != 1 || !strings.Contains(lines[0], stale.ref) || !strings.Contains(lines[0], stale.b1) {
+					t.Errorf("the first provision after the branch left origin logged %q, want one line saying the clone is made again, naming %s and b1 %s", lines, stale.ref, stale.b1)
+				}
+				issue := "refs/remotes/origin/" + Bookmark(f.request.Issue)
+				defaultBranch := "refs/remotes/origin/" + f.request.DefaultBranch
+				for _, kept := range []struct{ ref, at string }{
+					{stale.ref, stale.b3},
+					{reviewHeadRef, stale.head},
+					{defaultBranch, f.setup.Run(f.request.Clone, f.git, "rev-parse", defaultBranch)},
+					{issue, f.setup.Run(f.request.Clone, f.git, "rev-parse", issue)},
+				} {
+					if at, err := f.noLazyFetch().Try(f.request.Dir, f.git, "rev-parse", "--verify", "--quiet", kept.ref); err != nil || strings.TrimSpace(at) != kept.at {
+						t.Errorf("the clone made again holds %s at %q (%v), want %s", kept.ref, strings.TrimSpace(at), err, kept.at)
+					}
+				}
+				if output, err := f.noLazyFetch().Try(f.request.Dir, f.git, "rev-list", "--count", "--all"); err != nil {
+					t.Errorf("git rev-list --count --all in the clone made again: %v\n%s\nwant the history of every ref whole", err, output)
+				}
+			}
+			unremade("at the next launch")
+		})
+	}
+}
+
+// A review clone with a gap under a ref is made again, and the new clone keeps each ref of the head
+// under review, the base branch and the issue's branch; one whose refs' histories each stop at a
+// commit it holds or at a shallow root is refreshed in place. The rows `head under review`, `base
+// branch`, `issue branch` and `reviewer's branch` plant, in a clone already made and standing on
+// the head, the shape the stale ref has in
+// TestAReviewCloneThatLacksAnAncestorOfAStaleRefIsMadeAgainAndTheNextLaunchStarts: under the row's
+// ref the commit X the shared clone records for it and X's parent, without X's grandparent
+// (plantGap). With X's parent held, the refresh drops X from .git/shallow whatever its depth-one
+// fetch wrote there (reconcileShallow), so git's walk meets the missing grandparent rather than
+// stopping at X as a root. The head under review is a commit the shared clone alone holds
+// (sharedCommits), so its ref alone reaches the gap; the base branch and the issue's branch are
+// origin's, fetched into the shared clone; and the reviewer's branch is a local branch (refs/heads)
+// at a commit of the shared clone. In `missing tip` a local branch names a commit only the shared
+// clone holds, written as a loose ref file, since git update-ref refuses a missing object. In each
+// of these rows the provision logs one line naming the ref and the commit the clone lacks, makes the
+// clone again and stands it on the head: the new clone holds the head's ref at the head and the
+// base and issue branches where the shared clone records them, and no local branch, as no clone
+// made again does. In `no missing commit` the shared clone has a new branch whose depth-one tip is
+// a shallow root of the review clone, and the provision refreshes the clone in place: a file the
+// test wrote into its .git stays, and no line says the clone is made again.
+func TestAMissingAncestorUnderAProtectedRefIsMadeAgainKeepingTheRef(t *testing.T) {
+	t.Parallel()
+	// gap is what a row planted: ref, which reaches missing, a commit the clone lacks, "" for none;
+	// kept, the commit a clone made again holds ref at, "" where it holds no such ref; and root,
+	// where the row plants no gap, the shallow root the refreshed clone's history stops at.
+	type gap struct{ ref, missing, kept, root string }
+	for _, row := range []struct {
+		name  string
+		plant func(t *testing.T, f *reviewFixture) gap
+	}{
+		{"head under review", func(t *testing.T, f *reviewFixture) gap {
+			heads := f.sharedCommits(t, "refs/heads/review-head", 3)
+			f.request.Head = heads[2]
+			return gap{ref: reviewHeadRef, missing: f.plantGap(t, reviewHeadRef, heads[2]), kept: heads[2]}
+		}},
+		{"base branch", func(t *testing.T, f *reviewFixture) gap {
+			f.setup.Run(f.origin, f.git, "checkout", "--quiet", f.request.DefaultBranch)
+			for _, body := range []string{"base\nm1\n", "base\nm1\nm2\n", "base\nm1\nm2\nm3\n"} {
+				f.commit(t, body)
+			}
+			f.setup.Run(f.origin, f.git, "checkout", "--quiet", Bookmark(f.request.Issue))
+			f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+			ref := "refs/remotes/origin/" + f.request.DefaultBranch
+			tip := f.setup.Run(f.request.Clone, f.git, "rev-parse", ref)
+			return gap{ref: ref, missing: f.plantGap(t, ref, tip), kept: tip}
+		}},
+		{"issue branch", func(t *testing.T, f *reviewFixture) gap {
+			for _, body := range []string{"base\nfirst\ni1\n", "base\nfirst\ni1\ni2\n", "base\nfirst\ni1\ni2\ni3\n"} {
+				f.commit(t, body)
+			}
+			f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+			ref := "refs/remotes/origin/" + Bookmark(f.request.Issue)
+			tip := f.setup.Run(f.request.Clone, f.git, "rev-parse", ref)
+			return gap{ref: ref, missing: f.plantGap(t, ref, tip), kept: tip}
+		}},
+		{"reviewer's branch", func(t *testing.T, f *reviewFixture) gap {
+			const ref = "refs/heads/notes"
+			commits := f.sharedCommits(t, ref, 3)
+			return gap{ref: ref, missing: f.plantGap(t, ref, commits[2])}
+		}},
+		{"missing tip", func(t *testing.T, f *reviewFixture) gap {
+			const ref = "refs/heads/zz"
+			tip := f.sharedCommits(t, ref, 1)[0]
+			writeFiles(t, f.request.Dir, map[string]string{filepath.Join(".git", ref): tip + "\n"})
+			if f.holds(f.request.Dir, tip) {
+				t.Fatalf("the review clone holds %s, the commit its %s names, want it lacking, else this row plants no missing tip", tip, ref)
+			}
+			return gap{ref: ref, missing: tip}
+		}},
+		{"no missing commit", func(t *testing.T, f *reviewFixture) gap {
+			f.setup.Run(f.origin, f.git, "checkout", "--quiet", "-b", "topic", f.base)
+			var tip string
+			for _, body := range []string{"base\no1\n", "base\no1\no2\n", "base\no1\no2\no3\n"} {
+				tip = f.commit(t, body)
+			}
+			f.setup.Run(f.origin, f.git, "checkout", "--quiet", Bookmark(f.request.Issue))
+			f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+			return gap{root: tip}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			f.provision(t, f.request)
+			planted := row.plant(t, &f)
+			dir := f.request.Dir
+			markReviewClone(t, dir)
+			var logged []string
+			f.request.Log = func(line string) { logged = append(logged, line) }
+			if _, err := ProvisionReviewClone(context.Background(), f.run, f.request); err != nil {
+				t.Fatalf("ProvisionReviewClone at %s of a review clone whose %q reaches %q, which it lacks: %v", f.request.Head, planted.ref, planted.missing, err)
+			}
+			if at := f.setup.Run(dir, f.git, "rev-parse", "HEAD"); at != f.request.Head {
+				t.Errorf("the review clone stands on %s, want the head %s", at, f.request.Head)
+			}
+			lines := remakeLines(logged)
+			if planted.ref == "" {
+				if len(lines) > 0 {
+					t.Errorf("the provision logged %q, want the clone refreshed in place", lines)
+				}
+				if !stillMarked(t, dir) {
+					t.Errorf("the review clone no longer holds the file the test wrote in its .git, want it refreshed in place")
+				}
+				shallow, err := os.ReadFile(filepath.Join(dir, ".git", "shallow"))
+				if roots := OutputLines(string(shallow)); err != nil || !slices.Contains(roots, planted.root) {
+					t.Errorf("the refreshed clone's .git/shallow lists %q (%v), want the new branch's tip %s, else this row tests no history that stops at a root", roots, err, planted.root)
+				}
+				return
+			}
+			if len(lines) != 1 || !strings.Contains(lines[0], planted.ref) || !strings.Contains(lines[0], planted.missing) {
+				t.Errorf("the provision logged %q, want one line saying the clone is made again, naming %s and %s", lines, planted.ref, planted.missing)
+			}
+			if stillMarked(t, dir) {
+				t.Errorf("the review clone still holds the file the test wrote in its .git, want it made again")
+			}
+			at, err := f.noLazyFetch().Try(dir, f.git, "rev-parse", "--verify", "--quiet", planted.ref)
+			switch at = strings.TrimSpace(at); {
+			case planted.kept != "" && (err != nil || at != planted.kept):
+				t.Errorf("the clone made again holds %s at %q (%v), want %s", planted.ref, at, err, planted.kept)
+			case planted.kept == "" && err == nil:
+				t.Errorf("the clone made again holds %s at %s, want no such branch, as no clone made again holds one", planted.ref, at)
+			}
+		})
+	}
+}
+
+// A review clone made again that cannot be made is refused with the new clone's error, and the
+// clone already there stays as it was. On the state of the clone legion-v26.106.2 made
+// (plantStaleBranch), the refresh finds the gap and the provision makes the clone again beside it.
+// A runner acts only on the commands that run in the new clone's temporary sibling
+// (reviewStagingSuffix). In `fetch fails` it fails that clone's first fetch; in `new clone lacks a
+// commit` it adds to that clone's walks that list missing commits, of every ref and of the stale
+// ref, the line git prints for b1 missing. The provision answers an error, in the second row one
+// naming the ref and b1; it logs one line saying the clone is made again and begins one new clone;
+// the refs, HEAD and .jj of the clone already there are, byte for byte, what they were when the new
+// clone was begun; and no temporary sibling is left.
+func TestAReviewCloneMadeAgainThatFailsIsRefusedAndTheOldCloneStays(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		fetchFails bool
+	}{
+		{"fetch fails", true},
+		{"new clone lacks a commit", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			f.earlierReleaseClone(t)
+			stale := f.replayStaleBranch(t, nil)
+			f.request.Head = stale.head
+			f.plantStaleBranch(t, stale)
+			dir := f.request.Dir
+			var logged []string
+			f.request.Log = func(line string) { logged = append(logged, line) }
+			staging := regexp.MustCompile("^" + regexp.QuoteMeta(dir+reviewStagingSuffix) + "[0-9]+$")
+			var (
+				begun   int
+				before  map[string]fixturegit.Entry
+				planted bool
+			)
+			run := steppedRunner{Runner: f.run, step: func(command Command, run func() (Result, error)) (Result, error) {
+				argv := command.Argv
+				if len(argv) > 1 && argv[1] == "init" && staging.MatchString(argv[len(argv)-1]) {
+					if begun++; begun == 1 {
+						before = reviewCloneRecord(t, dir, true)
+					}
+				}
+				if !staging.MatchString(command.Dir) {
+					return run()
+				}
+				switch {
+				case row.fetchFails && !planted && slices.Contains(argv, "fetch"):
+					planted = true
+					return Result{ExitCode: 1, Stderr: "planted failure"}, nil
+				case !row.fetchFails && slices.Contains(argv, "rev-list") && slices.Contains(argv, "--missing=print") && !slices.Contains(argv, "--objects") &&
+					(slices.Contains(argv, "--all") || slices.Contains(argv, stale.ref)):
+					result, err := run()
+					if err == nil && result.ExitCode == 0 {
+						planted = true
+						result.Stdout += "?" + stale.b1 + "\n"
+					}
+					return result, err
+				}
+				return run()
+			}}
+			_, err := ProvisionReviewClone(context.Background(), run, f.request)
+			if begun == 0 {
+				t.Fatalf("the provision began no clone again beside %s, whose %s reaches b1 %s, which it lacks: it answered %v and logged %q", dir, stale.ref, stale.b1, err, logged)
+			}
+			if !planted {
+				t.Fatalf("the runner changed no command of the new clone, so this row tested nothing: the provision answered %v", err)
+			}
+			switch {
+			case err == nil:
+				t.Errorf("the provision answered no error, want the new clone's")
+			case row.fetchFails && !strings.Contains(err.Error(), "planted failure"):
+				t.Errorf("the provision answered %v, want the error of the new clone's fetch", err)
+			case !row.fetchFails && (!strings.Contains(err.Error(), stale.ref) || !strings.Contains(err.Error(), stale.b1)):
+				t.Errorf("the provision answered %v, want the new clone's refusal naming %s and b1 %s", err, stale.ref, stale.b1)
+			}
+			if lines := remakeLines(logged); len(lines) != 1 {
+				t.Errorf("the provision logged %q, want one line saying the clone is made again", lines)
+			}
+			if begun != 1 {
+				t.Errorf("the provision began %d clones again, want one", begun)
+			}
+			for _, change := range fixturegit.Changes(dir, before, reviewCloneRecord(t, dir, true)) {
+				t.Errorf("the failed remake %s, want the clone already there as it was", change)
+			}
+			if siblings := stagingSiblings(t, dir); len(siblings) > 0 {
+				t.Errorf("the provision left %q beside the review clone", siblings)
+			}
+		})
+	}
+}
+
+// refreshStep is one command of a review clone's refresh as TestEachFailingCommandOfARefreshHasTheActionOfItsRow
+// names it: its argv, written by refreshArgv, and which call of that argv it is, from 0.
+type refreshStep struct {
+	argv string
+	call int
+}
+
+// fullObjectID matches an object id as git writes one in full.
+var fullObjectID = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
+
+// refreshArgv is command's argv with the paths of f's review and shared clones, the upload-pack
+// (reviewUploadPack) and each full object id written as names, so a refresh of another fixture's
+// clone names each command alike, and with GIT_NO_LAZY_FETCH=1 before it where it reads what the
+// clone holds and fetches nothing (reviewInspectEnv).
+func (f reviewFixture) refreshArgv(command Command) string {
+	argv := strings.Join(command.Argv, " ")
+	argv = strings.ReplaceAll(argv, reviewUploadPack, "<upload-pack>")
+	argv = strings.ReplaceAll(argv, f.request.Dir, "<review>")
+	argv = strings.ReplaceAll(argv, f.request.Clone, "<shared>")
+	argv = fullObjectID.ReplaceAllString(argv, "<id>")
+	if slices.Contains(command.Env, "GIT_NO_LAZY_FETCH=1") {
+		argv = "GIT_NO_LAZY_FETCH=1 " + argv
+	}
+	return argv
+}
+
+// Each command of a review clone's refresh that fails has the action of its row of the decision
+// table of the refresh's errors: the launch ends, or the clone is made again. The map actions and
+// the inventory below are that table, row by row, for the rows this test runs: the action of each
+// row, and the command that is its cause, so a reader needs no other document. The test records
+// each command a refresh of a clone already standing on the head runs (refreshReviewClone), named
+// as refreshArgv writes it and by which call of that argv it is (refreshStep), and holds the
+// inventory below, each command and its row. It fails for a command the refresh ran that the
+// inventory names no row for, and for one the inventory names that the refresh never ran. Then,
+// for each command, it provisions a fresh fixture's clone, under a context of its own, with that
+// one call failed once: exit 1 with stderr `planted failure`, or, for a read whose exit the
+// provision reads as an answer (holdsCommit, originBranch, mergeBases), a git that could not be
+// started, which is the failure such a read refuses; once more with the provision's context ended
+// at that call, which then runs under the ended context as the runner runs any (row 27); and for
+// each fetch also with a run its timeout ended (row 5), whose error must say so. A last run gives
+// the request a checkout place whose wait the context ends (row 22). A row that ends the launch
+// answers the error, logs no clone made again, begins none (beginsRemake), and leaves the clone as
+// it was (requireLaunchEnded), but for jj's index, which the refresh's reindex writes again before
+// the jj steps after it; a row that makes the clone again answers no error, logs one line saying
+// so, begins one clone, and stands it on the head.
+func TestEachFailingCommandOfARefreshHasTheActionOfItsRow(t *testing.T) {
+	t.Parallel()
+	const (
+		endsTheLaunch = "ends the launch"
+		madeAgain     = "made again"
+	)
+	// actions is what the provision does for each row of the table this test runs.
+	actions := map[string]string{
+		"3": endsTheLaunch, "4": endsTheLaunch, "5": endsTheLaunch, "6b": endsTheLaunch, "13": endsTheLaunch,
+		"18": endsTheLaunch, "19": endsTheLaunch, "20": endsTheLaunch, "21": endsTheLaunch,
+		"22": endsTheLaunch, "23": endsTheLaunch, "24": endsTheLaunch, "25": madeAgain, "26": endsTheLaunch,
+		"27": endsTheLaunch,
+	}
+	// entry is a command's row, and whether its exit is an answer the provision reads.
+	type entry struct {
+		row     string
+		answers bool
+	}
+	const (
+		git     = "git --git-dir=<review>/.git "
+		inspect = "GIT_NO_LAZY_FETCH=1 " + git
+		// branches is fetchBranches' fetch, the one fetch of a refresh of a clone on its head.
+		branches = git + "fetch --quiet --no-tags --recurse-submodules=no --filter=tree:0 --upload-pack=<upload-pack> --depth=1 --prune origin +refs/remotes/origin/*:refs/remotes/origin/*"
+	)
+	// inventory is each command a refresh of a clone on its head runs, and its row. `rev-list
+	// --count --missing=print --all` is the one walk of every ref after a fetch (settle): the
+	// refresh's check for a commit that a ref of the clone reaches and the clone lacks, and the
+	// count of the clone's commits that the bound reads (rows 13 and 15, one command).
+	inventory := map[refreshStep]entry{
+		{git + "config --replace-all remote.origin.url file://<shared>", 0}:                                      {row: "3"},
+		{git + "config --replace-all remote.origin.uploadpack <upload-pack>", 0}:                                 {row: "3"},
+		{git + "config --replace-all core.abbrev 7", 0}:                                                          {row: "3"},
+		{git + "config --replace-all remote.origin.fetch +refs/remotes/origin/main:refs/remotes/origin/main", 0}: {row: "3"},
+		{git + "ls-remote --upload-pack=<upload-pack> origin refs/remotes/origin/*", 0}:                          {row: "4"},
+		{branches, 0}:                                                                                   {row: "4"},
+		{inspect + "cat-file --batch", 0}:                                                               {row: "6b"},
+		{inspect + "cat-file --batch-check", 0}:                                                         {row: "6b"},
+		{inspect + "rev-list --count --missing=print --all", 0}:                                         {row: "13"},
+		{inspect + "cat-file -e --end-of-options <id>^{commit}", 0}:                                     {row: "18", answers: true},
+		{git + "update-ref " + reviewHeadRef + " <id>", 0}:                                              {row: "18"},
+		{inspect + "rev-parse --verify --quiet refs/remotes/origin/main^{commit}", 0}:                   {row: "19", answers: true},
+		{git + "config --replace-all remote.github.url https://github.com/acme/widgets", 0}:             {row: "20"},
+		{git + "config --replace-all remote.github.fetch +refs/heads/main:refs/remotes/github/main", 0}: {row: "20"},
+		{git + "config --replace-all remote.github.gh-resolved base", 0}:                                {row: "20"},
+		{inspect + "rev-parse --verify --quiet refs/remotes/origin/main^{commit}", 1}:                   {row: "21", answers: true},
+		{inspect + "merge-base --all <id> <id>", 0}:                                                     {row: "21", answers: true},
+		{inspect + fmt.Sprintf("rev-list --max-count=%d <id> --not <id>", reviewTreeCommitLimit+1), 0}:  {row: "21"},
+		{inspect + "for-each-ref --format=%(objectname) refs/heads", 0}:                                 {row: "21"},
+		{inspect + "rev-list --no-walk --parents --stdin", 0}:                                           {row: "21"},
+		{inspect + "rev-list --objects --no-walk --missing=print --filter=blob:none --stdin", 0}:        {row: "23"},
+		{inspect + "rev-list --objects --no-walk --missing=print <id>", 0}:                              {row: "23"},
+		{"jj debug reindex --color=never -R <review>", 0}:                                               {row: "24"},
+		{"jj workspace update-stale --color=never -R <review>", 0}:                                      {row: "25"},
+		{"jj new commit_id(<id>) --color=never -R <review>", 0}:                                         {row: "26"},
+	}
+	for step, entry := range inventory {
+		if _, ok := actions[entry.row]; !ok {
+			t.Fatalf("the inventory names row %s for %s (call %d), which is no row of the table whose cause is a command", entry.row, step.argv, step.call)
+		}
+	}
+
+	f := newReviewFixture(t)
+	f.provision(t, f.request)
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, reviewJJConfig), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	request := f.request
+	request.jjEnv = reviewJJEnv(home)
+	var steps []refreshStep
+	calls := map[string]int{}
+	record := steppedRunner{Runner: f.run, step: func(command Command, run func() (Result, error)) (Result, error) {
+		argv := f.refreshArgv(command)
+		steps = append(steps, refreshStep{argv, calls[argv]})
+		calls[argv]++
+		return run()
+	}}
+	if _, err := refreshReviewClone(context.Background(), record, request, reviewCommitBound); err != nil {
+		t.Fatalf("a refresh of a review clone on its head: %v", err)
+	}
+	var never []string
+	for step, entry := range inventory {
+		if !slices.Contains(steps, step) {
+			never = append(never, fmt.Sprintf("row %s: %s (call %d)", entry.row, step.argv, step.call))
+		}
+	}
+	slices.Sort(never)
+	for _, step := range never {
+		t.Errorf("the inventory names %s, which the refresh never ran", step)
+	}
+
+	// An answer is how a planted call is answered, given cancel, which ends the provision's own
+	// context, and run, which runs the call through the fixture's runner.
+	type answer func(cancel context.CancelFunc, run func() (Result, error)) (Result, error)
+	failed := func(context.CancelFunc, func() (Result, error)) (Result, error) {
+		return Result{ExitCode: 1, Stderr: "planted failure"}, nil
+	}
+	unstarted := func(context.CancelFunc, func() (Result, error)) (Result, error) {
+		return Result{}, errors.New("planted failure")
+	}
+	timedOut := func(context.CancelFunc, func() (Result, error)) (Result, error) {
+		return Result{ExitCode: -1, TimedOut: true, Stderr: "planted failure"}, nil
+	}
+	// ended ends the provision's context and runs the call under it, as the real runner then does.
+	ended := func(cancel context.CancelFunc, run func() (Result, error)) (Result, error) {
+		cancel()
+		return run()
+	}
+	// provisionFailing provisions a fresh fixture's review clone again, already standing on its
+	// head, under a context of its own, with the call target answered by answer, once, and where
+	// slot is set with it as the request's CheckoutSlot, given the context's cancel; and fails the
+	// test unless the provision did what action is. A provision that ends the launch begins no
+	// clone again either (beginsRemake). It answers the provision's error.
+	provisionFailing := func(t *testing.T, target *refreshStep, answer answer, slot func(cancel context.CancelFunc) func(context.Context) (func(), error), action string) error {
+		t.Helper()
+		f := newReviewFixture(t)
+		f.provision(t, f.request)
+		dir := f.request.Dir
+		markReviewClone(t, dir)
+		before := reviewCloneRecord(t, dir, false)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var logged []string
+		f.request.Log = func(line string) { logged = append(logged, line) }
+		if slot != nil {
+			f.request.CheckoutSlot = slot(cancel)
+		}
+		calls := map[string]int{}
+		planted := target == nil
+		begun := 0
+		failing := steppedRunner{Runner: f.run, step: func(command Command, run func() (Result, error)) (Result, error) {
+			if beginsRemake(dir, command) {
+				begun++
+			}
+			argv := f.refreshArgv(command)
+			call := calls[argv]
+			calls[argv]++
+			if planted || argv != target.argv || call != target.call {
+				return run()
+			}
+			planted = true
+			return answer(cancel, run)
+		}}
+		_, err := ProvisionReviewClone(ctx, failing, f.request)
+		if !planted {
+			t.Fatalf("the provision ran no call %d of %s, so nothing failed: it answered %v", target.call, target.argv, err)
+		}
+		switch action {
+		case endsTheLaunch:
+			requireLaunchEnded(t, dir, err, logged, before, false)
+			if begun > 0 {
+				t.Errorf("the provision began %d clones again, want none", begun)
+			}
+		case madeAgain:
+			if err != nil {
+				t.Fatalf("the provision answered %v, want the clone made again", err)
+			}
+			if lines := remakeLines(logged); len(lines) != 1 || begun != 1 {
+				t.Errorf("the provision logged %q and began %d clones again, want one line saying the clone is made again and one clone", lines, begun)
+			}
+			if stillMarked(t, dir) {
+				t.Errorf("the review clone still holds the file the test wrote in its .git, want it made again")
+			}
+			if at := f.setup.Run(dir, f.git, "rev-parse", "HEAD"); at != f.request.Head {
+				t.Errorf("the review clone made again stands on %s, want the head %s", at, f.request.Head)
+			}
+			if siblings := stagingSiblings(t, dir); len(siblings) > 0 {
+				t.Errorf("the provision left %q beside the review clone", siblings)
+			}
+		}
+		return err
+	}
+	fetched := false
+	for _, step := range steps {
+		entry, named := inventory[step]
+		if !named {
+			t.Errorf("the refresh ran %s (call %d), which the inventory names no row for", step.argv, step.call)
+			continue
+		}
+		planted := failed
+		if entry.answers {
+			planted = unstarted
+		}
+		t.Run(fmt.Sprintf("row %s: %s, call %d", entry.row, step.argv, step.call), func(t *testing.T) {
+			t.Parallel()
+			provisionFailing(t, &step, planted, nil, actions[entry.row])
+		})
+		t.Run(fmt.Sprintf("row 27: %s, call %d, context ended", step.argv, step.call), func(t *testing.T) {
+			t.Parallel()
+			provisionFailing(t, &step, ended, nil, actions["27"])
+		})
+		if !slices.Contains(strings.Fields(step.argv), "fetch") {
+			continue
+		}
+		fetched = true
+		t.Run(fmt.Sprintf("row 5: %s, call %d, timed out", step.argv, step.call), func(t *testing.T) {
+			t.Parallel()
+			if err := provisionFailing(t, &step, timedOut, nil, actions["5"]); err == nil || !strings.Contains(err.Error(), "timed out") {
+				t.Errorf("the provision answered %v, want an error saying the fetch timed out", err)
+			}
+		})
+	}
+	if !fetched {
+		t.Errorf("the refresh ran no fetch, so no row 5, a fetch that runs to its timeout, ran")
+	}
+	t.Run("row 22: the wait for a checkout place ends with the context", func(t *testing.T) {
+		t.Parallel()
+		waited := false
+		// The slot ends the provision's context as the refresh waits for a place, and answers what
+		// a wait that the context ended answers.
+		slot := func(cancel context.CancelFunc) func(context.Context) (func(), error) {
+			return func(ctx context.Context) (func(), error) {
+				waited = true
+				cancel()
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+		}
+		err := provisionFailing(t, nil, nil, slot, actions["22"])
+		if !waited {
+			t.Fatalf("the provision waited for no checkout place, so this row tested nothing: it answered %v", err)
+		}
+		if err == nil || !strings.Contains(err.Error(), "wait for a checkout's place") || !errors.Is(err, context.Canceled) {
+			t.Errorf("the provision answered %v, want the wait for a checkout place ended with the context", err)
+		}
+	})
+}
+
+// beginsRemake is whether command is the first of a clone made again beside the review clone at
+// dir: makeReviewClone's `git init` of its temporary sibling, dir, reviewStagingSuffix and digits.
+func beginsRemake(dir string, command Command) bool {
+	argv := command.Argv
+	if len(argv) < 3 || argv[0] != "git" || argv[1] != "init" {
+		return false
+	}
+	digits, sibling := strings.CutPrefix(argv[len(argv)-1], dir+reviewStagingSuffix)
+	return sibling && digits != "" && strings.Trim(digits, "0123456789") == ""
+}
+
+// A refresh that cannot read its clone's git directory ends the launch: with the clone's
+// .git/refs unreadable, the walk for stale locks (removeLocksUnder) fails, and the provision
+// answers its error, naming the directory, makes no clone again, and leaves the clone there, its
+// refs and .jj as they were, with no temporary sibling beside it.
+func TestARefreshThatCannotReadItsGitDirectoryEndsTheLaunch(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory of mode 0, so no walk of one fails here")
+	}
+	f := newReviewFixture(t)
+	f.provision(t, f.request)
+	dir := f.request.Dir
+	markReviewClone(t, dir)
+	before := reviewCloneRecord(t, dir, true)
+	refs := filepath.Join(dir, ".git", "refs")
+	info, err := os.Stat(refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := func() { _ = os.Chmod(refs, info.Mode().Perm()) }
+	t.Cleanup(restore)
+	if err := os.Chmod(refs, 0); err != nil {
+		t.Fatal(err)
+	}
+	var logged []string
+	f.request.Log = func(line string) { logged = append(logged, line) }
+	_, err = ProvisionReviewClone(context.Background(), f.run, f.request)
+	restore()
+	if err == nil || !strings.Contains(err.Error(), refs) {
+		t.Errorf("a provision of a review clone whose %s cannot be read answered %v, want an error naming it", refs, err)
+	}
+	requireLaunchEnded(t, dir, err, logged, before, true)
+}
+
+// A review clone whose .git/shallow cannot be written ends the launch. A runner makes the clone's
+// .git read-only once the refresh's fetch of origin's branches has returned, which leaves the
+// clone's .git/shallow listing each tip it fetched at depth one, roots whose parents the clone
+// holds; so the rewrite of that file (reconcileShallow), which it reads and writes itself rather
+// than through git, fails. The provision answers its error, naming the shallow roots, makes no
+// clone again, and leaves the clone there, its refs and .jj as they were, with no temporary sibling
+// beside it.
+func TestAReviewCloneWhoseShallowFileCannotBeWrittenEndsTheLaunch(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a directory it may not write, so no rewrite fails here")
+	}
+	f := newReviewFixture(t)
+	f.provision(t, f.request)
+	dir := f.request.Dir
+	markReviewClone(t, dir)
+	before := reviewCloneRecord(t, dir, true)
+	gitDir := filepath.Join(dir, ".git")
+	info, err := os.Stat(gitDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := func() { _ = os.Chmod(gitDir, info.Mode().Perm()) }
+	t.Cleanup(restore)
+	var fetched, rooted bool
+	run := steppedRunner{Runner: f.run, step: func(command Command, run func() (Result, error)) (Result, error) {
+		result, err := run()
+		if fetched || command.Dir != dir || !slices.Contains(command.Argv, "fetch") {
+			return result, err
+		}
+		fetched = true
+		_, statErr := os.Lstat(filepath.Join(gitDir, "shallow"))
+		rooted = statErr == nil
+		if err := os.Chmod(gitDir, 0o555); err != nil {
+			t.Errorf("make %s read-only: %v", gitDir, err)
+		}
+		return result, err
+	}}
+	var logged []string
+	f.request.Log = func(line string) { logged = append(logged, line) }
+	_, err = ProvisionReviewClone(context.Background(), run, f.request)
+	restore()
+	if !fetched || !rooted {
+		t.Fatalf("the refresh fetched into the review clone: %t, leaving a .git/shallow: %t; want both, else this test rewrites no shallow file (the provision answered %v)", fetched, rooted, err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "shallow roots") {
+		t.Errorf("a provision of a review clone whose .git/shallow cannot be written answered %v, want an error naming its shallow roots", err)
+	}
+	requireLaunchEnded(t, dir, err, logged, before, true)
+}
+
 // codegraphLines is the exclude file at path and how many of its lines are `.codegraph/`: "" and
 // 0 where there is no file.
 func codegraphLines(t *testing.T, path string) (string, int) {
