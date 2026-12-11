@@ -2333,7 +2333,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								scope = project
 							}
 							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
-								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset}
+								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset, viewer: everyProjectViewer}
 								if filter.narrow != nil {
 									filter.narrow(&parameters)
 								}
@@ -2503,7 +2503,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				continue
 			}
 			for _, page := range pages {
-				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset}
+				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset, viewer: everyProjectViewer}
 				if filter.narrow != nil {
 					filter.narrow(&parameters)
 				}

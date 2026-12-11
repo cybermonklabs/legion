@@ -173,7 +173,7 @@ func TestStatementTimings(t *testing.T) {
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the eight and eleven main binds (searchQueryArguments). Every one of them is
 	// empty here, so the before and after texts are measured on the same subject.
-	afterParameters := searchParameters{text: word, project: subjects.Project, limit: searchDefaultLimit}
+	afterParameters := searchParameters{text: word, project: subjects.Project, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	afterSearchArguments := searchQueryArguments(afterParameters)
 	afterSearchMeaningArguments := slices.Concat(afterSearchArguments[:8], meaning, afterSearchArguments[8:])
 	relatedKeywordArguments := slices.Concat(relatedArguments, []any{lexemes, weights})
@@ -307,7 +307,7 @@ func TestStatementTimings(t *testing.T) {
 	// excluding shape: relatedArguments binds the subject's project, which is what the check
 	// sends such a call (relatedMeaningStatementFor).
 	runner.Report(t, "relatedMeaningQuery, the whole statement, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: slices.Concat(relatedMeaningArguments, documentSearchSeen()),
+		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: withoutViewer(slices.Concat(relatedMeaningArguments, documentSearchSeen())),
 			Setup: meaningSetup},
 		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
 

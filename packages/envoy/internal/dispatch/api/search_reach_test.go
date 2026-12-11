@@ -61,7 +61,7 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 		} {
 			t.Run(kind.kind+"/"+shape.name, func(t *testing.T) {
 				parameters := searchParameters{text: "unmatchedlexeme", project: shape.project, status: shape.status,
-					limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << index)}
+					limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << index), viewer: everyProjectViewer}
 				vector := fixture.embedder.vectors[kind.word]
 				meaningArguments := searchMeaningQueryArguments(parameters, vector, fixture.embedder.Identity())
 				// This build's statement takes the bm25 read's answer after its own arguments, and
@@ -101,14 +101,16 @@ select count(*) from ` + source
 				}
 				// The parameters each side's statement binds, by type: the page's eleven, then
 				// main's opener's six with the acting credential, or this build's four with the
-				// credential, the words, the conditions and the bm25 read's four arrays.
+				// credential, viewer, words, conditions and the bm25 read's four arrays.
 				page := []string{"text", "text", "bigint", "text", "text", "bigint", "bigint", "int", "vector", "double precision", "text"}
 				mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
-				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb",
+				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
 					"text", "text", "text[]", "text[]", "text[]", "timestamptz[]")
 				// Simple protocol substitutes all parameters before planning, including ones only
 				// the removed page tail used. The candidate SQL itself is the production text.
+				// Simple protocol sends []byte as bytea, so the viewer goes as JSON text.
 				liveArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
+				liveArguments[len(meaningArguments)] = string(liveArguments[len(meaningArguments)].([]byte))
 				mainCountArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, mainArguments...)
 				liveCount, mainCount := countQuery(live, candidates, liveTypes), countQuery(main, "meaning_"+kind.kind+"_candidates", mainTypes)
 				indexName := searchMeaningArmIndexes[kind.kind]
@@ -138,7 +140,12 @@ select count(*) from ` + source
 	}
 
 	t.Run("full walk skips the exact read", func(t *testing.T) {
-		parameters := searchParameters{text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1}
+		// Every vector of the fixture carries its project, which the label trigger writes on
+		// each insert (20261110064913), as the done of a finished fill records: the issue arm
+		// reads unlabelled vectors beside a full walk only while the fill has not recorded itself
+		// done (searchMeaningIssueArm), and a fixture's database never runs the fill.
+		recordEmbeddingProjectKeyFill(t, fixture.database, true)
+		parameters := searchParameters{text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1, viewer: everyProjectViewer}
 		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
 			searchMeaningQueryArguments(parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity()))
 		arguments[6] = 10 // Below this graph's short walk, so the candidate walk is full.
@@ -178,7 +185,7 @@ select count(*) from ` + source
 
 	t.Run("short exact scope reads distance once", func(t *testing.T) {
 		parameters := searchParameters{text: "unmatchedlexeme", project: fixture.projects[0], status: "todo",
-			limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << 3)} // Ask windows only.
+			limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << 3), viewer: everyProjectViewer} // Ask windows only.
 		arguments := presentMeaningArguments(t, ctx, fixture.database, parameters,
 			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped

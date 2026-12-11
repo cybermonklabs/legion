@@ -590,7 +590,7 @@ func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) s
 	if excluding {
 		seen, excluded = 15, relatedExcludedOwners(14)
 	}
-	return relatedQOpener + relatedTermWeights(12) + searchMeaningArms(seen, scope, searchSince, 0) +
+	return relatedQOpener(seen) + relatedTermWeights(12) + searchMeaningArms(seen, scope, searchSince, 0) +
 		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
 }
 
@@ -639,7 +639,7 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 				if since != nil {
 					name += ", updated since"
 				}
-				parameters := searchParameters{text: word, project: project, limit: searchDefaultLimit, since: since}
+				parameters := searchParameters{text: word, project: project, limit: searchDefaultLimit, since: since, viewer: everyProjectViewer}
 				arguments := searchMeaningQueryArguments(parameters, queryVector(), f.embedder.Identity())
 				statements = append(statements, meaningDocumentArmStatement{
 					name: name, live: fullMeaningArmStatement(search.scope, 0), main: search.main, mainArm: search.mainArm, project: project, since: since,
@@ -663,7 +663,7 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 		{name: "relatedMeaningJoinedExcludingQuery", live: fullRelatedMeaningArmStatement(meaningOneProjectJoined, true),
 			main: mainAt4975RelatedMeaningJoinedExcludingQuery, project: f.project, arguments: related(f.project, true)},
 	} {
-		check.mainArguments = check.arguments
+		check.mainArguments = withoutViewer(check.arguments)
 		statements = append(statements, check)
 	}
 	return statements

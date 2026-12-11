@@ -735,7 +735,7 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 	// The frozen main control takes the pre-BM25 arguments. Live statements take the BM25 read's
 	// answer through the same builder runMeaningSearch uses, for the exact set and scope tested.
 	controlArguments := mainAt4975Arguments(searchMeaningQueryArguments(
-		searchParameters{text: documentSearchWord, limit: searchDefaultLimit}, queryVector(), fixture.embedder.Identity()), true)
+		searchParameters{text: documentSearchWord, limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), fixture.embedder.Identity()), true)
 
 	type statement struct {
 		name, text string
@@ -759,7 +759,7 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 			continue
 		}
 		arguments := func(project string, projects []string, end *time.Time) []any {
-			subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, kinds: set}
+			subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
 			return presentMeaningArguments(t, ctx, fixture.database, subject, queryVector(), fixture.embedder.Identity())
 		}
 		every, one := arguments("", nil, nil), arguments(fixture.project, nil, nil)

@@ -18,10 +18,91 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
+
+// Both the ranked read and its count must use the conversation file's owner,
+// including for asks, rather than treating a null project as public.
+func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	createInteractionIssue(t, rig.handler, "HOME", "Home notes", "")
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	comment := seedConversationFileComment(t, rig.database)
+	var ask string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into asks (artifact_id, author, question)
+		select id, '{"kind":"user","id":"alice"}', 'Zebraquill question here.'
+		from artifacts where session_id = $1 returning id::text`, conversationSession).Scan(&ask); err != nil {
+		t.Fatal(err)
+	}
+	accessWrite(t, rig.database, "make HOME private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	caller := newBrokerCaller(t)
+	const token = "bm25-owner-session-token"
+	credential := liveNamedToken(caller.jkt)
+	credential.Person, credential.Session = "alice", conversationSession
+	rig.broker.Says(token, credential)
+	target := "/api/v1/search?q=zebraquill&keywords_only=true"
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{"session", 2},
+		{"bob", 0},
+	} {
+		var response *httptest.ResponseRecorder
+		if tc.name == "session" {
+			response = httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, target, token, nil))
+		} else {
+			response = dispatchRequest(t, rig.handler, http.MethodGet, target, nil, tc.name)
+		}
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", tc.name, response.Code, response.Body.String())
+		}
+		got := decodeBody[displaymodel.SearchResponse](t, response)
+		if got.Total != tc.want || len(got.Results) != tc.want {
+			t.Errorf("%s: total %d, results %+v; want %d", tc.name, got.Total, got.Results, tc.want)
+		}
+		if tc.want != 0 {
+			for _, id := range []string{comment, ask} {
+				if !slices.ContainsFunc(got.Results, func(result displaymodel.SearchResult) bool { return result.ID == id }) {
+					t.Errorf("%s: missing owned item %s from %+v", tc.name, id, got.Results)
+				}
+			}
+		}
+	}
+}
+
+// A stale search_items project label must not expose or count the private
+// owner, even before the worker updates the indexed row.
+func TestBM25UsesCurrentOwnerWhenIndexedProjectIsStale(t *testing.T) {
+	t.Parallel()
+	f := seedProjectAccess(t, true)
+	target := "/api/v1/search?q=" + url.QueryEscape(projectAccessWord) + "&keywords_only=true"
+	before := f.search(t, target, "bob")
+	owner := f.search(t, target, "alice")
+	if owner.total <= before.total {
+		t.Fatalf("positive control: owner total %d, bob total %d", owner.total, before.total)
+	}
+	tag, err := f.database.Pool.Exec(context.Background(),
+		`update search_items set project_key = 'OPEN' where project_key = 'VAULT'`)
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("make VAULT labels stale: updated %d rows, error %v", tag.RowsAffected(), err)
+	}
+	after := f.search(t, target, "bob")
+	if after.total != before.total || after.reachable != before.reachable || !slices.Equal(after.hits, before.hits) {
+		t.Errorf("stale labels changed bob's answer: before %+v, after %+v", before, after)
+	}
+}
 
 // Each kind a search asks for keeps its own best contracts.SearchKindDepth matches
 // (searchBM25ReadSQL), however many better matches another kind holds. More comments hold the
@@ -515,7 +596,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	ctx := t.Context()
 	server := &server{deps: deps}
-	parameters := searchParameters{text: "sentineltoken", status: "triage", limit: searchDefaultLimit}
+	parameters := searchParameters{text: "sentineltoken", status: "triage", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	answer := func(t *testing.T, tx pgx.Tx, key string) displaymodel.SearchResponse {
 		t.Helper()
 		read, err := readBM25(ctx, tx, parameters, time.Minute)
@@ -630,14 +711,15 @@ func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.
 // search this build binds arguments for (searchQueryArguments, or searchMeaningQueryArguments for
 // a meaning statement): main's q opened with the broadened run's two values, its words and the
 // words it excludes, before the four this build's opener binds, and both are empty for the query
-// as typed, which is every search's first run. So main's list is this build's with two empty
-// texts after the statement's own eight, or its eleven for a meaning statement.
+// as typed, which is every search's first run. Main's list has two empty texts
+// after the statement's own eight, or its eleven for a meaning statement, and
+// predates the viewer argument at the end.
 func mainAt4975Arguments(arguments []any, meaning bool) []any {
 	opener := 8
 	if meaning {
 		opener = 11
 	}
-	return slices.Concat(arguments[:opener], []any{"", ""}, arguments[opener:])
+	return slices.Concat(arguments[:opener], []any{"", ""}, arguments[opener:len(arguments)-1])
 }
 
 // requirePresentAnswer holds got, a statement of the present's answer for parameters, to want,

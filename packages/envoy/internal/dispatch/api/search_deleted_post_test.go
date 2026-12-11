@@ -107,7 +107,7 @@ func TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `analyze search_items`); err != nil {
 		t.Fatalf("analyze search_items: %v", err)
 	}
-	parameters := searchParameters{text: "the -ferry", limit: searchDefaultLimit}
+	parameters := searchParameters{text: "the -ferry", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	statement := parameters.kinds.statements().keyword
 	probe := searchBM25PostStands(parameters.kinds)
 	if !strings.Contains(statement, probe) {

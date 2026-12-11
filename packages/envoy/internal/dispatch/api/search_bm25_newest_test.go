@@ -75,6 +75,7 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 		{text: "-ferry", kinds: comments, limit: searchDefaultLimit},
 		{text: "the -ferry", project: "RNEWEST", kinds: issuesAndComments, limit: searchDefaultLimit},
 	} {
+		parameters.viewer = everyProjectViewer
 		asked := "every kind"
 		if ranked := parameters.kinds.ranked(); ranked != nil {
 			asked = strings.Join(ranked, " and ")
@@ -153,24 +154,25 @@ func requireConditionsReadBounded(tb testing.TB, name string, plan json.RawMessa
 // asked kind that met the conditions and every narrowing of the search, by kind and newest first,
 // and kept each kind's first contracts.SearchKindDepth. For such a query that read answered this
 // list and nothing else, its scans of the bm25 indexes being gated on a word of the query, so this
-// list in the read's order is that read's answer. It binds the read's arguments
-// (searchBM25ReadArguments) but the last, the query as a name writes it, which only the title scans
-// read: pgx's simple protocol refuses an argument the text does not name ("unused argument").
+// list in the read's order is that read's answer. The viewer follows the name query in
+// searchBM25ReadArguments, so the control binds both and uses the non-null name argument to
+// retain the same positional numbering under pgx's simple protocol.
 func numberedNewestRead(parameters searchParameters, engine searchEngine) (string, []any) {
 	window := searchSince
 	if parameters.until != nil {
 		window = searchUntil
 	}
-	filters := searchBM25Filters(parameters.projectScope(), parameters.kinds.candidateKinds(), searchBM25ReadParams(window))
+	params := searchBM25ReadParams(window)
+	filters := searchBM25Filters(parameters.projectScope(), parameters.kinds.candidateKinds(), params)
 	arguments := searchBM25ReadArguments(parameters, engine)
 	return fmt.Sprintf(`select list, kind, id, written_at
   from (select %[1]s as list, s.kind, s.id, s.written_at,
                row_number() over (partition by s.kind order by s.written_at desc, s.id) as at
           from search_items s
-         where numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[2]s) newest
+         where numnode(plainto_tsquery('english', $1)) = 0 and $3 <> '' and %[4]s::text is not null%[2]s) newest
  where at <= %[3]d
- order by list, written_at desc, kind, id`, store.QuoteLiteral(searchListKeyword), filters, contracts.SearchKindDepth),
-		arguments[:len(arguments)-1]
+ order by list, written_at desc, kind, id`, store.QuoteLiteral(searchListKeyword), filters, contracts.SearchKindDepth, searchBM25NameQuery(params)),
+		arguments
 }
 
 // withNumberedNewestRead runs use on the control's text and arguments for parameters
