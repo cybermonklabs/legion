@@ -647,6 +647,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 }
 
 func TestFailedPassAndRecoveryBothCountInNextRest(t *testing.T) {
+	t.Parallel()
 	r := newOwedPassRig(t, "boot-a")
 	r.passed("intake.ControllerTick", 0, 0)
 	r.clock.Advance(time.Hour)

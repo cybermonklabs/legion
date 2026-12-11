@@ -236,6 +236,7 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 }
 
 func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
+	t.Parallel()
 	r := newOutcomeRig(t)
 	r.owe(t, r.direct, 2)
 	r.clock.Set(second(1))

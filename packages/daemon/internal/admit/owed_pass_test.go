@@ -870,6 +870,7 @@ func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
 }
 
 func TestListingPassReportsOnlyOnCommitAndPaysItsOwedCount(t *testing.T) {
+	t.Parallel()
 	for _, boot := range []bool{false, true} {
 		t.Run(fmt.Sprintf("boot=%t", boot), func(t *testing.T) {
 			pool := migratedPool(t)
