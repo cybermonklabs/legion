@@ -3935,11 +3935,11 @@ class GoStrings:
         self.raw: dict[str, str | None] = {}
         self.files: dict[str, tuple] = {}
         self.values: dict[tuple, set[str]] = {}
-        self.packages: dict[tuple, list[str] | None] = {}
+        self.dir_decls: dict[tuple[str, bool], dict[str, list[str]] | None] = {}
 
     def text(self, rel: str) -> str | None:
         if rel not in self.raw:
-            if len(self.raw) >= 1024:
+            if len(self.raw) >= 2048:
                 self.raw.clear()
             data = pin_source(self.repo, self.head, rel)
             try:
@@ -3947,6 +3947,30 @@ class GoStrings:
             except UnicodeError:
                 self.raw[rel] = None
         return self.raw[rel]
+
+    def global_files(self, directory: str, include_tests: bool) -> dict[str, list[str]] | None:
+        key = (directory, include_tests)
+        if key not in self.dir_decls:
+            paths = pin_go_files(self.repo, self.head, directory, False)
+            if paths is not None and include_tests:
+                tests = pin_go_files(self.repo, self.head, directory, True)
+                paths = (paths + tests) if tests is not None else None
+            if paths is None:
+                self.dir_decls[key] = None
+            else:
+                index: dict[str, list[str]] = defaultdict(list)
+                decl_hint = re.compile(r"(?m)^[ \t]*(?:const|var)\b")
+                for rel in paths:
+                    raw = self.text(rel)
+                    if raw is None or not decl_hint.search(raw):
+                        continue
+                    code = go_code(raw)
+                    for names, start, end in go_declared(code):
+                        if end is not None and code.startswith(("const", "var"), start):
+                            for declared in names:
+                                index[declared].append(rel)
+                self.dir_decls[key] = dict(index)
+        return self.dir_decls[key]
 
     def file(self, rel: str) -> tuple | None:
         if rel not in self.files:
@@ -4040,26 +4064,13 @@ class GoStrings:
         seen = seen | {marker}
         if is_local:
             paths: list[str] | None = [local[0]]
-            global_pattern = None
         else:
-            found = pin_grep(self.repo, self.head, ["-F", "-e", name], directory)
-            if found is None:
+            index = self.global_files(directory, include_tests)
+            if index is None:
                 return set()
-            want_dir = "" if directory == "." else directory
-            paths = sorted({
-                rel for rel, _ in found
-                if posixpath.dirname(rel) == want_dir and (include_tests or not rel.endswith("_test.go"))
-            })
-            global_pattern = re.compile(
-                rf"(?m)^[ \t]*(?:(?:const|var)[ \t]+)?(?:[A-Za-z_]\w*[ \t]*,[ \t]*)*\b{re.escape(name)}\b"
-            )
+            paths = index.get(name, ())
         values: set[str] = set()
         for rel in paths:
-            raw = self.text(rel)
-            if raw is None or name not in raw:
-                continue
-            if global_pattern is not None and not global_pattern.search(raw):
-                continue
             source = self.file(rel)
             if source is None:
                 continue
@@ -4135,48 +4146,53 @@ def selector_source(repo: Repo, head: str) -> set[str] | None:
 
 def selector_emits(repo: Repo, head: str, key: str, directories: set[str]) -> bool | None:
     """Find a resolved key in Start's third argument in selector-reading packages, including local alternatives."""
-    cache_key = (head, key)
-    if cache_key in repo.selector_emissions:
-        return repo.selector_emissions[cache_key]
-    strings = GoStrings(repo, head)
-    for directory in sorted(directories):
-        paths = pin_go_files(repo, head, directory, False)
-        tests = pin_go_files(repo, head, directory, True)
-        if paths is None or tests is None:
-            return None
-        for rel in paths + tests:
-            source = strings.file(rel)
-            if source is None:
+    cache_key = (head, tuple(sorted(directories)))
+    if cache_key not in repo.selector_emissions:
+        strings, keys = GoStrings(repo, head), set()
+        for directory in cache_key[1]:
+            paths = pin_go_files(repo, head, directory, False)
+            tests = pin_go_files(repo, head, directory, True)
+            if paths is None or tests is None:
                 return None
-            text, code, _, imports = source
-            tokens = strings.tokens(text)
-            aliases = {alias for alias, path in imports.items() if path.endswith("/testdbcost")}
-            for index, token in enumerate(tokens):
-                if token[0] != "Start" or index + 1 == len(tokens) or tokens[index + 1][0] != "(":
+            for rel in paths + tests:
+                raw = strings.text(rel)
+                if raw is None:
+                    return None
+                if "Start(" not in raw and "Start " not in raw and "Start\t" not in raw:
                     continue
-                qualified = index >= 2 and tokens[index - 1][0] == "." and tokens[index - 2][0] in aliases
-                own = re.match(r"\s*package\s+testdbcost\b", code) and not (index and tokens[index - 1][0] == ".")
-                if not (qualified or own):
+                source = strings.file(rel)
+                if source is None:
+                    return None
+                text, code, _, imports = source
+                aliases = {alias for alias, path in imports.items() if path.endswith("/testdbcost")}
+                own_pkg = bool(re.match(r"\s*package\s+testdbcost\b", code))
+                if not aliases and not own_pkg:
                     continue
-                depth, argument, start = 0, 0, index + 2
-                for stop in range(index + 2, len(tokens)):
-                    word = tokens[stop][0]
-                    if depth == 0 and word in (",", ")"):
-                        if argument == 2:
-                            if key in strings.expression(tokens[start:stop], rel, token[1]):
-                                repo.selector_emissions[cache_key] = True
-                                return True
-                            break
-                        argument += 1
-                        start = stop + 1
-                        if word == ")":
-                            break
-                    elif word in ("(", "[", "{"):
-                        depth += 1
-                    elif word in (")", "]", "}"):
-                        depth -= 1
-    repo.selector_emissions[cache_key] = False
-    return False
+                tokens = strings.tokens(text)
+                for index, token in enumerate(tokens):
+                    if token[0] != "Start" or index + 1 == len(tokens) or tokens[index + 1][0] != "(":
+                        continue
+                    qualified = index >= 2 and tokens[index - 1][0] == "." and tokens[index - 2][0] in aliases
+                    own = own_pkg and not (index and tokens[index - 1][0] == ".")
+                    if not (qualified or own):
+                        continue
+                    depth, argument, start = 0, 0, index + 2
+                    for stop in range(index + 2, len(tokens)):
+                        word = tokens[stop][0]
+                        if depth == 0 and word in (",", ")"):
+                            if argument == 2:
+                                keys |= strings.expression(tokens[start:stop], rel, token[1])
+                                break
+                            argument += 1
+                            start = stop + 1
+                            if word == ")":
+                                break
+                        elif word in ("(", "[", "{"):
+                            depth += 1
+                        elif word in (")", "]", "}"):
+                            depth -= 1
+        repo.selector_emissions[cache_key] = keys
+    return key in repo.selector_emissions[cache_key]
 
 
 def pin_string_sites(repo: Repo, head: str, value: str) -> list[tuple[str, int, int]] | None:
