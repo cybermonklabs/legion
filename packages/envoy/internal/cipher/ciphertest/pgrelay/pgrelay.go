@@ -3,13 +3,16 @@
 // loses one, so a test can drive the broker through a COMMIT whose answer never came back, and
 // through a read whose answer never came back, without a hook inside the broker.
 //
-// It reads only the framing of the server's messages (a type byte and a length) and the payloads of
+// Start reads only the framing of the server's messages (a type byte and a length) and the payloads of
 // three of them: BackendKeyData, for the backend process id that names each connection, so a test
 // that found a backend in pg_stat_activity (behind a lock it holds, for instance) can arm a cut on
 // that one connection; CommandComplete, for the tag COMMIT of the answer a cut drops; and DataRow,
 // whose length it records. It parses no SQL. The client's bytes are forwarded as they come, but for
 // the first packet of a connection: an SSLRequest or a GSSENCRequest is answered N (no encryption),
 // so the client goes on in the clear, which a relay that reads the server's framing needs.
+//
+// StartCapture is explicitly opt-in: it captures the SQL protocol and rejects encryption startup
+// requests instead of answering N. The framing-only, no-SQL behavior above applies to Start.
 //
 // A test-support package: only tests import it.
 package pgrelay
@@ -28,10 +31,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// The request codes of a connection's first packet that ask for encryption, which the relay
-// refuses itself (PostgreSQL's protocol documentation, "Message Formats"). Every other first
-// packet, a StartupMessage or a CancelRequest, is forwarded to the server as it came.
+// Request codes in a connection's first packet (PostgreSQL's protocol documentation,
+// "Message Formats"). Start answers encryption requests itself; StartCapture rejects them.
+// StartupMessage and CancelRequest packets are forwarded unchanged.
 const (
+	cancelRequestCode = 80877102
 	sslRequestCode    = 80877103
 	gssEncRequestCode = 80877104
 )
@@ -80,11 +84,12 @@ type Relay struct {
 	server   string
 	listener net.Listener
 
-	mu    sync.Mutex
-	conns map[*relayConn]struct{}
-	rows  []DataRow
-	done  bool
-	wg    sync.WaitGroup
+	mu      sync.Mutex
+	conns   map[*relayConn]struct{}
+	rows    []DataRow
+	done    bool
+	capture *captureLedger
+	wg      sync.WaitGroup
 }
 
 // relayConn is one client connection and the server connection it is forwarded to.
@@ -97,17 +102,23 @@ type relayConn struct {
 	cut              chan Cut
 	commits          int
 	afterCommitReady bool
+	ledger           *connectionLedger
 }
 
 // Start listens on a loopback address of its own at a port the kernel picks and forwards every
 // connection to server, a host:port, until t ends, when it closes every connection and the listener.
 func Start(t testing.TB, server string) *Relay {
 	t.Helper()
+	return start(t, server, nil)
+}
+
+func start(t testing.TB, server string, capture *captureLedger) *Relay {
+	t.Helper()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("pgrelay: listen: %v", err)
 	}
-	r := &Relay{server: server, listener: listener, conns: map[*relayConn]struct{}{}}
+	r := &Relay{server: server, listener: listener, conns: map[*relayConn]struct{}{}, capture: capture}
 	r.wg.Add(1)
 	go r.accept()
 	t.Cleanup(r.close)
@@ -126,7 +137,15 @@ func (r *Relay) URL(databaseURL string) (string, error) {
 		// url.Parse's error quotes the URL, which carries a credential.
 		return "", errors.New("pgrelay: the database URL does not parse")
 	}
-	if u.Host != r.server {
+	if r.capture != nil {
+		cfg, err := CaptureConfig(databaseURL, r.capture.database)
+		if err != nil {
+			return "", err
+		}
+		if net.JoinHostPort(cfg.Host, portString(cfg.Port)) != r.server {
+			return "", fmt.Errorf("pgrelay: the database URL names another server than the relay's %s", r.server)
+		}
+	} else if u.Host != r.server {
 		return "", fmt.Errorf("pgrelay: the database URL names another server than the relay's %s", r.server)
 	}
 	u.Host = r.Addr()
@@ -202,6 +221,10 @@ func (r *Relay) accept() {
 			_ = client.Close()
 			return
 		}
+		if r.capture != nil {
+			r.capture.nextConnection++
+			c.ledger = newConnectionLedger(r.capture.nextConnection)
+		}
 		r.conns[c] = struct{}{}
 		r.mu.Unlock()
 		r.wg.Add(1)
@@ -218,6 +241,9 @@ func (r *Relay) serve(c *relayConn) {
 	client := c.client
 	defer func() {
 		r.mu.Lock()
+		if r.capture != nil {
+			r.capture.disconnected(c)
+		}
 		delete(r.conns, c)
 		r.mu.Unlock()
 		c.closeBoth()
@@ -231,6 +257,10 @@ func (r *Relay) serve(c *relayConn) {
 			return
 		}
 		if code == sslRequestCode || code == gssEncRequestCode {
+			if r.capture != nil {
+				r.recordCaptureIssue(c, "encryption request rejected")
+				return
+			}
 			if _, err := client.Write([]byte{'N'}); err != nil {
 				_ = client.Close()
 				return
@@ -252,6 +282,11 @@ func (r *Relay) serve(c *relayConn) {
 		return
 	}
 	c.server = server
+	// Protocol 3.2 permits a 4..256-byte secret after the request code and PID.
+	// Record only the PID, without decoding or retaining the secret.
+	if r.capture != nil && len(startup) >= 16 && len(startup) <= 268 && binary.BigEndian.Uint32(startup[4:8]) == cancelRequestCode {
+		r.capture.cancel(c, binary.BigEndian.Uint32(startup[8:12]))
+	}
 	r.mu.Unlock()
 	if _, err := server.Write(startup); err != nil {
 		return
@@ -259,7 +294,11 @@ func (r *Relay) serve(c *relayConn) {
 	// The client's bytes go on as they come. A CancelRequest's connection carries that one
 	// packet, and the server closes it.
 	go func() {
-		_, _ = io.Copy(server, in)
+		if r.capture == nil {
+			_, _ = io.Copy(server, in)
+		} else {
+			r.forwardCapturedClient(c, in)
+		}
 		if half, ok := server.(interface{ CloseWrite() error }); ok {
 			_ = half.CloseWrite()
 		}
@@ -302,20 +341,25 @@ func (r *Relay) forwardServer(c *relayConn) {
 		}
 		kind := header[0]
 		length := int64(binary.BigEndian.Uint32(header[1:]))
-		if length < 4 {
+		if length < 4 || r.capture != nil && length > maxCaptureFrameLength {
+			r.recordCaptureIssue(c, "invalid server frame length")
 			return
 		}
 		body := length - 4
 		var payload []byte
-		if kind == 'K' || kind == 'C' {
+		if r.capture != nil || kind == 'K' || kind == 'C' {
 			payload = make([]byte, body)
 			if _, err := io.ReadFull(in, payload); err != nil {
+				r.recordCaptureIssue(c, "truncated server frame")
 				return
 			}
 		}
 		r.mu.Lock()
 		if kind == 'K' && len(payload) >= 4 {
 			c.pid = binary.BigEndian.Uint32(payload[:4])
+		}
+		if r.capture != nil {
+			r.capture.server(c, kind, payload)
 		}
 		if kind == 'D' {
 			r.rows = append(r.rows, DataRow{PID: c.pid, Bytes: 1 + length})
