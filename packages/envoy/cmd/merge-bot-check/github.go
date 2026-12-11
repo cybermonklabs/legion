@@ -49,7 +49,7 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 	if err != nil {
 		return nil, nil, fmt.Errorf("GitHub %s %s: request failed", method, req.URL.Path)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, nil, fmt.Errorf("GitHub %s %s: HTTP %d", method, req.URL.Path, resp.StatusCode)
 	}
@@ -194,7 +194,7 @@ func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, n
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	b, err = io.ReadAll(io.LimitReader(f, inputLimit+1))
 	if err != nil || len(b) > inputLimit {
 		return nil, fmt.Errorf("artifact %s: unreadable %s", a.Name, name)
