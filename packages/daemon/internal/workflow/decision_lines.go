@@ -49,11 +49,11 @@ const (
 
 // mergeStateAnswer is the merge-state answer an evaluation of the conflict rule read
 // (intake.PullRequestMergeability): the head GitHub answered for, the base branch mergeability
-// took, the base commit GitHub named ("" for none) and when the answer was read (zero for a fact
-// that carries no read time).
+// took, the base commit GitHub named and when the answer was read, each left out where the answer
+// carries none ("" or a zero time).
 type mergeStateAnswer struct {
-	Head    string    `json:"head"`
-	Base    string    `json:"base"`
+	Head    string    `json:"head,omitempty"`
+	Base    string    `json:"base,omitempty"`
 	BaseSHA string    `json:"baseSha,omitempty"`
 	ReadAt  time.Time `json:"readAt,omitzero"`
 }
