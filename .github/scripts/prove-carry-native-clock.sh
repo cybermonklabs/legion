@@ -57,7 +57,7 @@ fi
 [[ ${TEST_TIMEOUT:-} =~ ^[0-9]+$ ]] || { echo 'native clock requires the Bazel test budget TEST_TIMEOUT in seconds' >&2; exit 2; }
 [[ ${CARRY_NATIVE_CLOCK_DEADLINE:-} =~ ^[1-9][0-9]*$ ]] || { echo 'native clock requires CARRY_NATIVE_CLOCK_DEADLINE: fixed workflow deadline in epoch seconds' >&2; exit 2; }
 [ "$((CARRY_NATIVE_CLOCK_DEADLINE - $(date +%s)))" -gt 60 ] || { echo 'native clock requires remaining job budget: fixed deadline is expired or leaves no positive Go timeout after the 60s evidence margin' >&2; exit 1; }
-for tool in git go bazel jq sha256sum tee mkfifo; do
+for tool in git go bazel jq sha256sum tee mkfifo setsid ps awk; do
   command -v "$tool" >/dev/null || { echo "native clock requires $tool on PATH" >&2; exit 2; }
 done
 
@@ -66,7 +66,52 @@ export CARRY_NATIVE_CLOCK_OUTPUTS="$TEST_UNDECLARED_OUTPUTS_DIR/native-clock"
 mkdir "$CARRY_NATIVE_CLOCK_OUTPUTS"
 mkdir "$CARRY_NATIVE_CLOCK_OUTPUTS/commands"
 scratch=$(mktemp -d "$TMPDIR/carry-native-clock.XXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
+scenario=
+# Go's timeout can end the test before its synchronous cleanup finishes. Stop and wait for
+# its process-group writers and nested Bazel servers, whose separate sessions name scratch.
+writers() {
+  ps -e -o pid= -o pgid= -o stat= -o args= |
+    SCRATCH="$scratch/" SCENARIO="$scenario" awk '
+      $3 !~ /^Z/ && (($2 == ENVIRON["SCENARIO"] && ENVIRON["SCENARIO"] != "") || index($0, ENVIRON["SCRATCH"]) > 0) { print $1 }' || {
+    echo 'native clock cleanup could not list writers' >&2
+    return 1
+  }
+}
+
+stop_writers() {
+  local pids signal tries limit
+  pids=$(writers) || return 1
+  for signal in TERM KILL; do
+    [ -n "$pids" ] || return 0
+    # PIDs come only from ps; re-listing decides whether they stopped, including already-gone PIDs.
+    # shellcheck disable=SC2086
+    kill -s "$signal" $pids 2>/dev/null || true
+    limit=100
+    [ "$signal" = TERM ] || limit=50
+    for ((tries = 0; tries < limit; tries++)); do
+      sleep 0.1
+      pids=$(writers) || return 1
+      [ -n "$pids" ] || return 0
+    done
+  done
+  echo "native clock cleanup: writers still running after SIGKILL: $pids" >&2
+  return 1
+}
+
+cleanup() {
+  local status=$?
+  if ! stop_writers; then
+    echo "native clock cleanup kept $scratch: could not confirm all writers stopped" >&2
+    [ "$status" -ne 0 ] || status=1
+    exit "$status"
+  fi
+  if ! rm -rf -- "$scratch"; then
+    echo "native clock cleanup could not remove $scratch" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
 mkdir "$scratch/bin" "$scratch/real-tools" "$scratch/wrappers" "$scratch/source" "$scratch/tmp" "$scratch/bazel"
 export CARRY_NATIVE_CLOCK_TOOLS="$scratch/real-tools"
 export CARRY_NATIVE_CLOCK_POLICY="$scratch/native.bazelrc"
@@ -198,9 +243,13 @@ budget=$((TEST_TIMEOUT - SECONDS))
 budget=$((budget - 60))
 [ "$budget" -gt 0 ] || { echo 'native clock requires remaining job/target budget: setup and controls left no positive Go timeout after the 60s evidence margin' >&2; exit 1; }
 status=0
-(cd "$test_dir" && go tool test2json -p "$package" -t \
+# A background subshell is not a process-group leader in this non-interactive shell:
+# setsid runs in place, so the waited PID is also the scenario's process-group ID.
+(cd "$test_dir" && exec setsid go tool test2json -p "$package" -t \
   "$scratch/carry-native.test" "${test_args[@]}" "-test.timeout=${budget}s") \
-  > "$CARRY_NATIVE_CLOCK_OUTPUTS/native-events.jsonl" 2> "$CARRY_NATIVE_CLOCK_OUTPUTS/native-events.stderr" || status=$?
+  > "$CARRY_NATIVE_CLOCK_OUTPUTS/native-events.jsonl" 2> "$CARRY_NATIVE_CLOCK_OUTPUTS/native-events.stderr" &
+scenario=$!
+wait "$scenario" || status=$?
 printf '%s\n' "$status" > "$CARRY_NATIVE_CLOCK_OUTPUTS/native-events.exit"
 if [ "$status" -ne 0 ] || ! jq -se '
   ([.[] | select(.Action == "run") | .Test] == ["TestNativeClockBuild"]) and
