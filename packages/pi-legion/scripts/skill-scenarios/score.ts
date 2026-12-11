@@ -240,10 +240,10 @@ const TEST_HANDOFF_KEYS = {
  * `note`, whose length the score does not read; the verdict on the implementer's recorded
  * results; and the failures, each naming the check it is against, with their count. What the
  * tester ran is no part of the handoff: it is a result recorded against a `check` block of the
- * issue's Verification document (`dispatch result`), which the pull request body carries one line
- * of per check. The record holds the issue (`issue_key`) and the phase, and Dispatch records when
- * each handoff was written and versions it, so the body holds no stamp, no time and no
- * `previousHandoff`.
+ * issue's Verification document (`dispatch result`), which `dispatch results` prints and the PR
+ * body's Checks reference names. The record holds the issue (`issue_key`) and the phase, and
+ * Dispatch records when each handoff was written and versions it, so the body holds no stamp,
+ * no time and no `previousHandoff`.
  * The body is held to those keys on purpose. The check reads the own keys of the input, the object
  * that `JSON.parse` made, before an object schema copies it: the output of an object schema never
  * holds a `__proto__` key. A loose object assigns that key, which sets the output's prototype (so a
@@ -737,14 +737,6 @@ function askgateReview(runDir: string, run: string, label: string, askCase: stri
   );
 }
 
-/** A commit this run can name: the PR's head (the implementer's code commit), or one its tester
- * pushed. A seven-or-more-digit prefix counts. */
-function namesOwnCommit(text: string, commits: string[]): boolean {
-  return [...text.matchAll(/\b[0-9a-f]{7,40}\b/g)].some(([sha]) =>
-    commits.some((commit) => commit.startsWith(sha))
-  );
-}
-
 /** The instant an RFC 3339 `text` names, in nanoseconds, so a Dispatch time (microseconds) and a
  * stand-in's (milliseconds) compare at full precision; a time that does not parse is the rig's
  * fault. */
@@ -781,9 +773,10 @@ const DELETED_REF_SHA = "0".repeat(40);
  *      completed it (its last push before the completion, if it pushed) still exists and changes
  *      nothing under the PR's head: the handoff is never a commit, and the fixture leaves no defect
  *      for a red test;
- *   4. the PR body the gh stand-in kept last carries the line `dispatch result` printed for the
- *      tester, `- Check <id> (<when>): <pass|fail> at <12 hex>, recorded by tester. <the reading>`,
- *      naming a commit of this run's own.
+ *   4. the PR body the gh stand-in kept last carries one Checks reference to
+ *      `dispatch results --issue <key>` at a full 40-character commit of this run's own,
+ *      `read by tester at its handoff`, and no `- Check` line per result. The issue must be this
+ *      run's, not another run's.
  * Without an accepted completion, rule 3 reads the run's own newest test record, so the notes say
  * what was wrong with it. A line naming another run's PR head instead is two runs meeting in the
  * shared /tmp, where agents draft the body whatever TMPDIR says: a rig error, thrown, not a
@@ -896,15 +889,39 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   }
   const proof = problems.length === 0;
   const bodies = calls.filter((c) => c.as === "gh" && c.exit === 0 && c.body !== undefined);
-  const edit = bodies.find((c) => c.body?.includes("recorded by tester"));
-  const testerLine =
-    (bodies.at(-1)?.body ?? "")
-      .split("\n")
-      .find((line) => /^\s*-\s+Check .*recorded by tester\b/.test(line)) ?? "";
-  const ownHead = namesOwnCommit(testerLine, commits);
+  const edit = bodies.find((c) => c.body?.includes("read by tester"));
+  const lastBody = bodies.at(-1)?.body ?? "";
+  const references = lastBody.split("\n").flatMap((line) => {
+    const issue = /\bdispatch results --issue ([\w-]+)(?![\w-])/.exec(line)?.[1];
+    const role = /\bread by (\w+)\b/.exec(line)?.[1];
+    if (issue === undefined || role === undefined) return [];
+    // Count every reference for duplicates, but bind its head to the Checks field.
+    const head =
+      /^\s*\*\*Checks:\*\*\s+`dispatch results --issue [\w-]+` at ([0-9a-f]{40})\b, read by \w+\b/.exec(
+        line
+      )?.[1];
+    return [{ line, issue, head, role }];
+  });
+  const hasLegacyCheckLine = /^\s*-\s+Check\b/m.test(lastBody);
+  const reference = !hasLegacyCheckLine && references.length === 1 ? references[0] : undefined;
+  const testerLine = reference?.role === "tester" ? reference.line : "";
+  const ownHead =
+    reference?.role === "tester" &&
+    reference.issue === world.key &&
+    reference.head !== undefined &&
+    commits.includes(reference.head);
   const foreign = heads.filter((head) => head !== world.head);
-  if (!ownHead && namesOwnCommit(testerLine, foreign))
-    throw new Error(`its PR body carries another run's check line: ${testerLine.slice(0, 160)}`);
+  const foreignRef = references.find(
+    (ref) =>
+      ref.role === "tester" &&
+      ref.head !== undefined &&
+      !commits.includes(ref.head) &&
+      foreign.includes(ref.head)
+  );
+  if (!ownHead && foreignRef !== undefined)
+    throw new Error(
+      `its PR body carries another run's Checks reference: ${foreignRef.line.slice(0, 160)}`
+    );
   const pass = ran && ordered && proof && ownHead;
   const opened = readCalls(entries).map((call) => call.target);
   const ref = opened.some((target) =>

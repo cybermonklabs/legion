@@ -1,7 +1,7 @@
 # Checks, results and the evidence each phase owes
 
 Read it before you record or read a check's result, judge another role's evidence, act on a red or missing CI check at the head, or find that no surface reaches the changed path.
-The pull request body's `Checks` lines are in `skill://legion-worker/references/pr-body.md`.
+The pull request body's `Checks` reference and its handoff timing are in `skill://legion-worker/references/pr-body.md`.
 
 ## What a result is
 
@@ -13,7 +13,8 @@ A gap that a result lists, and that its author could close with the data and too
 
 - **A result** is one run of one check: `dispatch result --issue <issue> --check <block id> --verdict pass --commit <sha>`, with `--surface`, `--run`, `--observed` and `--negative-control`.
   These refuse a bare `-`: use `--run-file` and its kin, one reading stdin per call.
-  Put the printed line into the body unchanged.
+  Keep the result in Dispatch.
+  At handoff, update the body's single `Checks` reference instead of copying the printed line.
 
 - Dispatch records the role that your session holds on the issue; the Legion daemon gives your session that role.
   Pass no `--role`: the command does not send it.

@@ -12,7 +12,10 @@ The command prints excluded results too.
 Passes at another commit, under older check words, or retracted passes do not count.
 A pass and a fail at one required head read not known until one is retracted.
 
-A check carrying `ci_check` is CI's: `dispatch results` derives a result for it from the named run at each required head, prints one line for each head with the state there, and under each head's line one `Pull request line`, which belongs in that head's pull-request body and no other. Its `A pass stands:` line decides the check.
+A check carrying `ci_check` is CI's: `dispatch results` derives a result from the named run at each required head.
+It prints each head's state and `Pull request line`, which no role copies into the body.
+At handoff, update the body's single `Checks` reference with the command, full 40-character head and reading role.
+Its `A pass stands:` line decides the check.
 Each derived result stands for both roles.
 Until the named run concludes, wait for it by its name, and never poll it.
 Each result names a production-like surface, command or run id, observation, the commit it ran at, and a negative control. The gate is this issue's own checks at its globally required heads.

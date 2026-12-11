@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Clarify that CLI check results still print per-head evidence lines. Pull request bodies use
+  one reference to Dispatch results at handoff instead of copying each result line.
+time: 2026-12-11T14:23:41Z
+custom:
+  Issue: pr8956

@@ -5,8 +5,12 @@ A check's result and the evidence each phase owes: `skill://legion-worker/refere
 
 ## The pull request body template
 
-The implementer writes the body from this template when the pull request opens; later phases keep it current.
-Edit the live body: read it (`gh api repos/{owner}/{repo}/pulls/{number} --jq .body`), change your lines, write it back (`--method PATCH ... -F body=@body.md`).
+The implementer writes the body from this template when it opens the pull request.
+After that, each role batches its owned lines into one body update at its handoff.
+Record results in Dispatch.
+Do not copy result lines into the body or edit it after each push, result or CI settlement.
+At handoff, read the live body (`gh api repos/{owner}/{repo}/pulls/{number} --jq .body`).
+Change your lines and write it back once (`--method PATCH ... -F body=@body.md`).
 If the repository asks for a pull request body format, include its sections and lines too, as `skill://legion-worker/references/repository-guides.md#the-implementer` says.
 
 ```
@@ -35,14 +39,7 @@ If the repository asks for a pull request body format, include its sections and 
 Where the diff the round reads touches no runtime code, each row reads `not run (<the whole change | <last-reviewed-sha>..<sha>> touches no runtime code)`, and the two rows of the last round the pair ran in stay beside them.
 With no reviewer step, the implementer writes the pair as the one line `thermonuclear pair: not run (no reviewer step in this task)` instead of the two rows, whatever the diff touches; do not record a second pair.
 
-**Checks:** one line per `check` block of the issue's Verification document, in the document's
-order. Each is the line `dispatch result` printed when the result was recorded, or the
-`Pull request line` that `dispatch results` prints for a check with `ci_check`:
-- Check <block id> (<when>): <pass|fail> at <the commit>, recorded by <role>. <the plain words of the reading that role recorded, with … where words are left out and where it is long>
-- Check <block id> (<when>): <pass|fail> at <the commit>, recorded with no role of the issue. <the plain words of the reading that session recorded, with … where words are left out and where it is long>
-- Check <block id> (before_merge): <pass|fail> at <the commit>, from CI run <name>. <the check's words>
-- Check <block id> (before_merge): CI run <name> has no result (<case>)
-- Check <block id> (after_merge): not yet run
+**Checks:** `dispatch results --issue <KEY>` at <full 40-character head>, read by <role> at its handoff.
 
 **Fast-follow:** "none", or one named cleanup item in a file this pull request does not touch, and where it will land.
 
@@ -51,11 +48,31 @@ order. Each is the line `dispatch result` printed when the result was recorded, 
 
 Past about 48,000 characters, link evidence rather than inline it.
 
+## Who writes which line, and when
+
+- The implementer updates its lines at each handoff, for the head it hands off.
+
+- The tester updates the `Checks` reference at its handoff, with the full head it tested and `read by tester`.
+
+- The reviewer updates its lines and the `Checks` reference at its handoff, for the full head it reviewed.
+
+- A production-check look updates the `Checks` reference once when it reports `pass` or `fail`, at the full commit its result names.
+  Name the role that read the results.
+  A `pending` look leaves the body unchanged.
+
+- The `Checks` reference names where to read every check and result, including CI-derived results.
+  Keep one reference, not one line per check or result.
+  Each role replaces that reference with its own head and reading role at handoff.
+
+- Keep thread replies and author-only resolutions immediate, one thread at a time (`skill://legion-worker/references/review-threads.md`).
+  Only the body's `Threads` census waits for handoff.
+
 ## The brief for the human
 
-The implementer keeps `Outcome`, `Why`, `Change`, `Proven by` and `Size` true after every push.
-At each round the reviewer writes `Look at first`, and a risk on the `Not proven / risk` line where one stands.
-With no reviewer step, the implementer writes both, including what its own evidence does not prove; where the body claims a check that has not concluded at the head, the implementer names that check under `Not proven / risk`.
+The implementer writes `Outcome`, `Why`, `Change`, `Proven by` and `Size` at opening and updates them for its head at each handoff.
+At its handoff of each round, the reviewer writes `Look at first` and a risk on `Not proven / risk` where one stands.
+With no reviewer step, the implementer writes both at handoff, including what its own evidence does not prove.
+Where the body claims a check that has not concluded at the head, name that check under `Not proven / risk`.
 With no reviewer step, at retro the implementer updates `Not proven / risk` after reading the tester's handoff where the task has a tester step.
 Apply the gap rule in `skill://legion-worker/references/results.md#what-a-result-is` to the `Not proven / risk` line.
 A stale `Outcome` is a finding against the implementer; the merger rewrites nothing.

@@ -400,10 +400,10 @@ function resultLines(
  *  why, in the sentence Dispatch wrote. The check's words end the line. Whether a pass stands
  *  follows, from the same `pass_stands` and in the same words as a recorded check's head line, so
  *  the gate reads both kinds alike, then the line of each head (`subjectLines`), each with the
- *  pull-request body line Dispatch wrote for that head, which the implementer copies into that
- *  pull request's body. A server that names no read at each head gets the one body line of `ci`
- *  under the pass line instead, and so does no issue with no pull request head (`no_head`), which
- *  has no body to write it in. Then the run's reading: its conclusion, output and URL. The
+ *  pull-request body line Dispatch wrote for that head, still printed in CLI output.
+ *  With no per-head CI read, the CLI prints `ci`'s body line under the pass line, except for `no_head`.
+ *  The PR body references Dispatch results at handoff, without copying these lines.
+ *  Then the run's reading: its conclusion, output and URL. The
  *  results derived at the other heads follow, in the order the API serves them, as a recorded
  *  result prints (`resultLines`). In a read at a commit (`at`), `ci` is the read at that commit,
  *  and the line is the result that read derived (`ci.result`), or that read's reason for none: a

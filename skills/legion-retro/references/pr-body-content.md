@@ -27,9 +27,9 @@ the body written earlier may not cover every path the pull request now changes, 
 
    The parentheses keep `pipefail` to this line.
    In `$dir/body.md`, change only the path-derived lines, adding a missing one where the sources place it, and with no reviewer step the `Not proven / risk` and `Threads` lines (step 4 of `skill://legion-retro`);
-   leave every other line byte for byte, the `Checks` block included, except a no-result line, which you replace as `skill://legion-worker/references/ci-checks.md` says.
+   leave every other line byte for byte, the `Checks` reference included.
 
-4. Write it back.
+4. Write all these body changes back in one edit.
    A body edit changes no commit, so no result or approval at the head moves:
 
    ```bash

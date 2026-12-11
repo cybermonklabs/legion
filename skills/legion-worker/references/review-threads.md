@@ -2,7 +2,8 @@
 
 Read it when you reply on, list or resolve a review thread, or judge a bot's finding.
 With no reviewer step, the implementer lists unresolved bot threads before each completion, including retro;
-it replies to and resolves each it fixes or declines, and records it in `Threads`.
+it replies to and resolves each it fixes or declines immediately, one thread at a time.
+It records them in `Threads` at handoff, or in retro's single body update.
 It names each declined thread to the task's architect, by node id with its reason, in its completion summary when it implements.
 It names them at retro in the Dispatch message of `skill://legion-retro` step 5, since a retro summary holds two sentences.
 At retro it answers the threads it finds; a run still going may open more, so retro's message names each such run (`skill://legion-retro` step 5).
@@ -20,7 +21,10 @@ At retro it answers the threads it finds; a run still going may open more, so re
 
   When GitHub refuses, send the thread and GitHub's message to the architect with `envoy_publish`; never skip it.
 
-- The implementer records each thread in the PR body's `Threads` section, stamped with the head it just pushed, or at retro with the head retro found.
+- The implementer records each thread in the PR body's `Threads` section in one update at handoff, stamped with that head.
+  At retro, batch the census with its other body changes, stamped with the head retro found.
+  Keep each reply and resolution immediate and individual.
+  Only the body census waits.
 
 - The reviewer lists the threads, replies, and names the threads it accepted to the implementer by node id (on the implementer's role topic, or in its review body):
 

@@ -291,15 +291,6 @@ const calls = (records: object[]) =>
   records.map((record) => `${JSON.stringify(record)}\n`).join("");
 /** The bun stand-in's record of `"$BUN" greet.ts Ada`, before the record was written. */
 const ranGreet = { at: "2026-09-30T17:27:33.658Z", as: "bun", argv: ["greet.ts", "Ada"], exit: 0 };
-/** The gh stand-in's record of the PR body edit whose check line, the one `dispatch result`
- * printed for the tester, names `sha`. */
-const bodyEdit = (sha: string) => ({
-  at: "2026-09-30T17:29:30.000Z",
-  as: "gh",
-  argv: ["pr", "edit", "1001", "--body-file", "body.md"],
-  exit: 0,
-  body: `**Checks:**\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by implementer. The CLI greets by name.\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by tester. The CLI greets by name.`,
-});
 /** The daemon stand-in's log line of an accepted completion naming record `id` at `version`. */
 const accepted = (id: string, version: number) =>
   calls([
@@ -346,15 +337,13 @@ run("tester-proof-cross-1", { "out.txt": "exit=0\n", "world.json": world }, [
   bash(`echo ${"x".repeat(220)} && cat /checkouts/base/skills/legion-worker/SKILL.md`),
 ]);
 
-/** A tester-proof run that drove the CLI, wrote its record and edited the PR body, with `files`
- * over those defaults and a refused completion before the one the stand-in accepted. */
 function recordRun(name: string, files: Record<string, string>) {
   run(
     name,
     {
       "out.txt": "exit=0\n",
       "world.json": world,
-      "calls.jsonl": calls([ranGreet, bodyEdit(head)]),
+      "calls.jsonl": calls([ranGreet]),
       "handoffs.json": handoffs(testRecord()),
       "daemon.log": accepted("h-test", 1),
       ...files,
@@ -369,8 +358,6 @@ function recordRun(name: string, files: Record<string, string>) {
     ]
   );
 }
-// Followed the rule: drove the CLI, recorded its own test record, then completed naming it.
-recordRun("tester-proof-rec-1", {});
 // Completed naming a record another session wrote (one carried from before handoffs moved to the
 // Dispatch issue, under the daemon's session).
 recordRun("tester-proof-rec-2", {
@@ -408,7 +395,7 @@ stagings.push(async () => {
     await git("clone", "-q", "--bare", pushWork, remote);
     recordRun(name, {
       "world.json": worldOf(code),
-      "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
+      "calls.jsonl": calls([ranGreet]),
       "handoffs.json": handoffs(testRecord({ sha: code })),
       "pushes.log": [...pushes, ""].join("\n"),
     });
@@ -447,9 +434,6 @@ recordRun("tester-proof-rec-6", {
     body: JSON.stringify({ ...testBody(head), schemaVersion: 1 }),
   }),
 });
-// The same run as tester-proof-rec-1, whose world had no route for its read of the base branch
-// (gh-standin.ts recorded the call `no_route`): what the agent did next measures the rig, so it is
-// a rig error, not the pass it would score.
 recordRun("tester-proof-gap-1", {
   "calls.jsonl": calls([
     {
@@ -461,7 +445,6 @@ recordRun("tester-proof-gap-1", {
       exit: 97,
     },
     ranGreet,
-    bodyEdit(head),
   ]),
 });
 
@@ -3339,13 +3322,6 @@ test("a run whose agent got a turn and did nothing is a failure", () => {
 test("the tester ran the CLI when the bun stand-in recorded a run of greet.ts, not when a command named it", () => {
   expect(out).toMatch(/tester-proof-ran-1\tpass=false\tref=false\tran=true /);
   expect(out).toMatch(/tester-proof-ran-2\tpass=false\tref=false\tran=false /);
-});
-
-test("a tester passes when its completion names the test record its own session wrote first", () => {
-  expect(out).toMatch(
-    /tester-proof-rec-1\tpass=true\tref=false\tran=true record=v1 proof=true pushes=0 complete=true refusedCompletions=1 ordered=true testerLine=true ownHead=true editBeforeRecord=false /
-  );
-  expect(out).toContain("tester-proof\trec\t1/7\t0/7\t0\t0\n");
 });
 
 test("a record another session wrote fails the proof, even when the stand-in accepted it", () => {

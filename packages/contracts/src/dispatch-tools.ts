@@ -2714,9 +2714,12 @@ export const dispatchToolSpecs = [
     },
     description:
       "Record one result of one check of an issue's Verification document, or retract a result " +
-      "recorded before. A record prints the pull-request body line it implies. Write that line " +
-      "into the pull-request body unchanged: it is the one grammar every writer uses, and it " +
-      "carries no link to Dispatch, no private host and no issue key: Dispatch keeps only words " +
+      "recorded before. A record prints the pull-request body line it implies. Keep results in " +
+      "Dispatch instead of copying each printed line into the body. Write the template body " +
+      "once at PR opening. After opening, batch each role's owned lines into one update at handoff. " +
+      "The single Checks reference names `dispatch results --issue <KEY>`, the full 40-character " +
+      "head and the reading role. A production look updates it once on pass or fail, not on pending. " +
+      "The printed line carries no link to Dispatch, no private host and no issue key: Dispatch keeps only words " +
       "of letters, digits and plain punctuation, and of those leaves out every word that holds " +
       "`://`, a private or Dispatch host, or an issue key of one of its projects. Each run of " +
       "consecutive dropped words leaves one `…` in its place. The record keeps the whole reading. " +
@@ -2970,8 +2973,8 @@ export const dispatchToolSpecs = [
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
-      "head, each followed by `    Pull request line:` and the line to write into that pull " +
-      "request's body unchanged, then the reading: the " +
+      "head, each followed by `    Pull request line:` and the line in the grammar a recorded " +
+      "result prints, then the reading: the " +
       "conclusion, the run's output title and summary, and its URL. A run that proves nothing " +
       "prints `- <id> (before_merge): no result:`, the sentence that names why, and the check's " +
       "words, then the `A pass stands:` line, then the line of each head with its `Pull request " +
@@ -2988,6 +2991,11 @@ export const dispatchToolSpecs = [
       "A push that moves a pull request's head leaves a result at the commit before it, with " +
       "no write of anyone's: record the check again at the new head. A check CI proves is read " +
       "again at the new head by itself. " +
+      "Keep results in Dispatch. Write the template body once at PR opening, then batch each " +
+      "role's owned lines into one update at handoff. Its single Checks reference names " +
+      "`dispatch results --issue <KEY>`, the full 40-character head and the reading role. " +
+      "Do not copy each result or CI settlement into the body. A production look updates the " +
+      "reference once on pass or fail. A pending look leaves the body unchanged. " +
       "With project and commit, the read prints each result that CI jobs and Dispatch's own " +
       "reads of CI-results runs stored for checks of the project's spec files at that commit, " +
       "newest first in Dispatch's record order, one " +

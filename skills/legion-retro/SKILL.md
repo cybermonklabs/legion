@@ -36,7 +36,8 @@ send the command and its output to the architect's topic on your `Legion address
 1. **Read the evidence**: the issue, its check results (`dispatch results --issue <issue>`), the pull request, and the thread of each plan task in `plan.md`.
    Also read the tester's handoff (`dispatch handoff-read --issue <issue> --phase test`) where it has a tester step.
    Read the GitHub review of the last worker step's head where it has a reviewer step.
-   A pass must stand at the last worker step's head for every `before_merge` check, and the body's `Checks` block carries each.
+   A pass must stand at the last worker step's head for every `before_merge` check.
+   The body's single `Checks` reference names `dispatch results`, the full head and the reading role.
 
    - A check carrying `ci_check` is CI's: its derived result is the pass it needs (`skill://legion-worker/references/ci-checks.md`).
      A `ci_check` check has no pass standing at that head when its derived result is a fail, its run concluded `skipped`, `neutral` or `cancelled`, or it names a job held back without its label, whose run is `absent` or `skipped` until the label is on.
@@ -62,8 +63,9 @@ send the command and its output to the architect's topic on your `Legion address
 3. **Record the learnings** as one `dispatch comment` on the issue, per `skill://legion-retro/references/learnings.md`.
    When no point qualifies, write no comment and say so in step 5's message.
 
-4. **Update the PR body** per `skill://legion-retro/references/pr-body-content.md`: the lines the repository derives from changed paths, where it derives any.
-   With no reviewer step, also record step 1's bot threads in `Threads` at the head you found, and bring `Not proven / risk` up to date from the tester's handoff where the task has one, naming each check whose run has not concluded (`skill://legion-worker/references/pr-body.md`, "The brief for the human").
+4. **Update the PR body once** per `skill://legion-retro/references/pr-body-content.md`: batch the lines the repository derives from changed paths, where it derives any.
+   With no reviewer step, include step 1's bot threads in `Threads` at the head you found.
+   Also update `Not proven / risk` from the tester's handoff where the task has one, naming each check whose run has not concluded (`skill://legion-worker/references/pr-body.md`, "The brief for the human").
 
 5. **Post one Dispatch message on the issue**, at most 32,000 characters (never a `gh issue` write):
 
@@ -90,7 +92,8 @@ send the command and its output to the architect's topic on your `Legion address
    EOF
    ```
 
-   A Dispatch comment or message never carries the `<!-- legion: … -->` footer. Dispatch records the session that wrote it, and only a pull-request comment or review needs it.
+   A Dispatch comment or message never carries the `<!-- legion: … -->` footer.
+   Dispatch records the session that wrote it, and only a pull-request comment or review needs it.
 
 6. **Complete** with the `legion` tool's `handoff_complete`, its summary two sentences for the architect.
    In the same call, rate the plan the issue ran (its steps and the role that worked each, not the planner's `plan.md`):

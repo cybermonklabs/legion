@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch result and results help describes one pull request Checks reference to the results
+  command, full head and reading role, written at handoff rather than after each result.
+  The printed result lines, role attribution and wire arguments are unchanged.
+time: 2026-12-11T13:14:10.380767571Z
+custom:
+  Issue: pr8956
