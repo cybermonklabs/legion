@@ -179,6 +179,8 @@ type bootRun struct {
 	diagnostics      *bootDiagnostics
 	dispatch         *scratchDispatch
 	reader           http.RoundTripper
+	baseTransport    *http.Transport
+	transportOnce    sync.Once
 	roleLog          *slog.Logger
 	start            time.Time
 	originals, fresh []*bootRole
@@ -393,10 +395,12 @@ func (r *bootRun) direct(method, path string, person bool, body any, want int) {
 // transport is a caller's side of the broker, with the origin's URL and a TLS connection
 // directly to an alternating sidecar for each call, as the sidecars close after one answer.
 func (r *bootRun) transport(out bootTransport) http.RoundTripper {
-	base := &http.Transport{Proxy: nil, TLSClientConfig: r.infra.tls, DisableKeepAlives: true, ForceAttemptHTTP2: false,
-		TLSHandshakeTimeout: 30 * time.Second, DialContext: r.infra.dialer.DialContext}
-	r.diagnostics.registerTransport(base)
-	out.base = base
+	r.transportOnce.Do(func() {
+		r.baseTransport = &http.Transport{Proxy: nil, TLSClientConfig: r.infra.tls, DisableKeepAlives: true, ForceAttemptHTTP2: false,
+			TLSHandshakeTimeout: 30 * time.Second, DialContext: r.infra.dialer.DialContext}
+		r.diagnostics.registerTransport(r.baseTransport)
+	})
+	out.base = r.baseTransport
 	if out.caller == "dispatch" {
 		out.failed = r.recordDispatchTransportError
 	}

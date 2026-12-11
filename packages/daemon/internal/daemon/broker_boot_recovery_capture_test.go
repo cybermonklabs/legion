@@ -390,7 +390,7 @@ func TestBootDiagnosticsWaitConnectionsOwnsAnOpenConnection(t *testing.T) {
 	testwait.Eventually(t, "the connection waiter to subscribe", func() bool {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		return d.dialChanged != nil
+		return d.connectionChanged != nil
 	})
 	select {
 	case <-waited:

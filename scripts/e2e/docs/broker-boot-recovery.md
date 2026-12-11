@@ -150,9 +150,11 @@ The driver prints one `K9_CONDITION <name> PASS|FAIL <details>` line for each co
   Its account gives `kept_lines`, `kept_bytes`, `lost_lines`, `lost_bytes`, `unencodable`, `flushed_lines`, `flushed_bytes`, `unwritten`, `budget_bytes`, `write_errors`, `drain_errors`, `late_lines`, `active_dials`, `open_conns`, `bypassed`, `late_dials` and `producers_quiesced`.
   Byte counts include JSONL newlines; an unencodable record has no encoded length and adds only to `lost_lines` and `unencodable`.
   `unwritten` counts retained lines whose terminating newline was not written.
-  `active_dials`, `open_conns` and `bypassed` must be zero; `late_dials` is evidence alone.
-  Before judging any pass, base, stall or cancel expectation, the script requires exactly one PASS account, nonnegative integer counts within their bounds, quiesced producers, zero losses and errors, and persisted counts equal to retained counts.
+  The Go driver's `complete()` requires `active_dials`, `open_conns` and `bypassed` to be zero; `late_dials` is informational.
+  Before judging any pass, base, stall or cancel expectation, the script's `transport_evidence_of` requires exactly one driver PASS account.
+  It independently rechecks its existing persistence and quiescence fields: nonnegative integer counts within their bounds, quiesced producers, zero active dials, zero losses and errors, and persisted counts equal to retained counts.
   It also parses every JSONL record and checks the file's exact line and byte totals against the account.
+  It trusts the driver's PASS for the added `open_conns` and `bypassed` zero checks; it does not independently check those fields or the informational `late_dials`.
   A missing, duplicate, malformed, failed or incomplete account is `HARNESS:`, even when a control's Go test otherwise fails as expected.
 
 The candidate's `all` and `upgrade` must pass every condition.

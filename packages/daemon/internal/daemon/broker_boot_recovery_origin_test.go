@@ -41,7 +41,8 @@ func (d *bootSidecarDialer) DialContext(ctx context.Context, network, address st
 		return nil, err
 	}
 	n := d.next.Add(1) - 1
-	return d.diagnostics.dialSidecar(ctx, network, d.sidecars[n%int64(len(d.sidecars))], int(n%int64(len(d.sidecars))), n+1)
+	index := int(n % int64(len(d.sidecars)))
+	return d.diagnostics.dialSidecar(ctx, network, d.sidecars[index], index, n+1)
 }
 
 // bootOriginGuard keeps the origin's port bound, but no measured caller should reach it.
@@ -49,7 +50,6 @@ func (d *bootSidecarDialer) DialContext(ctx context.Context, network, address st
 type bootOriginGuard struct {
 	front       net.Listener
 	diagnostics *bootDiagnostics
-	work        sync.WaitGroup
 	closing     atomic.Bool
 	closeOnce   sync.Once
 	drained     chan struct{}
@@ -57,7 +57,10 @@ type bootOriginGuard struct {
 
 func newBootOriginGuard(front net.Listener, diagnostics *bootDiagnostics) *bootOriginGuard {
 	g := &bootOriginGuard{front: front, diagnostics: diagnostics, drained: make(chan struct{})}
-	g.work.Go(g.accept)
+	go func() {
+		defer close(g.drained)
+		g.accept()
+	}()
 	return g
 }
 
@@ -86,10 +89,6 @@ func (g *bootOriginGuard) closeAndWait(ctx context.Context) bool {
 		if err := g.front.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			g.diagnostics.drainFailed()
 		}
-		go func() {
-			g.work.Wait()
-			close(g.drained)
-		}()
 	})
 	select {
 	case <-g.drained:

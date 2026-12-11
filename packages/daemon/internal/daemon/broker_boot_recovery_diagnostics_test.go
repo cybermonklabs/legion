@@ -28,20 +28,20 @@ import (
 // after the driver has stopped its producers. The phase and timeline zero are read at capture,
 // not persistence, so late dial callbacks keep their original call and connection IDs.
 type bootDiagnostics struct {
-	mu          sync.Mutex
-	writer      io.Writer
-	chunks      [][]byte
-	integrity   bootDiagnosticIntegrity
-	sealed      bool
-	activeDials int64
-	dialChanged chan struct{}
-	openConns   int64
-	transports  []*http.Transport
-	canceling   bool
-	dialer      net.Dialer
-	arm, name   string
-	phase       atomic.Value
-	start       atomic.Pointer[time.Time]
+	mu                sync.Mutex
+	writer            io.Writer
+	chunks            [][]byte
+	integrity         bootDiagnosticIntegrity
+	sealed            bool
+	activeDials       int64
+	connectionChanged chan struct{}
+	openConns         int64
+	transports        []*http.Transport
+	canceling         bool
+	dialer            net.Dialer
+	arm, name         string
+	phase             atomic.Value
+	start             atomic.Pointer[time.Time]
 }
 
 const (
@@ -267,10 +267,10 @@ func (d *bootDiagnostics) waitConnections(ctx context.Context) bool {
 			d.mu.Unlock()
 			return true
 		}
-		if d.dialChanged == nil {
-			d.dialChanged = make(chan struct{})
+		if d.connectionChanged == nil {
+			d.connectionChanged = make(chan struct{})
 		}
-		changed := d.dialChanged
+		changed := d.connectionChanged
 		d.mu.Unlock()
 		select {
 		case <-changed:
@@ -304,9 +304,9 @@ func (d *bootDiagnostics) cancelOrphanDials() {
 }
 
 func (d *bootDiagnostics) connectionChangedLocked() {
-	if d.dialChanged != nil {
-		close(d.dialChanged)
-		d.dialChanged = nil
+	if d.connectionChanged != nil {
+		close(d.connectionChanged)
+		d.connectionChanged = nil
 	}
 }
 
@@ -732,7 +732,7 @@ func TestBootDiagnosticsPreservesWrappedErrno(t *testing.T) {
 			class: "canceled", side: "sidecar", errnos: []int{int(syscall.ECONNRESET)}, canceled: true},
 		{name: "a TCP socket deadline", err: wrap("read", "tcp6", "read", os.ErrDeadlineExceeded), class: "deadline", side: "sidecar",
 			deadline: true, timeout: true},
-		{name: "a unix read no longer names a sidecar", err: wrap("read", "unix", "read", syscall.EPIPE), class: "broken-pipe",
+		{name: "a unix read names no sidecar", err: wrap("read", "unix", "read", syscall.EPIPE), class: "broken-pipe",
 			side: "unknown", errnos: []int{int(syscall.EPIPE)}},
 		{name: "ETIMEDOUT is a timeout", err: wrap("dial", "tcp", "connect", syscall.ETIMEDOUT), class: "timeout", side: "unknown",
 			errnos: []int{int(syscall.ETIMEDOUT)}, timeout: true, dialSide: "unknown"},

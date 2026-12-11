@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -278,18 +279,16 @@ func (c *bootDockerCase) rest(lines []string, prefix string) string {
 // at is the place of the first line of lines that is want; it fails the test where none is.
 func (c *bootDockerCase) at(lines []string, want string) int {
 	c.t.Helper()
-	for i, line := range lines {
-		if line == want {
-			return i
-		}
+	if index := slices.Index(lines, want); index >= 0 {
+		return index
 	}
 	c.t.Fatalf("no line %q in:\n%s", want, strings.Join(lines, "\n"))
 	return -1
 }
 
-// requireClean fails the test unless journal ends with done, names no leak and nothing
+// requireRemoved fails the test unless journal ends with done, names no leak and nothing
 // unverified, and no object of the fake exists.
-func (c *bootDockerCase) requireClean(journal []string) {
+func (c *bootDockerCase) requireRemoved(journal []string) {
 	c.t.Helper()
 	if len(journal) == 0 || journal[len(journal)-1] != "done" {
 		c.t.Fatalf("the journal does not end with done:\n%s", strings.Join(journal, "\n"))
@@ -389,7 +388,7 @@ func TestBootDockerOwnerRemovesAHeldCreateByItsIDAfterTheDriverIsKilled(t *testi
 	if !strings.HasPrefix(log[0], "create --name "+name+" ") {
 		t.Fatalf("the fake's first invocation is %q, not the create of %s", log[0], name)
 	}
-	c.requireClean(journal)
+	c.requireRemoved(journal)
 }
 
 // A docker start that fails after its create succeeded leaves the reaper the container's ID, and
@@ -404,7 +403,7 @@ func TestBootDockerOwnerRemovesAContainerWhoseStartFailed(t *testing.T) {
 	c.at(journal, "result 2 failed 1 Error response from daemon: the fake refuses to start "+id)
 	c.at(journal, "remove 1 container "+id+" 0 "+id)
 	c.at(c.logLines(), "rm --force --volumes "+id)
-	c.requireClean(journal)
+	c.requireRemoved(journal)
 }
 
 // A create that failed and created nothing printed no ID, so the journal records it as unknown,
@@ -421,7 +420,7 @@ func TestBootDockerOwnerRecordsACreateThatNeverHappenedAsUnknown(t *testing.T) {
 	c.at(journal, "remove 1 container "+name+" 1 "+gone)
 	c.at(journal, "unknown 1 container "+name+" 1 "+gone)
 	c.at(c.logLines(), "rm --force --volumes "+name)
-	c.requireClean(journal)
+	c.requireRemoved(journal)
 }
 
 // A create that made its object but printed no ID is unknown too, and the removal of its exact
@@ -436,7 +435,7 @@ func TestBootDockerOwnerRemovesAnObjectWhoseCreatePrintedNoIDByItsName(t *testin
 	c.at(journal, "remove 1 network "+name+" 0 "+name)
 	c.at(journal, "unknown 1 network "+name+" 0 "+name)
 	c.at(c.logLines(), "network rm "+name)
-	c.requireClean(journal)
+	c.requireRemoved(journal)
 }
 
 // An object the driver's normal cleanup already removed counts as removed: the reaper's removal
@@ -454,7 +453,7 @@ func TestBootDockerOwnerCountsAnObjectNormalCleanupRemovedAsRemoved(t *testing.T
 	log := c.logLines()
 	first := c.at(log, "rm --force --volumes "+id)
 	c.at(log[first+1:], "rm --force --volumes "+id)
-	c.requireClean(journal)
+	c.requireRemoved(journal)
 }
 
 // The reaper removes the newest object first: the sampler, then the sidecar, then the network
@@ -484,7 +483,7 @@ func TestBootDockerOwnerRemovesNewestFirst(t *testing.T) {
 		c.at(journal, "remove 2 container "+sidecar+" 0 "+sidecar) > c.at(journal, "remove 1 network "+network+" 0 "+network) {
 		t.Fatalf("the journal does not record the removals newest first:\n%s", strings.Join(journal, "\n"))
 	}
-	c.requireClean(journal)
+	c.requireRemoved(journal)
 }
 
 // The owner refuses an argument holding a newline or a NUL, a name Docker would refuse or that
@@ -506,7 +505,7 @@ func TestBootDockerOwnerRefusesWhatItsRequestsCannotCarry(t *testing.T) {
 	}
 	name := c.rest(journal, "request 1 network ")
 	c.at(c.logLines(), "network create --driver bridge "+name)
-	c.requireClean(journal)
+	c.requireRemoved(journal)
 }
 
 // A removal Docker refuses leaves the object, and the summary names it as a leak.
