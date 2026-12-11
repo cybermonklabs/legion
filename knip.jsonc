@@ -114,15 +114,15 @@
       "entry": [
         // Each of the four acceptance paths below climbs to the repository root and names the
         // directory whole, so it stays right when the directory leaves this workspace.
-        // packages/dispatch/e2e/acceptance/outside-agent-codex.sh.
-        "../../../packages/dispatch/e2e/acceptance/outside-agent-codex-model.ts",
-        "../../../packages/dispatch/e2e/acceptance/outside-agent-codex-provenance.ts",
-        // packages/dispatch/e2e/acceptance/outside-agent-public.sh,
-        // packages/dispatch/e2e/acceptance/outside-agent-codex.sh and
-        // packages/dispatch/e2e/acceptance/outside-agent-peer.sh.
-        "../../../packages/dispatch/e2e/acceptance/outside-agent-probe.ts",
+        // packages/envoy/scripts/dispatch-acceptance/outside-agent-codex.sh.
+        "../../../packages/envoy/scripts/dispatch-acceptance/outside-agent-codex-model.ts",
+        "../../../packages/envoy/scripts/dispatch-acceptance/outside-agent-codex-provenance.ts",
+        // packages/envoy/scripts/dispatch-acceptance/outside-agent-public.sh,
+        // packages/envoy/scripts/dispatch-acceptance/outside-agent-codex.sh and
+        // packages/envoy/scripts/dispatch-acceptance/outside-agent-peer.sh.
+        "../../../packages/envoy/scripts/dispatch-acceptance/outside-agent-probe.ts",
         // The bun tests that packages/envoy/scripts/BUILD.bazel runs, for the job envoy-go-checks.
-        "../../../packages/dispatch/e2e/acceptance/*.test.ts",
+        "../../../packages/envoy/scripts/dispatch-acceptance/*.test.ts",
         "fake-github.ts",
         // visual-run.sh.
         "harness-up.ts",

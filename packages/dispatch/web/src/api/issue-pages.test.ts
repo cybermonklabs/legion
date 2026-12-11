@@ -1,5 +1,5 @@
 /** The production probe of the priority page's first rows, `priority-page-production.sh` in
- *  `packages/dispatch/e2e/acceptance`, sends the request that a fixture beside it holds: that
+ *  `packages/envoy/scripts/dispatch-acceptance`, sends the request that a fixture beside it holds: that
  *  directory imports nothing of this package, so it holds the page's request as data. This test
  *  holds the fixture equal to the page's own first-page request, so that a change of either without
  *  the other fails here: its rows per page are `ISSUE_PAGE_ROWS`, and its path, query and headers
@@ -16,7 +16,7 @@ import { advancesIssuePage } from "./queries";
 const REPO_ROOT = join(import.meta.dir, "..", "..", "..", "..", "..");
 
 /** The probe's fixture of the page's first-page request, from the repository root. */
-const PAGE_REQUEST = "packages/dispatch/e2e/acceptance/priority-page-request.json";
+const PAGE_REQUEST = "packages/envoy/scripts/dispatch-acceptance/priority-page-request.json";
 
 /** The fixture as the probe reads it: the rows per page, the path and query with `{priority}` and
  *  `{rows}` where the priority's id and the rows go, and the headers sent with it, `Name: value`
