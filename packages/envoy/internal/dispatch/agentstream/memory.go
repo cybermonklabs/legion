@@ -9,9 +9,10 @@ import (
 // Memory is an in-process Source. The e2e harness runs Dispatch with NATS disabled, so a browser
 // test of the conversation view has no bus to take frames from; a test hook publishes into this
 // instead. It is mounted only where Deps.TestHooksEnabled is set. It keeps no published frame:
-// Publish hands each one to the viewers attached at that moment. The replay, history, responder
-// and interrupt answers a test hook seeds stay until the next browser reset clears them with
-// ResetAnswers; SetResponder(sessionID, false) also clears one session's replay and history.
+// Publish hands each one to the viewers attached at that moment. The replay, history and
+// responder answers a test hook seeds, and the interrupt answers SetInterrupt seeds, stay until
+// the next browser reset clears them with ResetAnswers; SetResponder(sessionID, false) also
+// clears one session's replay and history.
 type Memory struct {
 	mu            sync.Mutex
 	next          int
@@ -93,7 +94,8 @@ func (m *Memory) SetHistory(sessionID, before string, frame Frame) {
 }
 
 // ResetAnswers clears fixture history, replay, responder and interrupt answers so each browser row
-// starts with no session answering, as on a fresh stack.
+// starts with no session answering, as on a fresh stack. It leaves the attached viewers and the
+// watch and interrupt counts (Watches, Interrupts) as they are.
 func (m *Memory) ResetAnswers() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
