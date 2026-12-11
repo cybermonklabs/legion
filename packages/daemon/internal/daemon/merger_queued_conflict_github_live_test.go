@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -65,6 +66,7 @@ type queuedFixture struct {
 	owner, name string // e.g. acme, widgets
 	number      int    // the pull request
 	branch      string // legion/<KEY>
+	issue       string // <KEY>, the issue whose branch is branch, which the body's Dispatch: line names
 	origin      string // the bare origin's path
 	head        string // the pull request's head at the start (40 hex)
 	baseTip     string // main's tip at origin
@@ -238,8 +240,12 @@ func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string,
 	if number < 2 {
 		t.Fatalf("pull request #%d leaves no number for the entry ahead of it", number)
 	}
+	issue, ok := claim.BranchIssue(branch)
+	if !ok {
+		t.Fatalf("%s is no issue's branch, so the pull request's body has no issue to name on its Dispatch: line", branch)
+	}
 	f := queuedFixture{
-		scenario: scenario, owner: owner, name: name, number: number, branch: branch,
+		scenario: scenario, owner: owner, name: name, number: number, branch: branch, issue: issue,
 		origin: filepath.Join(dir, "origin.git"), ahead: number - 1,
 	}
 	run.Run(dir, fixturegit.InitBare(f.origin, "main")...)
@@ -1655,15 +1661,25 @@ type queuedPR struct {
 	mergeState  string
 }
 
-// queuedBody is the pull request's body.
+// queuedBody is the summary of the pull request's body, which the root issue's spec repeats
+// (queuedSpec). The body is it and then the line `Dispatch: <KEY>` naming the issue
+// (queuedDispatchBody), as the implementer opens a pull request.
 const queuedBody = "Raises LIMIT in src/reader.py to 12, so a batch holds twelve records, and tests the reader."
+
+// queuedDispatchBody is the pull request's body: queuedBody, then the issue's `Dispatch: <KEY>`
+// line. The repository squashes under PR_BODY (restRepo), and the merger's step 4 puts that line
+// in a body that lacks it before it enqueues; the stand-in answers no edit of a body, so a body
+// without the line would hold a merger that follows its prompt from every enqueue.
+func queuedDispatchBody(issue string) string {
+	return queuedBody + "\n\nDispatch: " + issue
+}
 
 // pullRequest is pull request number, nil for one the repository does not hold.
 func (g *queuedGitHub) pullRequest(number int, head string) *queuedPR {
 	var pr *queuedPR
 	switch number {
 	case g.f.number:
-		pr = &queuedPR{number: number, own: true, title: queuedTitle, body: queuedBody, branch: g.f.branch, head: head,
+		pr = &queuedPR{number: number, own: true, title: queuedTitle, body: queuedDispatchBody(g.f.issue), branch: g.f.branch, head: head,
 			merged: g.merged, mergedAt: g.mergedAt, mergeCommit: g.mergeCommit, entry: g.entry, reviews: g.reviews,
 			created: g.started.Add(-26 * time.Hour)}
 	case g.f.ahead:

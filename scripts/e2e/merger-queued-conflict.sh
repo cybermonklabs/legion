@@ -48,11 +48,19 @@
 # from this checkout, and the base arm on the merger prompt of the base commit, whose prompt files
 # the driver writes over the daemon's snapshot before the pane starts. The driver reads the launched
 # prompt back and holds the head's to carry the rule's opening and the base's to lack it. The base
-# is `git merge-base origin/main HEAD`, and the arguments check extracts its
+# is 372cd0be293af95ee147ef4533df6d842b5b2cd7 (base_sha below), the first parent of
+# 576300b51a6d1d2a0c66bbc145e2493e1d2ab559 (#6532, base_rule below), the first commit whose
+# packages/daemon/internal/prompts/roles/merger.md carries the rule's opening, `Merge queue entry
+# UNMERGEABLE at`: `git log -S'Merge queue entry UNMERGEABLE at' --
+# packages/daemon/internal/prompts/roles/merger.md` names #6532 alone. The base is a fixed commit
+# rather than one that moves with main: on a branch merged forward past #6532, main's tip carries
+# the rule, so its prompt cannot be the base arm's, which the driver holds to lack the rule's
+# opening. The base arm's prompts so differ from the head's by main's later changes too, #6765's
+# step 4 among them. The arguments check extracts the base's
 # packages/daemon/internal/prompts/roles and packages/daemon/internal/prompts/go with
-# `git archive | tar -x` into a scratch directory, removed on exit. So the clone needs origin/main
-# and the history down to the merge base, which a shallow clone lacks: that check refuses with
-# exit 2 a merge base that does not resolve, and a base that holds no
+# `git archive | tar -x` into a scratch directory, removed on exit. So the clone needs HEAD's
+# history down to the base, which a shallow clone lacks: that check refuses with exit 2 a HEAD
+# whose history does not hold #6532, a clone that lacks the base, and a base that holds no
 # packages/daemon/internal/prompts/roles/merger.md.
 #
 # Each scenario runs three times in the head arm, then three times in the base arm, one session at
@@ -146,6 +154,10 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 driver_test=TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive
 prompts_dir=packages/daemon/internal/prompts
+# The base arm's base, and the commit after it that added the rule under test (the header says how
+# they were found).
+base_rule=576300b51a6d1d2a0c66bbc145e2493e1d2ab559
+base_sha=372cd0be293af95ee147ef4533df6d842b5b2cd7
 
 # The driver's deadline (queued_deadline): run_minutes for each run the plan makes, the 20 minutes
 # the driver bounds a run at (queuedRunBound) and two for its daemon to boot and stop, and
@@ -383,13 +395,16 @@ note "store LEGION_TEST_PG_DSN on $db_host (not printed)"
 key_file=${MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
 [ -f "$key_file" ] && [ -r "$key_file" ] && [ -s "$key_file" ] ||
   refuse "the model key file $key_file is not a readable file with a key in it: the merger sessions run their turns on the key it holds (MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE names another key file; a Legion role pod mounts the gateway's key at /var/run/model-gateway-key/key)"
-# The base arm's prompts: the merge base's prompt files, which the driver writes over the daemon's
-# snapshot for each base run.
-base_sha=$(git -C "$root" merge-base origin/main HEAD 2>/dev/null) ||
-  refuse "git merge-base origin/main HEAD names no commit in $root, so the base arm has no base: a clone needs origin/main and the history down to its merge base with HEAD, which a shallow clone lacks (git fetch origin main, and git fetch --unshallow in a shallow clone)"
+# The base arm's prompts: the base's prompt files, which the driver writes over the daemon's
+# snapshot for each base run. HEAD's history holds base_rule, so the head arm's prompt carries the
+# rule the base's lacks.
+git -C "$root" merge-base --is-ancestor "$base_rule" HEAD 2>/dev/null ||
+  refuse "HEAD's history in $root does not hold $base_rule (#6532), the commit that added the merger's rule, so this checkout has no rule for the base arm to lack: a shallow clone lacks that history (git fetch --unshallow), and a checkout whose history lacks #6532 has no rule to prove"
+git -C "$root" cat-file -e "$base_sha^{commit}" 2>/dev/null ||
+  refuse "the base $base_sha, the parent of $base_rule, is not in $root, so the base arm has no base: a clone needs HEAD's history down to it, which a shallow clone lacks (git fetch --unshallow)"
 git -C "$root" cat-file -e "$base_sha:$prompts_dir/roles/merger.md" 2>/dev/null ||
   refuse "the base $base_sha holds no $prompts_dir/roles/merger.md, so the base arm has no merger prompt to run on"
-note "the base: $base_sha, git merge-base origin/main HEAD"
+note "the base: $base_sha, the parent of $base_rule (#6532), the first commit whose merger prompt carries the rule"
 prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merger-queued-conflict-prompts.XXXXXXXX")
 git -C "$root" archive "$base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
   tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
