@@ -981,7 +981,7 @@ It resolves the reasons for the change through independent results, not through 
    The change stays open if a carried check has no result, or its answer is unread or unknown.
    An invalidated sole pass, an unresolved conflict or a failing carried check also keeps the change open.
    Defects and requests keep their existing withdrawal requirements.
-   A production check's reason resolves only where a fresh read passes every `after_merge` and `default_branch` check that names no `ci_check`.
+   A production check's reason resolves only where a fresh read of the change's own generation passes every `after_merge` and `default_branch` check that names no `ci_check`.
    Where the read names no such check, only the merge of the change's own pull request ends the change.
 6. Once every carried reason resolves, Legion ends every task of the change and returns the issue to `verifying`.
    No fresh reviewer or architect acceptance step follows.
