@@ -406,7 +406,9 @@ func requireAskWriteSource(t *testing.T, output, ask, writer string, witness ask
 	if len(matches) != 1 {
 		t.Fatalf("ask %s's committed %s witness %+v matches %d source writes, want one:\n%s", ask, writer, witness, len(matches), output)
 	}
-	if committed := decisionStepLogTime(t, matches[0], "committed_at"); committed.Before(witness.At) {
+	// The log carries milliseconds and the witness microseconds, so a commit logged in the
+	// millisecond of its write compares at the log's precision.
+	if committed := decisionStepLogTime(t, matches[0], "committed_at"); committed.Before(witness.At.Truncate(time.Millisecond)) {
 		t.Errorf("ask %s's source claims commit at %s before its SQL write at %s", ask, committed, witness.At)
 	}
 	return matches[0]
@@ -454,7 +456,7 @@ func requireFirstAskTick(t *testing.T, output, ask string, opened, stating time.
 			t.Errorf("ask batch read count does not match its own membership: %s", line)
 		}
 		if slices.Contains(members, ask) {
-			if done.Before(opened) {
+			if done.Before(opened.Truncate(time.Millisecond)) {
 				t.Errorf("ask %s was read before its insert trigger: %s", ask, line)
 			}
 			if first.IsZero() || tick.Before(first) {
