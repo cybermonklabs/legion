@@ -16,13 +16,15 @@
  *
  * Most rows put their word shapes into as many copies of one place in one document, each copy
  * after a paragraph `Case <n>.`, and read the Markdown the server saves for each copy. The rows of a
- * selection across blocks put the words in over a selection of a document of two paragraphs. The
- * rows of a line break that does what Enter does also read who each character an editor draws is
- * by, which the Markdown never holds (authored-input-rules.e2e.ts), and most of them compare the
- * document with the one the same keys leave. The two-editor rows type `Zed`, Enter or Shift+Enter,
- * and `More` key by key, then delete `Bra` in the other editor and undo once in the typing editor.
- * They attach what each step leaves rather than assert it. Both read the document's blocks, as
- * the server saves them and as each editor draws them.
+ * selection across blocks put the words in, or compose `Zed`, over a selection of a document of two
+ * paragraphs; the composing ones also read where the editor's selection stands before and after,
+ * and who each character is by. The rows of a line break that does what Enter does also read who
+ * each character an editor draws is by, which the Markdown never holds
+ * (authored-input-rules.e2e.ts), and most of them compare the document with the one the same keys
+ * leave. The two-editor rows type `Zed`, Enter or Shift+Enter, and `More` key by key, then delete
+ * `Bra` in the other editor and undo once in the typing editor. They attach what each step leaves
+ * rather than assert it. Both read the document's blocks, as the server saves them and as each
+ * editor draws them.
  *
  * @stack real the words go into the live editor of a spec, and the Go server saves its Markdown
  */
@@ -740,6 +742,210 @@ test("words with a line break put in as one inserted text over the whole documen
     "Zed\\\nMore\n"
   );
 });
+
+/** Where the editor's selection stands: the text a caret can enter, its text nodes read as one
+ *  text, as `setEditorRange` in ./editor.ts reads them, and the page selection's anchor and head as
+ *  offsets into that text, or null for an end outside the editor. */
+interface SelectionBounds {
+  anchor: number | null;
+  head: number | null;
+  text: string;
+}
+
+function selectionBounds(editor: Locator): Promise<SelectionBounds> {
+  return editor.evaluate((root) => {
+    const nodes: Text[] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (node.parentElement?.isContentEditable === true) nodes.push(node as Text);
+    }
+    // An end inside a text node counts the characters before it there; an end at an element
+    // counts every text node that ends at or before it.
+    const offsetOf = (node: Node | null, offset: number): number | null => {
+      if (node === null || !root.contains(node)) return null;
+      const point = document.createRange();
+      point.setStart(node, offset);
+      let at = 0;
+      for (const text of nodes) {
+        if (text === node) return at + offset;
+        if (point.comparePoint(text, text.length) <= 0) at += text.length;
+      }
+      return at;
+    };
+    const selection = window.getSelection();
+    return {
+      anchor: offsetOf(selection?.anchorNode ?? null, selection?.anchorOffset ?? 0),
+      head: offsetOf(selection?.focusNode ?? null, selection?.focusOffset ?? 0),
+      text: nodes.map((text) => text.data).join(""),
+    };
+  });
+}
+
+/** A selection that runs across text blocks of a spec of the paragraphs `Alpha` and `Bravo`: how a
+ *  row makes it, its bounds in the editor's text `AlphaBravo` (`selectionBounds`), the one
+ *  paragraph `Zed` composed over it leaves, and who each character of that paragraph is by. */
+interface ComposedSelection {
+  authored: Run[];
+  name: string;
+  paragraph: string;
+  select: (page: Page) => Promise<void>;
+  selected: { anchor: number; head: number };
+}
+
+const COMPOSED_SELECTIONS: ComposedSelection[] = [
+  {
+    authored: [unmarked("Al"), typed("Zed"), unmarked("vo")],
+    name: "over a selection from Al|pha to Bra|vo",
+    paragraph: "AlZedvo",
+    select: (page) => selectTextIn(page, documentEditor(page), "phaBra"),
+    selected: { anchor: 2, head: 8 },
+  },
+  {
+    authored: [typed("Zed")],
+    name: "over the whole document",
+    paragraph: "Zed",
+    select: async (page) => {
+      await placeCaret(page, "after", "Alpha");
+      await page.keyboard.press("ControlOrMeta+a");
+    },
+    selected: { anchor: 0, head: 10 },
+  },
+];
+
+/** Starts recording each composition event the page's document receives, in order, with its
+ *  `data`, and answers a read of the record. A navigation drops the record. */
+async function recordCompositions(page: Page): Promise<() => Promise<[string, string][]>> {
+  const log = await page.evaluateHandle(() => {
+    const events: [string, string][] = [];
+    for (const type of ["compositionstart", "compositionupdate", "compositionend"]) {
+      document.addEventListener(
+        type,
+        (event) => events.push([type, event instanceof CompositionEvent ? event.data : ""]),
+        true
+      );
+    }
+    return events;
+  });
+  return () => log.jsonValue();
+}
+
+/**
+ * Opens a spec of the paragraphs `Alpha` and `Bravo`, makes `selection`, sets `Zed` as one native
+ * composition through `steps`, each a Chrome DevTools `Input.imeSetComposition`, commits it with
+ * one `Input.insertText`, and expects the editor to draw the one paragraph the selection leaves
+ * with `Zed` in its place, the caret right after `Zed`, every character of `Zed` the typist's and
+ * no other character anyone's, and the server to save that paragraph. The selection is read before
+ * the composition, and the page's composition events after it: the first a `compositionstart`,
+ * and the last a `compositionend` carrying `Zed`. Attaches every read.
+ */
+async function expectComposedOver(
+  page: Page,
+  selection: ComposedSelection,
+  steps: readonly string[]
+): Promise<void> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Alpha\n\nBravo\n",
+    title: "Zed composed over a selection",
+  });
+  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  const editor = documentEditor(page);
+  const caret = selection.paragraph.indexOf("Zed") + "Zed".length;
+  const before = await saved();
+  const sent: [string, string][] = [];
+  let selected: SelectionBounds | undefined;
+  let drawn: string[] = [];
+  let bounds: SelectionBounds | undefined;
+  let authored: Authorship = [];
+  let markdown = before;
+  let events: [string, string][] = [];
+  try {
+    expect(blocksOf(before), "the Markdown the server saves for the seed").toEqual([
+      "paragraph 0: Alpha",
+      "paragraph 0: Bravo",
+    ]);
+    await openSpec(page, issue.key, "Bravo");
+    await selection.select(page);
+    await expect
+      .poll(async () => {
+        selected = await selectionBounds(editor);
+        return selected;
+      }, "the selection the composition replaces")
+      .toEqual({ text: "AlphaBravo", ...selection.selected });
+    const compositions = await recordCompositions(page);
+    const cdp = await page.context().newCDPSession(page);
+    for (const step of steps) {
+      await compose(cdp, step);
+      sent.push(["Input.imeSetComposition", step]);
+    }
+    await cdp.send("Input.insertText", { text: "Zed" });
+    sent.push(["Input.insertText", "Zed"]);
+    await expect
+      .poll(async () => {
+        drawn = await drawnParagraphs(editor);
+        return drawn;
+      }, "the blocks the editor draws")
+      .toEqual([`paragraph 0: ${selection.paragraph}`]);
+    await expect
+      .poll(async () => {
+        bounds = await selectionBounds(editor);
+        return bounds;
+      }, "the caret after Zed")
+      .toEqual({ anchor: caret, head: caret, text: selection.paragraph });
+    await expect
+      .poll(async () => {
+        authored = await drawnAuthorship(page);
+        return authored;
+      }, "who each character is by")
+      .toEqual([selection.authored]);
+    await expect
+      .poll(async () => {
+        markdown = await saved();
+        return markdown;
+      }, "the Markdown the server saves")
+      .toBe(`${selection.paragraph}\n`);
+    expect(blocksOf(markdown)).toEqual([`paragraph 0: ${selection.paragraph}`]);
+    events = await compositions();
+    expect(sent, "the one composition the row drove").toEqual([
+      ...steps.map((step) => ["Input.imeSetComposition", step]),
+      ["Input.insertText", "Zed"],
+    ]);
+    expect(events[0]?.[0], "the page's first composition event").toBe("compositionstart");
+    expect(events.at(-1), "the page's last composition event").toEqual(["compositionend", "Zed"]);
+  } finally {
+    await test.info().attach("composition over a selection.json", {
+      body: JSON.stringify(
+        { authored, before, bounds, drawn, events, markdown, selected, sent, steps },
+        null,
+        2
+      ),
+      contentType: "application/json",
+    });
+  }
+}
+
+// A composition started over a selection that runs across text blocks replaces the selection, as
+// one inserted text does, whether the input method sets its text once or one character more at
+// each step: the blocks the selection ran across become one paragraph that holds `Zed` where the
+// selection was, with the caret after it. The text outside the selection stays as it was, under
+// no new authorship mark, and each composed character stands once, the typist's. A build that
+// puts `Zed` beside the selection, deletes outside it, repeats an update or leaves a composed
+// character without the typist's authorship mark fails these rows.
+for (const selection of COMPOSED_SELECTIONS) {
+  for (const [how, steps] of [
+    ["", ["Zed"]],
+    [" one character more at each step", compositionSteps("Zed")],
+  ] as const) {
+    // SLOW(>=2s): Opens a real spec, composes over a selection, and reads what the page draws and
+    // the server saves.
+    test(`Zed an input method composes${how} ${selection.name} leaves one paragraph ${selection.paragraph}, each composed character typed`, async ({
+      page,
+    }) => {
+      await expectComposedOver(page, selection, steps);
+    });
+  }
+}
 
 /** Puts `words` in with `put` at the end of `Alpha`, in a spec of the paragraphs `Alpha` and
  *  `Other`, types `Zed` and Enter there in another such spec, and expects each editor to draw the
