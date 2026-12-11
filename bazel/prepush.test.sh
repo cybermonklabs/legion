@@ -10,7 +10,10 @@
 # in the untagged case, and requires-docker too in the docker cases), builds the reader by linking
 # the real one, which Bazel supplies as data, and runs `test` by writing native BEP for the outcome
 # the fixture's case file names, refusing a test run without the quality configuration or of a
-# target that is no quality check or needs Docker.
+# target that is no quality check or needs Docker. The interruption cases signal only the
+# consumer's Python process, their parent, then wait for its cleanup to end the producer.
+# interrupted-fail first waits for the native follower to record the failed check (inotify).
+# Both the marker wait and the cleanup wait are bounded.
 #
 # The router: lint, a job no output gates (always_run), runs //checks:quality with a bazel-test step
 # whose env: and flags differ at each level; text-checks, selected by its output, runs
@@ -36,6 +39,12 @@
 #   Bazel's exit 1 with no failed check in complete passing build events is incomplete | read it as
 #     FAIL
 #   a FAIL with another group incomplete stays FAIL | let incomplete outrank FAIL
+#   a failure the native follower recorded in the running group stays FAIL, its record joined into
+#     the marker, when a signal reaches only the consumer's Python process before that group's
+#     verdict, and neither the run nor that group reads as PASS | join no group's records after an
+#     interruption
+#   a completed group's FAIL stays FAIL, with its line, when a later group is interrupted the same
+#     way | issue no verdict after an interruption
 #   a marked check step of a job CI runs on this answer (lint, always run, and text-checks, which
 #     its output selects) makes the verdict incomplete, with its line; a step without the mark and
 #     a marked step of a job CI does not run print nothing | print every plain step of an
@@ -117,15 +126,18 @@ chmod +x "$work/bin/git"
 # the cases read. It reads its outcome from the committed case file of the worktree it runs in.
 cat > "$work/bazel" <<'PY'
 #!/usr/bin/env python3
+import ctypes
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import signal
 import subprocess
 import sys
+import time
 import uuid
 
 args = sys.argv[1:]
@@ -154,6 +166,53 @@ WATCHED = ("PATH", "TMPDIR", "BASE", "HEAD", "NO_BASE_REASON", "CI_COMPARISON_KI
 
 def flag(name):
     return next((word.split("=", 1)[1] for word in flags if word.startswith(name + "=")), None)
+
+
+def await_record(marker, seconds):
+    """The labels of the whole records in marker, the native follower's failure marker, once it
+    holds one: an inotify watch on its directory wakes this wait at each write there, for at most
+    seconds. None when no record came."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    if watch < 0:
+        raise OSError(ctypes.get_errno(), "inotify_init1")
+    try:
+        # IN_MODIFY, IN_CLOSE_WRITE, IN_MOVED_TO and IN_CREATE: the follower creates its marker and
+        # appends each record to it. The watch exists before the first look, so no write is missed.
+        if libc.inotify_add_watch(watch, os.fsencode(marker.parent), 0x2 | 0x8 | 0x80 | 0x100) < 0:
+            raise OSError(ctypes.get_errno(), "inotify_add_watch")
+        deadline = time.monotonic() + seconds
+        while True:
+            whole = marker.read_bytes().split(b"\n")[:-1] if marker.is_file() else []
+            if whole:
+                return [json.loads(line)["label"] for line in whole]
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([watch], [], [], left)[0]:
+                return None
+            os.read(watch, 65536)
+    finally:
+        os.close(watch)
+
+
+def interrupt(marker=None):
+    """A cancellation that reaches only the consumer's Python process, this process's parent: once
+    the native follower has recorded a failed check in marker, where one is given, signal that
+    process alone, then wait for its cleanup to end this one. Each wait is bounded, and
+    PROBE_INTERRUPT records what each saw."""
+    report = Path(os.environ["PROBE_INTERRUPT"])
+    if marker is not None:
+        labels = await_record(marker, 10)
+        if labels is None:
+            report.write_text("no native failure record within 10 seconds\n")
+            sys.exit(1)
+        report.write_text(f"recorded {' '.join(labels)}\n")
+    # The cleanup's SIGTERM stays pending from here until sigtimedwait takes it.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    os.kill(os.getppid(), signal.SIGTERM)
+    ended = signal.sigtimedwait({signal.SIGTERM}, 10)
+    with report.open("a") as output:
+        output.write("ended by the cleanup\n" if ended else "no cleanup within 10 seconds\n")
+    sys.exit(0 if ended else 1)
 
 
 targets = flag("--target_pattern_file") if command == "test" else None
@@ -262,9 +321,15 @@ if mode == "interrupted-evidence" and later:
     signal.pause()
 if mode == "fail-then-incomplete" and later:
     sys.exit(1)
+if mode == "fail-then-interrupted" and later:
+    interrupt()
 for name in ("--profile", "--execution_log_compact_file"):
     Path(flag(name)).write_text("native fixture evidence\n")
-failed = first and mode in ("failed-check", "fail-then-incomplete", "docker-fail")
+# The target that fails, where one does: //checks:quality, the first group's, or //later:quality
+# where the interruption follows its failure.
+failing = ("//checks:quality" if mode in ("failed-check", "fail-then-incomplete", "docker-fail", "fail-then-interrupted")
+           else "//later:quality" if mode == "interrupted-fail" else None)
+failed = failing in requested
 bep = Path(flag("--build_event_json_file"))
 log = bep.parent / "test.log"
 log.write_text("fixture test log\n")
@@ -277,7 +342,7 @@ with bep.open("a") as output:
     for label in requested:
         target = {"label": label, "configuration": {"id": "native-config"}}
         result = dict(target, run=1, shard=1, attempt=1)
-        verdict = "FAILED" if failed and label == "//checks:quality" else "PASSED"
+        verdict = "FAILED" if label == failing else "PASSED"
         event({"id": {"targetConfigured": {"label": label}}, "children": [{"targetCompleted": target}],
                "configured": {"targetKind": "fixture_check_test rule", "testSize": "MEDIUM"}})
         event({"id": {"targetCompleted": target}, "children": [{"testResult": result}, {"testSummary": target}],
@@ -285,6 +350,8 @@ with bep.open("a") as output:
         event({"id": {"testResult": result}, "testResult": {"status": verdict,
                "executionInfo": {"exitCode": 1 if verdict == "FAILED" else 0},
                "testActionOutput": [{"name": "test.log", "uri": log.as_uri()}]}})
+        if mode == "interrupted-fail" and verdict == "FAILED":
+            interrupt(bep.parent / "native-failures")
         event({"id": {"testSummary": target}, "testSummary": {"overallStatus": verdict, "totalRunCount": 1,
                "runCount": 1, "attemptCount": 1, "shardCount": 1}})
     event({"id": {"buildFinished": {}}, "finished": {"exitCode": {"code": 3 if failed else 0,
@@ -901,5 +968,29 @@ check 'interrupted-evidence: completed group 1 and partial group 2 are both reta
     -a -s "$evidence/groups/2/requested.txt" -a -s "$evidence/groups/2/argv" -a -s "$evidence/groups/2/profile.json.gz")"
 check 'interrupted-evidence: its evidence path is printed once' \
   "$(is "$(grep -c '^prepush: native evidence:' "$root/stderr")" 1)"
+
+echo "case: interrupted-fail: a failure the native follower recorded in the running group stays FAIL when a signal reaches only the consumer's Python process"
+repo interrupted-fail
+run_case tip "PROBE_INTERRUPT=$root/interrupt"
+check 'interrupted-fail: the stand-in signalled once the follower had recorded its failed check, and the cleanup ended it' \
+  "$(is "$(cat "$root/interrupt" 2>/dev/null)" "$(printf 'recorded //later:quality\nended by the cleanup')")"
+check 'interrupted-fail: exits 1 with its FAIL line, after the interruption' \
+  "$(is "$status/$(contains "$out" '^prepush: FAIL$')/$(contains "$out" '^prepush: INCOMPLETE: interrupted;')" 1/true/true)"
+check 'interrupted-fail: neither the run nor the interrupted group or its target reads as PASS' \
+  "$(is "$(contains "$out" '^prepush: PASS$')/$(contains "$out" '^prepush: group 2: PASS$')/$(contains "$out" '^prepush: //later:quality: PASS')" false/false/false)"
+check "interrupted-fail: the failed target's native record is in PREPUSH_FAILURE_MARKER and in its group's kept evidence" \
+  "$(is "$(marker_label) $(jq -r .label "$evidence/groups/2/native-failures" 2>/dev/null)" '//later:quality //later:quality')"
+check 'interrupted-fail: the real native reader retains FAIL with incomplete later evidence' \
+  "$(is "$("$native_reader" verdict --command test --requested "$evidence/groups/2/requested.txt" \
+    "$evidence/groups/2/bep.json" | jq -c '[.outcome, .complete]')" '["FAIL",false]')"
+
+echo "case: fail-then-interrupted: a completed group's FAIL stays FAIL when a signal reaches only the consumer's Python process in a later group"
+repo fail-then-interrupted
+run_case tip "PROBE_INTERRUPT=$root/interrupt"
+check 'fail-then-interrupted: the stand-in of group 2 signalled, and the cleanup ended it' \
+  "$(is "$(cat "$root/interrupt" 2>/dev/null)" 'ended by the cleanup')"
+check 'fail-then-interrupted: exits 1 with its FAIL line after the interruption, group 1 FAIL, and no PASS' \
+  "$(is "$status/$(contains "$out" '^prepush: FAIL$')/$(contains "$out" '^prepush: group 1: FAIL$')/$(contains "$out" '^prepush: INCOMPLETE: interrupted;')/$(contains "$out" '^prepush: PASS$')" 1/true/true/true/false)"
+check "fail-then-interrupted: the failed target's native record is in PREPUSH_FAILURE_MARKER" "$(is "$(marker_label)" //checks:quality)"
 
 summary 'bazel/prepush.sh'

@@ -865,13 +865,16 @@ finally:
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, signal.SIG_IGN)
     end_children()
-    if not interrupted:
-        try:
-            aggregate()
+    # Join stopped followers' records too: interruption before execute() aggregates must not erase
+    # a confirmed failure. Keep aggregation-complete absent on interruption so cleanup retains
+    # recovery files even when retain could not be written.
+    try:
+        aggregate()
+        if not interrupted:
             (scratch / "aggregation-complete").touch()
-        except OSError as error:
-            keep_scratch()
-            missing(f"native failure aggregation failed: {error}")
+    except OSError as error:
+        keep_scratch()
+        missing(f"native failure aggregation failed: {error}")
     try:
         evidence.mkdir(parents=True, exist_ok=True)
         preserve_selection()
@@ -882,7 +885,8 @@ finally:
         keep_scratch()
         missing(f"native evidence could not be retained: {error}; left {scratch}")
     say(f"native evidence: {evidence}")
-if not interrupted:
+# An interruption issues no verdict of its own, but a failure confirmed before it is still FAIL.
+if failed or not interrupted:
     say("FAIL" if failed else "INCOMPLETE" if incomplete else "PASS")
 sys.exit(1 if failed else 3 if incomplete or interrupted else 0)
 PY
@@ -895,9 +899,16 @@ case "$status" in
   *)
     echo "prepush: INCOMPLETE: consumer process ended with status $status"
     status=3
-    for native_marker in "$scratch"/groups/*/native-failures; do
-      [ ! -s "$native_marker" ] || status=1
-    done
     ;;
 esac
+# Only this run's owned group markers may promote an incomplete consumer exit to FAIL, including
+# when aggregation could not read or join their records.
+if [ "$status" -eq 3 ]; then
+  for native_marker in "$scratch"/groups/*/native-failures; do
+    if [ -s "$native_marker" ]; then
+      echo "prepush: FAIL: $native_marker holds a native failure record"
+      status=1
+    fi
+  done
+fi
 exit "$status"
