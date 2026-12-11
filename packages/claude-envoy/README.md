@@ -80,10 +80,12 @@ message from Dispatch's Agents page as that person's own turn.
   The pane writes a take after the bridge reports that Claude Code took the step.
   After a restart, the pane writes a restored Send's take once Claude Code's transcript holds that
   attempt's own row, or a row under its message's id while Dispatch's thread holds that one attempt.
+  A Send whose line a guarded bridge held back gets its take once such a row and thread prove it written.
   Message cards count after the mod confirms its row or taken prompt, or the pane confirms its step.
   A BTW counts only after its side answer is posted, not after a failed question's error reply.
   A command counts after its final reply is posted, never at a still-running notice.
-  An attempt a Stop withdrew gets no take, since no answer posts on it.
+  An attempt a Stop withdrew gets no take from an answer, since none posts on it,
+  while a terminal row the session recorded before the Stop keeps its take.
   A restart's recovery of a command's reply, and a relay that closes before the command ran,
   post the recovered answer and record the take its live final reply would,
   so Codex's refusal and an interrupted command count once their reply posts,
