@@ -800,7 +800,7 @@ var indexPasses = map[string]string{
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
 	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
-	"docs/block_index.go#indexStoredVersion":        "the facts the version's index pass stated, for the tick's pass over an owed document and the decisions step's restore, and the event that recorded the version",
+	"docs/block_index.go#indexStoredVersion":        "the facts the version's index pass stated, for the tick's pass over an owed document and the decisions step's restore, the version's cause and the publication event its transaction appends",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
 	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",
@@ -814,7 +814,6 @@ var indexPasses = map[string]string{
 	// The seed's deliveries: the delivered_to of each session an event about a comment or a
 	// message reached, drawn from the plan with the event the batch appends.
 	"cmd/dispatch-seed/write_deliveries.go#writeDeliveries": "the seed's own plan",
-	"docs/block_index.go#stampVersionEvent":                 "the event that recorded the version",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of
 	// its own kind and nothing else: a row's own content - its time, its author, the
 	// document it is in, its own source_seq - is what it writes into the store, and the
@@ -927,9 +926,10 @@ var indexPasses = map[string]string{
 	// retracts the pointer tuples at each block the render drops (retractGonePointers), which it
 	// reads off the store: the store's own relations, which no projection holds, retracted because
 	// the render no longer holds their block, so it mends neither side from the other.
-	"refs/blocks.go#Queue":                  "the version's render, each decision's stored decided_by, the copied_from each block the render drops states, where another release indexed the document since the store stated it, what the store still asserts against that render, and the pointer tuples the store holds at each block the render drops",
+	"refs/blocks.go#Queue":                  "the version's render, each decision's stored decided_by, the copied_from each block the render drops states, where another release indexed the document since the store stated it, what the store still asserts against that render, the pointer tuples the store holds at each block the render drops, and a late pass's publication positions",
 	"refs/block_nodes.go#queueBlockParents": "the version's render",
-	"refs/block_nodes.go#queueBlockRefs":    "the version's render, and each decision's stored decided_by",
+	"refs/block_nodes.go#queueBlockRefs":    "the version's render, each decision's stored decided_by, the document's published positions for target moves, and each found named row's authoritative tuple publication",
+	"refs/block_nodes.go#queueCopied":       "the authoritative tuple publication each found named row copied",
 	// The move of each surviving block_refs row whose pair the version's render hangs on another
 	// node now - a block retyped between an ask and a decision keeps its id and its tie, which
 	// hangs on the ask's node or on the block's own - to that node, beside its tuple's move

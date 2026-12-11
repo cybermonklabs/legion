@@ -65,6 +65,7 @@ go_test(
     timeout = "long",  # keep
     srcs = [
         "backfill_address_bound_test.go",
+        "backfill_ask_event_reads_plan_test.go",
         "backfill_backoff_test.go",
         "backfill_block_identities_test.go",
         "backfill_block_rows_materialized_test.go",
@@ -82,6 +83,7 @@ go_test(
         "backfill_preventions_test.go",
         "backfill_projects_test.go",
         "backfill_published_test.go",
+        "backfill_references_published_test.go",
         "backfill_roles_test.go",
         "backfill_runs_test.go",
         "backfill_sessions_test.go",

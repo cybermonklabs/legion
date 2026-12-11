@@ -237,16 +237,20 @@ func Counting(write Uncaused, appended *int64) Uncaused {
 }
 
 // UncausedTuple is one fact an Uncaused write holds for its cause. LegacyFromCause marks a fact
-// whose projection row takes the cause's own id as its source_seq: a block_refs row the block
-// index inserts outside a first indexing is written with none, and refs.QueueStamp or docs'
-// stampVersionEvent fills it with that event in the same transaction, so the tuple's
-// legacy_source_seq is that event's id, which the writer cannot read back once the tuple is
-// appended. A session's or a role's mention is marked so too (refs' stateMention,
-// CommentMentionFacts), which graph_edges dates by that id as a mention of a person is dated
-// (QueueCaused). A fact no row dates that way keeps the legacy_source_seq its writer gave it.
+// whose projection row takes the cause's own id as its source_seq in the same transaction: a
+// block_refs row a request's block index inserts outside a first indexing is written with none,
+// and refs.QueueStamp fills it with that event, so the tuple's legacy_source_seq is that event's
+// id, which the writer cannot read back once the tuple is appended. A session's or a role's
+// mention is marked so too (refs' stateMention, CommentMentionFacts), which graph_edges dates by
+// that id as a mention of a person is dated (QueueCaused). A fact no row dates that way keeps the
+// legacy_source_seq its writer gave it, as a late index's mention does: it carries the late
+// index's own publication event as its LegacySourceSeq, apart from the version's cause.
+// KeepsCause marks a fact that keeps its own Tuple.SourceEvent rather than the cause's: a late
+// index's reassertion of an unpublished tuple at that tuple's original cause.
 type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
+	KeepsCause      bool
 }
 
 // A Cause is the event a write's facts are stated under, as QueueCaused states them, held once
@@ -419,15 +423,16 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 // nothing else about the node moved.
 //
 // Each tuple is stated under event as the append binds it (Cause.State), dated where it is marked
-// LegacyFromCause, read from write where it stands when the write phase sends the statements,
-// rather than copied here: a version's block index holds a tuple a block. The writer does not
-// change write after this call, and a tuple that cannot be encoded fails Send rather than this
-// call, which answers nothing (QueueWrite). The facts that name a person (Uncaused.People) go to
-// QueueToPerson under the same event, after the append, each dated by it, as a session's or a
-// role's mention marked LegacyFromCause is: every one of them is the mention of a person a text
-// names (refs' stateMention), and graph_edges answers a mention's legacy_source_seq as its
-// source_seq, so a ?since= read of References whose window holds the event lists it. Under NoEvent
-// it takes none, as no fact of Tuples does.
+// LegacyFromCause, but for one marked KeepsCause, which keeps its own SourceEvent. It is read from
+// write where it stands when the write phase sends the statements, rather than copied here: a
+// version's block index holds a tuple a block. The writer does not change write after this call,
+// and a tuple that cannot be encoded fails Send rather than this call, which answers nothing
+// (QueueWrite). The facts that name a person (Uncaused.People) go to QueueToPerson under the same
+// event, after the append, each dated by it, as a session's or a role's mention marked
+// LegacyFromCause is: every one of them is the mention of a person a text names (refs'
+// stateMention), and graph_edges answers a mention's legacy_source_seq as its source_seq, so a
+// ?since= read of References whose window holds the event lists it. Under NoEvent it takes none,
+// as no fact of Tuples does.
 //
 // A held tuple that states a node's state or visibility at a value that attribute does not take
 // is refused (checkHeldValues) as the write is queued, and so is a held tuple of ToPerson's three
@@ -463,7 +468,11 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	cause := CauseOf(event)
 	stated := func(index int) Tuple {
 		held := write.Tuples[index]
-		return cause.State(held.Tuple, held.LegacyFromCause)
+		tuple := cause.State(held.Tuple, held.LegacyFromCause)
+		if held.KeepsCause {
+			tuple.SourceEvent = held.SourceEvent
+		}
+		return tuple
 	}
 	var tuples []Tuple
 	if heldTuplesRead(write.Tuples) {
