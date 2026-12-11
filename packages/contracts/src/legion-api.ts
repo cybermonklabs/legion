@@ -4061,6 +4061,9 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "live.setAt",
     "live.reason",
   ],
+  // No plugin code reads the plan-register answer: the tool hands it to its agent whole.
+  // Its tasks' `id` is named too: the census reads the handoff client's issue-record `task.id` here.
+  LegionPlanRegisterResponse: ["plan.tasks[].id"],
   LegionProjectResumeResponse: [
     "pause.by|0.kind",
     "pause.by|1.kind",
