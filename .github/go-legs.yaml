@@ -336,6 +336,7 @@ packages/envoy:
       - clock
       - clock/clocktest
       - internal/shapetest
+      - internal/sockettest
       - testparallel
       - testpool
       - testexec

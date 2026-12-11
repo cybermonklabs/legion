@@ -16,13 +16,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 
-func ghBudgetRig(t *testing.T, limit int) (*ghBudget, *time.Time, *bytes.Buffer) {
+func ghBudgetRig(t *testing.T, limit int) (*ghBudget, *clocktest.Fake, *bytes.Buffer) {
 	t.Helper()
 	var stderr bytes.Buffer
 	budget, err := newGhBudget(map[string]string{
@@ -32,9 +33,9 @@ func ghBudgetRig(t *testing.T, limit int) (*ghBudget, *time.Time, *bytes.Buffer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Date(2026, 1, 2, 12, 59, 59, 0, time.UTC)
-	budget.now = func() time.Time { return now }
-	return budget, &now, &stderr
+	now := clocktest.New(time.Date(2026, 1, 2, 12, 59, 59, 0, time.UTC))
+	budget.now = now.Now
+	return budget, now, &stderr
 }
 
 func ghBudgetStored(t *testing.T, budget *ghBudget) ghBudgetState {
@@ -58,7 +59,7 @@ func TestTheSessionBudgetRollsAtTheUTCClockHour(t *testing.T) {
 	t.Parallel()
 	budget, now, _ := ghBudgetRig(t, 1)
 	// The wall clock's location must not move the UTC hour boundary.
-	*now = now.In(time.FixedZone("offset", 90*60))
+	now.Set(now.Now().In(time.FixedZone("offset", 90*60)))
 	request := httptest.NewRequest(http.MethodPost, "https://api.github.com/repos/acme/widgets/issues", nil)
 	first, err := budget.reserve(request)
 	if err != nil || first == nil {
@@ -68,8 +69,8 @@ func TestTheSessionBudgetRollsAtTheUTCClockHour(t *testing.T) {
 	if _, err := budget.reserve(request); err == nil {
 		t.Fatal("spent hour admitted another write")
 	}
-	oldHour := now.UTC().Truncate(time.Hour)
-	*now = now.Add(time.Second)
+	oldHour := now.Now().UTC().Truncate(time.Hour)
+	now.Advance(time.Second)
 	second, err := budget.reserve(request)
 	if err != nil || second == nil {
 		t.Fatalf("new UTC hour refused: %v", err)
@@ -92,7 +93,7 @@ func TestAnOldHoursRefundNeverDecrementsTheNewHour(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			*now = now.Add(time.Second)
+			now.Advance(time.Second)
 			current, err := budget.reserve(request)
 			if err != nil {
 				t.Fatal(err)
@@ -100,7 +101,7 @@ func TestAnOldHoursRefundNeverDecrementsTheNewHour(t *testing.T) {
 			current.finish(http.StatusOK)
 			old.finish(status)
 			state := ghBudgetStored(t, budget)
-			if state.Count != 1 || !state.Hour.Equal(now.UTC().Truncate(time.Hour)) {
+			if state.Count != 1 || !state.Hour.Equal(now.Now().UTC().Truncate(time.Hour)) {
 				t.Errorf("late status %d changed new hour to %+v", status, state)
 			}
 			if _, err := budget.reserve(request); err == nil {
@@ -133,7 +134,7 @@ func TestABudgetWriteClearsOnlySessionFilesUntouchedFor24Hours(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		at := now.Add(-age)
+		at := now.Now().Add(-age)
 		if err := os.Chtimes(path, at, at); err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +143,7 @@ func TestABudgetWriteClearsOnlySessionFilesUntouchedFor24Hours(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("untouched"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	old := now.Add(-25 * time.Hour)
+	old := now.Now().Add(-25 * time.Hour)
 	if err := os.Chtimes(outside, old, old); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +228,7 @@ func TestABudgetWithInterruptedOrUnreadableStateNeverInventsAllowance(t *testing
 				t.Fatal(err)
 			}
 			// A fresh process sees the same persisted state, not an in-memory allowance.
-			reopened := &ghBudget{dir: budget.dir, session: budget.session, uid: budget.uid, limit: budget.limit, now: func() time.Time { return *now }}
+			reopened := &ghBudget{dir: budget.dir, session: budget.session, uid: budget.uid, limit: budget.limit, now: now.Now}
 			if reservation, err := reopened.reserve(request); err == nil || reservation != nil {
 				t.Errorf("%s admitted a request: reservation %v, err %v", kind, reservation, err)
 			}
@@ -278,7 +279,7 @@ func TestAMalformedBudgetNamesItsFileAndRecoversWithoutFreeAllowance(t *testing.
 		t.Fatalf("state refusal changed malformed state: %q, %v", data, err)
 	}
 	// Follow the diagnostic with all session requests stopped until the next UTC hour.
-	*now = now.UTC().Truncate(time.Hour).Add(time.Hour)
+	now.Set(now.Now().UTC().Truncate(time.Hour).Add(time.Hour))
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || !ghPrivate(info, budget.uid) {
 		t.Fatalf("recovery requires an owned private regular file: %v", err)
@@ -289,7 +290,7 @@ func TestAMalformedBudgetNamesItsFileAndRecoversWithoutFreeAllowance(t *testing.
 	if reservation, err := budget.reserve(request); err != nil || reservation == nil {
 		t.Fatalf("documented recovery did not resume reservations: %v", err)
 	}
-	if state := ghBudgetStored(t, budget); state.Count != 1 || !state.Hour.Equal(*now) {
+	if state := ghBudgetStored(t, budget); state.Count != 1 || !state.Hour.Equal(now.Now()) {
 		t.Errorf("recovery did not charge the new hour: %+v", state)
 	}
 	if _, err := budget.reserve(request); err == nil || errors.Is(err, errGhBudgetState) {
@@ -426,7 +427,7 @@ func TestTheBudgetRefusalIsReportedOnceAndExemptRequestsNeverCreateState(t *test
 		response := httptest.NewRecorder()
 		ghBudgetResponse(response, err)
 		if response.Code != http.StatusTooManyRequests || response.Header().Get("X-RateLimit-Remaining") != "0" ||
-			response.Header().Get("X-RateLimit-Reset") != strconv.FormatInt(now.UTC().Truncate(time.Hour).Add(time.Hour).Unix(), 10) ||
+			response.Header().Get("X-RateLimit-Reset") != strconv.FormatInt(now.Now().UTC().Truncate(time.Hour).Add(time.Hour).Unix(), 10) ||
 			response.Header().Get("X-RateLimit-Resource") != "legion-session" || response.Header().Get("Retry-After") != "" {
 			t.Errorf("budget refusal = %d, %v", response.Code, response.Header())
 		}
@@ -565,7 +566,7 @@ func TestRealGhRevalidatesWithoutChargeInTheNextBudgetHour(t *testing.T) {
 	if state := ghBudgetStored(t, budget); state.Count != 3 {
 		t.Fatalf("spent window has %+v", state)
 	}
-	*now = now.Add(time.Second)
+	now.Advance(time.Second)
 	proxy.relayReplies("api.github.com", http.MethodGet, uri, ghRelayReply{Status: http.StatusNotModified})
 	cmd := exec.CommandContext(testwait.Context(t), candidates[0], "api", strings.TrimPrefix(uri, "/"))
 	cmd.Env = child
@@ -576,7 +577,7 @@ func TestRealGhRevalidatesWithoutChargeInTheNextBudgetHour(t *testing.T) {
 	if len(requests) != 1 || requests[0].headers.Get("If-None-Match") != ghRelayETag {
 		t.Errorf("new-hour call did not revalidate: %+v", requests)
 	}
-	if state := ghBudgetStored(t, budget); state.Count != 0 || !state.Hour.Equal(now.UTC().Truncate(time.Hour)) {
+	if state := ghBudgetStored(t, budget); state.Count != 0 || !state.Hour.Equal(now.Now().UTC().Truncate(time.Hour)) {
 		t.Errorf("new-hour 304 charged the session: %+v", state)
 	}
 	ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 3, 1, 1)
