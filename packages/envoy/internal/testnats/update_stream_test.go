@@ -4,10 +4,13 @@ package testnats
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -414,4 +417,149 @@ func TestAReadBackOverALinkSlowerThanTheFirstReadWaitFindsTheUpdate(t *testing.T
 	if recorder.message != "" || got == nil || got.Config.MaxAge != time.Hour {
 		t.Fatalf("an update whose answer was lost, read back over a 1.2s link, failed with %q and returned %+v, want it found with age 1h0m0s", recorder.message, got)
 	}
+}
+
+// storedStream answers every read of a stream with stored, the configuration the stream holds,
+// whatever became of an update sent beside it: no update sent to a fake that embeds it reaches what
+// it reads, so each read shows only what the stream held before the update. Every other request
+// goes to the JetStreamContext it embeds, which these rows leave nil, so a request they do not
+// expect panics in the row rather than reaching a server.
+type storedStream struct {
+	natsgo.JetStreamContext
+	stored natsgo.StreamConfig
+}
+
+func (s storedStream) StreamInfo(string, ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
+	return &natsgo.StreamInfo{Config: s.stored}, nil
+}
+
+// heldUpdate is storedStream with each update held until the row closes release: it counts the
+// update, waits for release, sets answered, and answers with the configuration it was sent, as
+// nats-server answers an update it applied with the stream's new configuration. answered is set
+// before the answer returns, so an UpdateStream that returned while answered was false returned
+// before its update was answered.
+type heldUpdate struct {
+	storedStream
+	release  chan struct{}
+	sends    atomic.Int32
+	answered atomic.Bool
+}
+
+func (h *heldUpdate) UpdateStream(cfg *natsgo.StreamConfig, _ ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
+	h.sends.Add(1)
+	<-h.release
+	h.answered.Store(true)
+	return &natsgo.StreamInfo{Config: *cfg}, nil
+}
+
+// An update that changes only the server's own metadata, a key under "_nats.", cannot be read
+// back: settingsNotHeld leaves those keys out (serverMetadata), so when the stream already holds
+// every other setting of the update, a read taken before the update reaches the server already
+// holds every setting it compares. Only the update's own answer shows that the update reached the
+// server, so UpdateStream returns that answer or fails the test, and no read ends its wait. The
+// stream holds the metadata nats-server v2.15.1 writes on a stream it creates (its version, its
+// API level, JSApiLevel 5, and the level the stream requires), and the update adds one key under
+// "_nats." and changes nothing else.
+//
+// Each row runs in a testing/synctest bubble (testwait.Bubble) on fakes of js that do no network
+// I/O, and holds no span and retries nothing: it reads what UpdateStream did after synctest.Wait.
+// An UpdateStream that never returns fails the row at the shared wait's give-up on the bubble's
+// clock, which runs ahead of the real one while every goroutine of the bubble waits.
+func TestAReadDoesNotEndAnUpdateOfOnlyTheServersOwnMetadataBeforeItIsAnswered(t *testing.T) {
+	t.Parallel()
+	const stream, key, value = "SERVERMETADATA", "_nats.envoy.test", "set"
+	stored := natsgo.StreamConfig{
+		Name:     stream,
+		Subjects: []string{"servermetadata.>"},
+		Metadata: map[string]string{"_nats.ver": "2.15.1", "_nats.level": "5", "_nats.req.level": "0"},
+	}
+	config := stored
+	config.Metadata = maps.Clone(stored.Metadata)
+	config.Metadata[key] = value
+
+	// The update is held unanswered until the row releases it, and every read of the stream holds
+	// config but for the key, which settingsNotHeld leaves out. While the update is held, the row
+	// reads two absences: UpdateStream has not returned, and it has sent the update once and no
+	// more. It proves them with synctest.Wait, not a span: synctest.Wait returns once every other
+	// goroutine of the bubble is durably blocked, the held send on its release and UpdateStream,
+	// unless it returned, on a timer or a channel of its own. The bubble's clock stands still until
+	// the row blocks, so by then UpdateStream has done everything it does before its first timer
+	// fires, and its first read of the stream, which already holds every setting it compares, is
+	// part of that. Once released, the update's answer, which holds the key no read holds, is what
+	// UpdateStream returns. The row releases the update and joins UpdateStream however it ends, so
+	// a row that fails leaves no goroutine of the bubble blocked.
+	t.Run("an update held unanswered", func(t *testing.T) {
+		t.Parallel()
+		testwait.Bubble(t, func(t testing.TB) {
+			held := &heldUpdate{storedStream: storedStream{stored: stored}, release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(held.release) })
+			recorder := &fatalRecorder{TB: t}
+			var info *natsgo.StreamInfo
+			var answeredAtReturn bool
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				info = UpdateStream(recorder, held, config)
+				answeredAtReturn = held.answered.Load()
+			}()
+			defer func() {
+				release()
+				<-returned
+			}()
+			synctest.Wait()
+			select {
+			case <-returned:
+				t.Fatalf("UpdateStream of stream %s returned while its update was held unanswered, failing with %q and returning %+v; want it to wait for the update's answer, since a read holds every setting it compares before the update lands", stream, recorder.message, info)
+			default:
+			}
+			if sends := held.sends.Load(); sends != 1 {
+				t.Fatalf("UpdateStream sent %d updates of stream %s while the first was held unanswered, want one", sends, stream)
+			}
+			release()
+			testwait.Receive(t, "UpdateStream of stream "+stream+" to return once its update is answered", returned)
+			if recorder.message != "" {
+				t.Fatalf("UpdateStream of stream %s failed with %q once its update was answered, want the answer returned", stream, recorder.message)
+			}
+			if !answeredAtReturn {
+				t.Fatalf("UpdateStream of stream %s returned before its released update was answered", stream)
+			}
+			if info == nil || info.Config.Metadata[key] != value {
+				t.Fatalf("UpdateStream of stream %s returned %+v once its update was answered, want the update's answer, whose metadata holds %s=%s", stream, info, key, value)
+			}
+		})
+	})
+
+	// The update's call draws nats.go's timeout (droppedUpdates), as an update whose answer was
+	// lost does, and the stream already holds config but for the key, as in the row above. A call
+	// that drew any error but the leader-unknown 503 (leaderUnknown) leaves open whether the update
+	// still reaches the server later: nats.go sends a request held in its reconnect buffer once the
+	// connection is back. No read of the stream can show that it did, since the stream held config
+	// before it. So UpdateStream fails the test, naming the stream and the error, and returns
+	// nothing. It does not send the update again: an update replaces the whole configuration, so a
+	// second send could write over a change the code under test made after the first landed. The
+	// row proves that absence with synctest.Wait, not a span: once the row has joined UpdateStream,
+	// synctest.Wait returns only when every other goroutine of the bubble has ended or is durably
+	// blocked, so a second send UpdateStream started has been counted by then.
+	t.Run("an update whose call timed out", func(t *testing.T) {
+		t.Parallel()
+		testwait.Bubble(t, func(t testing.TB) {
+			dropped := &droppedUpdates{JetStreamContext: storedStream{stored: stored}}
+			recorder := &fatalRecorder{TB: t}
+			var info *natsgo.StreamInfo
+			testwait.Returns(t, "UpdateStream of stream "+stream+" to end on its update's timeout", func() {
+				info = UpdateStream(recorder, dropped, config)
+			})
+			for _, want := range []string{"stream " + stream, natsgo.ErrTimeout.Error()} {
+				if !strings.Contains(recorder.message, want) || info != nil {
+					t.Fatalf("UpdateStream of stream %s, whose update drew %q, failed with %q and returned %+v; want it to fail naming %q and return nothing", stream, natsgo.ErrTimeout, recorder.message, info, want)
+				}
+			}
+			// sends is a plain int the send's goroutine writes: the row reads it only after
+			// UpdateStream failed naming the send's error, which the send returned after that write.
+			synctest.Wait()
+			if dropped.sends != 1 {
+				t.Fatalf("UpdateStream sent %d updates of stream %s after the first drew %q, want one", dropped.sends, stream, natsgo.ErrTimeout)
+			}
+		})
+	})
 }
