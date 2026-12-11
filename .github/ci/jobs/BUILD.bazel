@@ -760,7 +760,6 @@ job_steps_test(
     name = "envoy-e2e-local_steps",
     data = [
         ":action_ci_ok_report",
-        ":action_ci_unit_result",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-envoy-e2e-local.yaml",
         "//:bun_install_inputs",
