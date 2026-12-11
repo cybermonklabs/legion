@@ -2,6 +2,8 @@
 
 package reads_test
 
+//ci:reads packages/envoy/internal/intake/github/testdata/actions/repairc-* TestTheProcessorKeepsRepairC proctest.GitHubCapture serves the captured Actions probe answers of the held suite
+
 import (
 	"context"
 	"encoding/json"
@@ -126,7 +128,7 @@ func obsoleteSuccessorsKeepTheFullStopCadence(t *testing.T) {
 	if got := h.verifyRequestWrites(writes); got != 5 {
 		t.Fatalf("verify request puts = %d, want one for each of five episodes", got)
 	}
-	h.assertRunningSuiteReads(5, 5)
+	h.assertRunningSuiteReads(5, 5, 5)
 }
 
 func retirementIsPerPullRequestNotPerSHA(t *testing.T) {
@@ -159,7 +161,7 @@ func retirementIsPerPullRequestNotPerSHA(t *testing.T) {
 	if got := h.verifyRequestWrites(heldWrites); got != 1 {
 		t.Fatalf("current pull request puts = %d, want its one held request", got)
 	}
-	h.requireProofReads(14, 2)
+	h.requireProofReads(14, 14, 2, 1) // Pull request 8's one independent currentness read.
 	if got := h.github.Count("/repos/" + gitHubRepository + "/pulls/8"); got != 1 {
 		t.Fatalf("current pull named reads = %d, want one", got)
 	}
@@ -234,7 +236,7 @@ func inconclusiveEvidenceKeepsTheRequestAndBoundsAttempts(t *testing.T) {
 			if got := h.verifyRequestWrites(writes); got != 1 {
 				t.Fatalf("request puts = %d, want one held request", got)
 			}
-			h.requireProofReads(32, row.pulls)
+			h.requireProofReads(32, 32, row.pulls, 0)
 		})
 	}
 }
@@ -267,7 +269,7 @@ func currentnessSendsNothingUnderALimitOrCancellation(t *testing.T) {
 				if afterWhole {
 					whole = 1
 				}
-				h.requireProofReads(whole, 0)
+				h.requireProofReads(whole, 0, 0, 0)
 				if got := h.verifyRequestWrites(writes); got != 1 {
 					t.Fatalf("request puts = %d, want one held request", got)
 				}
@@ -308,7 +310,7 @@ func wholeReadThatChangesTheRecordRetiresOnlyItsOwnSuccessor(t *testing.T) {
 	if got := h.verifyRequestWrites(writes); got != 3 {
 		t.Fatalf("request puts = %d, want the changed episode, its retired successor and the next unproved episode", got)
 	}
-	h.requireProofReads(2, 2)
+	h.requireProofReads(2, 2, 2, 0)
 }
 
 // The deletion callback drives the listener to its actual timeout before returning. A processor
@@ -340,7 +342,7 @@ func retirementCommitsBeforeDeletingItsRequest(t *testing.T) {
 	if got := h.verifyRequestWrites(writes); got != 2 {
 		t.Fatalf("request puts = %d, want the retired episode and its unproved successor", got)
 	}
-	h.requireProofReads(1, 1)
+	h.requireProofReads(1, 1, 1, 0)
 }
 
 func retireVerifyRefusedOrAnsweredKeepsTheRequest(t *testing.T) {
@@ -396,7 +398,7 @@ func retireVerifyRefusedOrAnsweredKeepsTheRequest(t *testing.T) {
 			if lines := h.lines(reads.RetiredLine); len(lines) != 0 {
 				t.Fatalf("retirement %v logged %d retirements, want none:\n%s", row.outcome, len(lines), h.logs.String())
 			}
-			h.requireProofReads(1, 1)
+			h.requireProofReads(1, 1, 1, 0)
 		})
 	}
 }
@@ -428,7 +430,7 @@ func restartsAndRetriesBetweenTheStopAndTheDelete(t *testing.T) {
 		t.Fatal("the injected failed delete did not leave the stopped request for a retry")
 	}
 	h.verifyPass()
-	h.requireProofReads(1, 1)
+	h.requireProofReads(1, 1, 1, 0)
 	// A fresh process has no memory of the retirement. It reads once, finds the episode ended,
 	// then retries only its failed delete, without another read or another stop.
 	restarted := h.replica()
@@ -441,7 +443,7 @@ func restartsAndRetriesBetweenTheStopAndTheDelete(t *testing.T) {
 	h.advanceSummaryTo(h.ciClock.Now().Add(11 * time.Minute))
 	h.noSettlement(settlements, "after the restarted processor deletes the stopped request")
 	h.requireNoProofErrors()
-	h.requireProofReads(2, 2)
+	h.requireProofReads(2, 2, 2, 0)
 	if got := h.verifyRequestWrites(writes); got != 1 {
 		t.Fatalf("request puts = %d, want the original request alone", got)
 	}
@@ -477,7 +479,7 @@ func retirementPreservesAMarkedListenerRecord(t *testing.T) {
 	if got := h.verifyRequestWrites(writes); got != 2 {
 		t.Fatalf("request puts = %d, want the retired episode and its unproved successor", got)
 	}
-	h.requireProofReads(1, 1)
+	h.requireProofReads(1, 1, 1, 0)
 }
 
 func recreatedRecordKeepsItsNewClaimAndRequest(t *testing.T) {
@@ -521,7 +523,7 @@ func recreatedRecordKeepsItsNewClaimAndRequest(t *testing.T) {
 			if got := h.verifyRequestWrites(writes); got != 2 {
 				t.Fatalf("request puts = %d, want one for each incarnation", got)
 			}
-			h.requireProofReads(1, 1)
+			h.requireProofReads(1, 1, 1, 0)
 		})
 	}
 }
@@ -569,7 +571,7 @@ func refreshOrTakeoverStillRetiresTheEpisode(t *testing.T) {
 			if got := h.verifyRequestWrites(writes); got != 2 {
 				t.Fatalf("request puts = %d, want the surviving episode and its unproved successor", got)
 			}
-			h.requireProofReads(1, 1)
+			h.requireProofReads(1, 1, 1, 0)
 		})
 	}
 }
@@ -622,7 +624,7 @@ func recreatedBucketRefusesTheEarlierStreamsRetirement(t *testing.T) {
 	if got := h.verifyRequestWrites(writes); got != 2 {
 		t.Fatalf("request puts = %d, want one episode in each stream", got)
 	}
-	h.requireProofReads(1, 1)
+	h.requireProofReads(1, 1, 1, 0)
 }
 
 func cachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
@@ -731,7 +733,7 @@ func cachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 		if !ok || rev != freshRecordRev || !reflect.DeepEqual(after, freshRecord) {
 			t.Fatalf("%s: the recreated record changed: before %+v at %d, after %+v at %d", when, freshRecord, freshRecordRev, after, rev)
 		}
-		h.requireProofReads(1, 1)
+		h.requireProofReads(1, 1, 1, 0)
 		if got := len(h.lines(reads.RetiredLine)); got != 1 {
 			t.Fatalf("%s: retirements logged = %d, want only the first pass's retirement:\n%s", when, got, h.logs.String())
 		}
@@ -777,7 +779,7 @@ func ttlOldRetirementStaysStopped(t *testing.T) {
 	if got := h.verifyRequestWrites(writes); got != 1 {
 		t.Fatalf("request puts = %d, want the stopped episode alone", got)
 	}
-	h.requireProofReads(1, 1)
+	h.requireProofReads(1, 1, 1, 0)
 }
 
 // --- verify_reactivation_test.go ---
@@ -879,7 +881,7 @@ func oneTakeUpRestoresTheSameSHA(t *testing.T) {
 	if got := h.verifyRequestWrites(writes); got != 2 {
 		t.Fatalf("pull request 7 puts = %d, want the retired request and the new episode's request", got)
 	}
-	h.requireProofReads(4, 2)
+	h.requireProofReads(4, 2, 2, 3) // Two reconcile lists and pull request 8's named read.
 	if got := h.github.Count("/repos/" + gitHubRepository + "/pulls/8"); got != 1 {
 		t.Fatalf("sibling named-pull reads = %d, want its retirement alone", got)
 	}
@@ -913,7 +915,7 @@ func stoppedHeadWithoutTakeUpWaitsForItsRetry(t *testing.T) {
 				if after, _, _ := h.record(); !reflect.DeepEqual(after, stopped) || stopped.VerifyRetryAt != 0 {
 					t.Fatalf("a TTL-old stop restarted without a take-up: before %+v, after %+v", stopped, after)
 				}
-				h.requireProofReads(1, 1)
+				h.requireProofReads(1, 1, 1, 0)
 				if got := h.verifyRequestWrites(writes); got != 1 {
 					t.Fatalf("request puts = %d, want the retired episode alone", got)
 				}
@@ -938,7 +940,7 @@ func stoppedHeadWithoutTakeUpWaitsForItsRetry(t *testing.T) {
 				h.settledRecord()
 				h.advanceSummaryTo(retry.Add(11 * time.Minute))
 				h.noSettlement(settlements, "after the retry episode settled once")
-				h.requireProofReads(2, 1)
+				h.requireProofReads(2, 1, 1, 0)
 				if got := h.verifyRequestWrites(writes); got != 2 {
 					t.Fatalf("request puts = %d, want the retired and retry episodes", got)
 				}
@@ -1003,6 +1005,7 @@ func reactivationRequiresConclusiveFreshEvidence(t *testing.T) {
 				t.Fatalf("request puts = %d, want the retired episode alone", got)
 			}
 			h.requireNoProofErrors()
+			h.requireActionsProbes(1) // Only the initial held verify, never this restoration read.
 			if got := h.github.Count(namedPullPath); got != 1+row.pulls {
 				t.Fatalf("named-pull reads = %d, want %d including the retirement", got, 1+row.pulls)
 			}
@@ -1015,6 +1018,20 @@ func reactivationRequiresConclusiveFreshEvidence(t *testing.T) {
 			}
 			if got := h.github.Count(checkRunsPath); got != wantRuns {
 				t.Fatalf("check-run reads = %d, want %d", got, wantRuns)
+			}
+			if got := h.github.Count(statusesPath); got != 1+row.whole {
+				t.Fatalf("status-list reads = %d, want %d", got, 1+row.whole)
+			}
+			// One initial held verify (seven GETs), then the row's intended restoration path.
+			lists, partial := 2, 0
+			if row.name == "unreadable row" {
+				lists = 1
+			} // Open-list failure stops before closed.
+			if row.name == "whole read fails" {
+				partial = 1
+			} // Only check-runs was sent.
+			if got, want := len(h.github.Received()), 7+3*row.whole+row.pulls+lists+partial; got != want {
+				t.Fatalf("restoration path made %d requests, want %d", got, want)
 			}
 		})
 	}
@@ -1077,7 +1094,7 @@ func newerStopWinsOverTheTakeUpsEarlierEvidence(t *testing.T) {
 			if len(h.lines(reads.RestoredLine)) != 0 || h.proofEpisodeErrors(newerRequest.Revision) != 0 {
 				t.Fatalf("the stale take-up reactivated or logged an ERROR for the newer stopped episode:\n%s\n%s", h.logs.String(), h.loopLogs.String())
 			}
-			h.requireProofReads(2, 2)
+			h.requireProofReads(2, 1, 2, 2) // One reconcile pass's two repository lists.
 			wantWrites := 3
 			if repeats {
 				wantWrites = 2
@@ -1114,7 +1131,7 @@ func recreatedStreamWinsOverAStopReadBeforeTheTakeUp(t *testing.T) {
 		t.Fatal("the previous stream's take-up logged a successful clear")
 	}
 	h.requireNoProofErrors()
-	h.requireProofReads(2, 2)
+	h.requireProofReads(2, 1, 2, 2)
 	if got := h.verifyRequestWrites(writes); got != 1 {
 		t.Fatalf("request puts = %d, want the original stopped episode alone", got)
 	}
@@ -1148,7 +1165,7 @@ func snapshotChangeAndReturnNeedsANewAnswer(t *testing.T) {
 	if got := h.verifyRequestWrites(writes); got != 2 {
 		t.Fatalf("request puts = %d, want the retired and returned episodes", got)
 	}
-	h.requireProofReads(3, 2)
+	h.requireProofReads(3, 1, 2, 2)
 }
 
 func giveUpStopClearsOnlyAfterWholeAndCurrentReads(t *testing.T) {
@@ -1212,9 +1229,16 @@ func giveUpStopClearsOnlyAfterWholeAndCurrentReads(t *testing.T) {
 					t.Fatalf("failed whole read followed by recovery had the wrong reads: runs %d, suites %d, pulls %d",
 						h.github.Count(checkRunsPath), h.github.Count(checkSuitesPath), h.github.Count(namedPullPath))
 				}
+				if got := h.github.Count(statusesPath); got != 2 {
+					t.Fatalf("recovery status-list reads = %d, want two completed whole reads", got)
+				}
+				if got := len(h.github.Received()); got != 12 {
+					t.Fatalf("failed whole/read recovery made %d requests, want 12 (four listings, seven base transfers, one named pull)", got)
+				}
 			} else {
-				h.requireProofReads(3, 2)
+				h.requireProofReads(3, 0, 2, 4) // Two reconcile passes, no Actions verify hold.
 			}
+			h.requireActionsProbes(0)
 		})
 	}
 }
@@ -1237,7 +1261,7 @@ func takeUpLimitedOrCanceledKeepsTheStop(t *testing.T) {
 			h.advanceSummaryTo(h.ciClock.Now().Add(11 * time.Minute))
 			h.noSettlement(settlements, "after a limit or cancellation at the named-pull gate")
 			h.requireNoProofErrors()
-			h.requireProofReads(2, 1)
+			h.requireProofReads(2, 1, 1, 2)
 			if got := h.verifyRequestWrites(writes); got != 1 {
 				t.Fatalf("request puts = %d, want the original stopped episode alone", got)
 			}
@@ -1315,7 +1339,7 @@ func refusedClearIsReadAgainAtTheNextPass(t *testing.T) {
 	}
 	// The retirement, the refused take-up, the take-up at the next pass and the new episode's
 	// answer each read the whole head once; the first three read the named pull request.
-	h.requireProofReads(4, 3)
+	h.requireProofReads(4, 1, 3, 4)
 }
 
 // An obsolete head under a TTL-old stop is taken up by the reconcile on the unrecorded heads'
@@ -1351,6 +1375,7 @@ func obsoleteStoppedHeadKeepsTheUnrecordedWait(t *testing.T) {
 		t.Fatalf("the closed head left its stop: %+v", after)
 	}
 	h.noSettlement(settlements, "over the passes over a closed stopped head")
+	h.requireProofReads(1+len(want), 1, 1+len(want), 2*int(time.Hour/reconcile.Interval))
 }
 
 // A clear that the bucket's stream refuses, because the CI bucket was made again between the
@@ -1409,7 +1434,7 @@ func clearRefusedByAChangedStreamIsReadAgain(t *testing.T) {
 	if got := h.verifyRequestWrites(writes); got != 2 {
 		t.Fatalf("request puts = %d, want the retired request and the new episode's request", got)
 	}
-	h.requireProofReads(4, 3)
+	h.requireProofReads(4, 1, 3, 4)
 }
 
 // clearFailure answers the first fail clears with err, a write error and not a guard refusal, and
@@ -1466,6 +1491,7 @@ func clearThatFailsWithAWriteErrorKeepsTheWait(t *testing.T) {
 		t.Fatalf("the clear after the wait changed more than the three stop fields:\nwant %+v\n got %+v", want, restored)
 	}
 	h.noSettlement(settlements, "after the clear and before an answer of the new episode")
+	h.requireProofReads(3, 1, 3, 2*(int(wait/reconcile.Interval)+1))
 }
 
 // --- verify_test.go ---
@@ -1536,7 +1562,7 @@ func checkObsoleteRunningSuite(t *testing.T, pullState, pullSHA string) {
 	if got := len(h.lines(reads.RetiredLine)); got != 3 {
 		t.Fatalf("retirements logged = %d, want three", got)
 	}
-	h.assertRunningSuiteReads(3, 3)
+	h.assertRunningSuiteReads(3, 3, 3)
 }
 
 // Current heads keep the same request past the earlier ten-minute give-up, with the whole reads
@@ -1591,7 +1617,7 @@ func checkHeldRunningSuite(t *testing.T, claimless bool) {
 	if strings.Contains(h.loopLogs.String(), listenerVerifyGaveUp) || len(h.lines(reads.RetiredLine)) != 0 {
 		t.Fatalf("a held episode was given up or retired:\n%s\n%s", h.loopLogs.String(), h.logs.String())
 	}
-	h.assertRunningSuiteReads(32, wantPulls)
+	h.assertRunningSuiteReads(32, 32, wantPulls)
 }
 
 // Each process remembers its own attempts. A replacement over the same store makes one read at its
@@ -1618,6 +1644,7 @@ func restartedProcessBoundsItsCurrentnessReads(t *testing.T) {
 		}
 	}
 	h.noSettlement(settlements, "while the replacement process keeps the running-suite hold")
+	h.assertRunningSuiteReads(32, 32, 3)
 }
 
 // A hand-over starts the new process's bound at its own read, not its predecessor's. A reads at
@@ -1662,4 +1689,5 @@ func staggeredHandoverStartsItsOwnReadBound(t *testing.T) {
 		t.Fatalf("the replacement's retirement evidence = %v, want request %d read at %s", lines, request.Revision, wantAt)
 	}
 	h.noSettlement(settlements, "after a staggered replacement retires the obsolete episode")
+	h.assertRunningSuiteReads(32, 32, 3)
 }

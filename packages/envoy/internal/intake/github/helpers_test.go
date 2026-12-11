@@ -43,7 +43,7 @@ const intakeProfiles = `{
     "allow":[{"method":"GET","pathPrefix":"/"},{"method":"HEAD","pathPrefix":"/"}]}],
   "profiles": [
     {"name":"` + readEntry + `","source":"` + rigApp + `","github":{"accounts":["acme","ada"],
-      "permissions":{"contents":"read","metadata":"read"},"value":"token"}},
+      "permissions":{"contents":"read","metadata":"read","actions":"read"},"value":"token"}},
     {"name":"` + appEntry + `","source":"` + rigApp + `","github":{"accounts":["acme"],
       "permissions":{"metadata":"read"},"value":"app"}}
   ]
@@ -244,4 +244,38 @@ func run(t *testing.T, loop func(context.Context)) {
 		cancel()
 		<-done
 	})
+}
+
+// actionsRigFixtures reuses captured public response bytes. Only route identity is synthetic:
+// acme/proofs is the rig's tracked repository. Page three's 403 is a labelled refusal control,
+// not a real-grant permission proof (that proof belongs to deployment).
+func actionsRigFixtures(t *testing.T) string {
+	t.Helper()
+	directory := t.TempDir()
+	var routes []map[string]any
+	for _, route := range []struct {
+		path, query, file string
+		status            int
+	}{
+		{"/repos/acme/proofs/actions/runs", "check_suite_id=129499110207&head_sha=head&per_page=100&page=1", "lookup-stuck.txt", 200},
+		{"/repos/acme/proofs/actions/runs/47899819869", "", "run-stuck.txt", 200},
+		{"/repos/acme/proofs/actions/runs/48818561962/attempts/1/jobs", "per_page=100&page=1", "jobs-page1.txt", 200},
+		{"/repos/acme/proofs/actions/runs/48818561962/attempts/1/jobs", "per_page=100&page=2", "jobs-page2.txt", 200},
+		{"/repos/acme/other/actions/runs/47899819869", "", "run-stuck.txt", 200},
+		{"/repos/acme/proofs/actions/runs/48818561962/attempts/1/jobs", "per_page=100&page=3", "jobs-page2.txt", 403},
+	} {
+		file, err := filepath.Abs(filepath.Join("testdata", "actions", route.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		routes = append(routes, map[string]any{"method": "GET", "path": route.path, "query": route.query, "file": file, "status": route.status})
+	}
+	data, err := json.Marshal(routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "routes.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return directory
 }

@@ -70,6 +70,7 @@ go_test(
         "summary_helpers_test.go",
         "summary_loop_test.go",
         "verdict_app_suite_test.go",
+        "verify_comparison_test.go",
         "verify_retire_test.go",
         "verify_suite_test.go",
         "verify_test.go",

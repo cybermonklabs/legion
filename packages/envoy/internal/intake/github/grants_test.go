@@ -56,7 +56,7 @@ func grantClient(t *testing.T, recorder *github.Recorder, keeper *github.Keeper,
 // line. The rig's GitHub refuses a call that does not come through the proxy, so a call sent
 // around it fails here.
 func TestEveryGitHubCallOfTheProcessorGoesThroughCipher(t *testing.T) {
-	rig := intakeRig(t, true)
+	rig := intakeRig(t, true, ciphertest.WithAirlockProxy(actionsRigFixtures(t)))
 	cipher, _ := processorCipher(t, rig)
 	log := &lineLog{}
 	counts := github.NewMetrics(metrics.New())
@@ -87,6 +87,48 @@ func TestEveryGitHubCallOfTheProcessorGoesThroughCipher(t *testing.T) {
 	}
 	if lines := log.Lines(t, github.CallLine, ""); len(lines) != 2 {
 		t.Errorf("wrote %d call lines for the 2 calls", len(lines))
+	}
+
+	// Preserve the original two-call assertions above; the added route walk uses exactly the
+	// same tracked-repository installation grant, including each jobs page and a refused call.
+	client := grantClient(t, recorder, reads, github.CallRead, github.AuthInstallationToken)
+	routes := []struct {
+		path   string
+		status int
+	}{
+		{"/repos/acme/proofs/actions/runs?check_suite_id=129499110207&head_sha=head&per_page=100&page=1", 200},
+		{"/repos/acme/proofs/actions/runs/47899819869", 200},
+		{"/repos/acme/proofs/actions/runs/48818561962/attempts/1/jobs?per_page=100&page=1", 200},
+		{"/repos/acme/proofs/actions/runs/48818561962/attempts/1/jobs?per_page=100&page=2", 200},
+		{"/repos/acme/other/actions/runs/47899819869", 404},
+		{"/repos/acme/proofs/actions/runs/48818561962/attempts/1/jobs?per_page=100&page=3", 403},
+	}
+	actionsBefore := len(rig.GitHubCalls())
+	for _, route := range routes {
+		path, _, _ := strings.Cut(route.path, "?")
+		answer, err := client.Get(ctx, github.Template(path), "acme", route.path)
+		if err != nil || answer.Status != route.status {
+			t.Fatalf("scoped Actions route %s answered %d, %v, want %d", route.path, answer.Status, err, route.status)
+		}
+	}
+	added := callsMade(rig.GitHubCalls()[actionsBefore:])
+	if len(added) != len(routes) {
+		t.Fatalf("Actions route calls=%d, want %d (no fallback/retry): %+v", len(added), len(routes), added)
+	}
+	for i, call := range added {
+		path, _, _ := strings.Cut(routes[i].path, "?")
+		if call.Path != path || call.InstallationID != 1 || call.AppID != "123456" || call.Status != routes[i].status {
+			t.Errorf("Actions call escaped its scoped installation identity: %+v", call)
+		}
+	}
+	lines := log.Lines(t, github.CallLine, "")
+	if len(lines) != 2+len(routes) {
+		t.Fatalf("call lines=%d, want %d", len(lines), 2+len(routes))
+	}
+	for _, line := range lines[2:] {
+		if line["auth"] != github.AuthInstallationToken || line["installation"] != float64(1) || line["call"] != github.CallRead || line["template"] == github.Unknown {
+			t.Errorf("Actions call changed auth/caller/route: %v", line)
+		}
 	}
 }
 

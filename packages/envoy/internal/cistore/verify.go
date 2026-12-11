@@ -443,6 +443,59 @@ func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revisi
 	})
 }
 
+// VerifyComparison is the durable result of an Actions quiet comparison. Refusal does not
+// authorize deletion or a successful exception log; an unchanged, already-recorded answer does.
+type VerifyComparison int
+
+const (
+	VerifyComparisonRefused VerifyComparison = iota
+	VerifyComparisonRecorded
+	VerifyComparisonAnswered
+)
+
+// MarkVerifyComparison records only the request captured before a quiet comparison. Unlike
+// MarkVerified's ordinary-read semantics, every CAS attempt requires the same nonempty claim ID
+// and generation. A newer request revision is never substituted for request.Revision.
+// An absent record stays absent. Only Recorded or Answered permits deleting that exact request.
+func (w *Writer) MarkVerifyComparison(ctx context.Context, request contracts.CIVerifyRequest) (VerifyComparison, error) {
+	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	kv := w.store.kv()
+	if _, err := w.store.checkStream(ctx, kv, request.Stream); err != nil {
+		return VerifyComparisonRefused, err
+	}
+	if request.ClaimID == "" || request.Revision == 0 {
+		return VerifyComparisonRefused, nil
+	}
+	outcome := VerifyComparisonRefused
+	head := request.Head
+	_, _, changed, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), func(state *State) (bool, error) {
+		outcome = VerifyComparisonRefused
+		claim := state.Claim
+		if claim == nil || !claim.Verify || state.SettledEmitted ||
+			claim.ID != request.ClaimID ||
+			claim.Generation != request.Episode || state.Generation != request.Episode {
+			return false, nil
+		}
+		if state.VerifiedStream == request.Stream && state.VerifiedRev >= request.Revision {
+			outcome = VerifyComparisonAnswered
+			return false, nil
+		}
+		state.VerifiedRev, state.VerifiedStream = request.Revision, request.Stream
+		return true, nil
+	})
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return VerifyComparisonRefused, nil
+	}
+	if err != nil {
+		return VerifyComparisonRefused, err
+	}
+	if changed {
+		return VerifyComparisonRecorded, nil
+	}
+	return outcome, nil
+}
+
 // DoneVerifying deletes head's verify request if the bucket still holds it at revision, the one
 // the caller answered or gave up. A request written since is a newer one, which the delete leaves
 // for the next read, whoever stored it (bus.KeyValue.DeleteExact, the one strict delete at

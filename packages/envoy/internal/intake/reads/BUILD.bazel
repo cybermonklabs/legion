@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "reads",
     srcs = [
+        "actions.go",
         "budget.go",
         "caller.go",
         "head.go",
@@ -27,6 +28,7 @@ go_library(
 go_test(
     name = "reads_test",
     srcs = [
+        "actions_test.go",
         "budget_test.go",
         "harness_test.go",
         "order_test.go",
@@ -56,6 +58,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/testcheckout",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:android": [
@@ -76,6 +79,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/testcheckout",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:darwin": [
@@ -96,6 +100,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/testcheckout",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:dragonfly": [
@@ -116,6 +121,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/testcheckout",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:freebsd": [
@@ -136,6 +142,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/testcheckout",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:illumos": [
@@ -156,6 +163,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/testcheckout",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:ios": [
@@ -176,6 +184,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/testcheckout",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:linux": [
@@ -196,6 +205,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/testcheckout",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:netbsd": [
@@ -216,6 +226,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/testcheckout",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:openbsd": [
@@ -236,6 +247,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/testcheckout",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:solaris": [
@@ -256,6 +268,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/testcheckout",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "//conditions:default": [],

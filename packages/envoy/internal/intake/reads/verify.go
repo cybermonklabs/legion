@@ -207,6 +207,38 @@ func (r *Reads) verify(ctx context.Context, writer Writer, request contracts.CIV
 		return
 	}
 	if suite := runningSuite(answer.Suites); suite != "" {
+		compared, comparisonErr := r.compareActions(ctx, writer, client, head, &answer)
+		answer = Answer{}
+		if comparisonErr == nil {
+			// Keep the pre-read tuple at the mutation and delete boundaries. A refused comparison
+			// is not an already-recorded answer and must authorize neither deletion nor logging.
+			var outcome cistore.VerifyComparison
+			var err error
+			if len(compared) == 0 {
+				// Every candidate completed normally in the fresh whole read.
+				_, err = writer.MarkVerified(ctx, head, request.Revision, request.Stream)
+				if err == nil {
+					outcome = cistore.VerifyComparisonAnswered
+				}
+			} else {
+				outcome, err = writer.MarkVerifyComparison(ctx, request)
+			}
+			if err == nil && (outcome == cistore.VerifyComparisonRecorded || outcome == cistore.VerifyComparisonAnswered) {
+				r.mu.Lock()
+				delete(r.verifyFailed, key)
+				r.mu.Unlock()
+				for _, snapshot := range compared {
+					r.config.Logger.Info(ActionsAnsweredLine, snapshot.fields(request)...)
+				}
+				r.doneVerifying(ctx, writer, request)
+				return
+			}
+			comparisonErr = err
+		}
+		if comparisonErr != nil && !errors.Is(comparisonErr, errActionsHeld) {
+			r.config.Logger.Warn("intake reads kept an Actions running-suite hold",
+				append(lineFields, "suite", suite, "error", comparisonErr.Error())...)
+		}
 		// GitHub is still filling the head: the runs read are written, and no answer is, so the
 		// head is not announced on runs GitHub is about to add to. The head is read again after
 		// verifyRetry, or at once when its request is written again.
