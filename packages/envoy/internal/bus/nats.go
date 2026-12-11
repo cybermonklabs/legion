@@ -59,6 +59,7 @@ type connectOpts struct {
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
 	beforeStoredSend            func(resend bool)
+	beforeRequestSend           func()
 	beforeRequestFlush          func()
 	beforeRequestWait           func(loss <-chan struct{})
 	beforeCoreSendFlush         func()
@@ -687,6 +688,14 @@ type Client struct {
 	// mu (afterInstallForTest). It is nil outside tests: a test sets it to deliver a connection
 	// event in that moment.
 	afterInstall func(*nats.Conn)
+	// beforeRequestSend, when not nil, runs on a request's goroutine (requestConfirmed,
+	// RequestCore, RequestOnConnection, RequestOnConnectionWithoutWait). It runs after any
+	// default-policy connection wait (ensureConnWithContext) and after the connection watch is
+	// taken, before the send begins. RequestOnConnectionWithoutWait skips admission but retains
+	// the watch. It is nil outside tests: a test sets it to drop the connection in that window
+	// and check that, under the default policy, a refused send waits for the connection and goes
+	// out once.
+	beforeRequestSend func()
 	// beforeRequestFlush, when not nil, runs on the goroutine that flushes a Request's publish,
 	// right before that flush begins, while the wait for the request's answer runs beside it
 	// (window.request). It is nil outside tests: a test sets it (WithBeforeRequestFlush,
@@ -1213,6 +1222,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
 		beforeStoredSend:            opts.beforeStoredSend,
+		beforeRequestSend:           opts.beforeRequestSend,
 		beforeRequestFlush:          opts.beforeRequestFlush,
 		consumerNames:               opts.consumerNames,
 		beforeRequestWait:           opts.beforeRequestWait,
@@ -1616,6 +1626,7 @@ func (c *Client) followDeployedSubjects(every time.Duration) {
 		if !conn.IsConnected() {
 			continue
 		}
+		observeAPIPeriodic(c)
 		if c.subjectsRefused.Load() || !c.followRead(conn) {
 			return
 		}
@@ -3764,6 +3775,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, caller JetStreamCall
 	if msgID != "" {
 		options = append(options, nats.MsgId(msgID))
 	}
+	ctx = withPublishIdentity(ctx, item.EventID, msgID)
 	return c.sendStored(ctx, caller, &nats.Msg{Subject: subject, Data: data, Header: header}, options...)
 }
 
@@ -3920,8 +3932,19 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 	}
 	publishCtx := requestContext(options)
 	resent := false
-	// send makes one send and returns the moment it began with the first of its own answer and the
-	// server's refusal of it (deniedPublish), which is an ErrPublishDenied.
+	observe := func(ack *nats.PubAck, sendErr error, live bool) {
+		if observer, observation := storedObservation(ctx, msg.Subject, TransportJetStream); observer != nil {
+			observation.Err, observation.Refused = sendErr, serverPublishRefusal(sendErr)
+			observation.Sent = ack != nil || observation.Refused || live && sendUnanswered(sendErr)
+			if ack != nil {
+				observation.Acknowledged = true
+				observation.Ack = StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent}
+			}
+			observer(observation)
+		}
+	}
+	// send makes one send and returns the moment it began with the first of its own answer and
+	// the server's refusal of it (deniedPublish), which is an ErrPublishDenied.
 	send := func() (time.Time, *nats.PubAck, error) {
 		js, signal := c.JS(), c.refusalSignal()
 		if !resent && c.beforeStoredSend != nil {
@@ -3954,10 +3977,12 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 	live := ctx.Err() == nil
 	sentAt, ack, err := send()
 	if errors.Is(err, ErrPublishDenied) {
+		observe(ack, err, live)
 		return StoredAck{}, err
 	}
 	mayHold := live && sendUnanswered(err)
 	if err != nil && (errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected)) {
+		observe(ack, err, live)
 		if errors.Is(err, nats.ErrConnectionClosed) && c.beforeStoredSend != nil {
 			c.beforeStoredSend(true)
 		}
@@ -3968,16 +3993,20 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 		live = ctx.Err() == nil
 		sentAt, ack, err = send()
 		if errors.Is(err, ErrPublishDenied) {
+			observe(ack, err, live)
 			return StoredAck{}, err
 		}
 		mayHold = mayHold || live && sendUnanswered(err)
 	}
 	if err != nil {
 		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
+			observe(ack, denied, live)
 			return StoredAck{}, denied
 		}
+		observe(ack, err, live)
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, len(msg.Data))), mayHold)
 	}
+	observe(ack, nil, live)
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent}, nil
 }
 
@@ -4056,6 +4085,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if msgID != "" {
 		id = nats.MsgId(msgID)
 	}
+	ctx = withPublishIdentity(ctx, "", msgID)
 	return c.publishStoredRaw(ctx, CallerStoredPublish, subject, data, id)
 }
 
@@ -4291,12 +4321,31 @@ func (c *Client) startStoredForward(ctx context.Context, caller JetStreamCaller,
 		Data:    data,
 		Header:  headers,
 	}
-	err = c.publishConfirmed(ctx, conn, published, conn.PublishMsg)
+	publish := conn.PublishMsg
+	var publication *forwardPublishObservation
+	if observer := publishObserver(ctx); observer != nil {
+		publication = &forwardPublishObservation{observer: observer, observation: PublishObservation{
+			EventID: item.EventID, Subject: subject, MsgID: msgID, Transport: TransportCore,
+		}}
+		publish = func(msg *nats.Msg) error {
+			err := conn.PublishMsg(msg)
+			// A spent window never calls publish. Once called, keep nats.go's positive
+			// unanswered outcomes apart from its definite local no-send refusals.
+			publication.observation.Sent = err == nil || sendUnanswered(err)
+			return err
+		}
+	}
+	err = c.publishConfirmed(ctx, conn, published, publish)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		endReplies(replies, false)
+		if publication != nil {
+			publication.observation.Err, publication.observation.Refused = err, serverPublishRefusal(err)
+			publication.observer(publication.observation)
+		}
 		return nil, err
 	}
-	return &PendingForward{replies: replies, life: life, unconfirmed: err, operations: c.apiBank(), caller: caller}, nil
+	return &PendingForward{replies: replies, life: life, unconfirmed: err, operations: c.apiBank(), caller: caller,
+		publication: publication}, nil
 }
 
 // PendingForward is a forward StartRequestStoredTo or StartRequestStoredWithin published, whose
@@ -4319,6 +4368,14 @@ type PendingForward struct {
 	// client that counts nothing.
 	operations *JetStreamAPIBank
 	caller     JetStreamCaller
+	// publication is allocated only for an instrumented forward. Internal forwards retain
+	// no publication identity or observer state.
+	publication *forwardPublishObservation
+}
+
+type forwardPublishObservation struct {
+	observer    PublishObserver
+	observation PublishObservation
 }
 
 // next reads the forward's next reply within its window. A window that ended is nats.ErrTimeout,
@@ -4359,6 +4416,14 @@ func (f *PendingForward) next() (*nats.Msg, error) {
 // reply taken then, also one that was waiting in the inbox, ends the inbox off that goroutine.
 func (f *PendingForward) Wait() (stored StoredAck, err error) {
 	defer func() { f.operations.operationReturned(f.caller, OperationPublish, err) }()
+	defer func() {
+		if f.publication != nil {
+			observation := f.publication.observation
+			observation.Err, observation.Refused = err, serverPublishRefusal(err)
+			observation.Ack, observation.Acknowledged = stored, stored.Sequence != 0
+			f.publication.observer(observation)
+		}
+	}()
 	replied := false
 	defer func() { endReplies(f.replies, replied && lifeCurrent(f.life)) }()
 	for {

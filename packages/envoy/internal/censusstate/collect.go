@@ -38,7 +38,7 @@ func (s *Store) collectChunks(ctx context.Context) (int, error) {
 	unnamed := s.chunks.Unnamed(func(generation string) bool { return named[generation] }, cutoff)
 	kv, _ := w.Handle()
 	s.mu.RUnlock()
-	return kvchunk.Collect(ctx, kv, unnamed)
+	return kvchunk.Collect(ctx, kv, unnamed, nil)
 }
 
 // purgeChunkMarkers purges from the bucket each chunk key's marker that the watcher was first

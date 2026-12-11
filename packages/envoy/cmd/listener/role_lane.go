@@ -147,7 +147,7 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(bus.CallerStoredPublish, subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
+		wait, err := f.cfg.forwardRole(bus.CallerStoredPublish, subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{}, nil)
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -247,8 +247,9 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // bus.CallerStoredPublish, and the kept lane's walk passes bus.CallerKeptLane for its forwards to
 // the role's holder (walkKeptRole).
 func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
-	return func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	return func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, observer bus.PublishObserver) (func() (bus.StoredAck, error), error) {
 		ctx, cancel := clock.WithShownTimeout(clk, context.Background(), timeout)
+		ctx = bus.WithPublishObserver(ctx, observer)
 		forward, err := client.StartRequestStoredWithinBy(ctx, caller, subject, item, msgID, keep)
 		if err != nil {
 			cancel()
@@ -275,7 +276,7 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
 
 // roleForwardStart publishes a frame as a forward of caller, the caller its operation counts
 // under (startRoleForward), and returns its acknowledgement wait.
-type roleForwardStart func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error)
+type roleForwardStart func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, observer bus.PublishObserver) (func() (bus.StoredAck, error), error)
 
 // roleLane is the listener's role lane at shutdown: its own client (bus.ConnectRoleLane), the
 // forwards its handler hands over, and stopWatch, which ends watchRoleLaneSlowConsumers. An edge

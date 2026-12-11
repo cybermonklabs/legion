@@ -131,6 +131,7 @@ func startObservation(lookup func(string) (string, bool), logger *logging.Logger
 			return err
 		}
 	}
+	startAPIObservation()
 	server := &http.Server{Handler: observationRoutes(listenerObservation), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	logger.Info(observationListeningLine, slog.String("addr", listener.Addr().String()))
@@ -228,7 +229,21 @@ func observeRelayStartBeforeRecord(ctx context.Context, point observationPoint) 
 	listenerObservation.wait(ctx, barrierRelayStartAfterJudgmentBeforeRecord, point, nil)
 }
 
+// observeRegistrationBeforeEntryWrite holds a pass of sessionID's registration at
+// registration-after-mark-before-entry-write, on ctx, the registration's own context.
+func observeRegistrationBeforeEntryWrite(ctx context.Context, sessionID string) {
+	listenerObservation.wait(ctx, barrierRegistrationAfterMarkBeforeEntryWrite, observationPoint{SessionID: sessionID}, nil)
+}
+
+// observeBindHolderRead records a holder read while its epoch's lock is held, before a mark can
+// snapshot the new epoch. A test that reads the stream after a registration's answer can therefore
+// wait for a holder read after that answer rather than reuse an earlier read of the acquisition.
+func observeBindHolderRead(acquisition uint64) {
+	listenerObservation.record(observationEvent{Kind: observationBindHolderRead, observationPoint: observationPoint{Acquisition: acquisition}})
+}
+
 func observeBeforeBind(ctx context.Context) {
+	observeAPIEvent(bus.APIObservation{Boundary: barrierAPIStartupComplete})
 	listenerObservation.wait(ctx, barrierListenerBeforeBind, observationPoint{}, nil)
 }
 
@@ -404,6 +419,7 @@ func awaitMoveRelease(reach *observationReach, sessionID string) bool {
 // observationRoutes is the control server's handler over o.
 func observationRoutes(o *observation) http.Handler {
 	mux := http.NewServeMux()
+	apiObservationRoutes(mux)
 	mux.HandleFunc("POST /test/holds", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Barrier string `json:"barrier"`

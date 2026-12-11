@@ -178,6 +178,7 @@ type splitSession struct {
 	firstSeq       uint64
 	secondSeq      uint64
 	relayID        string
+	aInbox         string
 	firstRun       string
 	secondRun      string
 	recreations    int
@@ -201,12 +202,12 @@ func (s *splitSession) rule(frame listenertest.Frame) []string {
 	return listenertest.Done(frame)
 }
 
-// nextOf waits for the stand-in's next frame that carries text.
-func (s *splitSession) nextOf(t *testing.T, text string) {
+// nextOf waits for the stand-in's next frame that carries text, and returns it.
+func (s *splitSession) nextOf(t *testing.T, text string) listenertest.Frame {
 	t.Helper()
 	for {
 		if frame := s.standIn.Next(t); strings.Contains(string(frame.Msg.Data), text) {
-			return
+			return frame
 		}
 	}
 }
@@ -215,14 +216,20 @@ func (s *splitSession) nextOf(t *testing.T, text string) {
 // first listener, A, with the setting on, relays two sessions whose events interleave: a relay
 // start, a run replaced by a new epoch, a pause that forgets frames, a reconnect within the new
 // run whose pass recreates the consumer, and a relay end by a move to the second listener, B, with
-// the setting off, while a receipt is open. A third process, C, of A's machine id takes the
-// binding from A, its bind record naming holder with the evidence of the test's own read of the
-// durable while A held it, and relays a third session. A fourth, tagged D, of that machine id
-// makes a first bind that finds no holder and, once its durable is deleted, binds again; the relay
-// start its first gain makes for a fifth session is held after its judgment until D's second bind
-// and that bind's start of the session are written, and its record still names the first bind.
-// Every gain start joined to its bind by bind id gives, by the binding-move rule, each process's
-// binding series; B writes none of these records.
+// the setting off, while a receipt is open. A marker stored for the first session then reaches it
+// through B, and a registration through A takes the session back from B: A's new relay start
+// names a machine move, which A's /metrics counts, and the session moves on to B again. A third
+// process, C, of A's machine id takes the binding from A, its bind record naming holder with the
+// evidence of the test's own read of the durable while A held it, and relays a third session. A
+// fourth, tagged D, of that machine id makes a first bind that finds no holder and, once its
+// durable is deleted, binds again; the relay start its first gain makes for a fifth session is
+// held after its judgment until D's second bind and that bind's start of the session are
+// written, and its record still names the first bind. Every relay start names its move kind:
+// none for a start a gain did not make of a session no other machine relayed before it, machine
+// for A's start of the session back from B, and binding or none for a gain start as the
+// binding-move rule counts it or not. Every gain start joined to its bind by bind id gives, by
+// that rule, each process's binding series, and the starts that name a machine move its machine
+// series; B writes none of these records.
 func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -257,6 +264,9 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		if start["cause"] != string(relayStartRegistration) {
 			t.Errorf("%s's relay start %v, want cause registration", s.id, start)
 		}
+		if start["move_kind"] != relayMoveNone {
+			t.Errorf("%s's first relay start %v, want move_kind none: no listener relayed the session before", s.id, start)
+		}
 		requireSeqBetween(t, start, "last_seq", before, streamLastSeq(t, publisher))
 	}
 
@@ -265,7 +275,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		s.firstSeq = publishSeq(t, publisher, s.id, s.first)
 	}
 	for _, s := range sessions {
-		s.nextOf(t, s.first)
+		s.aInbox = relayInbox(s.nextOf(t, s.first))
 	}
 	waitProcessSeries(t, a, openReceiptsMetric, 2)
 
@@ -330,6 +340,41 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		requireSessionSplit(t, a, s, aProcess, machineA)
 	}
 
+	// The first session's return to A. A marker stored for it once both old relays' records are
+	// checked reaches it through B: its frame comes from a relay inbox other than A's, and B counts
+	// its completion. A registration through A then takes the session back from B's machine: A's
+	// new relay start, of a relay other than the one A ended, made by that registration, names a
+	// machine move, which A's /metrics counts by then. The heartbeat follows the session to A and
+	// then back to B, where it moves on again, so A's new relay ends before C takes the binding and
+	// the steps below find both sessions at B.
+	returned := sessions[0]
+	marker := "marker of " + returned.id
+	doneAtB := processSeries(t, b, outcomeSeries(outcomeDone))
+	publishSeq(t, publisher, returned.id, marker)
+	if inbox := relayInbox(returned.nextOf(t, marker)); inbox == returned.aInbox {
+		t.Errorf("%s's marker came from A's relay inbox %s after A ended its relay", returned.id, inbox)
+	}
+	awaitAtLeast(t, b, outcomeSeries(outcomeDone), doneAtB+1)
+	machineBefore := processSeries(t, a, moveSeries(moveMachine))
+	if machineBefore != 0 {
+		t.Errorf("A counted %g machine moves before the return, want none: no session reached it from another machine", machineBefore)
+	}
+	returned.beat.register(t, a.Port, consumerRegistration(returned.id, "epoch-2"))
+	back := awaitLogRecords(t, a, relayEventStart, map[string]any{"session_id": returned.id}, 2)[1]
+	if back["relay_id"] == returned.relayID || back["cause"] != string(relayStartRegistration) || back["move_kind"] != moveMachine {
+		t.Errorf("A's relay start of %s back from B %v, want a relay other than %s, made by its registration, with move_kind machine", returned.id, back, returned.relayID)
+	}
+	if _, gain := back["bind_id"]; gain {
+		t.Errorf("A's relay start of %s back from B names a bind: %v", returned.id, back)
+	}
+	if got := processSeries(t, a, moveSeries(moveMachine)); got != machineBefore+1 {
+		t.Errorf("A's machine moves read %g once its start of %s back from B is written, want %g", got, returned.id, machineBefore+1)
+	}
+	returned.beat.register(t, b.Port, consumerRegistration(returned.id, "epoch-2"))
+	if end := awaitLogRecords(t, a, relayEventEnd, map[string]any{"relay_id": back["relay_id"]}, 1)[0]; end["cause"] != "not_ours" {
+		t.Errorf("A's relay of %s back from B ended %v, want not_ours as the session moved on to B", returned.id, end)
+	}
+
 	// Step 2: C, of A's machine id, takes the binding from A. The test reads the durable while A
 	// holds it, and C's first read finds A holding it, within the test's reads of the server's time
 	// around C's first failed bind.
@@ -345,6 +390,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	registerAsTheClientDoes(t, c.Port, consumerRegistration(third, "epoch-1"))
 	requireFrameOf(t, thirdStandIn, publisher, third, "the third session through A, which holds the binding")
 	aMoves := processSeries(t, a, moveSeries(moveBinding))
+	aMachine := processSeries(t, a, moveSeries(moveMachine))
 	a.Terminate(t)
 	a.WaitExit(t, "SIGTERM")
 	c.WaitForOutput(t, readyLine)
@@ -359,6 +405,9 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	if thirdStart["bind_id"] != cBind["bind_id"] || thirdStart["move_counted"] != true || thirdStart["cause"] != string(relayStartBinding) {
 		t.Errorf("C's gain start of %s %v, want C's bind %v and a counted move", third, thirdStart, cBind["bind_id"])
 	}
+	if thirdStart["move_kind"] != moveBinding {
+		t.Errorf("C's gain start of %s %v, want move_kind binding: C's bind read A holding the binding", third, thirdStart)
+	}
 
 	// Step 3: consumers for the fourth and fifth sessions made through C before D starts, the
 	// fourth's with one delivery; then D starts held at its first bind, between two reads of the
@@ -370,6 +419,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	requireFrameOf(t, fourthStandIn, publisher, fourth, "the fourth session's one delivery through C")
 	awaitSessionConsumerStored(t, publisher.Conn, fourth)
 	cMoves := processSeries(t, c, moveSeries(moveBinding))
+	cMachine := processSeries(t, c, moveSeries(moveMachine))
 	stopRelayLogListener(t, c, publisher, machineA)
 	fourthInfo, fifthInfo := sessionConsumerInfo(t, publisher, fourth), sessionConsumerInfo(t, publisher, fifth)
 	unbound := awaitDurableInfo(t, publisher, durable, false)
@@ -442,16 +492,19 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	}
 
 	// Step 7: each process's gain starts, joined to its binds by bind id and judged by the binding rule,
-	// give its binding series; each process wrote one bind record for each bind, and B none.
+	// give its binding series, and its starts that name a machine move its machine series; each
+	// start a gain did not make names none, but A's start of the session back from B, machine;
+	// each process wrote one bind record for each bind, and B none.
 	for _, process := range []struct {
 		name     string
 		listener *listenertest.Listener
 		binds    int
 		moves    float64
+		machine  float64
 	}{
-		{"A", a, 1, aMoves},
-		{"C", c, 1, cMoves},
-		{"D", d, 2, processSeries(t, d, moveSeries(moveBinding))},
+		{"A", a, 1, aMoves, aMachine},
+		{"C", c, 1, cMoves, cMachine},
+		{"D", d, 2, processSeries(t, d, moveSeries(moveBinding)), processSeries(t, d, moveSeries(moveMachine))},
 	} {
 		binds := listenerRecords(process.listener, relayEventBind, nil)
 		if len(binds) != process.binds {
@@ -459,6 +512,9 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		}
 		if judged := judgeGainStarts(t, process.name, binds, listenerRecords(process.listener, relayEventStart, nil)); judged != process.moves {
 			t.Errorf("%s's gain starts judged by the binding rule count %g binding moves, and its /metrics %g", process.name, judged, process.moves)
+		}
+		if machine := judgeStartKinds(t, process.name, listenerRecords(process.listener, relayEventStart, nil), back["relay_id"]); machine != process.machine {
+			t.Errorf("%s's relay starts name %g machine moves, and its /metrics %g", process.name, machine, process.machine)
 		}
 	}
 	if records := linesIn(b.Output.String(), relayLogRecord, nil); len(records) != 0 {
@@ -587,20 +643,32 @@ func requireLiveBindRecord(t *testing.T, record map[string]any, branch string, h
 
 // requireGainStart fails the test unless start is a relay start a gain made, by bind, with the
 // consumer's creation and delivered count as info reads them (nil leaves them unchecked), and
-// counted naming whether it counted a move.
+// counted naming whether it counted a move, whose kind is then binding (gainMoveKind).
 func requireGainStart(t *testing.T, start map[string]any, bind any, info *natsgo.ConsumerInfo, counted bool) {
 	t.Helper()
 	if start["cause"] != string(relayStartBinding) || start["bind_id"] != bind || start["move_counted"] != counted {
 		t.Errorf("the gain start %v, want cause binding, bind %v and move_counted %t", start, bind, counted)
+	}
+	if want := gainMoveKind(counted); start["move_kind"] != want {
+		t.Errorf("the gain start %v, want move_kind %s", start, want)
 	}
 	if info != nil && (!recordTime(t, start, "consumer_created").Equal(info.Created) || recordNumber(t, start, "consumer_delivered") != info.Delivered.Consumer) {
 		t.Errorf("the gain start %v, want the consumer's creation %s and %d deliveries", start, info.Created, info.Delivered.Consumer)
 	}
 }
 
+// gainMoveKind is the move_kind of a gain start of this proof that counted a move or not: binding
+// or none, since no session a gain of this proof starts was relayed on another machine before.
+func gainMoveKind(counted bool) string {
+	if counted {
+		return moveBinding
+	}
+	return relayMoveNone
+}
+
 // judgeGainStarts applies the binding-move rule to each gain start of starts, joined to its bind
 // among binds by bind id, and returns how many it counts, failing the test where a start's
-// move_counted says otherwise.
+// move_counted or move_kind says otherwise.
 func judgeGainStarts(t *testing.T, process string, binds, starts []map[string]any) float64 {
 	t.Helper()
 	byID := map[any]map[string]any{}
@@ -629,9 +697,37 @@ func judgeGainStarts(t *testing.T, process string, binds, starts []map[string]an
 		if moved != (start["move_counted"] == true) {
 			t.Errorf("%s's gain start %v under bind %v: the binding rule gives %t", process, start, bind, moved)
 		}
+		if want := gainMoveKind(moved); start["move_kind"] != want {
+			t.Errorf("%s's gain start %v under bind %v: the binding rule gives move_kind %s", process, start, bind, want)
+		}
 		if moved {
 			counted++
 		}
 	}
 	return counted
+}
+
+// judgeStartKinds checks the move_kind of each start of starts a gain did not make: machine for
+// the start of relay returned, a session's registration through a process after a listener of
+// another machine relayed it, and none for every other, whose session no other machine relayed
+// before it. It returns how many of starts, gain starts among them, name a machine move.
+func judgeStartKinds(t *testing.T, process string, starts []map[string]any, returned any) float64 {
+	t.Helper()
+	var machine float64
+	for _, start := range starts {
+		if start["move_kind"] == moveMachine {
+			machine++
+		}
+		if _, gain := start["bind_id"]; gain {
+			continue
+		}
+		want := relayMoveNone
+		if start["relay_id"] == returned {
+			want = moveMachine
+		}
+		if start["move_kind"] != want {
+			t.Errorf("%s's relay start %v, which no gain made, names move_kind %v, want %s", process, start, start["move_kind"], want)
+		}
+	}
+	return machine
 }

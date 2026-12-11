@@ -256,20 +256,35 @@ type relayStartRecord struct {
 	sessionID, relayID, runID string
 	cause                     relayStartCause
 	lastSeq                   uint64
-	// move is the start's move judgment; its bind is the evidence of the bind whose gain made the
-	// relay, nil for a relay no gain made.
+	// move is the start's move judgment: its kind is the move_kind every start record names, and
+	// its bind the evidence of the bind whose gain made the relay, nil for a relay no gain made.
 	move relayMoveJudgment
 }
 
-// relayStart writes r: its cause and the stream's last sequence the start read, and for a start a
-// gain made, the bind's id and the inputs and result of its move judgment.
+// relayMoveNone is the move_kind of a relay start that counted no move.
+const relayMoveNone = "none"
+
+// startMoveKind is the move_kind a relay_start record names for kind, the kind of its committed
+// judgment: machine or binding for the move the start counted, and none for a start that counted
+// none.
+func startMoveKind(kind string) string {
+	if kind == "" {
+		return relayMoveNone
+	}
+	return kind
+}
+
+// relayStart writes r: its cause, the stream's last sequence the start read and the kind of the
+// move its judgment counted, and for a start a gain made, the bind's id and the inputs and result
+// of its move judgment.
 func (l *relayLog) relayStart(r relayStartRecord) {
 	if l == nil {
 		return
 	}
 	attrs := append(relayIDs(r.sessionID, r.relayID, r.runID),
 		slog.String("cause", listedCause(string(r.cause), relayStartCauses)),
-		slog.Uint64("last_seq", r.lastSeq))
+		slog.Uint64("last_seq", r.lastSeq),
+		slog.String("move_kind", startMoveKind(r.move.kind)))
 	if bind := r.move.bind; bind != nil {
 		attrs = append(attrs,
 			slog.String("bind_id", bind.bindID),

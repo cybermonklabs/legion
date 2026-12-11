@@ -511,9 +511,9 @@ A reading takes the JetStream API counter bank's series per process lifetime, be
 | `envoy_session_topics_max` | listener | gauge | none | the largest topic count of the last 2 minutes, 0 for a window with none | maximum |
 | `envoy_role_sends_total` | listener | counter | `path`: `publish`, `send_mark`, `core_lane`, `other`; `caller`: `session`, `daemon`, `dispatch`, `service`, `shared_token`, `core_unverified`, `other` | each role send, by its path and its caller's class, each with one log line that names its caller ("Role sends", below) | sum |
 | `envoy_relay_replies_total` | listener | counter | `word`: `received`, `progress`, `done`, `nak`, `other` | each reply on a relay frame's reply subject, once, by its word ("Relay replies", below) | sum |
-| `envoy_logical_publishes_total` | listener, Dispatch | counter | `producer`: `listener_publish`, `listener_send`, `webhook`, `dispatch_outbox`, `other`; `transport`: `core`, `jetstream`, `other` | each logical publish, once, where its producer begins it ("Logical publishes", below) | sum |
-| `envoy_logical_publish_records_total` | listener, Dispatch | counter | `producer` | each record a logical publish stored | sum |
-| `envoy_logical_publish_retries_total` | listener, Dispatch | counter | `producer` | each resend or back-off within a logical publish that stored no record | sum |
+| `envoy_logical_publishes_total` | listener, Dispatch | counter | `producer`: `listener_publish`, `listener_send`, `webhook`, `dispatch_outbox`, `other`; `transport`: `core`, `jetstream`, `other` | each listener request at producer entry with its envelope, each webhook handling once an envelope entered its publisher, and each outbox event's first committed guarded transition to published ("Logical publishes", below) | sum of process-local counters, subject to the process-end limit below |
+| `envoy_logical_publish_records_total` | listener, Dispatch | counter | `producer` | each native non-Duplicate acknowledgement, including partial successes, and each qualifying existing listener ownership match, once per subject and message id; unknown followed by Duplicate proves no record ("Logical publishes", below) | sum of process-local counters, not an atomic cut with the other publication series |
+| `envoy_logical_publish_retries_total` | listener, Dispatch | counter | `producer` | each server-answered refusal or native Duplicate acknowledgement; an unanswered send and a local no-send add neither a record nor a retry | sum of process-local counters, not an atomic cut with the other publication series |
 | `envoy_jetstream_api_attempts_total` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | counter | `family`: each family of "JetStream API families and callers", below; `origin`: `sdk`, `raw`, `other`; `caller`: the callers of the same section | each JetStream API request attempt: A of the counter bank ("JetStream API requests", below) | per process lifetime, between two cuts ("The counter bank", below) |
 | `envoy_jetstream_api_answers_total` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | counter | `family`; `origin`; `caller`; `code`: `none`, each numeric `err_code` of the pinned server's schema, the `DIRECT.GET` statuses `404`, `408`, `412`, `413` and `500`, and `other` ("JetStream API families and callers", below) | each answer to a counted attempt, by its code: R, summed over the codes | as the attempts |
 | `envoy_jetstream_api_raw_refusals_total` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | counter | `family`; `caller`; `cause`: `draining`, `max_payload`, `reconnect_buffer`, `other` | each proved no-publish refusal of a raw attempt that its boundary counted: F | as the attempts |
@@ -618,9 +618,16 @@ No message the record has not settled leaves it for any floor, no cap drops a me
 A new run of the same relay counts none, so a reconnect to the same listener counts no move.
 
 - `machine`: the session's previous relay ran on another machine.
-  A registration (`registerPass`) reads the session's previous entry from this listener's session cache before it writes the new one, and an entry that names consumer delivery on another machine id sets a mark, kept by session in `sessionRelays` before the entry's write, since the cache's watch can start the run before the handler answers.
-  The relay's first successful start reads the mark and counts the move, and a registration answered anything but 200 clears a mark no relay read.
-  A cache that trails the bucket reads an older entry, and can miss a `machine` move.
+  A mark kept by session in `sessionRelays` (`relayMoveMarks`) says so, and two things set it.
+  A registration (`registerPass`) reads the session's previous entry from this listener's session cache before it writes the new one, and an entry that names consumer delivery on another machine id sets a pending mark before the entry's write, since the cache's watch can start the run before the handler answers; once the write has taken effect, the registration stamps its mark with the process's bind epoch, where no later mark replaced it.
+  This process's session cache, when it applies a change whose previous entry names consumer delivery on another machine id and whose new entry names this machine, sets a mark stamped at once, so the process that relays the session judges its move also where another process of the machine served the registration, as during a rolling deploy; an entry the cache first loads, with no previous entry, sets none.
+  A later mark of a session replaces an earlier one, so one hand-over counts once.
+  The bind epoch starts at 0 and advances on each actual acquisition read that finds another process holding the binding; losing the binding or completing a bind does not change it, and a process stamps with it whether or not it holds the binding.
+  The relay's first successful start takes the mark: a pending mark, or one stamped with the current epoch, counts the move, and any other is dropped, since another process of the machine may have relayed the session since it was stamped.
+  So a mark is kept until a relay start takes it, under a bind of this process none of whose reads found another holder after the mark was made.
+  No relay loop pass that finds the session not this process's to relay retires a mark, since the entry write that brings the session here can still be in flight.
+  A registration answered anything but 200 clears its own mark where no relay took it and no later mark replaced it, and a session whose record leaves the cache drops a stamped mark and keeps a pending one, whose write is still in flight.
+  The mark uses this process's view of the previous entry and of other holders, not a record of which listener relayed the session; the estimate's windows are listed below.
 
 - `binding`: the session's previous relay ran in another process of the same machine, whose binding this process took, as each rolling deploy of the in-cluster listener does.
   Only the process that holds the machine's durable binding starts relays, and a process judges a `binding` move by what it read when it bound.
@@ -634,6 +641,17 @@ A `machine` mark takes precedence over a `binding` judgment, so one start counts
 The bind's read of the durable (`listenerDurable`) found another holder when it answered push-bound with a deliver subject other than the one this process subscribes on.
 An "already bound" refusal alone is no such evidence, since this process's own earlier attempt can cause it, and the first read of one acquisition that found a holder stands through that acquisition's retries.
 The process's start is the timestamp of the stream info answer the listener reads after it connects and before `/v1` opens (`jetstream.StreamInfo.TimeStamp`): the server's clock, never the operating system's.
+
+The `machine` count is an estimate in two classes of windows:
+
+- This process does not act on each value of the session in turn.
+  The bucket keeps one value for each session, so the watch can skip a value or a delete, first load a session with no previous entry, or apply a move only after this process took the binding from the process that relayed the session.
+  The relay loop acts only on a session's newest value when several changes reach it together, so a session that left and came back while its relay here ran on ends no relay and counts no move.
+- A mark rests on the session's previous entry and on reads of holders, not on which process or machine relayed the session.
+  The previous entry can name a machine whose listener never started the session's relay: it was unbound, or the session moved back before a relay started there.
+  A holder this process read after the mark was made may never have relayed the session; a holder it never read, or read only before the mark was made, may have relayed it.
+
+The rate of these errors has not been measured; a reading states the `machine` count as an estimate.
 
 The `binding` count is an estimate, because no listener reads a record of which process last relayed a session: such a record would add a NATS write on the delivery path at each consumer's first relay.
 It is wrong in five windows:
@@ -729,12 +747,24 @@ The listener counts the pair once, through a mark it keeps by session, set befor
 | pending | the run sends a frame with `Envoy-Gap` | 0 | frame told |
 | pending | the 200 answer is written | +1 | answered |
 | frame told | the 200 answer is written | +1 | none |
-| answered | the run sends its next frame, with or without `Envoy-Gap` | 0 | none |
+| answered | the run sends its next frame under the answer's bind epoch, with or without `Envoy-Gap` | 0 | none |
+| answered | the next frame carries `Envoy-Gap`, after a later read found another holder | +1 | none |
+| answered | a `session_not_ours` or `session_gone` pass rejects the answer's entry or a later one | 0 | none |
 | pending | the registration answers anything but 200 | 0 | none |
 | frame told | the registration answers anything but 200 | +1, the frame's notice | none |
 | none | a frame with `Envoy-Gap`, or the edge's repository mark | +1 | none |
 
-So each notice counts once, whatever the order of the answer and the frame, and the listener writes no log line for a gap.
+The listener pairs the answer and the next frame once, whatever their order, and writes no log line for a gap.
+An answered mark records the revision returned by the registration's own entry write.
+A pass that finds the session not this listener's to relay retires that mark only for `relayCancelNotOurs` or `relayCancelSessionGone`, and only where the revision the pass read is at least the answer's revision.
+For a missing entry, the pass compares the cache's retained fence revision: the delete or purge marker's, or the lapsed entry's own; a cache with no retained revision supplies 0, which cannot retire a mark of a later write.
+A pass that read an older entry before the registration's write and settles after its gap answer leaves that newer mark alone.
+A `relayCancelBindingLost` pass retires nothing, and pending and frame told marks stay for their registration's answer.
+
+Across a binding hand-over, an answered mark follows the same bind rule as a move mark.
+It remains valid unless an acquisition read after the answer found another process holding the binding; an earlier holder read cannot invalidate it when the bind completes later.
+Where the binding passes between processes of the machine between the answer and the next frame, this process-local pairing can be off by one: the pair can count as two notices, or the pairing can join notices the session shows apart.
+The session shows one notice when the answer comes first, and two when a gapped frame arrives before the answer.
 
 A gap does not see two removals.
 One is an unframed message deleted inside the stream, which moves neither the stream's first sequence nor a consumer's floor.
@@ -1024,24 +1054,64 @@ The count changes neither the outcome counts nor how the relay handles a reply.
 
 ### Logical publishes
 
-`envoy_logical_publishes_total{producer, transport}` counts each logical publish once, where its producer begins it:
+`envoy_logical_publishes_total{producer, transport}` counts each logical publish once at its producer's boundary:
 
-- `listener_publish`: a request to `POST /v1/messages/publish` (`publishHandler`).
+- `listener_publish`: each request to the `/v1/messages/publish` handler (`publishHandler`) that reached its producer's publish with its envelope.
 
-- `listener_send`: a request to `POST /v1/messages/send` (`sendHandler`).
+- `listener_send`: each request to the `/v1/messages/send` handler (`sendHandler`) that reached its producer's publish with its envelope.
 
-- `webhook`: a verified GitHub or Slack delivery that enters its envelope-publish handling, begun once before its envelope loop, so a delivery that makes several envelopes, as a comment that mentions the trigger does, is one logical publish.
+- `webhook`: a verified GitHub or Slack delivery that enters its envelope-publish handling, begun once before its envelope loop and counted once an envelope reached the publisher, so a delivery that makes several envelopes, as a comment that mentions the trigger does, is one logical publish.
 
-- `dispatch_outbox`: an event of Dispatch's outbox, at its event boundary.
+- `dispatch_outbox`: only event ids returned by the guarded `published_at IS NULL` update in `recordBatch`, after its transaction commits.
 
 - `other`: a producer outside the list.
 
-`transport` is the path the producer chose: `core` for core NATS, `jetstream` for the stream, or `other`.
-`envoy_logical_publish_records_total{producer}` counts the records the operation actually stored, every envelope's topic, rename and session copies together: a copy the stream already held counts no record, and a resend's duplicate counts as stored, as `publishResult` (`internal/webhook`) reads the stream's answer.
-`envoy_logical_publish_retries_total{producer}` counts each resend or back-off of the bus within the operation that stored no record.
-A CI-only webhook delivery and an ignored one publish no envelope and add no logical publish.
+A listener request reaches its producer's publish at its first call of one with its envelope: the send or topic publish (`publishHeld`), a role forward (`sendToRole`), a hand-off's publish to a Legion daemon (`handOffToLegion`), or a request-owned keep for a role's next holder once `keepsNothing` passes (`keepRoleSend`, `roleSend.noHolder` through `keepForRequest`).
+From that call it counts one logical publish, whether the publish stored anything, was refused, sent nothing, or got no acknowledgement: the count does not wait on storage, an acknowledgement or a send.
+A request the handler answers before such a call counts none: one refused for its method or its body, and every refusal of the route's own before it, such as a send to a session no store knows, a topic that reaches no session, a sender over its limit, a keep `keepsNothing` refuses before any publish (at an edge listener or for an unkeepable role), or a role publish the listener answers from the forward it already stored for the same key, with nothing forwarded.
+A request refused before reaching its handler does not count either.
+
+`transport` is `core` when the operation selected only core NATS and `jetstream` when it selected only JetStream.
+An operation that used both transports counts once under `other`, never once per transport; an operation that selected neither also uses `other`.
+`envoy_logical_publish_records_total{producer}` counts native evidence of stored records across envelope, topic, rename and session copies.
+A native non-Duplicate acknowledgement adds one record without a readback.
+`envoy_logical_publish_retries_total{producer}` adds one retry for each server-answered refusal, including stream-full, and each native Duplicate acknowledgement.
+An unanswered send adds neither a record nor a retry.
+Neither unknown followed by Duplicate, `Resent`, a nil error nor a producer's later delivery verdict proves ownership of a stored record.
+A later non-Duplicate acknowledgement counts its own new record and resolves no earlier lost acknowledgement.
+A local no-send and a backoff without a send add neither a record nor a retry.
+
+The listener uses only ownership reads its delivery path already makes: `publishHeld`, `roleSend.heldCopy`, `answeredLateForward`, `answerHandedOff` and a request-owned keep's `heldKeptRoleCopy`.
+After a Duplicate, a stored `EventID` matching the request's original fresh `sender.eventID`, before `answerStored` changes the answer, adds one record for the actual subject and message id, once in the operation.
+A successful mismatch resolves ownership to another request only when the outgoing envelope carried this request's original fresh id.
+A `pastWithdrawn` forward instead retains an earlier sender's `EventID`; even a successful read cannot establish which request stored it after a lost acknowledgement.
+That outcome stays unresolved and counts no record.
+Webhooks and the outbox use native acknowledgements alone: webhooks add no readback request, and the outbox adds no per-attempt envelope or header.
+
+Each unresolved outcome emits exactly one WARN naming `producer`, `subject`, `message_id` and `cause`.
+A failed existing ownership read uses `readback_failed`, including request-owned keeps, role forwards and hand-offs.
+An outcome with no qualifying ownership read uses `no_readback`, including webhooks, the outbox and inherited-ID forwards.
+The warning is emitted while handling the Duplicate or when handling or the publisher hold ends if still unresolved, never at both points for the same outcome.
+An unresolved outcome is not proof of zero storage.
+Outbox records count at their native acknowledgements even when another destination later releases or blocks the event.
+The outbox retains that evidence across scans while this process holds the publisher hold; a failed database recording and replay count no logical publication until the first committed guarded transition.
+Neither `settleEvent`, `done.published`, the first send nor `backOffAttempt` is that counting point.
+The end of the hold reports unresolved outcomes and drops their evidence, since the next holder may publish those events.
+A later hold cannot recover ownership from that discarded evidence.
+An event whose sends span two holds takes its `transport` from the sends of the hold that commits it.
+A fallback pass's held copy is a destination of an event whose own logical publication its batch counts: the copy's records and retries count under `dispatch_outbox`, and it adds no logical publish. It shares its event's pending evidence when this hold has it; otherwise its evidence lasts only the pass.
+There is no given-up publication: reaching `DeadLetterAttempts` logs and continues retrying.
+A pending event can therefore have partial records and proven retries but no logical publication yet.
+A CI-only webhook delivery, an ignored one and one refused before its first publish, as an envelope that fails validation is, publish no envelope and add no logical publish.
 A repeated HTTP delivery is a new handling and another logical publish, which can store no record, since the stream deduplicates it.
-Internal wakes, kept copies, cursors, resume records, exceptions and frames are no logical publishes; the census counts their stored records ("Recipients of a stored message", below).
+Internal wakes, internal kept copies (`keepRoleLaneMessage`, takeover copies, handover copies, withdrawal marks and the async drain), cursors, resume records, exceptions and frames are no logical publishes, carry no request observer, and add no records or retries; the census counts their stored records ("Recipients of a stored message", below).
+A request-owned keep for a role's next holder (`keepRoleSend`, `roleSend.noHolder`) publishes over JetStream under the request's observer, so a keep-only request counts under `jetstream` with its stored record or retry, and a role publish that tried a core forward before falling back to keep counts under `other`.
+
+These counters are process-local and do not form a common atomic multi-counter cut.
+A process exit can lose outcomes before their native observation, an outbox commit before its logical publication is counted, and increments after the last externally retained sample.
+With no retained sample, an exit can lose the process's whole counting lifetime.
+Scrape cadence, process-lifetime metadata, an HTTP write and WARN logs provide no numeric time or count loss bound.
+The stored-message census remains the source of stored-message totals, with its independent coverage rules.
 
 ### JetStream API requests
 
@@ -1185,6 +1255,10 @@ Against a recorder of `$JS.API.>`, a window that ends at its programs' completed
 
 An interval is incomplete when a cut is missing, its two cuts are of different lifetimes (a restart), a counter decreased or overflowed, a timestamp is invalid, or a cut has R + F > A for a family.
 A reading never clamps an invalid balance and never joins two lifetimes, and a program publishes no repaired value as a valid cut.
+
+In the observation build (`envoy_observation_test`), the bus and listener expose observation-only test hooks (`api-attempt-recorded`, `api-answer-before-accounting`, `api-raw-refusal-before-accounting`, `api-cut-copied`, `api-startup-requests-complete`, `api-periodic-before-work`, `api-operation-settled`, `api-reset-request-parked`, `api-reset-before-accounting`, `consumer-names-before-page`, and `consumer-names-after-failure`) and the `/test/jsapi` control route, with every synchronization gate outside the bank mutex and the control-registry mutex.
+Normal builds compile no-op hooks, add no per-request state or tracker, refuse observation settings, and serve no `/test/` route.
+The ordered-consumer reset proof (`l-v-jsapi` J10) uses the legacy context's real idle heartbeat (`nats.IdleHeartbeat`, default 5 s) and joins each wire reset generation's deliver inbox (`SUB` on `testnats.StartProxy`, excluding the initial subscription and the request-reply wildcard) to the `RequestSent` decorator's hook-return report after the bank's counting hook runs.
 
 ## Recipients of a stored message
 
@@ -1594,7 +1668,7 @@ So the records of sessions whose events interleave split by listener, process, r
 | `event` | Written when | Payload |
 | --- | --- | --- |
 | `bind` | each successful bind or rebind of the machine's binding, before its gain reaches the relay loop | `bind_id`; `branch`: `holder`, `same` or `none`; `holder_push_bound`, `holder_deliver_subject` and `holder_created`, from the durable info answer that judged, where it names them; `deliver_subject`, this process's own; `process_start`; `read_at`; `read_at_source`: `consumer_info` or `stream_info` |
-| `relay_start` | the relay's first successful consumer start | `cause`: `binding` for a relay a gain made, `registration` for one a registration made, `cache` for one a cache change outside a gain made, or `other`, and where notices combine, `binding` comes before `registration` and `registration` before `cache`; `last_seq`; for a start a gain made, `bind_id`, `consumer_created`, `consumer_delivered` and `move_counted`, the inputs and the result of its move judgment |
+| `relay_start` | the relay's first successful consumer start | `cause`: `binding` for a relay a gain made, `registration` for one a registration made, `cache` for one a cache change outside a gain made, or `other`, and where notices combine, `binding` comes before `registration` and `registration` before `cache`; `last_seq`; `move_kind`, on every start: `machine` or `binding`, the kind of the move its judgment counted in `envoy_session_relay_moves_total`, or `none` for a start that counted none; for a start a gain made, `bind_id`, `consumer_created`, `consumer_delivered` and `move_counted`, the inputs and the result of its move judgment |
 | `run_replaced` | a new run replaces a run of the same relay | `cause`: `new_epoch`, `resumed_after_end`, `returning` or `other` |
 | `consumer_recreated` | a successful start recreates the consumer | `last_seq` and the resulting `boundary` |
 | `forget` | a run forgets its frames | `cause`: `pause`, `pull_end`, `hand_over` or `other`; `stream_seqs`, the stored sequences of the frames it forgot |
@@ -1730,7 +1804,7 @@ These cases stay unproven: a refusal before the route's handler (the startup gat
 It serves `net/http/pprof`'s index (`/debug/pprof/`, which serves `heap` and the other named profiles), `cmdline`, `profile` (a CPU profile), `symbol` and `trace`, in a server with its own read-header timeout.
 Unset, no profile server starts; `0` binds a port the kernel chooses and logs the address it bound, for a test; a value outside 0 to 65535 refuses the start, naming the setting.
 Neither the API port nor `ENVOY_PROXY_PORT` serves any of these routes: the API mux answers 404 to them.
-The in-cluster listener's profile port is `6060`: the cluster deployment, which lives outside this repository, sets `ENVOY_PROFILE_PORT=6060`, and no deployment in this repository sets it.
+The in-cluster listener's profile port is `6060`: a deployment that serves the listener's profiles sets `ENVOY_PROFILE_PORT=6060`; the listener's Deployment in `infra/gcp` (`dispatch_kube.go`) sets no profile port.
 The profile server checks no credential: before enabling it, a deployment must fence its port to trusted callers, with a NetworkPolicy or an equivalent network rule.
 
 ## Write route answers
@@ -2073,6 +2147,11 @@ forwards to, and a read that did not answer ends the walk as a failed one. Each 
 carries `kept_at`, the Unix-millisecond time the listener kept it, so the holder can judge the
 message's age.
 
+On shutdown, the listener cancels every handover of a kept role lane. It waits for them within
+the existing HTTP shutdown budget before draining the role lane or the main client. A wait whose
+work has finished reports success even when its shutdown context has also ended. If handovers are
+still running at the deadline, the listener warns and continues its bounded shutdown.
+
 Each copy is kept for one hour from the time the stream stored it, or for the keep time Dispatch
 asked (`keep_for`, below). No walk forwards a copy whose
 keep ended: the first walk that reads it drops it, whether or not any session holds the role, and
@@ -2169,9 +2248,10 @@ the NATS headers `Envoy-Keep-For` and `Envoy-Keep-Key` (`bus.KeptKeepForHeader`,
 listener writes, and only after it proved Dispatch's principal, so every reader of the copy
 measures it by its own keep (`keptCopyWindow`). A holder's claim drains each of the role's lanes,
 the default lane and each keep-time lane the stream's subject list names for the role (`keptRoleLanes`;
-when the stream does not give that list - no answer within `roleKeepDrainWindow`, a lost
-connection or a stream error - a claim's handover drains only the default lane, and a sweep's
-handover the lanes on which the sweep found copies left, and the default lane),
+when the stream does not give that list - no answer within `roleKeepDrainWindow` (a lookup
+lost with its connection is sent again within that window) or a stream error - a claim's
+handover drains only the default lane, and a sweep's handover the lanes on which the sweep
+found copies left, and the default lane),
 under the role's guard, each from its own cursor under its own claims, in turns
 (`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's

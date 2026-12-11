@@ -123,9 +123,12 @@ func decodeConsumerNamesPage(data []byte, offset int) (consumerNamesPage, error)
 func listConsumerNames(ctx context.Context, pages consumerNamesPages) ([]string, error) {
 	var names []string
 	for offset := 0; ; {
+		observeAPIPage("consumer-names-before-page", offset, nil)
 		page, err := pages(ctx, offset)
 		if err != nil {
-			return nil, fmt.Errorf("bus: list the consumers of %s from offset %d: %w", Stream, offset, err)
+			failure := fmt.Errorf("bus: list the consumers of %s from offset %d: %w", Stream, offset, err)
+			observeAPIPage("consumer-names-after-failure", offset, failure)
+			return nil, failure
 		}
 		names = append(names, page.Consumers...)
 		offset += len(page.Consumers)

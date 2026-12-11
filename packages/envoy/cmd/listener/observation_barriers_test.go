@@ -54,7 +54,10 @@ const readyLine = `"msg":"envoy-listener ready (NATS connected)"`
 // other, its reached event names the bind id of the reach, it waits on the context it is given
 // (the listener's stopping one), and a hold armed by bind id selects the same reach directly. Its
 // call site, a gain's relay start (sessionRelays.startRecordHold), is held in a listener process
-// by TestTheRelayLogRecordsSplitByListenerRelayAndRun.
+// by TestTheRelayLogRecordsSplitByListenerRelayAndRun. registration-after-mark-before-entry-write,
+// armed by session, holds a registration's entry write in a listener process in
+// TestAnEntryWriteHeldAcrossALossAndAGainCountsAMachineMove and
+// TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove.
 func TestEachObservationBarrierHoldsItsSessionUntilReleased(t *testing.T) {
 	t.Parallel()
 	if !slices.Equal(observationBarrierNames, listenertest.Barriers) {
@@ -489,6 +492,7 @@ func TestTheNormalListenerHasNoObservationRoute(t *testing.T) {
 			{http.MethodGet, "/test/holds"}, {http.MethodPost, "/test/holds"}, {http.MethodPost, "/test/holds/h1/release"},
 			{http.MethodGet, "/test/events"}, {http.MethodGet, "/test/clock"}, {http.MethodPost, "/test/clock"},
 			{http.MethodGet, "/test/census"},
+			{http.MethodPost, "/test/jsapi"},
 		} {
 			if status, body := callListener(t, started.Port, route.method, route.path, "{}"); status != http.StatusNotFound {
 				t.Errorf("%s %s on the ordinary build answered %d, want 404: %s", route.method, route.path, status, body)

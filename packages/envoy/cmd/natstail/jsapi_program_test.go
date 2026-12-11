@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -97,6 +98,10 @@ func TestTheTailCountsEveryJetStreamAPIRequestTheServerSaw(t *testing.T) {
 	server, uri := testnats.Start(t)
 	recorder := testnats.RecordJSAPI(t, uri, "_INBOX_jsapi_tail")
 	p := startRecordedTail(t, uri, server)
+	startup := listenertest.MustAPICut(t, tailMetrics(t, p))
+	listenertest.RequireExactAPIDelta(t, "the tail's one scripted startup lookup of an absent stream", listenertest.APIAtStart(startup), startup, map[string]uint64{
+		"A STREAM.INFO sdk none": 1, "R STREAM.INFO sdk none 10059": 1, "O stream_subjects api coded_error 10059": 1,
+	})
 	var previous [3]int64
 	var before int64
 	var previousTime float64
@@ -160,6 +165,7 @@ func TestTheTailCountsEveryJetStreamAPIRequestTheServerSaw(t *testing.T) {
 		}
 		previous, before, previousTime = [3]int64{a, r, b}, seen, at
 	}
+	listenertest.RequireExactAPIDelta(t, "core envelopes cause no JetStream API request or operation", startup, listenertest.MustAPICut(t, tailMetrics(t, p)), map[string]uint64{})
 	finishRecordedTail(t, p, uri)
 }
 

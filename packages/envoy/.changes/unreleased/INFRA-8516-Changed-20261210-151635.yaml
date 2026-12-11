@@ -18,6 +18,8 @@ body: |-
     a second session, and serves for each path its last send, its oldest message with no receipt,
     the messages with no receipt 60 s after their send, and a send-to-receipt histogram with its
     2-minute maximum (`cmd/envoy-probe/README.md`). `alerts/` holds the alert rules over these series.
+    In the observation build, role controls wait for any registration pass or role control already
+    in flight, so an earlier claim cannot recreate the role after a successful release.
     `ENVOY_PROFILE_PORT` starts a `net/http/pprof` profile server on a port and mux of its own; unset,
     none starts, and neither the API port nor `ENVOY_PROXY_PORT` serves a profile route.
     `ENVOY_RELAY_LOG=1` writes an INFO `session relay record` line at each relay start, run

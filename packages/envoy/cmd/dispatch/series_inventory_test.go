@@ -10,8 +10,8 @@ import (
 
 // dispatchNewSeriesNames are the series of docs/architecture.md's "Delivery and traffic series"
 // that Dispatch's server serves: the acknowledgements its intakes send their durables and the
-// give-ups among them, and the JetStream API counter bank its publisher and intakes count into,
-// with the process lifetime the bank's cuts are read with.
+// give-ups among them, the JetStream API counter bank its publisher and intakes count into,
+// the process lifetime the bank's cuts are read with, and the logical-publication counters.
 var dispatchNewSeriesNames = []string{
 	"envoy_service_durable_acknowledgements_total",
 	"envoy_dispatch_intake_give_ups_total",
@@ -24,6 +24,9 @@ var dispatchNewSeriesNames = []string{
 	bus.JetStreamAPIBalanceMetric,
 	bus.JetStreamAPICutTimestampMetric,
 	bus.JetStreamAPICutValidMetric,
+	bus.LogicalPublishesMetric,
+	bus.LogicalPublishRecordsMetric,
+	bus.LogicalPublishRetriesMetric,
 }
 
 // Every new series of Dispatch's server takes each of its labels from a list in code that holds
@@ -31,7 +34,7 @@ var dispatchNewSeriesNames = []string{
 // the registry the server builds and serves on /metrics (dispatchMetrics).
 func TestEveryNewDispatchSeriesTakesItsLabelsFromAListOrKeepsThemWhole(t *testing.T) {
 	t.Parallel()
-	met, _, _ := dispatchMetrics()
+	met, _, _, _ := dispatchMetrics()
 	rows := make([]metricstest.Row, 0, len(dispatchNewSeriesNames))
 	for _, name := range dispatchNewSeriesNames {
 		rows = append(rows, metricstest.Row{Name: name})

@@ -267,7 +267,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	record.positions[start.StreamID] = position
 	if first {
 		record.started = true
-		record.move = judgeMove(m.moves.take(record.sessionID), record.gain, start)
+		record.move = judgeMove(m.moves.take(record.sessionID, m.bindEpoch()), record.gain, start)
 		if record.move.kind != "" {
 			m.outcomes().moved(record.move.kind)
 		}

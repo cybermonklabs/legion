@@ -19,5 +19,7 @@
 -- GitHub answers UNKNOWN for a head sitting in the merge queue, so a move two minutes after the
 -- judgement would read as no conflict at all. '' on every existing row, which is no judgement,
 -- so nothing recorded before this migration excuses a round.
+--
+-- It carries no way back.
 alter table phases add column conflict_rounds integer not null default 0;
 alter table pull_requests add column conflicting_head text not null default '';

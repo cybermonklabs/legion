@@ -91,9 +91,10 @@ type listenerDeps struct {
 	// test that builds the deps without it, and in edge mode, either of which reports no wake.
 	wakes *wakeReporter
 	// consumer names the durable whose lag /healthz reports.
-	consumer   string
-	streamName string
-	streamInfo streamInfoLookup
+	consumer           string
+	streamName         string
+	streamInfo         streamInfoLookup
+	repositoryWarnings *repositoryWarningCache
 	// delivery is the config main hands the delivery handlers (the role lane and the durable),
 	// wired once, so the publish route forwards through its forwardRole, records each
 	// session it confirms in its dedupeCache (so the handlers do not deliver that key to it again),
@@ -112,6 +113,7 @@ type listenerDeps struct {
 	// share of its traffic is going to sessions that have stopped answering, before any of them
 	// reaches the gone horizon.
 	sendsToUnresponsive *metrics.Counter
+	publishes           *bus.Publishes
 	// registrationRefusals counts each registration subscribeHandler refuses, by cause
 	// (registrationRefusals); nil, which counts nothing, in a test that builds the deps without it.
 	registrationRefusals *registrationRefusals
@@ -229,6 +231,35 @@ func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, ses
 		return false, nil
 	}
 	return true, err
+}
+
+// sessionLastHeartbeat is the interest reaper's heartbeat of a session (store.Registry.Reap): the
+// UpdatedAt of the entry the session copy holds for it, in any state, else the last heartbeat the
+// copy keeps for a departed session (session.SessionRegistry.LastSeen), else 0, where this
+// listener knows none. It reads the entry first because LastSeen answers 0 for a session whose
+// entry the copy still holds, a gone one included.
+func sessionLastHeartbeat(sessions *session.SessionRegistry) func(string) int64 {
+	return func(id string) int64 {
+		entry, _ := sessions.Get(id)
+		return lastSeenOf(sessions, id, entry)
+	}
+}
+
+// knownTouchSessions supplies this machine's sessions that have not gone.
+func knownTouchSessions(sessions *session.SessionRegistry, machineID string) session.KnownSessionTouches {
+	return session.KnownSessionTouches{
+		Sessions: func() []string {
+			entries, _ := sessions.List(session.IncludeUnresponsive())
+			var ids []string
+			for _, entry := range entries {
+				if entry.MachineID == machineID {
+					ids = append(ids, entry.SessionID)
+				}
+			}
+			return ids
+		},
+		Ready: sessions.WaitForCompleteRead,
+	}
 }
 
 // roleHolderMayBeLive is the role reaper's liveness check (sessionMayBeLive, its bound timed on
@@ -1553,6 +1584,7 @@ func main() {
 	// Each answer the machine durable's handler sends that settles a message there, under the
 	// listener's value of the durable label (envoy_service_durable_acknowledgements_total).
 	durableAcks := bus.NewDurableAcks(met)
+	publishes := bus.NewPublishes(met)
 	// What a box under load does to its sessions, counted where it happens: the records the
 	// session reaper took away and the messages they still had stored, the sends this listener
 	// took for a session that had stopped answering, and the fan-outs it skipped for one. A box
@@ -1567,6 +1599,9 @@ func main() {
 	deliverySeries := newListenerDeliverySeries(met)
 	registrationRefusals := deliverySeries.refusals
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
+	// The bucket writes the interest reaper and the known-session sweep send, each counted as it is
+	// sent: store.Open and session.OpenKnownSessions below count them (productionCheckCounters).
+	checkCounters := newProductionCheckCounters(met)
 	// The start-time gauge names this listener's machine (ENVOY_MACHINE_ID) in its one label, so a
 	// reader holds the page it read to the machine it meant to read: legacy-subjects-gate.sh takes
 	// an outside listener's machine from the operator's --listener <machine>=<url>, and a URL
@@ -1626,7 +1661,7 @@ func main() {
 	// listener spends no request's DPoP proof.
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhookCfg, met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"),
-		webhook.WithSeries(webhook.NewSeries(met)))
+		webhook.WithSeries(webhook.NewSeries(met)), webhook.WithPublishes(publishes))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}
@@ -1778,7 +1813,8 @@ func main() {
 	// The registry and its cache watcher log through the listener's own handler, so its role-restore
 	// count, its warm-up and its reaper cycles are JSON records with this machine's id. Never
 	// slog.SetDefault instead: see store.WithLogger for the CloudWatch filters that breaks.
-	registry, err := store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()))
+	registry, err := store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
+		store.WithReaperCounters(checkCounters.reaper()))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -1811,10 +1847,13 @@ func main() {
 	// (2 hours), which this listener does not shorten: it is the one value, declared once, and it
 	// outlasts both the gone horizon, so a caller told a session is gone can still be told when
 	// it last registered, and the interest reaper's allowance
-	// (store.InterestReapAllowance(store.InterestReapGrace), 15 minutes), so /v1/interests/ can
-	// report the real last heartbeat (the row's updated_at lags it by up to
-	// store.InterestRefreshAge) of every row the reaper has not yet stopped. A stopped row, which
-	// the reaper keeps for the session's life, carries its session's last write as its updated_at.
+	// (store.InterestReapAllowance(store.InterestReapGrace), 15 minutes), so the reaper counts a
+	// departed session's grace from that heartbeat (sessionLastHeartbeat) and /v1/interests/ can
+	// report it (the row's updated_at lags it by up to store.InterestRefreshAge) for the row of a
+	// session that left while this listener ran, until the reaper stops the row. A stopped row,
+	// which the reaper keeps for the session's life, carries as its updated_at the time that life
+	// counts from: the later of its last write and its session's last heartbeat, or the stop's own
+	// time where the listener knew no heartbeat.
 	//
 	// The windows every reader of the registry judges a record's age against. Each defaults to
 	// the compiled constant (session.LiveWindow, session.GoneHorizon). The live window's is the
@@ -1920,6 +1959,8 @@ func main() {
 	// admitted with no principal recorded and a warning, and every claim's handover is refused
 	// (subscribeHandler, handoverRefusal). This line is the one failure that leaves no store at
 	// all, a connection that gives no JetStream context, which answers as an empty store does.
+	// Its sweep touches, once a day, the record of each session of this machine that is not gone
+	// (knownTouchSessions), so such a session stays known while its registration writes nothing.
 	known, knownErr := session.OpenKnownSessions(
 		starting,
 		client.Conn,
@@ -1927,6 +1968,8 @@ func main() {
 		session.WithKnownSessionLogger(logger.Slog()),
 		session.WithKnownSessionOpenWait(storeRequestWait()),
 		session.WithKnownSessionServeWait(storeRequestWait()),
+		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
+		session.WithKnownSessionCounters(checkCounters.knownSessions()),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
@@ -2140,17 +2183,14 @@ func main() {
 	// machine's durable binding (below). An edge listener's relay takes its receipts under its
 	// machine's receipt family (natsgrant.EdgeRelayReplyPrefix), on which the replica serving the
 	// session's relay socket publishes them.
-	relays, err := startSessionRelays(delivery, deliveryConfig)
+	relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
 	if err != nil {
 		logger.Error("session relay reply subscription failed: no relayed frame could be answered", slog.String("error", err.Error()))
 		delivery.close()
 		client.Conn.Close()
 		os.Exit(1)
 	}
-	// Each gain of the binding copies the evidence of the bind it came with into the relays it
-	// starts, which judge their binding moves by it; set before the first setOwned(true) below,
-	// with the relay log the relays write their records through.
-	relays.bindings = bindings
+	// The relays write their log records through this writer, set before the first setOwned(true).
 	relays.setLog(relayLog)
 	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
 	// own, as the main client's but for its name, whose slow consumers stay off the main
@@ -2212,6 +2252,7 @@ func main() {
 		census:    census,
 		stopWakes: stopWakeReports,
 		records:   records,
+		handovers: deliveryConfig.roleKeepDrains,
 	}
 
 	// From here a SIGTERM or SIGINT is an ordered shutdown: /v1 serves from the next step, and the
@@ -2244,12 +2285,14 @@ func main() {
 		confirmed:    dedupe.New(10 * time.Minute),
 
 		sendsToUnresponsive:  sendsToUnresponsive,
+		publishes:            publishes,
 		registrationRefusals: registrationRefusals,
 		records:              records,
 		senderLimit:          senderMessageLimit,
 		dispatchPrincipal:    dispatchPrincipal,
 		relaySockets:         sockets,
 		repositories:         repositories,
+		repositoryWarnings:   &repositoryWarningCache{},
 		// A test build's registration budget (storeRequestWait); 0 in every deployed build, which
 		// keeps the route budget.
 		registrationBudget: storeRequestWait(),
@@ -2271,8 +2314,6 @@ func main() {
 	// publishes before it returns, so before the setOwned(true) below.
 	observeBeforeBind(stopping)
 	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, listenerDurableBindInterval, durableBindDeadline, bindings.acquire())
-	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and no
-	// background loop has started yet. shutdownListener exits, so nothing below runs on an error.
 	if err != nil {
 		switch {
 		case durableRefused(err):
@@ -2303,11 +2344,13 @@ func main() {
 
 	// Phase 6b: Start interest reaper for stale KV cleanup.
 	// Cross-references envoy_sessions with envoy_interests (permanent) to stop the rows of dead
-	// sessions, keeping their subscriptions for their next registration. It deletes rows with
-	// nothing to keep and rows past the session's life (store.StoppedInterestRetention plus
-	// store.InterestRefreshAge). Each of these loops lists a bucket through
-	// watchers whose consumers nats.go creates and deletes, so the shutdown stops them and waits for
-	// a pass in flight before it drains NATS (kvLoopsDone).
+	// sessions, keeping their subscriptions for their next registration. It counts each row's age
+	// from the later of the row's last write and the session's last heartbeat in this listener's
+	// session copy (sessionLastHeartbeat), so a row no heartbeat rewrites lives from its session's
+	// heartbeat. It deletes rows with nothing to keep and rows past the session's life
+	// (store.StoppedInterestRetention plus store.InterestRefreshAge). Each of these loops lists a
+	// bucket through watchers whose consumers nats.go creates and deletes, so the shutdown stops
+	// them and waits for a pass in flight before it drains NATS (kvLoopsDone).
 	//
 	// The live window is what the role claim reaper weighs a claim against twice, because the
 	// two grants it makes are both that long. A restored claim's holder gets one live window
@@ -2331,7 +2374,7 @@ func main() {
 	// period moves when a gone holder's role is freed and nothing else.
 	kvLoopsCtx, kvLoopsCancel := context.WithCancel(context.Background())
 	kvLoopsDone := []<-chan struct{}{
-		registry.StartReaper(kvLoopsCtx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, sessionID) }, 5*time.Minute, store.InterestReapGrace),
+		registry.StartReaper(kvLoopsCtx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, sessionID) }, sessionLastHeartbeat(sessions), 5*time.Minute, store.InterestReapGrace),
 		registry.StartRoleClaimReaper(kvLoopsCtx, func(sessionID string) bool { return roleHolderMayBeLive(logger, clock.Real(), sessions, sessionID) }, roleClaimReapInterval, sessionLive, sessionLive),
 		// The session reaper is the one loop that deletes a session's record, and the one place
 		// the bucket's maximum age is settled while the listener runs (session.ReapSessions). It
@@ -2642,6 +2685,10 @@ type listenerParts struct {
 	// records writes the census records, whose stopping record the shutdown writes after its
 	// existing steps.
 	records *censusRecords
+	// handovers counts the kept-lane handovers, which the whole stop cancels and joins before the
+	// clients they write through drain: end cancels those startHandover started, and
+	// listenerLoops.stop the sweep's.
+	handovers *roleKeepGuards
 }
 
 // The listener's stop budget: the deadlines shutdownListener spends after SIGTERM, one after
@@ -2649,14 +2696,15 @@ type listenerParts struct {
 // has to cover stopBudget, and a pod of this listener grants listenerGraceMargin above it;
 // TestListenerPodGracesCoverTheStopBudget holds the rendered pods to both.
 const (
-	// stopHTTPGrace bounds the first part of the stop: eight waits run under the one context it
+	// stopHTTPGrace bounds the first part of the stop: nine waits run under the one context it
 	// opens, in this order - an edge listener's relay sockets' close frames (relaySockets.stop,
 	// every socket at once, each write bounded at relaySocketCloseGrace), the relays' stop, the
 	// HTTP server's shutdown, the consumer deletes still in flight, the census's commit and
 	// acknowledgement of a batch it counted (censusStore.drain), the session-consumer drain, the
-	// wait for a self-health rebuild still running (loops.monitorDone) and the wait for each KV
-	// bucket pass still running (loops.kvLoopsDone). The last two are the ones that most plausibly
-	// spend it on a loaded node, so whoever sizes this number reads them too.
+	// wait for a self-health rebuild still running (loops.monitorDone), the wait for each KV
+	// bucket pass still running (loops.kvLoopsDone) and the wait for role handovers
+	// (roleKeepGuards.await). The last three are the ones that most plausibly spend it on a loaded
+	// node, so whoever sizes this number reads them too.
 	stopHTTPGrace = 10 * time.Second
 	// stopLaneDrain is what roleLane.drain is given for the role lane's own client.
 	stopLaneDrain = 3 * time.Second
@@ -2695,12 +2743,23 @@ func listenerStopHTTPGrace() time.Duration {
 }
 
 // shutdownListener is the ordered shutdown every end of a start that serves /v1 comes to, a
-// signal, a fatal error or a bind that did not complete, and exits non-zero so the runtime's
-// restart policy restores the listener.
+// signal, a fatal error or a bind that did not complete. It stops the listener and exits non-zero
+// so the runtime's restart policy restores the listener.
 func shutdownListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
+	stopListener(logger, parts, loops)
+	parts.records.reach(censusHookExit)
+	os.Exit(1)
+}
+
+// stopListener performs the ordered shutdown without exiting, so a test can drive it.
+func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
 	// Stop background loops before draining NATS, the wake reports retrying off their callers'
 	// paths among them: each holds its goroutine for minutes otherwise, and a report published
-	// into a draining connection reaches nothing.
+	// into a draining connection reaches nothing. loops.stop also cancels the kept-role sweep's
+	// context, which the sweep's handovers run under; parts.handovers.end then closes handover
+	// admission and cancels the context of every handover startHandover started. Every admitted
+	// handover is already counted and is joined below even if its goroutine starts later, while
+	// its clients are still open.
 	if loops.stop != nil {
 		loops.stop()
 	}
@@ -2711,6 +2770,7 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	// within a third of the durable's PinnedTTL and a second, so nothing below waits for it: it
 	// holds nothing the census counted, and the batch it returns is left for the next holder.
 	parts.census.stopCounting()
+	parts.handovers.end()
 
 	// Ordered shutdown:
 	// 1. Relay sockets — an edge listener closes each with 1012, on which its client opens it
@@ -2771,6 +2831,12 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 			logger.Warn("a KV bucket pass still running at shutdown")
 		}
 	}
+	// Handovers write cursors and forward copies through the main client and read the caches
+	// stopped below. Join them before the main client drains or the caches stop, within the same
+	// shutdown budget.
+	if !parts.handovers.await(shutdownCtx) {
+		logger.Warn("role handovers still running at shutdown")
+	}
 	// The role lane drains before the main client: a delivery still in its handler, and each role
 	// forward, publishes through the main client and reads the caches stopped below. Core NATS
 	// retries nothing, so a delivery still blocked at the deadline is lost, as one sent while no
@@ -2790,6 +2856,4 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	// (censusRecords.stopping).
 	parts.records.stopping(shutdownErr)
 	logger.Info("envoy-listener shutdown complete")
-	parts.records.reach(censusHookExit)
-	os.Exit(1)
 }

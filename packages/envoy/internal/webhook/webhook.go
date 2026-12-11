@@ -22,6 +22,7 @@ type handlerOptions struct {
 	slackAnswer, slackRoom       time.Duration
 	slackClock, slackAnswerClock clock.Clock
 	series                       *Series
+	publishes                    *bus.Publishes
 }
 
 func webhookOptions(opts []HandlerOption) handlerOptions {
@@ -41,6 +42,11 @@ func webhookOptions(opts []HandlerOption) handlerOptions {
 // counts nothing.
 func WithSeries(series *Series) HandlerOption {
 	return func(o *handlerOptions) { o.series = series }
+}
+
+// WithPublishes sets the process's logical publication counters, shared by both webhook routes.
+func WithPublishes(publishes *bus.Publishes) HandlerOption {
+	return func(o *handlerOptions) { o.publishes = publishes }
 }
 
 // WithSlackAnswerBudget sets the time a Slack handler has to answer a delivery.

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -127,6 +129,10 @@ type Deps struct {
 	// rather than paging whoever alerts on publish failures.
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
+	// Publishes counts native send evidence, of batches and fallback passes alike, and each
+	// event's first committed published transition.
+	Publishes    *bus.Publishes
+	publications *publicationCounts
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
 	// earlier event on (heldCopies.register); nil registers none, as this package's tests run it.
 	Metrics *metrics.Registry
@@ -204,6 +210,120 @@ func (d Deps) countRoleForwardHeld(holderState string) {
 		return
 	}
 	d.RoleForwardsHeld.Inc([2]string{"holder_state", holderState})
+}
+
+// publicationCounts counts the outbox's logical publications under dispatch_outbox. pending holds
+// the native evidence of each event this process sent under its current publisher hold and has not
+// recorded published yet: it lasts across releases, backoffs and failed record writes while the
+// hold does, and only the committed guarded update ends an event's operation. endHold lets that
+// evidence go when the hold ends, since another process may then publish those events.
+type publicationCounts struct {
+	counts     *bus.Publishes
+	mu         sync.Mutex
+	pending    map[string]*bus.LogicalPublish
+	generation uint64
+}
+
+// observer is the observer of one batch's window. It keeps to the evidence of the hold the window
+// was opened under, so an answer that comes in after that hold ended goes to the evidence endHold
+// let go, never to a later hold's.
+func (p *publicationCounts) observer() bus.PublishObserver {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	pending := p.pending
+	generation := p.generation
+	p.mu.Unlock()
+	return func(observation bus.PublishObservation) {
+		p.mu.Lock()
+		operation := pending[observation.EventID]
+		if operation == nil {
+			operation = p.counts.Begin(bus.ProducerDispatchOutbox)
+			pending[observation.EventID] = operation
+		}
+		ended := generation != p.generation
+		p.mu.Unlock()
+		operation.Observe(observation)
+		if ended {
+			operation.Unresolved()
+		}
+	}
+}
+
+// endHold drops the evidence of the publisher hold that just ended (Outbox.publish): an event it
+// sent and did not record published may be published by the next holder, so its entry would never
+// end. Report any unresolved outcome before discarding its evidence.
+func (p *publicationCounts) endHold() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	for _, operation := range p.pending {
+		operation.Unresolved()
+	}
+	p.pending = make(map[string]*bus.LogicalPublish)
+	p.generation++
+	p.mu.Unlock()
+}
+
+// copies observes one fallback pass without starting another logical publication. A copy shares
+// its event's pending evidence when this hold has it; otherwise its evidence lasts only this pass.
+// The finalizer reports only the pass's orphan evidence, without counting a logical publication.
+func (p *publicationCounts) copies() (bus.PublishObserver, func()) {
+	if p == nil {
+		return nil, func() {}
+	}
+	p.mu.Lock()
+	pending := p.pending
+	p.mu.Unlock()
+	var copies *bus.LogicalPublish
+	var ended bool
+	observe := func(observation bus.PublishObservation) {
+		p.mu.Lock()
+		operation := pending[observation.EventID]
+		orphan := operation == nil
+		if orphan {
+			if copies == nil {
+				copies = p.counts.Begin(bus.ProducerDispatchOutbox)
+			}
+			operation = copies
+		}
+		finalized := ended
+		p.mu.Unlock()
+		operation.Observe(observation)
+		if orphan && finalized {
+			operation.Unresolved()
+		}
+	}
+	return observe, func() {
+		p.mu.Lock()
+		ended = true
+		operation := copies
+		p.mu.Unlock()
+		operation.Unresolved()
+	}
+}
+
+func (p *publicationCounts) committed(ids []int64) {
+	if p == nil {
+		return
+	}
+	for _, id := range ids {
+		eventID := eventEnvelopeID(id)
+		p.mu.Lock()
+		operation := p.pending[eventID]
+		delete(p.pending, eventID)
+		p.mu.Unlock()
+		if operation == nil {
+			operation = p.counts.Begin(bus.ProducerDispatchOutbox)
+		}
+		operation.Finish()
+	}
+}
+
+func eventEnvelopeID(id int64) string {
+	return "dispatch-" + strconv.FormatInt(id, 10)
 }
 
 // fence is what a batch checks before each act it may make only while this process holds the
@@ -352,6 +472,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 
 	changed := deps.Publisher.ConnectionChanged()
 	window := deps.Publisher.WindowUntil(hold.Deadline)
+	window.ObservePublishes(deps.publications.observer())
 	result.started = time.Now()
 	settled := map[string]struct{}{}
 	var recordErr error
@@ -816,8 +937,7 @@ func waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cau
 
 // backOffAttempt returns result backed off by retry.Delay of the attempt it now counts, which the
 // record adds to the database's clock. Reaching the dead-letter threshold is reported at ERROR
-// however the attempt itself was reported: an event given up on is a failure, one held for a
-// holder that never answered among them.
+// however the attempt itself was reported. It does not settle the event or stop later retries.
 func backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
 	result.state = backedOff
 	result.attempts = item.attempts + 1
@@ -1013,6 +1133,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	}
 	args = append(args, stored...)
 	var holds bool
+	var publishedIDs []int64
 	if err := deps.lanes.statement(func() error {
 		return deps.Store.Pool.QueryRow(ctx, `
 		with hold as (
@@ -1070,12 +1191,16 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where e.id = o.id and e.published_at is null
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
+			returning e.id, e.published_at
 		)`+arms+`
-		select mine from hold
-	`, args...).Scan(&holds)
+		select mine, array(select id from recorded where published_at is not null) from hold
+	`, args...).Scan(&holds, &publishedIDs)
 	}); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}
+	// QueryRow.Scan closes the implicit transaction's result and observes its commit. The ids
+	// come from the guarded update itself, not the computed settlement or a measurement read.
+	deps.publications.committed(publishedIDs)
 	return holds, nil
 }
 
@@ -1900,7 +2025,7 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 	} else {
 		return contracts.Envelope{}, fmt.Errorf("event requires an owner")
 	}
-	eventID := fmt.Sprintf("dispatch-%d", event.ID)
+	eventID := eventEnvelopeID(event.ID)
 	item := contracts.Envelope{
 		EventID:        eventID,
 		Source:         "dispatch",

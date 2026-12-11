@@ -148,6 +148,7 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, interval time.D
 			return
 		}
 		if c.Connected() {
+			observeAPIPeriodic(c)
 			c.keepPass(&cfg, c.keptBuckets())
 			c.keepPasses.Add(1)
 		}

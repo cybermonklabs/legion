@@ -106,6 +106,47 @@ func TestTheProbeRegistersItsSessionAndClaimsItsRole(t *testing.T) {
 	}
 }
 
+// A probe whose role claim the listener lost claims the role again, as a session plugin does: a
+// registration renews a claim the listener still holds but makes none, so the probe reads its
+// claim back at each heartbeat and claims again at once when the listener holds no claim of its
+// session and client instance. The test frees the claim at the listener itself, as the probe's
+// session and client instance, the call the probe's own release makes, and not through the
+// probe's control, so the probe still wants the role. The build's heartbeat is a second, so the
+// probe can claim again between the release and the read that confirms it: the release is made
+// again until a read finds the role unclaimed. Once the probe holds the role again, its next role
+// message, sent one interval on through its control, is received.
+func TestAProbeWhoseRoleClaimTheListenerLostClaimsItAgain(t *testing.T) {
+	t.Parallel()
+	s := startStack(t, "probe-claim-lost")
+	options := s.probeOn(t, probeBinary(t, true, "github.com/sjawhar/envoy/cmd/envoy-probe/probe.heartbeatBuild=1s"), "ses_probe_claim_lost", true)
+	p := startProbe(t, options)
+	p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
+	start := p.clock(t).Now
+	lookup := "/v1/roles/" + options.role
+
+	var holder listenerwire.RoleHolder
+	if status := s.call(t, http.MethodGet, lookup, nil, &holder); status != http.StatusOK || holder.Holder != options.session || holder.ClientInstanceID == "" {
+		t.Fatalf("GET %s answered %d %+v, want its holder %s with a client instance", lookup, status, holder, options.session)
+	}
+	release := listenerwire.UnsubscribeRequest{SessionID: options.session, Topics: []string{"notifications.role." + options.role}, ClientInstanceID: holder.ClientInstanceID}
+	testwait.Until(t, "GET "+lookup+" to answer 404 once the test released the claim at the listener", func() (int, bool) {
+		if status := s.call(t, http.MethodPost, "/v1/interests/unsubscribe", release, nil); status != http.StatusOK {
+			t.Fatalf("the release of %s as %s's client instance %s answered %d", options.role, options.session, holder.ClientInstanceID, status)
+		}
+		status := s.call(t, http.MethodGet, lookup, nil, nil)
+		return status, status == http.StatusNotFound
+	})
+	testwait.Until(t, "GET "+lookup+" to answer the probe's session as its holder again", func() (listenerwire.RoleHolder, bool) {
+		p.requireRunning(t)
+		var again listenerwire.RoleHolder
+		status := s.call(t, http.MethodGet, lookup, nil, &again)
+		return again, status == http.StatusOK && again.Holder == options.session && again.ClientInstanceID == holder.ClientInstanceID
+	})
+
+	p.step(t, start.Add(probe.DefaultInterval))
+	p.await(t, "the receipt of role 1 once it holds the role again", received(probe.PathRole, 1))
+}
+
 // A probe whose first registrations the listener refuses, as a listener whose /v1 gate is still
 // closed answers 503 service starting while its pod starts beside the probe's, registers again
 // soon enough that its first messages are received before the receipt bound. A session plugin
@@ -168,6 +209,75 @@ func TestAProbeWhoseFirstRegistrationIsRefusedCountsNoMessageOverdue(t *testing.
 	}
 	if line.Overdue || line.Seconds == nil || after >= probe.DefaultReceiptBound {
 		t.Fatalf("the probe received its first role message %s after its send, overdue %t, want it before the %s receipt bound: it registered again only at its next heartbeat after its first registrations were refused, where a session plugin registers again 20 to 40 s after a failed registration",
+			after, line.Overdue, probe.DefaultReceiptBound)
+	}
+	body := p.scrape(t)
+	for _, path := range []string{probe.PathDirect, probe.PathRole} {
+		require(t, body, series(probe.OverdueTotalMetric, path), 0)
+	}
+}
+
+// A probe whose first role claim the listener refuses, once both its sessions' registrations
+// landed, claims again soon enough that its first role message is received before the receipt
+// bound. A session plugin claims again at its retry, 20 to 40 s after a claim that did not land,
+// as it registers again after a registration that did not. A probe that claims again only at its
+// next 90-second heartbeat holds no role claim until then, so the listener keeps its first role
+// messages and delivers them only at that claim, more than 60 s after their sends: the probe
+// counts them overdue, and envoy_probe_delivery_overdue fires though the listener delivered at
+// once. The probe runs with its production interval (15 s) and receipt bound (60 s) on the real
+// clock; a gate in front of the listener refuses the probe's first role claim and forwards
+// everything else.
+func TestAProbeWhoseFirstRoleClaimIsRefusedCountsNoMessageOverdue(t *testing.T) {
+	t.Parallel()
+	s := startStack(t, "probe-refused-claim")
+	target, err := url.Parse(s.listener.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	var mu sync.Mutex
+	refused := 0
+	gate := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/roles/set" {
+			mu.Lock()
+			refuse := refused < 1
+			if refuse {
+				refused++
+			}
+			mu.Unlock()
+			if refuse {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":"service starting"}`)
+				return
+			}
+		}
+		forward.ServeHTTP(w, r)
+	})
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: gate, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	options := s.probeOn(t, probeBinary(t, false), "ses_probe_refused_claim", false)
+	options.listenerURL = "http://" + listener.Addr().String()
+	p := startProbe(t, options)
+	line := p.await(t, "the receipt of role 1", received(probe.PathRole, 1))
+	mu.Lock()
+	refusals := refused
+	mu.Unlock()
+	if refusals != 1 {
+		t.Fatalf("the gate refused %d role claims, want the first", refusals)
+	}
+	var after time.Duration
+	if line.Seconds != nil {
+		after = time.Duration(*line.Seconds * float64(time.Second))
+	}
+	if line.Overdue || line.Seconds == nil || after >= probe.DefaultReceiptBound {
+		t.Fatalf("the probe received its first role message %s after its send, overdue %t, want it before the %s receipt bound: it claimed again only at its next heartbeat after its first claim was refused, where a session plugin claims again 20 to 40 s after a failed claim",
 			after, line.Overdue, probe.DefaultReceiptBound)
 	}
 	body := p.scrape(t)

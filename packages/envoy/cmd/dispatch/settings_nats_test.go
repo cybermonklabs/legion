@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/jsapitap"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -105,7 +106,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 		for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `invalid ENVOY_NATS_REPLICAS "6"`} {
-			var stdout, stderr bytes.Buffer
+			var stdout logtest.Buffer
+			var stderr bytes.Buffer
 			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
 				"NATS_URLS":                url,
 				"DATABASE_URL":             database.Pool.Config().ConnString(),
@@ -197,7 +199,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		connectDispatchStream(t, []string{url}, map[string]string{"DISPATCH_NATS_INBOX_PREFIX": server}).awaitReconciled(t)
 		key, pemText := githubapptest.Key(t)
 		github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
-		var stdout, stderr bytes.Buffer
+		var stdout logtest.Buffer
+		var stderr bytes.Buffer
 		if code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
 			"NATS_URLS":                  url,
 			"DATABASE_URL":               storetest.Open(t).Pool.Config().ConnString(),
@@ -236,7 +239,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		t.Cleanup(func() { _ = taken.Close() })
 		run := func(values map[string]string) (int, string) {
 			values["DATABASE_URL"] = "postgres://dispatch@127.0.0.1:1/nonexistent"
-			var stdout, stderr bytes.Buffer
+			var stdout logtest.Buffer
+			var stderr bytes.Buffer
 			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(values), &stdout, &stderr)
 			return code, stdout.String() + stderr.String()
 		}

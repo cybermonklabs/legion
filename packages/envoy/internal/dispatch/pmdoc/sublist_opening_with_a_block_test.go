@@ -132,9 +132,10 @@ func holdsSublistOpeningWith(doc *Node, block string, spread bool) bool {
 // gen.ts's `serialize-headless`), which writes the fixtures' rendered_by_milkdown. A bare marker
 // interrupts no paragraph, so in a tight sublist both put a blank line between the item's words
 // and the sub-item's marker (`nonInterruptingSublistJoin`,
-// packages/proof-editor/src/empty-list-paragraph.ts). In a spread one a blank line after the bare
-// marker would end the sub-item there, so both write the block on the sub-item's marker line
-// (`withSpreadSubItemsOnMarkerLine`), as Go writes it in both.
+// packages/proof-editor/src/empty-list-paragraph.ts), but before a heading, which both write on
+// the sub-item's marker line (`writesSecondBlockOnMarkerLine`). In a spread one a blank line after
+// the bare marker would end the sub-item there, so both write the block on the sub-item's marker
+// line (`withSpreadSubItemsOnMarkerLine`), as Go writes it in both.
 // Each row also holds each writer to its exact Markdown, and a spread row's trees keep `spread`.
 func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 	t.Parallel()
@@ -165,7 +166,10 @@ func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 					next = "Q"
 				}
 				written := sublistLayout{ordered: ordered, bullet: "-", subBullet: "-", onMarker: true, spread: spread}
-				proof := sublistLayout{ordered: ordered, bullet: "*", subBullet: "*", onMarker: spread, spread: spread}
+				// Both Proof writers write a heading on the marker line in a tight row too
+				// (`writesSecondBlockOnMarkerLine`), as Go does.
+				onMarker := spread || block.node == "heading"
+				proof := sublistLayout{ordered: ordered, bullet: "*", subBullet: "*", onMarker: onMarker, spread: spread}
 				if spread && block.proofBullet != "" {
 					proof.subBullet = block.proofBullet
 				}

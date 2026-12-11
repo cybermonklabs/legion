@@ -136,7 +136,7 @@ func newCopiesRig(t *testing.T) *copiesRig {
 	// The configuration's own bounds hold on a clock nothing moves, in the routes' copy and the
 	// harness's, set once every other seam is and before the relays take their copy.
 	holdRigDeliveryBounds(t, consumers)
-	relays, err := startSessionRelays(consumers.deps.consumers, *consumers.deps.delivery)
+	relays, err := startSessionRelays(consumers.deps.consumers, *consumers.deps.delivery, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -490,12 +490,12 @@ func (rig *copiesRig) holdRoleLaneForward(t *testing.T, eventID string) copiesHe
 	forward := cfg.forwardRole
 	started, released := make(chan struct{}), make(chan struct{})
 	var start, release sync.Once
-	cfg.forwardRole = func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, observer bus.PublishObserver) (func() (bus.StoredAck, error), error) {
 		if item.EventID == eventID {
 			start.Do(func() { close(started) })
 			<-released
 		}
-		return forward(caller, subject, item, msgID, timeout, keep)
+		return forward(caller, subject, item, msgID, timeout, keep, observer)
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
 	releaseForward := func() { release.Do(func() { close(released) }) }

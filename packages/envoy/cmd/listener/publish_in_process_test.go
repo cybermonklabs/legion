@@ -406,12 +406,12 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
-	rig.d.delivery.forwardRole = func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	rig.d.delivery.forwardRole = func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, observer bus.PublishObserver) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {
-			return forward(caller, subject, item, msgID, timeout, keep)
+			return forward(caller, subject, item, msgID, timeout, keep, observer)
 		}
-		wait, err := firstForwardOnClock(caller, subject, item, msgID, window, keep)
+		wait, err := firstForwardOnClock(caller, subject, item, msgID, window, keep, observer)
 		if err != nil {
 			first <- err
 			return nil, err

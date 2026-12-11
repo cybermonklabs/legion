@@ -39,7 +39,7 @@ func newCensusRig(t *testing.T, client *bus.Client, url string, replicas int, ed
 	config := consumers.harness.config
 	config.machineID = "test-machine"
 	config.edge = edge
-	relays, err := startSessionRelays(consumers.deps.consumers, config)
+	relays, err := startSessionRelays(consumers.deps.consumers, config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}

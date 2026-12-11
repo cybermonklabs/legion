@@ -67,7 +67,7 @@ var exemptCommands = map[string]string{
 var dispatchModesBeforeTheBus = []string{
 	"backfill-block-ids", "backfill-anchor-blocks", "backfill-graph-store", "restore-answered-asks", "convert-decisions",
 	"rebuild-refs", "census", "versions", "backfill-files", "lens-kind-add", "premortem-convert", "keyword-versions-restore",
-	"stored-order", "delivery-audit", "project-owner", "merge-window-tail", "settings", "routes", "openapi",
+	"stored-order", "delivery-audit", "project-owner", "merge-window-tail", "settings", "routes", "mounted-paths", "operating-limits", "openapi",
 }
 
 // TestEveryCommandThatLinksTheBusIsCountedOrExempt drives each counted command mode as a real
@@ -133,6 +133,10 @@ func TestEveryCommandThatLinksTheBusIsCountedOrExempt(t *testing.T) {
 				body := scrape()
 				return body, familyTotal(readAPICut(t, body).attempts) > 0
 			})
+			strict := listenertest.MustAPICut(t, scrape())
+			if _, err := listenertest.APIInterval(listenertest.APIAtStart(strict), strict); err != nil {
+				t.Fatalf("%s incomplete strict start-to-cut interval: %v", mode.name, err)
+			}
 			read := cutBetweenReads(t, recorder, prefix, scrape)
 			if familyTotal(read.after) == 0 {
 				t.Fatalf("the server received no JetStream API request under %s's prefix %s", mode.name, prefix)

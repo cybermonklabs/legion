@@ -49,12 +49,14 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 		return false
 	}
 	seq := ack.Sequence
+	subject := contracts.LegacyAgentSubject(s.holder)
 	// The read has roleForwardTimeout of its own, as the withdrawal's own steps do: the send's
 	// window may have ended while the stream stored the forward.
 	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
-	frame, stored, err := readStoredFrame(readCtx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(s.holder), forwarded, seq)
+	frame, stored, err := readStoredFrame(readCtx, s.d.client, s.d.delivery.takeoverFaults, subject, forwarded, seq)
 	cancelRead()
 	if err != nil {
+		s.record.publication.ReadBackFailed(subject, seq)
 		// The read's error names the holder's agent subject, which the edge answers only for a
 		// holder its scope shows (shownForwardError).
 		s.maybeStored(s.shownForwardError("edge listener could not read back a role forward acknowledged past its fence; its answer names no holder",
@@ -62,6 +64,9 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 				bus.ErrUnacknowledged, s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), err)))
 		return true
 	}
+	// Where a resend's Duplicate named the frame this read found, the frame is this request's
+	// record if its event_id is the request's own, as heldCopy's read decides (StoredCopy).
+	s.record.publication.StoredCopy(subject, seq, frame.EventID, s.sender.eventID)
 	storedAt := stored.Time
 	if !roles.ForwardStoredTooLate(resolvedAt, storedAt, listenerSendRequestBudget) || !frameStoredLate(frame, storedAt) {
 		return false

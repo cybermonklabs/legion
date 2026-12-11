@@ -150,7 +150,15 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // an in-process refusal of a send nothing answered) may be the one this request's first send
 // stored, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and its 503 says
 // maybe_stored as every answer that may have stored the message does (mayHaveStored).
+//
+// Its call is where the request reaches its producer's publish (requestRecord.publishing), so the
+// request counts its logical publish whatever the publish answers. The read of the copy a
+// duplicate verdict names decides the verdict's record: a copy whose event_id is the request's
+// own, as the route built it (requestSender's eventID), is a record this request stored
+// (bus.LogicalPublish.StoredCopy), another request's copy is none, and a read that failed reports
+// nothing, so the send stays unresolved. The verdict itself, a resend's included, is no record.
 func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
+	record.publishing()
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, *item) })
 	record.charge.published(ack, err)
 	if err != nil || !ack.Duplicate {
@@ -158,11 +166,13 @@ func publishHeld(ctx context.Context, reader storedReader, publish storedPublish
 	}
 	held, _, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
 	if err != nil {
+		record.publication.ReadBackFailed(item.Topic, ack.Sequence)
 		if ack.Resent {
 			return false, mayBeOwnUnread{err}
 		}
 		return false, err
 	}
+	record.publication.StoredCopy(item.Topic, ack.Sequence, held.EventID, sender.eventID)
 	return record.answerStored(item, held, sender), nil
 }
 

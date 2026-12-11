@@ -124,7 +124,7 @@ func lockTraceCache(t testing.TB, lock *os.File) error {
 }
 
 func hasTraces(dir string) bool {
-	files, err := filepath.Glob(filepath.Join(dir, "trace_*.itf.json"))
+	files, err := traceFiles(dir)
 	return err == nil && len(files) > 0
 }
 

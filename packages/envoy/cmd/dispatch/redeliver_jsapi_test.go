@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/jsapitap"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -359,6 +360,31 @@ func TestTheRedeliverySweepCountsEveryJetStreamAPIRequestTheServerSaw(t *testing
 	requireEndpointBounds(t, "the lifetime's zero cut to the held final GitHub call", zeroCut(held), held)
 	again := cutBetweenReads(t, recorder, prefix, scrape)
 	requireEndpointBounds(t, "two cuts while the final GitHub call is held", held, again)
+	heldCut := listenertest.MustAPICut(t, scrape())
+	wantSweep := map[string]uint64{
+		"A STREAM.INFO sdk none":                  5,
+		"R STREAM.INFO sdk none 10059":            2,
+		"R STREAM.INFO sdk none none":             3,
+		"A STREAM.INFO raw kv":                    1,
+		"R STREAM.INFO raw kv none":               1,
+		"A INFO sdk none":                         1,
+		"R INFO sdk none none":                    1,
+		"A STREAM.CREATE sdk none":                1,
+		"R STREAM.CREATE sdk none none":           1,
+		"A CONSUMER.CREATE sdk none":              1,
+		"R CONSUMER.CREATE sdk none none":         1,
+		"A CONSUMER.DELETE sdk none":              1,
+		"R CONSUMER.DELETE sdk none none":         1,
+		"A DIRECT.GET sdk none":                   1,
+		"R DIRECT.GET sdk none 404":               1,
+		"O stream_subjects api coded_error 10059": 1,
+		"O stream_subjects api success none":      1,
+		"O kv api returned_error none":            1,
+		"O kv api success none":                   3,
+	}
+	listenertest.RequireExactAPIDelta(t, "redeliver-webhooks scripted startup, bucket open, scan and claim before held GitHub call", listenertest.APIAtStart(heldCut), heldCut, wantSweep)
+	againCut := listenertest.MustAPICut(t, scrape())
+	listenertest.RequireExactAPIDelta(t, "redeliver-webhooks while final GitHub call is held", heldCut, againCut, map[string]uint64{})
 	sweep.finish(t, false)
 	if !strings.Contains(sweep.process.Output.String(), " redelivered=1") {
 		t.Fatalf("the run does not report the delivery redelivered:\n%s", sweep.process.Output.String())
