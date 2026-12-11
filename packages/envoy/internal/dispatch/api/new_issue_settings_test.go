@@ -226,3 +226,45 @@ func TestNewIssueSettingsRefuseProjectScopedCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestNewIssueSettingsKeyedWritesSurviveLostAnswers(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	const path = "/api/v2/settings/new-issue"
+	firstValue := map[string]any{"label": "first", "session": ""}
+	laterValue := map[string]any{"label": "later", "session": ""}
+	for _, tc := range []struct {
+		method string
+		body   any
+		status int
+	}{
+		{http.MethodPut, firstValue, http.StatusOK},
+		{http.MethodDelete, nil, http.StatusNoContent},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			if seeded := dispatchRequest(t, handler, http.MethodPut, path, firstValue, "alice"); seeded.Code != http.StatusOK {
+				t.Fatalf("seed: %d %s", seeded.Code, seeded.Body.String())
+			}
+			key := "new-issue-" + tc.method
+			first := keyedRequest(t, handler, tc.method, path, tc.body, "alice", key)
+			if first.Code != tc.status {
+				t.Fatalf("first: %d %s", first.Code, first.Body.String())
+			}
+			if !committedAt(t, database, key) {
+				t.Fatal("the setting write committed without marking its key")
+			}
+			loseAnswer(t, database, key)
+			if later := dispatchRequest(t, handler, http.MethodPut, path, laterValue, "alice"); later.Code != http.StatusOK {
+				t.Fatalf("later write: %d %s", later.Code, later.Body.String())
+			}
+			again := keyedRequest(t, handler, tc.method, path, tc.body, "alice", key)
+			if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted {
+				t.Fatalf("retry: %d %s, want KEY_COMMITTED", again.Code, again.Body.String())
+			}
+			read := decodeBody[newIssueSettings](t, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+			if read.Label != "later" || read.Session != "" {
+				t.Fatalf("retry changed later setting: %+v", read)
+			}
+		})
+	}
+}

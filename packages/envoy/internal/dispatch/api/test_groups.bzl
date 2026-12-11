@@ -2575,6 +2575,7 @@ GROUPS = [
         "TestNewDeliveryRowGivesEveryColourFacetAValue",
         "TestNewDepsRefusesAnInputWithNoDocumentService",
         "TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake",
+        "TestNewIssueSettingsKeyedWritesSurviveLostAnswers",
         "TestNewIssueSettingsRefuseProjectScopedCredentials",
         "TestNewIssueSettingsRefuseUnavailableDatabase",
         "TestNewIssueSettingsWritesAreSharedAndValidateInput",
