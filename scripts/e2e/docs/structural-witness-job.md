@@ -13,6 +13,7 @@
     The base side builds the merge base's server and dashboard with `packages/envoy/scripts/build-dispatch-build.sh --commit <base>` from the commit's checkout, and runs the commit's harness against them with `DISPATCH_E2E_WITNESS_MERGE_BASE=1`, `DISPATCH_E2E_SERVER_BIN` and `DISPATCH_E2E_SERVER_WEB_DIST`, as the README's merge-base commands do.
     For that build the Job fetches the commit's history and the release tags without trees, and lends its checkout a checkout of the merge base as an alternate object store, since `build-dispatch-build.sh` reads both from the checkout it runs in.
     Each Job also lists every row of its file with Playwright's `--list`.
+    After its controls and again after its rows it copies the witness records they wrote into its results, each copy a step of its own in its statuses (`controls-records`, `collect-records`).
     It uploads its statuses, the log of each step, both Playwright reports and every witness record to `<prefix>/<run>/<side>-<processes>-<shard>/results.tgz` under `--results`, with its pod's own Google identity, after each step and every 300 seconds while the rows run.
 
   - Provenance.
@@ -28,7 +29,8 @@
     Then, for each process count, it runs `bun packages/dispatch/e2e/witness/compare-controls.ts` from its own checkout over the head's and the merge base's collected records, as the README says.
     `summary.json` in `--out` holds the commit, the base, the provenance of the driver and of the in-Job script, the image, every Job's name and results object, each shard's counts and failing titles, the controls' verdicts, each comparison's output and exit status, the grep, and the start and end times.
     A run with `--grep`, or with one side alone (`--sides`), says that it is no check run.
-    Exit statuses: 0 every row, control and comparison passed; 1 the Jobs ran and a row, a control or a comparison failed, or a Job's record names another commit or script; 2 the harness could not run (a missing input, the driver not committed at HEAD, a refused manifest, a Job that started no pod or stopped before its rows, missing results, or shards that together missed a row); 3 a Job reached no verdict inside its deadline.
+    A Job whose copy of its witness records failed keeps no whole set of them: it could not run unless one of its controls or rows failed, and the row coverage and the comparison read its collected records as absent.
+    Exit statuses: 0 every row, control and comparison passed; 1 the Jobs ran and a row, a control or a comparison failed, or a Job's record names another commit or script; 2 the harness could not run (a missing input, the driver not committed at HEAD, a refused manifest, a Job that started no pod or stopped before its rows, a Job that could not keep its witness records, missing results, or shards that together missed a row); 3 a Job reached no verdict inside its deadline.
     Where more than one holds, 1 wins over 2, and 2 over 3.
 
   - Inputs and running.
