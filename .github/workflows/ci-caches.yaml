@@ -482,8 +482,8 @@ jobs:
       # the sizing program's objects below, in every leg, and, in the forced-order unit alone, the
       # race standard library, the packages it shares and their vet facts, for the `go test -tags
       # odatrace -race` that forced-order.sh runs on hooktest, internal/bus, consumernames,
-      # cmd/listener and internal/dispatch/legion against a hooked copy of nats-server in a
-      # directory of its own (nats-server, and what imports it, compile there). A trial fill for
+      # cmd/listener, internal/dispatch/legion and internal/topology against a hooked copy of
+      # nats-server in a directory of its own (nats-server, and what imports it, compile there). A trial fill for
       # hooktest and cmd/listener alone left no vet facts (the reader ran 916 vet actions, 896 on
       # packages the trial compiled, 39.1 s of command CPU, in the pod), and the download it saves
       # is not measured, so the fill stays the lane's race build.
