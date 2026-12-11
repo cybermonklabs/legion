@@ -12,6 +12,8 @@
 package forcedorder
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -23,7 +25,9 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Topology is where a row's stream lives: Members servers, the stream at Replicas copies.
@@ -102,54 +106,86 @@ func InfoFindsAnUnappliedConsumer() bool { return !findsNoUnappliedConsumer[nats
 // it leads the consumer delivers from there: messages before the start again, never fewer, which a
 // row's exact assertion reads as a failure (nats-server's, not the protocol's). It waits for
 // nothing on one copy, and nothing on a server that takes the start as the create gives it
-// (v2.15.1), whose rows keep creating while a replica lags.
+// (v2.15.1), whose rows keep creating while a replica lags. An unanswered INFO is resent after
+// 30 s; that guard ends only one send, while the shared give-up bounds the read and storage wait.
 func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream string) {
 	t.Helper()
 	if !ClampsStartToReplicaLast() || s.Topology.Replicas < 2 {
 		return
 	}
-	js, err := conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	ctx := testwait.Context(t)
+	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := js.StreamInfo(stream)
-	if err != nil {
-		t.Fatalf("read %s's last sequence: %v", stream, err)
-	}
+	var info *natsgo.StreamInfo
+	testwait.Until(t, fmt.Sprintf("read %s's last sequence before every copy stores it", stream), func() (error, bool) {
+		if err := ctx.Err(); err != nil {
+			return err, false
+		}
+		attempt, cancelAttempt := clock.WithShownTimeout(clock.Real(), ctx, 30*time.Second)
+		var err error
+		info, err = js.StreamInfo(stream, natsgo.Context(attempt))
+		attemptErr := attempt.Err()
+		cancelAttempt()
+		if err == nil {
+			err = attemptErr
+		}
+		if parentErr := ctx.Err(); parentErr != nil {
+			return parentErr, false
+		}
+		if errors.Is(err, context.DeadlineExceeded) && errors.Is(attemptErr, context.DeadlineExceeded) {
+			return err, false
+		}
+		if err != nil {
+			t.Fatalf("read %s's last sequence: %v", stream, err)
+		}
+		return nil, true
+	})
 	s.Cluster.AwaitStreamStored(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, stream, s.Topology.Replicas, info.State.LastSeq)
 }
 
 // Hosts are the servers that store consumer on stream: the lone server, or the members its cluster
 // information names, its leader and its replicas, read on conn. A consumer created a moment ago can
 // answer its info before its replica group has formed, with no cluster information or no leader,
-// so Hosts reads it again until the group names a leader and every replica the topology stores,
-// for up to 30 s.
+// so Hosts reads it again through the shared wait until the group names a leader and every replica
+// the topology stores (testwait.Until).
 func (s *Servers) Hosts(t *testing.T, conn *natsgo.Conn, stream, consumer string) []*testnats.Server {
 	t.Helper()
 	if s.Cluster == nil {
 		return s.Servers
 	}
-	js, err := conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	ctx := testwait.Context(t)
+	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		hosts, why := s.hostsOf(js, stream, consumer)
-		if why == "" {
-			return hosts
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s's replica group did not form within 30 s: %s", consumer, why)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	var hosts []*testnats.Server
+	testwait.Until(t, fmt.Sprintf("%s's replica group to name a leader and all %d known hosts", consumer, s.Topology.Replicas), func() (string, bool) {
+		var why string
+		hosts, why = s.hostsOf(ctx, js, stream, consumer)
+		return why, why == ""
+	})
+	return hosts
 }
 
 // hostsOf is one read of Hosts: the members consumer's cluster information names, or why it names
-// no leader, a member the cluster does not have, or fewer members than the topology stores.
-func (s *Servers) hostsOf(js natsgo.JetStreamContext, stream, consumer string) ([]*testnats.Server, string) {
-	info, err := js.ConsumerInfo(stream, consumer)
+// no leader, an unknown member, or a different number of members than the topology stores.
+// An INFO sent across a leader change can draw no answer. Its 30 s guard ends only that send;
+// the shared wait retries until ctx's unchanged give-up.
+func (s *Servers) hostsOf(ctx context.Context, js natsgo.JetStreamContext, stream, consumer string) ([]*testnats.Server, string) {
+	if err := ctx.Err(); err != nil {
+		return nil, err.Error()
+	}
+	attempt, cancelAttempt := clock.WithShownTimeout(clock.Real(), ctx, 30*time.Second)
+	info, err := js.ConsumerInfo(stream, consumer, natsgo.Context(attempt))
+	if err == nil {
+		err = attempt.Err()
+	}
+	cancelAttempt()
+	if parentErr := ctx.Err(); parentErr != nil {
+		return nil, parentErr.Error()
+	}
 	switch {
 	case err != nil:
 		return nil, err.Error()
@@ -170,6 +206,9 @@ func (s *Servers) hostsOf(js natsgo.JetStreamContext, stream, consumer string) (
 	}
 	if len(hosts) != s.Topology.Replicas {
 		return nil, fmt.Sprintf("it names %d members, want %d", len(hosts), s.Topology.Replicas)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err.Error()
 	}
 	return hosts, ""
 }
@@ -192,21 +231,15 @@ func StoredState(t *testing.T, srv *testnats.Server, stream, consumer string) *n
 	return state
 }
 
-// AwaitStoredFloor waits for consumer's o.dat to hold ack floor floor on every host.
+// AwaitStoredFloor waits for consumer's o.dat to hold an ack floor equal to floor on every host,
+// through the shared wait (testwait.Until).
 func (s *Servers) AwaitStoredFloor(t *testing.T, conn *natsgo.Conn, stream, consumer string, floor uint64) {
 	t.Helper()
 	for _, srv := range s.Hosts(t, conn, stream, consumer) {
-		deadline := time.Now().Add(30 * time.Second)
-		for {
+		testwait.Until(t, fmt.Sprintf("%s's o.dat on %q to hold ack floor %d", consumer, srv.Name(), floor), func() (*natsserver.ConsumerState, bool) {
 			state := StoredState(t, srv, stream, consumer)
-			if state != nil && state.AckFloor.Stream == floor {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s's o.dat on %q did not reach ack floor %d: %+v", consumer, srv.Name(), floor, state)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+			return state, state != nil && state.AckFloor.Stream == floor
+		})
 	}
 }
 
@@ -296,7 +329,7 @@ func (s *Servers) ReleaseAndLand(t *testing.T, held Held) {
 
 // Restart stops every server and starts them again on their stores, waits for a cluster to be
 // ready, and answers a new connection of the test's own (testnats.Connect does not reconnect) on
-// which stream answers.
+// which stream and every consumer answer, with a complete consumer listing.
 func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 	t.Helper()
 	for _, srv := range s.Servers {
@@ -310,43 +343,130 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 	}
 	conn := testnats.Connect(t, s.URL)
 	t.Cleanup(conn.Close)
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		ready, why := s.consumersReady(conn, stream)
-		if ready {
-			return conn
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s's consumers did not all answer within 60 s of the restart: %s", stream, why)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	ctx := testwait.Context(t)
+	testwait.Until(t, fmt.Sprintf("%s's stream and every consumer to answer after the restart", stream), func() (string, bool) {
+		ready, why := s.consumersReady(ctx, t, conn, stream)
+		return why, ready
+	})
+	return conn
 }
 
 // consumersReady reports whether stream answers and every one of its consumers answers its info,
 // with a leader on a cluster: until then a row's read of a consumer after the restart would time
 // out on a replica group still electing, and read as nothing delivered. The consumers it reads must
-// number what the stream's own state counts, so a listing cut short is not read as every consumer.
+// number what the stream's own state counts. Each INFO and consumer-name page send has a 5 s
+// resend guard, clipped by ctx's unchanged give-up. Page retries keep completed pages and the
+// current offset; API errors, incomplete pages and repeated identities are not readiness.
 // why says what is not ready.
-func (s *Servers) consumersReady(conn *natsgo.Conn, stream string) (bool, string) {
-	js, err := conn.JetStream(natsgo.MaxWait(5 * time.Second))
+func (s *Servers) consumersReady(ctx context.Context, t *testing.T, conn *natsgo.Conn, stream string) (bool, string) {
+	if err := ctx.Err(); err != nil {
+		return false, err.Error()
+	}
+	js, err := conn.JetStream()
 	if err != nil {
 		return false, err.Error()
 	}
-	info, err := js.StreamInfo(stream)
+	attempt, cancelAttempt := clock.WithShownTimeout(clock.Real(), ctx, 5*time.Second)
+	info, err := js.StreamInfo(stream, natsgo.Context(attempt))
+	if err == nil {
+		err = attempt.Err()
+	}
+	cancelAttempt()
+	if parentErr := ctx.Err(); parentErr != nil {
+		return false, "the stream: " + parentErr.Error()
+	}
 	if err != nil {
 		return false, "the stream: " + err.Error()
 	}
 	read := 0
-	for name := range js.ConsumerNames(stream) {
-		consumer, err := js.ConsumerInfo(stream, name)
+	seen := make(map[string]bool)
+	for offset := 0; ; {
+		request, err := json.Marshal(struct {
+			Offset int `json:"offset"`
+		}{offset})
 		if err != nil {
-			return false, fmt.Sprintf("consumer %s: %v", name, err)
+			return false, "list consumers: " + err.Error()
 		}
-		if s.Cluster != nil && (consumer.Cluster == nil || consumer.Cluster.Leader == "") {
-			return false, fmt.Sprintf("consumer %s has no leader yet", name)
+		var reply *natsgo.Msg
+		// The wait completes on either an answer or a terminal error, not only on success.
+		// In particular, cancellation of the supplied parent must leave this inner wait.
+		testwait.Until(t, fmt.Sprintf("list %s's consumers at offset %d", stream, offset), func() (error, bool) {
+			if err = ctx.Err(); err != nil {
+				return err, true
+			}
+			attempt, cancelAttempt := clock.WithShownTimeout(clock.Real(), ctx, 5*time.Second)
+			reply, err = conn.RequestWithContext(attempt, "$JS.API.CONSUMER.NAMES."+stream, request)
+			attemptErr := attempt.Err()
+			cancelAttempt()
+			if err == nil {
+				err = attemptErr
+			}
+			if parentErr := ctx.Err(); parentErr != nil {
+				err = parentErr
+				return err, true
+			}
+			unanswered := errors.Is(err, context.DeadlineExceeded) && errors.Is(attemptErr, context.DeadlineExceeded)
+			return err, !unanswered
+		})
+		if err != nil {
+			return false, "list consumers: " + err.Error()
 		}
-		read++
+		var page struct {
+			Total     *int             `json:"total"`
+			Offset    *int             `json:"offset"`
+			Limit     *int             `json:"limit"`
+			Consumers []string         `json:"consumers"`
+			Error     *natsgo.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(reply.Data, &page); err != nil {
+			return false, "list consumers: " + err.Error()
+		}
+		if page.Error != nil {
+			return false, "list consumers: " + page.Error.Error()
+		}
+		if page.Total == nil || page.Offset == nil || page.Limit == nil {
+			return false, "list consumers: missing pagination metadata"
+		}
+		if *page.Offset != offset || *page.Total < offset || *page.Limit <= 0 ||
+			len(page.Consumers) > *page.Limit || len(page.Consumers) > *page.Total-offset {
+			return false, fmt.Sprintf("list consumers: invalid page at offset %d (offset %d, total %d, limit %d, names %d)",
+				offset, *page.Offset, *page.Total, *page.Limit, len(page.Consumers))
+		}
+		if len(page.Consumers) == 0 && offset < *page.Total {
+			return false, fmt.Sprintf("list consumers: empty nonterminal page at offset %d of %d", offset, *page.Total)
+		}
+		for _, name := range page.Consumers {
+			if seen[name] {
+				return false, fmt.Sprintf("list consumers: repeated consumer %q at offset %d", name, offset)
+			}
+			seen[name] = true
+			if err := ctx.Err(); err != nil {
+				return false, err.Error()
+			}
+			attempt, cancelAttempt := clock.WithShownTimeout(clock.Real(), ctx, 5*time.Second)
+			consumer, err := js.ConsumerInfo(stream, name, natsgo.Context(attempt))
+			if err == nil {
+				err = attempt.Err()
+			}
+			cancelAttempt()
+			if parentErr := ctx.Err(); parentErr != nil {
+				return false, fmt.Sprintf("consumer %s: %v", name, parentErr)
+			}
+			if err != nil {
+				return false, fmt.Sprintf("consumer %s: %v", name, err)
+			}
+			if s.Cluster != nil && (consumer.Cluster == nil || consumer.Cluster.Leader == "") {
+				return false, fmt.Sprintf("consumer %s has no leader yet", name)
+			}
+			read++
+		}
+		offset += len(page.Consumers)
+		if offset == *page.Total {
+			break
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err.Error()
 	}
 	if read != info.State.Consumers {
 		return false, fmt.Sprintf("read %d consumers of the %d the stream counts", read, info.State.Consumers)
