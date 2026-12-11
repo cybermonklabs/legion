@@ -199,6 +199,23 @@ prepare_unfixed() {
   note "unfixed: the tree of $base_sha with ${entries[*]} of HEAD $head_sha, in $1"
 }
 
+# valid_interruption_witness FILE accepts exactly one original-child interruption record.
+valid_interruption_witness() {
+  local interruption=$1
+  [ -f "$interruption" ] && jq -e -s '
+    def positive_integer: type == "number" and . > 0 and floor == .;
+    length == 1 and (.[0] |
+      type == "object" and
+      .check == "race-child-alive" and .child == "R" and
+      (.pid | positive_integer) and (.startTicks | positive_integer) and
+      (.fromGeneration | positive_integer) and
+      (.toGeneration | type == "number" and floor == .) and
+      .toGeneration > .fromGeneration and
+      (.observedAt | type == "string" and length > 0) and
+      .childEnded == true and .markerAbsent == true)
+  ' "$interruption" >/dev/null 2>&1
+}
+
 # judge_arm WANT STATUS CHECKS sets outcome (bites, void, refused or none) and why for one arm's
 # run, which exited with STATUS and whose driver wrote CHECKS: it bites when CHECKS holds a pass
 # line for each check the driver runs before WANT, in the driver's order, and then WANT's fail
@@ -236,18 +253,7 @@ judge_arm() {
         if [ "$name" = "$want" ] && [ "$at" -eq "$(wc -l <"$checks")" ]; then
           if [ "$want" = race-child-alive ]; then
             interruption=${checks%/*}/interrupted-work.jsonl
-            if ! { [ -f "$interruption" ] && jq -e -s '
-              def positive_integer: type == "number" and . > 0 and floor == .;
-              length == 1 and (.[0] |
-                type == "object" and
-                .check == "race-child-alive" and .child == "R" and
-                (.pid | positive_integer) and (.startTicks | positive_integer) and
-                (.fromGeneration | positive_integer) and
-                (.toGeneration | type == "number" and floor == .) and
-                .toGeneration > .fromGeneration and
-                (.observedAt | type == "string" and length > 0) and
-                .childEnded == true and .markerAbsent == true)
-            ' "$interruption" >/dev/null 2>&1; }; then
+            if ! valid_interruption_witness "$interruption"; then
               why="$want failed without one valid original-child interruption witness in $interruption"
               return
             fi

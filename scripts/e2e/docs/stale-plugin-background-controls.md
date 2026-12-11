@@ -18,14 +18,16 @@ An arm bites when its run fails at the check named for it below and every check 
 A run that passes, that fails at another check, whose race is void, or that ends before its first check is no control.
 For `m-wake` and `m-final`, the expected first failure must also have a complete interruption witness: the driver observed the original child R end without its marker before failure and teardown.
 A generation move alone, a child still running, a completed marker or a read error is no control.
-These arms are the live half of `dispatch://BET-2550`'s negative controls, for its live proof and for an old plugin's service while its refresh waits; the other half is `dispatch://BET-2550`'s unit mutants, each the same part taken out of the production code, which the unit tests must then fail.
+These arms test background-work survival and the service an old plugin receives while its refresh waits.
+The unit mutants remove the same parts from production code, and the unit tests must fail each mutant.
 
 Before the first arm the script takes the merge base's tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <merge base> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
 
 `.github/e2e-scripts.json` lists it as a hosted proof with the main script's `apt`, `omp`, `bun` and `jj`, and `dispatch_only`: ten main runs are no part of a label run or the nightly pass.
 Its `timeout_minutes` of 265 is 1.5 times the whole container runtime of a passing run of the command above, rounded up to the next five minutes: 10,409 seconds (173 minutes 29 seconds) × 1.5 / 60 = 260.225 minutes, rounded up to 265.
-All ten arms passed; the script printed `PASS` in 10,291 seconds, but the budget uses the whole container runtime.
+The reference run covers ten passing arms and a script runtime of 10,291 seconds.
+The budget uses the whole container runtime.
 An arm must fail at its own check, not at a timeout; an arm that runs to the main run's own 45-minute deadline is itself no control.
 
 ## The arms
@@ -115,8 +117,11 @@ The shell reader checks every required field and type, not the failure's prose.
 It rejects missing, empty or unreadable files, invalid JSON, multiple records, missing fields, wrong names or types, non-positive identities, a generation that did not advance, a live child and a present marker.
 There is no self-certified teardown field: the driver's observation and write must precede its failure call.
 An error during the bounded observation never authorizes a witness; a later valid end observation may.
-Other arms keep their existing judgment and need no interruption witness.
+Other arms are judged by their ordered checks and need no interruption witness.
 The Go writer test compares its actual output with `scripts/e2e/lib/stale-plugin-interruption.fixture.json`, and the Bun shell-verdict test reads the same fixture for its accepted row.
+`TestObservedChildEndNeverCreditsAReadFailure` exercises capture and end observations with fake file reads.
+Both Go regression tests run from untagged `stale_plugin_interruption_test.go` in the normal `daemon_test` target.
+The real process-lifecycle adapter uses the `e2e` build tag.
 
 ## The evidence
 

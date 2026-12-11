@@ -106,13 +106,14 @@ It loads the old side's unpacked `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` un
 
 Before R's wake, the driver pins child R's original PID and start ticks from `/proc/<pid>/stat` while that child runs without its marker.
 It never follows a later PID file to a replacement child.
-The positive `race-child-alive` assertions above stay unchanged.
-If R's generation moves, the driver leaves the daemon running and observes the original child for at most the existing `staleRelaunchWithin` bound, without creating its flag or invoking teardown.
-It explicitly records its final child observation even if the lifecycle watch has already stopped.
+The positive `race-child-alive` check requires a running child, the same generation and a background hold at the wake.
+If R's generation moves, the driver leaves the daemon running and observes the original child without creating its flag or invoking teardown.
+The observation lasts at most five minutes: `staleRelaunchWithin` is two minutes plus the three-minute `paneReady`.
+The driver records its final child observation even if the lifecycle watch has already stopped.
 
 | observation | driver outcome | `m-wake` / `m-final` credit |
 | :--- | :--- | :--- |
-| Same generation, original child alive, expected background hold | Existing pass | No failure to credit |
+| Same generation, original child alive, expected background hold | Pass | No failure to credit |
 | Generation moved, original child observed ended, marker absent | Persist the interruption witness before the named failure and teardown | Only with the complete witness and every earlier check passing |
 | Generation moved, child alive through the observation bound | Named failure, no witness | No control |
 | Generation moved, marker exists, even empty | Named failure, no witness | No control |
@@ -121,7 +122,7 @@ It explicitly records its final child observation even if the lifecycle watch ha
 | Stat read returns EACCES or cannot be parsed (missing parenthesis, short fields or invalid ticks) | Unknown; retry within `staleRelaunchWithin`, never infer death | No control unless a later valid observation establishes interruption |
 | Marker read fails other than ENOENT | Unknown; retry within the same bound, no witness from the error | No control unless a later valid observation establishes interruption |
 | Witness absent, empty, unreadable, malformed or incomplete | Wrapper refuses credit | No control |
-| Another arm's expected first failure | Existing judgment | Unchanged |
+| Another arm's expected first failure | Named failure | Credit only when every earlier check passes, without an interruption witness |
 
 The witness is one JSON object in `interrupted-work.jsonl`, beside `checks.txt`, with the fixed fields and reader rules in [`stale-plugin-background-controls.md`](./stale-plugin-background-controls.md#the-interruption-witness).
 Only an observed end of the original child and ENOENT on its marker authorize that row.

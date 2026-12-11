@@ -68,7 +68,10 @@
 # exits, so a caller that makes the run in a subshell, or in a shell of its own as
 # plan-guidance.sh makes its control, prints its own next line after all of the run's. A run that
 # a signal ended does not wait (transcript_close says why), so there the caller's next line can
-# come before the run's last lines.
+# come before the run's last lines. bash's report of a job that HUP or TERM ended (it writes none
+# for INT), such as the `Hangup` line a group HUP leaves for the proof's pipeline or the
+# `Terminated` line a group TERM leaves for the driver check's build, never follows the PASS or
+# FAIL line: cleanup's one wait after that line, its wait for the verdict, reports to /dev/null.
 
 # shellcheck source-path=SCRIPTDIR source=transcript.sh
 . "$root/scripts/e2e/lib/transcript.sh"
@@ -250,11 +253,17 @@ cleanup() {
   rm -rf "$work"
   # run_verdict prints the run's last line and ends the shell it runs in, here a subshell of its
   # own, so that this shell can then wait until the transcript's tee has written that line and
-  # every one before it (transcript_close), and exit with run_verdict's status.
-  (run_verdict "$status" \
+  # every one before it (transcript_close), and exit with run_verdict's status. bash writes its
+  # report of a job that HUP or TERM ended (a HUP's `Hangup` line, a foreground job's `Terminated`
+  # line; never one for INT) on its stderr at the end of the wait that reaps the job. A group HUP
+  # can leave the proof's pipeline, and a group TERM the driver check's build, unreaped until the
+  # wait for this subshell reaps it, and that wait ends after the verdict line. So this shell's
+  # stderr is /dev/null for that wait, and the subshell writes the verdict to the run's stderr
+  # through fd 3.
+  { (run_verdict "$status" \
     "$proof_label e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
-    "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)") ||
-    verdict_status=$?
+    "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)") 2>&3 ||
+    verdict_status=$?; } 3>&2 2>/dev/null
   transcript_close
   exit "$verdict_status"
 }

@@ -122,7 +122,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	if look := c.ServingCheck(); look.Look > 0 {
 		openedAt = &look.OpenedAt
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt)
+	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, nil)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())

@@ -1,9 +1,14 @@
-import { expect } from "bun:test";
+import { beforeAll, expect } from "bun:test";
 import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
 // lib/stale-plugin-control-patch.sh's control_patch_paths, the rule both
 // stale-plugin-background.sh's --control-patch and stale-plugin-background-controls.sh's inputs
@@ -15,9 +20,23 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 // `found` is the run's own walk, whose real binaries each child's PATH is built from.
 const programs = ["bash", "git", "realpath", "cut", "grep", "paste", "sed"];
 const found = new Map(programs.map((name) => [name, hostTool(name)] as const));
-const { test } = hostGate({ programs });
+const { missing, test } = hostGate({ programs });
 const lib = join(import.meta.dir, "stale-plugin-control-patch.sh");
 const scratch = temporaryDirectories("stale-plugin-control-patch-test");
+const gitDirectory = temporaryDirectory("stale-plugin-control-patch-git");
+
+beforeAll(async () => {
+  if (missing) return;
+  // gitBinary inherits process.env. Keep the caller's Git repository state out of its probe.
+  const inheritedGit = Object.keys(process.env).filter((name) => name.startsWith("GIT_"));
+  const restore = captureEnvironment(inheritedGit);
+  try {
+    for (const name of inheritedGit) delete process.env[name];
+    found.set("git", await gitBinary(gitDirectory));
+  } finally {
+    restore();
+  }
+});
 
 /**
  * Runs the host's own PROGRAM with ARGS in the directory CWD, in an environment of its own that

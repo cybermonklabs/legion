@@ -247,11 +247,13 @@ type staleBackgroundLive struct {
 	// holdMark is the fixed daemon's log where boot-hold ended, faultMark where the failed-read run
 	// created its fault file.
 	holdMark, faultMark int
-	// rDueAt is R's parked wake's due time, which the race must beat; raceChild is the child the
-	// race's message starts in R's turn, and raceHeld that turn's held request.
-	rDueAt    time.Time
-	raceChild *staleChild
-	raceHeld  *heldRequest
+	// rDueAt is R's parked wake's due time, which the race must beat. raceChild is the child the
+	// race's message starts in R's turn; raceOriginal pins it before the wake, and raceHeld holds
+	// that turn's request.
+	rDueAt       time.Time
+	raceChild    *staleChild
+	raceOriginal staleChildIdentity
+	raceHeld     *heldRequest
 	// f1Marked is F1's finish time in the failed-read run, and f1Watch the lifecycle watch started
 	// at F1's flag, which read-recovered binds F's relaunch with.
 	f1Marked time.Time

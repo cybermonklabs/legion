@@ -7,7 +7,9 @@ import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./s
 
 // Extract only the real judgment, never source the executable proof or launch a daemon.
 const script = join(import.meta.dir, "../stale-plugin-background-controls.sh");
-const judgeArm = scriptFunctions(script)("judge_arm");
+const functions = scriptFunctions(script);
+const judgeArm = functions("judge_arm");
+const validInterruptionWitness = functions("valid_interruption_witness");
 const helperGuard = nameMissingHelpers(script);
 const programs = ["bash", "wc", "jq"];
 const found = new Map(programs.map((name) => [name, hostTool(name)] as const));
@@ -17,7 +19,7 @@ const fixture: Record<string, unknown> = JSON.parse(
   readFileSync(join(import.meta.dir, "stale-plugin-interruption.fixture.json"), "utf8")
 );
 const witness = `${JSON.stringify(fixture)}\n`;
-const order = [
+const order: [string, string, ...string[]] = [
   "boot-hold",
   "controller-relaunch",
   "missing-report",
@@ -84,6 +86,7 @@ function judge(
       "-c",
       `set -euo pipefail
 ${helperGuard}
+${validInterruptionWitness}
 ${judgeArm}
 order=(${order.join(" ")})
 judge_arm "$1" "$2" "$3"
@@ -113,7 +116,7 @@ describe("the final-wake interruption control", () => {
     expect(judge(witness)).toEqual({ outcome: "bites", why: generationOnly });
   });
 
-  for (const [name, evidence] of [
+  const witnessOutputs: [string, string][] = [
     ["empty", ""],
     ["whitespace", " \n"],
     ["malformed", "{broken\n"],
@@ -122,9 +125,10 @@ describe("the final-wake interruption control", () => {
     ["multiple records", witness + witness],
     ["trailing invalid JSON", `${witness}broken\n`],
     ["empty object", "{}\n"],
-  ]) {
+  ];
+  for (const [name, evidence] of witnessOutputs) {
     test(`rejects ${name} witness output`, () => {
-      expect(judge(evidence ?? null).outcome).toBe("none");
+      expect(judge(evidence).outcome).toBe("none");
     });
   }
 
@@ -190,8 +194,11 @@ describe("the final-wake interruption control", () => {
   });
 
   test("rejects checks out of order even with a valid witness", () => {
-    const lines = failed();
-    [lines[0], lines[1]] = [lines[1] ?? "", lines[0] ?? ""];
+    const firstTwo: [string, string] = [
+      `check ${order[0]}: pass held`,
+      `check ${order[1]}: pass held`,
+    ];
+    const lines = [firstTwo[1], firstTwo[0], ...failed().slice(2)];
     expect(judge(witness, { lines }).outcome).toBe("none");
   });
 

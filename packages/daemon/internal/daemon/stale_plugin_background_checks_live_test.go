@@ -149,11 +149,11 @@ func (r *staleBackgroundLive) race() {
 	r.publishMessage(r.claim(rw.token).Session, "Run the race check in the background. "+marker)
 	r.raceHeld.await(&r.liveAgentProof, "the race turn's request after its bash call", time.Minute)
 	r.awaitChildRunning(r.raceChild, time.Minute)
-	original, err := captureChildIdentity(r.raceChild, os.ReadFile)
+	original, err := captureChildIdentity(r.raceChild.pidFile, r.raceChild.markerFile, os.ReadFile)
 	if err != nil {
 		r.fail("pin original child R before its wake: %v", err)
 	}
-	r.rWatch.originalChild = original
+	r.raceOriginal = original
 	if _, waiting := r.wakeOf(rw.token, supervise.WakePluginRefresh); !waiting {
 		r.void("R's wake went before the race turn started child R (due %s, now %s)", r.rDueAt.Format(time.RFC3339Nano), time.Now().Format(time.RFC3339Nano))
 	}
@@ -205,11 +205,11 @@ func (r *staleBackgroundLive) raceChildAlive() {
 	}
 	if now.Generation != gen {
 		// A generation write precedes the runtime's stop. Keep the daemon alive until the
-		// original child is observed ended or marked, or the existing relaunch bound expires.
+		// original child is observed ended or marked, or staleRelaunchWithin expires.
 		// No fatal read, lifecycle await or cleanup may interrupt this observation.
 		var seen staleChildEnd
 		observed := testwait.Holds(staleRelaunchWithin, 50*time.Millisecond, func() bool {
-			seen = observeChildEnd(r.rWatch.originalChild, r.raceChild.markerFile, os.ReadFile)
+			seen = observeChildEnd(r.raceOriginal, r.raceChild.markerFile, os.ReadFile)
 			return seen.ReadError == "" && (seen.ChildEnded || !seen.MarkerAbsent)
 		})
 		r.appendEvidence("child-observations.jsonl", seen)
