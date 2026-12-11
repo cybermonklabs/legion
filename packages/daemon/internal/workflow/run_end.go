@@ -198,7 +198,7 @@ func (e *Engine) joinAgain(ctx context.Context, tx pgx.Tx, keys []string) error 
 			w := s.walk
 			e.logOnCommit(ctx, "workflow: the join of a step's task is queued again at its issue's generation", "issue", key, "tree", issue.Tree,
 				"task", row.Task, "generation", issue.Generation, "attempt", row.JoinAttempt)
-			if err := e.start(ctx, tx, s, w.endingRole(w.placePhase()), row.WaitedStart, taskPull{}); err != nil {
+			if err := e.startWaited(ctx, tx, s, w.endingRole(w.placePhase()), row.WaitedStart); err != nil {
 				return err
 			}
 		}
@@ -313,7 +313,7 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	role := w.endingRole(w.placePhase())
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", key, "tree", issue.Tree, "task", id,
 		"place", placeWords(w.Place), "role", role, "agent", agents.name())
-	return e.start(ctx, tx, s, role, row.WaitedStart, taskPull{})
+	return e.startWaited(ctx, tx, s, role, row.WaitedStart)
 }
 
 // SlotOwedInFact reports whether the fact may owe a slot since admission last accounted for

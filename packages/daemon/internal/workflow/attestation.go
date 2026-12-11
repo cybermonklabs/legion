@@ -338,7 +338,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 		to := plan.RunsAs(step.Role)
-		open, _, err := e.childrenHoldingTaskStart(ctx, tx, back, to)
+		open, err := e.childrenHoldingStart(ctx, tx, back.issue, back.plan, to, pr)
 		if err != nil {
 			return err
 		}
@@ -362,6 +362,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err != nil {
 			return err
 		}
+		// pr judges the input's ended work. startMove chooses the new run's pull request.
 		if err := e.startMove(ctx, tx, back, pr, moveStart{into: to, role: claim.Role(step.Role),
 			start: record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReport: startReport(s.issue, row), StartReason: why}}); err != nil {
 			return err
@@ -412,7 +413,7 @@ func (e *Engine) requeueJoin(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return err
 	}
 	s.walk.Wait, s.walk.JoinAttempt = record.StepWaitJoin, attempt
-	return e.start(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), task.WaitedStart, taskPull{})
+	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), task.WaitedStart)
 }
 
 func firstAttestingPlace(stored *record.StoredPlan, task string) record.TaskPlace {
@@ -535,6 +536,8 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 					continue
 				}
 			}
+			// The attestation wait ended this step's run. Its historical pr judges the pass;
+			// transition leaves the next start to choose and record its own pull request.
 			if err := e.transition(ctx, tx, s, passTrigger(s.walk), record.TaskPlace{}, row, pr, ""); err != nil {
 				return err
 			}

@@ -3337,12 +3337,16 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 		return "", err
 	}
 	if len(open) > 0 {
-		at, err := e.standingPart(ctx, tx, s, nil, readPull(pr))
+		pull, err := e.startPull(ctx, tx, s, startPullFrom(s, pr))
+		if err != nil {
+			return "", err
+		}
+		at, err := e.standingPart(ctx, tx, s, nil, pull)
 		if err != nil {
 			return "", err
 		}
 		return phase.AwaitingChildren, e.awaitChildren(ctx, tx, s, from, childrenHold{Start: from,
-			Task: task(issue, at, record.PhaseRow{}, reason), Cause: reason, Open: open, Readmission: readmissionIn(ctx, issue.Key)})
+			Task: task(issue, at, record.PhaseRow{}, reason), TaskPull: pull.snapshot(), Cause: reason, Open: open, Readmission: readmissionIn(ctx, issue.Key)})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return "", err
@@ -4066,6 +4070,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// after the move writes s below, and at is the phase s's task stands at before the move
 	// (TaskScope.at), which every row, guard and count of the move is read from.
 	issue, w, at := s.issue, s.walk, s.at()
+	// Only a read of an open run can also decide a new run's pull request. Capture it before
+	// arrive moves the task and clears that run; ended runs still judge the old work below.
+	pull := startPullFrom(s, pr)
 	// ended is the role whose step this move ends, read once on s's task before the move: the role
 	// the step at the task's place names (Walk.endingRole), so a step of the task is never read as
 	// another task's step at the same phase.
@@ -4331,7 +4338,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		}
 		notice.Reason = strings.TrimSpace(notice.Reason + pulls)
 	}
-	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting,
+	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting, pull: pull,
 		start: record.WaitedStart{StartReport: startReport(issue, handoff),
 			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
 		notice: notice}); err != nil {
@@ -4369,6 +4376,9 @@ type moveStart struct {
 	start             record.WaitedStart
 	notice            record.Notice
 	skipsMergeForward bool
+	// pull is the start's decision where its caller read an open run or the new run's own row.
+	// The historical pr argument remains the move's judgement until a new start decides its own.
+	pull taskPull
 }
 
 // startMove starts what the move of s's task into move.into starts once the move is written, on s,
@@ -4433,6 +4443,14 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if err != nil {
 		return err
 	}
+	pull := move.pull
+	if move.into == phase.Merging {
+		// The merger and the retro beside it work this new decision, not an ended run's row.
+		if pull, err = e.startPull(ctx, tx, s, pull); err != nil {
+			return err
+		}
+		pr = pull.row
+	}
 	standing := record.MergedInMerging(pr, move.into)
 	linkHolds := false
 	if mergeClosesAtMove(pr, move.into) {
@@ -4452,10 +4470,10 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		standing = !linkHolds
 	}
 	if standing {
-		if err := e.startStandingStep(ctx, tx, s); err != nil {
+		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err
 		}
-	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed}, readPull(pr)); err != nil {
+	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed}, pull); err != nil {
 		return err
 	} else if taken.Unproved != "" && move.role == claim.RoleMerger {
 		if err := e.logUnprovedStart(ctx, s, taken.Unproved); err != nil {

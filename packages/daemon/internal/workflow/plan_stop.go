@@ -392,10 +392,10 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // through Engine.status: a hold changes no status, so the record still reads the status of the phase
 // the hold is from (releaseHeldRoot says the same of a release). Step 1's role is started at a
 // raised entry (start), which writes the start of its step, and its entry counts as a move back,
-// since it asks for the work again from the first step; its task names the pull request of the
-// task, which the guard below read (readPull). The step the task stood in ended when it
-// stopped (stopTask), so none is ended here. After the start, the restart does what a move does
-// after its start: it queues the reconcile of the tree's news (queueMovedNews), and it acts on the
+// since it asks for the work again from the first step; its task, start commit and new run name
+// the one pull request this start chooses on its task's branch. The step the task stood in ended
+// when it stopped (stopTask), so none is ended here. After the start, the restart does what a move
+// does after its start: it queues the reconcile of the tree's news (queueMovedNews), and it acts on the
 // pull request's merge forward as a move from the phase the hold is from into step 1's phase does
 // (mergeForwardOnEntry), so a restart into implementing drops
 // an ask made before the hold, which would otherwise hold back every later ask of its head
@@ -407,9 +407,9 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // same, and the issue waits in awaiting_children holding that start, with the task step 1's worker
 // would have been given and the restart's reason as its cause (awaitChildren), in place of the
 // start, so no role is started and Dispatch is written the status of awaiting_children over the
-// one it shows. The guard reads the start alone (childrenHoldingTaskStart), since the restart
+// one it shows. The guard reads the start alone (childrenHoldingStart), since the restart
 // raises it from held whatever place the stop stood at, the retro or the merge among them, on the
-// pull request of the task, which it answers too. The return starts step 1 once no child is open
+// pull request chosen for the new start. The return starts step 1 once no child is open
 // (ReturnFromChildren).
 //
 // Its callers hand it a stopped task, or the new task of a later version, waiting: a task held
@@ -457,7 +457,11 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
-	open, pr, err := e.childrenHoldingTaskStart(ctx, tx, s, first)
+	pull, err := e.startPull(ctx, tx, s, taskPull{})
+	if err != nil {
+		return err
+	}
+	open, err := e.childrenHoldingStart(ctx, tx, s.issue, s.plan, first, pull.row)
 	if err != nil {
 		return err
 	}
@@ -476,16 +480,17 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	s.issue.Status = status
 	moved := s.issue
-	begun := record.WaitedStart{StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true, Readmission: readmissionIn(ctx, issue.Key)}
+	begun := record.WaitedStart{StartReason: reason, StartPull: pull.snapshot(), StepWaitFrom: phase.Held, StartMovedBack: true,
+		Readmission: readmissionIn(ctx, issue.Key)}
 	if len(open) > 0 {
-		at, err := e.standingPart(ctx, tx, s, nil, readPull(pr))
+		at, err := e.standingPart(ctx, tx, s, nil, pull)
 		if err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a stopped task's restart at its first step waits on the issue's open Dispatch children", "issue", issue.Key,
 			"tree", issue.Tree, "task", s.walk.Task, "act", "task_restarted", "from", from, "holds", first, "reason", reason)
-		return e.awaitChildren(ctx, tx, s, from, childrenHold{Start: first, Task: startTaskOf(begun, moved, at), Cause: reason, Open: open,
-			Readmission: begun.Readmission})
+		return e.awaitChildren(ctx, tx, s, from, childrenHold{Start: first, Task: startTaskOf(begun, moved, at), TaskPull: begun.StartPull,
+			Cause: reason, Open: open, Readmission: begun.Readmission})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err
@@ -501,7 +506,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
 		return err
 	}
-	if err := e.start(ctx, tx, s, role, begun, readPull(pr)); err != nil {
+	if err := e.start(ctx, tx, s, role, begun, pull); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

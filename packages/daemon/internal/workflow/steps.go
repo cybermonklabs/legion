@@ -291,10 +291,9 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // the start, carrying every identity field, the moment it started, and the commit it starts at:
 // the head (headOf) of the task's own pull request, none before the task has a pull request,
 // since the daemon reads no branch head at a start and the first implementation step opens the
-// pull request. pull is that pull request as the start's caller read it (taskPull), whose head the
-// record names with no read of its own; where the caller read none, and at a task's first start,
-// which names none though nothing read it (firstStartPull), the start reads it here (taskHead).
-// The run keeps that commit beside its claim (record.Run.StartCommit).
+// pull request. A start's pull request decision supplies its head and its run's recorded identity,
+// with no second ranking. At a task's first start, which names none in its text (firstStartPull),
+// the decision reads the task's head here. The run keeps that commit beside its claim.
 // It carries no session: Dispatch keeps the first value it is given of each field and only the end
 // names the model, so the end writes the session and the model as one read's pair (endRun). The
 // start first ends each run of the issue that is over, the run of its own place among them
@@ -313,8 +312,20 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
 	}
+	if pull.first {
+		pr, err := e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
+		if err != nil {
+			return err
+		}
+		pull = decidedPull(pr)
+	} else if !pull.legacy {
+		var err error
+		if pull, err = e.startPull(ctx, tx, *s, pull); err != nil {
+			return err
+		}
+	}
 	head := headOf(pull.row)
-	if !pull.read || pull.first {
+	if pull.legacy {
 		var err error
 		if head, err = e.taskHead(ctx, tx, s.taskID); err != nil {
 			return err
@@ -330,7 +341,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	var write record.StepRecord
 	place := step.place.TaskPlace()
 	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
-		Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
+		PullRequestRead: !pull.legacy, PullRequest: pull.row, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 			write.StartedAt = new(now)
 			if head != "" {
@@ -640,7 +651,7 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 // step holds the issue in the holder form, so the start of that step writes the record of its agent
 // by the fresh agent's rule, as a phase worker's entry does (baselineTold): the architect's news of
 // the issue is weighed on that record and raises it alone.
-func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
+func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, pull taskPull) error {
 	agent, err := e.startAgent(ctx, tx, s, step.at)
 	if err != nil {
 		return err
@@ -653,9 +664,11 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		if err != nil {
 			return err
 		}
-		head, err := e.taskHead(ctx, tx, s.taskID)
-		if err != nil {
-			return err
+		head := headOf(pull.row)
+		if !pull.decided || pull.first {
+			if head, err = e.taskHead(ctx, tx, s.taskID); err != nil {
+				return err
+			}
 		}
 		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, head, head)
 	}
@@ -665,7 +678,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 			return err
 		}
 	}
-	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{}, taskPull{})
+	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{}, pull)
 }
 
 // recordMadeMerge writes the record of step, the merge of issue that GitHub made before any merger
@@ -879,7 +892,7 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 		if !ok || s.run.Kind() != "" {
 			continue
 		}
-		if err := e.startNamedStep(ctx, tx, s, step); err != nil {
+		if err := e.startNamedStep(ctx, tx, s, step, taskPull{}); err != nil {
 			return err
 		}
 	}

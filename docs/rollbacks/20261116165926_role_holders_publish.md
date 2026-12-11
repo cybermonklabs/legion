@@ -1,6 +1,6 @@
 # Rolling back the release that publishes each issue's role sessions to Dispatch
 
-A rollback from the step-run release first follows [the release rollback order](20261207052831_step_runs.md#release-rollback-order), from `20261210084214_legacy_reviewer_runs` through `20261204062900_join_wait`, before the older main releases' ways back.
+A rollback from the step-run release first follows [the release rollback order](20261207052831_step_runs.md#release-rollback-order), from `20261211171401_saved_start_pull` through `20261204062900_join_wait`, before the older main releases' ways back.
 Run each way back only where recorded and absent from the destination release.
 
 This release adds one outbox kind, `role_holders_publish`, and its migration `20261116165926_role_holders_publish` adds the name to the outbox's kind check (`outbox_kind_check`).

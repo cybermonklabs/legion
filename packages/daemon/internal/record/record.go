@@ -1107,11 +1107,13 @@ type ChildrenWait struct {
 	// re-admission stay the wait's own fields below. A task of another generation, or another task
 	// of the same name a later version of the plan writes after the wait is gone, is never it: each
 	// move that opens a generation clears the wait with its owner (SetChildrenWait).
-	Owner  TaskID
-	Start  phase.Phase
-	Task   string
-	Reason string
-	Since  time.Time
+	Owner TaskID
+	Start phase.Phase
+	Task  string
+	// TaskPull is the selection made when Task was composed, unknown for legacy text.
+	TaskPull PullRequestSnapshot `json:"-"`
+	Reason   string
+	Since    time.Time
 	// Children is the key of every Dispatch child that held the parent while it waited: the open
 	// children the move into the wait named, and each child a later admission pass found open
 	// under the waiting parent (dispatch://INFRA-3320 R12).
@@ -4462,7 +4464,8 @@ type Store interface {
 	// by issue key: what the state names (api.Issue.BranchRefused).
 	BranchRefusals(ctx context.Context, tx pgx.Tx, project string) ([]BranchRefusal, error)
 	// StartRun inserts the run of the stored task at place, open at the next count of starts,
-	// with the claim, moment, entry and record start names. TaskID supplies the generation.
+	// with the claim, moment, entry, pull request decision and record start names. An undecided
+	// pull request is chosen on the task's branch (ownOnBranch). TaskID supplies the generation.
 	// Zero task identities, places with no kind and starts with no claim are refused.
 	// Generation clears leave every run: the generation is part of the record's id already,
 	// and the count only rises across generations.
@@ -4484,10 +4487,10 @@ type Store interface {
 	// reader of a phase worker's entry reads it from (Postgres.EntryRuns, RoleEntryRun,
 	// EntryRunAt).
 	EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
-	// GiveRunTask writes task as the task the role of the run ref names was given for that run's
-	// entry (RunEntry.Given), for a retry of the entry (workflow's restart); a run the store does
-	// not hold is refused (Postgres.GiveRunTask).
-	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string) error
+	// GiveRunTask writes task and its composed selection as the work the role of the run ref
+	// names was given for that run's entry (RunEntry.Given, GivenPull), for a retry of the entry
+	// (workflow's restart); a run the store does not hold is refused (Postgres.GiveRunTask).
+	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error
 	// MarkSignedOff records the obligation of task's acceptance place without creating a run.
 	// Its generation comes from the stored task. The next start of the place clears it.
 	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) error

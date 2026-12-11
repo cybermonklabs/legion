@@ -301,14 +301,13 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, err
 	}
 	last, _ := record.StepRowOf(rows, claim.Role(w.Steps[len(steps)-1].Role), w.Task, len(steps))
-	// The pull request is the held task's own (scopePullRequestRow), the task that merges, whose
-	// merge is the issue's: on a plan of several tasks the issue's own branch holds another task's,
-	// and the merger's task, the merge a move into merging finds made (record.MergedInMerging,
-	// mergeClosesAtMove) and the retro's task each read this one.
-	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	// This release starts new work. Its one branch-own decision supplies the merge check, the
+	// task text, the start commit and the run's identity, never an ended retro's pull request.
+	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
 		return false, err
 	}
+	pr := pull.row
 	status := PhaseStatus(into)
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {
 		return false, err
@@ -363,7 +362,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// ask the retro does not owe, holds a worker an open ask holds there, and tells a confirmed
 	// conflict. The start is the release's own, of a step that never ran, from held, with the report
 	// of the task's last step (startReport) and the held task's pull request read above.
-	if err := e.startMove(ctx, tx, s, pr, moveStart{into: into, role: w.endingRole(into),
+	if err := e.startMove(ctx, tx, s, pr, moveStart{into: into, role: w.endingRole(into), pull: pull,
 		start:             record.WaitedStart{StartReport: startReport(parent, last), StepWaitFrom: phase.Held},
 		skipsMergeForward: !w.RetroBesideMerge}); err != nil {
 		return false, err

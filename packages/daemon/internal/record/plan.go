@@ -322,10 +322,11 @@ type PlanTask struct {
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
 // it waits for its join or its agent (KeepWaitedStart). The later start raises the entry and sends
 // that same work. StepWaitFrom and StartMovedBack become RunEntry.From and RunEntry.MovedBack.
-// StartReport is the preceding step's report. The later start reads its task's pull request then.
+// StartReport is the preceding step's report; a legacy report can also hold its pull-request text.
 // StartReason is the start's reason, a move back's or a restart's (store migration
 // 20261204000200_step_wait); and StartTask is a task the start tells as written in place of one
-// composed, the task the return out of awaiting_children hands its start. Readmission is the
+// composed, the task the return out of awaiting_children hands its start. StartPull keeps the
+// selection composed with that work; its zero value is unknown for legacy work. Readmission is the
 // person's re-admission the start names (SuperviseRequest.Readmission, plan_tasks.start_readmission),
 // kept so the start after the wait names it too; it is also what the
 // first start of a task a person's todo on its held root left waiting at no act names, which the
@@ -337,6 +338,7 @@ type WaitedStart struct {
 	StartReport    string
 	StartReason    string
 	StartTask      string
+	StartPull      PullRequestSnapshot `json:"-"`
 	StartMovedBack bool
 	Readmission    *Readmission
 }
@@ -1109,6 +1111,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
 	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
+	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
@@ -1149,6 +1152,7 @@ func (s *planTaskScan) targets() []any {
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
+		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs}
 }
 
@@ -1340,11 +1344,13 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
 			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
+			start_pull_known, start_pull_repo, start_pull_number,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
 			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
+			start_pull_known, start_pull_repo, start_pull_number,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
@@ -1491,7 +1497,8 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 // grows (WaitForJoin): the task_branch row of a join that a stop replaced is told from the join
 // that came after it by it.
 const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
-	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_readmission = null`
+	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_readmission = null,
+	start_pull_known = false, start_pull_repo = '', start_pull_number = 0`
 
 // AgentWaiters is each step of the plan of issue at generation whose task is running and whose
 // step waits for its agent (StepWaitAgent), as a running step is read (pods.AgentWaitersColumn,

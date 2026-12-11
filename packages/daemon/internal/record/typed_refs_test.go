@@ -165,7 +165,7 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 			t.Fatalf("Run of attempt 0 = %+v, %t, %v; want its open run", got, found, err)
 		}
 		readsPullRequest("attempt 0", old, prA)
-		must(t, records.GiveRunTask(ctx, tx, old, "the boot run's task"))
+		must(t, records.GiveRunTask(ctx, tx, old, "the boot run's task", record.PullRequestSnapshot{}))
 		if got, found, err := records.Run(ctx, tx, old); err != nil || !found || got.Entry.Given != "the boot run's task" {
 			t.Fatalf("GiveRunTask of attempt 0 left %+v, %t, %v; want its given task", got.Entry, found, err)
 		}

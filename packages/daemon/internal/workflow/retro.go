@@ -286,7 +286,17 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		if !ok {
 			return fmt.Errorf("open the retro of %s run %d: the walk of its run holds no retro", issue.Key, plan.run)
 		}
-		if err := e.startStep(ctx, tx, &rs, step, plan.agent, record.RunEntry{}, taskPull{}); err != nil {
+		// A beside-merge start shares the merger's decision. After a close, choose the new
+		// retro's pull request rather than a row an ended step handed to the close.
+		pull := decidedPull(pr)
+		if !plan.besideMerge {
+			var err error
+			if pull, err = e.startPull(ctx, tx, rs, taskPull{}); err != nil {
+				return err
+			}
+		}
+		pr = pull.row
+		if err := e.startStep(ctx, tx, &rs, step, plan.agent, record.RunEntry{}, pull); err != nil {
 			return err
 		}
 		// The step's start marked the run's retro started at the moment the step row holds

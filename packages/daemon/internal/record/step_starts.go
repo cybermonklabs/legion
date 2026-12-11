@@ -115,8 +115,8 @@ const (
 // task with the daemon's decorations of its send; the task composed, or the one a retry of the
 // entry gave (GiveRunTask); the phase the start moved the issue from; and whether that move was a
 // move back. The run's start moment (Run.StartedAt) is when the entry was raised. A new
-// generation's clear empties the two texts and keeps the rest (Store.ClearGeneration). The zero
-// RunEntry is a start that raised no entry: the owner's acceptance, the boot's open of an
+// generation's clear empties the two texts and their saved selection, and keeps the rest
+// (Store.ClearGeneration). The zero RunEntry is a start that raised no entry: the owner's acceptance, the boot's open of an
 // uncounted run whose run before it, of the task's generation, raised none (or, of an earlier
 // generation, whose step's phases row holds none: OpenUncountedStep), a promotion's start of a step
 // whose worker it does not start, a retro opened after a close.
@@ -124,6 +124,7 @@ type RunEntry struct {
 	Entry     int64
 	Task      string
 	Given     string
+	GivenPull PullRequestSnapshot `json:"-"`
 	From      phase.Phase
 	MovedBack bool
 }
@@ -131,6 +132,15 @@ type RunEntry struct {
 // RunPullRequest is the pull request a run names: the own pull request of its branch (Run.Branch),
 // by its repository and its number.
 type RunPullRequest struct {
+	Repo   string
+	Number int
+}
+
+// PullRequestSnapshot keeps the selection made when saved task text was composed.
+// Known distinguishes a selected row, or a known absence (empty Repo and zero Number),
+// from legacy text whose selection was not recorded. It is not a run's mutable identity.
+type PullRequestSnapshot struct {
+	Known  bool
 	Repo   string
 	Number int
 }
@@ -310,12 +320,18 @@ func (i Issue) RunWorkerAt(runs []Run, task string, p phase.Phase) claim.Role {
 
 // RunStart is what a start writes beside its task identity, place and allocated attempt:
 // the claim, the moment it started, the entry it raised, and the record built from its StepRef.
+// A decided pull request is also the one its task and start commit name; decided nil names none.
+// With no decision the store chooses the own pull request of the task's branch.
 // The task's generation is the only source of the run's generation.
 type RunStart struct {
 	Claim     claim.Token
 	StartedAt time.Time
 	Entry     RunEntry
 	Record    func(StepRef) StepRecord
+
+	// PullRequestRead distinguishes a decided nil from a start that leaves the choice to the store.
+	PullRequestRead bool
+	PullRequest     *PullRequest
 }
 
 // runRole is the role the run's step runs as, of a row of step_starts named by its table's name, as
@@ -327,7 +343,8 @@ var runRole = builtSQL(pods.RunRoleSQL("step_starts"))
 // alias, as runRole names it.
 var runColumns builtSQL = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
-	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait, ` + runRole
+	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait,
+	given_pull_known, given_pull_repo, given_pull_number, ` + runRole
 
 // runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
@@ -372,10 +389,11 @@ func startRefusal(task TaskID, place TaskPlace, start RunStart) error {
 // (the highest the place holds, plus one, across every generation), open, with every column in one
 // insert: the claim, the task's generation, the moment and entry start names, the record start builds
 // for that run (RunStart.Record) and the commit that record names (Run.StartCommit), with no end
-// commit, the version of the plan in force at that generation, the task's branch or the issue's, the
-// own pull request of that branch (ownOnBranch), and the role the run's step runs as (Run.Role),
-// read from the plan rows in force at this start by the store's function of the rule PlaceRole
-// states (step_run_role, store migration 20261207052831), which no write changes after.
+// commit, the version of the plan in force at that generation, the task's branch or the issue's,
+// the pull request start decided or, with no decision, the own pull request of that branch
+// (ownOnBranch), and the role the run's step runs as (Run.Role), read from the plan rows in force
+// at this start by the store's function of the rule PlaceRole states (step_run_role, store migration
+// 20261207052831), which no write changes after.
 // It answers the run. A start that names no claim is refused before anything is written: every run
 // names the claim that runs it. The lock every fact applies under holds two starts of one place
 // apart, and the key, and the one open run of a place (step_starts_open_run), refuse a second
@@ -396,11 +414,11 @@ func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place T
 
 // insertRun pairs a store-read task identity with the allocated attempt and inserts its open run
 // with what start names (StartRun, OpenUncountedStep), answering the stored row. The run's branch
-// is its task's at the task's generation, else the issue's, and the pull request it names is the
-// own pull request of that branch as every read of a branch's pull request chooses it
-// (ownOnBranch): a linked one, one of another repository and one a later pull request of the branch
-// passes over name no run. The start commit is the one the record names, and a new run names no
-// end commit.
+// is its task's at the task's generation, else the issue's. A caller that decided the own pull
+// request of that branch supplies it, including a decided nil, so the text, commit and stored
+// identity use one decision. Otherwise ownOnBranch chooses it: a linked one on no task's branch,
+// one of another repository and one a later pull request of the branch passes over name no run.
+// The start commit is the one the record names, and a new run names no end commit.
 func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, place TaskPlace, starts int64, start RunStart) (Run, error) {
 	ref := StepRef{task: task, kind: place.Kind, place: place.Position, starts: starts}
 	written := start.Record(ref)
@@ -418,9 +436,11 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		task.issue, int64(task.generation), task.id, claim.IssueBranch(task.issue)).Scan(&branch); err != nil {
 		return Run{}, fmt.Errorf("%s: read the branch of its task: %w", describe, err)
 	}
-	own, err := ownOnBranch(ctx, tx, task.issue, branch, describe, "insertRun")
-	if err != nil {
-		return Run{}, err
+	own := start.PullRequest
+	if !start.PullRequestRead {
+		if own, err = ownOnBranch(ctx, tx, task.issue, branch, describe, "insertRun"); err != nil {
+			return Run{}, err
+		}
 	}
 	var prRepo *string
 	var prNumber *int
@@ -432,18 +452,18 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
 		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
 		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
-		start_commit, end_commit, role)
+		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role)
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
 			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
-			$18::text, '', step_run_role($1, $2, $3, $4, $5)
+			$18::text, '', $19::boolean, $20::text, $21::integer, step_run_role($1, $2, $3, $4, $5)
 		from (select 1) one
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
 		returning `+string(runColumns),
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position, starts, string(start.Claim), at, kept,
 		start.Entry.Entry, storetext.Text(start.Entry.Task), storetext.Text(start.Entry.Given), string(start.Entry.From), start.Entry.MovedBack,
-		branch, prRepo, prNumber, textOf(written.StartCommit)))
+		branch, prRepo, prNumber, textOf(written.StartCommit), start.Entry.GivenPull.Known, start.Entry.GivenPull.Repo, start.Entry.GivenPull.Number))
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -855,10 +875,12 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 	var mark StepRun
 	var generation int64
 	var kept RunEntry
-	err := tx.QueryRow(ctx, `select generation, starts, run, entry, entry_task, given_task, entry_from, entry_moved_back
+	err := tx.QueryRow(ctx, `select generation, starts, run, entry, entry_task, given_task, entry_from, entry_moved_back,
+		given_pull_known, given_pull_repo, given_pull_number
 		from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1 for update`,
 		task.issue, task.id, place.Kind, place.Position).Scan(&generation, &latest.starts, &mark,
-		&kept.Entry, &kept.Task, &kept.Given, &kept.From, &kept.MovedBack)
+		&kept.Entry, &kept.Task, &kept.Given, &kept.From, &kept.MovedBack,
+		&kept.GivenPull.Known, &kept.GivenPull.Repo, &kept.GivenPull.Number)
 	starts := int64(0)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -947,7 +969,7 @@ func scanRun(row pgx.Row) (Run, error) {
 	if err := row.Scan(&run.Ref.task.issue, &generation, &run.Ref.task.id, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
 		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &run.Entry.From, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
 		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &run.StartCommit, &run.EndCommit, &launch, &run.OwnerTold.Session, &ended,
-		&waiting, &run.Role); err != nil {
+		&waiting, &run.Entry.GivenPull.Known, &run.Entry.GivenPull.Repo, &run.Entry.GivenPull.Number, &run.Role); err != nil {
 		return Run{}, err
 	}
 	run.Ref.task.generation = uint64(generation)

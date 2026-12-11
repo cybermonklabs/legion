@@ -2311,7 +2311,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			if err != nil {
 				return err
 			}
-			_, err = a.engine.HoldPromotedStart(ctx, tx, scope, role, carriedWait.Task, false, carried.Readmitted())
+			_, err = a.engine.HoldPromotedStart(ctx, tx, scope, role, carriedWait.Task, carriedWait.TaskPull, false, carried.Readmitted())
 			if err != nil {
 				return fmt.Errorf("hold the carried start of %s at generation %d on its open children: %w", stored.Key, stored.Generation, err)
 			}

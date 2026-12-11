@@ -594,3 +594,106 @@ func TestARestartNamesThePullRequestItsNewRunRecords(t *testing.T) {
 		}
 	})
 }
+
+// A restart held on open children keeps the pull request selected when its task was composed.
+// Opening a preferred branch peer during the wait changes neither the kept bytes nor the head
+// and identity of the run the return starts. The negative control is the return selecting a
+// fresh branch row instead of the saved snapshot: its text still names X, but its run names Y.
+func TestAReturnFromChildrenKeepsThePullRequestOfItsSavedStart(t *testing.T) {
+	t.Parallel()
+	const (
+		repo         = "sjawhar/legion"
+		x, y         = 42, 46
+		headX, headY = "head-x", "head-y"
+	)
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	branch := claim.IssueBranch(root.Key)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
+		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
+	root = stopsAtTesting(t, pool, engine, root)
+	place := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}
+	latest := func(t *testing.T) record.Run {
+		t.Helper()
+		var run record.Run
+		var found bool
+		seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+			run, found, err = record.NewStore().LatestRun(t.Context(), tx, root.Key, place)
+			return err
+		})
+		if !found {
+			t.Fatal("task a's first step has no stored run")
+		}
+		return run
+	}
+	ended := latest(t)
+	if ended.Mark != record.RunEnded || !ended.PullRequest.Names(repo, x) {
+		t.Fatalf("the earlier run = %+v, want an ended run naming %s#%d", ended, repo, x)
+	}
+	seedMirrorChild(t, pool, cwChild, "todo", root.Key)
+	if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
+		t.Fatalf("the restart was refused: %+v", result.Refusal)
+	}
+	waiting := storedIssue(t, pool, root.Key)
+	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
+		t.Fatalf("the restart left %+v, want its start held on open children", waiting)
+	}
+	wait := *waiting.ChildrenWait
+	if want := (record.PullRequestSnapshot{Known: true, Repo: repo, Number: x}); wait.TaskPull != want {
+		t.Fatalf("the kept selection = %+v, want %+v", wait.TaskPull, want)
+	}
+	kept := wait.Task
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: y,
+		Branch: branch, Base: "main", HeadSHA: headY, Failing: []string{}})
+	if own := ownTaskPullRequest(t, pool, "a"); own.Repo != repo || own.Number != y {
+		t.Fatalf("the fresh branch selection = %s#%d, want %s#%d, the premise", own.Repo, own.Number, repo, y)
+	}
+	writes := len(stepWrites(t, pool, root.Key))
+
+	returnsFromChildren(t, pool, engine, root.Key)
+
+	run := latest(t)
+	if run.Mark != record.RunOpen || run.Ref.Starts() != ended.Ref.Starts()+1 {
+		t.Fatalf("the return's run = %+v, want the next run open", run)
+	}
+	t.Run("the run sends the kept bytes", func(t *testing.T) {
+		if run.Entry.Task != kept || run.Entry.Given != kept {
+			t.Fatalf("the return's task = %q, given = %q, want the kept bytes %q", run.Entry.Task, run.Entry.Given, kept)
+		}
+		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+		if len(starts) == 0 || starts[len(starts)-1].Entry != run.Entry.Entry || starts[len(starts)-1].Task != kept {
+			t.Fatalf("the implementer's starts = %+v, want the return's entry %d with the kept task %q", starts, run.Entry.Entry, kept)
+		}
+	})
+	t.Run("the run starts at X's head", func(t *testing.T) {
+		if run.StartCommit != headX {
+			t.Fatalf("the return's start commit = %q, want %s", run.StartCommit, headX)
+		}
+	})
+	t.Run("the step start records X's head", func(t *testing.T) {
+		for _, write := range stepWrites(t, pool, root.Key)[writes:] {
+			if isStart(write) && write.ID == StepID(root.Key, root.Generation, run.Ref.Place(), run.Ref.Starts()) {
+				if write.StartCommit == nil || *write.StartCommit != headX {
+					t.Fatalf("the return's step record = %+v, want start commit %s", write, headX)
+				}
+				return
+			}
+		}
+		t.Fatal("the return wrote no start record for its run")
+	})
+	t.Run("the new run records X and the ended run keeps its identity", func(t *testing.T) {
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			for ref, want := range map[record.StepRef]int{run.Ref: x, ended.Ref: x} {
+				pr, err := record.NewStore().PullRequestOfRun(t.Context(), tx, ref)
+				if err != nil {
+					return err
+				}
+				if pr == nil || pr.Repo != repo || pr.Number != want {
+					t.Fatalf("run %+v records %+v, want %s#%d", ref, pr, repo, want)
+				}
+			}
+			return nil
+		})
+	})
+}

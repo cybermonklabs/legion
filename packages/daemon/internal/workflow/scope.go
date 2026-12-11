@@ -727,10 +727,15 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	if fact.Requester == claim.RoleArchitect {
 		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting)
-		if refusal != nil || ok {
+		if refusal != nil {
 			return s, refusal, nil
 		}
+		if ok {
+			s, err := scopeWithRun(ctx, e.store, tx, s)
+			return s, nil, err
+		}
 		s, err = mergingScopeOn(issue, stored)
+		s, err = scopeWithRunResult(ctx, e.store, tx, s, err)
 		return s, nil, err
 	}
 	task := fact.Task
@@ -743,10 +748,12 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	if task != "" {
 		if s, ok := scopeOn(issue, stored, task); ok {
-			return s, nil, nil
+			s, err := scopeWithRun(ctx, e.store, tx, s)
+			return s, nil, err
 		}
 	}
 	s, err := mergingScopeOn(issue, stored)
+	s, err = scopeWithRunResult(ctx, e.store, tx, s, err)
 	return s, nil, err
 }
 
@@ -781,7 +788,8 @@ func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		case !standsHeld(s):
 			return TaskScope{}, intake.TaskNotAtPhase(issue.Key, task, s.at(), phase.Held), nil
 		}
-		return s, nil, nil
+		s, err = scopeWithRun(ctx, e.store, tx, s)
+		return s, nil, err
 	}
 	scopes := scopesOn(issue, stored)
 	// Which tasks stand held, held or stopped, is the one rule record.HeldTasks reads, which a
@@ -797,11 +805,13 @@ func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	}
 	switch {
 	case len(held) == 0 && len(stopped) > 0:
-		return stopped[0], nil, nil
+		s, err := scopeWithRun(ctx, e.store, tx, stopped[0])
+		return s, nil, err
 	case len(held) == 0:
 		return TaskScope{}, nil, nil
 	case len(held) == 1:
-		return held[0], nil, nil
+		s, err := scopeWithRun(ctx, e.store, tx, held[0])
+		return s, nil, err
 	}
 	heldIDs := make([]string, len(held))
 	for i, s := range held {

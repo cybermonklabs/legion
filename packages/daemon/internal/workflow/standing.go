@@ -515,22 +515,17 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	return at, nil
 }
 
-// taskPull is the pull request of a started step's task as the start's caller has it. A caller
-// that read that row in its transaction to judge its move hands its read on (readPull), and the
-// start's task names that row (standingPart) and its step's record starts at its head (startStep)
-// with no read of its own: a transition and the release of a parent held before its retro, through
-// the part of a move they share (startMove: whether the move needs a pull request, the review
-// round, whether GitHub merged it), the retry of a held phase and the restart of a stopped task
-// (the guard of open children, which holds no start once the pull request merged), a hold on open
-// children and the return from it. A task's first start names none, as the move out of admitted
-// never named one, though nothing read its row, and hands firstStartPull (startReady), whose step's
-// record still reads where the task stands (taskHead). Every other start has read none (the zero
-// taskPull), and the start reads the row once (readTaskPull), for its standing and its step's
-// record both: the start after a wait for the join of its task's needs or for its agent, and every
-// resume.
+// taskPull keeps a pull request read for a task's text. decided marks a read that also chooses
+// the pull request of a new run: the own pull request of its branch (startPull), or a handler's
+// read of the task's open run (startPullFrom), which names that same own pull request.
+// A historical read stays useful for judging and resuming its run, but cannot decide a new run.
+// A task's first start names none in its text and reads the task's head for its record.
 type taskPull struct {
-	row  *record.PullRequest
-	read bool
+	row     *record.PullRequest
+	read    bool
+	decided bool
+	// legacy keeps the selection rules of saved work composed before snapshots existed.
+	legacy bool
 	// first marks the pull request of a task's first start (firstStartPull): its standing names
 	// none whatever its task has, and its step's record reads the task's head itself (startStep).
 	first bool
@@ -539,6 +534,73 @@ type taskPull struct {
 // readPull is the pull request of a step's task as its caller read it, nil where the task has
 // none (taskPull).
 func readPull(row *record.PullRequest) taskPull { return taskPull{row: row, read: true} }
+
+// decidedPull is one decision shared by a start's text, commit and recorded pull request.
+func decidedPull(row *record.PullRequest) taskPull {
+	return taskPull{row: row, read: true, decided: true}
+}
+
+// startPullFrom reuses a handler's read of the task's open run. Only open runs name today's
+// own pull request of their branch; an ended run keeps its historical identity.
+func startPullFrom(s TaskScope, row *record.PullRequest) taskPull {
+	if s.run != (record.StepRef{}) {
+		return decidedPull(row)
+	}
+	return taskPull{}
+}
+
+// startPull decides which pull request a new run works, independently of ended runs at its place.
+// It uses the same branch and ownOnBranch reader as insertRun and nameRunsPullRequest.
+func (e *Engine) startPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull) (taskPull, error) {
+	if pull.decided || pull.first || pull.legacy {
+		return pull, nil
+	}
+	branch := s.walk.Branch
+	if branch == "" {
+		branch = claim.IssueBranch(s.issue.Key)
+	}
+	pr, err := e.store.PullRequestRowOnBranch(ctx, tx, s.issue.Key, branch)
+	if err != nil {
+		return taskPull{}, err
+	}
+	return decidedPull(pr), nil
+}
+
+// snapshot is the identity beside text composed from this read, including a known absence.
+// Legacy text keeps an unknown snapshot even when its start has read a pull request. A task's
+// first start names no pull request and reads its head when it actually starts (startStep), so
+// its saved work stays unknown too: a known absence would drop the head a later start reads.
+func (pull taskPull) snapshot() record.PullRequestSnapshot {
+	if !pull.read || pull.legacy || pull.first {
+		return record.PullRequestSnapshot{}
+	}
+	saved := record.PullRequestSnapshot{Known: true}
+	if pull.row != nil {
+		saved.Repo, saved.Number = pull.row.Repo, pull.row.Number
+	}
+	return saved
+}
+
+// savedPull uses a kept selection without ranking the branch again. Unknown work uses the
+// preceding release's task-row lookup and leaves its run identity to the store.
+func (e *Engine) savedPull(ctx context.Context, tx pgx.Tx, s TaskScope, saved record.PullRequestSnapshot) (taskPull, error) {
+	if !saved.Known {
+		pr, err := e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
+		return taskPull{row: pr, read: true, legacy: true}, err
+	}
+	if saved.Number == 0 {
+		return decidedPull(nil), nil
+	}
+	pr, err := e.store.PullRequestRowByNumber(ctx, tx, saved.Repo, saved.Number)
+	if err != nil {
+		return taskPull{}, err
+	}
+	if pr == nil {
+		// A missing row has no head, but the saved identity still belongs to this start.
+		pr = &record.PullRequest{Repo: saved.Repo, Number: saved.Number}
+	}
+	return decidedPull(pr), nil
+}
 
 // firstStartPull is the pull request a task's first start hands on (startReady): none named and
 // none read (taskPull.first).
