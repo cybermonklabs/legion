@@ -4,8 +4,10 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync 
 import { chmod, readdir, readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
-import { outsideModuleDirectory, shellQuote } from "@legion/pi-shared/test/test-paths";
+import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
@@ -107,10 +109,12 @@ describe("the dispatch CLI the package ships", () => {
   describe("the packed tarball", () => {
     // Packed the way the release packs (scripts/e2e/lib/pack-plugin.sh), so this is the tarball an
     // installed plugin unpacks.
-    // The unpacked bin/dispatch runs its bundle with bun, so the directory's path holds no '?'; and
+    // The unpacked bin/dispatch runs its bundle with bun, so its path holds no '?' or '\'; and
     // it sits outside the repository, so the bundle resolves no package from the repository's
-    // node_modules and the row reads only what the tarball carries (test-paths.ts).
-    const work = outsideModuleDirectory("pi-envoy-pack-");
+    // node_modules and the row reads only what the tarball carries (`bunModuleRoot`).
+    const work = temporaryDirectory("pi-envoy-pack", {
+      root: bunModuleRoot({ outsideRepository: true }),
+    });
     let tarball = "";
     let unpacked = "";
     // The PATH bin/dispatch runs under: its `bun` is this Bun with auto-install off
