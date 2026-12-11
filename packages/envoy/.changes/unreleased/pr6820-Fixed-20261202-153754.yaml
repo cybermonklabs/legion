@@ -7,6 +7,8 @@ body: |-
   Dispatch now marks a keyed write committed from its transaction record without reading
   `pg_locks`. The `/metrics` counters `envoy_dispatch_write_attempts_retried_total` and
   `envoy_dispatch_write_conflicts_total` count retries and conflict responses by route.
+  Define records its model call as durable before inserting its definition, so a conflicting
+  insert keeps the handler's failure under its key without calling the model a second time.
 time: 2026-12-02T15:37:54Z
 custom:
     Issue: pr6820

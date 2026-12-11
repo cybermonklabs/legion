@@ -72,7 +72,7 @@ var attemptReworkReasons = map[guardSite]string{
 	{"specresults", "Reads.FilesAt"}:                "Reads the tree and files of the same commit to verify the result's evidence.",
 	{"specresults", "Reads.workflowAt"}:             "Reads a workflow file at the recorded commit; it neither starts nor changes a workflow.",
 	{"store", "Store.InsertWritingCheckEvent"}:      "The audit insert is not the request's own write and must not make its attempt durable. rewriteAsk skips this attempt's own conflicts; every attempt that records a Rewrite request ends the request, so another attempt cannot repeat its audit row.",
-	{guardModule + "agentloop", "run.ask"}:          "A model call commits no Dispatch state. Define calls the model before it opens its write transaction, so a new attempt discards the refused attempt's reply and may call the model again and spend more tokens. A Rewrite's run calls it only after the request's transaction committed and its detached launch was recorded on the attempt, so no new attempt starts that run again.",
+	{guardModule + "agentloop", "run.ask"}:          "Define records the attempt durable through keepKeyedFailure before calling the model, so no new attempt repeats the call. A Rewrite's run calls it only after the request's transaction committed and its detached launch was recorded on the attempt, so no new attempt starts that run again.",
 	{guardModule + "going", "runLoop"}:              "The model runs only after the Going request committed and its detached run was recorded on that attempt.",
 }
 

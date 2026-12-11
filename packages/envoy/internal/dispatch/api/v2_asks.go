@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // The authorities of the ask rows (authorities_v2.go): a value that reads or
@@ -612,12 +613,12 @@ func askStateCondition(state string, acrossProjects bool) string {
 
 // askSource reads source=<kind>:<id> into the kind and id of a reference source, the kinds
 // refs.ScopeOf reads (questionSourceKinds), the id a whole uuid or an id written short
-// (text.IsIDPrefix): any other value names no source, and is refused as a malformed query.
+// (mentions.IsIDPrefix): any other value names no source, and is refused as a malformed query.
 func askSource(source string) (kind, id string, err error) {
 	kind, id, found := strings.Cut(source, ":")
 	id = strings.TrimSpace(id)
 	_, notUUID := uuid.Parse(id)
-	if !found || !slices.Contains(questionSourceKinds, kind) || (notUUID != nil && !text.IsIDPrefix(id)) {
+	if !found || !slices.Contains(questionSourceKinds, kind) || (notUUID != nil && !mentions.IsIDPrefix(id)) {
 		return "", "", errorf(apicode.InvalidQuery,
 			"source is <kind>:<id>, the kind one of %s and the id a whole uuid or a prefix of one", strings.Join(questionSourceKinds, ", "))
 	}

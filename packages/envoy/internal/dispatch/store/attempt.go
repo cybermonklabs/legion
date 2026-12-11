@@ -101,6 +101,9 @@ func (a *Attempt) recordDurable(reason string) {
 	}
 }
 
+// RecordDurable records an effect that a new attempt must not repeat.
+func (a *Attempt) RecordDurable(reason string) { a.recordDurable(reason) }
+
 // RecordLaunch records work handed off without waiting for it to finish.
 func (a *Attempt) RecordLaunch(what string) {
 	if a != nil {

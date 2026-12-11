@@ -86,6 +86,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"refs_grammar_owe":                                     {},
 	"refs_grammar_owe_ask_scope":                           {},
 	"refs_grammar_owe_version":                             {},
+	"refs_result_forms_relay":                              {},
 	"refs_store_forms_relay":                               {},
 	"role_holders_mirror":                                  {},
 	"search_coverage_artifact_versions_refresh":            {},

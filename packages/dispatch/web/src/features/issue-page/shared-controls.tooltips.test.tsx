@@ -1641,7 +1641,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [mountNamed("DefinePopover, a meaning with its links and the asking agent's answer"), []],
   [
     mountNamed("DefinePopover, words Dispatch gave no meaning for, and words it refused to define"),
-    [DEFINE_FAILURE, DEFINE_REFUSAL],
+    [],
   ],
   // The priorities' line draws each priority as its chip (`PriorityChip`), which carries the
   // whole title as its `title`, and says so of one inherited from an issue above; while the
@@ -3018,8 +3018,10 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
     }
   );
 
-  // Define, which `main` does not have, draws why Dispatch gave no meaning for the words, or
-  // refused to define them, under what it says of them, where a `title` holds it today.
+  // Inside `NoTooltips`, Define draws why Dispatch gave no meaning for the words, or refused to
+  // define them, as text under what it says of them. It carries no title outside `NoTooltips`
+  // either (`MAIN_TITLES` above), and `DefinePopover.test.tsx` reads the reason with tooltips on
+  // and off.
   await readDrawn(
     mountNamed("DefinePopover, words Dispatch gave no meaning for, and words it refused to define"),
     "inside",

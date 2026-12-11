@@ -15,10 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// recoveryPoint is the state a keyed message, broadcast, comment, upload or status change commits
-// with its write. The route's writer and readers use the same T, fixed by bindRecoveryRoute.
+// recoveryPoint is the state a keyed message, broadcast, comment, upload, definition or status change
+// commits with its write. The route's writer and readers use the same T, fixed by bindRecoveryRoute.
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery
 }
 
 // recoveryHandle owns the stored shape of T. The route binding supplies it to the writer and
@@ -42,7 +42,7 @@ const (
 	replayFromPoint recoveryReplay = iota
 	// replayKeptAnswer answers with the success the key kept, as a keyed answer is replayed
 	// (replayStoredAnswer), with its status, headers and successor values, and reads the point
-	// only when no kept success remains. An upload, which owes nothing once it commits, answers so.
+	// only when no kept success remains. An upload or definition answers so.
 	replayKeptAnswer
 	// replayResumes takes over a key whose holder is gone before its point's mark, as a new
 	// attempt that runs the steps the point does not hold (keyedRoute.resumes): the status
