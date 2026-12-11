@@ -653,14 +653,15 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	if recordedInput == "" {
 		recordedInput = state.completed
 	}
+	mintHeld := m.token == "" && m.now.Before(state.mintRetryAt) && m.mintGiveWaySince.IsZero()
 	switch {
-	case recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput):
+	case !mintHeld && recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput):
 		m.class = classDue
 	case m.fingerprint != "" && state.completed == m.fingerprint && !state.observe:
 		m.class = classCurrent
 	case state.pending == m.fingerprint && m.now.Before(state.retryAt):
 		m.class, m.wake = classHeld, sooner(m.wake, state.retryAt)
-	case m.token == "" && m.now.Before(state.mintRetryAt) && m.mintGiveWaySince.IsZero():
+	case mintHeld:
 		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
 	default:
 		m.class = classDue
