@@ -1,9 +1,16 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import { QueryObserver } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { BODY, newQueryClient, REFUSAL } from "../../../__tests__/draft-matrix-fixture";
+import { correction, EDITED_AT } from "../../../__tests__/correction-feed";
+import {
+  BODY,
+  newQueryClient,
+  REFUSAL,
+  signedInAsReader,
+} from "../../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../../__tests__/fake-clock";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import {
@@ -14,7 +21,9 @@ import {
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
+import { markCorrectedPost } from "../../../api/corrected-post";
+import { DispatchQueryClient } from "../../../api/query-client";
+import type { CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { calloutSuccessBg, pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
 import {
@@ -28,6 +37,7 @@ import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { publishedNames } from "../projection-fixture";
+import { issueCommentsQuery } from "../useIssueTree";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
@@ -522,12 +532,129 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  test("a reply under an ask's reply and an edit of an ask's reply both refresh the ask pages", async () => {
+  test("a thread edit's held comments read survives the viewer's edit event and keeps the saved body and edit mark", async () => {
     const window = stubWindow(1440);
-    const sent = answerThreads();
+    answerThreads();
+    const user = userEvent.setup();
+    const body = "The daemon has its own row.";
+    const first = Promise.withResolvers<CommentThreadPage>();
+    const landing = Promise.withResolvers<CommentThreadPage>();
+    const answer = {
+      ...commentsInBody,
+      threads: COMMENTS.map((row) =>
+        row.comment.id === REMARK.comment.id
+          ? { ...row, comment: { ...row.comment, body, edited_at: null } }
+          : row
+      ),
+    } satisfies CommentThreadPage;
+    const marked: CommentThreadPage = {
+      ...answer,
+      threads: answer.threads.map((row) =>
+        row.comment.id === REMARK.comment.id
+          ? { ...row, comment: { ...row.comment, edited_at: EDITED_AT } }
+          : row
+      ),
+    };
+    const comments = spyOn(api, "listCommentThreads").mockResolvedValue(
+      commentsInBody as unknown as CommentThreadPage
+    );
+    const save = spyOn(api, "saveCommentBody").mockResolvedValue({
+      blocks: [],
+      body,
+      id: REMARK.comment.id,
+      indexed: false,
+    });
+    const client = signedInAsReader(
+      new DispatchQueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      })
+    );
+    const drawn = drawThreads(threadsAt(REMARK.comment.id), { client });
+    const key = commentThreadsQuery(KEY).queryKey;
+    const post = () =>
+      client
+        .getQueryData(key)
+        ?.pages[0]?.threads?.find((row) => row.comment.id === REMARK.comment.id)?.comment;
+    const cancel = spyOn(client, "cancelQueries");
+    try {
+      await waitFor(() => expect(entry(REMARK.comment.id)).toBeDefined());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      const before = comments.mock.calls.length;
+      comments
+        .mockImplementationOnce(() => first.promise)
+        .mockImplementationOnce(() => landing.promise)
+        .mockResolvedValue(marked);
+      await user.click(
+        within(entry(REMARK.comment.id) as HTMLElement).getByRole("button", {
+          name: CONTROL_LABELS.edit,
+        })
+      );
+      const field = within(entry(REMARK.comment.id) as HTMLElement).getByRole("textbox", {
+        name: "Edit comment",
+      });
+      await user.clear(field);
+      await user.paste(body);
+      await user.click(
+        within(entry(REMARK.comment.id) as HTMLElement).getByRole("button", { name: "Save" })
+      );
+      await waitFor(() => expect(comments).toHaveBeenCalledTimes(before + 1));
+      expect(save).toHaveBeenCalledTimes(1);
+      const query = client.getQueryCache().find({ exact: true, queryKey: key });
+      const pending = query?.promise;
+      expect(pending).toBeDefined();
+      const event = correction("comment", REMARK.comment.id, true, { issue_key: KEY });
+
+      act(() => markCorrectedPost(client, { ...event, issue_key: KEY }, "alice"));
+
+      expect(comments).toHaveBeenCalledTimes(before + 1);
+      expect(cancel.mock.calls.filter(([filters]) => filters?.queryKey?.[0] === "comments")).toEqual(
+        []
+      );
+      expect(query?.promise).toBe(pending);
+      expect(query?.state.fetchStatus).toBe("fetching");
+      expect(post()?.edited_at).toBe(EDITED_AT);
+
+      await act(async () => first.resolve(answer));
+      await waitFor(() => expect(comments).toHaveBeenCalledTimes(before + 2));
+      await waitFor(() =>
+        expect(
+          within(entry(REMARK.comment.id) as HTMLElement).queryByRole("textbox", {
+            name: "Edit comment",
+          })
+        ).toBeNull()
+      );
+      await waitFor(() => expect(entry(REMARK.comment.id)).toHaveTextContent(body));
+      expect(post()).toMatchObject({ body, edited_at: EDITED_AT });
+      await act(async () => landing.resolve(marked));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(comments).toHaveBeenCalledTimes(before + 2);
+      expect(entry(REMARK.comment.id)).toHaveTextContent(body);
+      expect(post()).toMatchObject({ body, edited_at: EDITED_AT });
+    } finally {
+      await act(async () => {
+        first.resolve(answer);
+        landing.resolve(marked);
+        drawn.done();
+      });
+      cancel.mockRestore();
+      comments.mockRestore();
+      save.mockRestore();
+      client.clear();
+      window.restore();
+    }
+  });
+
+  test("a reply under an ask refreshes its pages, and an edit waits for its comments read through the viewer's edit event before refreshing asks", async () => {
+    const window = stubWindow(1440);
+    let askPages: unknown = asksThreadBody;
+    const sent = answerThreads({ asks: () => askPages });
     const user = userEvent.setup();
     const plannerReply = SETTLED?.thread.replies[0];
     const readerReply = SETTLED?.thread.replies[1];
+    if (readerReply === undefined) throw new Error("the settled ask has no reader reply");
+    const comment = readerReply as unknown as CommentWithTrees;
+    const first = Promise.withResolvers<CommentWithTrees[]>();
+    const comments = spyOn(api, "listComments").mockResolvedValue([comment]);
     const create = spyOn(api, "createComment").mockResolvedValue({
       ...(readerReply ?? {}),
       body: "Under the ask's reply.",
@@ -549,7 +676,16 @@ describe("the boxes and the send (R9, R11)", () => {
       },
       etag: '"0"',
     });
-    const drawn = drawThreads(threadsAt(SETTLED?.id));
+    const client = signedInAsReader(
+      new DispatchQueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      })
+    );
+    const key = issueCommentsQuery(KEY).queryKey;
+    client.setQueryData(key, [comment]);
+    const observer = new QueryObserver(client, issueCommentsQuery(KEY));
+    const stop = observer.subscribe(() => {});
+    const drawn = drawThreads(threadsAt(SETTLED?.id), { client });
     try {
       await waitFor(() => expect(entry(plannerReply?.id ?? "")).toBeDefined());
       await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
@@ -574,6 +710,21 @@ describe("the boxes and the send (R9, R11)", () => {
       );
       await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
       const asksBeforeEdit = sent.asks;
+      const commentsBeforeEdit = comments.mock.calls.length;
+      const saved = { ...comment, body: "Thank you very much.", edited_at: EDITED_AT };
+      comments.mockReturnValueOnce(first.promise).mockResolvedValue([saved]);
+      askPages = {
+        ...asksThreadBody,
+        threads: asksThreadBody.threads.map((ask) => ({
+          ...ask,
+          thread: {
+            ...ask.thread,
+            replies: ask.thread.replies.map((reply) =>
+              reply.id === saved.id ? { ...reply, body: saved.body, edited_at: EDITED_AT } : reply
+            ),
+          },
+        })),
+      };
       await user.click(
         within(entry(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
           name: CONTROL_LABELS.edit,
@@ -582,24 +733,52 @@ describe("the boxes and the send (R9, R11)", () => {
       const field = within(
         entry(readerReply?.id ?? "") as HTMLElement
       ).getByRole<HTMLTextAreaElement>("textbox", { name: "Edit comment" });
-      await user.click(field);
-      await user.paste(" Very much.");
+      await user.clear(field);
+      await user.paste(saved.body);
       await user.click(
         within(entry(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
           name: "Save",
         })
       );
+      await waitFor(() => expect(comments).toHaveBeenCalledTimes(commentsBeforeEdit + 1));
+      const query = client.getQueryCache().find({ exact: true, queryKey: key });
+      const pending = query?.promise;
+      expect(pending).toBeDefined();
+      expect(sent.asks).toBe(asksBeforeEdit);
+      const event = correction("comment", saved.id, true, {
+        ask_id: SETTLED?.id,
+        issue_key: KEY,
+      });
+
+      act(() => markCorrectedPost(client, { ...event, issue_key: KEY }, "alice"));
+
+      expect(comments).toHaveBeenCalledTimes(commentsBeforeEdit + 1);
+      expect(query?.promise).toBe(pending);
+      expect(query?.state.fetchStatus).toBe("fetching");
+      expect(client.getQueryData(key)?.[0]?.edited_at).toBe(EDITED_AT);
+      expect(sent.asks).toBe(asksBeforeEdit);
+      expect(field.value).toBe(saved.body);
+      await act(async () => first.resolve([{ ...saved, edited_at: null }]));
       await waitFor(() =>
         expect(
           sent.asks,
           "editing a comment inside an ask thread did not read the ask pages again"
         ).toBeGreaterThan(asksBeforeEdit)
       );
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      await waitFor(() => expect(entry(saved.id)).toHaveTextContent(saved.body));
+      expect(client.getQueryData(key)?.[0]).toMatchObject(saved);
     } finally {
+      await act(async () => {
+        first.resolve([comment]);
+        stop();
+        drawn.done();
+      });
+      comments.mockRestore();
       create.mockRestore();
       edit.mockRestore();
       read.mockRestore();
-      drawn.done();
+      client.clear();
       window.restore();
     }
   });

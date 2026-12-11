@@ -1,6 +1,7 @@
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
+import { readAfterOwnEdit } from "../../../api/corrected-post";
 import { myRepliesKey } from "../../../api/queries";
 import type { Actor } from "../../../api/types";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
@@ -128,9 +129,9 @@ export function CommentEditBox({
       onSent={onLeave}
       owner={owner}
       palette="page"
-      saveEdit={async (_comment, save) => {
+      saveEdit={async (comment, save) => {
         const saved = await save();
-        await queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+        await readAfterOwnEdit(queryClient, ["comments", issueKey], comment);
         if (inAsk) await queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
         return saved;
       }}

@@ -6,6 +6,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { correction, EDITED_AT } from "../../__tests__/correction-feed";
 import {
   endAsAReload,
   newQueryClient,
@@ -18,6 +19,8 @@ import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests_
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { markCorrectedPost } from "../../api/corrected-post";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
   Agent,
@@ -82,8 +85,9 @@ import {
   targetWords,
   writeField,
 } from "./composer-fixture";
+import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { FOOT_HEIGHT_PROPERTY } from "./identity-block";
-import type { TreeNode } from "./issue-tree";
+import { buildIssueTree, type TreeNode } from "./issue-tree";
 import type { OutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import {
@@ -144,7 +148,7 @@ function answeredAsk(at: string, text: string, user = READER): IssueAskRow {
  *  page mounted again in the same tab, its held sends with it. */
 function renderPage(
   place: Place = {},
-  root: TreeNode = outline(),
+  root: Parameters<typeof drawBoxPage>[3] = outline(),
   client = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -1269,6 +1273,91 @@ test("an edit saves the comment's words", async () => {
   // The outline draws the comment again from the read that answers after the save.
   expect(commentsRead.mock.calls.length).toBeGreaterThan(readsBefore);
   await waitFor(() => expect(focusedRowId()).toBe("comment-2"));
+});
+
+test("the outline edit's held comments read survives the viewer's edit event and draws the saved words with their mark", async () => {
+  const user = userEvent.setup();
+  const saved = commentRecord("comment-2", ALICE, "My better words");
+  const first = Promise.withResolvers<CommentWithTrees[]>();
+  const landing = Promise.withResolvers<CommentWithTrees[]>();
+  const answer = reads.comments.map((comment) => (comment.id === saved.id ? saved : comment));
+  const marked = answer.map((comment) =>
+    comment.id === saved.id ? { ...comment, edited_at: EDITED_AT } : comment
+  );
+  commentsRead
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => landing.promise)
+    .mockResolvedValue(marked);
+  const save = stub(
+    spyOn(api, "saveCommentBody").mockResolvedValue({
+      blocks: [],
+      body: saved.body,
+      id: saved.id,
+      indexed: false,
+    })
+  );
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const page = renderPage(
+    {},
+    (comments) => buildIssueTree({ comments, issue: issueDetails(), viewer: READER }),
+    client
+  );
+  try {
+    await editHoldingFrames(page, saved.id, "My own words");
+    const field = within(composerBox()).getByRole<HTMLTextAreaElement>("textbox", {
+      name: CONTROL_LABELS.composer_edit,
+    });
+    await user.clear(field);
+    await user.paste(saved.body);
+    await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.save }));
+    await waitFor(() => expect(commentsRead).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith(
+      commentBodyRequest(saved.id, { body: saved.body }, '"0"'),
+      keyedAttempt
+    );
+    const query = client.getQueryCache().find({ exact: true, queryKey: ["comments", KEY] });
+    const pending = query?.promise;
+    expect(pending).toBeDefined();
+    const cancel = stub(spyOn(client, "cancelQueries"));
+
+    act(() => markCorrectedPost(client, correction("comment", saved.id, true), READER));
+
+    expect(commentsRead).toHaveBeenCalledTimes(1);
+    expect(cancel.mock.calls.filter(([filters]) => filters?.queryKey?.[0] === "comments")).toEqual(
+      []
+    );
+    expect(query?.promise).toBe(pending);
+    expect(query?.state.fetchStatus).toBe("fetching");
+    await waitFor(() =>
+      expect(rowOf(saved.id).querySelector("[data-node-edited]")).toHaveTextContent(
+        CONTROL_LABELS.post_edited
+      )
+    );
+
+    await act(async () => first.resolve(answer));
+    await waitFor(() => expect(commentsRead).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(page.writer().editing).toBeUndefined());
+    await waitFor(() => expect(rowOf(saved.id)).toHaveTextContent(saved.body));
+    expect(rowOf(saved.id).querySelector("[data-node-edited]")).toHaveTextContent(
+      CONTROL_LABELS.post_edited
+    );
+    await act(async () => landing.resolve(marked));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(commentsRead).toHaveBeenCalledTimes(2);
+    expect(rowOf(saved.id)).toHaveTextContent(saved.body);
+    expect(rowOf(saved.id).querySelector("[data-node-edited]")).toHaveTextContent(
+      CONTROL_LABELS.post_edited
+    );
+  } finally {
+    await act(async () => {
+      first.resolve(answer);
+      landing.resolve(marked);
+      cleanup();
+    });
+    client.clear();
+  }
 });
 
 // R7 and decision 527: with the look, the field's description and the list of mention targets
