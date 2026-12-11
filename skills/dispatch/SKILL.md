@@ -42,7 +42,15 @@ The question and one recommendation (`skill://dispatch-writing-specs`).
 - Work on three issues at most, fewer when each needs your attention. Change no status, priority or board rank to make room.
 - Move an issue to `backlog`, `icebox` or `triage` only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cite that reason in a comment on the issue. An agent's directive citing no person's request is no reason.
 - When you stop work on an issue before it is done, release your claim and say why in a comment. Set its status to the one it had when you took it (`todo` for an issue from the queue). Change no priority or board rank.
-- Record each wait in that comment. A wait on any project's issue also goes in a `blocked_by` link.
+- Record each wait in that comment.
+  A wait on any project's issue also goes in a `blocked_by` link, except one only another change's deploy needs, where the same deploy workflows apply both: it holds nothing.
+  Within the existing credential authority boundary, keep a reviewed scoped provider or secret-store read: missing-value handling, secret marking, one preview/update mechanism, only existing credential-preview skips (current code whose preview makes no credential call); no publication stack or broader producer-state/key access.
+  Future or unlisted reads keep that boundary; a common store or plain output grants nothing; a separately reviewed stack reference is permitted there, no grant and not required.
+  Outside those skips preview reads the actual property; only update refuses a stale value, ordering deploys.
+  Keep a real scoped read failing preview on an absent resource, and its failure: record and investigate that defect, with no link, hold or defect-closure gate.
+  Ordinary CI and merge rules apply; green after the other deploy closes no defect: only an authorized repair passing preview with the resource absent does.
+  Research the concrete path before escalating a choice.
+  A Legion role records such a wait or defect as `skill://legion-architect/references/decomposition.md`, "Recording a wait on other work", says.
 - `dispatch issue-update --blocked-by` replaces the issue's whole list, so read that list first. A one-project credential links another project's issue too, but an issue of a private project it does not name answers as one that does not exist.
 - Never reorder the board: one agent keeps each project's order (`issue-update --before`/`--after`). If the top looks wrong, tell `notifications.role.legion-<project>-controller`.
 - Name an issue's priority: `--advance <id>`; the priorities page (`/priorities?tab=none`) and `dispatch priorities` list what advances no priority.
@@ -71,25 +79,8 @@ Update a component's `.dispatch/architecture/<id>.md` front matter (`paths`, `pa
 
 ## References
 
-Link each item you name:
-
-```text
-dispatch://KEY
-dispatch://KEY/spec
-dispatch://KEY/spec#b-<block>[@vN]
-dispatch://KEY/artifact/<slug>[@vN]
-dispatch://KEY/ask/<id>
-dispatch://KEY/ask/<id>#b-<part>[@vN]
-dispatch://KEY/comment/<id>
-dispatch://KEY/comment/<id>#b-<block>[@vN]
-dispatch://KEY/message/<id>
-dispatch://KEY/message/<id>#b-<block>
-dispatch://PROJECT/artifact/<slug>[@vN]
-dispatch://PROJECT/artifact/<slug>/ask/<id>
-dispatch://PROJECT/artifact/<slug>/comment/<id>#b-<block>[@vN]
-```
-
-A bare id or path, or `dispatch://` outside Dispatch, is no link: give the `https://` one. Write ids whole.
+Link each item you name.
+Read `skill://dispatch/references/links.md` before writing one.
 
 ## Setup and the HTTP API
 

@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The `dispatch` skill's "Choosing what to work on" no longer sends every wait on another issue to
+  a `blocked_by` link: a wait that only another change's deploy needs, where the same deploy
+  workflows apply both changes, takes no link and holds nothing. Within the existing credential
+  authority boundary, a reviewed scoped provider or secret-store read stays, with its real
+  preview, missing-value handling, secret marking and only its existing credential-preview skips,
+  and no publication stack or broader producer-state or key access replaces it; a future or
+  unlisted read keeps that boundary, a common store or a plain output grants nothing, and a
+  separately reviewed stack reference is permitted within it. Outside those skips, preview reads
+  the actual property, and only the update refuses a stale value, which orders the deploys. A
+  real scoped read that fails preview on an absent resource keeps its red preview: the defect is
+  recorded and investigated, with no link, hold or defect-closure gate; ordinary CI and merge
+  rules apply, a preview that turns green once the other change deploys closes no defect, and only
+  an authorized repair whose preview passes with the resource still absent does. A Legion role
+  records such a wait or defect as the `legion-architect` skill says.
+time: 2026-12-08T02:08:41Z
+custom:
+  Issue: deploy-wait-holds-nothing

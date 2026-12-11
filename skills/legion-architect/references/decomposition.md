@@ -16,36 +16,7 @@ A refused release is answered as `skill://legion-architect/references/release-re
 
 ## Creating children
 
-1. Write each child's spec as `skill://dispatch-writing-specs` says, scaled to the child, each requirement a `requirement` block, with its `verification.md`: its workers read only these.
-   Cite no item number of another document and copy no text that does not apply to the child.
-   Weigh each separate pull request against combining its work: each round tests a large pull request whole again, and each small one costs a workspace, an admission wait, review, CI, a queue wait and a deploy.
-   A repeated change is one child, and deleting what this tree replaced is this tree's work.
-
-2. File each child:
-
-   ```bash
-   dispatch issue --project <project> --parent "$LEGION_ISSUE" --title '<child outcome>' --spec-file - <<'EOF'
-   <the child's spec>
-   EOF
-   ```
-
-3. Review the version you filed ("Reviewing a child's spec") before `release_children`.
-
-- `--project` is the key's prefix (`ACME-3` → `ACME`).
-  `--parent` is `$LEGION_ISSUE`, never a child of yours: that child's own architect files its children.
-
-- Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox while no explicit recipient overrides it.
-
-- As a child's own architect, in the turn you file its children, send one `envoy_publish` to the agent that holds its plan: its planner where its task names one, else its implementer, at `notifications.role.<token>`.
-  The message names each child you filed, with its key and repository, and says the plan now covers only this issue's own part and the join with those children's work.
-  Send it even when you also stop the task or give a later plan: that agent keeps its session and what it read of the whole issue.
-
-- Every child names the running system its criteria are proven on (the command, service or page its implementer proves them on and a tester step drives) and the repository skill that drives it;
-  building a missing path is this tree's work.
-
-- Give each child a `check` for front-matter updates (`paths`, `parent`, `depends_on`) if its pull request changes a component's code layout or dependencies.
-
-- A role token is `legion-<project>-<key>-<role>` with the daemon's project and the key lower-cased: `legion-acme-legion-41-architect`.
+Read `skill://legion-architect/references/creating-children.md` before you create a child issue.
 
 ## Reviewing a child's spec
 
@@ -81,9 +52,30 @@ Your `gh` reads every repository your App is installed on (`-R owner/repo`).
 
 ## Recording a wait on other work
 
-When an issue must wait on a sibling, set its `blocked_by` list as `skill://dispatch`, "Choosing what to work on", says.
-A blocker's close is its Dispatch issue reaching `done`, not a merge or a deploy: pick a blocker whose close is the fact the issue needs.
-Legion starts the issue once its blockers close.
+Link a wait on a sibling's code in the same repository by `blocked_by` as `skill://dispatch`, "Choosing what to work on", says, or, where deployment instructions allow, stack on its unmerged branch.
+A blocker closes when its Dispatch issue is `done`, normally after merge and closing checks, with the production check if configured; Legion then starts the issue.
+Cross-repository code follows "Across repositories" above.
+
+A wait only another change's deploy needs, where one deployment's deploy workflows apply both, takes no `blocked_by` link or start, merge or acceptance hold: the dependent starts at once and merges when its work is done.
+Other deploys keep their routes; a data dependency within the existing credential authority boundary orders these.
+Keep a reviewed scoped provider or secret-store read: real preview, missing-value handling, secret marking, one mechanism in preview and update, only existing credential-preview skips.
+No publication stack or broader producer-state or key access replaces it; future or unlisted reads keep the boundary, and a common store or plain output grants nothing.
+An ordering read checks the actual resource property, not a literal or code marker: while stale, preview still reads it and only update refuses it until the producer applies, with no fake value or missing-resource fallback.
+
+A separately reviewed stack reference within that boundary is permitted across programs, never required, with a required getter such as `GetStringOutput`: an absent output is unknown at preview and refused at update.
+The producer exports the actual property: outputs can change even when an update fails.
+For a new producer, code waits keep their rules; the deployment initializes its empty stack, as an authorized identity with the declared secrets provider, before each dependent preview they permit, stacked work included.
+That preview has only reviewed reads, no stack write, every resource declared and no fake value.
+Report missing initialization as a deploy-workflow defect, as `skill://legion-worker/references/findings.md` says, adding no hold: the red preview is its symptom.
+
+A real scoped read whose preview fails on an absent resource keeps the read and failure, with no unknown value, read skip, omitted resource, broader access, CI waiver, deploy-only link, park, scheduled wait, merge or acceptance hold, or defect-closure gate.
+Record and investigate the actual program or workflow defect by that route; if the producer's deploy turns preview green, ordinary CI and merge rules may merge the dependent, proving no preview independence.
+The defect stays open until an authorized repair passes the real preview with the resource still absent.
+Research the concrete path before escalating a concrete design, scope, authority or check choice; a hypothetical supplies none.
+
+Two changes of one program need no read where one update orders them: the second builds on the first's code by the code rules; Pulumi orders by an input, else `dependsOn`.
+If the second needs the first applied in an earlier, successful update, report it as a deploy-workflow defect by that route, with no hold.
+A reported defect's fix is its own delivery; ordinary CI, not the fix, decides the dependent's merge, and the dependent's acceptance does not wait on it.
 
 ## A root with no code of its own
 

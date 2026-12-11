@@ -2116,6 +2116,7 @@ skills/asd-ste100/examples/before-after.md	no
 skills/dispatch-first/SKILL.md	no
 skills/dispatch-writing-specs/SKILL.md	no
 skills/dispatch/SKILL.md	no
+skills/dispatch/references/links.md	no
 skills/envoy/SKILL.md	no
 skills/envoy/references/check-settlement.md	no
 skills/envoy/references/deliveries.md	no
@@ -2126,6 +2127,7 @@ skills/legion-architect/SKILL.md	no
 skills/legion-architect/references/acceptance-steps.md	no
 skills/legion-architect/references/acceptance.md	no
 skills/legion-architect/references/capped-pull-request.md	no
+skills/legion-architect/references/creating-children.md	no
 skills/legion-architect/references/decomposition.md	no
 skills/legion-architect/references/design-gate.md	no
 skills/legion-architect/references/operations.md	no
