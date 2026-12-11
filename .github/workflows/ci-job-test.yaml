@@ -36,6 +36,7 @@ name: CI job test
 #
 # The test job runs its complete native post-cutover suite, with no path or graph gates.
 # tooling-checks remains modelled and runs the reached targets of its Bazel unit.
+# The test job's checksum quality unit runs whole through Bazel.
 #
 # Each step below whose env: holds CHECK_CLASS: quality runs a quality check outside Bazel. GitHub
 # reads no such variable: bazel/bazel-select.sh's effective verb exports the step, and
@@ -76,6 +77,8 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30
+      BAZEL_UNIT: test/go-work-sum
+      BAZEL_TARGETS: //.github/scripts:check_go_work_sum
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -272,18 +275,22 @@ jobs:
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
       - name: Test the router outputs' label terms
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
-      - name: Check that every checksum a download in the root or the envoy workspace needs is committed
-        env:
-          CHECK_CLASS: quality
-        run: .github/scripts/check-go-work-sum.sh
 
       # These regression suites test the replacement selector and shared workflow/cache rules.
-      # They run whole; this setup does not execute any deferred Bazel port.
+      # They run whole; Bazel also runs the checksum quality unit below.
       - name: Set up Bazel for the selector harnesses
         uses: ./.github/actions/setup-bazel
         with:
           restore-disk-cache: 'false'
           export-go-env: 'true'
+      - name: Check that every checksum a download in the root or the envoy workspace needs is committed
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: test
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: go-work-sum
+          always-whole: 'true'
       - name: Test the workflow rules
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-workflow-rules.test.sh .github/scripts/ci-workflow-rules.test.sh
       - name: Test fetching main's history

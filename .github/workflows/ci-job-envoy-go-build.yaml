@@ -45,6 +45,8 @@ name: CI job envoy-go-build
 # reads no such variable: bazel/bazel-select.sh's effective verb exports the step, and
 # bazel/prepush.sh, which runs no such step, names it as a check it did not run. The four plain
 # steps that targets of the unit port carry no mark: those targets are the checks.
+# The composite-action checks and their output-count steps remain CI-only: the repository
+# targets check the architecture-note and spec-file trees.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -112,7 +114,9 @@ jobs:
         //packages/envoy/internal/runnerlog:runnerlog_test
         //packages/envoy/internal/dispatch/specgraph:specgraph_test
         //packages/envoy/cmd/architecture-check:architecture-check_test
+        //packages/envoy/cmd/architecture-check:check_repository
         //packages/envoy/cmd/spec-check:spec-check_test
+        //packages/envoy/cmd/spec-check:check_repository
         //packages/envoy/cmd/ci-report:ci-report_test
         //packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test
         //packages/envoy/listenerwire:listenerwire_test
@@ -123,6 +127,7 @@ jobs:
         //packages/envoy/internal/dispatch/pmdoc/gen:check
         //packages/envoy/internal/dispatch/pmdoc/gen:typecheck
         //packages/envoy/internal/dispatch/pmdoc/gen:differential_test
+        //packages/envoy/internal/pgmigrate/cmd/edited-migrations:check
         //packages/envoy:pack_envoy_binaries
         //packages/envoy:gofmt
         //packages/envoy/cmd/dispatch:openapi_check
@@ -161,14 +166,11 @@ jobs:
       - id: architecture-notes
         name: Check this repository's architecture notes with the composite action
         uses: ./.github/actions/architecture-check
-        env:
-          CHECK_CLASS: quality
       # A caller reads the count through env, never inside run:, and so does this step. It runs
       # only when the action succeeded, which without allow-empty means a valid set of one note or
       # more, so a count that is missing or not a positive whole number is the action's fault.
       - name: Read the note count the action hands to the job
         env:
-          CHECK_CLASS: quality
           COUNT: ${{ steps.architecture-notes.outputs.count }}
         run: |
           if ! [[ $COUNT =~ ^[1-9][0-9]*$ ]]; then
@@ -185,15 +187,12 @@ jobs:
       - id: spec-files
         name: Check this repository's spec files with the composite action
         uses: ./.github/actions/spec-check
-        env:
-          CHECK_CLASS: quality
         with:
           allow-empty: 'true'
       # It runs only when the action succeeded: a valid tree, or with allow-empty the empty one, so
       # 0 is a count, and a count that is missing or not a whole number is the action's fault.
       - name: Read the statement count the spec-file action hands to the job
         env:
-          CHECK_CLASS: quality
           COUNT: ${{ steps.spec-files.outputs.count }}
         run: |
           if ! [[ $COUNT =~ ^(0|[1-9][0-9]*)$ ]]; then
@@ -325,11 +324,13 @@ jobs:
           job: envoy-go-build
           export-go-env: 'true'
       # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
-      # contracts Go generation check, pmdoc fixture check and the typecheck of pmdoc's generator
-      # scripts.
+      # contracts Go generation check, pmdoc fixture check, the typecheck of pmdoc's generator
+      # scripts, architecture-note and spec-file checks, and the migration identity check.
       - name: Run the reached envoy-go-build tests with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['envoy-go-build'] != null
         uses: ./.github/actions/bazel-test
+        env:
+          BASE: ${{ github.event_name == 'schedule' && steps.migration-base.outputs.base || fromJSON(inputs.ci-ok-changes).outputs.base }}
         with:
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
@@ -364,16 +365,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: services
           command: build
-      # A migration a database may already have run must keep its identity or declare -- replaces:
-      # lines (internal/pgmigrate, Reconcile). Building and running the binary keeps exit code 2.
-      - name: Check that no migration a database may have run is edited without its replaces line
-        env:
-          CHECK_CLASS: quality
-          BASE: ${{ steps.migration-base.outputs.base }}
-        run: |
-          bazel build --config=ci //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
-          bin="$(bazel info execution_root)/$(bazel cquery --config=ci --output=files //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations)"
-          "$bin" --base "$BASE"
       - name: Vet envoy for darwin, its tagged tests included
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
         env:

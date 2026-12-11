@@ -19,10 +19,6 @@ name: CI job dispatch-ui
 # caller's result is the result of both.
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
-# Each step below whose env: holds CHECK_CLASS: quality runs a quality check outside Bazel. GitHub
-# reads no such variable: bazel/bazel-select.sh's effective verb exports the step, and
-# bazel/prepush.sh, which runs no such step, names it as a check it did not run.
-#
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
@@ -52,29 +48,15 @@ jobs:
         //packages/dispatch:bun_test
         //packages/dispatch:bun_test_web_sign_out
         //packages/dispatch:build
+        //packages/dispatch:census_guidance_scripts
+        //packages/dispatch:check_clones
         //.github/ci/jobs:dispatch-ui_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The census and the clone gate below run in the checkout, not as Bazel targets: the census
-      # reads every file git tracks (the guidance group each one that names the package README's
-      # path, the scripts group each workflow's steps and the two packages' BUILD files), and the
-      # clone gate reads the base commit's baseline out of git's history, fetching the commit where
-      # this checkout lacks it; on a merge group that base is main's commit under the group, which
-      # .github/scripts/edited-migrations-base.sh finds and fetches
-      # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Both run the workspace's
-      # own packages (typescript, jscpd), so the job installs it. //.github/ci/jobs:dispatch-ui_steps
-      # holds what the two read beyond the files this job's targets hold.
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
-      # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
-      # files and git's output only; the header of each group file gives what it fails on.
-      - name: Check the web package's guides and scripts
-        env:
-          CHECK_CLASS: quality
-        run: bun run census:structure --group guidance --group scripts
-        working-directory: packages/dispatch
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -87,6 +69,7 @@ jobs:
       # ` --seed=<n>`, and docs/testing/a-dispatch-unit-test-runs-in-random-order.md says how a
       # red row is reproduced); and the dashboard's build with its chunk, class and asset-size checks
       # (scripts/build-checks.sh), on Bazel's own Bun and install.
+      # The guides/scripts census and the clone gate also run as Bazel targets.
       - name: Run the reached dispatch-ui targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -94,17 +77,6 @@ jobs:
           job: dispatch-ui
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-ui
-      # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure. Its
-      # 4 minutes are a scan of seconds plus, on a merge group, the 3 minutes the fetch of
-      # edited-migrations-base.sh is allowed, as ci.yaml's base step's is: the gate's ratchet runs
-      # that script there.
-      - name: Check the dashboard and the proof editor for new copies of code
-        if: ${{ !cancelled() }}
-        timeout-minutes: 4
-        env:
-          CHECK_CLASS: quality
-        run: bun run check:clones
-        working-directory: packages/dispatch
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

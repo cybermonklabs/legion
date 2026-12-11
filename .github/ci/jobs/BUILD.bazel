@@ -1018,10 +1018,12 @@ go_srcs(
 job_steps_test(
     name = "formal-models_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_go_test_events_upload",
         ":action_install_elan",
         ":action_install_model_tools",
+        ":action_setup_bazel",
         ":action_setup_bun",
         ":formal_models_go_srcs",
         ":postgres_service_settings",
