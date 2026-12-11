@@ -42,6 +42,7 @@ import {
 import { selectWords, startAskBack } from "./ask-card";
 import { countOf, itemOf, waitingOf } from "./dashboard-support";
 import { holdFirstRequest } from "./editor";
+import { expectTimeout } from "./expect-timeout";
 import { control, controlRow } from "./filters";
 import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
 import { askCard, inboxPane, paneScroller, selectRow } from "./inbox-pane";
@@ -460,6 +461,39 @@ test("comment: Chromium's own Undo command takes back a typed run as Ctrl+Z does
   expect(await sent.jsonValue()).toEqual([command, command, command]);
 });
 
+for (const detour of ["names", "names no"] as const) {
+  // A focus that leaves the box for another control and comes back in one task is the reader's
+  // change of focus, which ends the typed run (R1): with the box's blur and focus naming the other
+  // control, or with both naming none, where only the other control's own focus shows the move.
+  // The two runs, `abc` and `de`, each come within a run's pause, so the detour alone splits them.
+  // Native textarea editing and undo.
+  // SLOW(>=2s): opens the issue's Conversation, types across a scripted focus detour and undoes
+  // twice, in up to three plays.
+  test(`comment: a focus detour to another control that ${detour} element between two keys ends the typed run @webkit @firefox`, async ({
+    browser,
+    page,
+  }) => {
+    const run = await withinRunPause(browser, page, [[0, 1]], async (page) => {
+      const field = await listBox(page, "comment");
+      const toOther = () =>
+        field.evaluate((node, named) => {
+          if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+          const other = node.ownerDocument.createElement("button");
+          other.textContent = "Elsewhere";
+          node.ownerDocument.body.append(other);
+          if (!named) node.blur();
+          other.focus();
+          if (!named) other.blur();
+          node.focus();
+          other.remove();
+        }, detour === "names");
+      return typeThroughList(field, [{ keys: "abc", until: toOther }, { keys: "de" }], 2);
+    });
+    expect(run.steps).toEqual([at("abc"), at("abcde")]);
+    expect(run.readings).toEqual([at("abcde"), at("abc"), at("")]);
+  });
+}
+
 for (const pass of ["takes room", "releases room", "resizes with room"] as const) {
   /** One play of the row: `abc`, End, then `Z` and `e` with the column's room changed between
    *  them, undone once. */
@@ -488,15 +522,15 @@ for (const pass of ["takes room", "releases room", "resizes with room"] as const
     const changeRoom = async () => {
       if (pass === "takes room") {
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-        await expect(updateBanner(page)).toBeVisible();
-        await expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
+        await settled((within) => expect(updateBanner(page)).toBeVisible(within));
+        await settled((within) => expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after", within));
       } else if (pass === "releases room") {
         // Dispatch the notice's own dismissal without a focus change splitting the typed run.
         await updateBanner(page)
           .getByRole("button", { name: "Dismiss update notice" })
           .dispatchEvent("click");
-        await expect(updateBanner(page)).toHaveCount(0);
-        await expect(column).not.toHaveAttribute(MARK_ATTRIBUTE);
+        await settled((within) => expect(updateBanner(page)).toHaveCount(0, within));
+        await settled((within) => expect(column).not.toHaveAttribute(MARK_ATTRIBUTE, within));
       } else {
         const resize = await column.evaluateHandle((box, mark) => {
           const changes: (string | null)[] = [];
@@ -509,28 +543,26 @@ for (const pass of ["takes room", "releases room", "resizes with room"] as const
         try {
           await page.setViewportSize({ height: 640, width: 1280 });
           // Both halves of the resize pass ran, even when the room's final height is unchanged.
-          await expect
-            .poll(() =>
-              resize.evaluate(({ changes }) => changes.includes("after") && changes.includes(null))
-            )
-            .toBe(true);
-          await expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
+          const bothHalves = () =>
+            resize.evaluate(({ changes }) => changes.includes("after") && changes.includes(null));
+          await expect.poll(bothHalves, { intervals: [16] }).toBe(true);
+          await settled((within) =>
+            expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after", within)
+          );
         } finally {
           await resize.evaluate(({ observer }) => observer.disconnect());
           await resize.dispose();
         }
       }
       if (pass !== "releases room") {
-        await expect
-          .poll(() =>
-            column.evaluate(
-              (box, property) => Number.parseFloat(box.style.getPropertyValue(property)) || 0,
-              CLEARANCE_PROPERTY
-            )
-          )
-          .toBeGreaterThan(0);
+        const clearance = () =>
+          column.evaluate(
+            (box, property) => Number.parseFloat(box.style.getPropertyValue(property)) || 0,
+            CLEARANCE_PROPERTY
+          );
+        await expect.poll(clearance, { intervals: [16] }).toBeGreaterThan(0);
       }
-      await expect(field).toBeFocused();
+      await settled((within) => expect(field).toBeFocused(within));
     };
     const run = await typeThroughList(field, [
       { keys: "abc" },
@@ -921,8 +953,10 @@ for (const box of ["comment", "agent live composer"] as const) {
         {
           keys: "Z",
           until: async () => {
-            await expect(list.getByRole("option")).toHaveCount(0);
-            await expect(list.getByTestId("ref-picker-empty")).toBeVisible();
+            await settled((within) => expect(list.getByRole("option")).toHaveCount(0, within));
+            await settled((within) =>
+              expect(list.getByTestId("ref-picker-empty")).toBeVisible(within)
+            );
           },
         },
         { keys: "e" },
@@ -957,7 +991,7 @@ for (const box of ["comment", "agent live composer"] as const) {
       },
       { by: "press", keys: "End" },
       // `@` keeps a space in its query, and the list shuts once nothing it lists matches it.
-      { keys: " q", until: () => expect(list).toHaveCount(0) },
+      { keys: " q", until: () => settled((within) => expect(list).toHaveCount(0, within)) },
       {
         keys: ` #${QUERY}`,
         until: () => expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["#"]),
@@ -1019,8 +1053,12 @@ async function throughSlashList(page: Page): Promise<TypedRun> {
       until: () => expect(list.getByRole("option")).toHaveText([/^\/compact/, /^\/commit/]),
     },
     { by: "press", keys: "End" },
-    { keys: "p", until: () => expect(list.getByRole("option")).toHaveText([/^\/compact/]) },
-    { keys: "Q", until: () => expect(list).toHaveCount(0) },
+    {
+      keys: "p",
+      until: () =>
+        settled((within) => expect(list.getByRole("option")).toHaveText([/^\/compact/], within)),
+    },
+    { keys: "Q", until: () => settled((within) => expect(list).toHaveCount(0, within)) },
     { keys: "e" },
   ]);
   expect(run.steps).toEqual([at("/com"), at("/com"), at("/comp"), at("/compQ"), at("/compQe")]);
@@ -1243,6 +1281,15 @@ async function shows(locator: Locator): Promise<void> {
  *  how soon the row's next key goes. */
 async function hides(locator: Locator): Promise<void> {
   await expect.poll(() => locator.isVisible(), { intervals: [16] }).toBe(false);
+}
+
+/** Runs `check`, a web-first assertion given a short timeout of its own, until it passes, every
+ *  16 ms rather than on Playwright's web-first schedule, whose waits grow to 500 ms: the check
+ *  decides how soon the row's next key goes. Gives up where the suite's own assertions do. */
+async function settled(check: (within: { timeout: number }) => Promise<unknown>): Promise<void> {
+  await expect(async () => {
+    await check({ timeout: 50 });
+  }).toPass({ intervals: [16], timeout: expectTimeout });
 }
 
 /** A page update a row lands between two keys of a typed run. */
@@ -1510,8 +1557,8 @@ async function throughAnswer(page: Page): Promise<TypedRun & { readonly address:
       keys: `See ${address}`,
       // An address needs no read to be a pill, which draws it as written while its summary waits.
       until: async () => {
-        await expect(pill).toHaveAccessibleName(address);
-        await expect.poll(() => asked).toBeGreaterThan(0);
+        await settled((within) => expect(pill).toHaveAccessibleName(address, within));
+        await expect.poll(() => asked, { intervals: [16] }).toBeGreaterThan(0);
       },
     },
     {
@@ -1519,7 +1566,9 @@ async function throughAnswer(page: Page): Promise<TypedRun & { readonly address:
       // The issue's pill is named by its key, its status and its title once its summary is read.
       until: async () => {
         answer.resolve();
-        await expect(pill).toHaveAccessibleName(new RegExp(`^${world.target}, `));
+        await settled((within) =>
+          expect(pill).toHaveAccessibleName(new RegExp(`^${world.target}, `), within)
+        );
       },
     },
     { keys: " please" },
@@ -1578,7 +1627,9 @@ async function acrossStatusMove(page: Page): Promise<TypedRun> {
       keys: "d",
       until: async () => {
         await patchIssue(world.target, { status: "todo" });
-        await expect(cited).toHaveAccessibleName(new RegExp(`^${world.target}, Todo, `));
+        await settled((within) =>
+          expect(cited).toHaveAccessibleName(new RegExp(`^${world.target}, Todo, `), within)
+        );
       },
     },
     { keys: "e" },
@@ -1622,7 +1673,7 @@ async function acrossNewMarks(page: Page): Promise<TypedRun> {
       keys: "abc",
       until: async () => {
         await (await held).continue();
-        await expect(marks).toHaveCount(0);
+        await settled((within) => expect(marks).toHaveCount(0, within));
       },
     },
     { keys: "Ze" },
@@ -1683,7 +1734,7 @@ async function acrossFailedPicture(page: Page): Promise<TypedRun> {
       keys: "d",
       until: async () => {
         answer.resolve();
-        await expect.poll(failed).toBe(true);
+        await expect.poll(failed, { intervals: [16] }).toBe(true);
       },
     },
     { keys: "e" },
@@ -1760,7 +1811,11 @@ test("comment: a pick after typed words is an undo step of its own that redo giv
     await expect(field).toHaveValue("");
     const { redo, undo } = await chords(page);
     // The words a key at a time, the box read after each key, and no undo yet.
-    const run = await typeThroughList(field, [...typed].map((keys) => ({ keys })), 0);
+    const run = await typeThroughList(
+      field,
+      [...typed].map((keys) => ({ keys })),
+      0
+    );
     expect(run.steps).toEqual([...typed].map((_, index) => at(typed.slice(0, index + 1))));
     const list = refPicker(page);
     await expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["@"]);
@@ -2237,7 +2292,8 @@ interface ReadScene {
   readonly target: Locator;
   /** Lets the read go: the page's held mark, or another session's read through the API. */
   readonly read: () => Promise<unknown>;
-  /** Waits for what the page shows once the read has landed. */
+  /** Waits for what the page shows once the read has landed, between two keys of the row's second
+   *  typed run, so it reads every 16 ms (`settled`). */
   readonly landed?: () => Promise<void>;
 }
 
@@ -2273,10 +2329,10 @@ async function typeAcrossRead(
           until: async () => {
             await scene.read();
             await scene.landed?.();
-            await expect(
-              target.filter({ visible: true }),
-              "the node is in view after the read"
-            ).toHaveCount(0);
+            const shown = target.filter({ visible: true });
+            await settled((within) =>
+              expect(shown, "the node is in view after the read").toHaveCount(0, within)
+            );
           },
         },
         { keys: "e" },
@@ -2312,9 +2368,10 @@ async function foldedThreadReply(page: Page): Promise<ReadScene> {
   const target = pane.locator("[data-inbox-thread-turn]").filter({ hasText: oldest });
   await expect(target).toBeVisible();
   const route = await held();
+  const earlier = pane.getByRole("button", { name: "Show 1 earlier reply" });
   return {
     field: pane.getByRole("textbox", { name: "Reply" }),
-    landed: () => expect(pane.getByRole("button", { name: "Show 1 earlier reply" })).toBeVisible(),
+    landed: () => settled((within) => expect(earlier).toBeVisible(within)),
     read: () => route.continue(),
     target,
   };
@@ -2348,10 +2405,10 @@ async function foldedAskReply(page: Page): Promise<ReadScene> {
   const target = thread.locator("[data-reply]").filter({ hasText: oldest });
   await expect(target).toBeVisible();
   const route = await held();
+  const earlier = thread.getByRole("button", { name: "Show 1 earlier reply" });
   return {
     field: thread.getByRole("textbox", { exact: true, name: "Reply" }),
-    landed: () =>
-      expect(thread.getByRole("button", { name: "Show 1 earlier reply" })).toBeVisible(),
+    landed: () => settled((within) => expect(earlier).toBeVisible(within)),
     read: () => route.continue(),
     target,
   };
@@ -2427,7 +2484,7 @@ async function dashboardThreadRead(page: Page): Promise<ReadScene> {
   await expect(countOf(waiting)).toHaveText("2");
   return {
     field: itemOf(waiting, { id: kept, kind: "thread" }).getByRole("textbox", { name: "Reply" }),
-    landed: () => expect(countOf(waiting)).toHaveText("1"),
+    landed: () => settled((within) => expect(countOf(waiting)).toHaveText("1", within)),
     read: () => markThreadRead(read, readThrough),
     target: itemOf(waiting, { id: read, kind: "thread" }),
   };
@@ -2496,9 +2553,10 @@ async function wideBarRead(page: Page): Promise<ReadScene> {
   await page.goto("/");
   await selectRow(page, replyRowId(root));
   const route = await held();
+  const unread = page.locator("[data-inbox-row] [aria-label='Unread']");
   return {
     field: inboxPane(page).getByRole("textbox", { name: "Reply" }),
-    landed: () => expect(page.locator("[data-inbox-row] [aria-label='Unread']")).toHaveCount(0),
+    landed: () => settled((within) => expect(unread).toHaveCount(0, within)),
     read: () => route.continue(),
     target: control(controlRow(page), CONTROL.moreMenu),
   };
@@ -2565,10 +2623,12 @@ for (const place of ["past the window", "into a closed group"] as const) {
     return {
       field: keeperRow.getByRole("textbox", { name: "Comment" }),
       landed: async () => {
-        await expect(needsYou).toHaveAccessibleName(/^Needs you \(1[,)]/);
+        await settled((within) =>
+          expect(needsYou).toHaveAccessibleName(/^Needs you \(1[,)]/, within)
+        );
         // What decides the row's scope: the moved row is in no part of the page - past the rows
         // the window draws, or in its closed group.
-        await expect(replierRow).toHaveCount(0);
+        await settled((within) => expect(replierRow).toHaveCount(0, within));
       },
       read: () => putAgentState(REPLIER, { read_through: readThrough }),
       target: replierRow,
