@@ -766,10 +766,16 @@ server's (weed/command/volume.go) first stops its heartbeats and sleeps
 closes the idle connections and waits for every other one, for up to its `StopTimeout` of 30 s.
 A connection that the store's own filer or S3 gateway opened to the volume server and never sent
 a request on is not idle to httpdown, and it closes only when the volume server's 30 s read
-deadline (`-idleTimeout`) ends it. So a stop took 10 s, or up to 40 s when such a connection was
-open. The wrapper allowed 25 s and counted the rest as a failed cleanup, so legs whose rows and
-check passed failed: two of 18 references legs of one native run, and four more references runs
-of a repeat, each of whose logs ends at "graceful stop cluster http server".
+deadline (`-idleTimeout`) ends it, a deadline that already runs during the 10 s sleep.
+
+Measured on 2026-12-11 on a native node of the build cluster, with the image's `weed`, the
+target's flags, the real readiness script and the no-growth check before each stop: of 12
+SIGTERM stops, 5 took 10.0 to 10.2 s and logged "graceful stop gRPC", and 7 took 29.6 to
+29.8 s and logged nothing after "graceful stop cluster http server"; with one more connection
+held open that sent no request, 2 of 2 took 29.8 s; a SIGKILL took 0.1 s, 2 of 2. The wrapper
+allowed 25 s and counted the rest as a failed cleanup, so legs whose rows and check passed
+failed: two of 18 references legs of one native run, whose store logs end at "graceful stop
+cluster http server", and four more references runs of a repeat, which kept no test log.
 
 Main's shard job starts the same binary with the same flags in a step and never stops it: the
 job's container stop ends it, so no step of main waits for its graceful stop.
@@ -812,6 +818,13 @@ answers 500 to a write that waits on storage being made, so that write is tried 
 `check` names its growth. The waits count seconds, not tries, since a try can take its whole
 bound: the readiness wait's 60 tries of a 5 s bound held a store that never answered for
 361 s.
+
+Before its first request the wait reads the target's own store log for "Start Seaweed S3 API
+Server ... at http port 18333", which SeaweedFS 3.97 logs only once its S3 listener is bound
+(weed/command/s3.go). A store another process left on that port then gets no request and no
+`prepare`: the target's own store cannot bind the port, ends with "S3 API Server listener on ...
+error", and readiness fails naming the stopped store, with its log. The same two minutes bound
+this read and the port's first answer.
 
 The S3 port's wait ends when the store answers, so its bound decides only a store that never
 does, and it is this file's rule over the slowest start read: from the first line of the

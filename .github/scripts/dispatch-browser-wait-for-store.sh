@@ -53,6 +53,16 @@ s3() {
 # and match packages/envoy/internal/tests3/seaweedfs.go's portDeadline, the Go tests' bound for the
 # same start.
 deadline=$(( $(date +%s) + 120 ))
+# No request goes to the port until the target's own store has bound it: SeaweedFS 3.97 logs this
+# line only once its S3 listener is bound, and ends with "S3 API Server listener on ... error" when
+# another process holds the port (weed/command/s3.go, startS3Server). Without this, a store that
+# another target or run left on the port would answer, and prepare would change that store.
+port=${endpoint##*:}
+until grep -q -E "Start Seaweed S3 API Server .* at http port $port\$" "$RUNNER_TEMP/weed.log"; do
+  owned
+  [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::the target's file store did not bind its S3 port $port within two minutes"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
+  sleep 1
+done
 until s3 10 "the S3 port's first request" -o /dev/null "$endpoint/"; do
   [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::the file store's S3 port did not answer within two minutes"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
   sleep 1

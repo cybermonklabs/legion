@@ -71,6 +71,13 @@ case "$1" in
     echo 'target-owned store started'
     : > "$CONTROL/store.ready"
     [ "$MODE" != dead-store ] || exit 7
+    if [ "$MODE" = outside-store ]; then
+      # Another process holds the S3 port, and answers on it: weed 3.97 ends at the bind.
+      sleep 2
+      echo 'F0000 s3.go:302 S3 API Server listener on 127.0.0.1:18333 error: listen tcp 127.0.0.1:18333: bind: address already in use'
+      exit 1
+    fi
+    echo 'I0000 s3.go:391 Start Seaweed S3 API Server 30GB 3.97 at http port 18333'
     child=
     # A graceful stop that waits, as SeaweedFS 3.97's does on a connection that carries no
     # request: the target must never ask for one.
@@ -306,7 +313,7 @@ for lane in full pull-request references; do
   check 'checks both readiness and completed-suite storage' "$(is "$(grep -c '^collection.list$' "$dir/control/store.commands")" 3)"
 done
 
-for mode in suite-failure growth failed-growth prepare-failure readiness-failure dead-store store-dies; do
+for mode in suite-failure growth failed-growth prepare-failure readiness-failure dead-store outside-store store-dies; do
   echo "case: $mode fails without losing the original status or diagnostic log"
   dir=$(fixture "$mode")
   start_suite "$dir" "$mode" full
@@ -328,6 +335,11 @@ for mode in suite-failure growth failed-growth prepare-failure readiness-failure
     prepare-failure) check 'the real preparation rejects the missing rule' "$(contains "$out" 'the filer holds no rule')" ;;
     readiness-failure) check 'names the unanswered readiness request' "$(contains "$out" 'did not answer within 15 s')" ;;
     dead-store) check 'refuses an unrelated responding endpoint' "$(contains "$out" 'stopped before readiness')" ;;
+    outside-store)
+      check 'refuses a port its own store did not bind' "$(contains "$out" 'stopped before readiness')"
+      check 'sends no request to the store that answers on the port' "$([ ! -s "$dir/control/s3.calls" ] && echo true || echo false)"
+      check 'prepares no store it does not own' "$([ ! -e "$dir/control/store.commands" ] && echo true || echo false)"
+      ;;
     store-dies) check 'refuses a store that died during the suite' "$(contains "$out" 'file store stopped during the browser run')" ;;
   esac
 done
