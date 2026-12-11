@@ -36,5 +36,6 @@ go_test(
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/testport",
     ],
 )

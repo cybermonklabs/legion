@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -472,52 +473,17 @@ func embeddedMigration(t *testing.T, version int) string {
 	return ""
 }
 
-// wayBackHeredoc and wayBackTerminator open and close a way back in a migration's header: a psql
-// heredoc whose lines are the one transaction an operator runs, begin and commit included. They
-// are the headers' own lines — the phase entry's (20261111225552_phase_entry.up.sql), the one
-// this migration's header and 20261113181500_architect_stalled_notices.up.sql's both carry, and
-// the reviewed commit's (20261116234034_phase_reviewed_head.up.sql) — and internal/daemon's
-// upgrade_phase_entry_way_back_test.go reads the phase entry's the same way.
-const (
-	wayBackHeredoc    = "PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'"
-	wayBackTerminator = "SQL"
-)
-
-// headerWayBack is the way back the header of migration version carries, as the one transaction
-// an operator runs: the lines between the heredoc's opener and its terminator, with the comment
-// marker and the opener's indent taken off each. The header is the source of that transaction,
-// so it is read from the embedded file rather than copied here, and it is sent in one exec, as
-// psql sends it.
+// headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
+// header's last paragraph, the one transaction an operator runs, begin and commit included. The
+// header is the source of that transaction, so it is read from the embedded file rather than
+// copied here, and it is sent in one exec, as psql sends it.
 func headerWayBack(t *testing.T, version int) string {
 	t.Helper()
-	var lines []string
-	indent, open := "", false
-	for _, line := range strings.Split(embeddedMigration(t, version), "\n") {
-		comment, isComment := strings.CutPrefix(line, "--")
-		if !isComment {
-			break
-		}
-		if !open {
-			if strings.TrimSpace(comment) == wayBackHeredoc {
-				indent, open = comment[:len(comment)-len(strings.TrimLeft(comment, " "))], true
-			}
-			continue
-		}
-		text := strings.TrimPrefix(comment, indent)
-		if strings.TrimSpace(comment) == "" {
-			text = ""
-		}
-		if text == wayBackTerminator {
-			recovery := strings.Join(lines, "\n") + "\n"
-			if !strings.HasPrefix(strings.TrimSpace(recovery), "begin;") || !strings.HasSuffix(strings.TrimSpace(recovery), "commit;") {
-				t.Fatalf("the way back of migration %d is no transaction from begin to commit: %s", version, recovery)
-			}
-			return recovery
-		}
-		lines = append(lines, text)
+	recovery, err := migrations.WayBack(version)
+	if err != nil {
+		t.Fatalf("read the way back of migration %d: %v", version, err)
 	}
-	t.Fatalf("the header of migration %d carries no %q block closed by %q", version, wayBackHeredoc, wayBackTerminator)
-	return ""
+	return recovery
 }
 
 // phaseEntryVersion is the version of the phase entry's own migration
@@ -526,7 +492,8 @@ func headerWayBack(t *testing.T, version int) string {
 // (20261113181500_architect_stalled_notices.up.sql), claimHandshakeVersion the version of the
 // claim's handshake columns (20261114020537_claim_entry_handshake.up.sql) and entryVerbatimVersion
 // the version of the phases row's mark that a resume's task is sent again as written
-// (20261114061900_phase_entry_verbatim.up.sql), whose way back is this migration's.
+// (20261114061900_phase_entry_verbatim.up.sql), the newest of contract 146's four migrations, whose
+// header carries the one way back of all four, this migration's among them.
 const (
 	phaseEntryVersion     = 20261111225552
 	stalledNoticesVersion = 20261113181500
@@ -535,8 +502,8 @@ const (
 )
 
 // wayBackVersions is every version the three ways back delete: the key by step's block deletes its
-// own, this migration's block deletes its own, the marks' table's, the handshake's and the mark's,
-// and the phase entry's block deletes its own. Written here, not read from the blocks' text, so a
+// own, contract 146's block deletes this migration's, the marks' table's, the handshake's and the
+// mark's, and the phase entry's block deletes its own. Written here, not read from the blocks' text, so a
 // block that stops deleting one of them fails the test rather than moving what it expects.
 var wayBackVersions = []int{phaseStepKeyVersion, architectUpgradeVersion, stalledNoticesVersion, claimHandshakeVersion, entryVerbatimVersion, phaseEntryVersion}
 
@@ -574,13 +541,13 @@ func versionsNotIn(a, b []int) []int {
 }
 
 // A rollback and the roll-forward after it leave every root architect settled, as the first
-// upgrade did. The ways back run in the order docs/kubernetes.md gives an operator, newest first,
-// each as the one transaction its header carries: the key by step's (phaseStepKeyWayBack), which
-// writes the key (issue, role) again that this migration's fill upserts by; this migration's
-// (headerWayBack), which the headers of 20261113181500, 20261114020537 and 20261114061900 carry
-// as well; and the phase entry's after it. This migration's block drops the phases row's mark and
+// upgrade did. The ways back run newest first, each as the one transaction its header carries: the
+// key by step's (phaseStepKeyWayBack), which writes the key (issue, role) again that this
+// migration's fill upserts by; contract 146's (headerWayBack), which the header of 20261114061900
+// carries for this migration and for 20261113181500 and 20261114020537, whose headers carry none
+// of their own; and the phase entry's after it. Contract 146's block drops the phases row's mark and
 // deletes 20261114061900's version row, drops the claim's four handshake columns and deletes
-// 20261114020537's version row, deletes its own and 20261113181500's, and drops the marks' table
+// 20261114020537's version row, deletes this migration's and 20261113181500's, and drops the marks' table
 // and the architect wakes still unsent, so the roll-forward makes the table and the columns again
 // and runs this fill again after the phase entry's, and the key by step after both. Then the first
 // pass prompts no architect and wakes the controller for no arm, each root is marked again at the
@@ -603,19 +570,19 @@ func versionsNotIn(a, b []int) []int {
 // the gate arm's own bound, so a mark missing for either root would wake the controller.
 //
 // The control is the same record with the key by step's way back and the phase entry's run, and
-// not this migration's. Migrate then runs the phase entry's fill and the key by step again and not
+// not contract 146's. Migrate then runs the phase entry's fill and the key by step again and not
 // this fill, each architect reads entry 0 beside its claim, and the same pass hands every one of
-// them a first task at once, which is the defect this migration's way back exists to prevent. The
-// unsent wake still stands there, since only this migration's block drops it.
+// them a first task at once, which is the defect contract 146's way back exists to prevent. The
+// unsent wake still stands there, since only contract 146's block drops it.
 func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T) {
 	t.Parallel()
 	const settled, readmitted = "LEGION-850", "LEGION-851"
-	wayBack := headerWayBack(t, architectUpgradeVersion)
+	wayBack := headerWayBack(t, entryVerbatimVersion)
 	standing := leftStanding(t)
-	for _, version := range []int{stalledNoticesVersion, claimHandshakeVersion, entryVerbatimVersion} {
-		if other := headerWayBack(t, version); other != wayBack {
-			t.Fatalf("the headers of migrations %d and %d carry two ways back, want the one block both are reversed by:\n%s\nagainst\n%s",
-				version, architectUpgradeVersion, other, wayBack)
+	for _, version := range []int{architectUpgradeVersion, stalledNoticesVersion, claimHandshakeVersion} {
+		if other, err := migrations.WayBack(version); !errors.Is(err, migrations.ErrNoWayBack) {
+			t.Fatalf("the header of migration %d carries %q, %v; want no way back of its own, since the header of %d carries the one block all four are reversed by",
+				version, other, err, entryVerbatimVersion)
 		}
 	}
 	for _, tc := range []struct {
@@ -648,7 +615,7 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 			}
 			if tc.rearmed {
 				if _, err := pool.Exec(ctx, wayBack, pgx.QueryExecModeSimpleProtocol); err != nil {
-					t.Fatalf("run this migration's way back as its one transaction: %v", err)
+					t.Fatalf("run contract 146's way back as its one transaction: %v", err)
 				}
 			}
 			if _, err := pool.Exec(ctx, headerWayBack(t, phaseEntryVersion), pgx.QueryExecModeSimpleProtocol); err != nil {
@@ -667,7 +634,7 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 			}
 			if !tc.rearmed {
 				if unsent != 1 {
-					t.Fatalf("the ways back but this migration's left %d unsent architect wakes, want the 1 only this migration's block drops", unsent)
+					t.Fatalf("the ways back but contract 146's left %d unsent architect wakes, want the 1 only contract 146's block drops", unsent)
 				}
 			} else {
 				if unsent != 0 {
@@ -742,8 +709,8 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 				starts := convergeStarts(t, pool, root.key)
 				if !tc.rearmed {
 					if len(starts) == 0 {
-						t.Fatalf("the pass wrote no start for %s with every way back run but this migration's, want the first task this "+
-							"migration's way back exists to prevent: the control proves nothing", root.key)
+						t.Fatalf("the pass wrote no start for %s with every way back run but contract 146's, want the first task that "+
+							"way back exists to prevent: the control proves nothing", root.key)
 					}
 					continue
 				}

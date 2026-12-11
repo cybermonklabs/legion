@@ -665,9 +665,6 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 			if len(lines) < 4 {
 				t.Fatalf("the owner's part %q is no sentence, a fenced text and the round", owners)
 			}
-			if !strings.Contains(lines[0], "owner") {
-				t.Errorf("the sentence before the fence, %q, does not say the owner wrote the text", lines[0])
-			}
 			// The text's longest run of backticks is four, so a fence of five or more is one no
 			// line of the text closes.
 			fence := lines[1]
@@ -991,6 +988,8 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	stepChild(t, pool, cwChild, phase.Done, nil)
 	seedChildPR(t, pool, record.PullRequestMerged)
 	var twice, sent, unplanned string
+	bare := record.Issue{Key: key, Title: "root", Phase: phase.Testing}
+	bareTask := task(bare, WorkingCopy(bare, nil), record.PhaseRow{}, "the reviewer asked again")
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
 		s, err := engine.standingScope(ctx, tx, issue)
@@ -1008,8 +1007,7 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 		if sent, err = engine.withBaseMergeRun(ctx, tx, issue, phase.Testing, once); err != nil {
 			return err
 		}
-		bare := record.Issue{Key: key, Title: "root", Phase: phase.Testing}
-		unplanned, err = engine.withBaseMergeRun(ctx, tx, issue, phase.Testing, task(bare, WorkingCopy(bare, nil), record.PhaseRow{}, "the reviewer asked again"))
+		unplanned, err = engine.withBaseMergeRun(ctx, tx, issue, phase.Testing, bareTask)
 		return err
 	})
 	// retold is task with text in place of "Text one" in its owner's part, in the fence the

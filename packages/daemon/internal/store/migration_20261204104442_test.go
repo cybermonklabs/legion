@@ -2,148 +2,149 @@ package store
 
 import (
 	"context"
-	"fmt"
+	"reflect"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// taskPullRequestKindsVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
-const taskPullRequestKindsVersion = 20261204104442
-
-// taskPullRequestKindsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
-const taskPullRequestKindsRelease = "the release whose merge closes the pull requests of an issue's other tasks"
-
-// taskPullRequestKinds are the two outbox kinds the migration inserts into outbox_kinds, as the
-// daemon writes them (record.OutboxKindTaskPullRequestsClose and OutboxKindTaskCopyRemove).
-var taskPullRequestKinds = []string{"task_pull_requests_close", "task_copy_remove"}
-
-// taskPullRequestRows is each row of the outbox as text in the order they were queued: its kind,
-// its issue and its payload.
+// taskPullRequestRows keeps every queued row field that these upgrade and rollback consumers
+// compare: a surviving row must not lose its payload, attempt count, due time or error.
 const taskPullRequestRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 
-// 20261204104442 admits the outbox kinds task_pull_requests_close and task_copy_remove, by one row
-// of outbox_kinds each. The test migrates through every version below this one (the newest is
-// 20261204085751_cap_prompt), with a pending row of each kind its table holds. Each row has its
-// own issue, payload, attempt count, due time and error. The foreign key refuses a row of either
-// new kind before the migration
-// (SQLSTATE 23503), which is what shows the fixture is the old shape. Migrated through this one, it
-// keeps every row whole, the table holds the kinds it held and the two new ones, the schema is the
-// schema it was but for the one version row the migration records (the migration changes a row of a
-// table and no column), a row of each new kind is taken and a row of a kind that is none is still
-// refused. The way back the migration's header gives, run with a queued row of each new kind
-// beside a row of another kind, deletes the two rows of the new kinds alone, takes the two kinds
-// out of the table, so the foreign key refuses them again, and deletes the version row, which
-// leaves the schema and every other row where they were. The roll forward applies the file again,
-// and the way back runs again with no error, where the kinds are already gone and where the table
-// is, as the way back of 20261203030347 leaves a store.
-//
-// The fault it catches is a way back that keeps a kind in the table, which the release before's
-// foreign key would then admit with no code to run its row (its control: the way back that keeps
-// task_copy_remove in the table, under which the refusal of that kind after the way back fails),
-// a migration that inserts one kind alone, which the check of the outbox's every kind
-// (TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan) and the queue of the other
-// kind here refuse, and a migration that changes a column, a constraint, a function or an index
-// besides its version row, which the comparison of the schema after the migration refuses.
-func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRows(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := emptyStore(t)
-	migrateThrough(t, st, taskPullRequestKindsVersion-1)
-	known := rowsAsText(t, st, `select kind from outbox_kinds order by kind`)
-	for _, kind := range taskPullRequestKinds {
-		if slices.Contains(known, kind) {
-			t.Fatalf("outbox_kinds below the migration holds %s: the fixture is not the old shape", kind)
+func queueAndDecodeTaskAndWaitKinds(t *testing.T, st *Store) {
+	t.Helper()
+	ctx, records := t.Context(), record.NewStore()
+	for _, payload := range []record.OutboxPayload{
+		record.TaskPullRequestsClose{Generation: 1, Numbers: []int{42}, Comment: "Merged in #43."},
+		record.TaskCopyRemove{Generation: 1, Task: "removed", Branch: "legion/LEGION-208.removed"},
+		record.WaitDue{ID: "a5984ee7-c342-4250-a534-cd58d340ef16"},
+	} {
+		row, err := record.NewOutboxRow("LEGION-208", payload, time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC))
+		if err != nil {
+			t.Fatalf("encode %s: %v", payload.OutboxKind(), err)
+		}
+		var id int64
+		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			id, err = records.EnqueueID(ctx, tx, row)
+			return err
+		}); err != nil {
+			t.Fatalf("queue %s after the upgrade: %v", row.Kind, err)
+		}
+		var stored record.OutboxRow
+		if err := st.Pool().QueryRow(ctx, `select id, kind, issue, payload from outbox where id = $1`, id).
+			Scan(&stored.ID, &stored.Kind, &stored.Issue, &stored.Payload); err != nil {
+			t.Fatalf("read the durable %s row: %v", row.Kind, err)
+		}
+		decoded, err := record.DecodeOutboxPayload(stored)
+		if err != nil || stored.ID != id || stored.Issue != row.Issue || !reflect.DeepEqual(decoded, payload) {
+			t.Fatalf("durable %s row %d decodes as %#v, %v; want %#v for %s", row.Kind, id, decoded, err, payload, row.Issue)
 		}
 	}
-	for i, kind := range known {
-		if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, $2, jsonb_build_object('pending', $1::text), $3, now() + make_interval(mins => $3), $4)`,
-			kind, fmt.Sprintf("LEGION-%d", 300+i), i, fmt.Sprintf("attempt %d failed", i)); err != nil {
-			t.Fatalf("queue a pending %s row under the release before: %v", kind, err)
-		}
-	}
-	for _, kind := range taskPullRequestKinds {
-		if err := queueRowOfKind(st, kind); !refusedForItsKind(err) {
-			t.Fatalf("queueing a %s row below the migration = %v, want the foreign key to refuse it (23503)", kind, err)
-		}
-	}
-	pending := rowsAsText(t, st, taskPullRequestRows)
-	shapeBefore := schemaShape(t, st)
+}
 
-	migrateThrough(t, st, taskPullRequestKindsVersion)
-	if got := rowsAsText(t, st, taskPullRequestRows); !slices.Equal(got, pending) {
-		t.Fatalf("the pending rows after the migration = %v, want the release before's rows whole: %v", got, pending)
+// Main at 8d2eb382 holds the SQL-catalog drop but none of the feature migrations below. The
+// baseline applies exactly main's set through that drop, not all versions below its stamp.
+// The retired registration id stays excluded so restoring that INSERT is a negative control:
+// Migrate must then fail because main already dropped outbox_kinds.
+func TestMainWithoutTheSQLKindCatalogTakesTaskAndWaitKinds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
 	}
-	// The table's order by follows the database's collation, which can put gated_steps_publish
-	// before gate_seed, and Go's sort the bytes, so the kinds are compared in Go's order.
-	held := rowsAsText(t, st, `select kind from outbox_kinds`)
-	slices.Sort(held)
-	if want := slices.Sorted(slices.Values(slices.Concat(known, taskPullRequestKinds))); !slices.Equal(held, want) {
-		t.Fatalf("outbox_kinds after the migration holds %v, want the kinds it held and %v: %v", held, taskPullRequestKinds, want)
-	}
-	// The migration adds its own row to schema_version (Store.apply) and no column, constraint,
-	// function or index: the shape after is the shape before and the one line of that version.
-	shapeAfter := append(slices.Clone(shapeBefore), fmt.Sprintf("version %d", taskPullRequestKindsVersion))
-	slices.Sort(shapeAfter)
-	if got := schemaShape(t, st); !slices.Equal(got, shapeAfter) {
-		extra, missing := shapeDiff(got, shapeAfter)
-		t.Fatalf("the schema after the migration is not the schema before it and the version row the migration records, which a migration of two rows changes nothing else of:\nit holds besides: %q\nit lacks: %q", extra, missing)
-	}
-	for _, kind := range taskPullRequestKinds {
-		if err := queueRowOfKind(st, kind); err != nil {
-			t.Fatalf("queueing a %s row after the migration: %v, want it taken", kind, err)
+	feature := []int{20261128145835, 20261128145838, 20261204062900, 20261204104442,
+		20261204140411, 20261204223521, 20261205170634, 20261206214137, 20261207052831}
+	applied := 0
+	for _, migration := range all {
+		if migration.Version > dropOutboxKindsVersion || slices.Contains(feature, migration.Version) {
+			continue
 		}
+		if _, err := st.apply(ctx, migration); err != nil {
+			t.Fatalf("apply main's baseline migration %s: %v", migration.Name, err)
+		}
+		applied++
 	}
-	if err := queueRowOfKind(st, "nope"); !refusedForItsKind(err) {
-		t.Fatalf("queueing a row of a kind that is none after the migration = %v, want the foreign key to refuse it (23503)", err)
+	if tableExists(t, st, "outbox_kinds") || timesRecorded(t, st, dropOutboxKindsVersion) != 1 {
+		t.Fatal("the baseline must hold main's recorded catalog drop and no outbox_kinds table")
+	}
+	for _, version := range feature {
+		if timesRecorded(t, st, version) != 0 {
+			t.Fatalf("the main-only baseline recorded feature migration %d", version)
+		}
 	}
 	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('issue_branch', 'LEGION-208', '{"generation": 1}', 0, now(), '')`)
-
-	wayBack := wayBackOf(t, taskPullRequestKindsVersion, taskPullRequestKindsRelease)
-	for run := 1; run <= 2; run++ {
-		execAll(t, st, wayBack)
+		values ('issue_branch', 'LEGION-208', '{"generation":1}', 3, now(), 'a retained failure')`)
+	pending := rowsAsText(t, st, taskPullRequestRows)
+	if count, err := st.Migrate(ctx); err != nil || count != len(all)-applied {
+		t.Fatalf("apply the migrations main lacks: applied %d, error %v; want %d", count, err, len(all)-applied)
 	}
-	const queued = `select kind from outbox where kind in ('task_pull_requests_close', 'task_copy_remove', 'issue_branch') and issue = 'LEGION-208' order by id`
-	if got, want := rowsAsText(t, st, queued), []string{"issue_branch"}; !slices.Equal(got, want) {
-		t.Fatalf("the rows of the three kinds after the way back = %v, want %v: the rows of the two new kinds deleted, which the release before cannot run, and every other row kept", got, want)
+	if got := rowsAsText(t, st, taskPullRequestRows); !slices.Equal(got, pending) {
+		t.Fatalf("the main-before-feature upgrade changed a retained row:\nbefore %q\nafter %q", pending, got)
 	}
-	for _, kind := range taskPullRequestKinds {
-		if err := queueRowOfKind(st, kind); !refusedForItsKind(err) {
-			t.Fatalf("queueing a %s row after the way back = %v, want the foreign key to refuse it (23503), as the release before's does", kind, err)
-		}
-	}
-	if got, want := rowsAsText(t, st, `select kind from outbox_kinds order by kind`), known; !slices.Equal(got, want) {
-		t.Fatalf("outbox_kinds after the way back holds %v, want the kinds the release before holds: %v", got, want)
-	}
-	if got := timesRecorded(t, st, taskPullRequestKindsVersion); got != 0 {
-		t.Fatalf("the version rows after the way back = %d, want none", got)
-	}
-	if got := schemaShape(t, st); !slices.Equal(got, shapeBefore) {
-		extra, missing := shapeDiff(got, shapeBefore)
-		t.Fatalf("the schema after the way back is not the schema the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
-	}
-
-	migrateThrough(t, st, taskPullRequestKindsVersion)
-	if got := timesRecorded(t, st, taskPullRequestKindsVersion); got != 1 {
-		t.Fatalf("the version rows after the roll forward = %d, want it recorded again", got)
-	}
-	for _, kind := range taskPullRequestKinds {
-		if err := queueRowOfKind(st, kind); err != nil {
-			t.Fatalf("queueing a %s row after the roll forward: %v, want it taken: the file applied again", kind, err)
-		}
-	}
-
-	// Run the outbox kinds' way back, then this migration's again with its table already gone.
-	// This checks that missing-table case, not the guide's full rollback order.
-	execAll(t, st, `delete from outbox where kind in ('task_pull_requests_close', 'task_copy_remove')`)
-	execAll(t, st, wayBackOf(t, migrations.OutboxKinds, outboxKindsRelease))
 	if tableExists(t, st, "outbox_kinds") {
-		t.Fatal("outbox_kinds stands after the way back of 20261203030347, want it dropped")
+		t.Fatal("the feature upgrade recreated main's retired SQL kind catalog")
 	}
-	execAll(t, st, wayBack)
+	queueAndDecodeTaskAndWaitKinds(t, st)
+}
+
+// The kinds need no registration migration. Their authoritative rollback consumers still purge
+// rows an older decoder cannot run, with or without the historical SQL table, preserve every
+// other row whole, run twice, and permit the full schema and real queue consumers to reapply.
+func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRows(t *testing.T) {
+	t.Parallel()
+	for _, historicalCatalog := range []bool{false, true} {
+		name := "without the retired table"
+		if historicalCatalog {
+			name = "with the historical table"
+		}
+		t.Run(name, func(t *testing.T) {
+			st := emptyStore(t)
+			if _, err := st.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			shape := schemaShape(t, st)
+			if historicalCatalog {
+				execAll(t, st, wayBackOf(t, dropOutboxKindsVersion, dropOutboxKindsRelease))
+				// This is the table an earlier feature build held, not a compatibility writer.
+				execAll(t, st, `insert into outbox_kinds (kind) values
+					('task_pull_requests_close'), ('task_copy_remove'), ('wait_due')`)
+			}
+			execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				values ('issue_branch', 'LEGION-208', '{"generation":1}', 3, now(), 'a retained failure')`)
+			pending := rowsAsText(t, st, taskPullRequestRows)
+			queueAndDecodeTaskAndWaitKinds(t, st)
+			for run := 1; run <= 2; run++ {
+				execAll(t, st, wayBackOf(t, 20261208231848, "declared waits"), wayBackOf(t, stepRunsVersion, stepRunsRelease))
+				if got := rowsAsText(t, st, taskPullRequestRows); !slices.Equal(got, pending) {
+					t.Fatalf("way-back run %d left %q, want the other rows whole %q and all three feature kinds gone", run, got, pending)
+				}
+				if timesRecorded(t, st, stepRunsVersion) != 0 || timesRecorded(t, st, 20261208231848) != 0 {
+					t.Fatalf("way-back run %d retained a converted migration version", run)
+				}
+			}
+			if _, err := st.Migrate(t.Context()); err != nil {
+				t.Fatalf("reapply the feature after its way back: %v", err)
+			}
+			if got := rowsAsText(t, st, taskPullRequestRows); !slices.Equal(got, pending) {
+				t.Fatalf("reapplication changed the retained rows: %q, want %q", got, pending)
+			}
+			if got := schemaShape(t, st); !slices.Equal(got, shape) {
+				extra, missing := shapeDiff(got, shape)
+				t.Fatalf("the reapplied schema differs: extra %q; missing %q", extra, missing)
+			}
+			if tableExists(t, st, "outbox_kinds") {
+				t.Fatal("the roll forward restored the retired table")
+			}
+			queueAndDecodeTaskAndWaitKinds(t, st)
+		})
+	}
 }

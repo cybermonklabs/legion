@@ -76,7 +76,7 @@ func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, ru
 		t.Fatalf("the supervise rows of %s since mark = %+v, want the retro's start after the merger's", key, supervises)
 	}
 	for _, want := range []string{"This issue is not closed: the merger merges its pull request beside this retro.",
-		"holds neither the merge nor the close", "plan_rating and plan_reason"} {
+		"holds neither the merge nor the close", "plan_rating and plan_reason", openMergedFindingsClause} {
 		if !strings.Contains(retro.Task, want) {
 			t.Fatalf("the retro's task of %s = %q, want it to say %q", key, retro.Task, want)
 		}
@@ -201,6 +201,14 @@ func TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 			if steps, _, _ := retroStepsSince(t, r.pool, key, mark); len(steps) != 1 || steps[0].Agent != agent {
 				t.Fatalf("the retro step starts of the sign-off = %+v, want one, by %s", steps, agent)
 			}
+			role := claim.RoleImplementer
+			if tc.one {
+				role = claim.RolePlanner
+			}
+			if result := r.apply("retro-agent-defect", intake.DefectReport{Issue: key, Role: role, By: claim.Token(agent),
+				Text: "The retry never stops.", Head: headOne}); result.Refusal != nil || result.Defect == nil {
+				t.Fatalf("the retro agent's report as %s = %+v, want it recorded", role, result)
+			}
 		})
 	}
 }
@@ -308,6 +316,80 @@ func TestRetroBesideTheMerge(t *testing.T) {
 		if request.Op == "start" {
 			t.Fatalf("the report queued the start %+v, want none: it moves nothing", request)
 		}
+	}
+}
+
+func TestTheAgentOfAnOpenRetroCanReportDefectsBesideTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, at := range []phase.Phase{phase.Merging, phase.Held, phase.Verifying} {
+		t.Run(string(at), func(t *testing.T) {
+			t.Parallel()
+			const key = "LEGION-209"
+			r := newRetroRig(t)
+			r.root(t, phase.Implementing)
+			r.member(t, key, "LEGION-208", phase.Admitted, 43)
+			r.runTo(t, key, phase.Merging)
+			retros := retroStartsOf(supervisesSince(t, r.pool, key, 0))
+			if len(retros) != 1 {
+				t.Fatalf("retro starts = %+v, want one", retros)
+			}
+			switch at {
+			case phase.Held:
+				r.apply("merger-failed", failedClaim(key, claim.RoleMerger))
+			case phase.Verifying:
+				r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+			}
+			issueStandsIn(t, r.pool, key, at)
+			report := intake.DefectReport{Issue: key, Role: claim.RoleImplementer, By: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
+				Text: "The retry never stops.", Head: headOne}
+			if result := r.apply("retro-defect", report); result.Refusal != nil || result.Defect == nil {
+				t.Fatalf("the open retro's defect in %s = %+v, want it recorded", at, result)
+			}
+			issueStandsIn(t, r.pool, key, at)
+			if result := r.report(t, key, 3); result.Refusal != nil {
+				t.Fatalf("the retro's completion in %s = %+v, want it taken", at, result.Refusal)
+			}
+			report.Text = "A second defect after completion."
+			if result := r.apply("ended-retro-defect", report); refusalCode(result) != "DEFECT_CALLER_NOT_ALLOWED" {
+				t.Fatalf("the ended retro's defect in %s = %+v, want DEFECT_CALLER_NOT_ALLOWED", at, result)
+			}
+		})
+	}
+}
+
+func TestARetroDefectReportRefusesTheWrongAgentAStaleRunAndAClosedIssue(t *testing.T) {
+	t.Parallel()
+	for _, cause := range []string{"wrong agent", "stale run", "closed issue"} {
+		t.Run(cause, func(t *testing.T) {
+			t.Parallel()
+			const key = "LEGION-209"
+			r := newRetroRig(t)
+			r.root(t, phase.Implementing)
+			r.member(t, key, "LEGION-208", phase.Admitted, 43)
+			r.runTo(t, key, phase.Merging)
+			row, found := runRetroOf(t, r.pool, key, 3)
+			if !found || !row.open() {
+				t.Fatalf("retro row = %+v, found %t; want open", row, found)
+			}
+			report := intake.DefectReport{Issue: key, Role: claim.RoleImplementer, By: claim.Token(row.agent),
+				Text: "The retry never stops.", Head: headOne}
+			want := "DEFECT_CALLER_NOT_ALLOWED"
+			switch cause {
+			case "wrong agent":
+				report.By = "another-worker"
+			case "stale run":
+				issue := *issueRecord(t, r.pool, key)
+				issue.Generation++
+				seedIssue(t, r.pool, issue)
+			case "closed issue":
+				r.person(t, key, "done")
+				want = "DEFECT_ISSUE_CLOSED"
+			}
+			result := r.apply("refused-retro-defect", report)
+			if refusalCode(result) != want || result.Defect != nil {
+				t.Fatalf("report with %s = %+v, want %s and no defect", cause, result, want)
+			}
+		})
 	}
 }
 

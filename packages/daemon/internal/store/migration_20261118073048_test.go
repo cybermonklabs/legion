@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // phaseEntryAwaitingVersion is the version of the migration this file tests, so the test can
@@ -117,7 +115,7 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 		}
 	}
 
-	wayBack := headerWayBack(t, phaseEntryAwaitingVersion)
+	wayBack := wayBackOf(t, phaseEntryAwaitingVersion, "the release whose resume keeps the wait it answers")
 	for run := 1; run <= 2; run++ {
 		if _, err := store.Pool().Exec(ctx, wayBack, pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the way back the header carries, run %d: %v", run, err)
@@ -189,35 +187,4 @@ func sameWait(got, want record.Awaiting) bool {
 	}
 	got.AnsweredAt, got.Since.At, want.AnsweredAt, want.Since.At = nil, time.Time{}, nil, time.Time{}
 	return reflect.DeepEqual(got, want)
-}
-
-// headerWayBack is the one transaction the header of migration version carries for its way back:
-// the lines of its psql heredoc, without the comment marks.
-func headerWayBack(t *testing.T, version int) string {
-	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for _, migration := range all {
-		if migration.Version != version {
-			continue
-		}
-		var block []string
-		inside := false
-		for _, line := range strings.Split(migration.SQL, "\n") {
-			text := strings.TrimPrefix(line, "--   ")
-			switch {
-			case !inside && strings.HasSuffix(text, "<<'SQL'"):
-				inside = true
-			case inside && text == "SQL":
-				return strings.Join(block, "\n")
-			case inside:
-				block = append(block, text)
-			}
-		}
-		t.Fatalf("the header of %s carries no psql heredoc closed by SQL", migration.Name)
-	}
-	t.Fatalf("no embedded migration has version %d", version)
-	return ""
 }

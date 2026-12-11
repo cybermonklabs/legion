@@ -5,8 +5,8 @@
 
 Stop every daemon that uses the database.
 Run the complete transaction in the header of `packages/daemon/internal/store/migrations/20261206214137_task_attestations.up.sql` with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`, then pin the earlier image.
-Follow [the release rollback order](20261207052831_step_runs.md#release-rollback-order), running each way back only where recorded and absent from that image.
-Run `20261210084214_legacy_reviewer_runs`, `20261209072212_children_wait_owner`, `20261208231848_step_run_waits` and `20261207052831_step_runs` before this one, then the remaining migrations of this release through `20261204062900_join_wait`, before older main releases including `20261208143936_step_commits`.
+Run it in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), only where recorded and absent from the destination release.
+It clears attestation waits before the join-wait way back narrows their check.
 
 The transaction converts passed tasks to done and ends waits for attestation at their existing places.
 It clears those waiting steps' old completions, deletes only read-only `task_branch` operations, drops the evidence and head columns and the run flag, restores the old state/wait checks, and removes its schema-version row.

@@ -51,8 +51,8 @@ func countedStarts(t *testing.T, pool *pgxpool.Pool, key, task string, place rec
 	return count
 }
 
-// spent fails the test unless result is a fact the engine spent with no refusal.
-func spent(t *testing.T, what string, result intake.Result) {
+// joinFactSpent fails the test unless result is a fact the engine spent with no refusal.
+func joinFactSpent(t *testing.T, what string, result intake.Result) {
 	t.Helper()
 	if result.Refusal != nil || result.Unspent {
 		t.Fatalf("%s = %+v (refusal %+v), want it spent with no refusal", what, result, result.Refusal)
@@ -95,18 +95,18 @@ func TestTheEndOfAJoinStartsTheStepThatWaits(t *testing.T) {
 		assertNothingStarted(t, pool, root.Key, "d", stepPlace(1))
 	}
 
-	spent(t, "the end of a join of an earlier generation", apply("task-joined:earlier", joinedFact(root.Key, root.Generation-1)))
+	joinFactSpent(t, "the end of a join of an earlier generation", apply("task-joined:earlier", joinedFact(root.Key, root.Generation-1)))
 	unchanged("the end of a join of an earlier generation")
 	otherBranch := joinedFact(root.Key, root.Generation)
 	otherBranch.Branch = "legion/" + root.Key
-	spent(t, "the end of a join onto another branch", apply("task-joined:other-branch", otherBranch))
+	joinFactSpent(t, "the end of a join onto another branch", apply("task-joined:other-branch", otherBranch))
 	unchanged("the end of a join onto another branch")
 	otherNeeds := joinedFact(root.Key, root.Generation)
 	otherNeeds.Needs = []string{"b", "c"}
-	spent(t, "the end of a join from other needs", apply("task-joined:other-needs", otherNeeds))
+	joinFactSpent(t, "the end of a join from other needs", apply("task-joined:other-needs", otherNeeds))
 	unchanged("the end of a join from other needs")
 
-	spent(t, "the end of d's join", apply("task-joined:1", joinedFact(root.Key, root.Generation)))
+	joinFactSpent(t, "the end of d's join", apply("task-joined:1", joinedFact(root.Key, root.Generation)))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitNone)
@@ -148,7 +148,7 @@ func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 	joinWaits(t, pool, root.Key, root.Generation, "d")
 
-	spent(t, "the end of d's join", applyFactsRaw(t, pool, engine)("task-joined:1", joinedFact(root.Key, root.Generation)))
+	joinFactSpent(t, "the end of d's join", applyFactsRaw(t, pool, engine)("task-joined:1", joinedFact(root.Key, root.Generation)))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitAgent)

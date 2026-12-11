@@ -12,23 +12,8 @@
 -- so a claim starting at the upgrade reads with no time until its next move into a start. It
 -- changes no outbox kind and no queued row.
 --
--- At a rollback, follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order.
--- First run the newer release's ways back, 20261210084214_legacy_reviewer_runs through
--- 20261204062900_join_wait, including 20261207052831_step_runs. Then run
--- 20261206031656_next_change_follows_repo, 20261204192929_pull_requests_by_repository_and_number
--- and 20261208143936_step_commits, each only where recorded and absent from the target release.
--- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
--- where recorded and absent from the destination release.
--- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
--- and its key substituted for <PROJECT>, before pinning its earlier image.
--- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
--- Next run 20261203182606_release_suspends_claims, then
--- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent,
--- where the rollback runs them. Next run, in this order:
--- 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
--- 20261205174728_release_cyber_policy_holds, this claim-start way back,
--- 20261204085751_cap_prompt, then the older releases.
--- Newest means the newest to reach main, not the largest migration stamp.
+-- At a rollback, run this way back in its place among the ways back the store's recorded
+-- application order determines ("The ways back a rollback runs" in docs/kubernetes.md).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run

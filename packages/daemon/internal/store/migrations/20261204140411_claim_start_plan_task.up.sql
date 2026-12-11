@@ -8,14 +8,9 @@
 -- The earlier daemon names its claim columns explicitly. It can read and write claims with the
 -- column in place, but does not check the task of a parked launch. The way back below keeps the
 -- claim, its phase and generation, and every queued delivery; only the launch's task id is lost.
--- Run it with all daemons that share the database stopped, before any older daemon starts. Run
--- each way back only where the store recorded its migration and the destination release does
--- not hold it. Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
--- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait. This block follows
--- 20261204223521_plan_added and precedes 20261204104442_task_pull_request_kinds.
--- Finish this release before older main releases: next change follows repo, pull requests by
--- repository and number, step commits, the status-write-ids conversion for each project,
--- then sign-off wake and the older releases in their pages' release order, never by stamp.
+-- Run it with all daemons that share the database stopped, before any older daemon starts, only
+-- where recorded and absent from the destination release, in the reverse of the store's recorded
+-- application order ("The ways back a rollback runs" in docs/kubernetes.md).
 -- Rolling forward adds the blank column again; it cannot recover the task ids removed by the
 -- rollback.
 --

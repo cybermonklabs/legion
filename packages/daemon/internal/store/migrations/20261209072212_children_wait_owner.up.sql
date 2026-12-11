@@ -32,12 +32,11 @@
 -- upserts leave it as it stands, which the new check refuses beside a wait it writes, so every
 -- daemon of the database moves past this migration together, in either direction. There is no down
 -- file. The way back is the transaction that ends this header (migrations.WayBack), run with every
--- daemon on the database stopped, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1, after
--- 20261210084214_legacy_reviewer_runs and before 20261208231848_step_run_waits and
--- 20261207052831_step_runs, each only where recorded and absent from the destination release.
--- Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order: finish this release
--- before older main releases, including 20261208143936_step_commits. It first checks every
--- wait the store holds against what the release before can read, before it changes anything: the
+-- daemon on the database stopped, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1, in its
+-- place among the ways back the store's recorded application order determines ("The ways back
+-- a rollback runs" in docs/kubernetes.md), only where recorded and absent from the destination
+-- release. It first checks every wait against what the release before can read, before it
+-- changes anything: the
 -- issue stands in awaiting_children with no held_from, and its generation holds exactly one task,
 -- finished tasks counted, and that task is the wait's owner. A wait beside another task's work, and
 -- a wait of a plan of several tasks whose other tasks have already finished, are neither, since the

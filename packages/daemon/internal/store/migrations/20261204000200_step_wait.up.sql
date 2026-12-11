@@ -22,12 +22,13 @@
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
--- with every daemon of the database stopped and before the earlier image is pinned, through psql
--- '<postgres_dsn>' -X -v ON_ERROR_STOP=1: plan_tasks holds the rows of every project that shares the
--- database. It drops the three columns, and with them the two checks this migration adds, and
--- deletes this migration's row. Each statement runs again with no error, where the columns are gone
--- and where plan_tasks itself is gone (the way back of 20261117034837 drops it), so it runs in each
--- project's session of a rollback past that migration too.
+-- with every daemon of the database stopped and before the earlier image is pinned, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1: plan_tasks holds the rows
+-- of every project that shares the database. It drops the three columns, and with them the two
+-- checks this migration adds, and deletes this migration's row. Each statement runs again with no
+-- error, where the columns are gone and where plan_tasks itself is gone (the way back of
+-- 20261117034837 drops it), so it runs in each project's session of a rollback past that migration
+-- too.
 --
 -- The release before this one names each column of plan_tasks in every statement it runs (its
 -- record's PutPlan, CarryPlan and planTaskColumns) and names none of the three, so it boots and
@@ -38,10 +39,9 @@
 -- waits at the rollback reads under the release before as a running step whose start is due. Only
 -- a plan of several tasks, which register_plan takes only from the release of
 -- 20261204223521_plan_added on, holds a step that waits.
--- First follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
--- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, then the newer main
--- releases' ways back, ending with 20261204000201_waited_starts before this block.
--- Run each only where recorded and absent from the destination release.
+-- Run it in its place among the ways back the store's recorded application order determines
+-- ("The ways back a rollback runs" in docs/kubernetes.md), only where recorded and absent from
+-- the destination release. The waited-start conversion is undone before this one.
 --
 -- begin;
 -- alter table if exists plan_tasks drop column if exists step_wait_since, drop column if exists step_wait,

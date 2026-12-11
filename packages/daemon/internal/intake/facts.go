@@ -207,6 +207,16 @@ type DispatchIssue struct {
 	// edit test (a status equal to the one Dispatch showed before) does not hold for it. Never set by
 	// a decoded event.
 	StatusMove bool
+	// StatusChanged says the event changed the issue's status, by the rule StatusChangeOf reads the
+	// same event by (statusChanged): an issue.closed, or an issue.updated whose changed list holds
+	// status. Only the decoder sets it. A listing or a detail read (ObservedIssue) and a route's own
+	// write (OwnStatusWrite) leave it false, and so does an issue.updated of an older Dispatch that
+	// sent no changed list, so false on an update says only that no changed list showed a move; an
+	// issue.closed is true whatever its payload carries. The workflow reads it to retire the
+	// set-backs a later status change supersedes, before that event's cue (workflow's
+	// retireSupersededSetBacks), and to end a step's wait at a person's fresh retro (workflow's
+	// endPendingOnLeave). It is no field of any stored payload.
+	StatusChanged bool
 	// LabelSetter is the kind of the Dispatch actor (`user`, `session` or `system`) that added
 	// dispatch.LegionLabel to the issue, by the rule the function LabelSetter states: the actor of
 	// the newest issue.created or issue.updated event in the issue's Dispatch event log whose

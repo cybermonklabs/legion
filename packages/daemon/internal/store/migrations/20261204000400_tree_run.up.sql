@@ -28,38 +28,19 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped, in a rollback to a release that does not hold this migration. Follow
--- docs/rollbacks/20261207052831_step_runs.md#release-rollback-order: first the newer release's
--- ways back, 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, including
--- 20261207052831_step_runs. Then run 20261206031656_next_change_follows_repo,
--- 20261204192929_pull_requests_by_repository_and_number and 20261208143936_step_commits.
--- Run each way back only where recorded and absent from the destination release.
--- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
--- where recorded and absent from the destination release.
--- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
--- and its key substituted for <PROJECT>, before pinning its earlier image.
--- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
--- Run this way back after the ways
--- back of the releases that reached main later, 20261203182606_release_suspends_claims,
--- 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent and the other
--- newer releases above it, and before the way back of each older one below it, since a rollback
--- runs the ways back newest release first, whatever their stamps. Which ways back run depends on
--- the release the rollback goes to:
--- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
--- release's tag, lists the migrations it holds, to compare with the versions the store recorded
--- (select version from schema_version order by version desc). A rollback runs the way back of each
--- migration that the store recorded and that release does not hold, newest first, whatever its
--- version (such as 20261201090000_run_retro_beside_merge, below 20261201223437_done_by_checks),
--- and at the place of 20261201223437_done_by_checks in that order block A of that migration for
--- each project, and its block B only where that release does not hold 20261201223437 either.
--- Block B drops
--- tree_generation, which the functions this migration writes read. This way back gives each
--- issue_bundle, issue_release and issue_suspend row the outbox still holds the tree generation the
--- release before reads, its root's generation: after the way back a member of a tree whose root
--- ran a next change can be told one item of design news again, since its credits name the old tree
--- generation. It puts back design_news_current with three arguments as 20261119203047_design_news
--- wrote it, design_news_credits and design_news_openings as 20261201070351_design_news_agents
--- wrote them, and step_run_witness as 20261117004117_step_starts wrote it, drops the four-argument
+-- database stopped, in its place among the ways back of a rollback to a release that does not hold
+-- this migration ("The ways back a rollback runs" in docs/kubernetes.md). The store applied
+-- 20261201223437_done_by_checks before this migration, so this way back runs before that
+-- migration's block B, which drops tree_generation, which the functions this migration writes
+-- read. This migration's release is the first that writes the rows block A of that way back takes
+-- out, so a rollback to a release that holds 20261201223437 and not this migration runs block A
+-- alone, as that migration's header says. This way back gives each issue_bundle, issue_release and
+-- issue_suspend row the outbox still holds the tree generation the release before reads, its
+-- root's generation: after the way back a member of a tree whose root ran a next change can be
+-- told one item of design news again, since its credits name the old tree generation. It puts back
+-- design_news_current with three arguments as 20261119203047_design_news wrote it,
+-- design_news_credits and design_news_openings as 20261201070351_design_news_agents wrote them, and
+-- step_run_witness as 20261117004117_step_starts wrote it, drops the four-argument
 -- design_news_current, and deletes this migration's schema_version row, so the roll forward
 -- applies this file again. Each statement runs again with no error.
 --

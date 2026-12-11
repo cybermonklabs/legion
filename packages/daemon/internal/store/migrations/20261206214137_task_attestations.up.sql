@@ -23,12 +23,10 @@
 -- The guarded statements also run after ways back that removed plan_tasks or step_wait.
 -- Read-only task_branch rows carry readAttestations, which the earlier image decodes strictly.
 -- The way back deletes these computed operations and leaves every ordinary join queued.
--- Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order: first
--- 20261210084214_legacy_reviewer_runs, 20261209072212_children_wait_owner,
--- 20261208231848_step_run_waits and 20261207052831_step_runs, then this block, then the rest
--- of this release through 20261204062900_join_wait, before older main releases including
--- 20261208143936_step_commits. Run each way back only where recorded and absent from the
--- destination release. This block clears attestation waits before join_wait narrows their check.
+-- Run this block in its place among the ways back the store's recorded application order
+-- determines ("The ways back a rollback runs" in docs/kubernetes.md), only where recorded and
+-- absent from the destination release. It clears attestation waits before join_wait narrows
+-- their check.
 --
 -- begin;
 -- do $$ begin

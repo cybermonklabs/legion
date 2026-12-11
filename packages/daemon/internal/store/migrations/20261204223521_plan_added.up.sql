@@ -17,11 +17,9 @@
 -- row, so that the roll-forward runs this file again. What it costs is what each version taken
 -- added: a registration given again after the roll-forward answers none. Each statement runs again
 -- with no error.
--- Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
--- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, before older main
--- releases including 20261208143936_step_commits. Run each way back only where recorded and
--- absent from the destination release. This block follows 20261205170634_claim_role_entries and
--- precedes 20261204140411_claim_start_plan_task.
+-- Run it in its place among the ways back the store's recorded application order determines
+-- ("The ways back a rollback runs" in docs/kubernetes.md), only where recorded and absent from
+-- the destination release.
 --
 -- begin;
 -- alter table issue_plans drop column if exists added;

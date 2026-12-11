@@ -92,15 +92,15 @@ func completionShapeClaim(key string) claim.Token {
 
 // completionRecords implements only the scope, run and retro reads required by completion
 // metadata. An accidental PR, check or independent claim read cannot return a plausible empty
-// answer. It holds no run: a run's phase is the store's to read (record.Run.Phase), so every
-// claim it describes runs none at the issue's generation, and its completion is of the phase its
-// task stands in.
+// answer. Most fixtures hold no run; run-bearing fixtures supply a canonical run read from the
+// store, whose Phase method reads its immutable stored role and place.
 type completionRecords struct {
 	record.Store
 	issues map[string]record.Issue
 	rows   []record.PhaseRow
 	plan   *record.StoredPlan
 	retro  *record.RunRetro
+	run    record.Run
 	fail   string
 }
 
@@ -131,7 +131,7 @@ func (f *completionRecords) Plan(_ context.Context, _ pgx.Tx, _ string, _ uint64
 }
 
 func (f *completionRecords) RunOfClaim(_ context.Context, _ pgx.Tx, _ string, _ uint64, _ claim.Token) (record.Run, bool, error) {
-	return record.Run{}, false, f.reading("run")
+	return f.run, f.run.Ref.Kind() != "", f.reading("run")
 }
 
 func (f *completionRecords) NewestRetroAfterClose(_ context.Context, _ pgx.Tx, _ string) (*record.RunRetro, error) {

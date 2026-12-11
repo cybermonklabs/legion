@@ -1938,11 +1938,12 @@ const (
 // report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
 // summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
 //
-// The task names its own pull request, from the standing its caller read (standingPart), or a
-// fresh read when the caller held none. This includes starts on the line of the retro beside
-// the merge and the release of a parent held before them (StartHeldRetro). pullRequestNotes
-// tells the merger about a merge-forward head and gives a retro the findings clause only where
-// the issue's own work merged, not where the pull request merged into another issue's branch.
+// The task names its own pull request from the standing its caller read (standingPart), or a
+// fresh read when the caller held none, including a start told after a wait. pullRequestNotes
+// tells the merger how a merge-forward head merges (record.MergedHeadApproval). An open issue's
+// retro reports unmet requirements with report_defect; a retro whose pull request merged into
+// another issue's branch sends its findings to the root architect. A topic that cannot be built
+// is a composition error, propagated by standingPart before the task is sent.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
@@ -2001,32 +2002,30 @@ func startReport(issue record.Issue, handoff record.PhaseRow) string {
 	return text
 }
 
-// pullRequestNotes is what a start of issue's phase is told of pr, the pull request of its task,
-// after the line that names it (Standing.pullNotes), "" for none; a resume is told the line alone
-// (resumeText).
-//
-// The retro of an issue whose pull request merged before its retro sends its findings as the
-// retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
-// already, so a requirement it finds unmet goes to the tree's root architect rather than back to
-// a step. A record key that makes no claim token, which only a test writes, names no architect.
-//
-// A merger started in merging at the head a merge forward left (mergedForwardHead) is told that
-// this head is the one it merges once the checks the repository requires pass, with no new review.
-func pullRequestNotes(issue record.Issue, at phase.Phase, pr *record.PullRequest) string {
+// pullRequestNotes is what a start of issue's task at phase at is told of its own pull request
+// after the line that names it (Standing.pullNotes). A resume names the line alone (resumeText).
+// A stacked retro sends findings to the root architect; a topic that cannot be built is returned
+// to standingPart rather than silently omitting those findings.
+func pullRequestNotes(issue record.Issue, at phase.Phase, pr *record.PullRequest) (string, error) {
 	if pr == nil {
-		return ""
+		return "", nil
 	}
 	var text string
 	if at == phase.Retro && record.IssueMerged(pr) {
-		if topic, err := rootArchitectTopic(issue); err == nil {
-			text += findingsClause(topic)
+		text += openMergedFindingsClause
+	}
+	if at == phase.Retro && record.MergedIntoIssueBranch(pr) {
+		topic, err := rootArchitectTopic(issue)
+		if err != nil {
+			return "", err
 		}
+		text += findingsClause(topic)
 	}
 	if at == phase.Merging && mergedForwardHead(*pr) {
-		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.",
-			pr.HeadSHA, pr.MergeForward.Base, pr.HeadSHA)
+		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +
+			record.MergedHeadApproval("head "+pr.HeadSHA)
 	}
-	return text
+	return text, nil
 }
 
 // sentence is s ended as a sentence: s itself where it already ends with a full stop, a question

@@ -839,7 +839,7 @@ empty on every row, so the release before reads each released claim as failed un
 A claim that release fails under `cyber_policy` after the rollback it holds again, and this release
 reads that claim as failed under `provider_error` once it is back, since it reads no `held_for`.
 That release also writes `decided` on each start someone decides, which this release refuses. The
-migration's way back deletes its version row alone (`docs/rollbacks/20261205174728_release_cyber_policy_holds.md`),
+migration's way back, the last paragraph of its header, deletes its version row alone,
 so the roll-forward runs the migration again and takes the key off, and clears `held_for`, again.
 
 **A turn that no prompt of the daemon's ran** — a phase reminder the plugin starts itself, an Envoy
