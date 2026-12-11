@@ -42,8 +42,79 @@ const rateReadingCaller = "rate_reading"
 // before a reset, and whether the reading succeeded or failed: a failed reading there is a
 // before_reset line carrying its error. It runs until ctx ends.
 //
-// log is a JSON logger of its own (main's slog.NewJSONHandler on stderr), not the process's text
-// logger, so that the line is one JSON object a log store reads field by field.
+// The reading logs one INFO github_rate_reading line for each installation listed, as JSON on
+// stderr through log, a logger of its own beside the process's text lines. The fields are program
+// ("dispatch"), process (the host name), project (empty), app_id and app_slug (the App's id and
+// current slug as the installation list names them for each installation, with GET /app read
+// only where the list names neither, and its failure failing no reading), owner, installation_id,
+// installations (how many the list held), permissions (each permission the installation grants
+// the App and its access, as GET /app/installations named them, {} where it named none, on error
+// lines too; a value that is not text is left out) and before_reset, then core_used, core_limit,
+// core_reset, core_own, graphql_used, graphql_limit, graphql_reset, graphql_own and
+// graphql_points_own, and last app_jwt_own, on every line.
+// A reading that fails carries error in place of the counters and graphql_points_own, and still
+// carries app_jwt_own: a refused token mint (which github_rate_limits still holds under the App's
+// scope), a secondary limit that holds the installation, a read GitHub did not answer or answered
+// with no counter, GET /rate_limit refused, or a counter that reset before the own-call snapshot.
+// The error holds at most 1,024 bytes (githubrate.ErrorLimit): a longer one is cut at a whole
+// character and ends with the length it was cut from. An answered nonempty list logs one line
+// per installation. If the list fails, refusedList logs one error line per remembered
+// installation, retaining its owner, permissions and installation count, with before_reset from
+// its known resets. An answered empty list, or a failed list with no remembered installation,
+// logs one error line naming no installation and carrying no permissions.
+//
+// core_own and graphql_own are this process's own calls on that counter since its last reset, by
+// caller kind. Every GitHub client of the process counts on one githubrate.Counter
+// (githubapp.WithRateCounter): the three that call with an installation token, the API's, which
+// the architecture importer, the delivery intakes, the delivery reconcile with its pull-request
+// close step, and the merge window's reconcile and evaluator share, the CI reconcile's, and the
+// merge-group cancel App's (githubapp.NewCancelClient, built only where
+// DISPATCH_MERGE_GROUP_CANCELS names an entry), and the webhook redelivery sweep's. It learns each
+// token a client mints with its installation, and each call counts under the kind its context
+// carries.
+//
+// The kinds are architecture_import, delivery_reconcile and ci_reconcile for those leased passes
+// (the one githubreads.Begin of each pass names its read and tags its calls), architecture_import
+// also for the import a push of a source's branch starts (architecture.Importer.Pushed), ci_verify
+// for the CI verify loop's answers to verify and read requests, merge_window for every call of the
+// merge window's reconcile passes and refreshes and its evaluator's passes (mergewindow.Run), the
+// reads that confirm the conflict worker's token mints among them (mergewindow.GitHubCaller),
+// merge_group_cancel for the merge-group cancel's worker (mergecancel.Worker), webhook_intake for
+// the two delivery intakes, results for the results read (api.server.deriveCIResults) whichever
+// route reads it, proxy for the GitHub proxy (/api/github/rest/*), api for every other route of
+// the API, rate_reading for the reading itself, and other for a call nothing tagged, which no
+// caller of the process makes (TestEveryGitHubCallerCountsUnderItsOwnKind). webhook_redelivery
+// would appear in them only were the sweep to call with an installation token, and it calls with
+// the App's JWT alone, so its calls count in app_jwt_own.
+//
+// The reading prints no line of the cancel App's installation: it lists the primary App's
+// installations alone. The cancel's calls with installation tokens count on the shared counter
+// but appear in no core_own or graphql_own line. Its App-JWT calls appear in app_jwt_own under
+// merge_group_cancel. Its "dispatch: merge group cancel request" lines carry its calls and their
+// rate headers.
+//
+// A call under the App's JWT is in neither own count, since GitHub charges it to no installation:
+// the webhook redelivery sweep's calls, the installation list and lookups, and the token mints.
+// Neither is GitHub's GET /rate_limit endpoint, at the API root or at a GitHub Enterprise Server's
+// /api/v3 root, which costs nothing, nor an answer of 304 Not Modified, which GitHub charges an
+// authenticated request nothing for. A read of a repository named rate_limit is counted like any
+// other.
+// app_jwt_own counts the calls under the App's JWT instead, each answered one since the process
+// started, by caller kind, never reset, since no installation's counter holds them; each line
+// carries the process's count as it stood when that line was written. A token mint counts there
+// under the caller kind its context carries.
+// The used counts are REST requests or GraphQL points, while the own counts are answered calls:
+// a GraphQL query can cost several points, and a refused REST call can cost nothing, so
+// subtracting the own counts does not measure every other holder's use.
+// graphql_points_own is the GraphQL points this process's own queries with the installation's
+// tokens cost since the counter's last reset, by caller kind: each answer costs the rise of its
+// X-RateLimit-Used over the largest used count of the counter the process held in that hour, the
+// first answer of an hour none, and an equal or a lower count none. GitHub's used count covers the
+// whole installation, so a rise can include points another holder spent between two of this
+// process's answers.
+//
+// The calls these counts hold also count in the GitHub series on /metrics under the same caller
+// kinds (api.RegisterGitHubCalls; the package documentation names the series).
 //
 // It runs in every process and takes no lease: the own counts are the process's, the used count
 // is every holder's, and each process's lines name it by its host name. A pass costs each
