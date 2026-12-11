@@ -6,9 +6,13 @@
  * @stack real each row holds a real Dispatch write and the read after it while it reads where
  * the focus is, which a recorded answer cannot hold
  */
+import { type AddressInfo, createServer, type Socket } from "node:net";
+
 import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
 import type { RecordResponse } from "../web/src/api/types";
-import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
+import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/write-storage";
 
 import { plannerSession, setInterests, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
@@ -20,7 +24,9 @@ import {
   createMessage,
   createProject,
   editArtifact,
+  getArtifact,
   getIssueDecisions,
+  listComments,
   markThreadRead,
   mintAgentToken,
   patchIssue,
@@ -56,8 +62,17 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
+import { nodeRow } from "./issue-page-g";
+import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
-import { keptAges } from "./keyed-writes";
+import {
+  keptAges,
+  keptWrites,
+  outage,
+  runClockUntil,
+  tabEntries,
+  watchWrites,
+} from "./keyed-writes";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
@@ -914,10 +929,16 @@ for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
           await read.release();
           await expect.poll(write.count).toBe(1);
           await expect.poll(() => original.evaluate((node) => node.isConnected)).toBe(false);
-          await expect(button(waiting, "Change"), "removal hands focus back to Change").toBeFocused();
+          await expect(
+            button(waiting, "Change"),
+            "removal hands focus back to Change"
+          ).toBeFocused();
           await write.release();
           await expect(composer).toHaveCount(0);
-          await expect(button(waiting, "Change"), "the answer leaves focus on Change").toBeFocused();
+          await expect(
+            button(waiting, "Change"),
+            "the answer leaves focus on Change"
+          ).toBeFocused();
         } finally {
           await read.release();
           await write.release();
@@ -926,6 +947,210 @@ for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
     }
   });
 }
+
+/** A real decision tied to a statement, as the new page's review list requires. */
+async function issuePageChange(page: Page) {
+  const id = "r-store";
+  const issue = await seedIssue(
+    "Issue-page decision records",
+    `Notices are lost today.\n\n:::requirement{#${id}}\nStore each notice.\n:::\n`
+  );
+  const artifact = issue.primary_artifact_id;
+  if (!artifact) throw new Error("Issue-page Change needs a primary artifact");
+  await editArtifact(
+    artifact,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: `## Decisions\n\n:::decision{#d-store shaped="dispatch://${issue.key}/spec#b-${id}"}\n### Store notices in a table\n\nChosen for the simplest storage.\n:::`,
+          op: "insert",
+        },
+      ],
+    },
+    agent
+  );
+  await expect
+    .poll(
+      async () =>
+        ((await getIssueDecisions(issue.key)).entries ?? []).some(
+          (entry) => entry.document?.block_id === "d-store" && entry.waiting_review
+        ),
+      { message: "Issue-page Change: the decision waits for review" }
+    )
+    .toBe(true);
+  await withIssuePage(page.context(), "alice");
+  await openPreset(page, issue.key, "decisions");
+  const row = nodeRow(page, blockNodeId((await getArtifact(artifact)).slug, "d-store"));
+  await expect(row, "the new issue page draws the seeded decision once").toHaveCount(1);
+  await expect(row).toHaveAttribute("data-node-state", "waiting_review");
+  await button(row, "Change").press("Enter");
+  const composer = row.getByRole("form", { name: "Change Store notices in a table" });
+  const words = "Measure the file store first.";
+  await composer.getByRole("textbox").fill(words);
+  return { artifact, composer, issue, row, words };
+}
+
+// SLOW(>=2s): Interrupt a real Change, reload past its resume window, then hold its anchor read and write.
+test("Issue-page Kept Send change keeps focus through removal", async ({ page }) => {
+  await page.clock.install();
+  const { artifact, composer, issue, row, words } = await issuePageChange(page);
+  const path = `/api/v1/issues/${issue.key}/comments`;
+  const posts = watchWrites(page, "POST", path);
+  const network = await outage(page, `**${path}`, "POST");
+  page.on("dialog", (dialog) => void dialog.accept());
+  await button(composer, "Send change").press("Enter");
+  await expect.poll(() => posts.length).toBeGreaterThan(0);
+  await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
+  await expect.poll(() => keptAges(page)).toEqual([{ age: expect.any(Number), status: "late" }]);
+  expect((await keptAges(page))[0]?.age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
+  await page.reload();
+  await expect(row).toHaveCount(1);
+  await expect(row.getByText(ANSWER_LINES.change_not_confirmed, { exact: true })).toBeVisible();
+  const keptSend = button(row, "Send change");
+  await expect(keptSend).toBeVisible();
+  await expect(composer).toHaveCount(0);
+  network.end();
+
+  const read = await holdRequests(page, "GET", new RegExp(`/api/v1/artifacts/${artifact}/text$`));
+  const write = await holdRequests(page, "POST", issueURL(issue.key, "/comments"));
+  const attempts = posts.length;
+  try {
+    const original = await captureControl(keptSend, "Issue-page Kept Send change");
+    await pressHeld(page, keptSend, read, {
+      label: "Issue-page Kept Send change",
+      busy: /Sending/,
+    });
+    expect(write.count(), "the kept Change waits for its anchor read").toBe(0);
+    await read.release();
+    await expect.poll(write.count).toBe(1);
+    await expect.poll(() => original.evaluate((node) => node.isConnected)).toBe(false);
+    await expect(row, "removing the kept Send hands focus to its decision row").toBeFocused();
+    await write.release();
+    await expect.poll(() => keptWrites(page)).toBe(0);
+    await expect
+      .poll(async () => (await listComments(issue.key)).filter((comment) => comment.body === words))
+      .toHaveLength(1);
+    await expect(row).toHaveAttribute("data-node-state", "change_requested");
+    await expect(row, "the answer leaves focus on the same decision").toBeFocused();
+    expect(posts.slice(attempts), "the kept Send makes one new comment request").toEqual([
+      { input: expect.objectContaining({ body: words }), key: expect.any(String) },
+    ]);
+    expect(posts[attempts]?.key, "Send is new, not a replay").not.toBe(posts[0]?.key);
+  } finally {
+    await read.release();
+    await write.release();
+  }
+});
+
+// SLOW(>=2s): A second tab holds a real sign-out while Change queues; reload past the resume window before releasing it.
+test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) => {
+  await page.clock.install();
+  const { composer, issue, row, words } = await issuePageChange(page);
+  const path = `/api/v1/issues/${issue.key}/comments`;
+  const posts = watchWrites(page, "POST", path);
+  const sockets: Socket[] = [];
+  const silent = createServer((socket) => sockets.push(socket));
+  const listening = Promise.withResolvers<void>();
+  silent.listen(0, "127.0.0.1", listening.resolve);
+  await listening.promise;
+  const { port } = silent.address() as AddressInfo;
+  const signingOut = await page.context().newPage();
+  try {
+    signingOut.on("dialog", (dialog) => void dialog.accept());
+    const sent = Promise.withResolvers<void>();
+    await signingOut.route("**/auth/logout", async (route) => {
+      sent.resolve();
+      await route.continue({ url: `http://127.0.0.1:${port}/auth/logout` });
+    });
+    await signingOut.goto("/");
+    // Observe the real channel; the app's listener, installed at load, receives this hold first.
+    const heldForSignOut = page.evaluate(async () => {
+      const held = Promise.withResolvers<void>();
+      const channel = new BroadcastChannel("dispatch-sign-in");
+      channel.addEventListener("message", (event: MessageEvent<unknown>) => {
+        if (
+          typeof event.data === "object" &&
+          event.data !== null &&
+          "signingOut" in event.data &&
+          event.data.signingOut === "alice"
+        ) {
+          channel.close();
+          held.resolve();
+        }
+      });
+      await held.promise;
+    });
+    await button(signingOut, "Sign out").press("Enter");
+    await sent.promise;
+    await heldForSignOut;
+    await page.bringToFront();
+    page.on("dialog", (dialog) => void dialog.accept());
+    await button(composer, "Send change").press("Enter");
+    await expect
+      .poll(() => keptAges(page))
+      .toEqual([{ age: expect.any(Number), status: "queued" }]);
+    const queued = Object.values(await tabEntries(page, "dispatch.write:"))
+      .map((json): KeptWrite => JSON.parse(json))
+      .filter((kept) => kept.presentation !== "quiet");
+    expect(queued, "the real Change is kept without ever sending its request").toEqual([
+      expect.objectContaining({
+        key: expect.any(String),
+        request: expect.objectContaining({ body: expect.objectContaining({ body: words }), path }),
+        sent: false,
+        state: { status: "queued" },
+      }),
+    ]);
+    expect(posts, "another tab's sign-out holds the Change before its first POST").toEqual([]);
+    await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
+    await expect
+      .poll(() => keptAges(page))
+      .toEqual([{ age: expect.any(Number), status: "queued" }]);
+    expect((await keptAges(page))[0]?.age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
+    await page.reload();
+    await expect(row).toHaveCount(1);
+    await expect(row.getByText(ANSWER_LINES.change_interrupted, { exact: true })).toBeVisible();
+    const keptRetry = button(row, "Retry");
+    await expect(keptRetry).toBeVisible();
+    await expect(composer).toHaveCount(0);
+    expect(posts, "the reload does not send the old queued Change on its own").toEqual([]);
+
+    const write = await holdRequests(page, "POST", issueURL(issue.key, "/comments"));
+    try {
+      // Closing a route-paused logout would send it to Dispatch. This one went to the silent
+      // socket instead, as in keyed-writes.e2e.ts, so closing its tab cannot sign alice out.
+      await signingOut.close();
+      await page.bringToFront();
+      const original = await captureControl(keptRetry, "Issue-page Kept Retry");
+      await original.focus();
+      await page.keyboard.press("Enter");
+      await afterPress(page);
+      await expect.poll(() => original.evaluate((node) => node.isConnected)).toBe(false);
+      await expect(row, "Retry's press-time removal hands focus to its decision row").toBeFocused();
+      await runClockUntil(page, expect.poll(write.count).toBe(1), 1_000);
+      await expect(row, "the decision row keeps focus while Retry's request is out").toBeFocused();
+      expect(posts, "Retry sends the kept request once, under its original key").toEqual([
+        { input: expect.objectContaining({ body: words }), key: queued[0]?.key },
+      ]);
+      await write.release();
+      await expect.poll(() => keptWrites(page)).toBe(0);
+      await expect
+        .poll(async () =>
+          (await listComments(issue.key)).filter((comment) => comment.body === words)
+        )
+        .toHaveLength(1);
+      await expect(row).toHaveAttribute("data-node-state", "change_requested");
+      await expect(row, "the confirmed Retry leaves focus on its decision row").toBeFocused();
+      expect(posts, "the never-sent Change is not posted twice").toHaveLength(1);
+    } finally {
+      await write.release();
+    }
+  } finally {
+    await signingOut.close();
+    for (const socket of sockets) socket.destroy();
+    silent.close();
+  }
+});
 
 // SLOW(>=2s): Seed enough dismissed threads to make a second page.
 test("Dismissed Show more keeps keyboard focus while loading the next page", async ({ page }) => {
@@ -940,18 +1165,71 @@ test("Dismissed Show more keeps keyboard focus while loading the next page", asy
   await sql(
     `UPDATE user_threads SET dismissed_at = now() WHERE issue_key = ${sqlLiteral(issue.key)}`
   );
-  await page.goto("/?show=dismissed");
-  const more = page.locator('[data-inbox-show-more="dismissed"]');
-  await expect(more, "Dismissed Show more: the first page can load more").toHaveText(
-    `Show ${INBOX_DISMISSED_PAGE} more`
-  );
-  await checkPress(
-    more,
-    "Dismissed Show more",
-    /Loading/,
-    "GET",
-    /\/api\/v1\/me\/replies\?.*cursor=/
-  );
+  // The window reads the next page itself once it draws its last row (`onNearEnd`), so a read
+  // that starts before the press must fail this row rather than stand in for the press. The page
+  // notes each key and click on Show more, and every cursor read is held from the first load.
+  await page.addInitScript(() => {
+    const note = (kind: string, event: Event) => {
+      const target = event.target;
+      if (!(target instanceof Element) || !target.closest('[data-inbox-show-more="dismissed"]')) {
+        return;
+      }
+      if (event instanceof KeyboardEvent && event.key !== "Enter") return;
+      const marks = document.documentElement.dataset;
+      marks.showMorePresses = `${marks.showMorePresses ?? ""}${kind}:${event.isTrusted} `;
+    };
+    document.addEventListener("keydown", (event) => note("keydown", event), true);
+    document.addEventListener("click", (event) => note("click", event), true);
+  });
+  const label = "Dismissed Show more";
+  const pressesNow = () =>
+    page.evaluate(() => (document.documentElement.dataset.showMorePresses ?? "").trim());
+  const gate = Promise.withResolvers<void>();
+  const reads: string[] = [];
+  const holdRead = async (route: Route) => {
+    const request = route.request();
+    if (request.method() === "GET" && new URL(request.url()).searchParams.has("cursor")) {
+      reads.push(await pressesNow());
+      await gate.promise;
+    }
+    await route.fallback();
+  };
+  await page.route(/\/api\/v1\/me\/replies(?:\?|$)/, holdRead);
+  try {
+    await page.goto("/?show=dismissed");
+    const more = page.locator('[data-inbox-show-more="dismissed"]');
+    await expect(more, `${label}: the first page can load more`).toHaveText(
+      `Show ${INBOX_DISMISSED_PAGE} more`
+    );
+    const control = await captureControl(more, label);
+    // A focus that scrolls the button into view draws the last row, and that starts the read.
+    await control.evaluate((node) => {
+      if (!(node instanceof HTMLElement)) throw new Error("Show more is not an HTML control");
+      node.focus({ preventScroll: true });
+    });
+    await afterPress(page);
+    expect(reads, `${label}: no next-page read starts before the press`).toEqual([]);
+    expect(await pressesNow(), `${label}: no key or click before the press`).toBe("");
+    await expect(more, `${label}: focus before the press`).toBeFocused();
+    await expect(more, `${label}: enabled before the press`).toBeEnabled();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => reads.length, { message: `${label}: the press sends one read` })
+      .toBe(1);
+    expect(reads[0], `${label}: the read follows the button's own key and click`).toBe(
+      "keydown:true click:true"
+    );
+    await afterPress(page);
+    await expectRetainedFocus(control, `${label} while its read runs`);
+    await expectHeld(control, label, /Loading/);
+    await page.keyboard.press("Enter");
+    await afterPress(page);
+    expect.soft(reads.length, `${label}: second press must not send another read`).toBe(1);
+    await expectRetainedFocus(control, `${label} after its second press`);
+  } finally {
+    gate.resolve();
+    await page.unroute(/\/api\/v1\/me\/replies(?:\?|$)/, holdRead);
+  }
 });
 
 // SLOW(>=2s): The references query must reach its error state before it offers Retry.
