@@ -847,13 +847,13 @@ test("Every view marks its control row and its rows with their list parts @phone
  * the row (`InboxDrawer`, `pane={false}`), all under one keyed list. A reader picks Ship in OWN's
  * card and types an answer, and while the answer box has the focus another person moves OWN to
  * P0. The row stays in P1 under the reader's hand, with its draft, its pick and the focus. Once
- * the pointer and the focus have both left it, it joins P0 and keeps the draft and the pick: the
- * pick is the card's own state (`useAskAnswerForm`), which a remount would clear while the shared
- * draft (`useAnswerDraft`) brought the words back. No scroll position is promised after the
- * release.
+ * the pointer and the focus have both left it, it joins P0 and keeps the original answer field,
+ * the draft and the pick. Draft text and option picks survive remounts through the shared answer
+ * store, so this row also checks the original field's continued connection. No scroll position
+ * is promised after release.
  */
 // SLOW(>=2s): seeds two claimed issues with asks and threads, then waits on a live priority change.
-test("Inbox drawer holds an editing card and preserves its local option after release @phone", async ({
+test("Inbox drawer holds an editing card and keeps its answer field mounted after release @phone", async ({
   browser,
 }) => {
   const seeded = await seedMatrix();
@@ -874,6 +874,11 @@ test("Inbox drawer holds an editing card and preserves its local option after re
     await answer.click();
     await answer.fill("Ship after the audit");
     await expect(answer).toBeFocused();
+    // Retain the settled field's original node to detect a remounted card.
+    const originalAnswer = await answer.elementHandle();
+    if (originalAnswer === null) {
+      throw new Error("the editing card has no answer field");
+    }
 
     await patchIssue(seeded.issues.own.key, { priority: 0 }, { login: "bob" });
     // The live update has reached the card: its priority control says P0.
@@ -884,11 +889,13 @@ test("Inbox drawer holds an editing card and preserves its local option after re
     await expect(answer).toHaveValue("Ship after the audit");
     await expect(ship).toBeChecked();
     await expect(answer).toBeFocused();
+    expect(await originalAnswer.evaluate((node) => node.isConnected)).toBe(true);
 
     // The pointer leaves the row, then the focus does, onto the drawer's own Close.
     await page.mouse.move(0, 0);
     await inbox.getByRole("button", { exact: true, name: "Close" }).focus();
     await expect(row).toHaveAttribute("data-inbox-group", "P0");
+    expect(await originalAnswer.evaluate((node) => node.isConnected)).toBe(true);
     await expect(answer).toHaveValue("Ship after the audit");
     await expect(ship).toBeChecked();
   } finally {
