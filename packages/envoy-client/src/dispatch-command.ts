@@ -959,6 +959,9 @@ export function commandHelp(tool: string): string {
     "",
     surface.spec.description,
     "",
+    ...(tool === "dispatch_config"
+      ? ["list prints each setting and scope; without --project, project values are omitted.", ""]
+      : []),
     tool === "dispatch_config" ? "Arguments and flags:" : "Flags:",
     ...commandFlagTable(tool).flatMap((row) =>
       row.text === ""

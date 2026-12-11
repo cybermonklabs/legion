@@ -157,6 +157,10 @@ supplies it. A time-cut token cannot read the present-only directory.
 | Architecture | `dispatch architecture-source --action add --project <KEY> --repo <owner/name> --branch <branch>` adds a source repository to a project, or moves it to that branch; `--action list` prints each source with its last imported commit, its component count and its last error, and `--action remove --repo <owner/name>` removes one with the components it projected. `dispatch architecture-sync` imports a project's architecture model now, from every source repository with a line for each, or from one with `--repo <owner/name>`. |
 | Settings | `dispatch config list --project <KEY>` reads the deployment and project settings. |
 
+`dispatch config list` prints each setting with its scope.
+Without `--project`, project settings have no value; add `--project <KEY>` to read them.
+A refused read remains in the list as a row with its error.
+
 `dispatch config get <setting> --project <KEY>` reads one project setting.
 `dispatch config set legion-daemon https://daemon.internal.example --project CORE` sets a daemon address, and `dispatch config unset legion-daemon --project CORE` removes it.
 For architecture and spec sources, use `architecture-sources/<owner>/<repo>` or `spec-sources/<owner>/<repo>` as the setting and the branch as the value.

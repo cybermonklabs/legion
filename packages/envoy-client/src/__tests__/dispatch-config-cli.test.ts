@@ -247,6 +247,55 @@ describe("dispatch config through the CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  test("list without a project names every setting and scopes unavailable project values", async () => {
+    const result = await run("config", "list");
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      { setting: "legion-daemon", scope: "project" },
+      { setting: "default-repository", scope: "project" },
+      { setting: "default-assignee", scope: "project" },
+      { setting: "gated-steps", scope: "project" },
+      { setting: "proven-sessions", scope: "project" },
+      { setting: "architecture-sources", scope: "project" },
+      { setting: "spec-sources", scope: "project" },
+      { setting: "delivery-rank-order", scope: "project" },
+      { setting: "new-issue", scope: "deployment", value: null },
+      { setting: "delivery", scope: "deployment", value: null },
+    ]);
+    expect(result.stderr).toContain("--project KEY");
+    expect(requests.map(({ method, path }) => ({ method, path }))).toEqual([
+      { method: "GET", path: "/api/v1/settings/new-issue" },
+      { method: "GET", path: "/api/v1/settings/delivery" },
+    ]);
+  });
+
+  test("list with a project returns a scoped row for each value and refusal", async () => {
+    current = "https://daemon.internal.example";
+    const result = await run("config", "list", "--project", "CORE");
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      {
+        setting: "legion-daemon",
+        scope: "project",
+        value: { project: "CORE", state_url: "https://daemon.internal.example" },
+      },
+      { setting: "default-repository", scope: "project", value: null },
+      {
+        setting: "default-assignee",
+        scope: "project",
+        error: expect.stringContaining("OAUTH_SCOPE_REQUIRED"),
+      },
+      { setting: "gated-steps", scope: "project", value: [] },
+      { setting: "proven-sessions", scope: "project", value: false },
+      { setting: "architecture-sources", scope: "project", value: [] },
+      { setting: "spec-sources", scope: "project", value: [] },
+      { setting: "delivery-rank-order", scope: "project", value: "priority_first" },
+      { setting: "new-issue", scope: "deployment", value: null },
+      { setting: "delivery", scope: "deployment", value: null },
+    ]);
+    expect(requests.filter((request) => request.path === "/api/v1/projects")).toHaveLength(1);
+  });
+
   test("lists readable settings even when another setting is refused", async () => {
     current = "https://daemon.internal.example";
     const result = await run("config", "list", "--project", "CORE");
@@ -262,6 +311,32 @@ describe("dispatch config through the CLI", () => {
     expect(result.code).toBe(1);
     expect(result.stdout + result.stderr).toContain("UNAUTHORIZED");
   });
+
+  test.each([{ args: [] }, { args: ["--project", "CORE"] }])(
+    "refused reads remain scoped rows: %j",
+    async ({ args }) => {
+      rejectReads = true;
+      const result = await run("config", "list", ...args);
+      expect(result.code).toBe(1);
+      const rows = JSON.parse(result.stdout) as {
+        setting: string;
+        scope: string;
+        error?: string;
+        value?: unknown;
+      }[];
+      expect(rows).toHaveLength(10);
+      for (const row of rows) {
+        expect(["project", "deployment"]).toContain(row.scope);
+        if (row.scope === "deployment" || args.length > 0) {
+          expect(row.error).toContain("UNAUTHORIZED");
+          expect(row).not.toHaveProperty("value");
+        } else {
+          expect(row).not.toHaveProperty("value");
+          expect(row).not.toHaveProperty("error");
+        }
+      }
+    }
+  );
   test("reads settings Dispatch does not let callers change", async () => {
     const newIssue = await run("config", "get", "new-issue");
     expect(newIssue.code).toBe(0);

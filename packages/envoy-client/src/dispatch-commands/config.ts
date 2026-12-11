@@ -10,6 +10,7 @@ import {
 import { refusalWithCode } from "./failures";
 
 type Setting = (typeof DISPATCH_SETTINGS)[keyof typeof DISPATCH_SETTINGS];
+type SettingListRow = { setting: string; scope: Setting["scope"]; value?: unknown; error?: string };
 
 function route(path: string, project: string | undefined, repo?: string): string {
   let result = `/api/v1${path}`.replace("{key}", encodeURIComponent(project ?? ""));
@@ -60,10 +61,7 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     if (action === "list") {
       if (name !== undefined || value !== undefined)
         throw new Error("list takes no setting or value.");
-      const entries = Object.entries(DISPATCH_SETTINGS).filter(
-        ([, setting]) => setting.scope === "deployment" || project !== undefined
-      );
-      const result: Record<string, unknown> = {};
+      const rows: SettingListRow[] = [];
       const reads = new Map<string, Promise<RouteAnswer>>();
       const readRoute = (path: string): Promise<RouteAnswer> => {
         let answer = reads.get(path);
@@ -74,16 +72,31 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
         return answer;
       };
       let read = 0;
-      for (const [key, setting] of entries) {
+      for (const [key, setting] of Object.entries(DISPATCH_SETTINGS)) {
+        const row: SettingListRow = {
+          setting: key,
+          scope: setting.scope,
+        };
+        if (setting.scope === "project" && project === undefined) {
+          rows.push(row);
+          continue;
+        }
         try {
-          result[key] = await readSetting(context, setting, project, readRoute);
+          row.value = await readSetting(context, setting, project, readRoute);
           read++;
         } catch (error) {
           const refusal = refusalWithCode(error);
-          result[key] = { error: refusal instanceof Error ? refusal.message : String(refusal) };
+          row.error = refusal instanceof Error ? refusal.message : String(refusal);
         }
+        rows.push(row);
       }
-      return { text: JSON.stringify(result, null, 2), details: result, refused: read === 0 };
+      return {
+        text: JSON.stringify(rows, null, 2),
+        details: { settings: rows },
+        warnings:
+          project === undefined ? ["Use --project KEY to read project settings."] : undefined,
+        refused: read === 0,
+      };
     }
     if (!name) throw new Error(`${action} requires a setting.`);
     const [settingName = "", ...sourceParts] = name.split("/");

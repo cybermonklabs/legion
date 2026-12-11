@@ -4,6 +4,8 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
+type ListRow = { setting: string; scope: string; value?: unknown; error?: string };
+
 const entry = resolve(import.meta.dir, "../../bin/dispatch.ts");
 const makeDirectory = temporaryDirectories("dispatch-config-shapes");
 const actor = "settings-session";
@@ -166,12 +168,32 @@ describe("config setting shapes through the CLI", () => {
     requests = [];
     const list = await run("list", "--project", "CORE");
     expect(list.code).toBe(0);
-    const values = JSON.parse(list.stdout);
-    expect(values["default-repository"]).toBe("acme/correct");
-    expect(values["gated-steps"]).toEqual(["spec"]);
-    expect(values["proven-sessions"]).toBe(true);
-    expect(values["delivery-rank-order"]).toBe("board_rank_alone");
-    expect(values["default-assignee"]).toBe("correct@example.com");
+    const values = new Map((JSON.parse(list.stdout) as ListRow[]).map((row) => [row.setting, row]));
+    expect(values.get("default-repository")).toEqual({
+      setting: "default-repository",
+      scope: "project",
+      value: "acme/correct",
+    });
+    expect(values.get("gated-steps")).toEqual({
+      setting: "gated-steps",
+      scope: "project",
+      value: ["spec"],
+    });
+    expect(values.get("proven-sessions")).toEqual({
+      setting: "proven-sessions",
+      scope: "project",
+      value: true,
+    });
+    expect(values.get("delivery-rank-order")).toEqual({
+      setting: "delivery-rank-order",
+      scope: "project",
+      value: "board_rank_alone",
+    });
+    expect(values.get("default-assignee")).toEqual({
+      setting: "default-assignee",
+      scope: "project",
+      value: "correct@example.com",
+    });
     expect(requests.filter((request) => request.path === "/api/v1/projects")).toHaveLength(1);
 
     const missing = await run("get", "default-repository", "--project", "ABSENT");
@@ -180,7 +202,9 @@ describe("config setting shapes through the CLI", () => {
     expect(missing.stdout + missing.stderr).not.toContain("other/wrong");
     const missingList = await run("list", "--project", "ABSENT");
     expect(missingList.code).toBe(0);
-    const absentValues = JSON.parse(missingList.stdout);
+    const absentValues = new Map(
+      (JSON.parse(missingList.stdout) as ListRow[]).map((row) => [row.setting, row])
+    );
     for (const setting of [
       "default-repository",
       "gated-steps",
@@ -188,7 +212,11 @@ describe("config setting shapes through the CLI", () => {
       "delivery-rank-order",
       "default-assignee",
     ]) {
-      expect(absentValues[setting].error).toContain("not found");
+      expect(absentValues.get(setting)).toEqual({
+        setting,
+        scope: "project",
+        error: expect.stringContaining("not found"),
+      });
     }
     expect(missingList.stdout).not.toContain("other/wrong");
     expect(missingList.stdout).not.toContain("wrong@example.com");
