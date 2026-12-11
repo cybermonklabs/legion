@@ -4669,6 +4669,131 @@
       "strict": "f70a1263c07ffcf8cbde5dde5d8a2e9ada95a2dce0fd7e608b494a62775b6646",
       "readOnly": "f70a1263c07ffcf8cbde5dde5d8a2e9ada95a2dce0fd7e608b494a62775b6646",
       "live": "f70a1263c07ffcf8cbde5dde5d8a2e9ada95a2dce0fd7e608b494a62775b6646"
+    },
+    {
+      "case": "R3: a callout left unclosed directly in the document, holding a paragraph",
+      "markdown": ":::callout{#u kind=\"note\" title=\"T\"}\nb\n",
+      "refusal": "typed block \"callout\" is unclosed at document level",
+      "readOnly": "e80108b251f262b1a215f0cee0d24088d5532ee4c75eb9ef8f5730ce7565a3cc",
+      "live": "e80108b251f262b1a215f0cee0d24088d5532ee4c75eb9ef8f5730ce7565a3cc"
+    },
+    {
+      "case": "R3 control: the same callout closed, directly in the document, holding a paragraph",
+      "markdown": ":::callout{#u kind=\"note\" title=\"T\"}\nb\n:::\n",
+      "refusal": null,
+      "go": "b2c5cec52d9c0fb44c3acc1e22218ad9bd96ec8dd7f3a44ca1b0f4580c2214f1",
+      "strict": "e80108b251f262b1a215f0cee0d24088d5532ee4c75eb9ef8f5730ce7565a3cc",
+      "readOnly": "e80108b251f262b1a215f0cee0d24088d5532ee4c75eb9ef8f5730ce7565a3cc",
+      "live": "e80108b251f262b1a215f0cee0d24088d5532ee4c75eb9ef8f5730ce7565a3cc"
+    },
+    {
+      "case": "R3: a callout left unclosed directly in the document, holding 1 closed typed block",
+      "markdown": ":::::callout{#u kind=\"note\" title=\"T\"}\n::::callout{#n1 kind=\"note\" title=\"T\"}\nb\n::::\n",
+      "refusal": "typed block \"callout\" is unclosed at document level",
+      "readOnly": "6daa402c96c6eaf8a194a2ed2d2a783d73e27b6a6a042fc4f912b74e928dbad0",
+      "live": "6daa402c96c6eaf8a194a2ed2d2a783d73e27b6a6a042fc4f912b74e928dbad0"
+    },
+    {
+      "case": "R3 control: the same callout closed, directly in the document, holding 1 closed typed block",
+      "markdown": ":::::callout{#u kind=\"note\" title=\"T\"}\n::::callout{#n1 kind=\"note\" title=\"T\"}\nb\n::::\n:::::\n",
+      "refusal": null,
+      "go": "2dbbbf475cd29592254b64d3fd3096b2892ec0a50934fbe1538078acf985c875",
+      "strict": "6daa402c96c6eaf8a194a2ed2d2a783d73e27b6a6a042fc4f912b74e928dbad0",
+      "readOnly": "6daa402c96c6eaf8a194a2ed2d2a783d73e27b6a6a042fc4f912b74e928dbad0",
+      "live": "6daa402c96c6eaf8a194a2ed2d2a783d73e27b6a6a042fc4f912b74e928dbad0"
+    },
+    {
+      "case": "R3: a callout left unclosed directly in the document, holding 31 closed typed blocks",
+      "markdown": ":::::::::::::::::::::::::::::::::::callout{#u kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::::::callout{#n1 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::::::callout{#n2 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::::callout{#n3 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::::callout{#n4 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::callout{#n5 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::callout{#n6 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::callout{#n7 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::callout{#n8 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::callout{#n9 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::callout{#n10 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::callout{#n11 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::callout{#n12 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::callout{#n13 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::callout{#n14 kind=\"note\" title=\"T\"}\n::::::::::::::::::::callout{#n15 kind=\"note\" title=\"T\"}\n:::::::::::::::::::callout{#n16 kind=\"note\" title=\"T\"}\n::::::::::::::::::callout{#n17 kind=\"note\" title=\"T\"}\n:::::::::::::::::callout{#n18 kind=\"note\" title=\"T\"}\n::::::::::::::::callout{#n19 kind=\"note\" title=\"T\"}\n:::::::::::::::callout{#n20 kind=\"note\" title=\"T\"}\n::::::::::::::callout{#n21 kind=\"note\" title=\"T\"}\n:::::::::::::callout{#n22 kind=\"note\" title=\"T\"}\n::::::::::::callout{#n23 kind=\"note\" title=\"T\"}\n:::::::::::callout{#n24 kind=\"note\" title=\"T\"}\n::::::::::callout{#n25 kind=\"note\" title=\"T\"}\n:::::::::callout{#n26 kind=\"note\" title=\"T\"}\n::::::::callout{#n27 kind=\"note\" title=\"T\"}\n:::::::callout{#n28 kind=\"note\" title=\"T\"}\n::::::callout{#n29 kind=\"note\" title=\"T\"}\n:::::callout{#n30 kind=\"note\" title=\"T\"}\n::::callout{#n31 kind=\"note\" title=\"T\"}\nb\n::::\n:::::\n::::::\n:::::::\n::::::::\n:::::::::\n::::::::::\n:::::::::::\n::::::::::::\n:::::::::::::\n::::::::::::::\n:::::::::::::::\n::::::::::::::::\n:::::::::::::::::\n::::::::::::::::::\n:::::::::::::::::::\n::::::::::::::::::::\n:::::::::::::::::::::\n::::::::::::::::::::::\n:::::::::::::::::::::::\n::::::::::::::::::::::::\n:::::::::::::::::::::::::\n::::::::::::::::::::::::::\n:::::::::::::::::::::::::::\n::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::::::\n",
+      "refusal": "typed block \"callout\" is unclosed at document level",
+      "readOnly": "ad2d0efc6a47720c248363f3f16a1777f7eb5859a687234669a58276d06ff6a0",
+      "live": "ad2d0efc6a47720c248363f3f16a1777f7eb5859a687234669a58276d06ff6a0"
+    },
+    {
+      "case": "R3 control: the same callout closed, directly in the document, holding 31 closed typed blocks",
+      "markdown": ":::::::::::::::::::::::::::::::::::callout{#u kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::::::callout{#n1 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::::::callout{#n2 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::::callout{#n3 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::::callout{#n4 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::callout{#n5 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::callout{#n6 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::callout{#n7 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::callout{#n8 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::callout{#n9 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::callout{#n10 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::callout{#n11 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::callout{#n12 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::callout{#n13 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::callout{#n14 kind=\"note\" title=\"T\"}\n::::::::::::::::::::callout{#n15 kind=\"note\" title=\"T\"}\n:::::::::::::::::::callout{#n16 kind=\"note\" title=\"T\"}\n::::::::::::::::::callout{#n17 kind=\"note\" title=\"T\"}\n:::::::::::::::::callout{#n18 kind=\"note\" title=\"T\"}\n::::::::::::::::callout{#n19 kind=\"note\" title=\"T\"}\n:::::::::::::::callout{#n20 kind=\"note\" title=\"T\"}\n::::::::::::::callout{#n21 kind=\"note\" title=\"T\"}\n:::::::::::::callout{#n22 kind=\"note\" title=\"T\"}\n::::::::::::callout{#n23 kind=\"note\" title=\"T\"}\n:::::::::::callout{#n24 kind=\"note\" title=\"T\"}\n::::::::::callout{#n25 kind=\"note\" title=\"T\"}\n:::::::::callout{#n26 kind=\"note\" title=\"T\"}\n::::::::callout{#n27 kind=\"note\" title=\"T\"}\n:::::::callout{#n28 kind=\"note\" title=\"T\"}\n::::::callout{#n29 kind=\"note\" title=\"T\"}\n:::::callout{#n30 kind=\"note\" title=\"T\"}\n::::callout{#n31 kind=\"note\" title=\"T\"}\nb\n::::\n:::::\n::::::\n:::::::\n::::::::\n:::::::::\n::::::::::\n:::::::::::\n::::::::::::\n:::::::::::::\n::::::::::::::\n:::::::::::::::\n::::::::::::::::\n:::::::::::::::::\n::::::::::::::::::\n:::::::::::::::::::\n::::::::::::::::::::\n:::::::::::::::::::::\n::::::::::::::::::::::\n:::::::::::::::::::::::\n::::::::::::::::::::::::\n:::::::::::::::::::::::::\n::::::::::::::::::::::::::\n:::::::::::::::::::::::::::\n::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::::::\n",
+      "refusal": null,
+      "go": "d8d63acd95ddc86932d423fb72b037782e8d7c6dedcf8bf31a61a00e5b13f3d9",
+      "strict": "ad2d0efc6a47720c248363f3f16a1777f7eb5859a687234669a58276d06ff6a0",
+      "readOnly": "ad2d0efc6a47720c248363f3f16a1777f7eb5859a687234669a58276d06ff6a0",
+      "live": "ad2d0efc6a47720c248363f3f16a1777f7eb5859a687234669a58276d06ff6a0"
+    },
+    {
+      "case": "R3: a callout left unclosed directly in the document, holding a typed block that is also unclosed",
+      "markdown": ":::::callout{#u kind=\"note\" title=\"T\"}\n:::callout{#v kind=\"note\" title=\"T\"}\nb\n",
+      "refusal": "typed block \"callout\" is unclosed at document level",
+      "readOnly": "6daa402c96c6eaf8a194a2ed2d2a783d73e27b6a6a042fc4f912b74e928dbad0",
+      "live": "6daa402c96c6eaf8a194a2ed2d2a783d73e27b6a6a042fc4f912b74e928dbad0"
+    },
+    {
+      "case": "R3 control: the same callout closed, directly in the document, holding a typed block that is also closed",
+      "markdown": ":::::callout{#u kind=\"note\" title=\"T\"}\n:::callout{#v kind=\"note\" title=\"T\"}\nb\n:::\n:::::\n",
+      "refusal": null,
+      "go": "2dbbbf475cd29592254b64d3fd3096b2892ec0a50934fbe1538078acf985c875",
+      "strict": "6daa402c96c6eaf8a194a2ed2d2a783d73e27b6a6a042fc4f912b74e928dbad0",
+      "readOnly": "6daa402c96c6eaf8a194a2ed2d2a783d73e27b6a6a042fc4f912b74e928dbad0",
+      "live": "6daa402c96c6eaf8a194a2ed2d2a783d73e27b6a6a042fc4f912b74e928dbad0"
+    },
+    {
+      "case": "R3: a callout left unclosed directly in the document, holding a footnote definition whose direct child is a fenced code block",
+      "markdown": ":::callout{#u kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    ```\n    b\n    ```\n",
+      "refusal": "typed block \"callout\" is unclosed at document level",
+      "readOnly": "18b6072faa91f14527a568297edebb8d17cc095263cebeae278ecc2a9ca8b7f1",
+      "live": "18b6072faa91f14527a568297edebb8d17cc095263cebeae278ecc2a9ca8b7f1"
+    },
+    {
+      "case": "R3: a callout left unclosed directly in the document, holding a leaf directive line ::leaf",
+      "markdown": ":::callout{#u kind=\"note\" title=\"T\"}\n::leaf\n",
+      "refusal": "typed block \"callout\" is unclosed at document level",
+      "readOnly": "1d3a5a24ccaba2cc08032f3b34937e0c3c01319e584a0399ad045c1f9c145281",
+      "live": "1d3a5a24ccaba2cc08032f3b34937e0c3c01319e584a0399ad045c1f9c145281"
+    },
+    {
+      "case": "R3 control: the same callout closed, directly in the document, holding a leaf directive line ::leaf",
+      "markdown": ":::callout{#u kind=\"note\" title=\"T\"}\n::leaf\n:::\n",
+      "refusal": "leaf directives (::name) are not supported",
+      "readOnly": "1d3a5a24ccaba2cc08032f3b34937e0c3c01319e584a0399ad045c1f9c145281",
+      "live": "1d3a5a24ccaba2cc08032f3b34937e0c3c01319e584a0399ad045c1f9c145281"
+    },
+    {
+      "case": "R3 control: a callout left unclosed inside a list item",
+      "markdown": "- :::callout{#u kind=\"note\" title=\"T\"}\n  b\n",
+      "refusal": null,
+      "go": "e8bd087889e6e7e71c75005a30ad22c25116763a8d2773f9cddbea7ea2dbff1b",
+      "strict": "3769fe40d1171808faf5929ca84ea8b7e66b5c3adfeee92dbb15491c1cab0111",
+      "readOnly": "3769fe40d1171808faf5929ca84ea8b7e66b5c3adfeee92dbb15491c1cab0111",
+      "live": "3769fe40d1171808faf5929ca84ea8b7e66b5c3adfeee92dbb15491c1cab0111"
+    },
+    {
+      "case": "R3 control: a callout left unclosed inside a quote",
+      "markdown": "> :::callout{#u kind=\"note\" title=\"T\"}\n> b\n",
+      "refusal": null,
+      "go": "ecff1a2b69d5ce4f18185a01a741abf865220ec832f172dd6829cc5d1d792240",
+      "strict": "abc9d4a1912ebd45bd3d50fe7357de9f708258e443def91b34887e453daae7bb",
+      "readOnly": "abc9d4a1912ebd45bd3d50fe7357de9f708258e443def91b34887e453daae7bb",
+      "live": "abc9d4a1912ebd45bd3d50fe7357de9f708258e443def91b34887e453daae7bb"
+    },
+    {
+      "case": "R3 control: a leaf directive line ::leaf before a callout left unclosed directly in the document",
+      "markdown": "::leaf\n\n:::callout{#u kind=\"note\" title=\"T\"}\nb\n",
+      "refusal": "leaf directives (::name) are not supported",
+      "readOnly": "c7e51c7e3bcdc5e37659b5c7ea5bddc06023caeaf9072588a3622a454190a804",
+      "live": "c7e51c7e3bcdc5e37659b5c7ea5bddc06023caeaf9072588a3622a454190a804"
+    },
+    {
+      "case": "Mixed control: a typed opening with nothing after it, of a typed block holding a footnote definition holding a bullet list, inside 1 typed block",
+      "markdown": "::::callout{#n1 kind=\"note\" title=\"T\"}\n:::callout{#extra kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n::::\n",
+      "refusal": "a footnote definition inside a typed block holding a block other than a paragraph: the browser editor reads a list there with other spacing, and the definition's other blocks are refused with it until they are shown to read alike",
+      "readOnly": "1dc07f224f8acd78b448b767e3899e7def0aea1b8e9af653c35a721da0dd0723",
+      "live": "1dc07f224f8acd78b448b767e3899e7def0aea1b8e9af653c35a721da0dd0723"
+    },
+    {
+      "case": "Mixed: a typed opening then two spaces, of a typed block holding a footnote definition holding a bullet list, inside 1 typed block",
+      "markdown": "::::callout{#n1 kind=\"note\" title=\"T\"}\n:::callout{#extra kind=\"note\" title=\"T\"}  \nx[^n]\n\n[^n]: a\n    - b\n:::\n::::\n",
+      "sameAs": "Mixed control: a typed opening with nothing after it, of a typed block holding a footnote definition holding a bullet list, inside 1 typed block",
+      "refusal": "a footnote definition inside a typed block holding a block other than a paragraph: the browser editor reads a list there with other spacing, and the definition's other blocks are refused with it until they are shown to read alike",
+      "readOnly": "1dc07f224f8acd78b448b767e3899e7def0aea1b8e9af653c35a721da0dd0723",
+      "live": "1dc07f224f8acd78b448b767e3899e7def0aea1b8e9af653c35a721da0dd0723"
     }
   ]
 }

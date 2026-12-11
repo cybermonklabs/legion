@@ -49,8 +49,8 @@ import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
 import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
 import { remarkLiveTypedBlocks, remarkReadOnlyDirectives } from "./read-only-directives.js";
+import { refuseTypedFootnoteDefinitions, unclosedTypedBlock } from "./strict-typed-refusals.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
-import { refuseTypedFootnoteDefinitions } from "./typed-footnote-definitions.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
 
 /**
@@ -73,10 +73,11 @@ type SoftBreakPolicy = SoftBreaks | "inline";
 /**
  * How a container directive is read against the block schema.
  * - `'strict'`, the headless engine's default with a block schema: a directive the schema refuses
- *   throws, as do the paragraph-line refusals and the refusal of a footnote definition inside a
- *   typed block that the document service refuses (./typed-footnote-definitions.ts), and a typed
- *   block whose content breaks its content rule is drawn as its literal lines
- *   (`remarkTypedBlocks`, `refuseTypedFootnoteDefinitions`, then `remarkUnfitTypedBlocks`).
+ *   throws, as do the paragraph-line refusals and the refusals of a typed block left unclosed
+ *   directly in the document and of a footnote definition inside a typed block that the document
+ *   service gives (./strict-typed-refusals.ts), and a typed block whose content breaks its content
+ *   rule is drawn as its literal lines (`remarkTypedBlocks`, `refuseTypedFootnoteDefinitions`,
+ *   then `remarkUnfitTypedBlocks`).
  * - `'readOnly'`, the headless engine's read-only parse: a refused directive is drawn as its
  *   lines, and a typed block kept typed loses its `server` attributes
  *   (`remarkReadOnlyDirectives`); without a `blockSchema`, every directive is drawn as its lines.
@@ -195,6 +196,16 @@ function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
       const refuse = remarkTypedBlocks(options.blockSchema);
       const drawUnfit = remarkUnfitTypedBlocks(options.getSchema());
       return (tree: MdastNode, file: { toString(): string }): void => {
+        const unclosed = unclosedTypedBlock(tree, file);
+        if (unclosed !== undefined) {
+          // Go names the first refusal it meets in document order, and it meets an unclosed typed
+          // block before anything inside it: the blocks before it are judged first, and then the
+          // block is refused whatever it holds.
+          const before = { ...tree, children: tree.children?.slice(0, unclosed.index) };
+          refuse(before, file);
+          refuseTypedFootnoteDefinitions(before);
+          throw new Error(unclosed.reason);
+        }
         refuse(tree, file);
         refuseTypedFootnoteDefinitions(tree);
         drawUnfit(tree, file);

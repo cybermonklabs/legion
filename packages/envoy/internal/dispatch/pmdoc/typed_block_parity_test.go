@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,8 +18,10 @@ import (
 // measured at, without block ids (diffJSON); otherwise both readers refuse it, each with a message
 // that holds refusal and, where line is set, names that line. An R1 row, a typed block's opening
 // that spaces or a tab end, names in sameAs its control row, the same opening with nothing after
-// it, whose answer it gets in each reader. The strict, readOnly and live digests are the browser
-// editor's.
+// it, whose answer it gets in each reader. An R2 row is a footnote definition inside typed blocks
+// or outside them. An R3 row, a typed block left unclosed directly in the document, is refused
+// with Go's reason. A mixed row is an R1 opening of a typed block holding an R2 definition, and
+// names its control in sameAs too. The strict, readOnly and live digests are the browser editor's.
 type typedBlockParityFixture struct {
 	Rows []struct {
 		Case     string  `json:"case"`
@@ -43,9 +44,13 @@ const typedBlockParityOpening = "extra"
 // refuses a footnote definition inside typed blocks that holds a block other than a paragraph, or
 // that a list item stands around, inside or outside the typed blocks, with its reason
 // (typedDefinitionRefusal), the list item's where both hold, and the nesting bound's where that
-// refuses first. Every control, the bare openings, the definitions that hold paragraphs alone and
-// every definition outside all typed blocks, reads as at the base. Go writes each tree it reads as
-// markdown it reads back as that tree.
+// refuses first. Go refuses a typed block left unclosed directly in the document, whatever it
+// holds, with its reason (typedDirectiveRefusal), unless a refusal earlier in the document comes
+// first; a typed block left unclosed inside a list item or a quote reads as at the base. A mixed
+// row, such an opening of a typed block holding a definition Go refuses, is refused as its
+// control is. Every control, the bare openings, the closed typed blocks, the definitions that hold
+// paragraphs alone and every definition outside all typed blocks, reads as at the base. Go writes
+// each tree it reads as markdown it reads back as that tree.
 func TestTypedBlockParity(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/typed-block-parity.json")
@@ -72,7 +77,7 @@ func TestTypedBlockParity(t *testing.T) {
 			switch {
 			case err == nil:
 				t.Errorf("%s: ParseForWrite takes it, want a refusal holding %q%s", row.Case, want, parityLine(row.Line))
-			case !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), want) || !namesLine(err.Error(), row.Line):
+			case !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), want) || refusedLine(err) != row.Line:
 				t.Errorf("%s: ParseForWrite refuses it with %q, want %q%s", row.Case, err, want, parityLine(row.Line))
 			}
 			continue
@@ -85,7 +90,7 @@ func TestTypedBlockParity(t *testing.T) {
 			tree, _ := diffJSON(doc)
 			t.Errorf("%s: ParseForWrite reads %s, digest %s, want the tree of digest %s", row.Case, tree, got, row.Go)
 		}
-		if strings.HasPrefix(row.Case, "R1") {
+		if row.SameAs != "" {
 			assertParityOpening(t, row.Case, doc)
 		}
 		written, err := Render(doc)
@@ -101,9 +106,10 @@ func TestTypedBlockParity(t *testing.T) {
 		if row.SameAs == "" {
 			continue
 		}
-		got, control := answers[row.Case], answers[row.SameAs]
+		got := answers[row.Case]
+		control, ok := answers[row.SameAs]
 		switch {
-		case control.doc == nil && control.err == nil:
+		case !ok:
 			t.Errorf("%s: no row %q to read as", row.Case, row.SameAs)
 		case got.err != nil || control.err != nil:
 			if got.err == nil || control.err == nil || got.err.Error() != control.err.Error() {
@@ -140,11 +146,6 @@ func assertParityOpening(t *testing.T, name string, doc *Node) {
 	case opened.Type != "callout" || opened.Attrs.Block["kind"] != "note" || opened.Attrs.Block["title"] != "T":
 		t.Errorf("%s: Go reads the block %q as a %s with %v, want a callout of kind note titled T", name, typedBlockParityOpening, opened.Type, opened.Attrs.Block)
 	}
-}
-
-// namesLine reports whether message names line n, or n is 0, which names none.
-func namesLine(message string, n int) bool {
-	return n == 0 || regexp.MustCompile(`\bline `+strconv.Itoa(n)+`\b`).MatchString(message)
 }
 
 // parityLine is how a failure names the line a refusal must name, if any.

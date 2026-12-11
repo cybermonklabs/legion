@@ -13,10 +13,12 @@ import { withMarksEditor } from "./marks-editor";
  * strict reader reads the markdown as the tree whose digest is `strict` (`readingDigest`);
  * otherwise it refuses it with a message that holds `refusal` and, where `line` is set, names that
  * line. An R1 row, a typed block's opening that two spaces or a tab end, names in `sameAs` its
- * control row, the same opening with nothing after it, whose answer it gets. Every R2 row, a
- * footnote definition inside typed blocks or outside them, gives in `readOnly` and `live` what the
- * read-only engine and the live editor's `setMarkdown` read at the base the table was measured at
- * (`answerOf`), which this change leaves as it was.
+ * control row, the same opening with nothing after it, whose answer it gets. An R2 row is a
+ * footnote definition inside typed blocks or outside them. An R3 row, a typed block left unclosed
+ * directly in the document, is refused with Go's reason. A mixed row, an R1 opening of a typed
+ * block holding an R2 definition, names its control in `sameAs` too. Every R2, R3 and mixed row
+ * gives in `readOnly` and `live` what the read-only engine and the live editor's `setMarkdown`
+ * read at the base the table was measured at (`answerOf`), which this change leaves as it was.
  */
 interface Row {
   readonly case: string;
@@ -29,7 +31,7 @@ interface Row {
   readonly live?: string;
 }
 
-const { rows }: { readonly rows: readonly Row[] } = JSON.parse(
+const { rows }: { readonly rows: Row[] } = JSON.parse(
   readFileSync(
     new URL(
       "../../envoy/internal/dispatch/pmdoc/testdata/typed-block-parity.json",
@@ -39,8 +41,14 @@ const { rows }: { readonly rows: readonly Row[] } = JSON.parse(
   )
 );
 
-/** The rows that give a reading of the read-only engine and of the live editor. */
-const footnoteRows = rows.filter((row) => row.readOnly !== undefined || row.live !== undefined);
+/** The rows that give a reading of the read-only engine and of the live editor at the base. */
+const baseReadingRows = rows.filter((row) => row.readOnly !== undefined || row.live !== undefined);
+
+/** Each row by its case, where an R1 row finds its control. */
+const rowsByCase = new Map(rows.map((row) => [row.case, row]));
+
+/** The strict reader's answer to each row it has read, by the row's case. */
+const strictAnswers = new Map<string, string>();
 
 /** The id of the typed block each R1 row opens. */
 const OPENING_ID = "extra";
@@ -59,43 +67,50 @@ const readOnly = await createHeadlessProof({ blockSchema: serverBlockSchema, rea
 
 test("the table holds R1 and R2 rows", () => {
   expect(rows.some((row) => row.sameAs !== undefined)).toBe(true);
-  expect(footnoteRows.length).toBeGreaterThan(0);
+  expect(baseReadingRows.length).toBeGreaterThan(0);
 });
 
-test.each([...rows])("the strict reader: $case", (row) => {
+test.each(rows)("the strict reader: $case", (row) => {
   let doc: ProseMirrorNode | undefined;
   const answer = answerOf(() => {
     doc = strict.parseMarkdown(row.markdown);
     return doc;
   });
+  strictAnswers.set(row.case, answer);
   if (row.refusal !== null) {
     expect(answer).toContain(row.refusal);
     if (row.line !== undefined) expect(answer).toMatch(new RegExp(`\\bline ${row.line}\\b`));
   } else {
-    expect(answer).toBe(row.strict);
+    expect(row.strict).toBeDefined();
+    expect(answer).toBe(row.strict as string);
   }
   if (row.sameAs !== undefined) {
-    const control = rows.find((candidate) => candidate.case === row.sameAs);
+    const control = rowsByCase.get(row.sameAs);
     expect(control).toBeDefined();
-    expect(answer).toBe(answerOf(() => strict.parseMarkdown(control?.markdown ?? "")));
-  }
-  if (row.sameAs !== undefined && doc !== undefined) {
-    const opened = findBlock(doc, OPENING_ID)?.node;
-    expect(opened?.type.name).toBe("callout");
-    expect(opened?.attrs).toMatchObject({ kind: "note", title: "T" });
+    if (control !== undefined) {
+      // A run that filters the control out has not read it.
+      const controlAnswer =
+        strictAnswers.get(control.case) ?? answerOf(() => strict.parseMarkdown(control.markdown));
+      expect(answer).toBe(controlAnswer);
+    }
+    if (doc !== undefined) {
+      const opened = findBlock(doc, OPENING_ID)?.node;
+      expect(opened?.type.name).toBe("callout");
+      expect(opened?.attrs).toMatchObject({ kind: "note", title: "T" });
+    }
   }
 });
 
-test.each([...footnoteRows])("the read-only engine reads as at the base: $case", (row) => {
+test.each(baseReadingRows)("the read-only engine reads as at the base: $case", (row) => {
   expect(answerOf(() => readOnly.parseMarkdown(row.markdown))).toBe(row.readOnly as string);
 });
 
-test("the live editor reads each R2 row as at the base", async () => {
+test("the live editor reads each row that gives its base readings as at the base", async () => {
   const wrong: string[] = [];
   await withMarksEditor(
     "",
     ({ handle }) => {
-      for (const row of footnoteRows) {
+      for (const row of baseReadingRows) {
         const answer = answerOf(() => {
           handle.setMarkdown(row.markdown);
           return handle.view.state.doc;

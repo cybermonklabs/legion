@@ -269,6 +269,13 @@ export const TYPED_OPENING = /^:::[A-Za-z0-9_-]+\{[^\u2028\u2029]*\}$/;
  *  does (./directive-container); its paragraph and browser readings do not. */
 const TYPED_OPENING_THEN_BLANKS = new RegExp(`^(${TYPED_OPENING.source.slice(1, -1)})[ \\t]+$`);
 
+/** A typed block's opening line as Go's block parser reads one (`ParseTypedDirectiveOpen` in
+ *  packages/envoy/internal/dispatch/pmdoc/directive.go): a run of three or more colons, a name,
+ *  then braces that end the line but for spaces or tabs after them. Go makes a typed block of no
+ *  other line: a bare `:::name` is a malformed directive to it. Unlike `TYPED_OPENING`, the run
+ *  may be longer than three colons, as it is for a typed block that holds typed blocks. */
+export const TYPED_BLOCK_OPENING = /^:{3,}[A-Za-z0-9_-]+\{[^\n\r]*\}[ \t]*$/;
+
 /** Go's paragraph reading of a later line: the refusal of a typed block's opening written from
  *  `from` to `end` in `text`, the line past its containers' prefixes and its indentation, up to
  *  its end in the paragraph. */
@@ -389,7 +396,13 @@ export function paragraphLineReader(
     const start = source.at(paragraph.start);
     const paragraphEnd = source.at(paragraph.end);
     const judges: LineJudges = {
-      blockParser: (line) => lineReason(line.replace(TYPED_OPENING_THEN_BLANKS, "$1"), directives),
+      // `TYPED_OPENING_THEN_BLANKS` opens with three colons, so a line that does not can match it
+      // nowhere.
+      blockParser: (line) =>
+        lineReason(
+          line.startsWith(":::") ? line.replace(TYPED_OPENING_THEN_BLANKS, "$1") : line,
+          directives
+        ),
       browser: (line) => lineReason(line, 0),
     };
     // A task item's first paragraph starts on the line under its checkbox exactly when an LF
