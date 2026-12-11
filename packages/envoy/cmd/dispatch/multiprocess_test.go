@@ -1912,8 +1912,7 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	t.Parallel()
 	// One Dispatch process at a time: each exits before the next starts, so it reserves no slots.
 	pair := newPair(t)
-	proxy := testnats.StartProxy(t, pair.nats)
-	tap := startNATSTap(t, proxy.URL())
+	tap := startNATSTap(t, pair.nats)
 	killed := startDispatchProcessWith(t, pair.databaseURL(t),
 		dispatchOptions{NATSURL: tap.url, SigningKey: multiprocessSigningKey})
 	var restarted *dispatchProcess
@@ -1950,13 +1949,17 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	}
 	firstEvent := commentEventID(t, pair.database, first.commentID)
 	firstNeedle := fmt.Sprintf(`"event_id":%q`, firstEvent)
-	testwait.Until(t, "the process sending comment 1's envelope", func() (bool, bool) {
+	withheld := testwait.Until(t, "the tap withholding comment 1's envelope", func() (bool, bool) {
 		if hasExited(killed) {
-			t.Fatalf("the process exited before sending comment 1's envelope (%s)", firstEvent)
+			t.Fatalf("the process exited before the tap withheld comment 1's envelope (%s)", firstEvent)
 		}
-		sent := tap.hasSent(firstNeedle)
-		return sent, sent
+		sent, withheld := tap.envelopeStatus(firstNeedle)
+		// Observation ends the wait; the returned value reports withholding.
+		return withheld, sent
 	})
+	if !withheld {
+		t.Fatalf("comment 1's envelope (%s) was observed by the NATS tap without being withheld", firstEvent)
+	}
 	second := rig.postComment(killed, key, "Comment 2.")
 	if second.err != nil {
 		t.Fatalf("write comment 2: %v", second.err)
@@ -1964,8 +1967,31 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	secondEvent := commentEventID(t, pair.database, second.commentID)
 	killedAt := killed.signal(t, syscall.SIGKILL)
 	killed.WaitExit(t, "SIGKILL")
-	proxy.Cut()
-	proxy.Restore()
+
+	// Before replacement starts, neither comment may have reached the database's published state,
+	// the notification stream, or the watching session.
+	for _, comment := range []struct {
+		name, event string
+	}{{"comment 1", firstEvent}, {"comment 2", secondEvent}} {
+		if at, ok := eventPublishedAt(t, pair.database, comment.event); ok {
+			t.Fatalf("%s (%s) was already marked published at %v before the replacement started", comment.name, comment.event, at)
+		}
+	}
+	for _, message := range readStreamMessagesFrom(t, js, head) {
+		if strings.HasPrefix(message.item.Topic, family) &&
+			(message.item.EventID == firstEvent || message.item.EventID == secondEvent) {
+			t.Fatalf("the stream already holds %s on %s at sequence %d before the replacement started",
+				message.item.EventID, message.item.Topic, message.seq)
+		}
+	}
+	preTaken := watcher.takenComments()
+	for _, comment := range []struct {
+		name, id string
+	}{{"comment 1", first.commentID}, {"comment 2", second.commentID}} {
+		if frame, ok := preTaken[comment.id]; ok {
+			t.Fatalf("the watching session already received %s (%s) before the replacement started", comment.name, frame.event)
+		}
+	}
 
 	restarted = pair.startProcess(t, nil)
 	restarted.waitHealthy(t)
@@ -2058,11 +2084,15 @@ func eventPublishedAt(t *testing.T, database *store.Store, eventID string) (time
 	return *published, true
 }
 
-// natsTap relays a process's NATS connections to the NATS URL it fronts and keeps every byte the
-// process sent, so a row sees an envelope leave the process. When freezeAt has armed a subject,
-// the tap stops forwarding what the process sends on every connection once one connection's bytes
-// read since the arming contain that subject, withholding the read that completed the match too
-// while keeping every connection open and server-to-client traffic flowing.
+// tapStream holds one accepted connection's captured client-to-server bytes.
+type tapStream struct {
+	sent     []byte
+	withheld []byte
+}
+
+// natsTap relays a process's NATS connections to the NATS URL it fronts and keeps each accepted
+// connection's captured stream separately, so a row sees an envelope leave the process without
+// merging independent TCP streams.
 type natsTap struct {
 	listener net.Listener
 	target   string
@@ -2070,10 +2100,8 @@ type natsTap struct {
 	// listens on.
 	url string
 
-	mu   sync.Mutex
-	sent []byte
-	// freezeOn is the subject whose first appearance on any connection since freezeGen stops the
-	// tap forwarding what the process sends on every connection.
+	mu        sync.Mutex
+	streams   []*tapStream
 	freezeOn  []byte
 	freezeGen uint64
 	frozen    bool
@@ -2122,8 +2150,8 @@ func (tap *natsTap) serve() {
 	}
 }
 
-// relay copies client to the target, keeping what it reads, and the target back to client, until
-// either side ends; then it closes both.
+// relay records the client's bytes and forwards to the target only what recordAndForward allows,
+// while the target's bytes flow back to client; when either side ends, it closes both connections.
 func (tap *natsTap) relay(client net.Conn) {
 	defer client.Close()
 	server, err := net.Dial("tcp", tap.target)
@@ -2138,6 +2166,7 @@ func (tap *natsTap) relay(client net.Conn) {
 	// Match per connection over this connection's own bytes since freezeAt, keeping up to
 	// len(freezeOn)-1 trailing bytes of the previous read so a subject split across two reads is
 	// found without other connections' reads interleaving into it.
+	stream := tap.newStream()
 	buf := make([]byte, 32*1024)
 	var (
 		seenGen  uint64
@@ -2148,7 +2177,7 @@ func (tap *natsTap) relay(client net.Conn) {
 		n, readErr := client.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
-			if tap.recordAndForward(chunk, &seenGen, &tail, &boundary) {
+			if tap.recordAndForward(stream, chunk, &seenGen, &tail, &boundary) {
 				if _, writeErr := server.Write(chunk); writeErr != nil {
 					return
 				}
@@ -2160,13 +2189,23 @@ func (tap *natsTap) relay(client net.Conn) {
 	}
 }
 
-// recordAndForward keeps chunk in sent and reports whether relay should forward it to the target.
-// Once frozen, it keeps recording every read and returns false on every connection.
-func (tap *natsTap) recordAndForward(chunk []byte, seenGen *uint64, tail, boundary *[]byte) bool {
+// newStream registers and returns a separate capture stream for one accepted connection.
+func (tap *natsTap) newStream() *tapStream {
 	tap.mu.Lock()
 	defer tap.mu.Unlock()
-	tap.sent = append(tap.sent, chunk...)
+	stream := &tapStream{}
+	tap.streams = append(tap.streams, stream)
+	return stream
+}
+
+// recordAndForward keeps chunk in stream's captured bytes and reports whether relay should forward
+// it to the target. Any chunk withheld by the freeze is recorded in stream.withheld under mu.
+func (tap *natsTap) recordAndForward(stream *tapStream, chunk []byte, seenGen *uint64, tail, boundary *[]byte) bool {
+	tap.mu.Lock()
+	defer tap.mu.Unlock()
+	stream.sent = append(stream.sent, chunk...)
 	if tap.frozen {
+		stream.withheld = append(stream.withheld, chunk...)
 		return false
 	}
 	if len(tap.freezeOn) == 0 {
@@ -2189,6 +2228,7 @@ func (tap *natsTap) recordAndForward(chunk []byte, seenGen *uint64, tail, bounda
 	}
 	if matched {
 		tap.frozen = true
+		stream.withheld = append(stream.withheld, chunk...)
 		*tail = (*tail)[:0]
 		return false
 	}
@@ -2206,11 +2246,125 @@ func (tap *natsTap) recordAndForward(chunk []byte, seenGen *uint64, tail, bounda
 	return true
 }
 
-// hasSent reports whether the process has sent text on any of its connections.
+// hasSent reports whether the process has sent text on any single connection's captured stream.
 func (tap *natsTap) hasSent(text string) bool {
+	sent, _ := tap.envelopeStatus(text)
+	return sent
+}
+
+// envelopeStatus reports whether any single connection's stream has captured text, and whether the
+// tap froze and withheld text on that same connection's stream.
+func (tap *natsTap) envelopeStatus(text string) (sent, withheld bool) {
 	tap.mu.Lock()
 	defer tap.mu.Unlock()
-	return bytes.Contains(tap.sent, []byte(text))
+	needle := []byte(text)
+	for _, stream := range tap.streams {
+		if bytes.Contains(stream.sent, needle) {
+			sent = true
+			if tap.frozen && bytes.Contains(stream.withheld, needle) {
+				return true, true
+			}
+		}
+	}
+	return sent, false
+}
+
+// TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections verifies that natsTap keeps each accepted
+// connection's captured stream separate: bytes on a second connection neither split an envelope on
+// the first connection nor join with it to form a nonexistent envelope.
+func TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections(t *testing.T) {
+	t.Parallel()
+	startBackend := func(t *testing.T) (string, <-chan net.Conn) {
+		t.Helper()
+		listener, err := testport.ListenLoopback()
+		if err != nil {
+			t.Fatalf("listen for the tap backend: %v", err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		accepted := make(chan net.Conn, 4)
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				accepted <- conn
+			}
+		}()
+		return "nats://" + listener.Addr().String(), accepted
+	}
+	dialTap := func(t *testing.T, tap *natsTap, accepted <-chan net.Conn) (client, server net.Conn) {
+		t.Helper()
+		addr := tap.listener.Addr().String()
+		client, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatalf("dial the tap at %s: %v", addr, err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+		server = testwait.Receive(t, "the tap dialing the backend", accepted)
+		t.Cleanup(func() { _ = server.Close() })
+		return client, server
+	}
+	sendAndDrain := func(t *testing.T, client, server net.Conn, chunk string) {
+		t.Helper()
+		if deadline, ok := testwait.GiveUpAt(t); ok {
+			if err := client.SetWriteDeadline(deadline); err != nil {
+				t.Fatalf("set client write deadline: %v", err)
+			}
+			if err := server.SetReadDeadline(deadline); err != nil {
+				t.Fatalf("set server read deadline: %v", err)
+			}
+		}
+		if _, err := io.WriteString(client, chunk); err != nil {
+			t.Fatalf("write %q to tap: %v", chunk, err)
+		}
+		got := make([]byte, len(chunk))
+		if _, err := io.ReadFull(server, got); err != nil {
+			t.Fatalf("read %q from tap backend: %v", chunk, err)
+		}
+		if string(got) != chunk {
+			t.Fatalf("backend read %q, want %q", string(got), chunk)
+		}
+	}
+
+	t.Run("A prefix B PING A suffix finds A envelope", func(t *testing.T) {
+		backendURL, accepted := startBackend(t)
+		tap := startNATSTap(t, backendURL)
+		clientA, serverA := dialTap(t, tap, accepted)
+		clientB, serverB := dialTap(t, tap, accepted)
+
+		const (
+			prefix   = `PUB notifications.dispatch.issue.KMB-1.comment.created 26` + "\r\n" + `{"event_id":`
+			suffix   = `"dispatch-1"}` + "\r\n"
+			envelope = `"event_id":"dispatch-1"`
+		)
+		sendAndDrain(t, clientA, serverA, prefix)
+		sendAndDrain(t, clientB, serverB, "PING\r\n")
+		sendAndDrain(t, clientA, serverA, suffix)
+
+		if !tap.hasSent(envelope) {
+			t.Fatalf("tap.hasSent(%q) = false after A-prefix, B-PING, A-suffix; want true", envelope)
+		}
+	})
+
+	t.Run("A prefix plus B suffix does not create an envelope", func(t *testing.T) {
+		backendURL, accepted := startBackend(t)
+		tap := startNATSTap(t, backendURL)
+		clientA, serverA := dialTap(t, tap, accepted)
+		clientB, serverB := dialTap(t, tap, accepted)
+
+		const (
+			prefix   = `{"event_id":`
+			suffix   = `"dispatch-2"}`
+			envelope = `"event_id":"dispatch-2"`
+		)
+		sendAndDrain(t, clientA, serverA, prefix)
+		sendAndDrain(t, clientB, serverB, suffix)
+
+		if tap.hasSent(envelope) {
+			t.Fatalf("tap.hasSent(%q) = true across connection A prefix and connection B suffix; want false", envelope)
+		}
+	})
 }
 
 // The publisher loses NATS while comments are written through both processes at 4 a second, and
@@ -4208,11 +4362,12 @@ func waitForPassBehind(
 // (refs.MarkStaleExcerpts, staleExcerptDocumentsQuery), named by its probe of each document's
 // mention, which stands on one line of that query, so a re-indent of the query leaves it whole, and
 // which no other statement either process sends carries; and the block-index pass's read of the
-// documents owed an index (docs' owedDocuments), which reads each of its two partial indexes in a
-// branch of its own and holds this text in both.
+// documents owed an index (docs' owedDocuments), named by the head of its branch of the documents
+// never indexed, which stands on one line of that query and which no other statement either
+// process sends carries.
 const (
 	referenceExcerptPassStatement = "cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention"
-	blockIndexPassStatement       = "select artifact_id from document_block_versions"
+	blockIndexPassStatement       = "select n.artifact_id from document_block_versions n"
 )
 
 // Every leased maintenance loop takes a named lease for the length of its pass, so the second

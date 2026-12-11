@@ -75,6 +75,7 @@ go_library(
         "delivery_session_groups.go",
         "delivery_sweep.go",
         "display_trees.go",
+        "doc.go",
         "document_as_of.go",
         "document_test_hooks.go",
         "duplicates.go",
@@ -151,6 +152,7 @@ go_library(
         "message_delivery.go",
         "message_queue_publish.go",
         "messages.go",
+        "mounted_paths.go",
         "near_copy_checks.go",
         "new_issue_settings.go",
         "node_address.go",
@@ -781,12 +783,14 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
@@ -804,6 +808,7 @@ go_library(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/routing",
+        "//packages/envoy/roleholder",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -813,6 +818,8 @@ go_library(
         "@org_golang_x_sync//errgroup",
         "@org_golang_x_sync//semaphore",
         "@org_golang_x_sync//singleflight",
+        "@org_golang_x_text//language",
+        "@org_golang_x_text//message",
         "@org_golang_x_text//unicode/norm",
     ],
 )
@@ -911,7 +918,6 @@ go_test(
         "as_of_cost_test.go",
         "as_of_documents_test.go",
         "as_of_equality_test.go",
-        "as_of_guide_test.go",
         "as_of_logs_test.go",
         "as_of_meaning_cost_test.go",
         "as_of_relations_test.go",
@@ -1043,6 +1049,7 @@ go_test(
         "comment_mention_refresh_race_test.go",
         "comment_mention_role_test.go",
         "comment_mention_rule_read_test.go",
+        "comment_mention_sender_test.go",
         "comment_mention_takeover_test.go",
         "comment_mention_warn_test.go",
         "comment_mentions_test.go",
@@ -1121,6 +1128,7 @@ go_test(
         "emoji_edits_test.go",
         "empty_document_test.go",
         "envoy_account_token_printed_test.go",
+        "envoy_resolve_backoff_test.go",
         "event_body_test.go",
         "event_feed_bench_test.go",
         "event_feed_cold_bench_test.go",
@@ -1241,6 +1249,8 @@ go_test(
         "issue_steps_plan_test.go",
         "issue_summary_test.go",
         "issue_title_test.go",
+        "issue_tree_history_fields_generated_test.go",
+        "issue_tree_history_fields_test.go",
         "issues_test.go",
         "item_blocks_test.go",
         "item_row_owner_lock_test.go",
@@ -1758,6 +1768,7 @@ go_test(
         "//packages/cipher-client:srcs",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
+        "//packages/contracts:files_fixtures_historical_tree_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
@@ -1781,7 +1792,6 @@ go_test(
         # and own_dismiss_test.go every non-test Go file under .. and ../../../cmd/dispatch-seed.
         # Hold the module's go_tree so none of those directories needs a hand-kept list.
         "//packages/envoy:go_tree",  # keep
-        "//packages/envoy/cmd/dispatch:README.md",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
@@ -2109,6 +2119,7 @@ go_test_part(
             "TestTheDecisionBlockGuardSeesWhatItGuards",
             "TestTheGuardReadsABodyStringOffARequestType",
             "TestTheJudgedWriterGuardSeesAPlantedWriter",
+            "TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes",
             "TestTheKeyedWriteGuardSeesWhatItGuards",
             "TestTheReviewOrderGuardReadsBothOrders",
             "TestTheReviewWriterPatternsReadEveryNameOfTheTable",
@@ -2122,6 +2133,17 @@ go_test_part(
         ":commands_go_srcs",
         "//packages/envoy:tree",
     ],
+)
+
+# The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the
+# inventory of the issue tree's members at a stored version) and the Bun tests of
+# //packages/contracts read by relative path (scripts/gen-go.test.ts's historicalTreeShapesOutput),
+# named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["issue_tree_history_fields_generated_test.go"],
+    visibility = ["//packages/contracts:__pkg__"],
 )
 
 # The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual
