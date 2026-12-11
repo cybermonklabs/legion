@@ -235,6 +235,7 @@ go_test(
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/dispatchwire:testdata/cases/keys.json",  # keep
         # GitHub's captured compare answers, which the deploy attribution tests serve.
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-ahead.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-behind.json",  # keep
