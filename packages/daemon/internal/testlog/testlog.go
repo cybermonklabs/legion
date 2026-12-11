@@ -1,9 +1,12 @@
-// Package testlog holds the one locked log buffer the daemon's tests share. A test that drives
-// real goroutines — a consumer, a supervisor, a process the test started — gives the code under
-// test a sink it writes while the test reads what has arrived so far, and the two happen at once:
-// the buffer's own mutex is what makes the read safe, so the race detector sees a log a test may
-// read at any moment rather than a data race. A type that needs a reader of its own embeds this
-// one rather than copying the body.
+// Package testlog holds two things the daemon's tests share about a log. The first is the one
+// locked log buffer (Buffer). A test that drives real goroutines — a consumer, a supervisor, a
+// process the test started — gives the code under test a sink it writes while the test reads what
+// has arrived so far, and the two happen at once: the buffer's own mutex is what makes the read
+// safe, so the race detector sees a log a test may read at any moment rather than a data race. A
+// type that needs a reader of its own embeds this one rather than copying the body. The second is
+// the reader of the daemon's JSON log as production writes it (jsonline.go): the production
+// handler's logger (ProductionLogger), each line decoded with its keys in the order written
+// (JSONLine), and the assertions a test holds such a line's keys and values to.
 package testlog
 
 import (

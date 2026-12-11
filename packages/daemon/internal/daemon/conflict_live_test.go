@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -69,7 +70,7 @@ type conflictLive struct {
 	// decisions is the same log as production's JSON handler writes it, beneath logged, which the
 	// steps read the conflict rule's lines and the conflict state at each move from
 	// (decision_lines_live_test.go).
-	decisions *decisionLog
+	decisions *decisionLines
 	// heard is how many messages each role topic of the issue had taken at the baseline a step set.
 	heard map[claim.Role]int
 	// refused is how many publishes the listener had refused on each role topic of the issue at
@@ -84,8 +85,8 @@ type conflictLive struct {
 // (noticeListener's refuseUnheldRoles), and records each such refusal (refusalsOn): a held message
 // waits until a session holds its role (the daemon's deliverHeld), and the holder the stand-in
 // names is the session liveIssueProof.register registered.
-// The recording log hands each record to decisionLog, which writes it as production's handler
-// does before it reaches the evidence file.
+// The recording log hands each record to slog's JSON handler with the production handler's
+// options, at debug, which writes it into decisions, and to the evidence file's handler.
 func (r *conflictLive) bootLogged() {
 	r.t.Helper()
 	r.rt.InPod = true
@@ -93,8 +94,9 @@ func (r *conflictLive) bootLogged() {
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
-	r.decisions = newDecisionLog(r.log().Handler())
-	r.logged = newRecordingLog(slog.New(r.decisions))
+	r.decisions = &decisionLines{}
+	r.logged = newRecordingLog(slog.New(slog.NewMultiHandler(
+		slog.NewJSONHandler(r.decisions, redact.HandlerOptions(&slog.HandlerOptions{Level: slog.LevelDebug})), r.log().Handler())))
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.logged))
 }
 

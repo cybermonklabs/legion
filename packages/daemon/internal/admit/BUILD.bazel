@@ -221,7 +221,6 @@ go_test(
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/projection",
         "//packages/daemon/internal/record",
-        "//packages/daemon/internal/redact",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/signals",

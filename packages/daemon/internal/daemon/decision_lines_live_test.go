@@ -5,8 +5,8 @@
 // the daemon writes for its conflict decisions: workflow.ConflictRuleLine, for each evaluation of
 // the conflict rule, and workflow.PhaseEntryConflictLine, for the conflict state at each write
 // that changes the phase of an issue with a pull request. recordingLog (live_agent_proof_test.go)
-// turns a nested value into text, so bootLogged puts decisionLog beneath it: decisionLog writes
-// every record through slog's JSON handler with the production handler's options, and a step reads
+// turns a nested value into text, so beneath it bootLogged also writes every record into
+// decisionLines through slog's JSON handler with the production handler's options, and a step reads
 // each line back as JSON, where a missing key is missing and an empty list is []. Every expected
 // value comes from what the proof seeded or drove, from a line the daemon wrote beside the line
 // under test for the same event (the merge-state read line of the same read, the move line of the
@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -34,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -46,58 +46,14 @@ const (
 	ruleAtEntry = "phase-entry"
 )
 
-// conflictUnconfirmedLine is the line the daemon writes where a first conflicting read is dropped
-// unconfirmed: by a MERGEABLE read, or by the end of the second read's row while GitHub answered
-// it unknown (workflow's conflictConfirmDone).
-const conflictUnconfirmedLine = "workflow: a second read did not confirm the conflict"
-
 // conflictConfirmGap is how long after a first conflicting read a read of the same head and base
 // must come to confirm the conflict: the daemon's minute (workflow's conflictConfirmWait).
 const conflictConfirmGap = time.Minute
 
-// decisionLog is the slog.Handler bootLogged puts beneath the recording log, over the handler of
-// the daemon's evidence file: it writes every record into decisionLines through slog's JSON
-// handler with the production handler's options (redact.HandlerOptions), at debug, and hands the
-// record on to that inner handler. A handler derived from it (WithAttrs, WithGroup) derives both
-// and writes into the same decisionLines, under its one mutex.
-type decisionLog struct {
-	inner, encoded slog.Handler
-	kept           *decisionLines
-}
-
-// newDecisionLog is a decisionLog over inner, with nothing written yet.
-func newDecisionLog(inner slog.Handler) *decisionLog {
-	kept := &decisionLines{}
-	return &decisionLog{inner: inner, kept: kept,
-		encoded: slog.NewJSONHandler(kept, redact.HandlerOptions(&slog.HandlerOptions{Level: slog.LevelDebug}))}
-}
-
-func (d *decisionLog) Enabled(ctx context.Context, level slog.Level) bool {
-	return d.encoded.Enabled(ctx, level) || d.inner.Enabled(ctx, level)
-}
-
-func (d *decisionLog) Handle(ctx context.Context, entry slog.Record) error {
-	var err error
-	if d.encoded.Enabled(ctx, entry.Level) {
-		err = d.encoded.Handle(ctx, entry.Clone())
-	}
-	if d.inner.Enabled(ctx, entry.Level) {
-		err = errors.Join(err, d.inner.Handle(ctx, entry))
-	}
-	return err
-}
-
-func (d *decisionLog) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &decisionLog{inner: d.inner.WithAttrs(attrs), encoded: d.encoded.WithAttrs(attrs), kept: d.kept}
-}
-
-func (d *decisionLog) WithGroup(name string) slog.Handler {
-	return &decisionLog{inner: d.inner.WithGroup(name), encoded: d.encoded.WithGroup(name), kept: d.kept}
-}
-
-// decisionLines is what decisionLog wrote: the bytes of the lines no step has read yet, and each
-// line read so far that names an issue, oldest first. The daemon logs from many goroutines and the
-// steps read from the test's, so one mutex guards both.
+// decisionLines is the daemon's JSON log as a proof reads it: the bytes of the lines no step has
+// read yet, and each line read so far that names an issue, oldest first. bootLogged's JSON handler
+// writes into it as the daemon logs, and phaseEntryHolds hands it its rig's log. The daemon logs
+// from many goroutines and the steps read from the test's, so one mutex guards both.
 type decisionLines struct {
 	mu      sync.Mutex
 	pending []byte
@@ -131,15 +87,15 @@ func (k *decisionLines) read(t *testing.T) []decisionLine {
 		if err != nil {
 			t.Fatalf("decode the daemon's JSON log: %v", err)
 		}
-		if line, named := decodedLine(t, len(k.lines), fields); named {
-			k.lines = append(k.lines, line)
+		if _, named := fields["issue"].(string); named {
+			k.lines = append(k.lines, decodedLine(t, len(k.lines), fields))
 		}
 	}
 	k.pending = append(k.pending[:0], k.pending[whole:]...)
 	return k.lines[:len(k.lines):len(k.lines)]
 }
 
-// decisionLine is one line of the daemon's JSON log that names an issue: its place among the lines
+// decisionLine is one line of the daemon's JSON log as a proof keeps it: its place among the lines
 // kept (at), the time it is stamped with, its message, and every other key it carries, as decoded
 // JSON.
 type decisionLine struct {
@@ -149,13 +105,9 @@ type decisionLine struct {
 	attrs map[string]any
 }
 
-// decodedLine is fields, one decoded line, as the decisionLine kept at at, and whether it names an
-// issue.
-func decodedLine(t *testing.T, at int, fields map[string]any) (decisionLine, bool) {
+// decodedLine is fields, one decoded line of the daemon's JSON log, as the decisionLine kept at at.
+func decodedLine(t *testing.T, at int, fields map[string]any) decisionLine {
 	t.Helper()
-	if _, named := fields["issue"].(string); !named {
-		return decisionLine{}, false
-	}
 	stamp, _ := fields[slog.TimeKey].(string)
 	written, err := time.Parse(time.RFC3339Nano, stamp)
 	if err != nil {
@@ -168,7 +120,7 @@ func decodedLine(t *testing.T, at int, fields map[string]any) (decisionLine, boo
 			line.attrs[key] = value
 		}
 	}
-	return line, true
+	return line
 }
 
 // text is the string line carries under key, failing the test where it carries another value.
@@ -181,14 +133,10 @@ func (l decisionLine) text(t *testing.T, key string) string {
 	return text
 }
 
-// instant is the time line carries under key, failing the test where it carries none.
+// instant is the time line carries under key, failing the test where it carries none (loggedTime).
 func (l decisionLine) instant(t *testing.T, key string) time.Time {
 	t.Helper()
-	at, err := time.Parse(time.RFC3339Nano, l.text(t, key))
-	if err != nil {
-		t.Fatalf("the daemon's line %q carries %s = %v: %v", l.msg, key, l.attrs[key], err)
-	}
-	return at
+	return loggedTime(t, l.attrs, key)
 }
 
 // shown is line as a note prints it: its time, its message and its keys, as JSON.
@@ -199,13 +147,7 @@ func (l decisionLine) shown() string {
 // issueLines is every line of the daemon's JSON log that names the proof's issue, oldest first.
 func (r *conflictLive) issueLines() []decisionLine {
 	r.t.Helper()
-	var lines []decisionLine
-	for _, line := range r.decisions.kept.read(r.t) {
-		if line.attrs["issue"] == r.key {
-			lines = append(lines, line)
-		}
-	}
-	return lines
+	return ofIssue(r.decisions.read(r.t), r.key)
 }
 
 // decided is every line of the daemon's JSON log with message for the proof's issue, oldest first.
@@ -225,11 +167,22 @@ func withMessage(lines []decisionLine, message string) []decisionLine {
 	return matched
 }
 
+// ofIssue is each of lines that names the issue key, in their order.
+func ofIssue(lines []decisionLine, key string) []decisionLine {
+	var matched []decisionLine
+	for _, line := range lines {
+		if line.attrs["issue"] == key {
+			matched = append(matched, line)
+		}
+	}
+	return matched
+}
+
 // mark is how many lines naming an issue the daemon has written so far: a line a step reads after
 // a mark is one written after the mark was taken.
 func (r *conflictLive) mark() int {
 	r.t.Helper()
-	return len(r.decisions.kept.read(r.t))
+	return len(r.decisions.read(r.t))
 }
 
 // issueAt is the proof's issue as the store holds it at one moment, read in one transaction: the
@@ -314,7 +267,7 @@ func (r *conflictLive) replayed(lines []decisionLine, before int) conflictReplay
 		switch line.msg {
 		case workflow.MergeStateReadLine:
 			c.read(t, line)
-		case conflictUnconfirmedLine:
+		case secondReadReleased:
 			first := line.instant(t, "firstReadAt")
 			if c.first != nil && c.first.Head == line.text(t, "head") && c.first.At.Equal(first) {
 				c.first = nil
@@ -415,8 +368,7 @@ func (r *conflictLive) settledRecord() (issueAt, conflictReplay) {
 	var differs []string
 	if !testwait.Holds(testwait.Bounded(t, 15*time.Second, time.Second), 100*time.Millisecond, func() bool {
 		now = r.recordNow()
-		lines := r.issueLines()
-		replay = r.replayed(lines, len(r.decisions.kept.read(t)))
+		replay = r.replayed(r.issueLines(), math.MaxInt)
 		differs = replay.differs(now.pr)
 		return len(differs) == 0
 	}) {
@@ -443,7 +395,7 @@ func (r *conflictLive) oneRuleLinePerEvaluation(entries int) ([]readRule, []deci
 	var deciding, atReads, atEntries []decisionLine
 	if !testwait.Holds(testwait.Bounded(t, 15*time.Second, time.Second), 100*time.Millisecond, func() bool {
 		lines := r.issueLines()
-		deciding = r.replayed(lines, len(r.decisions.kept.read(t))).deciding
+		deciding = r.replayed(lines, math.MaxInt).deciding
 		atReads, atEntries = nil, nil
 		for _, line := range withMessage(lines, workflow.ConflictRuleLine) {
 			if line.attrs["site"] == ruleAtEntry {
@@ -507,11 +459,8 @@ func (r *conflictLive) wantReadRule(what string, eval readRule, at issueAt, want
 	pullRequestKeys(fields, at.pr)
 	fields["read"] = answer
 	fields["rules"] = map[string]any{"required": []string{conflictRequiredCheck}, "strict": want.strict}
-	fields["headChecks"] = at.pr.HeadChecks
-	if at.pr.CheckedHead != "" {
-		fields["checkedHead"] = at.pr.CheckedHead
-	}
-	fields["checkRuns"], fields["statuses"], fields["green"] = emptyIfNone(at.pr.CheckRuns), emptyIfNone(at.pr.Statuses), emptyIfNone(want.green)
+	checkKeys(fields, at.pr)
+	fields["green"] = emptyIfNone(want.green)
 	r.replayed(r.issueLines(), read.at+1).stateKeys(fields, read.text(t, "recordedHead"), false)
 	mergeForwardKey(fields, want.mergeForward)
 	fields["line"], fields["treeLingers"] = phase.Order, at.issue.Lingers()
@@ -536,11 +485,7 @@ func (r *conflictLive) wantEntryRule(what string, rule, move decisionLine, at is
 	fields := issueKeys(at.issue)
 	fields["site"], fields["phase"] = ruleAtEntry, move.text(t, "to")
 	pullRequestKeys(fields, at.pr)
-	fields["headChecks"] = at.pr.HeadChecks
-	if at.pr.CheckedHead != "" {
-		fields["checkedHead"] = at.pr.CheckedHead
-	}
-	fields["checkRuns"], fields["statuses"] = emptyIfNone(at.pr.CheckRuns), emptyIfNone(at.pr.Statuses)
+	checkKeys(fields, at.pr)
 	r.replayed(r.issueLines(), move.at).stateKeys(fields, at.pr.HeadSHA, true)
 	mergeForwardKey(fields, at.pr.MergeForward)
 	fields["line"], fields["treeLingers"], fields["why"] = phase.Order, at.issue.Lingers(), why
@@ -657,14 +602,12 @@ func (r *conflictLive) wantOneEntryPerMove() {
 // microsecond, is it.
 type storedTime time.Time
 
-// wantKeys holds that line carries exactly the keys of want beside its time, its level and its
-// message, each with want's value as encoding/json writes it, so a key the line leaves out and one
-// it names beyond want fail as a wrong value does. A time is compared as the instant it names, and
-// a storedTime to the microsecond. It prints the line it read. It is every live proof's
-// (liveProof), so the conflict proofs and the proof of the moves into held
-// (phase_entry_holds_live_test.go) hold their lines alike.
-func (r *liveProof) wantKeys(what string, line decisionLine, want map[string]any) {
-	t := r.t
+// keysDiffer names each way line differs from want, sorted, none where it carries exactly the keys
+// of want beside its time, its level and its message, each with want's value as encoding/json
+// writes it, so a key the line leaves out and one it names beyond want differ as a wrong value
+// does. A time is compared as the instant it names, and a storedTime to the microsecond. A check
+// that reads the lines again until they settle (rankRead.hold) collects what it names.
+func keysDiffer(t *testing.T, line decisionLine, want map[string]any) []string {
 	t.Helper()
 	var wrong []string
 	for key, value := range line.attrs {
@@ -687,8 +630,17 @@ func (r *liveProof) wantKeys(what string, line decisionLine, want map[string]any
 			wrong = append(wrong, fmt.Sprintf("%s = %s, want %s", key, lineJSON(got), lineJSON(value)))
 		}
 	}
-	if len(wrong) > 0 {
-		slices.Sort(wrong)
+	slices.Sort(wrong)
+	return wrong
+}
+
+// wantKeys holds that line carries exactly the keys of want (keysDiffer), and prints the line it
+// read. It is every live proof's (liveProof), so the conflict proofs and the proof of the moves
+// into held (phase_entry_holds_live_test.go) hold their lines alike.
+func (r *liveProof) wantKeys(what string, line decisionLine, want map[string]any) {
+	t := r.t
+	t.Helper()
+	if wrong := keysDiffer(t, line, want); len(wrong) > 0 {
 		t.Fatalf("%s: the daemon wrote %s, which differs from what the proof drove and read back:\n  %s", what, line.shown(), strings.Join(wrong, "\n  "))
 	}
 	r.note("read back: %s — %s", what, line.shown())
@@ -714,6 +666,17 @@ func pullRequestKeys(keys map[string]any, pr record.PullRequest) {
 	if pr.Base != "" {
 		keys["base"] = pr.Base
 	}
+}
+
+// checkKeys adds the checks of the pull request that the conflict rule's line names at either site
+// to keys, as pr holds them: the state of its head's checks, the head they were read at, left out
+// where pr keeps none, and its check runs and statuses, each [] where pr holds none.
+func checkKeys(keys map[string]any, pr record.PullRequest) {
+	keys["headChecks"] = pr.HeadChecks
+	if pr.CheckedHead != "" {
+		keys["checkedHead"] = pr.CheckedHead
+	}
+	keys["checkRuns"], keys["statuses"] = emptyIfNone(pr.CheckRuns), emptyIfNone(pr.Statuses)
 }
 
 // mergeForwardKey adds the merge forward m to keys, left out where it is nil: the ask's head,
@@ -800,17 +763,13 @@ func inUTC(v any) any {
 	return v
 }
 
-// lineJSON is v as JSON on one line, a storedTime as the time it holds, or Go's own writing of
-// v where it has no JSON.
+// lineJSON is v as JSON on one line, or Go's own writing of v where it has no JSON (compactValue),
+// and a storedTime as the time it holds.
 func lineJSON(v any) string {
 	if at, stored := v.(storedTime); stored {
 		return time.Time(at).Format(time.RFC3339Nano)
 	}
-	encoded, err := json.Marshal(v)
-	if err != nil {
-		return fmt.Sprintf("%#v", v)
-	}
-	return string(encoded)
+	return compactValue(v)
 }
 
 // shownAll is each of lines as a note prints it, in their order.

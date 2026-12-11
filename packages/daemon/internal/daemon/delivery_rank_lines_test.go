@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"log/slog"
 	"reflect"
 	"slices"
 	"sync"
@@ -14,16 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// rankLogLines is each line of the daemon's JSON log whose message is msg, decoded.
-func rankLogLines(t *testing.T, logs, msg string) []map[string]any {
-	t.Helper()
-	return slices.DeleteFunc(loggedLines(t, logs, msg), func(line map[string]any) bool { return line["msg"] != msg })
-}
 
 // loggedTime is the time line writes under key, failing the test where it writes none.
 func loggedTime(t *testing.T, line map[string]any, key string) time.Time {
@@ -39,15 +32,6 @@ func loggedTime(t *testing.T, line map[string]any, key string) time.Time {
 	return at
 }
 
-// rankLineStrings is keys as the JSON of a list decodes: [] where keys is nil.
-func rankLineStrings(keys []string) []any {
-	list := make([]any, len(keys))
-	for i, key := range keys {
-		list[i] = key
-	}
-	return list
-}
-
 // The daemon's start logs the rank state the record held, none at a first boot, and then the
 // boot's unread write, which concerns no ask and names the reason and the moment the wait began as
 // the record holds them. The reader then takes the decision Dispatch serves, and its line names the
@@ -56,7 +40,7 @@ func rankLineStrings(keys []string) []any {
 func TestTheRankReaderLogsTheStartTheBootAndTheDecisionItTakes(t *testing.T) {
 	t.Parallel()
 	logs := &syncBuffer{}
-	w := rankLineAtBoot(t, slog.New(slog.NewJSONHandler(logs, redact.HandlerOptions(nil))))
+	w := rankLineAtBoot(t, testlog.ProductionLogger(logs))
 	boot, err := store.ReadOnly(t.Context(), w.pool, "read rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
 		return record.NewStore().RankState(ctx, tx, rankLineProject)
 	})
@@ -102,11 +86,11 @@ func TestTheRankReaderLogsTheStartTheBootAndTheDecisionItTakes(t *testing.T) {
 	before := time.Now()
 	startFixtureRankReader(t, w)
 	testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, "the decision's first issue to take the slot and the take's line", func() bool {
-		return slices.Equal(slotHolders(t, w.pool), []string{"RANK-2"}) && len(rankLogLines(t, logs.String(), admit.RankTakenLine)) != 0
+		return slices.Equal(slotHolders(t, w.pool), []string{"RANK-2"}) && len(loggedMessages(t, logs.String(), admit.RankTakenLine)) != 0
 	})
 	logged := logs.String()
 
-	starts := rankLogLines(t, logged, admit.RankStartLine)
+	starts := loggedMessages(t, logged, admit.RankStartLine)
 	if len(starts) != 1 {
 		t.Fatalf("%d start lines, want 1:\n%s", len(starts), logged)
 	}
@@ -121,7 +105,7 @@ func TestTheRankReaderLogsTheStartTheBootAndTheDecisionItTakes(t *testing.T) {
 		}
 	}
 
-	unread := rankLogLines(t, logged, admit.RankUnreadLine)
+	unread := loggedMessages(t, logged, admit.RankUnreadLine)
 	if len(unread) == 0 {
 		t.Fatalf("no unread line:\n%s", logged)
 	}
@@ -138,7 +122,7 @@ func TestTheRankReaderLogsTheStartTheBootAndTheDecisionItTakes(t *testing.T) {
 	}
 	loggedTime(t, bootLine, "at")
 
-	taken := rankLogLines(t, logged, admit.RankTakenLine)[0]
+	taken := loggedMessages(t, logged, admit.RankTakenLine)[0]
 	if id, ok := taken["askId"].(float64); !ok || id <= 0 || taken["project"] != rankLineProject {
 		t.Errorf("taken line %v, want project %s and the ask it answered", taken, rankLineProject)
 	}
@@ -171,10 +155,10 @@ func TestTheRankReaderLogsTheStartTheBootAndTheDecisionItTakes(t *testing.T) {
 		holders[i] = map[string]any{"issue": holder.Issue, "below_first": holder.BelowFirst}
 	}
 	want := map[string]any{"project": rankLineProject, "rank_order": string(record.BoardRankAlone),
-		"bands":   []any{map[string]any{"band": record.BandAll, "returned": []any{}, "starting": rankLineStrings(read.decision.Bands[0].Starting)}},
+		"bands":   []any{map[string]any{"band": record.BandAll, "returned": []any{}, "starting": testlog.JSONStrings(read.decision.Bands[0].Starting)}},
 		"first":   read.decision.First,
 		"holders": holders, "read_set": map[string]any{"issues": map[string]any{}, "projects": map[string]any{rankLineProject: float64(1)}},
-		"hidden_inputs": false, "waiting": rankLineStrings(read.waiting), "returned": rankLineStrings(read.returned)}
+		"hidden_inputs": false, "waiting": testlog.JSONStrings(read.waiting), "returned": testlog.JSONStrings(read.returned)}
 	got := map[string]any{}
 	for key, value := range decision {
 		if key != "read_at" && key != "requested_at" {

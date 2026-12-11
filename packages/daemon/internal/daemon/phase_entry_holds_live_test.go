@@ -146,13 +146,7 @@ func (h *phaseEntryHolds) logged() []decisionLine {
 // issueLines is every line of the daemon's JSON log that names the walk's issue, oldest first.
 func (h *phaseEntryHolds) issueLines() []decisionLine {
 	h.t.Helper()
-	var lines []decisionLine
-	for _, line := range h.logged() {
-		if line.attrs["issue"] == h.key {
-			lines = append(lines, line)
-		}
-	}
-	return lines
+	return ofIssue(h.logged(), h.key)
 }
 
 // mark is how many lines naming an issue the daemon has written so far: a line whose place among
@@ -319,7 +313,7 @@ func (h *phaseEntryHolds) samePullRequest(what string, before, after entryAt) {
 	}
 	if was, is := of(before.pr), of(after.pr); !reflect.DeepEqual(asJSON(t, was), asJSON(t, is)) {
 		t.Fatalf("%s: the record read before the move holds the pull request %s, and the record read after it %s, so neither is the record at the move",
-			what, lineJSON(was), lineJSON(is))
+			what, compactValue(was), compactValue(is))
 	}
 }
 
