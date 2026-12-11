@@ -2185,12 +2185,13 @@ var versionTextRead = `
 // Only these cases can match holdsRendering.
 //
 // A nil rendering requests no text. A non-nil empty-string result then confirms that the version
-// stores markdown. The excerpt reconciliation needs only that presence check for a document it
-// could not read or that has no stored state (recordReconciledExcerpts); an empty read is the
-// rendering "", compared as any other is (textWithBlocksAndState).
+// holds document text (versions.IsDocument), whole or as a delta. The excerpt reconciliation needs
+// only that presence check for a document it could not read or that has no stored state
+// (recordReconciledExcerpts); an empty read is the rendering "", compared as any other is
+// (textWithBlocksAndState).
 //
-// A missing version or a null markdown answers nil, without an error. So does a text excluded by
-// the size filter.
+// A missing version, or one that holds no document text (a file version), answers nil, without an
+// error. So does a text excluded by the size filter.
 func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored *string, stamp *int, declared int, err error) {
 	var size any
 	if rendering != nil {
