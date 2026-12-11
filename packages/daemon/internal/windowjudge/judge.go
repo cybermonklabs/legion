@@ -31,7 +31,7 @@ import (
 // before each recorded stay enters the run's queue, and, once the run has ended, at every moment
 // after the repository's last step (ObserveEnd). Queue heads come from actual run entries.
 // Other pull facts are read at each pull's Reached moment, and repository facts at the moment
-// itself. BuildSnapshot derives delivery rank. Captured clones are read only by canonical local
+// itself. Prepare derives delivery rank from raw issue records. Captured clones are read only by canonical local
 // executors in owned scratch; an answers file stands in for a repository's clone. It keeps the
 // entering pull request's own verdict and counts every other verdict by kind, counts the Git
 // questions of each observed repository in its book, and judges each evaluation against the
@@ -994,8 +994,11 @@ var missingFields = map[string]effect{
 	"issue_attribution_and_rank":            attribution,
 	"other_project_attribution_rank":        attribution,
 	"project":                               issueRank,
-	"resolved_priority":                     issueRank,
+	"resolved_priority":                     0, // optional metadata never orders delivery rank
 	"board_rank":                            issueRank,
+	"issue_created_at":                      0, // raw issue metadata remains named unknown
+	"issue_status":                          0,
+	"blocked_by":                            0,
 	"head_sha":                              factsHead | baseRef | state,
 	"base_branch":                           factsHead | baseRef | state,
 	"open":                                  factsHead | baseRef | state,
@@ -1053,6 +1056,9 @@ func applyMissing(in *bridge.SnapshotInput, p *bridge.SnapshotPullRequest, field
 		if e&baseSHA != 0 {
 			in.BaseSHA = ""
 		}
+		if missing.Field == "required_check_contexts_course" {
+			in.RequiredChecks = nil
+		}
 		if p == nil {
 			if e&baseRef != 0 {
 				in.DefaultBranch = ""
@@ -1091,8 +1097,11 @@ func applyMissing(in *bridge.SnapshotInput, p *bridge.SnapshotPullRequest, field
 			p.FactsHead = ""
 		}
 		if e&issueRank != 0 {
-			delete(in.Issues, p.IssueKey)
-			p.IssueKey, p.CheckedAt = "", nil
+			if p.IssueKey != "" {
+				issue := in.Issues[p.IssueKey]
+				issue.Unread = missing.Field + " was not recorded"
+				in.Issues[p.IssueKey] = issue
+			}
 		}
 		if e&attribution != 0 && p.IssueKey == "" {
 			p.CheckedAt = nil
@@ -1223,7 +1232,12 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 			repoMissing = append(repoMissing, windowfeed.Missing{Field: "observation_coverage"})
 		} else {
 			in.DefaultBranch, in.BaseSHA = view.BaseBranch, view.BaseSHA
-			in.RequiredChecks = view.RequiredChecks[view.BaseBranch]
+			if contexts, known := view.RequiredChecks[view.BaseBranch]; known {
+				in.RequiredChecks = slices.Clone(contexts)
+				if in.RequiredChecks == nil {
+					in.RequiredChecks = []string{}
+				}
+			}
 			repoMissing = append(repoMissing, view.Missing...)
 			applyMissing(&in, nil, repoMissing, false)
 			byMoment[entryAt] = projectPulls(view)
@@ -1325,6 +1339,38 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 		slices.Sort(missing[p.Number])
 		missing[p.Number] = slices.Compact(missing[p.Number])
 	}
+	// Keep the full raw closure, including issues whose pull requests have closed.
+	// Own board/priority observations retain each projected pull's reached clock.
+	for key, issue := range r.issues {
+		if issue != nil && !issue.Created.IsZero() && issue.Created.After(at) {
+			continue
+		}
+		if facts, held := issueFactsAt(issue, at); held {
+			if previous, projected := in.Issues[key]; projected {
+				facts.Project, facts.Rank, facts.Priority, facts.Unread = previous.Project, previous.Rank, previous.Priority, previous.Unread
+			}
+			in.Issues[key] = facts
+		}
+	}
+	for _, p := range in.PullRequests {
+		if p.IssueKey == "" {
+			continue
+		}
+		facts, held := in.Issues[p.IssueKey]
+		if !held {
+			facts.Unread = "the referenced issue was not recorded"
+			in.Issues[p.IssueKey] = facts
+		}
+		for field, absent := range map[string]bool{
+			"issue_created_at": facts.CreatedAt.IsZero(), "issue_status": facts.Status == "", "blocked_by": facts.BlockedBy == nil,
+		} {
+			if absent {
+				missing[p.Number] = append(missing[p.Number], field)
+			}
+		}
+		slices.Sort(missing[p.Number])
+		missing[p.Number] = slices.Compact(missing[p.Number])
+	}
 	// Pulls follows record order, not queue order. Keep the run's queue front first.
 	slices.SortFunc(in.Queue, func(a, b bridge.QueueEntry) int { return a.Position - b.Position })
 	return in, missing
@@ -1391,7 +1437,7 @@ func init() {
 		Doc:  "the recorded repositories whose moments are observed, as owner/name separated by commas; every queue still runs",
 	}, sim.Param{
 		Name: "caps",
-		Doc:  "the queue cap of each repository as owner/name:n separated by commas, or none; a setting of the replay, cybermonklabs/legion:6,theorem-labs/agent-infra:10 where not given",
+		Doc:  "the queue cap of each repository as owner/name:n separated by commas, or none; no cap where not given, enforced only while the recorded base requires merge-window",
 	})
 	if err := sim.Register(sim.Rules, sim.Merge, sim.Rule[sim.MergeRule]{
 		Name: "recorded-window", Doc: "observe canonical merge-window verdicts at every moment and judge them against the window's rules, without gating GitHub's queue; configured caps, review mode",
@@ -1407,7 +1453,7 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			rule := &Rule{github: built.(*queue.GitHubRule), caps: defaultCaps}
+			rule := &Rule{github: built.(*queue.GitHubRule)}
 			if text, held := given["repos"]; held {
 				if rule.repos, err = reposNamed(text); err != nil {
 					return nil, err

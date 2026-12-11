@@ -1,8 +1,12 @@
 package windowjudge
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,6 +15,7 @@ import (
 
 	bridge "github.com/sjawhar/envoy/mergewindowreplay"
 	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -161,18 +166,11 @@ func TestTheRuleJudgeFindsNoBreakInTheCanonicalVerdictsOfARecordedWindow(t *test
 	if checkedCount(j, "R8", "giveWayOnlyPastReadGap") != 0 {
 		t.Error("R8's give-way was checked on a record that holds no complete read")
 	}
-	if j.Base.BlockedBy || j.OneRank || j.FullConformance {
-		t.Errorf("rank base %+v proves full conformance, though the bridge carries no blocked_by", j.Base)
+	if !j.Base.BlockedBy || !j.OneRank || !j.FullConformance {
+		t.Errorf("canonical rank did not close its former allowances: %+v", j.Base)
 	}
-	var lacks []string
-	for _, known := range j.Known {
-		lacks = append(lacks, known.Cause)
-		if known.Count != 0 {
-			t.Errorf("known failures %+v where no rank is compared", known)
-		}
-	}
-	if !slices.Contains(lacks, string(CauseBlockedBy)) {
-		t.Errorf("known causes %v lack the blocked_by raise", lacks)
+	if len(j.Known) != 0 {
+		t.Errorf("canonical rank retains known-failure allowances: %+v", j.Known)
 	}
 	if !slices.Equal(j.Caps, []sim.QueueCapSetting{{Repo: repository, Cap: 0}}) || j.BreakBound != sim.MaxRuleBreaks {
 		t.Errorf("caps %+v, bound %d", j.Caps, j.BreakBound)
@@ -403,13 +401,9 @@ func TestPlantedFaultsAreRuleBreaksThatFailTheRun(t *testing.T) {
 	}
 }
 
-// Two different issues at one board place are ordered by their creation times, which the record
-// does not hold (gapCreation). In rule-judge-rank with ACME-2 moved to ACME-1's board place a1, a
-// hold of #10 of ACME-1 by #20 of ACME-2 is one the record cannot rank: at 10:00 #40 of ACME-4,
-// above both, is open and may lift #20 by R7's inheritance (gapBaseBranch), and from 10:30 only the
-// two issues' creation times would say (gapCreation). The planted hold stays unjudged at every
-// moment: never checked as a pass, never a known failure the old rank's board-place tie excuses, and
-// never a break. The window unplanted breaks no rule.
+// ACME-2 is explicitly missing its immutable creation fact at ACME-1's board place.
+// Its raw rank is unread, so the planted hold cannot be ranked at any moment.
+// The missing source is named as a creation gap, before any possible stack inheritance.
 func TestAHoldAtOneBoardPlaceIsUnjudgedNeverAPassNorABreak(t *testing.T) {
 	t.Parallel()
 	if j := judgedRun(t, fixture(t, "rule-judge-rank"), "recorded-window", nil).RuleJudgement; len(j.Breaks) != 0 {
@@ -417,6 +411,7 @@ func TestAHoldAtOneBoardPlaceIsUnjudgedNeverAPassNorABreak(t *testing.T) {
 	}
 	w := fixture(t, "rule-judge-rank")
 	w.Issues["ACME-2"].Rank = []window.RankAt{{At: w.From, Rank: "a1"}}
+	w.Issues["ACME-2"].Created = time.Time{}
 	j := judgedRun(t, w, "recorded-window", plantedHold(10, 20)).RuleJudgement
 	if len(j.Breaks) != 0 {
 		t.Errorf("breaks %q of a hold the record cannot rank", judgedBreaks(j))
@@ -424,8 +419,8 @@ func TestAHoldAtOneBoardPlaceIsUnjudgedNeverAPassNorABreak(t *testing.T) {
 	if n := checkedCount(j, "R3", "holdersHigher"); n != 0 {
 		t.Errorf("R3 holdersHigher counted %d times as checked, a pass or a known failure, of a hold only creation times rank", n)
 	}
-	if gapCount(j, "R3", "holdersHigher", gapCreation) == 0 || gapCount(j, "R3", "holdersHigher", gapBaseBranch) == 0 {
-		t.Errorf("the hold is not named unjudged for the creation times and the stack it needs: %+v", j.Unjudged)
+	if gapCount(j, "R3", "holdersHigher", gapCreation) == 0 {
+		t.Errorf("the hold is not named unjudged for the creation fact it needs: %+v", j.Unjudged)
 	}
 	for _, known := range j.Known {
 		if known.Count != 0 {
@@ -618,11 +613,19 @@ func TestTheJudgePreparesEachSnapshotWithItsRepositorysCap(t *testing.T) {
 	in := ruleRepo(queuedPull(1, "ACME-4"), readyPull(2, "ACME-1"))
 	answers := pairAnswers(in.BaseSHA, bridge.VerdictClean, [2]string{"head2", "head1"})
 	for _, row := range []struct {
-		cap  uint
-		want bridge.VerdictKind
-	}{{1, bridge.WaitsForCap}, {0, bridge.Free}} {
+		cap    uint
+		checks []string
+		want   bridge.VerdictKind
+	}{
+		{1, []string{"ci", "approval", windowCheck}, bridge.WaitsForCap},
+		{0, []string{"ci", "approval", windowCheck}, bridge.Free},
+		{1, []string{"ci", "approval"}, bridge.Free},
+		{1, nil, bridge.NotJudged},
+	} {
+		input := in
+		input.RequiredChecks = row.checks
 		r := &Rule{caps: map[string]uint{in.Repo: row.cap}, readers: map[string]*gitReader{in.Repo: {conflicts: answers}}}
-		e, _ := r.judge(in, ruleNow, false)
+		e, _ := r.judge(input, ruleNow, false)
 		if r.err != nil {
 			t.Fatal(r.err)
 		}
@@ -630,13 +633,20 @@ func TestTheJudgePreparesEachSnapshotWithItsRepositorysCap(t *testing.T) {
 			t.Errorf("under a cap of %d #2 is %s; want %s", row.cap, bridge.Name(got), bridge.Name(row.want))
 		}
 	}
+	optional := in
+	optional.RequiredChecks = []string{"ci", "approval"}
+	conflict := pairAnswers(in.BaseSHA, bridge.VerdictConflict, [2]string{"head2", "head1"})
+	r := &Rule{caps: map[string]uint{in.Repo: 1}, readers: map[string]*gitReader{in.Repo: {conflicts: conflict}}}
+	e, _ := r.judge(optional, ruleNow, false)
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	wantVerdict(t, e, 2, bridge.Held, 1)
 }
 
-// The replay prepares each snapshot with its repository's cap, a setting the rule's name gives or
-// the window's configured caps where it gives none, and names each in the judgement and on each
-// row; caps=none names none. Under a cap the replay judges the cap's one tail trim once, at the
-// repository's first moment, where the run's queue holds no entry yet, so it checks it there. A
-// cap that is no owner/name:n entry is refused, and so is a repository the window does not record.
+// Caps are explicit replay settings, never fixed deployment defaults or inferred history.
+// The cap applies only while the recorded base requires merge-window, with its one trim
+// at first known enforcement. Malformed settings and unrecorded repositories are refused.
 func TestTheReplayAppliesTheConfiguredCapsAsSettings(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -647,10 +657,13 @@ func TestTheReplayAppliesTheConfiguredCapsAsSettings(t *testing.T) {
 		{"recorded-window+caps=" + repository + ":1", repository, 1},
 		{"recorded-window+caps=none", repository, 0},
 		{"recorded-window", repository, 0},
-		{"recorded-window", "cybermonklabs/legion", 6},
-		{"recorded-window", "theorem-labs/agent-infra", 10},
+		{"recorded-window", "cybermonklabs/legion", 0},
+		{"recorded-window", "theorem-labs/agent-infra", 0},
 	} {
 		w := fixture(t, "rule-judge")
+		repo := w.Repositories[repository]
+		repo.RequiredChecks = []window.RequiredChecksAt{{Branch: "main", From: w.From, Contexts: []string{windowCheck}, Read: true}}
+		repo.RecordedFacts = append(repo.RecordedFacts, window.RecordedFact{Kind: window.FactRequiredChecks, From: w.From, To: w.To})
 		if row.repo != repository {
 			w.Repositories[row.repo] = w.Repositories[repository]
 			delete(w.Repositories, repository)
@@ -694,9 +707,8 @@ func TestTheReplayAppliesTheConfiguredCapsAsSettings(t *testing.T) {
 	}
 }
 
-// The cap's one tail trim applies at a repository's first moment (R26). A run's queue that holds no
-// entry then has nothing to remove, which checks it; a queue that holds entries then was trimmed by
-// no observer, which leaves it unjudged, never a pass; a repository with no cap has no trim.
+// The cap's one tail trim is checked at first enforcement. A nonempty queue is unjudged
+// because an observer removes nothing; a repository with no applicable cap has no trim.
 func TestInitialTailTrimIsCheckedOnAnEmptyQueueAndUnjudgedOnAQueueWithEntries(t *testing.T) {
 	t.Parallel()
 	const key = "R26 initialTailTrim"
@@ -752,6 +764,7 @@ func TestRecordFactsFollowTheRecordedBlockedByLinks(t *testing.T) {
 	w := fixture(t, "rule-judge")
 	w.Issues["ACME-9"] = &window.Issue{
 		Key: "ACME-9", Project: "ACME",
+		Created:          moment(t, "09:00:00"),
 		Status:           []window.StatusAt{{At: moment(t, "10:00:00"), Status: "in_progress"}},
 		ResolvedPriority: []window.ResolvedAt{{At: moment(t, "10:00:00"), Priority: "P0"}},
 		Rank:             []window.RankAt{{At: moment(t, "10:00:00"), Rank: "a9"}},
@@ -769,7 +782,10 @@ func TestRecordFactsFollowTheRecordedBlockedByLinks(t *testing.T) {
 	if want := map[string][]string{"ACME-3": {"ACME-1"}, "ACME-9": {"ACME-3"}}; !reflect.DeepEqual(facts.BlockedBy, want) || !facts.BlockedByRead || facts.UnreadBlockers != nil || facts.ReadTimesRecorded {
 		t.Errorf("facts at 11:00 = %+v; want blocked_by %v, read, and no read times", facts, want)
 	}
-	if want := map[string]bridge.IssueFacts{"ACME-9": {Project: "ACME", Rank: "a9", Priority: &zero}}; !reflect.DeepEqual(blocked, want) {
+	if want := map[string]bridge.IssueFacts{"ACME-9": {
+		Project: "ACME", Rank: "a9", Priority: &zero, CreatedAt: moment(t, "09:00:00"),
+		Status: "in_progress", BlockedBy: []string{"ACME-3"},
+	}}; !reflect.DeepEqual(blocked, want) {
 		t.Errorf("blocked issues at 11:00 = %+v; want %+v", blocked, want)
 	}
 	if facts, blocked := r.recordFacts(in, moment(t, "10:15:00")); !reflect.DeepEqual(facts.BlockedBy, map[string][]string{"ACME-3": {"ACME-1"}}) || blocked != nil {
@@ -895,5 +911,218 @@ func TestJudgedAgainOnRecoveryReadsTwoMoments(t *testing.T) {
 	}
 	if r := judgedAgainOnRecovery(gave, stale); len(r.Unjudged) != 0 {
 		t.Errorf("a record with read times, past the bound: unjudged %v", r.Unjudged)
+	}
+}
+
+func TestReplayCapStartsAtFirstKnownEnforcement(t *testing.T) {
+	t.Parallel()
+	in := ruleRepo()
+	r := &Rule{caps: map[string]uint{in.Repo: 1}, judged: newJudgement()}
+	in.RequiredChecks = []string{"ci", "approval"}
+	r.judgeRules(in, bridge.Evaluation{}, nil, ruleNow, true, atStep)
+	if r.judged.enforced[in.Repo] || r.judged.checked["R26 initialTailTrim"] != 0 {
+		t.Fatal("a configured cap started while the recorded check was optional")
+	}
+	in.RequiredChecks = nil
+	r.judgeRules(in, bridge.Evaluation{}, nil, ruleNow.Add(time.Minute), true, atStep)
+	if r.judged.enforced[in.Repo] ||
+		r.judged.unjudged[Unjudged{Rule: "R26", Predicate: "initialTailTrim", Reason: gapRequiredChecks}] == 0 {
+		t.Fatal("missing required-check facts became known absence or first enforcement")
+	}
+	in = ruleRepo(queuedPull(1, "ACME-1"), queuedPull(2, "ACME-2"))
+	e := judgedBy(t, in, 1, nil)
+	r.judgeRules(in, e, nil, ruleNow.Add(2*time.Minute), true, atStep)
+	if !r.judged.enforced[in.Repo] || r.judged.checked["R26 initialTailTrim"] != 0 ||
+		r.judged.unjudged[Unjudged{Rule: "R26", Predicate: "initialTailTrim", Reason: gapTailTrim}] != 1 {
+		t.Fatal("the first enforced cap did not judge the then-nonempty queue as an unperformed trim")
+	}
+	in.RequiredChecks = []string{"ci", "approval"}
+	r.judgeRules(in, e, nil, ruleNow.Add(3*time.Minute), true, atStep)
+	in.RequiredChecks = []string{"ci", "approval", windowCheck}
+	r.judgeRules(in, e, nil, ruleNow.Add(4*time.Minute), true, atStep)
+	if r.judged.unjudged[Unjudged{Rule: "R26", Predicate: "initialTailTrim", Reason: gapTailTrim}] != 1 {
+		t.Fatal("requiring the window again opened a second trim boundary")
+	}
+}
+
+func TestIssueFactsAtKeepsUnrecordedSourcesUnknown(t *testing.T) {
+	t.Parallel()
+	at := moment(t, "11:00:00")
+	issue := &window.Issue{Key: "ACME-1", Project: "ACME",
+		Rank: []window.RankAt{{At: moment(t, "10:00:00"), Rank: "a"}}}
+	facts, held := issueFactsAt(issue, at)
+	if !held || !facts.CreatedAt.IsZero() || facts.Status != "" || facts.BlockedBy != nil || facts.Private != nil {
+		t.Fatalf("raw unknowns were replaced: %+v, held %t", facts, held)
+	}
+	issue.BlockedBy = []window.BlockLink{}
+	issue.Status = []window.StatusAt{{At: moment(t, "11:30:00"), Status: "done"}}
+	facts, held = issueFactsAt(issue, at)
+	if !held || facts.BlockedBy == nil || len(facts.BlockedBy) != 0 || facts.Status != "" {
+		t.Fatalf("known empty links or a future status were changed: %+v", facts)
+	}
+}
+
+// Dependency knowledge reaches the consumer through real raw input and the
+// window file, including empty sets that have no link span to serialize.
+func TestIssueFactsAtPreservesDependencyKnowledgeBoundaries(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	manifest := raw.RawManifest{
+		Format:       raw.RawFormat,
+		Project:      "ACME",
+		From:         moment(t, "10:00:00"),
+		To:           moment(t, "12:00:00"),
+		Before:       window.Duration(time.Hour),
+		TickInterval: window.Duration(5 * time.Minute),
+		Parts: []raw.RawPart{{
+			Start:   moment(t, "09:00:00"),
+			Release: "legion-v20.42.5",
+			Commit:  strings.Repeat("a", 40),
+			Rule:    "legion-v20.42.5",
+		}},
+		Files: map[string]string{},
+	}
+	var events []string
+	for i, snapshot := range []struct{ clock, links string }{
+		{"10:05:00", ""},
+		{"10:15:00", `,"blocked_by":["ACME-3","ACME-2","ACME-2"]`},
+		{"10:25:00", ""},
+		{"10:30:00", `,"blocked_by":[]`},
+		{"10:40:00", `,"blocked_by":["ACME-2"]`},
+		{"10:50:00", `,"blocked_by":null`},
+		{"11:00:00", `,"blocked_by":[]`},
+		{"11:10:00", `,"blocked_by":["ACME-3"]`},
+		{"11:20:00", `,"blocked_by":["ACME-2","ACME-3"]`},
+	} {
+		events = append(events, fmt.Sprintf(`{"id":%d,"seq":%d,"issue_key":"ACME-1","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":%q,"payload":{"key":"ACME-1","status":"todo","priority":2,"resolved_priority":2,"rank":"a0","changed":["status"]%s}}`,
+			101+i, i+1, moment(t, snapshot.clock).Format(time.RFC3339Nano), snapshot.links))
+	}
+	for name, body := range map[string]string{
+		raw.RawLogFile:                     `{"time":"2001-03-05T09:00:05Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}` + "\n",
+		raw.RawEventsDir + "/ACME-1.jsonl": strings.Join(events, "\n") + "\n",
+		raw.RawEventsDir + "/ACME-2.jsonl": `{"id":201,"seq":1,"issue_key":"ACME-2","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T10:30:00Z","payload":{"status":"todo","priority":2,"rank":"a0","changed":["status"],"blocked_by":[]}}` + "\n",
+		raw.RawEventsDir + "/ACME-3.jsonl": `{"id":301,"seq":1,"issue_key":"ACME-3","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T10:05:00Z","payload":{"status":"todo","priority":2,"rank":"a0","changed":["blocked_by"]}}` + "\n" +
+			`{"id":302,"seq":2,"issue_key":"ACME-3","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T10:50:00Z","payload":{"status":"todo","priority":2,"rank":"a0","changed":["blocked_by"],"blocked_by":null}}` + "\n",
+		raw.RawIssuesDir + "/ACME-1.json": `{"key":"ACME-1","status":"done","priority":0,"resolved_priority":0,"rank":"z","blocked_by":["CURRENT-1"],"created_at":"2001-03-05T08:15:00Z"}`,
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		manifest.Files[name] = fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	}
+	body, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, raw.RawManifestFile), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	built, err := raw.Build(dir, raw.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "window.json.gz")
+	sum, _, err := window.Write(out, built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, _, err := window.Read(out, sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := w.Issues["ACME-1"]
+	before, err := json.Marshal(issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		clock string
+		links []string
+	}{
+		{"10:00:00", nil},
+		{"10:05:00", nil},
+		{"10:14:59.999999999", nil},
+		{"10:15:00", []string{"ACME-2", "ACME-3"}},
+		{"10:24:59.999999999", []string{"ACME-2", "ACME-3"}},
+		{"10:25:00", nil},
+		{"10:29:59.999999999", nil},
+		{"10:30:00", []string{}},
+		{"10:39:59.999999999", []string{}},
+		{"10:40:00", []string{"ACME-2"}},
+		{"10:49:59.999999999", []string{"ACME-2"}},
+		{"10:50:00", nil},
+		{"10:59:59.999999999", nil},
+		{"11:00:00", []string{}},
+		{"11:09:59.999999999", []string{}},
+		{"11:10:00", []string{"ACME-3"}},
+		{"11:19:59.999999999", []string{"ACME-3"}},
+		{"11:20:00", []string{"ACME-2", "ACME-3"}},
+		{"12:00:00", []string{"ACME-2", "ACME-3"}},
+	} {
+		t.Run(test.clock, func(t *testing.T) {
+			at := moment(t, test.clock)
+			facts, held := issueFactsAt(issue, at)
+			if !held || !reflect.DeepEqual(facts.BlockedBy, test.links) {
+				t.Fatalf("dependencies at %s = %#v, held %t; want %#v", test.clock, facts.BlockedBy, held, test.links)
+			}
+			if !facts.CreatedAt.Equal(moment(t, "08:15:00")) {
+				t.Errorf("creation at %s = %s, want the immutable detail fact", test.clock, facts.CreatedAt)
+			}
+			// The returned set belongs to the caller, not the window.
+			for i := range facts.BlockedBy {
+				facts.BlockedBy[i] = "MUTATED-1"
+			}
+			again, _ := issueFactsAt(issue, at)
+			if !reflect.DeepEqual(again.BlockedBy, test.links) {
+				t.Errorf("changing returned links changed the window: %#v", again.BlockedBy)
+			}
+		})
+	}
+	for _, test := range []struct {
+		key, clock string
+		read       bool
+	}{
+		{"ACME-2", "10:29:59.999999999", false},
+		{"ACME-2", "10:30:00", true},
+		{"ACME-2", "12:00:00", true},
+		{"ACME-3", "10:00:00", false},
+		{"ACME-3", "10:05:00", false},
+		{"ACME-3", "10:50:00", false},
+		{"ACME-3", "12:00:00", false},
+	} {
+		facts, held := issueFactsAt(w.Issues[test.key], moment(t, test.clock))
+		if !held || (facts.BlockedBy != nil) != test.read || len(facts.BlockedBy) != 0 {
+			t.Errorf("%s dependencies at %s = %#v, held %t; want empty, read %t",
+				test.key, test.clock, facts.BlockedBy, held, test.read)
+		}
+	}
+	after, err := json.Marshal(issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(before, after) {
+		t.Error("reading dependency facts changed the input issue")
+	}
+}
+
+func TestReplayFirstEnforcementDuringGiveWayDoesNotReopenTrim(t *testing.T) {
+	t.Parallel()
+	in := ruleRepo(queuedPull(1, "ACME-1"), queuedPull(2, "ACME-2"))
+	r := &Rule{caps: map[string]uint{in.Repo: 1}, judged: newJudgement()}
+	e := judgedBy(t, in, 1, nil)
+	r.judgeRules(in, e, nil, ruleNow.Add(time.Hour), true, atStep)
+	gap := Unjudged{Rule: "R26", Predicate: "initialTailTrim", Reason: gapTailTrim}
+	if !r.judged.enforced[in.Repo] || r.judged.unjudged[gap] != 1 {
+		t.Fatal("first enforcement during give-way did not consume the one trim boundary")
+	}
+	fresh := ruleNow.Add(time.Hour + time.Minute)
+	in.ReadAt, in.QueueReadAt = &fresh, &fresh
+	r.judgeRules(in, e, nil, fresh, true, atStep)
+	if r.judged.unjudged[gap] != 1 {
+		t.Fatal("recovery opened another trim boundary")
 	}
 }

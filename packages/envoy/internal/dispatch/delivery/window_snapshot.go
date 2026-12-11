@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -78,22 +77,12 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 		return mergewindow.Snapshot{}, err
 	}
 	in := WindowSnapshotInput(read, repo)
-	var keys []string
-	for _, p := range in.PullRequests {
-		if p.IssueKey != "" {
-			keys = append(keys, p.IssueKey)
-		}
-	}
+	keys := mergewindow.IssueKeys(in.PullRequests)
 	if len(keys) == 0 {
 		return mergewindow.BuildSnapshot(in, now), nil
 	}
-	slices.Sort(keys)
-	keys = slices.Compact(keys)
 	if len(keys) > deliveryrank.MaxCandidates {
-		bound := fmt.Sprintf("the pull requests name more than %d issues", deliveryrank.MaxCandidates)
-		for _, key := range keys {
-			in.Issues[key] = mergewindow.IssueFacts{Unread: bound}
-		}
+		in.Issues = mergewindow.RankedIssues(keys, deliveryrank.Each{}, nil)
 		return mergewindow.BuildSnapshot(in, now), nil
 	}
 	ranks, err := deliveryrank.LoadEach(ctx, tx, keys, everyProject)
@@ -105,18 +94,15 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 		return mergewindow.Snapshot{}, err
 	}
 	var key string
+	priorities := make(map[string]*int, len(ranks.Ranked))
 	var priority *int
 	if _, err := pgx.ForEachRow(rows, []any{&key, &priority}, func() error {
-		in.Issues[key] = mergewindow.IssueFacts{Ranked: ranks.Ranked[key], Priority: priority}
+		priorities[key] = priority
 		return nil
 	}); err != nil {
 		return mergewindow.Snapshot{}, err
 	}
-	for key, unread := range ranks.Unread {
-		if unread.Code != deliveryrank.RankInputMissing {
-			in.Issues[key] = mergewindow.IssueFacts{Unread: unread.Reason}
-		}
-	}
+	in.Issues = mergewindow.RankedIssues(keys, ranks, priorities)
 	return mergewindow.BuildSnapshot(in, now), nil
 }
 

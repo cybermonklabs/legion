@@ -531,7 +531,13 @@ func buildWindowIssue(iss *issueTrace, priorities resolvedPriorities) *window.Is
 					activeParentIx = len(wi.Parents) - 1
 				}
 			}
-			// BlockedBy link lifetimes.
+			// Issue events are whole snapshots: Changed is not a presence list.
+			// Missing or null links end knowledge until another explicit array.
+			read := st.BlockedBy != nil
+			if len(wi.BlockedByReads) == 0 || wi.BlockedByReads[len(wi.BlockedByReads)-1].Read != read {
+				wi.BlockedByReads = append(wi.BlockedByReads, window.BlockedByReadAt{From: ev.At, Read: read})
+			}
+			// BlockedBy link lifetimes end at unread snapshots too.
 			current := make(map[string]bool, len(st.BlockedBy))
 			for _, bKey := range st.BlockedBy {
 				current[bKey] = true

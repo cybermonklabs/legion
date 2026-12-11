@@ -55,7 +55,7 @@ func priorityFirst(a, b bridge.IssueFacts, _, _ string) int {
 
 // boardFirst is one board order across projects, two issues at one board place ordered by key.
 func boardFirst(a, b bridge.IssueFacts, keyA, keyB string) int {
-	return cmp.Or(cmp.Compare(a.Rank, b.Rank), cmp.Compare(keyA, keyB))
+	return cmp.Or(cmp.Compare(a.Rank, b.Rank), a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(keyA, keyB))
 }
 
 // priorityThenBoard is a mixed rank: priority first, then one board order across projects, and two
@@ -84,7 +84,7 @@ func TestProbeRankReadsEachFeatureFromTheVerdicts(t *testing.T) {
 			t.Errorf("%s: probe found %+v, want %+v", row.name, got, row.want)
 		}
 		if got.BlockedBy || got.OneRank() {
-			t.Errorf("%s: probe found a blocked_by raise, which no snapshot can ask", row.name)
+			t.Errorf("%s: probe found a blocked_by raise in a stub that reads no links", row.name)
 		}
 	}
 }
@@ -125,19 +125,12 @@ func TestProbeRankRunsOnTheBridgeAndIsSelfConsistent(t *testing.T) {
 		t.Fatalf("ProbeRank on the bridge: %v", err)
 	}
 	t.Logf("the bridge's evaluator has %+v", base)
-	// At this head the bridge runs the old rank: priority first, two projects' issues of one priority
-	// tied, two issues at one board place tied, and no blocked_by raise. When the bridge's evaluator gets
-	// INFRA-6648's one rank, this expectation must change to its features; OneRank stays false while the
-	// bridge's IssueFacts carry no blocked_by, so a rank difference a missing raise explains stays known.
-	if base != (RankBase{}) {
-		t.Errorf("probe found %+v at this head, want the old rank, RankBase{}: update this test with the evaluator's rank", base)
-	}
-	if base.BlockedBy || base.OneRank() {
-		t.Errorf("probe found %+v: the bridge's IssueFacts carries no blocked_by, so no blocked_by raise can be found", base)
+	if base != oneRankBase || !base.OneRank() {
+		t.Errorf("probe found %+v, want every feature of the canonical rank", base)
 	}
 	lacks := base.Lacks()
-	if !slices.Contains(lacks, CauseBlockedBy) {
-		t.Errorf("lacks %v, without the blocked_by raise", lacks)
+	if len(lacks) != 0 {
+		t.Errorf("canonical rank still permits old-rank causes: %v", lacks)
 	}
 	for _, c := range causeOrder {
 		if slices.Contains(lacks, c) == base.has(c) {

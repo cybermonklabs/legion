@@ -47,8 +47,8 @@ func moment(t *testing.T, clock string) time.Time {
 
 func input(at time.Time) bridge.SnapshotInput {
 	in := bridge.SnapshotInput{Repo: repository, ReadAt: &at, QueueReadAt: &at, DefaultBranch: "main", BaseSHA: "base",
-		Issues: map[string]bridge.IssueFacts{"ACME-1": {Project: "ACME", Rank: "a0"}},
-		Queue:  []bridge.QueueEntry{{Number: 1, Position: 1, Head: "h1"}},
+		RequiredChecks: []string{}, Issues: map[string]bridge.IssueFacts{"ACME-1": rawIssue("ACME", "a0", nil, at)},
+		Queue: []bridge.QueueEntry{{Number: 1, Position: 1, Head: "h1"}},
 	}
 	for n := 1; n <= 3; n++ {
 		head := "h" + strconv.Itoa(n)
@@ -150,12 +150,18 @@ func TestMissingFieldsKeepBridgeInputsUnread(t *testing.T) {
 			p.IssueKey = ""
 		}
 		applyMissing(&in, p, []windowfeed.Missing{{Field: field}}, false)
-		if p.CheckedAt != nil {
-			t.Fatalf("%s kept a decided attribution", field)
-		}
-		if field == "project" || field == "resolved_priority" || field == "board_rank" {
-			if _, held := in.Issues["ACME-1"]; held {
-				t.Fatalf("%s kept an incomplete issue", field)
+		switch field {
+		case "issue_attribution_and_rank", "other_project_attribution_rank":
+			if p.CheckedAt != nil {
+				t.Fatalf("%s kept a decided attribution", field)
+			}
+		case "project", "board_rank":
+			if issue, held := in.Issues["ACME-1"]; !held || issue.Unread == "" || p.CheckedAt == nil {
+				t.Fatalf("%s lost the named issue or its unread source: %+v", field, in)
+			}
+		case "resolved_priority":
+			if p.CheckedAt == nil || in.Issues["ACME-1"].Unread != "" {
+				t.Fatal("optional priority metadata made the board rank unread")
 			}
 		}
 	}
@@ -1059,8 +1065,8 @@ func TestRecordedWindowMovableQuestionsKeepHeldUnreadSubjects(t *testing.T) {
 	at := moment(t, "11:15:00")
 	in := input(at)
 	in.BaseSHA, in.Queue[0].Head = base, protected
-	in.Issues["ACME-2"] = bridge.IssueFacts{Project: "ACME", Rank: "a2"}
-	in.Issues["ACME-3"] = bridge.IssueFacts{Project: "ACME", Rank: "a1"}
+	in.Issues["ACME-2"] = rawIssue("ACME", "a2", nil, at)
+	in.Issues["ACME-3"] = rawIssue("ACME", "a1", nil, at)
 	for i, head := range []string{protected, conflicting, clean} {
 		p := &in.PullRequests[i]
 		p.Head, p.FactsHead, p.QueueHead = head, head, ""

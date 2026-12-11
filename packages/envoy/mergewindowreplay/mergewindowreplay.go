@@ -14,17 +14,45 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// The facts of one repository's window, as Dispatch's loader gives them to BuildSnapshot
-// (mergewindow.SnapshotInput), and the types they hold. Prepared.ProveCarry derives
-// approval proofs; Prepare refuses a recorded delivery rank (Refusal).
+// SnapshotInput holds recorded source facts, before delivery rank or approval carry is derived.
+// Issues must include the relevant raw dependency closure, including closed pull requests' issues.
+type SnapshotInput struct {
+	Repo                   string
+	ReadAt                 *time.Time
+	DefaultBranch, BaseSHA string
+	RequiredChecks         []string // nil means the recorded requirement is unknown
+	ApprovalCheck          ApprovalCheck
+	MergeGroups            []string
+	Queue                  []QueueEntry
+	QueueReadAt            *time.Time
+	PullRequests           []SnapshotPullRequest
+	Issues                 map[string]IssueFacts
+}
+
+// IssueFacts is one raw issue record, not a deliveryrank.Ranked. Rank is its own board place,
+// CreatedAt its immutable creation time, and Status its recorded Dispatch status.
+// Nil BlockedBy means unknown links; an empty non-nil slice means known empty links.
+// Nil Private means unknown visibility and is kept private in rank explanations.
+// Priority is optional metadata and is not part of delivery rank.
+type IssueFacts struct {
+	Project   string
+	Rank      string
+	CreatedAt time.Time
+	Status    string
+	BlockedBy []string
+	Private   *bool
+	Priority  *int
+	Unread    string
+}
+
+// The remaining types are the production window's pull request and queue facts.
 type (
-	SnapshotInput       = mergewindow.SnapshotInput
 	SnapshotPullRequest = mergewindow.SnapshotPullRequest
-	IssueFacts          = mergewindow.IssueFacts
 	PullRequest         = mergewindow.PullRequest
 	StackPlace          = mergewindow.StackPlace
 	QueueEntry          = mergewindow.QueueEntry
@@ -139,17 +167,83 @@ type Prepared struct {
 	questions []CarryQuestion
 }
 
-// Prepare builds the recorded snapshot once, using BuildSnapshot and QueueCaps.Apply.
-// queueCap 0 means no cap. Rank is refused because the snapshot derives it from
-// IssueKey, CheckedAt, LinkReadOwed and Issues, rather than accepting a recorded rank.
+// Prepare derives canonical delivery ranks from raw issue records, then builds the production
+// snapshot once with BuildSnapshot and QueueCaps.Apply. queueCap 0 means no cap. A recorded
+// pull-request Rank is refused because the snapshot derives it.
 func Prepare(in SnapshotInput, queueCap uint, now time.Time) (*Prepared, error) {
 	for _, p := range in.PullRequests {
 		if p.Rank != (DeliveryRank{}) {
 			return nil, &Refusal{Number: p.Number, Field: "Rank"}
 		}
 	}
-	s := mergewindow.QueueCaps{in.Repo: int(queueCap)}.Apply(mergewindow.BuildSnapshot(in, now))
+	input, err := productionInput(in)
+	if err != nil {
+		return nil, err
+	}
+	s := mergewindow.QueueCaps{in.Repo: int(queueCap)}.Apply(mergewindow.BuildSnapshot(input, now))
 	return &Prepared{snapshot: s, questions: mergewindow.CarryQuestions(s)}, nil
+}
+
+// productionInput maps raw records to the production snapshot input. An absent referenced
+// source remains present as unknown. Unknown required checks keep checks unread and, where
+// those requirements select approval mode, keep approval uncertain rather than choosing review mode.
+func productionInput(in SnapshotInput) (mergewindow.SnapshotInput, error) {
+	keys := mergewindow.IssueKeys(in.PullRequests)
+	var ranks deliveryrank.Each
+	var priorities map[string]*int
+	if len(keys) > 0 && len(keys) <= deliveryrank.MaxCandidates {
+		facts := make(map[string]deliveryrank.Fact, len(in.Issues))
+		for key, issue := range in.Issues {
+			private := true
+			if issue.Private != nil {
+				private = *issue.Private
+			}
+			facts[key] = deliveryrank.Fact{
+				Own:    deliveryrank.Base{Issue: key, Project: issue.Project, Board: issue.Rank, CreatedAt: issue.CreatedAt, Private: private},
+				Status: issue.Status, BlockedBy: issue.BlockedBy, Unread: issue.Unread,
+			}
+		}
+		for _, issue := range in.Issues {
+			for _, key := range issue.BlockedBy {
+				if _, held := facts[key]; !held {
+					facts[key] = deliveryrank.Fact{Own: deliveryrank.Base{Issue: key, Private: true}, Unread: "the referenced issue was not recorded"}
+				}
+			}
+		}
+		var err error
+		ranks, err = deliveryrank.RankEach(keys, facts, func(string, bool) bool { return true })
+		if err != nil {
+			return mergewindow.SnapshotInput{}, err
+		}
+		priorities = make(map[string]*int, len(ranks.Ranked))
+		for key := range ranks.Ranked {
+			priorities[key] = in.Issues[key].Priority
+		}
+	}
+	pulls := in.PullRequests
+	if in.RequiredChecks == nil {
+		pulls = slices.Clone(in.PullRequests)
+		for i := range pulls {
+			checksUnread := slices.Contains(pulls[i].Unread, mergewindow.UnreadChecks)
+			reviewsUnread := in.ApprovalCheck.Name == "" || slices.Contains(pulls[i].Unread, mergewindow.UnreadReviews)
+			if checksUnread && reviewsUnread {
+				continue
+			}
+			pulls[i].Unread = slices.Clone(pulls[i].Unread)
+			if !checksUnread {
+				pulls[i].Unread = append(pulls[i].Unread, mergewindow.UnreadChecks)
+			}
+			if !reviewsUnread {
+				pulls[i].Unread = append(pulls[i].Unread, mergewindow.UnreadReviews)
+			}
+		}
+	}
+	return mergewindow.SnapshotInput{
+		Repo: in.Repo, ReadAt: in.ReadAt, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
+		RequiredChecks: in.RequiredChecks, ApprovalCheck: in.ApprovalCheck, MergeGroups: in.MergeGroups,
+		Queue: in.Queue, QueueReadAt: in.QueueReadAt, PullRequests: pulls,
+		Issues: mergewindow.RankedIssues(keys, ranks, priorities),
+	}, nil
 }
 
 // CarryQuestions returns the live evaluator's ordered, deduplicated selection,

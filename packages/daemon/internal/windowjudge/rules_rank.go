@@ -3,6 +3,7 @@ package windowjudge
 import (
 	"cmp"
 	"math"
+	"time"
 
 	bridge "github.com/sjawhar/envoy/mergewindowreplay"
 )
@@ -24,6 +25,8 @@ type ownRank struct {
 	project  string
 	priority *int
 	board    string
+	created  time.Time
+	private  bool
 }
 
 // order is how one own rank stands against another under one rank rule.
@@ -50,10 +53,9 @@ func (r ranker) with(c Cause) ranker { return ranker{base: r.base.with(c, true)}
 // compare orders a against b. Under the spec: a pull request with no Dispatch issue ranks lowest,
 // and two with none rank equal; else the issues' board ranks, one order across every project,
 // compared as bytes, the smaller above, whatever their priorities and projects; at one board place
-// two pull requests of one issue rank equal, and two issues are ordered by creation time, which the
-// record does not hold (orderOpen). A rule without BoardFirst orders by priority first, P0 above P3
-// above none; one without CrossProject ranks two projects' issues equal where board rank would
-// decide; one without TieBreak ranks two issues at one board place equal.
+// two pull requests of one issue rank equal, and two issues are ordered by recorded creation time,
+// then key. Missing creation time leaves that comparison open. A rule without BoardFirst orders
+// by priority first; one without CrossProject ties projects; one without TieBreak ties board places.
 func (r ranker) compare(a, b ownRank) order {
 	switch {
 	case !a.hasIssue && !b.hasIssue:
@@ -80,6 +82,18 @@ func (r ranker) compare(a, b ownRank) order {
 		return orderBelow
 	case a.issue == b.issue, !r.base.TieBreak:
 		return orderEqual
+	}
+	if !a.created.IsZero() && !b.created.IsZero() {
+		switch {
+		case a.created.Before(b.created):
+			return orderAbove
+		case a.created.After(b.created):
+			return orderBelow
+		case a.issue < b.issue:
+			return orderAbove
+		default:
+			return orderBelow
+		}
 	}
 	return orderOpen
 }
@@ -135,22 +149,16 @@ func (s *scene) ownRankOf(p bridge.SnapshotPullRequest) (ownRank, string) {
 		return ownRank{}, ""
 	}
 	facts, held := s.in.Snapshot.Issues[p.IssueKey]
-	if !held {
+	if !held || facts.Project == "" || facts.Rank == "" || facts.Unread != "" {
 		return ownRank{}, gapIssue
 	}
-	return ownRank{hasIssue: true, issue: p.IssueKey, project: facts.Project, priority: facts.Priority, board: facts.Rank}, ""
+	return ownRank{hasIssue: true, issue: p.IssueKey, project: facts.Project, priority: facts.Priority,
+		board: facts.Rank, created: facts.CreatedAt, private: facts.Private == nil || *facts.Private}, ""
 }
 
-// issueRanks is the ranks pull request n of the snapshot counts at by its issue under r (the
-// model's effectiveRanksWith, but for a stack's inheritance), found once per scene and rule:
-// its issue's own rank and, under a rule with BlockedBy, the own rank of every issue its issue is
-// an unfinished start prerequisite of (Record.BlockedBy), and so on transitively, since such a
-// prerequisite ranks at least as high as each issue it blocks. A finished prerequisite is in no
-// blocked_by link the record lists, so it takes and passes on nothing. A pull request with no
-// issue has its own rank alone. It answers the gap instead where a fact it needs was not read: n's
-// issue link or issue (R8), the record's blocked_by links, an issue of the walk whose status as a
-// blocker is not read (Record.UnreadBlockers), whose raise is then unknown, or an issue n's issue
-// blocks that the snapshot does not hold.
+// issueRanks derives the ranks of the raw issue sources that can lend to pull request n,
+// once per scene and rank rule. Native-stack lending is separately bounded by inheritBound.
+// Missing source fields and cyclic dependency closures are gaps, never a total rank.
 func (s *scene) issueRanks(r ranker, n int) ([]ownRank, string) {
 	key := rankKey{base: r.base, n: n}
 	if f, held := s.ranks[key]; held {
@@ -174,38 +182,67 @@ type (
 	}
 )
 
-// walkRanks is issueRanks of p, found anew.
+// walkRanks derives expected rank only from raw records, independently of the canonical kernel.
+// Both ends of every lending edge must be unfinished. A back edge makes the reached closure
+// unread; a shared dependent reached by two paths is not a cycle.
 func (s *scene) walkRanks(r ranker, p bridge.SnapshotPullRequest) ([]ownRank, string) {
 	own, gap := s.ownRankOf(p)
 	if gap != "" {
 		return nil, gap
 	}
-	ranks := []ownRank{own}
-	if !own.hasIssue || !r.base.BlockedBy {
-		return ranks, ""
+	if !own.hasIssue {
+		return []ownRank{own}, ""
+	}
+	if !r.base.BlockedBy {
+		return []ownRank{own}, ""
 	}
 	if !s.in.Record.BlockedByRead {
 		return nil, gapBlockedBy
 	}
-	seen := map[string]bool{own.issue: true}
-	for next := []string{own.issue}; len(next) > 0; {
-		issue := next[0]
-		next = next[1:]
-		if s.in.Record.UnreadBlockers[issue] {
-			return nil, gapBlockedBy
+	if s.unknownLinks && s.in.Snapshot.Issues[own.issue].Status != "done" {
+		return nil, gapBlockedBy
+	}
+	var ranks []ownRank
+	color := map[string]uint8{}
+	var visit func(string) string
+	visit = func(key string) string {
+		switch color[key] {
+		case 1:
+			return gapRankCycle
+		case 2:
+			return ""
 		}
-		for _, blocked := range s.blocks[issue] {
-			if seen[blocked] {
-				continue
-			}
-			seen[blocked] = true
-			facts, held := s.in.Snapshot.Issues[blocked]
-			if !held {
-				return nil, gapBlockedIssue
-			}
-			ranks = append(ranks, ownRank{hasIssue: true, issue: blocked, project: facts.Project, priority: facts.Priority, board: facts.Rank})
-			next = append(next, blocked)
+		facts, held := s.in.Snapshot.Issues[key]
+		if !held {
+			return gapBlockedIssue
 		}
+		if facts.Status == "" || facts.BlockedBy == nil || s.in.Record.UnreadBlockers[key] {
+			return gapBlockedBy
+		}
+		if facts.Project == "" || facts.Rank == "" || facts.Unread != "" {
+			return gapBlockedIssue
+		}
+		if r.base.TieBreak && facts.CreatedAt.IsZero() {
+			return gapCreation
+		}
+		color[key] = 1
+		ranks = append(ranks, ownRank{hasIssue: true, issue: key, project: facts.Project,
+			priority: facts.Priority, board: facts.Rank, created: facts.CreatedAt, private: facts.Private == nil || *facts.Private})
+		if facts.Status != "done" {
+			for _, dependent := range s.blocks[key] {
+				if s.in.Snapshot.Issues[dependent].Status == "done" {
+					continue
+				}
+				if gap := visit(dependent); gap != "" {
+					return gap
+				}
+			}
+		}
+		color[key] = 2
+		return ""
+	}
+	if gap := visit(own.issue); gap != "" {
+		return nil, gap
 	}
 	return ranks, ""
 }

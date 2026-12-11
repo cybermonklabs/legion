@@ -183,7 +183,7 @@ func (s *scene) readyOf(n int) readiness {
 // issue, which say its rank, and its state at its head; none where it read them all.
 func (s *scene) unreadFacts(p bridge.SnapshotPullRequest) []string {
 	var facts []string
-	if _, gap := s.ownRankOf(p); gap != "" {
+	if _, gap := s.issueRanks(oneRank, p.Number); gap != "" {
 		facts = append(facts, gap)
 	}
 	if stateUnread(p.PullRequest) {

@@ -143,14 +143,14 @@ func TestMovableQuestionsKeepHoldersWithoutAnsweringUnmovableUncertainty(t *test
 	unreadReviews := func(p *mergewindow.PullRequest) {
 		p.Approvals, p.Unread = nil, []string{mergewindow.UnreadReviews}
 	}
-	uncertain := pull(3, issueRank(1, "ACME", "A"), func(p *mergewindow.PullRequest) {
+	uncertain := pull(3, issueAt("ACME", 10), func(p *mergewindow.PullRequest) {
 		p.Approvals, p.Unread, p.QueueHead = nil, []string{mergewindow.UnreadQueue}, "q3"
 	})
 	noHead := pull(4, noIssue, func(p *mergewindow.PullRequest) {
 		p.Approvals, p.Unread = nil, []string{mergewindow.UnreadQueue}
 		p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 	})
-	currentHolder := pull(2, issueRank(1, "ACME", "A"), func(p *mergewindow.PullRequest) {
+	currentHolder := pull(2, issueAt("ACME", 10), func(p *mergewindow.PullRequest) {
 		p.Queued, p.QueueHead, p.Unread = true, "q2", []string{mergewindow.UnreadQueue}
 	})
 	heldQuestion := conflicts.Question{Head: headOf(1), Protected: headOf(2)}
@@ -167,29 +167,29 @@ func TestMovableQuestionsKeepHoldersWithoutAnsweringUnmovableUncertainty(t *test
 		canBeHeld bool
 	}{
 		{"unread reviews with a lower-ranked queued holder", window(
-			pull(1, issueRank(2, "ACME", "M"), unreadReviews),
-			pull(2, issueRank(3, "ACME", "A"), queued), uncertain,
+			pull(1, issueAt("ACME", 30), unreadReviews),
+			pull(2, issueAt("ACME", 40), queued), uncertain,
 		), 3, []conflicts.Question{heldQuestion}, true},
 		{"unread rank with a queued holder", window(
 			pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1"}),
-			pull(2, issueRank(3, "ACME", "A"), queued), uncertain,
+			pull(2, issueAt("ACME", 40), queued), uncertain,
 		), 3, []conflicts.Question{heldQuestion}, true},
 		{"unread reviews with a ready higher-ranked holder", window(
-			pull(1, issueRank(2, "ACME", "M"), unreadReviews),
-			pull(2, issueRank(1, "ACME", "A")), uncertain,
+			pull(1, issueAt("ACME", 30), unreadReviews),
+			pull(2, issueAt("ACME", 10)), uncertain,
 		), 5, readyQuestions, true},
 		{"only the current head of a ready holder can hold", window(
-			pull(1, issueRank(2, "ACME", "M"), unreadReviews), currentHolder, uncertain,
+			pull(1, issueAt("ACME", 30), unreadReviews), currentHolder, uncertain,
 		), 6, readyQuestions, true},
 		{"no-head uncertainty with a confirmed holder", window(
-			pull(1, issueRank(2, "ACME", "M")),
-			pull(2, issueRank(3, "ACME", "A"), queued), uncertain, noHead,
+			pull(1, issueAt("ACME", 30)),
+			pull(2, issueAt("ACME", 40), queued), uncertain, noHead,
 		), 3, []conflicts.Question{heldQuestion}, true},
 		{"unread subject with only non-holder uncertainty", window(
-			pull(1, issueRank(2, "ACME", "M"), unreadReviews), uncertain,
+			pull(1, issueAt("ACME", 30), unreadReviews), uncertain,
 		), 2, nil, false},
 		{"no-head uncertainty with no confirmed holder", window(
-			pull(1, issueRank(2, "ACME", "M")), uncertain, noHead,
+			pull(1, issueAt("ACME", 30)), uncertain, noHead,
 		), 2, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -242,7 +242,7 @@ func TestMovableQuestionsSkipUnreadAndGiveWayRepositories(t *testing.T) {
 		{"giving way", "", true, mergewindow.GivesWay},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			s := window(pull(1, issueRank(1, "ACME", "A")), pull(2, issueRank(3, "ACME", "A"), queued))
+			s := window(pull(1, issueAt("ACME", 10)), pull(2, issueAt("ACME", 40), queued))
 			s.Unread, s.GiveWay = row.unread, row.giveWay
 			if complete, selected := mergewindow.Needed(s), mergewindow.MovableQuestions(s); len(complete) != 1 || len(selected) != 0 {
 				t.Fatalf("complete=%+v, movable=%+v; want one complete question and no movable question", complete, selected)
@@ -257,10 +257,10 @@ func TestMovableQuestionsSkipUnreadAndGiveWayRepositories(t *testing.T) {
 func TestMovableQuestionsKeepFullyReadDirectionalStackQuestions(t *testing.T) {
 	t.Parallel()
 	s := window(
-		pull(1, issueRank(2, "ACME", "M"), layerOf(7, "main")),
-		pull(2, issueRank(2, "ACME", "M"), layerOf(7, "b1")),
-		pull(3, issueRank(3, "ACME", "A"), queued),
-		pull(4, issueRank(3, "ACME", "A"), func(p *mergewindow.PullRequest) {
+		pull(1, issueAt("ACME", 30), layerOf(7, "main")),
+		pull(2, issueAt("ACME", 30), layerOf(7, "b1")),
+		pull(3, issueAt("ACME", 40), queued),
+		pull(4, issueAt("ACME", 40), func(p *mergewindow.PullRequest) {
 			p.Approvals, p.Unread, p.QueueHead = nil, []string{mergewindow.UnreadQueue}, "q4"
 		}),
 	)

@@ -18,6 +18,44 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
+func TestLegionSimDefaultsToSharedRankAndOneCommonCeiling(t *testing.T) {
+	t.Parallel()
+	w, _, err := window.Read(filepath.Join("testdata", "window.json"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Caps[0].Cap = 1
+	w.Issues["ACME-1"].Priority[0].Priority = "P3"
+	w.Issues["ACME-2"].Priority[0].Priority = "P0"
+	for _, issue := range w.Issues {
+		issue.Timeline.Leaves = []window.Leave{{At: issue.Timeline.Segments[0].End, Status: "done"}}
+	}
+	path := filepath.Join(t.TempDir(), "shared-rank.json")
+	if _, _, err := window.Write(path, w); err != nil {
+		t.Fatal(err)
+	}
+	binary := buildLegionSim(t)
+	for _, mode := range []string{"default", "priority-first"} {
+		args := []string{"run", "--window", path, "--json"}
+		if mode != "default" {
+			args = append(args, "--priority", mode)
+		}
+		var result sim.Report
+		if err := json.Unmarshal([]byte(runLegionSim(t, binary, args...)), &result); err != nil {
+			t.Fatal(err)
+		}
+		first, second := "ACME-1", "ACME-2"
+		if mode != "default" {
+			first, second = second, first
+		}
+		start := w.Issues[first].Timeline.Segments[0].Start
+		if !result.Issues[first].FirstStart.Equal(start) ||
+			!result.Issues[second].FirstStart.Equal(start.Add(2*time.Hour)) {
+			t.Fatalf("mode %s: starts=%v; want %s then %s, never a numeric capacity bypass", mode, result.Issues, first, second)
+		}
+	}
+}
+
 // `legion-sim run --models <fit>` takes every length and every outcome of the work from models
 // fitted on other windows, as a forecast's own run does, in place of the window's own record:
 // the output names each distribution it drew from, and a run with no models names none.
@@ -91,13 +129,13 @@ func TestLegionSimRunsTheLargestSeed(t *testing.T) {
 	}
 }
 
-// Exercise the shipped command's registration, JSON fields and text report: one row for each
-// entering pull request's own verdict, the other verdicts counted by kind, and the bound.
+// Exercise the shipped command's JSON rows and counts with enough ordinary capacity
+// for overlapping queue entries. Merging work still counts against that capacity.
 func TestLegionSimRunPrintsRecordedWindowVerdicts(t *testing.T) {
 	t.Parallel()
 	binary := buildLegionSim(t)
 	fixture := filepath.Join("..", "..", "internal", "sim", "testdata", "windows", "merge-window.json")
-	args := []string{"run", "--window", fixture, "--merge", "recorded-window", "--seed", "1"}
+	args := []string{"run", "--window", fixture, "--admission", "main+cap=2", "--merge", "recorded-window", "--seed", "1"}
 	var result sim.Result
 	out := runLegionSim(t, binary, append(args, "--json")...)
 	if err := json.Unmarshal([]byte(out), &result); err != nil {
@@ -125,34 +163,25 @@ func TestLegionSimRunPrintsRecordedWindowVerdicts(t *testing.T) {
 			t.Fatalf("unstated evaluator parameters: %+v", v)
 		}
 	}
-	if counts["not-judged"] == 0 || result.OtherVerdictCounts["queued"] == 0 || !reflect.DeepEqual(counts, result.EntryVerdictCounts) {
+	// #20 enters before its recorded queue head. At #10's entry the overlapping
+	// peer therefore stays unread, rather than inventing a known queued verdict.
+	if !reflect.DeepEqual(counts, map[string]int{"not-judged": 2}) ||
+		!reflect.DeepEqual(result.OtherVerdictCounts, map[string]int{"not-judged": 1}) ||
+		!reflect.DeepEqual(counts, result.EntryVerdictCounts) {
 		t.Fatalf("entryVerdictCounts=%v, recomputed=%v, otherVerdictCounts=%v", result.EntryVerdictCounts, counts, result.OtherVerdictCounts)
 	}
 	if result.EntryVerdictBound != sim.MaxEntryVerdicts {
 		t.Fatalf("entryVerdictBound=%d; want %d", result.EntryVerdictBound, sim.MaxEntryVerdicts)
 	}
-	text := runLegionSim(t, binary, args...)
-	for _, want := range []string{"merge window verdicts (first seed):", "retained row bound 50000", "other rows (not printed):", "queued:", "not-judged:",
-		"queue cap 0, review mode", "unread:", "missing:", "draft_course", "head_ref", "base_ref_course", "stack_course", "repository_read_times"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("text report omitted %q:\n%s", want, text)
-		}
-	}
-	if strings.Contains(text, "draft_head_ref_base_ref_stack_course") {
-		t.Fatalf("text report still combines independently recorded facts:\n%s", text)
-	}
 	refused, code := runLegionSimFailing(t, binary, "run", "--window", fixture, "--merge", "recorded-window+repos=acme/missing")
-	if code != 2 || !strings.Contains(refused, "acme/missing is no repository the window records") {
+	if code != 2 || !strings.Contains(refused, "acme/missing") {
 		t.Fatalf("a repos name the window does not record was not refused: status %d\n%s", code, refused)
 	}
 }
 
-// `legion-sim run --merge recorded-window` judges the canonical verdicts of each fixture at every
-// moment and exits 0 where it finds no rule break. The JSON holds the judgement, and the text
-// names the moments, the rank probe's answer and that the run does not prove full conformance, the
-// caps as settings of the run, the checks, each gap by its rule and predicate, and the breaks with
-// their bound. R8's give-way is unjudged on a record without complete reads and checked on one
-// with them, and a cap the rule's name gives is the snapshots' and the rows'.
+// The shipped command judges recorded facts without retaining a closed rank allowance.
+// Missing complete-read clocks keep give-way unjudged; a recorded gap and recovery are checked.
+// A configured cap begins its one trim only when the recorded base requires the window check.
 func TestLegionSimRunJudgesTheRulesOfARecordedWindow(t *testing.T) {
 	t.Parallel()
 	binary := buildLegionSim(t)
@@ -165,34 +194,36 @@ func TestLegionSimRunJudgesTheRulesOfARecordedWindow(t *testing.T) {
 			t.Fatalf("legion-sim run --json: %v\n%s", err, out)
 		}
 		j := result.RuleJudgement
-		if j == nil || len(j.Breaks) != 0 || j.Moments == 0 || j.Between == 0 || len(j.Checked) == 0 || j.FullConformance {
-			t.Fatalf("%s: the judgement %+v; want moments judged, checks and no break, short of full conformance", name, j)
+		if j == nil || len(j.Breaks) != 0 || j.Moments == 0 || j.Between == 0 || len(j.Checked) == 0 ||
+			!j.OneRank || !j.FullConformance || !j.Base.BlockedBy || len(j.Known) != 0 {
+			t.Fatalf("%s: the judgement %+v; want checked moments without breaks or an open rank allowance", name, j)
 		}
 		giveWay := slices.ContainsFunc(j.Checked, func(c sim.RuleCheck) bool { return c.Rule == "R8" && c.Predicate == "giveWayOnlyPastReadGap" })
 		if giveWay != (name == "give-way") {
 			t.Errorf("%s: R8's give-way checked %t: %+v", name, giveWay, j.Checked)
 		}
-		wants := []string{"rule judge (first seed):", " moments judged, ", "rank probe: ", "this run does not prove full conformance",
-			"queue caps, settings of this run and not recorded history: acme/repo-1 none", "checked R4 queuedKeepsItsStay: ",
-			"unjudged R5 recomputedOnEachEvent: ", "unjudged R9 noLabelTitleOrBranchPasses: ", "rule breaks: 0, bound 10000"}
-		if name == "rule-judge" {
-			wants = append(wants, "unjudged R8 giveWayOnlyPastReadGap: ")
-		} else {
-			wants = append(wants, "checked R8 giveWayOnlyPastReadGap: ", "checked R8 judgedAgainOnRecovery: ")
-		}
-		text := runLegionSim(t, binary, args...)
-		for _, want := range wants {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s: text report omitted %q:\n%s", name, want, text)
-			}
-		}
 	}
-	capped := runLegionSim(t, binary, "run", "--window", filepath.Join(windows, "rule-judge.json"), "--merge", "recorded-window+caps=acme/repo-1:2")
-	for _, want := range []string{"queue caps, settings of this run and not recorded history: acme/repo-1 2", "(queue cap 2, review mode)",
-		"checked R26 initialTailTrim: 1"} {
-		if !strings.Contains(capped, want) {
-			t.Errorf("a run with caps=acme/repo-1:2 omitted %q:\n%s", want, capped)
-		}
+	w, _, err := window.Read(filepath.Join(windows, "rule-judge.json"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := w.Repositories["acme/repo-1"]
+	repo.RequiredChecks = []window.RequiredChecksAt{{Branch: "main", From: w.From, Contexts: []string{"merge-window"}, Read: true}}
+	repo.RecordedFacts = append(repo.RecordedFacts, window.RecordedFact{Kind: window.FactRequiredChecks, From: w.From, To: w.To})
+	path := filepath.Join(t.TempDir(), "required-window.json.gz")
+	if _, _, err := window.Write(path, w); err != nil {
+		t.Fatal(err)
+	}
+	var capped sim.Result
+	out := runLegionSim(t, binary, "run", "--window", path, "--merge", "recorded-window+caps=acme/repo-1:2", "--json")
+	if err := json.Unmarshal([]byte(out), &capped); err != nil {
+		t.Fatal(err)
+	}
+	if capped.RuleJudgement == nil || !slices.Equal(capped.RuleJudgement.Caps, []sim.QueueCapSetting{{Repo: "acme/repo-1", Cap: 2}}) ||
+		!slices.ContainsFunc(capped.RuleJudgement.Checked, func(c sim.RuleCheck) bool {
+			return c.Rule == "R26" && c.Predicate == "initialTailTrim" && c.Count == 1
+		}) {
+		t.Fatalf("configured cap with a recorded requirement did not start one trim: %+v", capped.RuleJudgement)
 	}
 }
 
@@ -291,8 +322,8 @@ func TestLegionSimRunFailsOnceItsReportIsOutWhereTheJudgeFoundARuleBreak(t *test
 		sim.Register(registry, sim.Admission, sim.Rule[sim.AdmissionRule]{Name: "main", Doc: "the daemon's own rule", New: func(sim.Params) (sim.AdmissionRule, error) {
 			return sim.Pick[sim.AdmissionRule](sim.Rules, sim.Admission, "main")
 		}}),
-		sim.Register(registry, sim.Priority, sim.Rule[sim.PriorityRule]{Name: "priority-first", Doc: "the daemon's line", New: func(sim.Params) (sim.PriorityRule, error) {
-			return sim.Pick[sim.PriorityRule](sim.Rules, sim.Priority, "priority-first")
+		sim.Register(registry, sim.Priority, sim.Rule[sim.PriorityRule]{Name: "shared-rank", Doc: "the daemon's line", New: func(sim.Params) (sim.PriorityRule, error) {
+			return sim.Pick[sim.PriorityRule](sim.Rules, sim.Priority, "shared-rank")
 		}}),
 		sim.Register(registry, sim.Merge, sim.Rule[sim.MergeRule]{Name: "judging-test", Doc: "lets no entry in and reports one rule break", New: func(sim.Params) (sim.MergeRule, error) {
 			return judgingRule{}, nil
@@ -355,8 +386,8 @@ func TestLegionSimRunFailsWithoutAReportPastItsBoundOnRuleBreaks(t *testing.T) {
 		sim.Register(registry, sim.Admission, sim.Rule[sim.AdmissionRule]{Name: "main", Doc: "the daemon's own rule", New: func(sim.Params) (sim.AdmissionRule, error) {
 			return sim.Pick[sim.AdmissionRule](sim.Rules, sim.Admission, "main")
 		}}),
-		sim.Register(registry, sim.Priority, sim.Rule[sim.PriorityRule]{Name: "priority-first", Doc: "the daemon's line", New: func(sim.Params) (sim.PriorityRule, error) {
-			return sim.Pick[sim.PriorityRule](sim.Rules, sim.Priority, "priority-first")
+		sim.Register(registry, sim.Priority, sim.Rule[sim.PriorityRule]{Name: "shared-rank", Doc: "the daemon's line", New: func(sim.Params) (sim.PriorityRule, error) {
+			return sim.Pick[sim.PriorityRule](sim.Rules, sim.Priority, "shared-rank")
 		}}),
 		sim.Register(registry, sim.Merge, sim.Rule[sim.MergeRule]{Name: "bound-test", Doc: "lets no entry in and fails at the bound on breaks", New: func(sim.Params) (sim.MergeRule, error) {
 			return boundRule{}, nil

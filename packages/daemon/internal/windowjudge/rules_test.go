@@ -24,11 +24,14 @@ func ruleRepo(pulls ...bridge.SnapshotPullRequest) bridge.SnapshotInput {
 	at := ruleNow
 	in := bridge.SnapshotInput{
 		Repo: "acme/rules", ReadAt: &at, QueueReadAt: &at, DefaultBranch: "main", BaseSHA: "base0",
-		RequiredChecks: []string{"ci", "approval"}, ApprovalCheck: bridge.ApprovalCheck{Name: "approval", AppID: 7},
+		RequiredChecks: []string{"ci", "approval", windowCheck}, ApprovalCheck: bridge.ApprovalCheck{Name: "approval", AppID: 7},
 		PullRequests: pulls, Issues: map[string]bridge.IssueFacts{},
 	}
 	for k, board := range []string{"a", "b", "c", "d"} {
-		in.Issues[fmt.Sprintf("ACME-%d", k+1)] = bridge.IssueFacts{Project: "ACME", Rank: board, Priority: new(1)}
+		in.Issues[fmt.Sprintf("ACME-%d", k+1)] = bridge.IssueFacts{
+			Project: "ACME", Rank: board, Priority: new(1), CreatedAt: ruleNow.Add(-24 * time.Hour),
+			Status: "in_progress", BlockedBy: []string{}, Private: new(false),
+		}
 	}
 	for _, p := range pulls {
 		if p.Queued {
@@ -96,6 +99,31 @@ func ruleInput(in bridge.SnapshotInput, e bridge.Evaluation, answers bridge.Answ
 	return RuleInput{
 		Snapshot: in, Evaluation: e, Answers: answers, Now: ruleNow,
 		Record: RecordFacts{BlockedByRead: true, ReadTimesRecorded: true}, Base: oneRankBase,
+	}
+}
+
+// rawIssue supplies explicit known synthetic source facts. A zero creation deliberately leaves
+// the tie-break unknown; it is never replaced with a time derived from the issue key.
+func rawIssue(project, board string, priority *int, created time.Time) bridge.IssueFacts {
+	return bridge.IssueFacts{Project: project, Rank: board, Priority: priority, CreatedAt: created,
+		Status: "in_progress", BlockedBy: []string{}, Private: new(false)}
+}
+
+// recordLinks supplies the same raw links to the evaluator and the independent judge.
+func recordLinks(in *RuleInput, links map[string][]string) {
+	in.Snapshot.Issues = maps.Clone(in.Snapshot.Issues)
+	in.Record.BlockedBy = links
+	for key, prerequisites := range links {
+		facts, held := in.Snapshot.Issues[key]
+		if !held {
+			facts.Unread = "the dependent issue was not recorded"
+			facts.Status, facts.BlockedBy = "in_progress", []string{}
+		}
+		facts.BlockedBy = slices.Clone(prerequisites)
+		if facts.BlockedBy == nil {
+			facts.BlockedBy = []string{}
+		}
+		in.Snapshot.Issues[key] = facts
 	}
 }
 
@@ -280,16 +308,15 @@ func TestRankBaseLacksItsMissingFeaturesInCauseOrder(t *testing.T) {
 	}
 }
 
-// capOrder is a cap of 1 with #1 of issue freed and #2 of issue waiting, both ready, whose changes
-// are clean against each other, beside issues, judged on base with the canonical evaluation, in which
-// #1 takes the free place and #2 waits for the cap: the old rank puts #1 first, or ranks the two equal
-// and the lower number goes first.
+// capOrder plants an old rank's cap verdict: #1 is freed and #2 waits.
+// Both are ready and their changes are clean; the independent judge checks the
+// explicit verdict against base. It is not the canonical evaluator's answer.
 func capOrder(t *testing.T, freed, waiting string, issues map[string]bridge.IssueFacts, base RankBase) RuleInput {
 	t.Helper()
 	in := ruleRepo(readyPull(1, freed), readyPull(2, waiting))
 	maps.Copy(in.Issues, issues)
 	answers := pairAnswers(in.BaseSHA, bridge.VerdictClean, [2]string{"head1", "head2"}, [2]string{"head2", "head1"})
-	e := judgedBy(t, in, 1, answers)
+	e := verdictsOf(verdict(1, bridge.Free), verdict(2, bridge.WaitsForCap))
 	wantVerdict(t, e, 1, bridge.Free)
 	wantVerdict(t, e, 2, bridge.WaitsForCap)
 	input := ruleInput(in, e, answers)
@@ -306,8 +333,8 @@ func TestKnownCauseIsTheFirstFeatureWhoseReturnBreaksTheVerdict(t *testing.T) {
 	// board-first rank that puts #2 first: the cause is priority first, not the projects' tie, since
 	// the two issues are of two priorities (rankCause).
 	twoPriorities := map[string]bridge.IssueFacts{
-		"X-1": {Project: "X", Rank: "a", Priority: new(2)},
-		"Y-1": {Project: "Y", Rank: "b", Priority: new(1)},
+		"X-1": rawIssue("X", "a", new(2), ruleNow),
+		"Y-1": rawIssue("Y", "b", new(1), ruleNow),
 	}
 	r := CheckRules(capOrder(t, "Y-1", "X-1", twoPriorities, RankBase{}))
 	wantBreaks(t, r)
@@ -325,8 +352,8 @@ func TestKnownCauseIsTheFirstFeatureWhoseReturnBreaksTheVerdict(t *testing.T) {
 	// At one priority the old rank ties two projects' issues, and the lower number takes the place;
 	// returning the one board order across projects puts #2 first.
 	onePriority := map[string]bridge.IssueFacts{
-		"X-1": {Project: "X", Rank: "a", Priority: new(1)},
-		"Y-1": {Project: "Y", Rank: "b", Priority: new(1)},
+		"X-1": rawIssue("X", "a", new(1), ruleNow),
+		"Y-1": rawIssue("Y", "b", new(1), ruleNow),
 	}
 	r = CheckRules(capOrder(t, "Y-1", "X-1", onePriority, RankBase{}))
 	wantBreaks(t, r)
@@ -339,12 +366,12 @@ func TestKnownCauseWalksFromTheOldRankAcrossTwoMissingFeatures(t *testing.T) {
 	// old rank orders them, by priority. The one rank puts #2 first by P-2's board rank. The base lacks
 	// board-first rank and the blocked_by raise; returning board-first rank to its rank puts #2 first.
 	issues := map[string]bridge.IssueFacts{
-		"P-1": {Project: "P", Rank: "b", Priority: new(1)},
-		"P-2": {Project: "P", Rank: "a", Priority: new(2)},
-		"P-3": {Project: "P", Rank: "z", Priority: new(0)},
+		"P-1": rawIssue("P", "b", new(1), ruleNow),
+		"P-2": rawIssue("P", "a", new(2), ruleNow),
+		"P-3": rawIssue("P", "z", new(0), ruleNow),
 	}
 	input := capOrder(t, "P-1", "P-2", issues, RankBase{CrossProject: true, TieBreak: true})
-	input.Record.BlockedBy = map[string][]string{"P-3": {"P-2"}}
+	recordLinks(&input, map[string][]string{"P-3": {"P-2"}})
 	r := CheckRules(input)
 	wantBreaks(t, r)
 	wantKnown(t, r, CausePriorityFirst, "R26 capByRank #1 #2")
@@ -367,21 +394,20 @@ func TestViolationTheOldRankAlsoBreaksIsABreak(t *testing.T) {
 
 func TestViolationWhoseOldRankNeedsAnUnrecordedFactIsAGap(t *testing.T) {
 	t.Parallel()
-	// #2 of A-1 (board m) blocks A-9 (board a); #1 of A-2 (board m) took the place, the lower number of
-	// two the old rank ties. The one rank puts #2 first by A-9. The base lacks only the blocked_by
-	// raise, so its rank compares A-1 and A-2 at one board place by creation time, which the record does
-	// not hold.
+	// #2 of A-1 (board m) blocks A-9 (board a); #1 of A-2 (board m) took the place.
+	// Both creation facts are absent, so even the spec's own raw rank is unread.
+	// An invented success still breaks R8; the cap's ordering remains unjudged.
 	issues := map[string]bridge.IssueFacts{
-		"A-1": {Project: "A", Rank: "m"},
-		"A-2": {Project: "A", Rank: "m"},
-		"A-9": {Project: "A", Rank: "a"},
+		"A-1": rawIssue("A", "m", nil, time.Time{}),
+		"A-2": rawIssue("A", "m", nil, time.Time{}),
+		"A-9": rawIssue("A", "a", nil, ruleNow),
 	}
 	input := capOrder(t, "A-2", "A-1", issues, RankBase{CrossProject: true, BoardFirst: true, TieBreak: true})
-	input.Record.BlockedBy = map[string][]string{"A-9": {"A-1"}}
+	recordLinks(&input, map[string][]string{"A-9": {"A-1"}})
 	r := CheckRules(input)
-	wantBreaks(t, r)
+	wantBreaks(t, r, "R8 noSuccessOnUnread #1 #0", "R8 noSuccessOnUnread #2 #0")
 	wantKnown(t, r, CauseBlockedBy)
-	wantGap(t, r, "R26", "capByRank", gapOldRank+gapCreation)
+	wantGap(t, r, "R26", "capByRank", gapCreation)
 }
 
 func TestTwoPullRequestsOfOneIssueAreNotRankedUnderTheCap(t *testing.T) {

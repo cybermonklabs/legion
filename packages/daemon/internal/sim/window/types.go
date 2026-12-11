@@ -204,6 +204,14 @@ type BlockLink struct {
 	To      time.Time `json:"to,omitzero"`
 }
 
+// BlockedByReadAt says whether the complete dependency set was recorded from From
+// until the next step. Read false is unread, never a known empty set.
+// Issue.BlockedBy holds the links themselves.
+type BlockedByReadAt struct {
+	From time.Time `json:"from"`
+	Read bool      `json:"read"`
+}
+
 // PredecessorLink is an explicit merge_after predecessor with its lifetime [From, To).
 // No real Dispatch release records these yet; hand-written windows populate this field.
 type PredecessorLink struct {
@@ -261,7 +269,8 @@ type Issue struct {
 	Labels           []LabelsAt        `json:"labels,omitempty"`
 	Parents          []ParentLink      `json:"parents,omitempty"`
 	Children         []ChildFiling     `json:"children,omitempty"`
-	BlockedBy        []BlockLink       `json:"blockedBy,omitempty"`
+	BlockedBy        []BlockLink       `json:"blockedBy,omitzero"`
+	BlockedByReads   []BlockedByReadAt `json:"blockedByReads,omitempty"`
 	Predecessors     []PredecessorLink `json:"predecessors,omitempty"`
 	Gates            []GateEvent       `json:"gates,omitempty"`
 	Holds            []HoldSpan        `json:"holds,omitempty"`

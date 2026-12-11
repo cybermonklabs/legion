@@ -518,6 +518,8 @@ The queue of `acme/repo-1` shows one merge of 30 minutes and one removal of 20 m
 This window names no rule in its `expect` section: `recorded-window` reads it in `internal/windowjudge`, whose tests and `legion-sim run --merge recorded-window` judge the canonical evaluator's verdicts at every moment of its replay and find no rule break.
 ACME-1 to ACME-3 stand at `in_progress` from 10:00 and never at `todo`, so none reaches Legion's line and no work of theirs runs: the record shows none, and `neverStarted` is 3.
 Their board ranks are `a0`, `a1` and `a2`, and the start of ACME-3 waits on ACME-1, which is not done (`blockedBy`).
+The fixture records immutable issue creation at `2001-03-04T10:00:00Z` and explicitly records the empty prerequisite sets of ACME-1 and ACME-2.
+The replay resolves these raw facts with the live delivery-rank kernel; the rule judge derives its expected ranks independently.
 The pull request 10 of ACME-1 enters the queue at 11:00 and merges at 11:10, and 30 of ACME-2 enters at 12:00 and merges at 12:10, each a stay of ten minutes, so the queue's median and 90th percentile to a merge are 10 minutes.
 The pull request 11 of ACME-3 stands at 10's head, which it shares with a queued entry from 11:00, and 20, of no issue, stands at a head that git's verdict puts in conflict with 10's.
 The record holds no complete read of the repository, so the rule judge names R8's give-way unjudged.
@@ -527,6 +529,7 @@ No other measure has a fact, so each stands at 0.
 
 This window, like `rule-judge`, names no rule of its own and is read by `recorded-window` in `internal/windowjudge`.
 ACME-1 to ACME-3 stand at `in_progress` throughout, so `neverStarted` is 3.
+Each issue has a recorded immutable creation time of `2001-03-04T10:00:00Z` and an explicit known-empty prerequisite set.
 Their pull requests 10, 20 and 30 enter the queue at 10:20, 10:50 and 11:10 and each merges ten minutes later, so the queue's median and 90th percentile to a merge are 10 minutes.
 The repository's `completeReads` fall every ten minutes from 10:00 to 14:00, but for a gap from 10:30 to 11:00.
 From the first instant past 10:45 the window has read nothing of the queue and approvals for more than 15 minutes, so it gives way, and 20 asks to enter the queue at 10:50, inside the gap.
@@ -538,6 +541,7 @@ No other measure has a fact, so each stands at 0.
 This window, like `rule-judge`, names no rule of its own and is read by `recorded-window` in `internal/windowjudge`.
 ACME-1 to ACME-4, all of the project ACME at P1, stand at `in_progress` from 10:00 and never at `todo`, so none reaches Legion's line and no work of theirs runs: the record shows none, and `neverStarted` is 4.
 Their board ranks are `a1`, `a2`, `a3` and `a0`, so ACME-4 ranks first, then ACME-1, ACME-2 and ACME-3.
+Each issue records creation at `2001-03-04T10:00:00Z` and a known-empty prerequisite set; tests that need missing creation remove that fact explicitly.
 The pull requests 10 and 11 of ACME-1 and 20 of ACME-2 stand open at their own heads throughout, and 40 of ACME-4 stands open at its own head from 10:00 and closes unmerged at 10:30.
 The pull request 30 of ACME-3 enters the queue at 11:00 and merges at 11:10 by its squash commit `b0000002`, a stay of ten minutes, so the queue's median and 90th percentile to a merge are 10 minutes; its stay is the queue step that has the rule judge judge 10:00 and 10:30 first.
 The base commit before `b0000002` on `main` is `b0000001`, so the merge lister reads 30's merge with the parent `b0000001`: at its entry 10, 11 and 20 stand open beside it, three pairs, and the rule judge reads none of them ready, since the record holds no state of a pull request at its head, so each pair stays unjudged and the list is not complete.
@@ -554,6 +558,8 @@ Alice has write permission at each approval's submission time; Bob has read perm
 The branch requires `unit` and the commit-status context `deploy`.
 Pull request 10 passes both, while 20 has a failed `unit` run.
 The second pull request links `OTHERA-1`, whose own project and rank remain readable.
+Both issues record creation at `2001-03-04T10:00:00Z` and known-empty prerequisite sets.
+Missing optional priority metadata does not make their board rank unread.
 The feed and judge tests vary these facts, permissions, reviews, check attempts and unread spans independently.
 The evaluator excludes a draft or a pull request with no standing writer approval instead of returning a readiness-refusal verdict.
 The fixture records no work segment or queue stay, so `neverStarted` is 2 and every other measure is 0.

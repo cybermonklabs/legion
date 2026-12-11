@@ -41,7 +41,10 @@ func record(queue []int, prs ...SnapshotPullRequest) SnapshotInput {
 		in.Queue = append(in.Queue, QueueEntry{Number: n, Head: head(n), Position: k + 1})
 	}
 	for p := 1; p <= 4; p++ {
-		in.Issues[fmt.Sprintf("ACME-%d", p)] = IssueFacts{Project: "ACME", Rank: "M", Priority: new(p)}
+		in.Issues[fmt.Sprintf("ACME-%d", p)] = IssueFacts{
+			Project: "ACME", Rank: "M", Priority: new(p), CreatedAt: now.Add(-time.Duration(5-p) * time.Hour),
+			Status: "in_progress", BlockedBy: []string{}, Private: new(false),
+		}
 	}
 	return in
 }
@@ -385,7 +388,11 @@ func TestQuestionsAreTheQuestionsNeededAsks(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("Window.Questions = %+v, want %+v", got, want)
 	}
-	if needed := mergewindow.Needed(mergewindow.QueueCaps{in.Repo: 2}.Apply(mergewindow.BuildSnapshot(in, now))); !slices.Equal(got, needed) {
+	production, err := productionInput(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if needed := mergewindow.Needed(mergewindow.QueueCaps{in.Repo: 2}.Apply(mergewindow.BuildSnapshot(production, now))); !slices.Equal(got, needed) {
 		t.Fatalf("Window.Questions = %+v, and Needed asks %+v", got, needed)
 	}
 }
@@ -540,7 +547,10 @@ var census = []struct {
 	{reflect.TypeFor[SnapshotPullRequest](), map[string]string{
 		"PullRequest": carried, "IssueKey": carried, "CheckedAt": carried, "LinkReadOwed": carried,
 	}},
-	{reflect.TypeFor[IssueFacts](), map[string]string{"Project": carried, "Rank": carried, "Priority": carried}},
+	{reflect.TypeFor[IssueFacts](), map[string]string{
+		"Project": carried, "Rank": carried, "Priority": carried, "CreatedAt": carried, "Status": carried,
+		"BlockedBy": carried, "Private": carried, "Unread": carried,
+	}},
 	// ProveCarry derives standing approval proofs; BuildSnapshot derives Rank (Prepare).
 	{reflect.TypeFor[PullRequest](), map[string]string{
 		"Number": carried, "Head": carried, "FactsHead": carried, "HeadRef": carried, "BaseRef": carried,
@@ -622,4 +632,123 @@ func notZero(t *testing.T, typ reflect.Type) reflect.Value {
 		t.Fatalf("no value that is not zero of the kind %s", typ.Kind())
 	}
 	return v
+}
+
+func TestPrepareDerivesRawIssueRanks(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func(*SnapshotInput)
+		source string
+		unread bool
+	}{
+		{"dependent without an open pull request lends", func(in *SnapshotInput) {}, "SECRET-1", false},
+		{"finished dependent lends nothing", func(in *SnapshotInput) {
+			issue := in.Issues["SECRET-1"]
+			issue.Status = "done"
+			in.Issues["SECRET-1"] = issue
+		}, "ACME-1", false},
+		{"finished prerequisite takes nothing", func(in *SnapshotInput) {
+			issue := in.Issues["ACME-1"]
+			issue.Status = "done"
+			in.Issues["ACME-1"] = issue
+		}, "ACME-1", false},
+		{"unrecorded creation is not replaced", func(in *SnapshotInput) {
+			issue := in.Issues["ACME-1"]
+			issue.CreatedAt = time.Time{}
+			in.Issues["ACME-1"] = issue
+		}, "", true},
+		{"unknown status is not unfinished", func(in *SnapshotInput) {
+			issue := in.Issues["SECRET-1"]
+			issue.Status = ""
+			in.Issues["SECRET-1"] = issue
+		}, "", true},
+		{"unknown links can affect any unfinished issue", func(in *SnapshotInput) {
+			issue := in.Issues["ACME-4"]
+			issue.BlockedBy = nil
+			in.Issues["ACME-4"] = issue
+		}, "", true},
+		{"missing referenced source is unknown", func(in *SnapshotInput) {
+			issue := in.Issues["SECRET-1"]
+			issue.BlockedBy = append(issue.BlockedBy, "UNRECORDED-1")
+			in.Issues["SECRET-1"] = issue
+		}, "", true},
+		{"stored cycle is unread", func(in *SnapshotInput) {
+			issue := in.Issues["ACME-1"]
+			issue.BlockedBy = []string{"SECRET-1"}
+			in.Issues["ACME-1"] = issue
+		}, "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			in := record(nil, waiting(1), waiting(2))
+			own := in.Issues["ACME-1"]
+			own.Rank = "Z"
+			in.Issues["ACME-1"] = own
+			in.Issues["SECRET-1"] = IssueFacts{
+				Project: "SECRET", Rank: "A", CreatedAt: now.Add(-24 * time.Hour),
+				Status: "in_progress", BlockedBy: []string{"ACME-1"},
+			}
+			row.change(&in)
+			rank := prepared(t, in, 0).snapshot.PullRequests[0].Rank
+			if rank.Known == row.unread {
+				t.Fatalf("rank known=%t, unread=%q; want unread=%t", rank.Known, rank.Unread, row.unread)
+			}
+			if row.unread {
+				if !strings.Contains(rank.Unread, "delivery rank") {
+					t.Fatalf("an existing issue's rank lost its unread reason: %+v", rank)
+				}
+				return
+			}
+			if rank.Ranked.Effective.Issue != row.source {
+				t.Fatalf("effective source=%q, want %q", rank.Ranked.Effective.Issue, row.source)
+			}
+			if row.source == "SECRET-1" && !rank.Ranked.Effective.Private {
+				t.Fatal("unknown visibility became public")
+			}
+			e := judged(t, in, 0, answerAll(t, in, 0, VerdictConflict))
+			for _, h := range e.Heads {
+				if strings.Contains(h.Summary, "SECRET-1") || strings.Contains(h.Summary, "board rank A") {
+					t.Fatalf("private rank details leaked: %s", h.Summary)
+				}
+			}
+		})
+	}
+}
+
+func TestPrepareKeepsMissingAndUnreadIssuesDistinct(t *testing.T) {
+	t.Parallel()
+	in := record(nil, waiting(1))
+	delete(in.Issues, "ACME-1")
+	missing := prepared(t, in, 0).snapshot.PullRequests[0].Rank
+	in.Issues["ACME-1"] = IssueFacts{Project: "ACME"}
+	unread := prepared(t, in, 0).snapshot.PullRequests[0].Rank
+	if missing.Known || missing.Unread != "the Dispatch issue of #1" {
+		t.Fatalf("missing issue became a named rank: %+v", missing)
+	}
+	if unread.Known || !strings.Contains(unread.Unread, "the delivery rank of the Dispatch issue of #1") {
+		t.Fatalf("existing incomplete issue was omitted: %+v", unread)
+	}
+}
+
+func TestPrepareKeepsQueuedProtectionWithUnreadCycle(t *testing.T) {
+	t.Parallel()
+	in := record([]int{1}, queued(1), waiting(2))
+	for key, blocker := range map[string]string{"ACME-1": "ACME-2", "ACME-2": "ACME-1"} {
+		issue := in.Issues[key]
+		issue.BlockedBy = []string{blocker}
+		in.Issues[key] = issue
+	}
+	p := prepared(t, in, 0)
+	for _, pull := range p.snapshot.PullRequests {
+		if pull.Rank.Known || !strings.Contains(pull.Rank.Unread, "cycle") {
+			t.Fatalf("stored cycle supplied a rank: %+v", pull.Rank)
+		}
+	}
+	e := p.ProveCarry(CarryLookups{}).Judge(answerAll(t, in, 0, VerdictConflict))
+	_, queuedVerdict := verdictOf(t, e, 1)
+	_, waitingVerdict := verdictOf(t, e, 2)
+	if queuedVerdict.Kind != Queued || waitingVerdict.Kind != Held ||
+		!slices.ContainsFunc(waitingVerdict.Holders, func(h Holder) bool { return h.Number == 1 }) {
+		t.Fatalf("unread dependency cycle lost queued protection: queued=%+v waiting=%+v", queuedVerdict, waitingVerdict)
+	}
 }

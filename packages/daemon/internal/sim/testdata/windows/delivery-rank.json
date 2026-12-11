@@ -147,11 +147,11 @@
         "measures": {
           "done": 4,
           "inFlight.average": 0.625,
-          "inFlight.max": 2,
+          "inFlight.max": 1,
           "inFlight.hours": 2.5,
           "slotHours.inTurn": 2.5,
           "lineWait.firstStart.medianMinutes": 45,
-          "lineWait.firstStart.p90Minutes": 60,
+          "lineWait.firstStart.p90Minutes": 90,
           "urgent.P0.issues": 1,
           "urgent.P0.firstSlot.medianMinutes": 60,
           "urgent.P0.firstSlot.p90Minutes": 60,
@@ -159,9 +159,9 @@
           "urgent.P0.done.p90Minutes": 90,
           "urgent.P1.issues": 3,
           "urgent.P1.firstSlot.medianMinutes": 30,
-          "urgent.P1.firstSlot.p90Minutes": 60,
+          "urgent.P1.firstSlot.p90Minutes": 90,
           "urgent.P1.done.medianMinutes": 60,
-          "urgent.P1.done.p90Minutes": 90
+          "urgent.P1.done.p90Minutes": 120
         }
       },
       {

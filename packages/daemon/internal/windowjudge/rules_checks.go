@@ -16,6 +16,29 @@ import (
 // cap of R26 included" (R8), so the predicates of holds and of the cap are not evaluated past the read
 // gap (pastReadGap), where giveWayOnlyPastReadGap judges every verdict instead.
 
+// capRequirement distinguishes an unknown requirement from a known absence.
+func capRequirement(in bridge.SnapshotInput) tri {
+	if in.RequiredChecks == nil {
+		return maybe
+	}
+	return triOf(slices.Contains(in.RequiredChecks, windowCheck))
+}
+
+// capActive gates only cap predicates. Other holds apply while enforcement is off.
+func (s *scene) capActive(rule, predicate string) bool {
+	if s.in.QueueCap == 0 || s.pastReadGap(rule, predicate) {
+		return false
+	}
+	switch capRequirement(s.in.Snapshot) {
+	case maybe:
+		s.unjudged(rule, predicate, gapRequiredChecks)
+		return false
+	case no:
+		return false
+	}
+	return true
+}
+
 // holdersReady (R3, R2; the model's holdersReady): every conflict holder a verdict names is ready.
 // R3: "A ready pull request whose merge would add a conflict to a ready pull request of higher
 // delivery rank waits", so only a ready pull request holds; an entry already in the merge queue is
@@ -802,7 +825,7 @@ func (s *scene) placesBefore() capCount {
 // head the evaluation keeps as published escaped the cap with no fact for it: a break.
 func (s *scene) capRespected() {
 	const rule, predicate = "R26", "capRespected"
-	if s.in.QueueCap == 0 || s.pastReadGap(rule, predicate) {
+	if !s.capActive(rule, predicate) {
 		return
 	}
 	for _, h := range s.heads {
@@ -883,7 +906,7 @@ func (s *scene) staysAt(h bridge.HeadVerdict) bool {
 // judged against each other.
 func (s *scene) capByRank() {
 	const rule, predicate = "R26", "capByRank"
-	if s.in.QueueCap == 0 || s.pastReadGap(rule, predicate) {
+	if !s.capActive(rule, predicate) {
 		return
 	}
 	var freed, waiting []bridge.HeadVerdict
@@ -926,7 +949,16 @@ func (s *scene) capByRank() {
 // than are free, and the queue is not empty of every place, where the first head takes them all.
 func (s *scene) capWaitsOnlyWhenFull() {
 	const rule, predicate = "R26", "capWaitsOnlyWhenFull"
-	if s.in.QueueCap == 0 || s.pastReadGap(rule, predicate) {
+	if !s.pastGap && (s.in.QueueCap == 0 || capRequirement(s.in.Snapshot) == no) {
+		for _, h := range s.heads {
+			for _, n := range numbersOfKind(h, bridge.WaitsForCap) {
+				s.broke(s.site(rule, predicate, h.Head, n, 0,
+					fmt.Sprintf("#%d waits for a queue cap while no cap is enforced on the recorded base", n)))
+			}
+		}
+		return
+	}
+	if !s.capActive(rule, predicate) {
 		return
 	}
 	var waiting []bridge.HeadVerdict

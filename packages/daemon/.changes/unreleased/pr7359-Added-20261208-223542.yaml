@@ -97,4 +97,23 @@ body: |-
   approval are excluded rather than treated as unread approvals.
   Unread permissions, incomplete head results and unproved carry remain named.
   Older windows retain their verdicts and unknowns without inventing the new facts.
+  The simulator's live `main` reference counts runnable runs against one ordinary ceiling.
+  Started-run permission survives waits, send-backs, phase changes, restarts and idle pod release,
+  while new generations and whole-tree readmission end the old permission.
+  Runnable continuations return before new admissions without another rank, capacity or signal
+  decision. Completed merging work waiting in verifying holds no row, while remaining retro work
+  and queue obligations still count. `legion-sim run` defaults to `shared-rank`: board-rank bytes,
+  recorded creation time and key across projects, with transitive prerequisite inheritance.
+  Historical release modes retain their own policies.
+  Collection retains each first whole issue detail in the raw manifest and uses only its immutable
+  `created_at` for the optional format-3 issue creation field. Interrupted event reads reuse that
+  first response, including interruptions after the outcome journal but before event publication.
+  Incompatible unfinished legacy recordings refuse before writes or late reads. Finished legacy
+  recordings remain readable offline, with absent creation metadata left unknown.
+  Built windows retain when each complete dependency set was known, including an empty set.
+  Missing or null event fields make that set unread until another explicit array.
+  Window serialization also preserves handwritten known-empty sets separately from unknown links.
+  The recorded-history observer resolves raw rank sources through the canonical kernel and applies
+  a configured queue cap only while the recorded base requires the window check.
+  Unknown requirements remain unread, and the one trim begins at first known enforcement.
 time: 2026-12-08T22:35:42Z

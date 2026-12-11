@@ -18,15 +18,9 @@ import (
 // This file wires the rule judge (CheckRules) into the recorded-history replay: the caps the
 // replay prepares each snapshot with, the moments it judges, at the steps of the queue and once
 // the run has ended (ObserveEnd), the facts only the record holds at each of them (recordFacts),
-// the one rule that reads two moments (judgedAgainOnRecovery), the cap's one tail trim at a
-// repository's first judged moment (initialTailTrim), and the account of what the judge found
+// the one rule that reads two moments (judgedAgainOnRecovery), the cap's one tail trim at
+// first known enforcement (initialTailTrim), and the account of what the judge found
 // (RuleJudgement).
-
-// defaultCaps is the window's configured queue cap of each repository (R26, the deployment's
-// DISPATCH_MERGE_WINDOW_QUEUE_CAPS): the replay applies today's window over past facts (R24), so
-// these are settings of the replay from its first moment, never recorded history. A repository
-// it does not name has no cap. It is read and never written.
-var defaultCaps = map[string]uint{"cybermonklabs/legion": 6, "theorem-labs/agent-infra": 10}
 
 // capsNamed reads the caps parameter: none for no cap at all, or owner/name:n entries separated
 // by commas, each repository named once with a whole number of at least 1. ObserveWindow refuses
@@ -73,13 +67,15 @@ type judgement struct {
 	last     map[string]time.Time
 	gave     map[string]map[int]bool
 	clocks   map[string][]workClock
+	enforced map[string]bool // the cap's first known enforcement has been judged
 }
 
 func newJudgement() *judgement {
 	return &judgement{
 		checked: map[string]int{}, unjudged: map[Unjudged]int{}, known: map[Cause]int{},
 		breaks: []sim.RuleBreak{}, last: map[string]time.Time{}, gave: map[string]map[int]bool{},
-		clocks: map[string][]workClock{},
+		clocks:   map[string][]workClock{},
+		enforced: map[string]bool{},
 	}
 }
 
@@ -301,13 +297,12 @@ func (r *Rule) evaluate(in bridge.SnapshotInput, at time.Time, place momentPlace
 // judgeRules judges e, the evaluation of in at at, against the merge window's rules (CheckRules)
 // and against the give-way of the repository's last judged moment (judgedAgainOnRecovery), with
 // the facts only the record holds at at (recordFacts), the repository's cap and the evaluator's
-// rank as the probe found it; at the repository's first judged moment it judges the cap's tail
+// rank as the probe found it; at first known cap enforcement it judges the one tail
 // trim too (initialTailTrim). fresh says at is an instant of the repository not judged before,
 // and place where it stands among the repository's steps. It answers the scene of the moment as it
 // judged it, which the merge lister reads at an entry step (list).
 func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers bridge.Answers, at time.Time, fresh bool, place momentPlace) *scene {
 	j := r.judged
-	_, judgedBefore := j.last[in.Repo]
 	j.judgements++
 	if fresh {
 		j.moments++
@@ -328,10 +323,13 @@ func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers 
 	input := RuleInput{
 		Snapshot: judged, Evaluation: e, Answers: answers, Now: at, QueueCap: r.caps[in.Repo], Record: record, Base: r.base,
 	}
-	if !judgedBefore {
-		r.count(initialTailTrim(input))
-	}
 	s := newScene(input)
+	if !j.enforced[in.Repo] && input.QueueCap > 0 {
+		r.count(initialTailTrim(input))
+		if capRequirement(in) == yes {
+			j.enforced[in.Repo] = true
+		}
+	}
 	r.count(checkScene(s))
 	if r.err == nil {
 		r.count(judgedAgainOnRecovery(j.gave[in.Repo], input))
@@ -340,17 +338,17 @@ func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers 
 	return s
 }
 
-// initialTailTrim (R26): the cap's one removal of the queue's tail, which the replay applies once,
-// at its first moment, where a cap first applies to a queue that holds more entries than it. in is
-// a repository's first judged moment. A repository with no cap has no trim. An observer changes no
-// entry of the run's queue, and only a step of the run admits one, so at that moment the run's
-// queue holds no entry and the trim has nothing to remove: checked. A queue that holds entries then
-// was trimmed by nobody, so whether its tail is the one the cap leaves is not shown (gapTailTrim).
+// initialTailTrim judges R26's one trim at first known enforcement, not replay start.
+// An observer removes no entry: an empty queue proves nothing needed removal, while a
+// nonempty queue leaves the trim unjudged. Unknown required checks do not start enforcement.
 func initialTailTrim(in RuleInput) RuleReport {
 	const rule, predicate = "R26", "initialTailTrim"
 	report := RuleReport{Checked: map[string]int{}, Unjudged: map[Unjudged]int{}}
 	switch {
 	case in.QueueCap == 0:
+	case capRequirement(in.Snapshot) == maybe:
+		report.Unjudged[Unjudged{Rule: rule, Predicate: predicate, Reason: gapRequiredChecks}]++
+	case capRequirement(in.Snapshot) == no:
 	case len(in.Snapshot.Queue) == 0:
 		report.Checked[rule+" "+predicate]++
 	default:
@@ -513,10 +511,9 @@ func blockingOf(issues map[string]*window.Issue) map[string][]blockLink {
 // before at is not done, as the simulator reads a blocker it runs no work of. A blocker it
 // reaches, with a link standing at at, that is no issue of the window or has no status recorded
 // by at is in UnreadBlockers: whether it is unfinished is not read, and the walk goes no further
-// from it. BlockedByRead is true: the replay reads the record's links. An issue it blocks whose
-// project, board rank and resolved priority the record does not hold by at stays out of the
-// facts, which leaves its raise a gap of the judge's. ReadTimesRecorded is whether the record
-// holds complete reads of in's repository, from which the snapshot read its read clock.
+// from it. BlockedByRead is true: the replay reads the record's links. Missing issue metadata
+// remains in a raw issue record so the judge can name the uncertainty. ReadTimesRecorded says
+// whether the repository's complete-read clock is recorded.
 func (r *Rule) recordFacts(in bridge.SnapshotInput, at time.Time) (RecordFacts, map[string]bridge.IssueFacts) {
 	facts := RecordFacts{BlockedByRead: true, ReadTimesRecorded: len(r.reads[in.Repo]) > 0}
 	var blocked map[string]bridge.IssueFacts
@@ -549,6 +546,9 @@ func (r *Rule) recordFacts(in bridge.SnapshotInput, at time.Time) (RecordFacts, 
 			continue
 		}
 		for _, waiter := range waiters {
+			if done, known := r.doneAt(waiter, at); known && done {
+				continue
+			}
 			if facts.BlockedBy == nil {
 				facts.BlockedBy = map[string][]string{}
 			}
@@ -583,38 +583,60 @@ func (r *Rule) doneAt(key string, at time.Time) (done, known bool) {
 			since, status, known = s.At, s.Status, true
 		}
 	}
-	return status == "done", known
+	return status == "done", known && status != ""
 }
 
-// issueFactsAt is what the record holds of issue at at as a snapshot reads an issue's facts
-// (issueFacts): its project, its latest board rank and its latest resolved priority by then, and
-// false where one of the three is not recorded by then or a priority is no P<n>.
+// issueFactsAt reads raw Dispatch facts at at. Missing fields retain an issue record rather
+// than turning it into a nonexistent issue. Creation is the immutable detail fact only.
 func issueFactsAt(issue *window.Issue, at time.Time) (bridge.IssueFacts, bool) {
-	if issue == nil || issue.Project == "" {
+	if issue == nil {
 		return bridge.IssueFacts{}, false
 	}
-	facts := bridge.IssueFacts{Project: issue.Project}
-	var rankAt, priorityAt time.Time
-	ranked, resolved, priority := false, false, ""
+	facts := bridge.IssueFacts{Project: issue.Project, CreatedAt: issue.Created}
+	// Legacy hand-written windows use a nonnil link slice for a known set.
+	// A recorded course overrides that convention, including before its first step.
+	linksRead := issue.BlockedBy != nil
+	if len(issue.BlockedByReads) > 0 {
+		linksRead = false
+		var readAt time.Time
+		for _, step := range issue.BlockedByReads {
+			if !step.From.After(at) && !step.From.Before(readAt) {
+				linksRead, readAt = step.Read, step.From
+			}
+		}
+	}
+	if linksRead {
+		facts.BlockedBy = []string{}
+		for _, link := range issue.BlockedBy {
+			if !link.From.After(at) && (link.To.IsZero() || at.Before(link.To)) {
+				facts.BlockedBy = append(facts.BlockedBy, link.Blocker)
+			}
+		}
+		slices.Sort(facts.BlockedBy)
+		facts.BlockedBy = slices.Compact(facts.BlockedBy)
+	}
+	var rankAt, priorityAt, statusAt time.Time
 	for _, value := range issue.Rank {
-		if !value.At.After(at) && (!ranked || !value.At.Before(rankAt)) {
-			facts.Rank, rankAt, ranked = value.Rank, value.At, true
+		if !value.At.After(at) && !value.At.Before(rankAt) {
+			facts.Rank, rankAt = value.Rank, value.At
+		}
+	}
+	for _, value := range issue.Status {
+		if !value.At.After(at) && !value.At.Before(statusAt) {
+			facts.Status, statusAt = value.Status, value.At
 		}
 	}
 	for _, value := range issue.ResolvedPriority {
-		if !value.At.After(at) && (!resolved || !value.At.Before(priorityAt)) {
-			priority, priorityAt, resolved = value.Priority, value.At, true
+		if value.At.After(at) || value.At.Before(priorityAt) {
+			continue
 		}
-	}
-	if !ranked || !resolved {
-		return bridge.IssueFacts{}, false
-	}
-	if priority != "" {
-		number, err := strconv.Atoi(strings.TrimPrefix(priority, "P"))
-		if err != nil {
-			return bridge.IssueFacts{}, false
+		priorityAt, facts.Priority = value.At, nil
+		if value.Priority != "" {
+			number, err := strconv.Atoi(strings.TrimPrefix(value.Priority, "P"))
+			if err == nil {
+				facts.Priority = &number
+			}
 		}
-		facts.Priority = &number
 	}
 	return facts, true
 }

@@ -25,7 +25,7 @@ import (
 // Recorded courses and reviewer authority can settle readiness and standalone
 // membership; missing facts and the replay's fixed review mode remain explicit.
 //
-//   - R1, R19 (rank): inside holdersHigher, lowerWaits, highestNeverHeld, capByRank, capWaitsOnlyWhenFull and R25's queued-top exemption; unjudged: a tie at one board place (no creation time recorded), a raise whose walk reaches a blocker of no recorded status (Record.UnreadBlockers), and a possible stack layer's inherited rank (inheritBound).
+//   - R1, R19 (rank): inside holdersHigher, lowerWaits, highestNeverHeld, capByRank, capWaitsOnlyWhenFull and R25's queued-top exemption; unjudged: missing raw rank sources, a cyclic dependency closure, and a possible stack layer's inherited rank (inheritBound).
 //   - R2 (ready): inside every predicate through readinessOf; unjudged: unread state, opinions or checks, and an approval that counts only through carry.
 //   - R3 (window): holdersReady, holdersHigher, holdersConflict, lowerWaits; unjudged: what R2 and R1 leave open, a pair with no directional answer, and a hold by a holder whose queue place is unread, which its rank does not justify.
 //   - R4 (entry): queuedKeepsItsStay; unjudged: a queued pull request whose queue place was not read at its head.
@@ -35,10 +35,9 @@ import (
 //   - R8 (unknown): noSuccessOnUnread, giveWayOnlyPastReadGap, and recovery through GaveWay (judgedAgainOnRecovery); without complete-read times the 15-minute give-way and recovery are unjudged.
 //   - R9 (no signal): no predicate; the record does not establish what role labels, titles or branch names played in a pass.
 //   - R25 (queue ahead): queuedConflictNeverFree; unjudged: a pair with no directional answer, or an entry whose queue place is unread.
-//   - R26 (cap, the replay's setting): capRespected, capByRank, capWaitsOnlyWhenFull, and initialTailTrim at a repository's first judged moment; unjudged: a moment whose queue read is missing or stale, places a move the queue has not read may take, and a tail trim of a queue that already holds entries at its first moment.
+//   - R26 (cap, the replay's setting): capRespected, capByRank, capWaitsOnlyWhenFull, and initialTailTrim at first known enforcement; unjudged: unknown base requirements, missing or stale queue reads, unread queue moves, and a nonempty queue whose tail no observer trims.
 
-// RecordFacts are facts only the record holds, read at the same moment as the snapshot. The record
-// holds no issue creation time, so a tie of two issues at one board place is unjudged (gapCreation).
+// RecordFacts are facts only the record holds, read at the same moment as the snapshot.
 type RecordFacts struct {
 	// BlockedBy maps an issue key to the keys of its unfinished start prerequisites at the moment.
 	BlockedBy map[string][]string
@@ -217,36 +216,38 @@ const readGap = 15 * time.Minute
 
 // The gaps the predicates report: each names a kind of fact the moment lacks, never a pull request.
 const (
-	gapNotInSnapshot = "the pull request is not in the snapshot"
-	gapLink          = "a pull request's issue link is not read"
-	gapIssue         = "a pull request's issue is not read"
-	gapBlockedBy     = "the record's blocked_by links or issue statuses are not read at this moment"
-	gapBlockedIssue  = "an issue that a pull request's issue blocks is not in the snapshot"
-	gapCreation      = "issue creation time not recorded"
-	gapDefaultBranch = "the repository's default branch is not read"
-	gapBaseBranch    = "a pull request's base branch is not read"
-	gapHeadBranch    = "a pull request's head branch is not read while another pull request is based on a branch other than the default branch"
-	gapStack         = "a pull request is a layer of a stack, and the rank a stack inherits and the layers below a layer (R7) are not judged here"
-	gapStackRead     = "a pull request's stack is not read"
-	gapState         = "a pull request's state at its head is not read"
-	gapReviews       = "a pull request's reviews are not read"
-	gapCarry         = "an approval counts only through R2's carry across merges of the base, which needs Git answers this judge does not read"
-	gapApprovalCheck = "a pull request's approval check is not read"
-	gapChecks        = "a pull request's checks at its head are not read"
-	gapQueuePlace    = "a pull request's queue place is not read at its head"
-	gapAnswer        = "directional answer not given"
-	gapAnswerError   = "the directional answer is an error"
-	gapBase          = "the base commit is not read"
-	gapQueueNotRead  = "the merge queue has no recorded read"
-	gapQueueOlder    = "the recorded read of the merge queue is older than the repository's last complete read"
-	gapQueueStale    = "the recorded read of the merge queue is older than 15 minutes"
-	gapQueueMissing  = "a pull request found queued is missing from the recorded queue"
-	gapReadTimes     = "the record holds no complete-read times of the repository, so R8's 15-minute bound cannot be placed"
-	gapWatchStart    = "the repository has no complete read, and the moment the window began to watch it is not recorded"
-	gapOldRank       = "the spec's rank finds a violation, and whether the evaluator's old rank explains it needs a fact not recorded: "
-	gapEvents        = "event deliveries and reconcile passes are not recorded"
-	gapSignals       = "labels, titles and branch names are not recorded"
-	gapTailTrim      = "the run's queue already holds entries at its first moment and an observer applies no tail trim"
+	gapNotInSnapshot  = "the pull request is not in the snapshot"
+	gapLink           = "a pull request's issue link is not read"
+	gapIssue          = "a pull request's issue is not read"
+	gapBlockedBy      = "the record's blocked_by links or issue statuses are not read at this moment"
+	gapBlockedIssue   = "an issue that a pull request's issue blocks is not in the snapshot"
+	gapCreation       = "issue creation time not recorded"
+	gapDefaultBranch  = "the repository's default branch is not read"
+	gapBaseBranch     = "a pull request's base branch is not read"
+	gapHeadBranch     = "a pull request's head branch is not read while another pull request is based on a branch other than the default branch"
+	gapStack          = "a pull request is a layer of a stack, and the rank a stack inherits and the layers below a layer (R7) are not judged here"
+	gapStackRead      = "a pull request's stack is not read"
+	gapState          = "a pull request's state at its head is not read"
+	gapReviews        = "a pull request's reviews are not read"
+	gapCarry          = "an approval counts only through R2's carry across merges of the base, which needs Git answers this judge does not read"
+	gapApprovalCheck  = "a pull request's approval check is not read"
+	gapChecks         = "a pull request's checks at its head are not read"
+	gapQueuePlace     = "a pull request's queue place is not read at its head"
+	gapAnswer         = "directional answer not given"
+	gapAnswerError    = "the directional answer is an error"
+	gapBase           = "the base commit is not read"
+	gapQueueNotRead   = "the merge queue has no recorded read"
+	gapQueueOlder     = "the recorded read of the merge queue is older than the repository's last complete read"
+	gapQueueStale     = "the recorded read of the merge queue is older than 15 minutes"
+	gapQueueMissing   = "a pull request found queued is missing from the recorded queue"
+	gapReadTimes      = "the record holds no complete-read times of the repository, so R8's 15-minute bound cannot be placed"
+	gapWatchStart     = "the repository has no complete read, and the moment the window began to watch it is not recorded"
+	gapOldRank        = "the spec's rank finds a violation, and whether the evaluator's old rank explains it needs a fact not recorded: "
+	gapEvents         = "event deliveries and reconcile passes are not recorded"
+	gapSignals        = "labels, titles and branch names are not recorded"
+	gapTailTrim       = "the run's queue already holds entries at first enforcement and an observer applies no tail trim"
+	gapRequiredChecks = "the recorded base's required checks are not read"
+	gapRankCycle      = "the delivery rank dependency closure contains a cycle"
 )
 
 // scene is one RuleInput as the predicates read it, with what they derive from it kept once.
@@ -267,8 +268,9 @@ type scene struct {
 	// hasVerdict whether a pull request has a verdict.
 	heads      []bridge.HeadVerdict
 	hasVerdict map[int]bool
-	// blocks is, for each issue, the issues it is an unfinished start prerequisite of (R19).
-	blocks map[string][]string
+	// blocks reverses raw prerequisite links; the walk checks both endpoints' statuses.
+	blocks       map[string][]string
+	unknownLinks bool
 	// pastGap is whether the snapshot's last complete read is more than readGap before Now, so the
 	// evaluator's input gives way (R8): none of the window's holds or its cap applies then.
 	pastGap bool
@@ -334,9 +336,13 @@ func newScene(in RuleInput) *scene {
 			s.heads = append(s.heads, h)
 		}
 	}
-	for issue, prerequisites := range in.Record.BlockedBy {
-		for _, prerequisite := range prerequisites {
+	for issue, facts := range in.Snapshot.Issues {
+		s.unknownLinks = s.unknownLinks || facts.Status != "done" && facts.BlockedBy == nil
+		for _, prerequisite := range facts.BlockedBy {
 			s.blocks[prerequisite] = append(s.blocks[prerequisite], issue)
+			if _, held := in.Snapshot.Issues[prerequisite]; !held {
+				s.unknownLinks = true
+			}
 		}
 	}
 	for issue, blocked := range s.blocks {

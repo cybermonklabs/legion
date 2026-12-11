@@ -14,6 +14,13 @@ body: |-
   Extra carry answers cannot supply information the live pass would lack.
   Missing evidence stays unread, and caller-supplied proofs do not replace it.
   Recorded delivery ranks are refused.
+  Replay inputs carry raw own-board rank, immutable creation, issue status and
+  complete dependency links, never a caller-derived effective rank. The replay
+  and SQL snapshot loader share canonical rank resolution and issue assembly.
+  Closed pull requests' unfinished issues still lend rank; finished endpoints,
+  dependency cycles and missing source facts retain their canonical boundaries.
+  Unknown visibility stays hidden in explanations, and unknown required checks
+  remain unread rather than becoming a known empty set.
   `NewLocalExecutor` answers canonical conflict and forward-merge batches directly
   over a captured local clone, using fresh owned scratch and a temporary file
   origin, with no HTTP round trip or network fallback. It never changes the

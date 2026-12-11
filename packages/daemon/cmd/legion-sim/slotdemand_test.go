@@ -8,13 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/fit"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
-// The record has no binding or owed-start state. Its 48-hour span contains three turn hours
-// and two slot hours, disjoint, leaving 43 conservative issue-hours, 21 in the first day.
-// The simulated rule is deliberately non-binding: the record's warning must still be visible.
-func TestLegionSimCommandsExposeConservativeRecordedSlotDemand(t *testing.T) {
+// The 48-hour record has 43 slotless pod-hours, 21 in its first day. Those are definite
+// runnable-work demand under live main, not unknown approval-binding exposure. The explicit
+// historical simulated rule remains independent of the rule that reads the record.
+func TestLegionSimCommandsKeepDemandWithoutBindingUncertainty(t *testing.T) {
 	t.Parallel()
 	binary := buildLegionSim(t)
 	dir := t.TempDir()
@@ -46,7 +48,8 @@ func TestLegionSimCommandsExposeConservativeRecordedSlotDemand(t *testing.T) {
 			},
 		},
 	}
-	if _, _, err := window.Write(path, w); err != nil {
+	sum, _, err := window.Write(path, w)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -55,12 +58,6 @@ func TestLegionSimCommandsExposeConservativeRecordedSlotDemand(t *testing.T) {
 			args := []string{command, "--window", path}
 			if command == "run" {
 				args = append(args, "--admission", "legion-v22.14.1", "--merge", "recorded", "--priority", "rank", "--seed", "1")
-			}
-			text := runLegionSim(t, binary, args...)
-			for _, fact := range []string{"R3 record unknown-binding issue-hours: 43", "R3 record first-day unknown-binding issue-hours: 21", "Assumption 33:", "binding and owed-start", "conservatively"} {
-				if !strings.Contains(text, fact) {
-					t.Errorf("%s hides %q:\n%s", command, fact, text)
-				}
 			}
 			encoded := runLegionSim(t, binary, append(args, "--json")...)
 			var output map[string]json.RawMessage
@@ -82,6 +79,17 @@ func TestLegionSimCommandsExposeConservativeRecordedSlotDemand(t *testing.T) {
 				t.Fatalf("%s has no R3 diagnostic: %v\n%s", command, err, encoded)
 			}
 			if command == "score" {
+				var card sim.Scorecard
+				if err := json.Unmarshal([]byte(encoded), &card); err != nil {
+					t.Fatal(err)
+				}
+				if card.WaitingPodHours == nil || math.Abs(*card.WaitingPodHours-43) > 1e-9 ||
+					card.FirstDay == nil || card.FirstDay.WaitingPodHours == nil ||
+					math.Abs(*card.FirstDay.WaitingPodHours-21) > 1e-9 {
+					t.Fatalf("recorded demand lost its whole-window/first-day integral: %+v", card)
+				}
+			}
+			if command == "score" {
 				var day struct {
 					R3 struct {
 						Hours float64 `json:"unknownBindingIssueHours"`
@@ -92,21 +100,31 @@ func TestLegionSimCommandsExposeConservativeRecordedSlotDemand(t *testing.T) {
 				}
 				diagnostic.FirstDay.Hours = day.R3.Hours
 			}
-			if math.Abs(diagnostic.Hours-43) > 1e-9 || math.Abs(diagnostic.FirstDay.Hours-21) > 1e-9 || !strings.Contains(diagnostic.Warning, "conservatively") {
-				t.Errorf("%s gives no meaningful whole-window/first-day exposure: %s", command, encoded)
+			if diagnostic.Hours != 0 || diagnostic.FirstDay.Hours != 0 || diagnostic.Warning != "" {
+				t.Errorf("%s attributes approval-binding uncertainty to a live-main record: %s", command, encoded)
 			}
 		})
 	}
 
 	models := filepath.Join(dir, "models.json")
 	runLegionSim(t, binary, "fit", "--window", windowOne, "--window", windowTwo, "--out", models, "--commit", "abc1234")
-	text := runLegionSim(t, binary, "forecast", "--window", path, "--models", models, "--seeds", "1", "--commit", "abc1234")
-	for _, fact := range []string{"## R3: conservative recorded slot demand", "affects 43 issue-hours", "affects 21 issue-hours in the first day", "Assumption 33:", "not an R4 measurement"} {
-		if !strings.Contains(text, fact) {
-			t.Errorf("forecast hides %q:\n%s", fact, text)
-		}
+	loaded, err := fit.ReadModels(models)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(text, "| r3.") || strings.Contains(text, "| unknownBindingIssueHours") {
-		t.Errorf("forecast made exposure an R4 row:\n%s", text)
+	forecast, err := fit.Forecast(fit.Options{Window: fit.Window{Name: filepath.Base(path), SHA256: sum, W: w},
+		Models: loaded, Seeds: []uint64{1}, Commit: "abc1234"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !forecast.From.Equal(from) || !forecast.To.Equal(to) || forecast.RecordedR3.UnknownBindingIssueHours != 0 ||
+		forecast.RecordedR3.FirstDay == nil || forecast.RecordedR3.FirstDay.UnknownBindingIssueHours != 0 ||
+		forecast.RecordedR3.Warning != "" {
+		t.Fatalf("forecast changed the time boundary or introduced binding uncertainty: %+v", forecast.RecordedR3)
+	}
+	for _, row := range forecast.Rows {
+		if strings.Contains(row.Measure, "unknownBinding") || strings.HasPrefix(row.Measure, "r3.") {
+			t.Errorf("forecast made exposure an R4 row: %+v", row)
+		}
 	}
 }

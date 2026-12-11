@@ -1,6 +1,7 @@
 package mergewindow_test
 
 import (
+	"fmt"
 	"maps"
 	"math/big"
 	"reflect"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/modelreplay"
@@ -41,12 +43,10 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 		replayModelVerdicts(t, trace, count, func(p modelPost) {
 			later = later || p.head == 3 && p.members[3].kind == "free" && p.facts.prs[2].checkResults[modelRequired] == modelFailed
 		}, nil, nil)
-		// The start's posts, which the first two states carry, hold #3 by #2 at their one board place (R1 at version 41):
-		// head 3's verdict and check, two known failures of the tie in each state; the rerank's pass holds #3 by #2 of
-		// another project at an earlier board place: four of the cross-project gap.
-		if !later || count.states != 5 || count.rank.compared != 40 || count.rank.agreed != 32 || count.rank.knownFailures() != 8 ||
-			count.rank.known[boardTieGap] != 4 || count.rank.known[crossProjectGap] != 4 || count.rank.differed != 0 {
-			t.Fatalf("later=%t states=%d tally=%+v; want all five states, 40 comparisons = 32 agreements + 4 known failures of the tie at one board place + 4 of the cross-project gap", later, count.states, count.rank)
+		// The canonical implementation must close every former old-rank allowance.
+		if !later || count.states != 5 || count.rank.compared != 40 || count.rank.agreed != 40 || count.rank.knownFailures() != 0 ||
+			count.rank.known[boardTieGap] != 0 || count.rank.known[crossProjectGap] != 0 || count.rank.differed != 0 {
+			t.Fatalf("later=%t states=%d tally=%+v; want all five states and 40 agreements with no old-rank allowance", later, count.states, count.rank)
 		}
 		count.summary(t, "rank-gap regression, including the state after the holder fails")
 	})
@@ -61,10 +61,10 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 		judged[3] = head
 		count := newModelReplayCount()
 		_, err = compareJudged(next.posts, control, judged, count, nil)
-		if err == nil || !strings.Contains(err.Error(), "#3:") || count.rank.differed != 1 || count.rank.knownFailures() != 1 {
+		if err == nil || !strings.Contains(err.Error(), "#3:") || count.rank.differed != 1 || count.rank.knownFailures() != 0 {
 			t.Fatalf("unrelated unread difference disappeared: err=%v tally=%+v", err, count.rank)
 		}
-		t.Logf("same-member unrelated difference fails while its rank-caused conclusion remains known: %v", err)
+		t.Logf("same-member unrelated difference fails with every rank allowance closed: %v", err)
 	})
 
 	t.Run("later-head-error", func(t *testing.T) {
@@ -79,7 +79,7 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 		judged[4] = head
 		count := newModelReplayCount()
 		_, err = compareJudged(next.posts, control, judged, count, nil)
-		if err == nil || !strings.Contains(err.Error(), "head 4:") || count.rank.differed != 2 || count.rank.knownFailures() != 2 {
+		if err == nil || !strings.Contains(err.Error(), "head 4:") || count.rank.differed != 2 || count.rank.knownFailures() != 0 {
 			t.Fatalf("later-head difference disappeared: err=%v tally=%+v", err, count.rank)
 		}
 		differences := modelreplay.Disagreements(err)
@@ -88,7 +88,7 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 			differences[0].Facts["model"] != "held" || differences[0].Facts["code"] != "free" {
 			t.Fatalf("the changed verdict needs its own comparison facts: %+v", differences)
 		}
-		t.Logf("head 4 still fails after head 3's known rank failures: %v", err)
+		t.Logf("head 4 still fails while head 3 agrees with the canonical rank: %v", err)
 	})
 
 	t.Run("conclusion-alone-is-not-a-member-verdict-disagreement", func(t *testing.T) {
@@ -115,13 +115,13 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 			latest[head] = mergewindowtest.PostedCheckRun{Title: v.Title, Conclusion: v.Conclusion}
 		}
 		count := newSequenceCount()
-		if _, err := compareSequencePosts(next.posts, control, latest, count); err != nil || count.rank.agreed != 3 || count.rank.knownFailures() != 1 {
+		if _, err := compareSequencePosts(next.posts, control, latest, count); err != nil || count.rank.agreed != 4 || count.rank.knownFailures() != 0 {
 			t.Fatalf("sequence classification: err=%v tally=%+v", err, count.rank)
 		}
 		latest[4] = mergewindowtest.PostedCheckRun{Title: freeTitle(4), Conclusion: "success"}
 		count = newSequenceCount()
 		_, err = compareSequencePosts(next.posts, control, latest, count)
-		if err == nil || !strings.Contains(err.Error(), "head 4:") || count.rank.knownFailures() != 1 || count.rank.differed != 1 {
+		if err == nil || !strings.Contains(err.Error(), "head 4:") || count.rank.knownFailures() != 0 || count.rank.differed != 1 {
 			t.Fatalf("sequence hid unrelated check error: err=%v tally=%+v", err, count.rank)
 		}
 		t.Logf("sequence's unrelated same-state check still fails: %v", err)
@@ -143,17 +143,17 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// Two independent live errors beside the real head-3 rank gap: GitHub's queue changes
-		// without an event, and Dispatch's rank of #4 changes without a model step.
+		// Two independent live errors: GitHub's queue changes without an event,
+		// and Dispatch's priority metadata changes without a model step.
 		driver.h.GitHub.Edit(4, func(p *mergewindowtest.Pull) { p.Queued = true })
 		rank := driver.ranks[4]
 		driver.h.Issue(driver.issue(rank), "P"+rank.project, 0, rank.boardRank)
 		count := newSequenceCount()
 		known, err := driver.compare(next.recorded, next, control, count)
-		if err == nil || !strings.Contains(err.Error(), "GitHub's merge queue") || !strings.Contains(err.Error(), "Dispatch's records") || len(known) == 0 || count.rank.knownFailures() != 1 || count.owedNothing != 1 {
+		if err == nil || !strings.Contains(err.Error(), "GitHub's merge queue") || !strings.Contains(err.Error(), "Dispatch's records") || len(known) != 0 || count.rank.knownFailures() != 0 || count.owedNothing != 1 {
 			t.Fatalf("live unrelated assertions were hidden: known=%v err=%v tally=%+v owesNothing=%d", known, err, count.rank, count.owedNothing)
 		}
-		t.Logf("real queue and Dispatch record errors both fail beside the known rank failure; owesNothing still ran: %v", err)
+		t.Logf("real queue and Dispatch record errors both fail with rank allowances closed; owesNothing still ran: %v", err)
 	})
 }
 
@@ -186,13 +186,24 @@ func TestSequenceEntryRankFailuresStaySeparate(t *testing.T) {
 	}
 	t.Run("exact-model-control-refusal", func(t *testing.T) {
 		got, err := codeCheck(latest[3])
-		want := windowCheck{kind: "held", holders: []int{2}}
+		want := windowCheck{kind: "free", passes: true}
 		if err != nil || !reflect.DeepEqual(got, want) || !postedCheck(before, 3).passes {
 			t.Fatalf("entry boundary: actual=%+v want=%+v model=%+v err=%v", got, want, postedCheck(before, 3), err)
 		}
 		gap, _, err := compareSequenceEntry(3, 3, before.posts, control, latest, baseRank())
-		if err != nil || gap != priorityGap {
-			t.Fatalf("gap=%q err=%v; want the priority rank refusal", gap, err)
+		if err != nil || gap != "" {
+			t.Fatalf("gap=%q err=%v; canonical entry must agree without a refusal allowance", gap, err)
+		}
+		// Retain the exact old-comparator refusal as a negative control.
+		old := maps.Clone(latest)
+		run := old[3]
+		run.Title, run.Conclusion = "Held by #2", "failure"
+		old[3] = run
+		if gap, _, err := compareSequenceEntry(3, 3, before.posts, control, old, rankBase{}); err != nil || gap != priorityGap {
+			t.Fatalf("old comparator control lost its exact refusal: gap=%q err=%v", gap, err)
+		}
+		if gap, _, err := compareSequenceEntry(3, 3, before.posts, control, old, baseRank()); err == nil || gap != "" {
+			t.Fatalf("canonical comparator admitted the former refusal: gap=%q err=%v", gap, err)
 		}
 	})
 	for name, change := range map[string]func(map[int]mergewindowtest.PostedCheckRun){
@@ -214,7 +225,7 @@ func TestSequenceEntryRankFailuresStaySeparate(t *testing.T) {
 		},
 		"unrelated-conclusion": func(runs map[int]mergewindowtest.PostedCheckRun) {
 			run := runs[3]
-			run.Conclusion = "success"
+			run.Conclusion = "failure"
 			runs[3] = run
 		},
 	} {
@@ -223,7 +234,7 @@ func TestSequenceEntryRankFailuresStaySeparate(t *testing.T) {
 			change(runs)
 			gap, _, err := compareSequenceEntry(3, 3, before.posts, control, runs, baseRank())
 			if err == nil || gap != "" {
-				t.Fatalf("unrelated entry error disappeared beside the priority gap: gap=%q err=%v", gap, err)
+				t.Fatalf("unrelated entry error disappeared with the priority allowance closed: gap=%q err=%v", gap, err)
 			}
 		})
 	}
@@ -248,7 +259,7 @@ func TestSequenceEntryRankFailuresStaySeparate(t *testing.T) {
 			later = later || next.taken.kind == "evaluate" && postedCheck(next, 3).kind == "queued"
 		}, nil)
 		if count.states != 5 || count.steps != 4 || count.entered != 1 || !later || count.checks["queued"] == 0 ||
-			count.entryRefusals.compared != 1 || count.entryRefusals.known[priorityGap] != 1 || count.entryRefusals.agreed != 0 {
+			count.entryRefusals.compared != 0 || count.entryRefusals.known[priorityGap] != 0 || count.entryRefusals.agreed != 0 {
 			t.Fatalf("entry continuation omitted a state, later assertion, or separate refusal count: later=%t counts=%+v", later, count)
 		}
 	})
@@ -264,7 +275,7 @@ func TestSequenceEntryRankFailuresStaySeparate(t *testing.T) {
 		if err := driver.sequenceStep(states[3].taken, before.posts, control, count, t.Name()+" state 3 (enter)"); err != nil {
 			t.Fatal(err)
 		}
-		if count.rank.agreed != 0 || count.entryRefusals.agreed != 0 || count.entryRefusals.known[priorityGap] != 1 ||
+		if count.rank.agreed != 0 || count.entryRefusals.agreed != 0 || count.entryRefusals.known[priorityGap] != 0 ||
 			!reflect.DeepEqual(driver.posted()[3], realCheck) || !slices.Contains(driver.h.GitHub.Queue(), 3) {
 			t.Fatal("external input gained agreement credit, changed the real check, or failed to reach the queue")
 		}
@@ -436,6 +447,8 @@ func TestModelDecoderBoundaries(t *testing.T) {
 		"removed-rank-setting":         func(r modelreplay.Record) { r["rankOrder"] = "priority-first" },
 		"malformed-queue-cap":          func(r modelreplay.Record) { r["queueCap"] = "1" },
 		"missing-queue-cap":            func(r modelreplay.Record) { delete(r, "queueCap") },
+		"malformed-window-required":    func(r modelreplay.Record) { r["windowRequired"] = "true" },
+		"missing-window-required":      func(r modelreplay.Record) { delete(r, "windowRequired") },
 		"malformed-read-age":           func(r modelreplay.Record) { r["readAge"] = true },
 		"missing-read-age":             func(r modelreplay.Record) { delete(r, "readAge") },
 		"malformed-ever-read":          func(r modelreplay.Record) { r["everRead"] = big.NewInt(0) },
@@ -471,6 +484,13 @@ func TestModelDecoderBoundaries(t *testing.T) {
 		"queue-cap": {
 			func(r modelreplay.Record) { r["queueCap"] = big.NewInt(1) },
 			func(f modelFacts) bool { return f.queueCap == 1 },
+		},
+		"optional-window": {
+			func(r modelreplay.Record) { r["windowRequired"] = false },
+			func(f modelFacts) bool {
+				s, err := modelSnapshot(f)
+				return err == nil && !f.windowRequired && !slices.Contains(s.RequiredChecks, mergewindow.CheckRunName) && s.QueueCap == 0
+			},
 		},
 		"read-age-past-the-gap": {
 			func(r modelreplay.Record) { r["readAge"] = big.NewInt(modelReadGap + 1) },
@@ -677,6 +697,123 @@ func TestModelSavedRaceSchema(t *testing.T) {
 		}
 		if d.err != nil {
 			t.Fatal(d.err)
+		}
+	}
+}
+
+func TestModelSnapshotRanksClosedIssuesAndCanonicalUnreadSources(t *testing.T) {
+	t.Parallel()
+	pull := func(n int, key, board, status string) modelPull {
+		return modelPull{number: n, head: n, factsHead: n, headRef: fmt.Sprintf("p%d", n),
+			baseRef: modelTrunk, status: status, stackKnown: true,
+			rank: modelRank{known: true, hasIssue: true, issueKey: key, project: "ACME",
+				boardRank: board, priority: modelNoPriority}}
+	}
+	for _, row := range []struct {
+		name     string
+		change   func(*modelFacts)
+		source   string
+		category []string
+	}{
+		{"closed dependent still lends its unfinished issue", func(*modelFacts) {}, "ACME-3", nil},
+		{"landed pull request does not finish its issue", func(f *modelFacts) {
+			p := f.prs[3]
+			p.status = "landed"
+			f.prs[3] = p
+		}, "ACME-3", nil},
+		{"finished dependent stops lending", func(f *modelFacts) {
+			p := f.prs[3]
+			p.rank.finished = true
+			f.prs[3] = p
+		}, "ACME-1", nil},
+		{"rank source uncertainty keeps its category", func(f *modelFacts) {
+			p := f.prs[3]
+			p.rank.known, p.rank.unread = false, "rank"
+			f.prs[3] = p
+		}, "", []string{"issue"}},
+		{"issue source uncertainty keeps its category", func(f *modelFacts) {
+			p := f.prs[3]
+			p.rank.known, p.rank.unread = false, "issue"
+			f.prs[3] = p
+		}, "", []string{"issue"}},
+		{"dependency source uncertainty keeps its category", func(f *modelFacts) {
+			p := f.prs[3]
+			p.rank.known, p.rank.unread = false, "blocked-by"
+			f.prs[3] = p
+		}, "", []string{"blocked-by"}},
+		{"stored cycle is compared unread, not refused", func(f *modelFacts) {
+			p := f.prs[3]
+			p.rank.blocks = []string{"ACME-1"}
+			f.prs[3] = p
+		}, "", []string{"blocked-by"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			one := pull(1, "ACME-1", "Z", "open")
+			one.rank.blocks = []string{"ACME-3"}
+			f := modelFacts{everRead: true, windowRequired: true, prs: map[int]modelPull{
+				1: one, 2: pull(2, "ACME-2", "M", "open"), 3: pull(3, "ACME-3", "A", "closed"),
+			}}
+			row.change(&f)
+			s, err := modelSnapshot(f)
+			if err != nil {
+				t.Fatalf("canonical source mapping refused a model state: %v", err)
+			}
+			if len(s.PullRequests) != 2 {
+				t.Fatalf("closed issues became subjects or an open subject disappeared: %+v", s.PullRequests)
+			}
+			rank := s.PullRequests[0].Rank
+			if row.category == nil {
+				if !rank.Known || rank.Ranked.Effective.Issue != row.source {
+					t.Fatalf("effective rank=%+v, want source %s", rank, row.source)
+				}
+			} else {
+				categories, err := codeUnreadCategories([]string{rank.Unread})
+				if rank.Known || err != nil || !slices.Equal(categories, row.category) {
+					t.Fatalf("unread rank=%+v, categories=%v, err=%v; want %v", rank, categories, err, row.category)
+				}
+			}
+			if row.source == "ACME-3" {
+				created, err := modelCreatedAt("ACME-3")
+				if err != nil || rank.Ranked.Effective.CreatedAt != created {
+					t.Fatalf("model creation order was not carried: %+v, %v", rank, err)
+				}
+			}
+		})
+	}
+	f := modelFacts{everRead: true, prs: map[int]modelPull{
+		1: pull(1, "ACME-1", "A", "open"), 2: pull(2, "ACME-1", "Z", "closed"),
+	}}
+	if _, err := modelSnapshot(f); err == nil || !strings.Contains(err.Error(), "inconsistent raw facts") {
+		t.Fatalf("one issue accepted inconsistent raw records: %v", err)
+	}
+}
+
+func TestRankedIssueAssemblyKeepsMissingUnreadAndBound(t *testing.T) {
+	t.Parallel()
+	own := deliveryrank.Base{Issue: "A", Project: "ACME", Board: "a", CreatedAt: modelNow}
+	ranks := deliveryrank.Each{
+		Ranked: map[string]deliveryrank.Ranked{"A": {Own: own, Effective: own}},
+		Unread: map[string]deliveryrank.Unread{
+			"B": {Code: deliveryrank.RankInputMissing, Reason: "the issue was not found"},
+			"C": {Code: deliveryrank.RankBound, Reason: "the delivery rank dependency closure contains a cycle"},
+		},
+	}
+	issues := mergewindow.RankedIssues([]string{"A", "B", "C"}, ranks, map[string]*int{"A": new(1)})
+	if _, held := issues["B"]; held || len(issues) != 2 || issues["A"].Ranked != ranks.Ranked["A"] ||
+		issues["A"].Priority == nil || *issues["A"].Priority != 1 || issues["C"].Unread != ranks.Unread["C"].Reason {
+		t.Fatalf("ranked/unread/missing assembly changed: %+v", issues)
+	}
+	keys := make([]string, deliveryrank.MaxCandidates+1)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("ACME-%d", i+1)
+	}
+	bounded := mergewindow.RankedIssues(keys, deliveryrank.Each{}, nil)
+	if len(bounded) != len(keys) {
+		t.Fatal("candidate overflow silently dropped issues")
+	}
+	for _, key := range keys {
+		if bounded[key].Unread != fmt.Sprintf("the pull requests name more than %d issues", deliveryrank.MaxCandidates) {
+			t.Fatalf("candidate overflow lost its named bound: %+v", bounded[key])
 		}
 	}
 }

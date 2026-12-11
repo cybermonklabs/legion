@@ -266,6 +266,9 @@ func (s *scene) listedMerge(evaluation bridge.Evaluation, entry sim.QueueEntry, 
 		MergeRanks: listedRanks(mergeRanks), HeadRanks: listedRanks(headRanks),
 		Verdict: noVerdict, Line: "the entering pull request is in no verdict of the snapshot", Holders: []int{},
 	}
+	if issue, known := s.in.Snapshot.Issues[entry.Issue]; !known || issue.Private == nil || *issue.Private {
+		listed.MergeIssue = ""
+	}
 	for _, head := range evaluation.Heads {
 		for _, v := range head.PullRequests {
 			if v.Number == m && v.Kind != bridge.MergeGroup {
@@ -390,6 +393,10 @@ func parentOf(record *window.Repository, branch, squash string, m int) string {
 func listedRanks(ranks []ownRank) []sim.ListedRank {
 	out := make([]sim.ListedRank, len(ranks))
 	for i, rank := range ranks {
+		if rank.private {
+			out[i] = sim.ListedRank{Issue: "an issue of a private project"}
+			continue
+		}
 		out[i] = sim.ListedRank{Issue: rank.issue, Project: rank.project, Board: rank.board}
 		if rank.priority != nil {
 			out[i].Priority = "P" + strconv.Itoa(*rank.priority)

@@ -95,6 +95,8 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 					FreshRetries: []FreshRetry{{At: at(t, "2001-03-05T10:40:00Z"), Phase: "implementing", Role: "implementer"}},
 				},
 			},
+			"ACME-2": {Key: "ACME-2", Project: "ACME", BlockedBy: []BlockLink{}},
+			"ACME-3": {Key: "ACME-3", Project: "ACME"},
 		},
 		Repositories: map[string]*Repository{
 			"acme/repo-1": {

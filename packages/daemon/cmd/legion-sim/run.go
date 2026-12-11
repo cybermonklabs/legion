@@ -41,7 +41,7 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 		Long: "Run one recorded window file under one rule of each kind, picked by name\n" +
 			"(`legion-sim rules` lists them), and print what became of each of its issues and\n" +
 			"each measure of the window over the seeds it ran.\n" +
-			"A rule's name may carry its parameters, as main+cap=150+p0bound=20.",
+			"A rule's name may carry its parameters, as main+cap=150.",
 		Args: noArguments,
 		RunE: func(*cobra.Command, []string) error {
 			collectAtLimit()
@@ -123,7 +123,7 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	cmd.Flags().StringVar(&sha256, "sha256", "", "the sha256 the window file must have, checked before it is read")
 	cmd.Flags().StringVar(&admission, "admission", "main", "the admission rule to run under, with its parameters")
 	cmd.Flags().StringVar(&merge, "merge", "recorded", "the merge rule to run under, with its parameters")
-	cmd.Flags().StringVar(&priority, "priority", "priority-first", "the priority rule to run under, with its parameters")
+	cmd.Flags().StringVar(&priority, "priority", "shared-rank", "the line order to run under; historical and what-if orders can be selected explicitly")
 	cmd.Flags().Uint64Var(&seed, "seed", 1, "the seed every draw of the run reads")
 	cmd.Flags().StringVar(&seeds, "seeds", "", seedsHelp)
 	cmd.Flags().StringVar(&modelsPath, "models", "",

@@ -30,6 +30,41 @@ type IssueFacts struct {
 	Priority *int
 }
 
+// IssueKeys is each distinct issue a pull request names, in byte order.
+func IssueKeys(pulls []SnapshotPullRequest) []string {
+	var keys []string
+	for _, p := range pulls {
+		if p.IssueKey != "" {
+			keys = append(keys, p.IssueKey)
+		}
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+// RankedIssues assembles the issue facts shared by the SQL loader and recorded replay.
+// Missing candidates stay absent; existing issues whose rank is unread retain its reason.
+// The candidate bound is a named unread fact, not a truncated selection of issues.
+func RankedIssues(keys []string, ranks deliveryrank.Each, priorities map[string]*int) map[string]IssueFacts {
+	issues := make(map[string]IssueFacts, len(keys))
+	if len(keys) > deliveryrank.MaxCandidates {
+		reason := fmt.Sprintf("the pull requests name more than %d issues", deliveryrank.MaxCandidates)
+		for _, key := range keys {
+			issues[key] = IssueFacts{Unread: reason}
+		}
+		return issues
+	}
+	for key, ranked := range ranks.Ranked {
+		issues[key] = IssueFacts{Ranked: ranked, Priority: priorities[key]}
+	}
+	for key, unread := range ranks.Unread {
+		if unread.Code != deliveryrank.RankInputMissing {
+			issues[key] = IssueFacts{Unread: unread.Reason}
+		}
+	}
+	return issues
+}
+
 // SnapshotPullRequest is one pull request as Dispatch read it, with the facts of its issue link:
 // IssueKey is the issue its head row names, else, once a read decided the row names none and no
 // link's read is owed, the issue whose external link names the pull request (delivery's

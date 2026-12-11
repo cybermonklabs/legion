@@ -471,7 +471,11 @@ func TestRecordedFactsKeepUnreadLinkedIssueFactsUnknown(t *testing.T) {
 			w := fixture(t, "recorded-facts")
 			test.change(&w)
 			rows := recordedRows(t, w, moment(t, "11:00:00"), nil, false)
-			requireRecordedRow(t, rows[20], "not-judged", "the Dispatch issue of #20")
+			if test.field == "resolved_priority" {
+				requireRecordedRow(t, rows[20], "free", "")
+			} else {
+				requireRecordedRow(t, rows[20], "not-judged", "the Dispatch issue of #20")
+			}
 			requireRecordedRow(t, rows[10], "free", "; approved at bbbbbbb)")
 			if !slices.Contains(rows[20].Missing, test.field) {
 				t.Fatalf("unread linked issue field not named: %+v", rows[20])

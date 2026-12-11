@@ -1,6 +1,7 @@
 package windowjudge
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -237,7 +238,7 @@ func TestAPairTheFactsLeaveOpenIsUnjudgedWithTheJudgesReason(t *testing.T) {
 	unread := readyPull(1, "ACME-1")
 	unread.FactsHead = ""
 	tied := ruleRepo(readyPull(1, "ACME-1"), readyPull(2, "ACME-2"))
-	tied.Issues["ACME-2"] = bridge.IssueFacts{Project: "ACME", Rank: "a", Priority: new(1)}
+	tied.Issues["ACME-2"] = rawIssue("ACME", "a", new(1), time.Time{})
 	for _, row := range []struct {
 		name   string
 		in     bridge.SnapshotInput
@@ -583,5 +584,31 @@ func TestTheOverlapOfACappedCountIsALowerBound(t *testing.T) {
 	}
 	if l := whole.listing.report(whole.conflictsCapped); l.Overlap != 1 || l.OverlapCapped {
 		t.Errorf("uncapped counts report overlap %d, capped %t; want 1, exact", l.Overlap, l.OverlapCapped)
+	}
+}
+
+func TestListedRanksHidePrivateAndUnknownVisibility(t *testing.T) {
+	t.Parallel()
+	for _, private := range []*bool{new(true), nil} {
+		in := ruleRepo(readyPull(1, "ACME-1"), readyPull(2, "ACME-2"))
+		issue := in.Issues["ACME-1"]
+		issue.Private = private
+		in.Issues["ACME-1"] = issue
+		issue = in.Issues["ACME-2"]
+		issue.Private = private
+		in.Issues["ACME-2"] = issue
+		s := newScene(ruleInput(in, bridge.Evaluation{}, nil))
+		ranks, gap := s.issueRanks(oneRank, 1)
+		if gap != "" {
+			t.Fatal(gap)
+		}
+		if got := listedRanks(ranks); !reflect.DeepEqual(got, []sim.ListedRank{{Issue: "an issue of a private project"}}) {
+			t.Fatalf("private rank metadata was exposed: %+v", got)
+		}
+		listed := s.listedMerge(bridge.Evaluation{}, sim.QueueEntry{PullRequest: 2, Issue: "ACME-2"},
+			1, ruleNow, ruleNow.Add(time.Hour), "squash", "parent")
+		if listed.MergeIssue != "" || strings.Contains(fmt.Sprintf("%+v", listed), "ACME-") {
+			t.Fatalf("private issue details were exposed: %+v", listed)
+		}
 	}
 }

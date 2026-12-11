@@ -49,12 +49,8 @@ type probeIssue struct {
 //     rank, in both orders of their projects' names.
 //   - BoardFirst: two issues of one project whose priority order is opposite to their board order
 //     are ordered by board rank.
-//   - TieBreak: two issues of one project and priority at one board place are ordered by key. The
-//     bridge's IssueFacts carries no creation time, so the probe decides only the key order of two
-//     issues created at no recorded time, never the order by creation time before it; the evaluator
-//     the bridge runs reads no creation time either.
-//   - BlockedBy is false: the bridge's IssueFacts carries no blocked_by, so no snapshot can ask it,
-//     and the evaluator the bridge runs, which reads only the snapshot, raises no rank by it.
+//   - TieBreak: recorded creation time decides before key, and equal creation times use key.
+//   - BlockedBy: a raw dependent with no open pull request raises its unfinished prerequisite.
 func probeRank(evaluate func(bridge.SnapshotInput, bridge.Answers) (bridge.Evaluation, error)) (RankBase, error) {
 	// ordered is whether evaluate ranks a above b, with a on #1 and b on #2 and the other way round.
 	ordered := func(what string, a, b probeIssue) (bool, error) {
@@ -92,7 +88,47 @@ func probeRank(evaluate func(bridge.SnapshotInput, bridge.Answers) (bridge.Evalu
 	if err != nil {
 		return RankBase{}, err
 	}
-	return RankBase{CrossProject: alphaFirst && betaFirst, BoardFirst: byBoard, TieBreak: byKey}, nil
+	creationOrder := func(in bridge.SnapshotInput, answers bridge.Answers) (bridge.Evaluation, error) {
+		for key, facts := range in.Issues {
+			if key == "PROBE-6" {
+				facts.CreatedAt = probeNow.Add(-48 * time.Hour)
+				in.Issues[key] = facts
+			}
+		}
+		return evaluate(in, answers)
+	}
+	older := probeIssue{"PROBE-6", "PROBE", "m", p1}
+	newer := probeIssue{"PROBE-5", "PROBE", "m", p1}
+	createdForward, err := probeOrder(creationOrder, older, newer)
+	if err != nil {
+		return RankBase{}, fmt.Errorf("probe creation order: %w", err)
+	}
+	createdBackward, err := probeOrder(creationOrder, newer, older)
+	if err != nil {
+		return RankBase{}, fmt.Errorf("probe reverse creation order: %w", err)
+	}
+	withDependent := func(in bridge.SnapshotInput, answers bridge.Answers) (bridge.Evaluation, error) {
+		in.Issues["PROBE-9"] = bridge.IssueFacts{
+			Project: "PROBE", Rank: "a", CreatedAt: probeNow.Add(-time.Hour),
+			Status: "in_progress", BlockedBy: []string{"PROBE-7"}, Private: new(false),
+		}
+		return evaluate(in, answers)
+	}
+	prerequisite := probeIssue{"PROBE-7", "PROBE", "z", p3}
+	middle := probeIssue{"PROBE-8", "PROBE", "m", p1}
+	raisedForward, err := probeOrder(withDependent, prerequisite, middle)
+	if err != nil {
+		return RankBase{}, fmt.Errorf("probe blocked-by raise: %w", err)
+	}
+	raisedBackward, err := probeOrder(withDependent, middle, prerequisite)
+	if err != nil {
+		return RankBase{}, fmt.Errorf("probe reverse blocked-by raise: %w", err)
+	}
+	return RankBase{
+		CrossProject: alphaFirst && betaFirst, BoardFirst: byBoard,
+		TieBreak:  byKey && createdForward == orderAbove && createdBackward == orderBelow,
+		BlockedBy: raisedForward == orderAbove && raisedBackward == orderBelow,
+	}, nil
 }
 
 // probeOrder is how evaluate orders the issue a of #1 against the issue b of #2: above where it
@@ -150,7 +186,10 @@ func probeSnapshot(a, b probeIssue) (bridge.SnapshotInput, bridge.Answers) {
 	answers := bridge.Answers{}
 	for k, issue := range [2]probeIssue{a, b} {
 		n, head := k+1, heads[k]
-		in.Issues[issue.key] = bridge.IssueFacts{Project: issue.project, Rank: issue.board, Priority: issue.priority}
+		in.Issues[issue.key] = bridge.IssueFacts{
+			Project: issue.project, Rank: issue.board, Priority: issue.priority,
+			CreatedAt: probeNow.Add(-24 * time.Hour), Status: "in_progress", BlockedBy: []string{}, Private: new(false),
+		}
 		in.PullRequests = append(in.PullRequests, bridge.SnapshotPullRequest{
 			PullRequest: bridge.PullRequest{
 				Number: n, Head: head, FactsHead: head, HeadRef: fmt.Sprintf("probe-%d", n), BaseRef: "main", StackKnown: true,

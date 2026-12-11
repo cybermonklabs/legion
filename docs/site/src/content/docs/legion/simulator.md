@@ -469,13 +469,17 @@ sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'resume a recorded window for th
   ... every other flag of the run that stopped, unchanged ...
 ```
 
-The collection reuses every file the run before it left whole, and sends no request for what one of them holds: the pull requests, timelines, GraphQL facts, check runs, statuses, rules, grants, audit logs, Actions runs, each issue's events, gathered lines, and each repository's git readings and pair verdicts.
+The collection reuses every file the run before it left whole, and sends no request for what one of them holds: pull requests, timelines, GraphQL facts, check runs, statuses, rules, grants, audit logs, Actions runs, issue details and events, gathered lines, and each repository's git readings and pair verdicts.
 It repeats the pull-request discovery listing, but does not fetch already-written pull requests again.
 It takes the answers of its walk of the base branches from `collect-walk.jsonl`, which the run before it wrote each of them into as it read it, so a resumed walk sends no request for a commit that run had placed, and it walks no branch at all of a repository whose `merges/<owner>__<repo>.jsonl` it holds whole.
 It takes the first issue listing and project-log discovery keys from `collect-issues.jsonl`, with each issue's first-read `parent` and `blocked_by` links, including links changed after the events' cutoff.
 The collector writes that metadata before the dependent events file becomes reusable, and keeps it after the collection finishes; it is no input of the simulated window.
+Each first whole issue-detail response is also a manifest-checked input at `issues/<KEY>.json`.
+Only its immutable `created_at` enters the window, as optional `Issue.Created`.
+Current detail status, rank and links do not replace historical event courses.
 A resume sends neither a detail request nor an events request for an issue whose events file it reuses.
-An issue with no reusable events file still gets a full detail and events read, and a 404 still records a missing issue.
+If the event read or its file publication was interrupted, the resume uses the retained first detail and its original discovery links without another detail request.
+Completed missing and zero-event outcomes may be read again for discovery, but a later response never replaces retained creation metadata.
 The merge queue's settings are read again.
 A resume that takes `log.jsonl` and finds either carried file missing, as a run that stopped before writing it leaves, reads the gathered lines again, held to their manifests, for the missing pre-reach carry alone.
 Without `--resume` a collection refuses a directory that holds anything, because a collection that started again from nothing would send GitHub every request twice and spend the hours again.
@@ -488,8 +492,8 @@ A part under `collect-git/`, of a cut git record, stays until the collection fin
 The collection syncs no file to disk, so this holds when its process stops, not when the machine loses power.
 A copy of the directory made while a collection still writes it is not a whole collection: stop the collection before you copy the directory.
 A directory an older collector left has no `collect.json`, and a resume of it takes a file as whole when every line of it parses as the JSON its kind holds and it was written more than a minute before the directory's newest file; the files of that last minute are read again, since a stop can cut a file at a line boundary, where every line parses and the file is short all the same.
-An unfinished older directory with reusable issue events but neither saved discovery metadata nor a valid completion manifest is refused before any Dispatch request or change to its existing files.
-Its cutoff events cannot recover the first detail read's later parent and blocker links.
+An unfinished older directory is refused before remote requests or file changes when retained events lack their saved discovery links or a retained successful outcome or event input lacks its first whole issue detail.
+Cutoff events and later detail reads cannot reconstruct those first-read facts.
 Keep the saved directory; a cold collection in a separate new directory can record that missing state without overwriting it.
 This limit does not prevent reading issues whose events still need collecting, or restoring a finished older directory.
 
@@ -546,7 +550,7 @@ The list names only the commits that ran a collection of the directory, not the 
 A resume may be given a clone the run before it was not, since the clones are the operator's to give and what was read with none is read again; one given no clone of a repository the directory was collected with is refused, because the readings that clone gave are ones it cannot make again.
 A resume with `--refresh-logs` may be given other files of the gathered lines and other manifests of them, as "Add the pod lines the gathered lines lacked" below says.
 A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give, each repository a clone is given for now and each repository whose git file names a commit the clone holds now, writing `raw.json` again as it ends.
-For Dispatch, a finished directory's `raw.json.Files` inventory proves the completed events-file set, which the resume reuses and verifies against its recorded digests.
+For Dispatch, a finished directory's `raw.json.Files` inventory proves the completed events and issue-detail inputs, which the resume reuses and verifies against their recorded digests.
 With first-read metadata, a plain resume retries missing issues and issues with zero kept events.
 It follows one hop of related links from those reads and walks parent chains from the saved discovery seeds, within the same 32-level bound.
 An ancestor that now answers successfully is no longer listed as missing.
@@ -673,6 +677,11 @@ Old raw directories build without the new facts, and old committed windows read 
 The presence of a `RecordedFacts` entry distinguishes “collected, nothing happened” from “not collected”.
 The collector must name both the completed interval and each failed subject; a coverage claim never substitutes for a missing file.
 These are raw-reader contracts, not a claim that every collector or consumer already supplies or uses every kind.
+
+An issue's optional `blockedByReads` course records `{from,read}` steps for knowledge of its complete dependency set; `blockedBy` still holds the half-open link lifetimes.
+An explicit `blocked_by` array in an issue event, including `[]`, establishes a complete set from that event's recorded moment; omitted or `null` makes it unread until another explicit array.
+The event's `changed` list is not a presence list, and current issue details supply no historical links.
+Before the course begins, the set is unknown; without a course, legacy windows keep a missing or `null` `blockedBy` unknown and an explicit array known.
 
 ### Optional raw inputs
 
@@ -893,15 +902,18 @@ It runs no simulation, takes no rule and no seed, and is the window's own scorec
 
 ```sh
 "$TMPDIR/legion-sim" rules
-"$TMPDIR/legion-sim" run --window w1.json.gz --admission main --merge recorded --priority priority-first --seeds 1-100
+"$TMPDIR/legion-sim" run --window w1.json.gz --admission main --merge recorded --priority shared-rank --seeds 1-100
 ```
 
 `rules` lists every rule a run can pick, by kind, each with the parameters it takes.
-A rule's name carries its parameters, as `main+cap=150+p0bound=20`.
+A rule's name carries its parameters, as `main+cap=150`.
 
 ### The admission rules
 
-- `main` is the daemon's own rule, read from the value the daemon is built with.
+- `main` is the live runnable-run reference.
+  It reads the daemon's configurable phase list, link-wait choice and signal mode, but decides admission independently of production admission and order helpers.
+  Every ordinary new run uses one ceiling and the same signals.
+  Numeric priority changes neither its order nor its capacity.
 
 - `legion-v19.57.3` is release 19.57.3: a slot kept in every phase until the merger's ready mark, no wait giving it back, red checks for a conflicting head.
   An unfinished `blocked_by` link holds an issue at `admitted`, including its first worker start after the architect's work.
@@ -915,13 +927,15 @@ A rule's name carries its parameters, as `main+cap=150+p0bound=20`.
 
 Each takes the same parameters:
 
-- `cap=<n>` is the most slots below P0 the rule gives at once, in place of the window's own cap.
+- `cap=<n>` replaces the window's ceiling.
+  It limits new ordinary admissions, not permitted continuations.
 
-- `p0bound=<n>` is the most P0 issues holding a slot outside the cap, in place of the window's own bound.
+- `p0bound=<n>` remains readable for older experiments, but gives no live run a bypass or separate capacity.
 
-- `waits=<value>` is which waits on another issue give the slot back: `none`, `link`, `children` or `link,children`.
+- `waits=<value>` changes which waits on other issues give rows back: `none`, `link`, `children` or `link,children`.
+  Values other than the live defaults are explicit what-if rules, not live-policy claims.
 
-- `signals=<value>` is how a start below P0 is admitted by the signals: `off`, or `ceiling` for a rule that holds a start while a signal stands at or above its limit.
+- `signals=<value>` controls ordinary new admissions: `off`, or `ceiling` to hold a new run while a signal stands at or above its limit.
 
 - `limit.idle`, `limit.queue`, `limit.provider`, `limit.kills` and `limit.approvals` are those limits, one for each signal.
   A limit with `signals=off` is refused, so a run that sets one says `signals=ceiling` too.
@@ -929,12 +943,25 @@ Each takes the same parameters:
 Under `main` a link wait gives the slot back and the work goes on, except in accepting, retro and merging, where no wait on another issue gives a slot back.
 Only a wait on open children stops the phase, and what is left of that phase starts again where it stopped when the issue comes back.
 
-Under `main` an issue keeps its slot in accepting, retro and merging only while the approving review of its head binds it.
-The run writes that binding at the end of a review the record shows ending in the approval, and gives the issue a slot then, outside the cap, where it holds none.
-The merge of the issue's pull request, a leave, a pull request of another number for the issue and a new generation end the binding; a push and a dismissed review end nothing.
-A merging that ends while its pull request still waits in the queue, as one does where the retro runs beside the merge, keeps the binding until that pull request merges.
-A pull request that merges before its issue reaches merging keeps the binding too, until the issue starts its merging, where the daemon takes that merge.
-A window records no plan change and no stop of a task, so the run ends no binding for either (assumption 33).
+Under `main`, runnable accepting, retro and merging count without an approval binding.
+A parent held before retro counts zero.
+A person wait and an actual children or prerequisite wait release the counted row, not the run's permission.
+Idle pod release alone is not a zero-count wait.
+
+The run grants permission at the actual first capacity admission and keeps it separately from slot ownership.
+The permission belongs to that run and generation.
+Waits, send-backs, next phases, process restart and idle pod release do not end it.
+A generation change or whole-tree readmission ends the old permission, including a member's permission when only its root is readmitted.
+Every runnable permitted continuation gets its row back before any new ordinary admission, without a new rank answer.
+It returns even at a zero, full or overfull ceiling or while signals hold.
+Rows above the ceiling prevent new ordinary starts.
+
+At the window boundary, a nil `Options.InitialPermits` models the one-time legacy cutover.
+Only current-generation recorded evidence can establish a grant: a held row, an explicit wait release, or a standing started phase with the cutover's hand-over and tree-promotion exclusions resolved.
+An earlier generation's start proves no current permission.
+Where those exclusion facts are missing, the live run refuses with a named missing-input error.
+For a known post-cutover state, callers supply `Options.InitialPermits` by issue and generation; a non-nil map never manufactures permission from phase history.
+Historical release modes do not use this cutover.
 Under `main` the pass of a task's last step starts the merge with the retro beside it, so the run moves a recorded retro off the path to the merge.
 The two later recorded releases keep no slot past the review; `legion-v19.57.3` keeps slots through accepting and retro and releases in merging at the merger's ready mark.
 Every recorded release runs its retro on the path to the merge.
@@ -946,7 +973,8 @@ Under each recorded release, an open child holds nothing of a parent whose phase
 The parent keeps the slot its phase keeps and starts later work when it is due.
 Under `main`, an open child also stops a started parent in planning through accepting, whatever its tree's gate shows.
 It stops no retro and no merging.
-Under `main`, a child that stands open when a parent's last step passes holds the parent before its merge and its retro, with no slot, until the last such child closes; its release starts both and gives the slot of its approval back outside the cap.
+Under `main`, a child that stands open when a parent's last step passes holds the parent before its merge and retro, with no row, until the last such child closes.
+The retained run permission restores the row when the parent becomes runnable, before new admissions.
 
 Under built-in rules, an issue's own recorded hold still holds its starts.
 An ancestor's own hold holds no descendant start, first or later.
@@ -1173,7 +1201,7 @@ The facts only the record holds come from the judged moment too.
 An issue's unfinished start prerequisites are the blocked_by links standing then whose blocker's latest Dispatch status is not `done`, followed from the snapshot's issues to each issue they block and on.
 An issue a prerequisite blocks that the snapshot does not hold takes its project, board rank and resolved priority from the record at that moment, and stays out where the record lacks any of them.
 A blocker with a standing link and no status recorded by then, or one that is no issue of the window, leaves unread whether it is unfinished: a blocked_by raise whose walk reaches it is unjudged, and every other raise stays judged.
-The record holds no issue creation time, so a tie of two issues at one board place is unjudged.
+A tie of two issues at one board place is unjudged where the record lacks either issue's creation time.
 Where a draft, base or stack course is unread, whether a pull request is a layer remains unknown; where those facts are read, a standalone pull request can be identified.
 The rule judge still bounds a layer's inherited rank instead of deriving the full stack inheritance (R7).
 Every upper layer is an open pull request, so where no open pull request's rank, its issue's own or one a blocked_by link raises it to, is above a pull request's own rank under the rank being judged, no pull request ranks above it; where one is or may be above, or where an open pull request's rank is not read, the comparison is unjudged, and it is never taken as above.
@@ -1306,14 +1334,24 @@ Both refuse a question repeated at its base within one family, a carry repeated 
 
 ### The priority rules
 
-- `priority-first` is the daemon's line, banded by the priority admission reads, P0 first and the issues with no priority last.
+- `shared-rank` is the current-main and `legion-sim run` default: one board order across projects by board-rank bytes, recorded creation time, then issue key.
+  An unfinished prerequisite inherits the highest effective rank of the work it blocks through transitive `blocked_by` edges.
+  Removing or satisfying the relation removes that inheritance.
+  New starts use their own effective rank, never their tree root's place.
+  Returned entries keep the integrated admission line's oldest-first boundary; permitted continuations never compete for new capacity.
+  An absent creation fact remains absent.
+  A comparison that needs it to break a board-place tie refuses the run rather than substituting admission arrival or key order.
+  The raw builder takes creation only from the first issue detail's authoritative `created_at`, retained in manifest-checked `issues/<KEY>.json`; event timestamps, the first retained update and a reopen establish no creation time.
+
+- `priority-first` preserves the old priority-banded tree order as an explicitly selected historical or what-if mode.
 
 - `rank` is the recorded releases' line: the work that came back oldest first, then new work by its tree root's board rank and its own.
 
-- `delivery-rank` is the delivery rank decision: priority first, then each issue's own board place, with a prerequisite at the rank of the work it blocks.
+- `delivery-rank` preserves the earlier project-specific delivery-rank experiment: priority first, own board place and prerequisite inheritance under that partial order.
 
-- `board-rank-alone` is that decision with board rank alone: one band by each issue's own board place, apart from priority.
-  Both it and `delivery-rank` follow the delivery rank setting's spec, version 8.
+- `board-rank-alone` preserves that experiment's board-only setting.
+  It and `delivery-rank` retain the delivery-rank setting's version-8 semantics, including its cross-project incomparability.
+  Neither is the new shared order.
 
 In every band the line offers the work that came back before new work.
 

@@ -134,6 +134,82 @@ func TestRawIssueDetailsRequireManifestIntegrity(t *testing.T) {
 	}
 }
 
+func TestRawBuildPreservesDependencyKnowledge(t *testing.T) {
+	t.Parallel()
+	at := mustAt(t, "2001-03-05T10:20:00Z")
+	for _, test := range []struct {
+		name  string
+		field string
+		read  bool
+		links []window.BlockLink
+	}{
+		{name: "missing"},
+		{name: "null", field: `,"blocked_by":null`},
+		{name: "empty", field: `,"blocked_by":[]`, read: true},
+		{name: "linked", field: `,"blocked_by":["ACME-2"]`, read: true,
+			links: []window.BlockLink{{Blocker: "ACME-2", From: at}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			event := fmt.Sprintf(`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T10:20:00Z","payload":{"key":"ACME-1","status":"todo","priority":2,"rank":"a0","changed":["status"]%s}}`, test.field)
+			dir := writeRawDir(t, shortWindow(t), map[string]string{
+				RawLogFile:                     jsonLines(bootLine),
+				RawEventsDir + "/ACME-1.jsonl": jsonLines(event),
+				RawIssuesDir + "/ACME-1.json":  `{"key":"ACME-1","status":"done","priority":0,"resolved_priority":0,"rank":"z","blocked_by":["CURRENT-1"],"created_at":"2001-03-05T08:15:00Z"}`,
+			})
+			built, err := Build(dir, BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := json.Marshal(built)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(t.TempDir(), "window.json.gz")
+			sum, size, err := window.Write(out, built)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := filepath.Join(t.TempDir(), "window.json.gz")
+			otherSum, otherSize, err := window.Write(other, built)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sum != otherSum || size != otherSize {
+				t.Errorf("identical windows wrote different digests or sizes: %s/%d, %s/%d", sum, size, otherSum, otherSize)
+			}
+			after, err := json.Marshal(built)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(before, after) {
+				t.Error("Write changed its input window")
+			}
+			read, _, err := window.Read(out, sum)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stage := range []struct {
+				name string
+				w    window.Window
+			}{{"built", built}, {"round trip", read}} {
+				issue := stage.w.Issues["ACME-1"]
+				if issue == nil {
+					t.Fatalf("%s issue is absent", stage.name)
+				}
+				wantReads := []window.BlockedByReadAt{{From: at, Read: test.read}}
+				if !reflect.DeepEqual(issue.BlockedByReads, wantReads) || !reflect.DeepEqual(issue.BlockedBy, test.links) {
+					t.Errorf("%s dependencies = %+v, reads %+v; want %+v, reads %+v",
+						stage.name, issue.BlockedBy, issue.BlockedByReads, test.links, wantReads)
+				}
+				if !issue.Created.Equal(mustAt(t, "2001-03-05T08:15:00Z")) {
+					t.Errorf("%s creation = %s, want the immutable detail fact", stage.name, issue.Created)
+				}
+			}
+		})
+	}
+}
+
 // Inventory over every clause of R2's list of inputs: each row names the clause, the format field
 // that holds it, and verifies that Build on testdata/raw/r2-complete fills that field with the
 // hand-written expected value.

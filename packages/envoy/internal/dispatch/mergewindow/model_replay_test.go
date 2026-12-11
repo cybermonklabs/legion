@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/modelreplay"
@@ -326,7 +327,7 @@ var modelScenarios = []modelScenario{
 // (headView) and its admission list (compareAdmissions) with what the model's verdicts imply. A head's conflict with
 // the base is compared as every other fact: the code reads GitHub's answer as PullRequest.Conflicting, which Ready
 // reads before the reviews, the approval carry and the checks, and the replay maps the model's baseConflict to it
-// (modelSnapshot). The code on the base reads no blocked_by fact, so the replay does not map it.
+// (modelSnapshot). Raw status and blocked_by facts use the same canonical rank kernel as the live loader.
 // Checks the model holds read at a head other than the pull request's head are compared as every other fact:
 // the loader joins the checks record on the head, so the replay maps them to no checks fact at the head (modelSnapshot),
 // and Ready and the model's readiness alike leave the checks unread. At the head, the replay maps each check's
@@ -1031,7 +1032,7 @@ func modelAdmissions(f modelFacts, head int, members map[int]modelMember) admiss
 		}
 		return want
 	}
-	judged, rankOnly := true, f.queueCap > 0
+	judged, rankOnly := true, f.queueCap > 0 && f.windowRequired
 	for _, m := range members {
 		judged = judged && (m.kind == "free" || m.kind == "waits-for-cap" || m.kind == "waits-for-layer")
 		rankOnly = rankOnly && m.kind == "not-judged" && len(m.holders) == 0 && len(m.unread) > 0 &&
@@ -1460,6 +1461,16 @@ func codeUnreadCategories(facts []string) ([]string, error) {
 			category = "conflict"
 		case strings.HasPrefix(fact, "the Dispatch issue of #"):
 			category = "issue"
+		case strings.HasPrefix(fact, "the delivery rank of the Dispatch issue of #"):
+			switch {
+			case strings.Contains(fact, "model unread issue"):
+				category = "issue"
+			default:
+				category = "blocked-by"
+			}
+			if strings.Contains(fact, "model unread blocked-by") && !slices.Contains(categories, "blocked-by") {
+				categories = append(categories, "blocked-by")
+			}
 		case strings.HasPrefix(fact, "the reviews of #"):
 			category = "reviews"
 		case strings.HasPrefix(fact, "the checks of #"):
@@ -1477,18 +1488,8 @@ func codeUnreadCategories(facts []string) ([]string, error) {
 	return categories, nil
 }
 
-// modelUnreadCategories is the category of each unread fact a model verdict names, each once, sorted.
-// The model's refused read of a rank and its refused read of an issue link are one fact in the code:
-// Dispatch holds no answer for the issue the head names, which BuildSnapshot names "the Dispatch
-// issue of #n" (modelSnapshot projects both so). A refused read of an issue's blocked_by facts,
-// `blocked-by`, is a fact the code on the base does not read, so no category of the code's names it:
-// a verdict that names it differs from the code's, a known failure of the blocked_by gap where the code
-// gives the rank control's verdict. A subject's own unread readiness fact, `reviews` or
-// `checks` (merge_window.qnt, readiness), joins its verdict's unread facts (judgeRun's ownUnread, R8),
-// as Ready's "the reviews of #n" and "the checks of #n at <head>" join the code's (window.go, judge),
-// so each is the category of that name in both. `repository` is the repository as a whole, which
-// the model's verdict names while it gives way or was never read (merge_window.qnt, judgeIn and
-// wholeRepoKind).
+// modelUnreadCategories names each model unread category once. Failed issue-link and own-rank
+// reads both name issue uncertainty; dependency-source failures and cycles remain blocked-by.
 func modelUnreadCategories(facts []string) ([]string, error) {
 	var categories []string
 	for _, fact := range facts {
@@ -1590,36 +1591,12 @@ func modelCommitOf(sha string) (int, bool) {
 // modelPullUnread is the production name of each unread fact the model keeps on a pull request.
 var modelPullUnread = map[string]string{"reviews": mergewindow.UnreadReviews, "checks": mergewindow.UnreadChecks}
 
-// modelSnapshot is the snapshot the window reads for the model's facts f, built by BuildSnapshot from
-// the records Dispatch would hold, at modelNow. Only open pull requests are in it, as LoadWindowSnapshot
-// reads them. A stack read the model marks refused (stackKnown false) is the row production keeps after a
-// refused read (delivery/window_reconcile.go, then LoadWindowSnapshot): the earlier stack, read at the head
-// and base the read did not change, with `stack` unread. A rank the model marks unread is an issue
-// Dispatch holds no answer for, or a link no read has decided where the model names no issue.
-//
-// The model's facts are mapped only as far as the window's code on the base reads them. It reads no blocked_by
-// fact: an issue's blocked_by links and status are not mapped, and a rank the model leaves unread only for a failed
-// read of those facts is the issue's rank, read. It reads the checks record of the head alone, as the loader joins it
-// on the head (delivery/window_facts.go, c.head_sha = h.head_sha): checks the model holds read at a head other than
-// the pull request's head, like no checks fact (checksHead 0), are no record there, so no ChecksHead or check
-// results, which Ready reads as unread checks, as the model's readiness does. At the head, each check's result
-// supplies PassedChecks, RunningChecks or FailedChecks; a missing check supplies none. It reads GitHub's answer
-// that a head conflicts with its base: the model's baseConflict is Conflicting, which delivery keeps at the head
-// and base GitHub answered for (delivery/window_facts.go).
-//
-// Each issue is created at its place in the model's order of creation (modelCreatedAt), written into whichever field
-// of IssueFacts holds a creation time (writeOwnRank): a base with the old comparator holds none, so its
-// CompareRank ranks two issues at one board place equal, a known failure of the rank.
-//
-// The queue cap is the repository's setting (QueueCaps.Apply), none where the model's is 0. The model's
-// read age counts read gaps since the repository's last complete read (merge_window.qnt, readAge and
-// READ_GAP): that read began readAge gaps of GitHubReadBound / READ_GAP before modelNow, so `now - ReadAt
-// > GitHubReadBound` holds exactly past READ_GAP. It read the merge queue too (QueueReadAt), whose entries
-// are the pull requests the facts hold queued, every one counted (merge_window.qnt, queueLength), in
-// number order. A repository the model never read completely (everRead false) has no complete read and no
-// queue read, and the window began to watch it (watched_at) readAge gaps before modelNow
-// (GiveWayUnreadSince). The model has no unread queue place (README, "Record coverage and gaps"), so no
-// queue move waits for a read and no run is published for one (Snapshot.Published, nil).
+// modelSnapshot maps every model issue's raw facts, including issues of closed or landed pull
+// requests, through the canonical delivery-rank resolver. Model blocks are inverted into the
+// dependent issue's BlockedBy; finished is the issue's status, not its pull request's status.
+// No native stack lending is applied here: the production window lends along its landing runs.
+// Only open pull requests are snapshot subjects. Approval proofs, checks at the current head,
+// stale stack reads, the complete-read clock, queue order and cap retain their production mapping.
 func modelSnapshot(f modelFacts) (mergewindow.Snapshot, error) {
 	now := modelNow
 	read := now.Add(-time.Duration(f.readAge) * mergewindow.GitHubReadBound / modelReadGap)
@@ -1627,24 +1604,80 @@ func modelSnapshot(f modelFacts) (mergewindow.Snapshot, error) {
 		Repo: "acme/widgets", DefaultBranch: modelTrunk, BaseSHA: "model-base-" + strconv.Itoa(f.base),
 		RequiredChecks: []string{modelRequired}, Issues: map[string]mergewindow.IssueFacts{},
 	}
+	if f.windowRequired {
+		in.RequiredChecks = append(in.RequiredChecks, mergewindow.CheckRunName)
+	}
 	if f.everRead {
 		in.ReadAt, in.QueueReadAt = &read, &read
+	}
+	raw := map[string]deliveryrank.Fact{}
+	priorities := map[string]*int{}
+	records := map[string]modelRank{}
+	for _, n := range sortedKeys(f.prs) {
+		p, r := f.prs[n], f.prs[n].rank
+		if p.number != n {
+			return mergewindow.Snapshot{}, fmt.Errorf("the model's pull request %d is numbered %d", n, p.number)
+		}
+		if p.status != "open" && p.status != "closed" && p.status != "landed" {
+			return mergewindow.Snapshot{}, fmt.Errorf("#%d has the status %q, which the model does not declare", n, p.status)
+		}
+		if !r.known && r.unread != "rank" && r.unread != "issue" && r.unread != "blocked-by" {
+			return mergewindow.Snapshot{}, fmt.Errorf("#%d's rank has the unmapped unread fact %q", n, r.unread)
+		}
+		if !r.hasIssue {
+			continue
+		}
+		if r.issueKey == "" {
+			return mergewindow.Snapshot{}, fmt.Errorf("#%d's rank has an issue with no key", n)
+		}
+		r.blocks = slices.Clone(r.blocks)
+		slices.Sort(r.blocks)
+		r.blocks = slices.Compact(r.blocks)
+		if r.known {
+			r.unread = ""
+		}
+		if previous, held := records[r.issueKey]; held && !reflect.DeepEqual(previous, r) {
+			return mergewindow.Snapshot{}, fmt.Errorf("the model gives issue %s inconsistent raw facts", r.issueKey)
+		}
+		records[r.issueKey] = r
+		created, err := modelCreatedAt(r.issueKey)
+		if err != nil {
+			return mergewindow.Snapshot{}, err
+		}
+		status := "in_progress"
+		if r.finished {
+			status = "done"
+		}
+		raw[r.issueKey] = deliveryrank.Fact{
+			Own:    deliveryrank.Base{Issue: r.issueKey, Project: r.project, Board: r.boardRank, CreatedAt: created},
+			Status: status, BlockedBy: []string{}, Unread: r.unread,
+		}
+		if r.priority != modelNoPriority {
+			priority := r.priority
+			priorities[r.issueKey] = &priority
+		}
+	}
+	for key, r := range records {
+		for _, dependent := range r.blocks {
+			fact, held := raw[dependent]
+			if !held {
+				// The model's complete issue universe is the issues its PRS carry, even
+				// closed ones. A key outside it has no issue facts and lends no rank.
+				continue
+			}
+			fact.BlockedBy = append(fact.BlockedBy, key)
+			raw[dependent] = fact
+		}
 	}
 	for _, n := range sortedKeys(f.prs) {
 		if p := f.prs[n]; p.queued {
 			in.Queue = append(in.Queue, mergewindow.QueueEntry{Number: n, Position: len(in.Queue) + 1, Head: modelCommit(p.head)})
 		}
 	}
-	unheld := map[string]int{}
 	for _, n := range sortedKeys(f.prs) {
 		p := f.prs[n]
-		switch {
-		case p.number != n:
-			return mergewindow.Snapshot{}, fmt.Errorf("the model's pull request %d is numbered %d", n, p.number)
-		case p.status == "closed" || p.status == "landed":
+		if p.status != "open" {
 			continue
-		case p.status != "open":
-			return mergewindow.Snapshot{}, fmt.Errorf("#%d has the status %q, which the model does not declare", n, p.status)
 		}
 		pr := mergewindow.PullRequest{
 			Number: n, Head: modelCommit(p.head), FactsHead: modelCommit(p.factsHead), HeadRef: p.headRef, BaseRef: p.baseRef,
@@ -1677,46 +1710,67 @@ func modelSnapshot(f modelFacts) (mergewindow.Snapshot, error) {
 		}
 		in.PullRequests = append(in.PullRequests, mergewindow.SnapshotPullRequest{PullRequest: pr})
 		row := &in.PullRequests[len(in.PullRequests)-1]
-		// A rank read again after a refused read keeps that read's name in unread (merge_window.qnt,
-		// reranked), which nothing reads while the rank is known.
 		r := p.rank
-		known := r.known || r.unread == "blocked-by"
-		switch {
-		case !known && r.unread != "rank" && r.unread != "issue":
-			return mergewindow.Snapshot{}, fmt.Errorf("#%d's rank was not read, with the unread fact %q, which the replay does not map", n, r.unread)
-		case r.hasIssue && r.issueKey == "":
-			return mergewindow.Snapshot{}, fmt.Errorf("#%d's rank has an issue with no key", n)
-		case !known && r.hasIssue:
-			// The head names an issue Dispatch holds no answer for.
+		if r.hasIssue {
 			row.IssueKey, row.CheckedAt = r.issueKey, &now
-			unheld[r.issueKey] = n
-		case !known:
-			// The head names no issue, and no read has decided its link.
-		case !r.hasIssue:
-			// A read decided the head names no issue.
+		} else if r.known {
 			row.CheckedAt = &now
-		default:
-			created, err := modelCreatedAt(r.issueKey)
-			if err != nil {
-				return mergewindow.Snapshot{}, fmt.Errorf("#%d's rank: %w", n, err)
-			}
-			issue := mergewindow.IssueFacts{Project: r.project, Rank: r.boardRank}
-			writeOwnRank(reflect.ValueOf(&issue).Elem(), r.issueKey, r.project, r.boardRank, created, "")
-			if r.priority != modelNoPriority {
-				priority := r.priority
-				issue.Priority = &priority
-			}
-			if held, ok := in.Issues[r.issueKey]; ok && !reflect.DeepEqual(held, issue) {
-				return mergewindow.Snapshot{}, fmt.Errorf("the model gives issue %s two ranks, which one Dispatch issue cannot have", r.issueKey)
-			}
-			in.Issues[r.issueKey] = issue
-			row.IssueKey, row.CheckedAt = r.issueKey, &now
 		}
 	}
-	for key, n := range unheld {
-		if _, ok := in.Issues[key]; ok {
-			return mergewindow.Snapshot{}, fmt.Errorf("#%d's rank was not read, but the rank of its issue %s was", n, key)
+	keys := mergewindow.IssueKeys(in.PullRequests)
+	var ranks deliveryrank.Each
+	if len(keys) <= deliveryrank.MaxCandidates {
+		var err error
+		ranks, err = deliveryrank.RankEach(keys, raw, func(string, bool) bool { return true })
+		if err != nil {
+			return mergewindow.Snapshot{}, err
 		}
+	}
+	in.Issues = mergewindow.RankedIssues(keys, ranks, priorities)
+	// Preserve source categories after the kernel has decided which ranks are unread.
+	// This walk labels failures only; it neither ranks issues nor changes the resolver's answer.
+	for key, refusal := range ranks.Unread {
+		if refusal.Code == deliveryrank.RankInputMissing {
+			continue
+		}
+		issue := in.Issues[key]
+		categories := map[string]bool{}
+		if refusal.Code == deliveryrank.RankBound {
+			categories["blocked-by"] = true
+		}
+		seen := map[string]bool{}
+		for next := []string{key}; len(next) > 0; {
+			source := next[len(next)-1]
+			next = next[:len(next)-1]
+			if seen[source] {
+				continue
+			}
+			seen[source] = true
+			fact := raw[source]
+			switch fact.Unread {
+			case "rank", "issue":
+				categories["issue"] = true
+			case "blocked-by":
+				categories["blocked-by"] = true
+			}
+			if fact.Status == "done" {
+				continue
+			}
+			for dependent, other := range raw {
+				if other.Status != "done" && slices.Contains(other.BlockedBy, source) {
+					next = append(next, dependent)
+				}
+			}
+		}
+		if len(categories) == 0 && refusal.Code == deliveryrank.RankInputUnread {
+			categories["issue"] = true
+		}
+		for _, category := range []string{"issue", "blocked-by"} {
+			if categories[category] {
+				issue.Unread += "; model unread " + category
+			}
+		}
+		in.Issues[key] = issue
 	}
 	s := mergewindow.BuildSnapshot(in, now)
 	if !f.everRead {
@@ -1833,7 +1887,7 @@ func (c *modelReplayCount) member(v modelMember, f modelFacts) {
 
 // on counts a head verdict compared on facts f by the facts of the queue cap, the read gap and the base conflict.
 func (c *modelReplayCount) on(f modelFacts) {
-	if f.queueCap > 0 {
+	if f.queueCap > 0 && f.windowRequired {
 		c.capped++
 	}
 	if f.readAge > modelReadGap {
@@ -1996,6 +2050,7 @@ type (
 		unreadConflicts map[[2]int]bool
 		base            int
 		queueCap        int
+		windowRequired  bool
 		readAge         int
 		everRead        bool
 	}
@@ -2059,7 +2114,7 @@ var (
 	modelPostedFields  = []string{"present", "head", "facts", "verdict"}
 	modelVerdictFields = []string{"members", "passes"}
 	modelMemberFields  = []string{"number", "kind", "holders", "unread", "wait", "lowerLayer"}
-	modelFactsFields   = []string{"prs", "conflicts", "unreadConflicts", "base", "queueCap", "readAge", "everRead"}
+	modelFactsFields   = []string{"prs", "conflicts", "unreadConflicts", "base", "queueCap", "windowRequired", "readAge", "everRead"}
 	modelPullFields    = []string{"number", "head", "factsHead", "headRef", "baseRef", "draft", "queued", "status", "baseConflict", "approvals", "carriedFrom", "resolvedFrom", "checkResults", "checksHead", "stack", "stackKnown", "rank", "unread"}
 	modelRankFields    = []string{"known", "unread", "hasIssue", "issueKey", "project", "priority", "boardRank", "blocks", "finished"}
 	modelControlFields = []string{"present", "facts", "code", "oneOrder", "ownBoard", "ownRank"}
@@ -2166,7 +2221,7 @@ func (d *modelDecoder) facts(v modelreplay.Value, path string) modelFacts {
 	f := modelFacts{prs: map[int]modelPull{}, conflicts: d.pairs(r["conflicts"], path+".conflicts"),
 		unreadConflicts: d.pairs(r["unreadConflicts"], path+".unreadConflicts"), base: d.integer(r["base"], path+".base"),
 		queueCap: d.integer(r["queueCap"], path+".queueCap"), readAge: d.integer(r["readAge"], path+".readAge"),
-		everRead: d.flag(r["everRead"], path+".everRead")}
+		windowRequired: d.flag(r["windowRequired"], path+".windowRequired"), everRead: d.flag(r["everRead"], path+".everRead")}
 	if f.queueCap < 0 {
 		d.failf("%s.queueCap is %d, which is no cap: the model's are 0, for none, and a number of places", path, f.queueCap)
 	}

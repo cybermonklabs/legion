@@ -238,9 +238,9 @@ func TestHighestNeverHeldNeedsTheTopsVerdict(t *testing.T) {
 	// Tied with #1 at one board place, #2 may outrank it: only creation time would say.
 	tied := in
 	tied.Issues = maps.Clone(in.Issues)
-	tied.Issues["ACME-2"] = bridge.IssueFacts{Project: "ACME", Rank: "a", Priority: new(1)}
+	tied.Issues["ACME-2"] = rawIssue("ACME", "a", new(1), time.Time{})
 	r := CheckRules(ruleInput(tied, withoutHead(e, "head1"), answers))
-	wantBreaks(t, r)
+	wantBreaks(t, r, "R8 noSuccessOnUnread #2 #0")
 	wantGap(t, r, "R6", "highestNeverHeld", gapCreation)
 }
 
@@ -516,9 +516,9 @@ func TestCapByRank(t *testing.T) {
 	wantBreaks(t, CheckRules(input), "R26 capByRank #2 #1")
 
 	input.Snapshot.Issues = maps.Clone(in.Issues)
-	input.Snapshot.Issues["ACME-2"] = bridge.IssueFacts{Project: "ACME", Rank: "a", Priority: new(1)}
+	input.Snapshot.Issues["ACME-2"] = rawIssue("ACME", "a", new(1), time.Time{})
 	r = CheckRules(input)
-	wantBreaks(t, r)
+	wantBreaks(t, r, "R8 noSuccessOnUnread #2 #0")
 	wantGap(t, r, "R26", "capByRank", gapCreation)
 }
 
@@ -558,11 +558,11 @@ func TestCapWaitsOnlyWhenFull(t *testing.T) {
 		heads[2].PullRequests = append(heads[2].PullRequests, verdict(n, bridge.WaitsForCap))
 	}
 	tied := ruleRepo(group...)
-	tied.Issues["ACME-9"] = bridge.IssueFacts{Project: "ACME", Rank: "a", Priority: new(1)}
+	tied.Issues["ACME-9"] = rawIssue("ACME", "a", new(1), time.Time{})
 	open := ruleInput(tied, bridge.Evaluation{Heads: heads}, nil)
 	open.QueueCap = 3
 	r = CheckRules(open)
-	wantBreaks(t, r)
+	wantBreaks(t, r, "R8 noSuccessOnUnread #2 #0", "R8 noSuccessOnUnread #3 #0", "R8 noSuccessOnUnread #4 #0")
 	wantGap(t, r, "R26", "capWaitsOnlyWhenFull", gapCreation)
 }
 

@@ -36,7 +36,7 @@ func TestProveCarryMatchesEvaluatorCarry(t *testing.T) {
 		{name: "a stacked layer reads its own base", stacked: true, baseMerges: true, wantSource: ready},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			p := pull(1, issueRank(2, "ACME", "A"), atHead(head))
+			p := pull(1, issueAt("ACME", 10), atHead(head))
 			p.Approvals = []mergewindow.Approval{{Reviewer: "reviewer", Commit: head}, {Reviewer: "another", Commit: source}}
 			if row.unknownBase {
 				p.BaseRef = "gone"
@@ -49,7 +49,7 @@ func TestProveCarryMatchesEvaluatorCarry(t *testing.T) {
 			base := s.BaseSHA
 			if row.stacked {
 				s.PullRequests[0].BaseRef = "b2"
-				lower := pull(2, issueRank(2, "ACME", "B"), atHead("lower123456"))
+				lower := pull(2, issueAt("ACME", 20), atHead("lower123456"))
 				lower.Approvals = nil
 				s.PullRequests = append(s.PullRequests, lower)
 				base = lower.Head
@@ -128,7 +128,7 @@ func TestProveCarryMatchesEvaluatorCarry(t *testing.T) {
 
 func TestProveCarryKeepsItsInputIntact(t *testing.T) {
 	t.Parallel()
-	p := pull(1, issueRank(2, "ACME", "A"))
+	p := pull(1, issueAt("ACME", 10))
 	p.Approvals = []mergewindow.Approval{{Reviewer: "reviewer", Commit: "older", Proof: mergewindow.Readiness{Reason: "caller proof"}}}
 	s := window(p)
 	before := s
@@ -152,7 +152,7 @@ func TestProveCarryNilLookupsLeaveNeededProofsUnread(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"nil lookup", "missing answer", "answer with error", "wrong pair"} {
 		t.Run(name, func(t *testing.T) {
-			p := pull(1, issueRank(2, "ACME", "A"))
+			p := pull(1, issueAt("ACME", 10))
 			p.Approvals = append(p.Approvals, mergewindow.Approval{Reviewer: "another", Commit: "older", Proof: mergewindow.Readiness{Ready: true}})
 			l := mergewindow.CarryLookups{}
 			if name != "nil lookup" {
