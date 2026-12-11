@@ -2723,6 +2723,26 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   A document holding an element this build cannot read (`DOC_NEWER_CONTENT`), which a newer build wrote while two builds serve one database, is deferred the same way, its mentions left owed for a build that reads it.
   A deferred document stays out of the batches until it falls due, so documents that keep failing neither hold the loop at 2 s nor keep the ones sorting after them waiting, and the earliest due time is the loop's only timer.
 
+  The reconciliation compares the read text with the listed version's stored text, accepting identical bytes.
+  It reads that version's row once, by its key `(artifact_id, number)`, under the owner lock.
+  For another renderer version's text, or text with no renderer stamp, the comparison also accepts a re-rendering that matches the read text.
+  It parses and renders that text again only when the bytes differ.
+  If the version does not hold the read text, the reconciliation writes no mention or freshness row and defers the document.
+  The loop reads a deferred document again when it is due, without another wake.
+  A retired document, whose save can keep typing no version holds, is left out of the batches, the retry read and `refs.MarkStaleExcerpts` whatever it owes, and the reconciliation and the marking write nothing for it under the owner lock, so they stamp none of its rows and end none of its owed rows.
+
+  An unreadable document, or one with no stored state, represents that version's markdown with no blocks.
+  No block holds a mention, so these reads record no excerpt.
+  The keyed read only confirms that the version stores markdown.
+  Every other read, an empty one included, is compared with that version's stored text.
+  An empty document renders no text and no blocks, so an older read of an empty version would otherwise record the listed version's mentions with no excerpt.
+  The block index tells an empty document from one with no stored state through the same read, and holds an empty read to the latest version's text as any other.
+  With no settlement pending, its owed-document pass indexes a document only from a read that holds that text, compared as the reconciliation compares its read, and otherwise writes nothing and leaves the document owed for a later tick, which reads it again.
+  Its window pass writes the windows of the version's own stored rendering for a read that is not that text, an empty one included.
+  Its owed-document pass leaves a retired document out of its owed listing and the backlog and writes nothing for it, so each recorded block keeps its text, references and excerpts.
+  Its window pass windows a retired document that holds block rows or an indexed version from its latest version, and settles only the window marker of one with neither.
+  The reference forms drain settles a retired document's rows without owing it a block index.
+
 - The edit notice sweep (`docs.Service.RunEditNotices`, lease `edit-notices`) is woken by a row trigger on `document_edit_notices` (`0157`) that notifies `dispatch_edit_notices` each time a writer gives a notice a due time:
   a person's settled version opening or moving its quiet window, from either build.
   A sweep sends the notices that are due, each as one `artifact.human_edited` event, and then reads the earliest due time left (`document_edit_notices_due`) and arms one timer for it, so a notice goes when its quiet window ends.
