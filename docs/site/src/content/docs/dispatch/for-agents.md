@@ -239,10 +239,11 @@ In an Oh My Pi session with the Envoy plugin, one model call reviews these write
 agent's `dispatch` commands before they post: `dispatch ask`, `message`, `edit-ask`, `answer`,
 `comment`, `doc-edit`, `request-approval`, an `issue` with a spec, an `artifact` that uploads a
 markdown document, and the four corrections of a post AskGate reviewed: `edit-comment`,
-`delete-comment`, `edit-message` and `delete-message`. Every other command posts unreviewed. The
-comment POST that `dispatch proxy` sends for a tool posts unreviewed too, in block mode as well
-([The proxy](#the-proxy) says why). A review that sends the write back carries the reason and the
-fix; in the default mode the write does not post until the agent corrects it.
+`delete-comment`, `edit-message` and `delete-message`.
+`dispatch config set` and `unset` carry no prose for a person, so AskGate marks their literal form without a model review.
+Other commands post unreviewed.
+The comment POST that `dispatch proxy` sends for a tool posts unreviewed too, in block mode as well ([The proxy](#the-proxy) says why).
+A review that sends the write back carries the reason and the fix; in the default mode the write does not post until the agent corrects it.
 
 AskGate reads one form of the call, so that the bytes it reviews are the bytes that post:
 
@@ -254,11 +255,11 @@ Every word is literal, and nothing else is in the call but one trailing `head` o
 reads its output. A quoted word may run over several lines, and a backslash at the end of a line
 continues the command. Text from a file goes in a `--<field>-file <path>` flag or in one
 here-document whose delimiter is quoted. A call in any other form, or a write another command would
-run (`bash -c '…'`, `eval`, a function), runs as written: AskGate does not read it. The `dispatch`
-command then finds no reviewed marker for the write. In the default warn mode it posts the write
-with a `dispatch: warning:` line and records it as unreviewed; in block mode (`OMP_ASKGATE=block`)
-it refuses the write and says which form to send. Send the write alone, in the form above, so that
-it is reviewed.
+run (`bash -c '…'`, `eval`, a function), runs as written: AskGate does not read it.
+The `dispatch` command then finds no reviewed marker for the write.
+For `config set` and `unset`, it refuses an unmarked write in both warn and block modes.
+For prose writes, the default warn mode posts with a `dispatch: warning:` line and records the write as unreviewed; block mode (`OMP_ASKGATE=block`) refuses it and says which form to send.
+Send the write alone, in the form above, so that AskGate can classify it.
 
 `{ "askgate": { "enabled": false } }` in the session's own `envoy.json` turns the review off.
 
