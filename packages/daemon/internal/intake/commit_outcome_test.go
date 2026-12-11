@@ -197,7 +197,7 @@ func TestAFactWhoseOutcomeTheStoreCannotSayRunsItsHooksOnceItCan(t *testing.T) {
 	testdb.Met(t, fired)
 	got := waitApplied(t, done)
 	if !errors.Is(got.err, pg.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the fact whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", got.err)
+		t.Fatalf("the fact whose commit landed while the store refused = %v, want pg.ErrCommitOutcomeUnknown", got.err)
 	}
 	if n := ran.Load(); n != 0 {
 		t.Fatalf("the fact's hook ran %d times before the store could say it committed, want none", n)

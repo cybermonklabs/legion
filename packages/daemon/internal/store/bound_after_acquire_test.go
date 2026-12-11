@@ -140,9 +140,8 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	})
 }
 
-// began reports whether err is a supervise.BegunWriteError that answers WriteBegun, the one
-// contract supervise's cutByBound reads.
+// began reports whether err carries the Postgres layer's begun-write mark.
 func began(err error) bool {
-	var begun supervise.BegunWriteError
+	var begun pg.BegunWriteError
 	return errors.As(err, &begun) && begun.WriteBegun()
 }

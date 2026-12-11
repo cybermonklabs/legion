@@ -3615,7 +3615,7 @@ func LookIDLine(id string) string {
 // hold until a human noticed. Serial facts are a throughput cost; that is the trade being made.
 //
 // A fact takes its pool's turn (factTurns, store.Pool.FactTurn) before it asks the pool for a
-// connection, and hands it on at its COMMIT, as the first of its commit hooks (store.OnCommit), so
+// connection, and hands it on at its COMMIT, as the first of its commit hooks (pg.OnCommit), so
 // the turn is held exactly as long as the fact lock plus the wait for a connection, and no later
 // hook holds it; a fact that does not commit hands it on when store.Transact returns. The facts of
 // one process then wait for each other outside the pool rather than each on a connection of its

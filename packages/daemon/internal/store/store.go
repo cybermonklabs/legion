@@ -36,25 +36,6 @@ import (
 // bound would only hold the boot.
 const sessionResetBound = 5 * time.Second
 
-// idleBoundParam is the PostgreSQL setting that ends a connection sitting inside an open
-// transaction with no statement running, and idleBound the value this pool's connections carry
-// (Open). It is set once, on the pool, because the invariant is the pool's and not any one call
-// site's: no transaction of this daemon idles on purpose, so one setting enforces it and no
-// caller can forget it. The measured failure it answers is INFRA-3169, where all 32 connections
-// of the production pool sat `idle in transaction` and every claim write and state read timed
-// out behind them.
-//
-// Thirty seconds, because inside a healthy transaction of this daemon the gap between two
-// statements is the Go work between them — milliseconds in the state projection's per-issue loop
-// — so the bound is three orders of magnitude above the gap it must never cut, and far below the
-// hour a stalled connection would otherwise be held. It bounds the gap between statements and
-// nothing else: a statement that runs long, a lock wait included, is a statement_timeout's to
-// bound, and the state route sets that one on its own transaction (internal/api's stateRoute).
-const (
-	idleBoundParam = "idle_in_transaction_session_timeout"
-	idleBound      = 30 * time.Second
-)
-
 // Store is the daemon's handle on its database. The pool is the guarded one (Pool): the pgx pool
 // it wraps is this package's alone, so no caller can ask for a connection past the refusal a
 // caller holding one gets (ErrNestedAcquire).
@@ -87,22 +68,8 @@ type Store struct {
 	afterConfirmationClaims func(ctx context.Context)
 }
 
-// Open connects to dsn and waits for the server to answer, so a daemon that
-// gets a Store has a database and one that does not is told where it failed.
-// Its pool is PoolConfig's, so every connection runs the store's text rule, and a dsn whose exec
-// mode the rule cannot run in is refused here, before any connection is opened.
-// Every connection of the pool carries the idle bound (idleBound) unless dsn names a value of
-// its own, so a deployment can raise or lower it without a release.
-//
-// "Names a value of its own" is what pgx reads out of the DSN: pgconn.ParseConfig puts every key
-// it does not know itself — pool_max_conns and the rest of pgxpool's own keys aside, which
-// pgxpool.ParseConfig takes out — into Config.RuntimeParams under that key, so a DSN written
-// `?idle_in_transaction_session_timeout=5s` arrives here as that entry and is kept. A value
-// written as `options=-c%20idle_in_transaction_session_timeout%3D5s` does not: pgx parses no
-// `options` string, so it arrives as one RuntimeParams entry under `options` and this check does
-// not see it. Such a DSN gets the daemon's value set beside it in the startup packet, and the
-// startup parameter is what the server ends up running with (measured on PostgreSQL 18.6,
-// 2026-11-12). A deployment that wants another value writes it as its own DSN key.
+// Open connects to dsn and waits for the server to answer.
+// The Postgres layer sets the idle transaction bound and applies the store's text rule.
 func Open(ctx context.Context, dsn string) (*Store, error) {
 	return OpenTraced(ctx, dsn, nil)
 }

@@ -2583,7 +2583,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		return nil, nil, fmt.Errorf("read Dispatch consumer position: %w", err)
 	}
 	// The reconcile is its own transaction, so it owns the commit hooks its admission and workflow
-	// changes register (store.OnCommit), as ApplyFact does for a fact, and it records issues, so it
+	// changes register (pg.OnCommit), as ApplyFact does for a fact, and it records issues, so it
 	// takes the lock every fact applies under: a read of the live records for the repository
 	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
 	// writes end as a fact does (intake.OpenSettlers), before it commits.
@@ -2761,7 +2761,7 @@ func (w *workflowRuntime) ensureReviewClone(ctx context.Context, issue string, r
 }
 
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns
-// the commit hook that write registers (projectRecords, store.OnCommit) so each row's lane is
+// the commit hook that write registers (projectRecords, pg.OnCommit) so each row's lane is
 // woken as it commits — exactly as the re-hold of a notice does (reholdNotice). It is what
 // supervision's update-round sweep and its stall backstop write their notices, their asks and
 // their issue message through (plan.enqueue), and the narrowest thing that gives
@@ -3075,7 +3075,7 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 // admitted.
 //
 // Each budget counts from the moment its transaction holds a connection of the pool, and the wait
-// for that connection has replayAcquire of its own (store.BoundAfterAcquire). A budget counted
+// for that connection has replayAcquire of its own (pg.BoundAfterAcquire). A budget counted
 // before that wait would also bound the pool queue: live failures of restored claims apply beside
 // the replay on connections of their own, so the replay could spend its budget waiting for one of
 // the pool's few connections before its read began.
@@ -4163,7 +4163,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
 		// hold mark of its own (store.ForConcurrentWorker). The notices are their own transaction,
-		// so it owns the commit hook their writes register (projectRecords, store.OnCommit), as
+		// so it owns the commit hook their writes register (projectRecords, pg.OnCommit), as
 		// ApplyFact does for a fact's rows: each row's lane is woken once the two commit.
 		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
 		defer cancel()

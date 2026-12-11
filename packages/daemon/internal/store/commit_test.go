@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -39,11 +40,6 @@ const (
 // commitMatch is the SQL every commit test's body sends, which each fault is armed on.
 const commitMatch = "insert into commit_probe"
 
-// poolCloseBound is how long the rig's pool may take to close at the test's end. A pool closes
-// once every connection it handed out is given back, so a transaction that kept its connection
-// would hold the test's end for good; this bound names it instead.
-const poolCloseBound = 10 * time.Second
-
 // commitRig is one database holding commit_probe, the daemon's guarded pool reaching it through
 // the fault proxy, a direct pool that observes what committed, and the count of hooks that ran.
 type commitRig struct {
@@ -55,34 +51,9 @@ type commitRig struct {
 
 func newCommitRig(t *testing.T) *commitRig {
 	t.Helper()
-	ctx := context.Background()
-	dsn := testdb.Database(t, "legion_store_commit_test")
-	observer, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open the observer: %v", err)
-	}
-	t.Cleanup(observer.Close)
-	if _, err := observer.Exec(ctx, "create table commit_probe (id int primary key)"); err != nil {
-		t.Fatalf("create commit_probe: %v", err)
-	}
-	proxied, fault := testdb.CommitFaults(t, dsn)
-	faulted, err := pgxpool.New(ctx, proxied)
-	if err != nil {
-		t.Fatalf("open the pool through the fault proxy: %v", err)
-	}
-	pool := NewPool(faulted)
-	t.Cleanup(func() {
-		closed := make(chan struct{})
-		go func() {
-			pool.Close()
-			close(closed)
-		}()
-		select {
-		case <-closed:
-		case <-time.After(poolCloseBound):
-			t.Errorf("the pool did not close within %s: a connection it handed out was never given back", poolCloseBound)
-		}
-	})
+	raw, observer, fault := commitfixture.Open(t)
+	pool := NewPool(raw)
+	commitfixture.CloseAtEnd(t, pool.Close)
 	return &commitRig{pool: pool, observer: observer, fault: fault}
 }
 
@@ -140,17 +111,17 @@ func returned(t *testing.T, done <-chan transacted) transacted {
 	}
 }
 
-// captureLog sends pool's log (Pool.log) into a locked buffer for the length of the test, which is
-// where the pool writes its refusals (logRefusal) and where Transact and its watcher write their
-// lines about a commit over it (logOf): the watcher writes from a goroutine of its own while the
-// test reads. The log and the stacks already logged (Pool.refused) are the pool's own, so a test
-// running beside this one writes none of its lines here, and a test the binary runs again (-count)
-// opens a pool of its own and logs its own stacks again. A test that fails prints what the buffer
-// holds.
+// captureLog replaces an idle test pool with one using the same configuration and a test logger.
 func captureLog(t *testing.T, pool *Pool) *testlog.Buffer {
 	t.Helper()
 	var log testlog.Buffer
-	pool.pg.SetLog(slog.New(slog.NewTextHandler(&log, nil)))
+	raw, err := pgxpool.NewWithConfig(context.Background(), pool.pg.Config())
+	if err != nil {
+		t.Fatalf("open the logged pool: %v", err)
+	}
+	old := pool.pg
+	pool.pg = pg.Wrap(raw, pg.WithLog(slog.New(slog.NewTextHandler(&log, nil))))
+	old.Close()
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the log:\n%s", log.String())

@@ -682,7 +682,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 // (branchRefusedNotice) only where that record is new: a second refused row of the generation, and
 // one run again after a restart, tell nobody.
 // Each of those rows is written in the finish's own transaction, which owns the commit hook
-// that write registers (projectRecords, store.OnCommit), so the notice's lane is woken as the
+// that write registers (projectRecords, pg.OnCommit), so the notice's lane is woken as the
 // finish commits and the notice is published without a sweep. Only the hand-over's finish takes
 // the lock every fact applies under and settles as a fact's does (settling), since the fence it
 // drops is an input of the end of a merge's run. Every other refused row's finish writes nothing
@@ -4949,7 +4949,7 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 
 // wakeTreeCloses makes every close row of tree on the issues still in it due now (TreeCloses), in
 // a transaction of its own, which owns the commit hooks the expedites register (projectRecords,
-// store.OnCommit), each moved row's lane woken once it commits, and the hook that logs the rows it
+// pg.OnCommit), each moved row's lane woken once it commits, and the hook that logs the rows it
 // moved.
 func (r *outbox) wakeTreeCloses(ctx context.Context, tree string) error {
 	now := r.now()

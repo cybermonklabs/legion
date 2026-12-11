@@ -9,6 +9,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/testpg",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//pgxpool",

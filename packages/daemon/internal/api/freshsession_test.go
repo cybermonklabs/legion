@@ -562,7 +562,7 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 }
 
 // ruleResumingRestart is the phase's restart with the outbox lane behind it: the fact's own
-// commit hook posts the rule's resume that lane posts once the fact commits (store.OnCommit,
+// commit hook posts the rule's resume that lane posts once the fact commits (pg.OnCommit,
 // which is how the lane is woken), and that resume is what relaunches a claim no operator
 // suspended. The hook runs after the commit, as the lane does, because a machine event posted
 // inside the fact's transaction would wait on the fact lock that transaction holds.

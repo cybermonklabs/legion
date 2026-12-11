@@ -485,7 +485,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 // the notice failed and the record did not, since that pass reads the streak as told
 // (pods.IdleView.HeldFor). A notice of another project's issue is queued by no daemon of this one
 // (claim.KeyOfProject, as enqueueOutbox has it), and its hold is still recorded. Each row's lane is
-// woken once the transaction commits (projectRecords, store.OnCommit).
+// woken once the transaction commits (projectRecords, pg.OnCommit).
 func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, hold workflow.IdleHold, notice record.ControllerNotice, now time.Time) error {
 	row, err := record.NewOutboxRow(issue, notice, time.Now().UTC())
 	if err != nil {

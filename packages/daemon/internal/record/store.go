@@ -71,7 +71,7 @@ func NewStore() *Postgres { return &Postgres{} }
 // Each of these writes calls queued with its own context once for each state row it queued, inside
 // its transaction and once the row is queued, and a write that queued none calls nothing: the
 // store knows nothing of the lanes, and the daemon wakes the project's state lane from there once
-// the transaction commits (its commit hooks, store.OnCommit). A nil queued calls nothing.
+// the transaction commits (its commit hooks, pg.OnCommit). A nil queued calls nothing.
 func (s *Postgres) PublishState(run string, queued func(ctx context.Context)) {
 	if queued == nil {
 		queued = func(context.Context) {}

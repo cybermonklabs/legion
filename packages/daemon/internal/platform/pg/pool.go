@@ -13,14 +13,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
-
-// noRelease is a savepoint's release: its enclosing transaction holds the connection.
-func noRelease() {}
 
 // ForConcurrentWorker returns a context for one of a caller's goroutines that run side by side
 // for as long as the caller lives: ctx's deadline, cancellation and values, with a hold mark of
@@ -97,6 +95,10 @@ func Wrap(pool *pgxpool.Pool, opts ...Option) *Pool {
 	for _, opt := range opts {
 		opt(&o)
 	}
+	return wrap(pool, o)
+}
+
+func wrap(pool *pgxpool.Pool, o options) *Pool {
 	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns), log: o.log,
 		refused: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
 }
@@ -108,12 +110,6 @@ func (p *Pool) logger() *slog.Logger {
 	}
 	return slog.Default()
 }
-
-// Logger returns the pool's logger.
-func (p *Pool) Logger() *slog.Logger { return p.logger() }
-
-// SetLog changes the pool's logger before the pool is used.
-func (p *Pool) SetLog(log *slog.Logger) { p.log = log }
 
 // ConnConfig returns a copy of the connection configuration.
 func (p *Pool) ConnConfig() *pgx.ConnConfig { return p.pool.Config().ConnConfig.Copy() }
@@ -154,30 +150,31 @@ func (p *Pool) guard(ctx context.Context) error {
 	return nil
 }
 
-// Query runs a query on a pooled connection. The rows hold that connection until they close, so
-// the caller counts as holding one for as long as they are open: a cursor is one of this pool's
-// two connection-holders — a transaction and an open cursor — and work done inside the loop over
-// the rows is exactly the shape that wedged the deployment.
+// QueryText holds a connection until the returned rows close.
 func (p *Pool) QueryText(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	conn, unmark, err := p.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
-	release := sync.OnceFunc(func() { conn.Release(); unmark() })
 	rows, err := conn.Query(ctx, sql, storableArgs(args)...)
 	if err != nil {
-		release()
+		conn.Release()
+		unmark()
 		return nil, err
 	}
-	return &trackedRows{Rows: rows, release: release}, nil
+	return &trackedRows{Rows: rows, conn: conn, unmark: unmark}, nil
 }
 
-// trackedRows clears the caller's mark when pgx hands the cursor's connection back: an explicit
-// Close, a Next that runs out of rows, or a Scan or Values error, which pgx treats as fatal and
-// closes the rows on.
+// trackedRows returns its connection and clears its mark when the rows close.
 type trackedRows struct {
 	pgx.Rows
-	release func()
+	conn   *pgxpool.Conn
+	unmark func()
+	once   sync.Once
+}
+
+func (r *trackedRows) release() {
+	r.once.Do(func() { r.conn.Release(); r.unmark() })
 }
 
 func (r *trackedRows) Close() {
@@ -209,9 +206,8 @@ func (r *trackedRows) Values() ([]any, error) {
 	return values, err
 }
 
-// QueryRow runs a single-row query on a pooled connection. The connection is given back when the
-// row is scanned, so the caller holds none afterwards and the row carries no mark of its own; a
-// refusal is carried by the row, which has no error return of its own (errRow).
+// QueryRowText holds a connection until the returned row is scanned.
+// A refusal is returned from Scan.
 func (p *Pool) QueryRowText(ctx context.Context, sql string, args ...any) pgx.Row {
 	rows, err := p.QueryText(ctx, sql, args...)
 	if err != nil {
@@ -224,16 +220,29 @@ type singleRow struct{ rows pgx.Rows }
 
 func (r singleRow) Scan(dest ...any) error {
 	defer r.rows.Close()
+	if err := r.rows.Err(); err != nil {
+		return err
+	}
+	for _, d := range dest {
+		if _, ok := d.(*pgtype.DriverBytes); ok {
+			return errors.New("cannot scan into *pgtype.DriverBytes from QueryRow")
+		}
+	}
 	if !r.rows.Next() {
 		if err := r.rows.Err(); err != nil {
 			return err
 		}
 		return pgx.ErrNoRows
 	}
-	return r.rows.Scan(dest...)
+	err := r.rows.Scan(dest...)
+	r.rows.Close()
+	if err != nil {
+		return err
+	}
+	return r.rows.Err()
 }
 
-// Exec runs a statement on a pooled connection.
+// ExecText runs a statement and returns its connection before returning.
 func (p *Pool) ExecText(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	conn, unmark, err := p.Acquire(ctx)
 	if err != nil {
@@ -243,16 +252,9 @@ func (p *Pool) ExecText(ctx context.Context, sql string, args ...any) (pgconn.Co
 	return conn.Exec(ctx, sql, storableArgs(args)...)
 }
 
-// acquire hands out one of the pool's connections to a caller that must run its own work on the
-// connection outside a transaction, before the connection returns to the pool. It has two such
-// callers. Store.apply resets the session of the connection that a migration ran on
-// (releaseMigrationConn). TakeMergeReadSlot holds the merge read's session advisory lock on its
-// connection (MergeReadSlot). A transaction from BeginTx cannot serve either, because pgx returns
-// that transaction's connection to the pool as the transaction ends. acquire runs the guard first, as
-// every other way this pool hands out a connection does. Then it marks the caller as holding a
-// connection, as BeginTx does. The caller runs release only once the connection is back in the pool
-// or closed, so the guard sees the connection for as long as the caller holds it. release is never
-// nil: for a context the pool cannot see, it does nothing.
+// Acquire hands out a connection and a release for its guard mark.
+// The caller returns or closes the connection before invoking release.
+// On success release is never nil.
 func (p *Pool) Acquire(ctx context.Context) (conn *pgxpool.Conn, release func(), err error) {
 	if err = p.guard(ctx); err != nil {
 		return nil, nil, err
@@ -317,7 +319,7 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 		}
 		tx, err := conn.BeginTx(writing, options)
 		if err == nil {
-			return &storeTx{Tx: tx, release: func() { conn.Release(); unmark() }, handedOut: handedOut}, nil
+			return &storeTx{Tx: tx, conn: conn, unmark: unmark, handedOut: handedOut}, nil
 		}
 		closed := conn.Conn().IsClosed()
 		// pgxpool destroys a connection given back closed, and pools again one that a non-fatal
@@ -345,18 +347,16 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 // statement run on it reaches the codecs but not the argument rule, and no code of the daemon
 // calls it.
 //
-// release gives a transaction's connection back to the pool and then clears the caller's hold
-// mark, however the transaction ends. It is never nil: the mark's part does nothing for a
-// transaction on a context the pool cannot see, and a savepoint, which ends inside the transaction
-// that holds the connection, releases nothing. Callers commit and then run a deferred rollback;
-// the release absorbs that second call (pgxpool.Conn.Release and poolguard.Hold's release each ignore it).
+// release returns an outer transaction's connection and clears its guard mark. A savepoint
+// holds no connection of its own, and repeated calls after an end do nothing.
 //
 // handedOut is the moment the pool handed the transaction its first connection (BeginTx), which a
 // bounded transaction's write bound counts from (BoundAfterAcquire), so a BEGIN tried again on
 // another connection does not extend it; zero for a savepoint.
 type storeTx struct {
 	pgx.Tx
-	release   func()
+	conn      *pgxpool.Conn
+	unmark    func()
 	handedOut time.Time
 }
 
@@ -365,7 +365,17 @@ func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &storeTx{Tx: savepoint, release: noRelease}, nil
+	return &storeTx{Tx: savepoint}, nil
+}
+
+func (t *storeTx) release() {
+	if t.conn == nil {
+		return
+	}
+	conn := t.conn
+	t.conn = nil
+	conn.Release()
+	t.unmark()
 }
 
 func (t *storeTx) Commit(ctx context.Context) error {

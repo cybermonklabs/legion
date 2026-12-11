@@ -405,7 +405,7 @@ func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue stri
 	return e.enqueue(ctx, tx, issue, record.ControllerNotice(notice))
 }
 
-// logOnCommit writes one Info line once the fact's transaction commits (store.OnCommit), so a
+// logOnCommit writes one Info line once the fact's transaction commits (pg.OnCommit), so a
 // fact rolled back writes nothing and one retried after a failed commit writes it once.
 func (e *Engine) logOnCommit(ctx context.Context, msg string, args ...any) {
 	pg.OnCommit(ctx, func() { e.log.Info(msg, args...) })

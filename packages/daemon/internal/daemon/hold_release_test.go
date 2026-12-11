@@ -1034,7 +1034,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 			releaseLine = line
 		case strings.Contains(line, slotTakenMessage):
 			takenLines = append(takenLines, line)
-			// Each line is a hook of its transaction's commit (store.OnCommit), and within one
+			// Each line is a hook of its transaction's commit (pg.OnCommit), and within one
 			// transaction the hooks run in the order they were registered: the release registers
 			// its line before its pass takes any slot, so a slot the release's own pass takes is
 			// logged after the release line. Across transactions the line order is not the commit

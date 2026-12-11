@@ -71,7 +71,7 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 		return refusalFile{}.refuse(t)
 	},
 	"connect to Postgres at …: default_query_exec_mode=<mode> is refused: the store's text rule needs the type of each parameter, which pgx learns from the server only in cache_statement, cache_describe and describe_exec": func(t *testing.T) string {
-		// The store's refusal, made from the DSN alone (store.PoolConfig, which daemon.CheckStart
+		// The store's refusal, made from the DSN alone (pg.PoolConfig, which daemon.CheckStart
 		// runs as store.Open does): it names the DSN's address and never its password. The same
 		// DSN in a mode in which pgx learns each parameter's type passes the check.
 		dsn := "postgres_dsn: postgres://legion:dsn-not-a-secret@127.0.0.1:1/legion?default_query_exec_mode="

@@ -73,7 +73,7 @@ type renamePass struct {
 	// the case it is handed).
 	keep renameKeep
 	// written is the hook each write that wrote or deleted a row registers on its commit
-	// (store.OnCommit): the refresher's read of the live records (wakeLive), so the cache set and
+	// (pg.OnCommit): the refresher's read of the live records (wakeLive), so the cache set and
 	// the heard set name the new names. A write whose reply is lost and that the store says
 	// committed still wakes it, and its retry, which finds no row on the `from`, wakes nothing.
 	written func()

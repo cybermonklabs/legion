@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"golang.org/x/tools/go/packages"
 )
@@ -33,7 +34,10 @@ func TestEnvoysPoolAndTheDaemonsPoolRefuseANestedAcquireThroughOneGuard(t *testi
 		t.Fatalf("second acquire = %v, want ErrNestedAcquire", err)
 	}
 
-	pkgs, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedImports | packages.NeedTypes}, "github.com/sjawhar/envoy/internal/dispatch/store")
+	pkgs, err := packages.Load(&packages.Config{
+		Dir:  testcheckout.In(t, "../../.."),
+		Mode: packages.NeedName | packages.NeedImports | packages.NeedTypes,
+	}, "github.com/sjawhar/envoy/internal/dispatch/store")
 	if err != nil || len(pkgs) != 1 || len(pkgs[0].Errors) != 0 {
 		t.Fatalf("load Envoy store: packages=%v error=%v", pkgs, err)
 	}

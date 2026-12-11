@@ -812,6 +812,7 @@ filegroup(
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
         "//packages/daemon/internal/testpg:all_files",
+        "//packages/daemon/internal/testpg/commitfixture:all_files",
         "//packages/daemon/internal/testpg/pgplan:all_files",
         "//packages/daemon/internal/testpg/testdb:all_files",
         "//packages/daemon/internal/testport:all_files",

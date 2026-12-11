@@ -964,7 +964,7 @@ func (s *server) tellReleaseWait(w http.ResponseWriter, r *http.Request, grant c
 		return true
 	}
 	// The notice is its own transaction, so it owns the commit hook its write registers (the
-	// daemon's projectRecords, store.OnCommit), as ApplyFact does for a fact's rows.
+	// daemon's projectRecords, pg.OnCommit), as ApplyFact does for a fact's rows.
 	if err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		row, err := record.NewOutboxRow(grant.Issue, record.Notice{Kind: "child-release-stalled", Role: claim.RoleArchitect, Reason: reason}, time.Now().UTC())
 		if err != nil {
@@ -1020,7 +1020,7 @@ func (s *server) scheduleChildReleaseRetry(w http.ResponseWriter, r *http.Reques
 	var retry record.ReleaseRetry
 	var exhausted, told, backoff bool
 	// The retry is its own transaction, so it owns the commit hook the stalled notice's write
-	// registers (the daemon's projectRecords, store.OnCommit), as ApplyFact does for a fact's rows.
+	// registers (the daemon's projectRecords, pg.OnCommit), as ApplyFact does for a fact's rows.
 	if err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		current, err := s.records.ReleaseRetry(ctx, tx, child.Key)
 		if err != nil {

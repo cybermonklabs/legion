@@ -497,7 +497,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	}
 	superseded := false
 	// The re-hold is its own transaction, so it owns the commit hook the row's write registers
-	// (projectRecords, store.OnCommit), as ApplyFact does for a fact's rows, and the hook that
+	// (projectRecords, pg.OnCommit), as ApplyFact does for a fact's rows, and the hook that
 	// logs the copy it queued.
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if notice.CatchUp != nil {
@@ -719,7 +719,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 		return nil
 	}
 	// The release is its own transaction, so it owns the commit hooks the expedites register
-	// (projectRecords, store.OnCommit), each released notice's lane woken once they commit, and the
+	// (projectRecords, pg.OnCommit), each released notice's lane woken once they commit, and the
 	// hook that logs the release.
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, row := range released {

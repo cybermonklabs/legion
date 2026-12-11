@@ -17,6 +17,31 @@ func (safeRetryError) SafeToRetry() bool { return true }
 
 func TestTheDaemonStoreRetryClassRunsAgainOnlyAfterAFailureThatPasses(t *testing.T) {
 	t.Parallel()
+	t.Run("public retry class", func(t *testing.T) {
+		unique := &pgconn.PgError{Code: "23505"}
+		attempts := 0
+		err := UntilCommitted(context.Background(), RetryDaemonStore, nil, func(_ context.Context, _ int) error {
+			attempts++
+			if attempts > 1 {
+				return nil
+			}
+			return unique
+		})
+		if !errors.Is(err, unique) || attempts != 1 {
+			t.Fatalf("unique violation: error=%v attempts=%d, want the violation and one attempt", err, attempts)
+		}
+		attempts = 0
+		err = UntilCommitted(context.Background(), RetryDaemonStore, nil, func(_ context.Context, _ int) error {
+			attempts++
+			if attempts == 1 {
+				return &pgconn.PgError{Code: "40001"}
+			}
+			return nil
+		})
+		if err != nil || attempts != 2 {
+			t.Fatalf("serialization failure: error=%v attempts=%d, want success after two attempts", err, attempts)
+		}
+	})
 	for _, tc := range []struct {
 		name string
 		err  error

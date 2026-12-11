@@ -506,8 +506,8 @@ func TestAJoinedHookWaitsForItsOuterOutcome(t *testing.T) {
 		})
 	})
 	testdb.Met(t, fired)
-	if !errors.Is(err, ErrCommitOutcomeUnknown) {
-		t.Fatalf("Transact = %v, want %v", err, ErrCommitOutcomeUnknown)
+	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("Transact = %v, want %v", err, pg.ErrCommitOutcomeUnknown)
 	}
 	rig.wantHooks(t, 0)
 	rig.fault.Refuse(false)
@@ -676,4 +676,3 @@ func TestARollbackAfterTheCallersCancelKeepsItsConnection(t *testing.T) {
 		t.Fatalf("the pool opened %d connections after the next Transact, want %d", got, before)
 	}
 }
-

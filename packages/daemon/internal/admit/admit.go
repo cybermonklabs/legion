@@ -470,7 +470,7 @@ func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final fu
 	return nil
 }
 
-// afterCommit runs fn once ctx's transaction commits (store.OnCommit), and at once for a pass
+// afterCommit runs fn once ctx's transaction commits (pg.OnCommit), and at once for a pass
 // outside a commit scope: a test's, which has no commit to wait for.
 func afterCommit(ctx context.Context, fn func()) {
 	if pg.CommitScoped(ctx) {
@@ -2804,7 +2804,7 @@ func (a *Admission) forgetRetroHeldReads(held map[string]record.RetroHolds) uint
 
 // rememberHeldRetro writes read, a read of key's release that left key held, as what the last read
 // of it found, once the pass commits: a pass rolled back told nothing, so its facts stay unread.
-// The write stands behind a fence a late run cannot cross (store.OnCommit): pass is the number of
+// The write stands behind a fence a late run cannot cross (pg.OnCommit): pass is the number of
 // the pass that read key (forgetRetroHeldReads), and the hook writes only while no later pass has
 // begun, so a hook the commit watcher runs after a later pass writes nothing over what that pass
 // read. What it leaves unwritten costs key one more read, which tells nothing twice.
@@ -2989,7 +2989,7 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 	return restored, nil
 }
 
-// logOnCommit writes one Info line once the transaction commits (store.OnCommit), for a line that
+// logOnCommit writes one Info line once the transaction commits (pg.OnCommit), for a line that
 // says what the transaction wrote: a pass rolled back writes none, and one retried after a failed
 // commit writes it once.
 func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
@@ -4050,7 +4050,7 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 // case the stream never delivers the event that would otherwise have caught it up — before
 // promote decides anything, so a held key is never admitted, or left admitted, on stale
 // information. The in-memory pending set only clears once this call's own transaction has
-// actually committed (store.OnCommit): clearing it any earlier would say a hold is
+// actually committed (pg.OnCommit): clearing it any earlier would say a hold is
 // resolved while a failed commit leaves nothing of this release durable, so the next
 // promote-triggering call would trust an unreleased hold's authority.
 func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) ([]string, error) {
@@ -4124,7 +4124,7 @@ func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[str
 // clearReleased clears each key of releasing that pending still holds on the write the release
 // applied. A release's hook can run after a later refresh or a later hold of the same key, on the
 // commit watcher's goroutine when the store could say only later that the release committed
-// (store.OnCommit), and it must not clear what it did not apply: such a key stays held for a
+// (pg.OnCommit), and it must not clear what it did not apply: such a key stays held for a
 // release of its own.
 func (a *Admission) clearReleased(releasing map[string]heldSummary) {
 	a.mu.Lock()

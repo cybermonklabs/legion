@@ -140,7 +140,7 @@ type Config struct {
 	// (takeLinks), the issue and the whole of its links as written, each of its own repository in
 	// the issue's spelling: the daemon replaces the issue's entries in the intake decoder's index
 	// (intake.Consumers.ReplaceLinks) and hears each linked repository once the transaction has
-	// committed (store.OnCommit, daemon's linksTaken). Nil tells none.
+	// committed (pg.OnCommit, daemon's linksTaken). Nil tells none.
 	LinksTaken func(ctx context.Context, issue string, links []record.PullRequestLink)
 	// FollowIssue is asked, on the commit of a fact whose correction ApplyRepositoryChange did not
 	// write, for a follow of that issue where nothing else asked one: the record's repository

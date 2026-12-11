@@ -152,6 +152,7 @@ go_test(
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",

@@ -16,7 +16,7 @@ package daemon
 //
 // That same copying is why Timeouts.ClaimWrite is one value for every machine of a supervision,
 // and why what a row names there bounds the faults alone. The machines take the daemon's own write
-// bound (Deps.BoundWrite, store.BoundAfterAcquire), so a fault on the store's own pool meets the
+// bound (Deps.BoundWrite, pg.BoundAfterAcquire), so a fault on the store's own pool meets the
 // bound production writes meet. The real store is handed out through detachedWrites, which takes
 // that deadline and that bound off every write that reaches the database, so a figure a row names
 // is measured against the store that withholds its answer and against nothing else: a healthy
@@ -200,8 +200,8 @@ func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, hol
 
 // withoutTheClaimWriteDeadline runs call on a context that keeps the values of ctx and drops
 // every deadline ctx carries, and the write bound the machine put on it as a value
-// (store.WithoutWriteBound): in these rows the deadline is the one Machine.write installs, through
-// Deps.BoundWrite (store.BoundAfterAcquire), as in production, and not Deps.Clock, which this file
+// (pg.WithoutWriteBound): in these rows the deadline is the one Machine.write installs, through
+// Deps.BoundWrite (pg.BoundAfterAcquire), as in production, and not Deps.Clock, which this file
 // also sets; a deadline of a parent would go with it, and the guard below would not cancel on that
 // one either. context.WithTimeout is no alternative, whatever value it were given: it takes the
 // earlier of parent and child, so nothing lengthens a deadline the machine has already installed.
@@ -268,10 +268,10 @@ func refusing(behind supervise.Store, token claim.Token, err error) *claimWriteF
 
 // blocked is the fault of a database that has stopped answering: the write goes, through the
 // store's own transaction (store.Transact) on a pool built as the daemon builds its own
-// (store.PoolConfig), to a proxy silenced before the pool's first dial (testdb.Outage), which
+// (pg.PoolConfig), to a proxy silenced before the pool's first dial (testdb.Outage), which
 // holds the connection and never answers the startup message. The write returns only when
 // something ends its wait, which is the whole point — what ends it is Timeouts.ClaimWrite, through
-// the bound the machine derives for the write (Deps.BoundWrite, store.BoundAfterAcquire): the pool
+// the bound the machine derives for the write (Deps.BoundWrite, pg.BoundAfterAcquire): the pool
 // dials for the write under that bound, not under the wait in its queue.
 //
 // pgxpool dials nothing when it is built, so the pool is built at once and the write's

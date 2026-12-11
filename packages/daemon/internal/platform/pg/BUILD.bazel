@@ -1,50 +1,90 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-_SOURCE_WALK = ["TestNoSQLOutsidePlatformPgTakesAnAdvisoryLock"]
+_SOURCE_WALK = [
+    "TestEnvoysPoolAndTheDaemonsPoolRefuseANestedAcquireThroughOneGuard",
+    "TestNoSQLOutsidePlatformPgTakesAnAdvisoryLock",
+]
 
 go_library(
     name = "pg",
     srcs = [
+        "codecs.go",
+        "commit.go",
         "doc.go",
         "keys.go",
         "locks.go",
+        "open.go",
+        "pool.go",
+        "retry.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/platform/pg",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/store/storetext",
+        "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_jackc_puddle_v2//:puddle",
     ],
 )
 
 go_test(
     name = "pg_test",
     srcs = [
+        "codecs_test.go",
+        "commit_guard_test.go",
+        "commit_test.go",
         "distinct_test.go",
+        "guard_test.go",
         "keys_test.go",
         "lock_boundary_test.go",
+        "retry_test.go",
+        "row_test.go",
     ],
     args = [
         "-test.skip",
         anchored(_SOURCE_WALK),
     ],  # keep
+    data = glob(["testdata/**"]),
     embed = [":pg"],
     deps = [
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg/commitfixture",
         "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_x_tools//go/packages",
     ],
 )
 
-# The git scan reads tracked daemon sources from the checkout.
+# The source checks read the checkout and load Envoy's store with the host Go tool.
 # keep
 go_test_part(
     name = "pg_source_walk_test",
+    timeout = "long",
     of = "pg_test",
     args = [
         "-test.run",
         anchored(_SOURCE_WALK),
     ],
-    data = ["//packages/daemon:tree"],
-    tags = ["no-sandbox"],
+    data = [
+        "//:go.work",
+        "//:go.work.sum",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
+    ],
+    tags = [
+        "external",
+        "no-sandbox",
+        "requires-network",
+    ],
 )

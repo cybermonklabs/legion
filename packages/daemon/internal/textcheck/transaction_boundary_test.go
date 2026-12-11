@@ -56,21 +56,17 @@ type allowance struct {
 // second such call, a missing one, and a call in a function of the same name in another package
 // all fail the guard.
 var allowances = []allowance{
-	// The boundary's own begin.
-	{"internal/store", "TransactWith", "R2", 1},
-	// The guarded pool's BeginTx, which TransactWith opens through: the two steps of pgxpool's own
-	// BeginTx on pgx's pool, the take of a connection from the queue and the begin on it, so that
-	// a bounded transaction (store.BoundAfterAcquire) waits in the queue under its acquire bound
-	// and sends its BEGIN under its write bound.
-	{"internal/store", "(*Pool).BeginTx", "R2", 2},
-	// The connection a migration runs on and resets before it goes back.
+	// The Postgres layer is the boundary. Its one acquire feeds transactions, cursors and
+	// the transitional session forms; its text methods send their callers' statements.
+	{"internal/platform/pg", "TransactRaw", "R2", 1},
+	{"internal/platform/pg", "(*Pool).BeginRaw", "R2", 2},
+	{"internal/platform/pg", "(*Pool).Acquire", "R2", 1},
+	{"internal/platform/pg", "(*Pool).QueryText", "R2", 1},
+	{"internal/platform/pg", "(*Pool).QueryText", "R3", 1},
+	{"internal/platform/pg", "(*Pool).ExecText", "R2", 1},
+	{"internal/platform/pg", "(*Pool).ExecText", "R3", 1},
+	{"internal/platform/pg", "(*Pool).Ping", "R2", 1},
 	{"internal/store", "(*Pool).acquire", "R2", 1},
-	// The guarded pool's forwarders of their caller's SQL to pgx's pool. No production code calls
-	// them, since the guard reports every caller; tests call them to seed and read rows, and the
-	// guard loads no test file.
-	{"internal/store", "(*Pool).Query", "R3", 1},
-	{"internal/store", "(*Pool).QueryRow", "R3", 1},
-	{"internal/store", "(*Pool).Exec", "R3", 1},
 	// A migration commits with its schema_version row on the connection acquire took. A lost reply
 	// fails the boot, and the next boot reads the row (versionRecorded) and applies nothing twice.
 	// The migration registers no hook.
@@ -281,7 +277,7 @@ func mixedContexts(info *types.Info, decl ast.Decl, named map[*types.Func]bool) 
 // whose context argument the body's bodyContexts does not admit. A function literal nested in the
 // body runs before the commit — a deferred literal, a literal called at once, a callback a
 // synchronous call runs — so its calls are checked with the body's contexts. Two are skipped: a
-// literal that is itself a body, which is checked as one, and a hook given to store.OnCommit,
+// literal that is itself a body, which is checked as one, and a hook given to pg.OnCommit,
 // which runs once the commit is over.
 func bodyMixes(info *types.Info, signature *ast.FuncType, body *ast.BlockStmt) []token.Pos {
 	var found []token.Pos
@@ -308,8 +304,8 @@ func bodyMixes(info *types.Info, signature *ast.FuncType, body *ast.BlockStmt) [
 	return found
 }
 
-// onCommit is store.OnCommit's full name: the hook given to it runs once the commit is over.
-const onCommit = modulePath + "/internal/store.OnCommit"
+// onCommit is the hook registration function, whose hook runs after the commit.
+const onCommit = modulePath + "/internal/platform/pg.OnCommit"
 
 // calledFunction is the full name of the function or method call names, "" for a call of a
 // function value.
@@ -716,6 +712,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -771,7 +768,7 @@ func plantedMixed(ctx context.Context, pool *store.Pool, r *http.Request) error 
 		}); err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() { plantedNote(listing) }) // a hook, which runs once the commit is over
+		pg.OnCommit(ctx, func() { plantedNote(listing) }) // a hook, which runs once the commit is over
 		_, err := tx.Exec(ctx, "select 1") // the body's own context
 		return err
 	})

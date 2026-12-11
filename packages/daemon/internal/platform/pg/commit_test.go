@@ -16,16 +16,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
-	commitMatch      = "insert into commit_probe"
+	commitMatch        = "insert into commit_probe"
 	lostReplyCommitted = "store: a commit's reply was lost; the store says the transaction committed"
-	lostReplyUnknown = "store: a commit's reply was lost and the store cannot say whether it landed; its commit hooks wait until it can"
-	unknownCommitted = "store: a transaction whose outcome was unknown committed; its commit hooks run now"
-	unknownAborted   = "store: a transaction whose outcome was unknown did not commit; its commit hooks are dropped"
+	lostReplyUnknown   = "store: a commit's reply was lost and the store cannot say whether it landed; its commit hooks wait until it can"
+	unknownCommitted   = "store: a transaction whose outcome was unknown committed; its commit hooks run now"
+	unknownAborted     = "store: a transaction whose outcome was unknown did not commit; its commit hooks are dropped"
 )
 
 type testPool struct{ *Pool }
@@ -57,23 +58,9 @@ type commitRig struct {
 
 func newCommitRig(t *testing.T) *commitRig {
 	t.Helper()
-	ctx := context.Background()
-	dsn := testdb.Database(t, "legion_pg_commit_test")
-	observer, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(observer.Close)
-	if _, err := observer.Exec(ctx, "create table commit_probe (id int primary key)"); err != nil {
-		t.Fatal(err)
-	}
-	proxied, fault := testdb.CommitFaults(t, dsn)
-	raw, err := pgxpool.New(ctx, proxied)
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw, observer, fault := commitfixture.Open(t)
 	pool := NewPool(raw)
-	t.Cleanup(pool.Close)
+	commitfixture.CloseAtEnd(t, pool.Close)
 	return &commitRig{pool: pool, observer: observer, fault: fault}
 }
 

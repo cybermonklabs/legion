@@ -96,7 +96,7 @@ const (
 	// route asked for runs on until the drain ends, so an operator's suspension whose process is
 	// already exiting is recorded rather than undone at the next boot. The last fifth leaves room
 	// for the work the drain's end cuts short to return before the budget runs out. A commit whose
-	// caller's context the stop or the drain's end cancels waits at most store.CommitSettleBound
+	// caller's context the stop or the drain's end cancels waits at most pg.CommitSettleBound
 	// more for its outcome, counted from that cancel (store.Transact), which fits the budget's last
 	// fifth (TestTheCommitSettleFitsTheStopsLastFifth). Work still running at the budget's end, a
 	// call into a process that does not answer, is logged with each claim still deciding and not
@@ -1028,7 +1028,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// supervision's start before them can spend the whole of starting's budget. The restore of the
 	// held catch-ups is bounded as each read and fact of the replay is (replayTerminal): it waits at
 	// most replayAcquire for a connection of the pool, and each transaction it opens runs at most
-	// bootTimeout from the moment it holds one (store.BoundAfterAcquire). The replay takes that bound
+	// bootTimeout from the moment it holds one (pg.BoundAfterAcquire). The replay takes that bound
 	// per read and per fact, since one budget would end it on the number of facts no daemon applied.
 	// Both are boot steps run one after another on start's goroutine after the claims' restore, so
 	// they share one hold mark (a sequential flow).
@@ -4298,7 +4298,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
 // NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
 // (outbox.wake) once the transaction has committed, through the transaction's commit hooks
-// (store.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
+// (pg.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
 // row the store queues itself — the write of an issue, a slot or the admission block that moved
 // what Dispatch observes — wakes the project's state lane the same way, through the call the store
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
@@ -4381,7 +4381,7 @@ func (s projectRecords) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree st
 }
 
 // liveOnCommit asks for a read of the live records once the transaction that wrote one commits
-// (store.OnCommit), and at once for a write outside a commit scope, whose read then finds the
+// (pg.OnCommit), and at once for a write outside a commit scope, whose read then finds the
 // write or a later one does.
 func (s projectRecords) liveOnCommit(ctx context.Context) {
 	if s.live == nil {
@@ -4687,7 +4687,7 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 // or read it: the backfill's writes (fillRepositories, nameRepositories), the rename pass's
 // (renamePass.write), the refresher's read of the live records (refreshLive) and the write of a
 // task's join conflicts (writeJoinConflicts). write runs on the transaction's context, where its
-// commit hooks register (store.OnCommit). A lock not taken is the error what names, wrapping the
+// commit hooks register (pg.OnCommit). A lock not taken is the error what names, wrapping the
 // lock's own.
 func serializedTx(ctx context.Context, pool *store.Pool, what string, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -9,8 +9,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// RetryClass selects the errors an operation may retry.
 type RetryClass int
 
+// RetryDaemonStore retries errors that may clear on a later daemon-store transaction.
 const RetryDaemonStore RetryClass = 1
 
 // UntilCommitted repeats a daemon-store operation only after a retryable failure.

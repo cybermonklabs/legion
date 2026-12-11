@@ -261,7 +261,7 @@ func (w *workflowRuntime) loadLinksAtBoot(ctx context.Context) error {
 // linksTaken is workflow.Config.LinksTaken: the whole of an issue's links as the transaction that
 // replaced them wrote them, each of the issue's own repository in the issue's spelling, the
 // spelling the boot loads them in (loadLinksAtBoot). Once that transaction has committed
-// (store.OnCommit, as hearRecorded's is) the decoder's index takes them
+// (pg.OnCommit, as hearRecorded's is) the decoder's index takes them
 // (intake.Consumers.ReplaceLinks) and GitHub intake hears the repository of each, with the
 // repository cache and the live set a recorded issue's repository joins (decision 17): a new link
 // of a pull request in another repository is heard in the same pass, with no restart. A write

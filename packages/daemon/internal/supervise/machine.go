@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -1331,7 +1332,7 @@ type Timeouts struct {
 	// connection's own patience: every other event for the claim queues behind the decision in
 	// flight, and a machine whose lock is held through an outage decides nothing at all. Through
 	// the daemon's store (Deps.BoundWrite) it counts from the moment the pool hands the write a
-	// connection, and a dial the write waits for runs under it too (store.BoundAfterAcquire); the
+	// connection, and a dial the write waits for runs under it too (pg.BoundAfterAcquire); the
 	// wait in the pool's queue before that is defaultClaimAcquire's. No setting names it, because
 	// it answers a question about the write rather than about a deployment, and only tests set it.
 	// Zero takes defaultClaimWrite.
@@ -1763,7 +1764,7 @@ type Deps struct {
 	// the wait for a connection of the store ends acquire after it begins, and the call itself
 	// ends write after it holds one, so a write queued behind the pool's other callers is not cut
 	// by a bound that is about the write (Timeouts.ClaimWrite). The daemon sets its store's
-	// (store.BoundAfterAcquire). nil, for a store whose writes queue for no connection, bounds the
+	// (pg.BoundAfterAcquire). nil, for a store whose writes queue for no connection, bounds the
 	// whole call by write alone.
 	BoundWrite func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 }
@@ -1808,7 +1809,7 @@ func (d Deps) check() error {
 // of any outage worth the name. A database that stops answering holds the machine's lock for up to
 // about twice this per bounded call that holds a connection, and for at most defaultClaimAcquire,
 // this and the commit's settle together (37 s) for one that queues first, the bounds
-// store.BoundAfterAcquire states. A call this bound cuts after the database was handed it (its
+// pg.BoundAfterAcquire states. A call this bound cuts after the database was handed it (its
 // BEGIN answered) is made once more at once (write, claimWriteTries, cutByBound), and the second
 // try may first wait in the pool's queue: pgxpool frees the slot of the first try's connection
 // only once its destructor has closed it, which it gives up to 15 s on a server that answers
@@ -6921,18 +6922,8 @@ func (m *Machine) write(ctx context.Context, call func(context.Context) error) e
 // holding its lock through a third bound.
 const claimWriteTries = 2
 
-// BegunWriteError is the one contract between the store and write's retry about which errors a
-// write may be made again for: an error of a transaction whose BEGIN the database answered, so the
-// database was handed the write. The store's error type asserts at compile time that it implements
-// this interface (store's begunError), and cutByBound reads nothing else, so the two cannot drift
-// apart without the store failing to build.
-type BegunWriteError interface {
-	error
-	WriteBegun() bool
-}
-
 // cutByBound is the one place that decides whether write makes a call again: err is a deadline,
-// while the decision's own context still runs, on a BegunWriteError. So a dial the bound cut, a
+// while the decision's own context still runs, on a pg.BegunWriteError. So a dial the bound cut, a
 // wait in the pool's queue that ran out its bound (defaultClaimAcquire), and a BEGIN that never
 // came back are owed at once: the database was never handed the write, and a second try would
 // hold the machine's lock another bound for a database that answers nothing. A connection that
@@ -6940,7 +6931,7 @@ type BegunWriteError interface {
 // are owed or answered at once too. A call the daemon's stop ended carries the stop's
 // cancellation, or a deadline once ctx has ended, and is not made again: the daemon is going.
 func cutByBound(ctx context.Context, err error) bool {
-	var begun BegunWriteError
+	var begun pg.BegunWriteError
 	return ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && errors.As(err, &begun) && begun.WriteBegun()
 }
 

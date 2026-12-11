@@ -3,17 +3,20 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 )
 
-func TestAnUntrackedQueryNeedsNoRowsWrapper(t *testing.T) {
+func TestAnUntrackedQueryReturnsItsConnectionWhenClosed(t *testing.T) {
 	t.Parallel()
-	pool := migratedStore(t).Pool()
+	pool := storeWith(t, map[string]string{"pool_max_conns": "1"}).Pool()
 	rows, err := pool.Query(context.Background(), "select 1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	if _, wrapped := rows.(*trackedRows); wrapped {
-		t.Fatal("untracked query allocated a tracked rows wrapper")
+	rows.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.QueryRow(ctx, "select 1").Scan(new(int)); err != nil {
+		t.Fatalf("query after closing an untracked cursor: %v", err)
 	}
 }

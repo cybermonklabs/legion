@@ -639,7 +639,7 @@ func TestAWakeWhoseTakeOutcomeIsUnknownIsResumedByItsRetry(t *testing.T) {
 	_, _, err := rig.runner.wakeForDelivery(ctx, rig.token, "a notice of "+rig.issue.Key, 0)
 	testdb.Met(t, fired)
 	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the wake whose take's outcome is unknown = %v, want store.ErrCommitOutcomeUnknown", err)
+		t.Fatalf("the wake whose take's outcome is unknown = %v, want pg.ErrCommitOutcomeUnknown", err)
 	}
 	if got := rig.machine.Claim(); !got.Released() {
 		t.Fatalf("the claim after the failed wake = %s, want it still released", got.State)

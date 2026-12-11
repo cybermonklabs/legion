@@ -25,7 +25,7 @@ import (
 // every state row carries as its issue, so a wake of that key and any state kind, the sweep and the
 // timer start and run it as they do an issue's: its rows run one message at a time (stateEvents),
 // strictly in sequence order (record's outboxInOrder). A lane is woken by the write that commits
-// one of its rows (projectRecords, through store.OnCommit), by the timer it arms for its next row
+// one of its rows (projectRecords, through pg.OnCommit), by the timer it arms for its next row
 // due later, and by the sweep, which every sweepInterval lists the lanes with a row still in the
 // outbox (record.Store.UnfinishedLanes) and wakes each: a row whose run ended without its finish or
 // retry recorded — a lost database connection, a daemon that died mid-row — keeps its lease until

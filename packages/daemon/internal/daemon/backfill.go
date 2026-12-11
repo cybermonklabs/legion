@@ -261,7 +261,7 @@ func (w *workflowRuntime) backfillLater(ctx context.Context) {
 // heard set pending only where JetStream refuses the update, and the other name of a configured
 // pair that holds it as well, as heardRepositories hears it beside a record's own. It also asks
 // the refresher to read the live records again (refreshLive), so a live record it wrote joins the
-// live set and the cache set. Both are hooks of the write's commit (store.OnCommit): a write whose
+// live set and the cache set. Both are hooks of the write's commit (pg.OnCommit): a write whose
 // reply is lost and that the store says committed is heard, and its retry, which finds no record
 // left to write, hears nothing twice. Neither asks for a follow of the record it wrote: a name
 // moves no record, and a change Dispatch made while a fill ran is followed by the engine where it

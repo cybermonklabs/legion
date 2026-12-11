@@ -15,16 +15,12 @@ import (
 	"github.com/jackc/puddle/v2"
 )
 
-// TxPool is what TransactWith opens its transaction on, and the outcome read of a lost commit
-// its own read-only one. The daemon usually passes its guarded *Pool; the merge-read slot passes
-// its already-acquired connection, and tests may pass a pgx pool or another implementation.
+// BeginPool opens transactions for TransactRaw and its commit-outcome reads.
 type BeginPool interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
-// logOf is where TransactWith and its watcher write their lines about a commit over pool: a
-// guarded pool's own log (Pool.log) when pool is a *Pool, and the process's default logger for any
-// other TxPool, a test's wrapper of a *Pool included.
+// logOf uses a guarded pool's logger, or the default for another BeginPool.
 func logOf(pool BeginPool) *slog.Logger {
 	if guarded, ok := pool.(interface{ PG() *Pool }); ok {
 		return guarded.PG().logger()
@@ -32,23 +28,23 @@ func logOf(pool BeginPool) *slog.Logger {
 	return slog.Default()
 }
 
-// ErrCommitOutcomeUnknown is TransactWith's answer for a commit whose reply was lost while the
+// ErrCommitOutcomeUnknown is TransactRaw's answer for a commit whose reply was lost while the
 // store could not say whether the transaction committed. A warning names the transaction, and its
 // hooks wait for the store's answer (watchOutcome).
 var ErrCommitOutcomeUnknown = errors.New("the store did not say whether the transaction committed")
 
-// errTransactionOnAnotherPool is TransactWith's refusal of a transaction asked for on another pool
+// ErrTransactionOnAnotherPool is TransactRaw's refusal of a transaction asked for on another pool
 // while the caller's own is open: one body joins one transaction, and a second pool's would commit
 // on its own.
 var ErrTransactionOnAnotherPool = errors.New("store: a transaction on another pool was opened inside an open transaction")
 
-// errJoinOfOtherOptions is TransactWith's refusal of a transaction asked for, inside an open one
+// ErrJoinOfOtherOptions is TransactRaw's refusal of a transaction asked for, inside an open one
 // on the same pool, with another isolation level or access mode: a join runs in the open
 // transaction, under that transaction's options, so a repeatable-read read would lose its
 // snapshot and a read-only one PostgreSQL's refusal of its writes.
 var ErrJoinOfOtherOptions = errors.New("store: a transaction asked for other options than the open transaction it would join")
 
-// errSavepointNotEnded is TransactWith's refusal to commit a transaction in which a joined write's
+// ErrSavepointNotEnded is TransactRaw's refusal to commit a transaction in which a joined write's
 // savepoint was neither rolled back nor released (join): the join answered an error while that
 // write's rows may still be in the transaction, so the transaction rolls back, whatever its body
 // returned.
@@ -167,16 +163,17 @@ func (b *afterAcquire) notBegun(ctx, acquiring context.Context, err error) error
 	return err
 }
 
-// errAcquireBound is a bounded transaction (BoundAfterAcquire) that waited its whole acquire bound
+// ErrAcquireBound is a bounded transaction that waited its whole acquire bound
 // in the pool's queue and was handed no connection.
 var ErrAcquireBound = errors.New("store: the pool handed out no connection within the wait for one")
 
-// writeBegun is err, an error of a transaction whose BEGIN the database answered, marked as one
-// (supervise.BegunWriteError): the database was handed the write, so the write may have been
-// applied however its answer ended. Every error TransactWith answers once its transaction has
-// begun carries the mark, and no error before it does: a dial, a wait in the pool's queue or a
-// BEGIN that a bound cut never reached the write. What a caller does with the mark is the
-// caller's rule (supervise's cutByBound), not the store's. nil stays nil.
+// BegunWriteError marks an error returned after the database answered BEGIN.
+type BegunWriteError interface {
+	error
+	WriteBegun() bool
+}
+
+// writeBegun marks an error after the database answered BEGIN.
 func writeBegun(err error) error {
 	if err == nil {
 		return nil
@@ -187,6 +184,8 @@ func writeBegun(err error) error {
 // begunError is writeBegun's mark around the error it carries, which errors.Is and errors.As still
 // read through it.
 type begunError struct{ err error }
+
+var _ BegunWriteError = begunError{}
 
 func (e begunError) Error() string { return e.err.Error() }
 
@@ -249,15 +248,15 @@ func scopeOf(ctx context.Context) *commitScope {
 func OnCommit(ctx context.Context, fn func()) {
 	scope := scopeOf(ctx)
 	if scope == nil {
-		panic("store.OnCommit outside a transaction's commit scope (store.Transact)")
+		panic("pg.OnCommit outside a transaction's commit scope (store.Transact)")
 	}
 	if !scope.writing.Load() {
-		panic("store.OnCommit on a transaction whose write has returned (store.Transact): the hook would never run")
+		panic("pg.OnCommit on a transaction whose write has returned (store.Transact): the hook would never run")
 	}
 	scope.hooks = append(scope.hooks, fn)
 }
 
-// CommitScoped reports whether ctx is within a transaction's commit scope (TransactWith) whose
+// CommitScoped reports whether ctx is within a transaction's commit scope whose
 // write still runs: a caller that wants a hook to run once the write it just made has committed
 // can tell a transaction that will commit from a write made outside any scope, or after the
 // scope's write returned, neither of which has a commit to wait for.
@@ -274,7 +273,7 @@ func LoggerOf(ctx context.Context) *slog.Logger {
 	return slog.Default()
 }
 
-// TransactWith runs write in one transaction of pool, opened with options, commits it, and runs
+// TransactRaw runs write in one transaction of pool, opened with options, commits it, and runs
 // the hooks write registered with OnCommit if and only if the transaction committed. write runs
 // once, on the scoped context, and is never retried. Every transaction of the daemon opens here,
 // the read-only and repeatable-read ones included. In order:
