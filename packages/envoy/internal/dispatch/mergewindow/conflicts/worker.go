@@ -775,9 +775,9 @@ func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, put f
 }
 
 func (h *handler) forward(ctx context.Context, repo *repository, req ForwardMergeRequest, pair ForwardMergePair) ForwardMergeAnswer {
-	only, baseOnly, merges, err := repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
+	answer, err := repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
 	if err != nil {
 		return forwardErrorAnswer(pair, err)
 	}
-	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: only, BaseMergesOnly: baseOnly, ConflictMerges: merges}
+	return answer
 }

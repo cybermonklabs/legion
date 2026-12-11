@@ -961,9 +961,10 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 	return g.judge(ctx, base, q)
 }
 
-// forwardMergeOnly answers both carry rules for pair's range: only clean base merges, and base
-// merges that may also resolve conflicts. From must be an ancestor, and every added commit that
-// base lacks must have exactly two parents, at least one of which base holds, in either order.
+// forwardMergeOnly returns both carry rules as a ForwardMergeAnswer for pair: only clean base
+// merges, and base merges that may also resolve conflicts. From must be an ancestor, and every
+// added commit that base lacks must have exactly two parents, at least one of which base holds,
+// in either order.
 // A clean re-merge must write the recorded tree; a conflict counts only for the second rule.
 // It also lists every conflict merge among From..To that base lacks, even when From is not an
 // ancestor or another new commit prevents carry: a merge of the base that has more than two
@@ -973,19 +974,19 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 // base, and the memo keeps each re-merge's verdict by merge SHA. Moving the recorded base
 // invalidates neither, so forwardAll need not enterBase. A re-merge whose context ends answers
 // that error (execute), which the memo does not keep, so the next request re-merges it again.
-func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (bool, bool, []string, error) {
+func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (ForwardMergeAnswer, error) {
 	defer r.worked(ctx)
 	r.objects.RLock()
 	defer r.objects.RUnlock()
 	g := gitRunner{repo: r, dir: r.dir, token: token}
 	baseOnly, err := g.isAncestor(ctx, pair.From, pair.To)
 	if err != nil {
-		return false, false, nil, err
+		return ForwardMergeAnswer{}, err
 	}
 	// Each commit as its SHA, its tree and its parents, one line each.
 	out, err := g.run(ctx, nil, "rev-list", "--no-commit-header", "--format=%H %T %P", "--end-of-options", pair.From+".."+pair.To, "^"+base, "--")
 	if err != nil {
-		return false, false, nil, fmt.Errorf("read the commits that %s adds: %w", pair.To, err)
+		return ForwardMergeAnswer{}, fmt.Errorf("read the commits that %s adds: %w", pair.To, err)
 	}
 	merges := []string{}
 	// What To adds to base, read at the first commit with a parent to place: every parent of a
@@ -1006,7 +1007,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 		if added == nil {
 			list, err := g.run(ctx, nil, "rev-list", "--end-of-options", pair.To, "^"+base, "--")
 			if err != nil {
-				return false, false, nil, fmt.Errorf("read the commits that %s adds to the base: %w", pair.To, err)
+				return ForwardMergeAnswer{}, fmt.Errorf("read the commits that %s adds to the base: %w", pair.To, err)
 			}
 			shas := strings.Fields(string(list))
 			added = make(map[string]bool, len(shas))
@@ -1051,7 +1052,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 			return remergeClean, nil
 		})
 		if err != nil {
-			return false, false, nil, err
+			return ForwardMergeAnswer{}, err
 		}
 		if verdict != remergeClean {
 			merges = append(merges, commit[0])
@@ -1060,7 +1061,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 			baseOnly = false
 		}
 	}
-	return baseOnly && len(merges) == 0, baseOnly, merges, nil
+	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: baseOnly && len(merges) == 0, BaseMergesOnly: baseOnly, ConflictMerges: merges}, nil
 }
 
 // maintain rolls the clone's small promisor packs into one, keeps keepFetchedRefs fetched refs,
