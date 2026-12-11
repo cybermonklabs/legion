@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# No build or real stack: shared parsers, declared controls, a stand-in stack's startup failures
-# and captured-document verdicts.
+# No build or real stack: declared controls, structured evidence verdicts, owned
+# stack startup failures and captured-document verdicts.
 # shellcheck disable=SC2030,SC2031 # Sourced modes own scratch subshells; this test's work remains unchanged.
 # shellcheck disable=SC2016 # Assertions pass jq expressions through check without shell expansion.
 # shellcheck disable=SC2329 # check runs cases by name; sourced pending-cap-check.sh calls stubs directly or through observe_read and checks kubectl through need.
@@ -37,6 +37,8 @@ for patch_file in "$script_dir/testdata/pending-cap-mutants/"*.patch; do
 	check "patch headers ${patch_file##*/}" jq -e '.check!="" and (.binary=="broker" or .binary=="dispatch") and (.must_fail|length>0)' <<<"$declaration"
 	check "patch applies ${patch_file##*/}" git -C "$root" apply --check "$patch_file"
 done
+SOURCE_ROOT="$root"
+mutant_count="$(mutant_declarations | jq -s length)"
 printf 'mutant compile diagnostic\n' >"$work/build.txt"
 check 'failed builds print and retain their named diagnostics' exit_is 1 build_failed no-fields build "$work/build.txt"
 check 'failed build diagnostics include the operation and original log' bash -c '[[ "$(<"$1")" == *"no-fields build failed"* && "$(<"$1")" == *"mutant compile diagnostic"* && -s "$2" ]]' _ "$work/stderr" "$work/build.txt"
@@ -64,7 +66,7 @@ incomplete_controls() (
 )
 check 'missing mutants fail before any stack boot' exit_is 1 incomplete_controls
 check 'the incomplete manifest never boots a stack' test ! -e "$work/unexpected-boot"
-# These stand-ins execute the shared setup functions, never the million-row SQL.
+# These stand-ins exercise the shared history and scenario wiring without running million-row SQL.
 mkdir -p "$work/history-bin"
 cat >"$work/history-bin/requestseed" <<'EOF'
 #!/usr/bin/env bash
@@ -92,13 +94,13 @@ history_setup() (
 	AGENT_SECRETS_URL=http://127.0.0.1:1; DEV_STACK_ISSUER_URL=http://127.0.0.1:2; AGENT_SECRETS_APPROVER=viewer@example.com
 	mkdir -p "$EVIDENCE"
 	: >"$HISTORY_COMMANDS"
+	offline_fixture() {
+		jq -cn --arg phase seed --args '{phase:$phase,args:$ARGS.positional}' -- "$@" >>"$HISTORY_COMMANDS"
+		[[ "$defect" != seed ]]
+	}
 	broker_sql() {
 		local phase
 		case "$1" in
-		 --single-transaction)
-			phase=seed
-			[[ "$2" == -f && "$3" == "$HISTORY_SQL" && -r "$3" ]] || return 1
-			sha256sum "$3" >"$WORK/shared-sql.sha256" || return 1 ;;
 		 -c) phase=analyze ;;
 		 -At) phase=counts; cat >/dev/null ;;
 		 *) phase=template; cat >/dev/null ;;
@@ -117,14 +119,14 @@ history_setup() (
 	}
 	seed_history
 )
-check 'history setup withdraws a real seed and invokes the one shared SQL fixture' exit_is 0 history_setup good
-check 'history setup uses the measured viewer and one explicit template before loading and counting' jq -se --arg sql "$HISTORY_SQL" '
+check 'history setup withdraws a real seed and invokes offline BulkFixture history reconciliation' exit_is 0 history_setup good
+check 'history setup uses the measured viewer and one explicit template before loading and counting' jq -se '
  (map(.mode//.phase)==["ask","withdraw","state","template","seed","analyze","counts"]) and
  (.[0].args|index("--count"))!=null and
  (.[1].args==.[2].args) and
  (.[3].args|index("approver=viewer@example.com"))!=null and
  (.[3].args|index("template="+("0"*63)+"1"))!=null and
- .[4].args==["--single-transaction","-f",$sql]' "$work/history-good-commands.jsonl"
+ .[4].args==["history"]' "$work/history-good-commands.jsonl"
 for defect in withdraw pending template seed analyze counts viewer grants enrollments distribution; do
 	check "history setup propagates $defect failure" exit_is 1 history_setup "$defect"
 done
@@ -138,6 +140,7 @@ scenario_history_once() (
 		printf 'seed-%s\n' "$2" >>"$work/scenario-$kind-order"
 		[[ "$2" == other ]] || measured=$((measured+$1))
 	}
+	offline_fixture() { printf 'offline-%s\n' "$1" >>"$work/scenario-$kind-order"; }
 	broker_sql() {
 		if [[ "$1" == -Atc ]]; then printf '7\n'
 		else printf 'sql\n' >>"$work/scenario-$kind-order"; cat >/dev/null; fi
@@ -154,19 +157,22 @@ scenario_history_once() (
 	unmarked() { printf 'read-%s\n' "$2" >>"$work/scenario-$kind-order"; }
 	traverse() { :; }
 	relays() { :; }
+	hidden_scenario() { printf 'hidden\n' >>"$work/scenario-$kind-order"; }
+	generation_scenario() { printf 'generation-%s\n' "$1" >>"$work/scenario-$kind-order"; }
 	approval_page() { :; }
 	script_readers() { :; }
 	scenario "$kind" unused unused || return
 	jq -Rse 'split("\n")|map(select(length>0))|
 	 (map(select(.=="history"))|length)==1 and
 	 index("history")<index("read-rows-0-none") and
-	 index("read-rows-0-none")<index("seed-1") and .[-1]=="history-end" and
+	 index("read-rows-0-none")<index("seed-1") and
+	 index("hidden")!=null and index("generation-false")!=null and .[-1]=="history-end" and
 	 map(select(startswith("seed-")))==["seed-other","seed-1","seed-99","seed-100","seed-101","seed-251"] and
 	 map(select(startswith("read-rows-")))==[([0,1,99,100,101,251][]|tostring) as $n|
 	   "read-rows-"+$n+"-none","read-rows-"+$n+"-states"]' "$work/scenario-$kind-order" >/dev/null
 )
-check 'run seeds history once before n0 and then reaches every boundary' scenario_history_once all
-check 'capture seeds history once before n0 and then reaches every boundary' scenario_history_once capture
+check 'run seeds history once before n0 and then reaches every boundary, hidden and generation' scenario_history_once all
+check 'capture seeds history once before n0 and then reaches every boundary, hidden and generation' scenario_history_once capture
 history_control_selection() (
 	EVIDENCE="$work/history-controls"; BINARIES="$work/history-controls-bin"; SOURCE_ROOT="$root"
 	mkdir -p "$EVIDENCE" "$BINARIES"
@@ -174,12 +180,15 @@ history_control_selection() (
 	runtime_inputs() { :; }
 	scenario() { printf '%s %s\n' "${EVIDENCE##*/}" "$4" >>"$work/history-controls-selection"; return 3; }
 	positive_controls() { :; }
+	budget_controls() { :; }
 	controls_mode
 )
 check 'plan controls remain unknown until their history-backed scenarios complete' exit_is 3 history_control_selection
 check 'every control that runs statement assertions requires the full corpus' bash -c '
- [[ "$(<"$1")" == *"count-before-refuse true"* && "$(<"$1")" == *"legacy-truncate true"* && "$(<"$1")" == *"split-page-fill true"* ]] &&
- [[ "$(wc -l <"$1")" == 11 && "$(grep -c " true$" "$1")" == 10 && "$(<"$1")" == *"cap-complete-method false"* ]]' _ "$work/history-controls-selection"
+ [[ "$(<"$1")" == *"count-before-refuse true"* && "$(<"$1")" == *"legacy-truncate true"* &&
+    "$(<"$1")" == *"second-selection-batch true"* && "$(<"$1")" == *"per-candidate-loading true"* &&
+    "$(<"$1")" == *"newest-marker-keying true"* && "$(<"$1")" == *"readiness-cached-at-start true"* ]] &&
+ [[ "$(wc -l <"$1")" == "$2" && "$(grep -c " true$" "$1")" == "$(( $2 - 1 ))" && "$(<"$1")" == *"cap-complete-method false"* ]]' _ "$work/history-controls-selection" "$mutant_count"
 cat >"$work/properties.jsonl" <<'EOF'
 {"property":"stack-boot","status":"PASS"}
 {"property":"corpus-seeded","status":"PASS"}
@@ -192,6 +201,100 @@ check 'a causal assertion catches a booted seeded completed control' test "$(con
 jq -c 'select(.property!="scenario-complete")' "$work/properties.jsonl" >"$work/incomplete.jsonl"
 check 'a startup or unfinished failure never catches a control' test "$(control_verdict "$work/incomplete.jsonl" "$declaration")" = UNKNOWN
 check 'a missing causal observation is unknown' test "$(control_verdict "$work/properties.jsonl" '{"must_fail":["absent"],"must_pass":[]}')" = UNKNOWN
+printf '{"version":1,"judgments":[{"status":"FAIL","reason":"second selector"}]}\n' >"$work/judged.json"
+EVIDENCE="$work"; : >"$EVIDENCE/properties.jsonl"
+check 'valid structural evidence is a failed assertion, not an adapter error' judged structural "$work/judged.json"
+check 'valid structural failure remains FAIL' jq -se '.[-1].status=="FAIL"' "$EVIDENCE/properties.jsonl"
+printf '{"version":1,"judgments":[{"status":"UNKNOWN","reason":"replay changed"}]}\n' >"$work/judged.json"
+check 'unknown replay never becomes a failed assertion' exit_is 1 judged replay "$work/judged.json"
+printf '{"version":1,"judgments":[]}\n' >"$work/judged.json"
+check 'missing judgments remain unknown' exit_is 1 judged missing "$work/judged.json"
+printf 'not json\n' >"$work/judged.json"
+check 'malformed judgments remain unknown' exit_is 1 judged malformed "$work/judged.json"
+# Adapter reports here are deliberately synthetic verdict inputs, not SQL
+# measurements. The traversal, judgment and declared-control verdict are real.
+second_selection_traversal_control() (
+	local defect="$1" served=0 traverse_code=0 declaration verdict expected_verdict
+	EVIDENCE="$work/second-selection-$defect"; WORK="$EVIDENCE/work"
+	mkdir -p "$WORK" || return 1
+	begin_run || return 1
+	property stack-boot true
+	property corpus-seeded true
+	jq -cn '[range(101)|tostring]' >"$WORK/expected.json" || return 1
+	broker_get() {
+		served=$((served+1)); HTTP=200
+		[[ "$served" != 1 || -z "$4" ]] || return 1
+		[[ "$served" != 2 || "$4" == second-selection-cursor ]] || return 1
+		jq -cn --argjson page "$served" --arg defect "$defect" '
+		 {pending:([range(101)|tostring]|if $page==1 then .[:100] else .[100:] end|map({record_id:.})),
+		  next_after:(if $page==1 then "second-selection-cursor" else "" end)} |
+		 if $defect=="wrong-ids" and $page==2 then .pending[0].record_id="wrong" else . end' >"$1" || return 1
+		[[ "$defect" != route ]] || HTTP=500
+	}
+	trace_begin() { :; }
+	trace_end() {
+		case "$defect:$served" in
+			malformed:2) printf 'not JSON\n' >"$EVIDENCE/$1-call.json" ;;
+			empty-judgments:2) printf '{"version":1,"judgments":[]}\n' >"$EVIDENCE/$1-call.json" ;;
+			*)
+				local status=FAIL reason="structural violation: two completed selectors in one page transaction"
+				if [[ "$defect" == all-pass ]]; then
+					status=PASS; reason="one completed selector and at most one set-oriented loader"
+				elif [[ "$defect" == unknown && "$served" == 2 ]]; then
+					status=UNKNOWN; reason="semantic replay mismatch"
+				fi
+				jq -cn --arg status "$status" --arg reason "$reason" \
+					'{version:1,judgments:[{property:"one-selection",status:$status,reason:$reason}]}' >"$EVIDENCE/$1-call.json"
+				;;
+		esac
+	}
+	traverse states 100 second-selection "$WORK/expected.json" || traverse_code=$?
+	if [[ "$traverse_code" == 0 && "$defect" != unfinished ]]; then property scenario-complete true; fi
+	declaration="$(patch_headers "$script_dir/testdata/pending-cap-mutants/second-selection-batch.patch")" || return 1
+	verdict="$(control_verdict "$EVIDENCE/properties.jsonl" "$declaration")" || return 1
+	printf 'second-selection verdict: case=%s traverse_exit=%s pages=%s verdict=%s\n' "$defect" "$traverse_code" "$served" "$verdict"
+	case "$defect" in
+		structural)
+			expected_verdict=CAUGHT
+			[[ "$traverse_code" == 0 && "$served" == 2 ]] || return 1
+			jq -se 'any(.[];.property=="explicit-statements" and .status=="FAIL") and
+			 all(.[]|select(.property=="explicit-ids" or .property=="explicit-page-bound");.status=="PASS")' "$EVIDENCE/properties.jsonl" >/dev/null || return 1
+			;;
+		all-pass)
+			expected_verdict=MISSED
+			[[ "$traverse_code" == 0 && "$served" == 2 ]] || return 1
+			jq -se 'all(.[];.status=="PASS")' "$EVIDENCE/properties.jsonl" >/dev/null || return 1
+			;;
+		unknown|empty-judgments|malformed)
+			expected_verdict=UNKNOWN
+			[[ "$traverse_code" != 0 && "$served" == 2 ]] || return 1
+			jq -se 'any(.[];.property=="explicit-statements" and .status=="UNKNOWN") and
+			 all(.[];.property!="scenario-complete")' "$EVIDENCE/properties.jsonl" >/dev/null || return 1
+			;;
+		wrong-ids)
+			expected_verdict=MISSED
+			[[ "$traverse_code" == 0 && "$served" == 2 ]] || return 1
+			jq -se 'any(.[];.property=="explicit-ids" and .status=="FAIL") and
+			 any(.[];.property=="explicit-page-bound" and .status=="PASS")' "$EVIDENCE/properties.jsonl" >/dev/null || return 1
+			;;
+		route)
+			expected_verdict=MISSED
+			[[ "$traverse_code" == 0 && "$served" == 1 ]] || return 1
+			jq -se 'any(.[];.property=="explicit-page-bound" and .status=="FAIL")' "$EVIDENCE/properties.jsonl" >/dev/null || return 1
+			;;
+		unfinished)
+			expected_verdict=UNKNOWN
+			[[ "$traverse_code" == 0 && "$served" == 2 ]] || return 1
+			jq -se 'all(.[];.property!="scenario-complete")' "$EVIDENCE/properties.jsonl" >/dev/null || return 1
+			;;
+		*) return 1 ;;
+	esac
+	[[ "$verdict" == "$expected_verdict" ]]
+)
+check 'a structural second selection catches only a correct completed traversal' second_selection_traversal_control structural
+for defect in all-pass unknown empty-judgments malformed wrong-ids route unfinished; do
+	check "second-selection traversal cannot catch $defect" second_selection_traversal_control "$defect"
+done
 # A stand-in dev-stack runs as the driver's real child and fails before readiness. Its credentials
 # are random for each run, so no fixed string can pass the checks that none of them survives.
 boot_stack="$work/boot-stack"; mkdir -p "$boot_stack"
@@ -215,6 +318,7 @@ boot_failure_controls() (
 	mkdir -p "$EVIDENCE" "$BINARIES"
 	mutant_declarations | jq -s '{mutants:.}' >"$BINARIES/manifest.json"
 	runtime_inputs() { :; }
+	budget_controls() { :; }
 	export BOOT_FIXTURE=exit BOOT_TOKEN BOOT_KEY BOOT_JWT BOOT_PASSWORD
 	controls_mode
 )
@@ -223,9 +327,9 @@ check 'the printed startup failure names the observed status and the safe reason
  [[ "$(<"$1")" == *"dev-stack exited with status 7"* && "$(<"$1")" == *"open store: fixture startup reason"* ]]' _ "$work/stderr"
 check 'no credential of the failed stack is printed or retained' bash -c '! grep -rqF -e "$1" -e "$2" -e "$3" -e "$4" -- "$5" "$6" "$7"' _ \
 	"$BOOT_TOKEN" "$BOOT_KEY" "$BOOT_JWT" "$BOOT_PASSWORD" "$work/boot-controls" "$work/stdout" "$work/stderr"
-check 'a startup failure never catches a mutant' jq -se 'length==11 and all(.[];.verdict=="UNKNOWN" and .exit==3)' "$work/boot-controls/controls/"*/control.json
-check 'each failed boot retains its observed status and safe startup lines after cleanup' jq -se '
- length==12 and all(.[];.outcome=="exited" and .exit_status==7 and .removed_lines==2 and .redacted_values==4 and
+check 'a startup failure never catches a mutant' jq -se --argjson count "$mutant_count" 'length==$count and all(.[];.verdict=="UNKNOWN" and .exit==3)' "$work/boot-controls/controls/"*/control.json
+check 'each failed boot retains its observed status and safe startup lines after cleanup' jq -se --argjson count "$((mutant_count+1))" '
+ length==$count and all(.[];.outcome=="exited" and .exit_status==7 and .removed_lines==2 and .redacted_values==4 and
   (.output|index("dev-stack: broker exited during startup"))!=null and any(.output[];contains("open store: fixture startup reason")) and
   all(.output[];test("authorization|^\\s*export\\s";"i")|not))' "$work/boot-controls/controls/"*/stack-startup.json "$work/boot-controls/positive/stack-startup.json"
 # shellcheck disable=SC2034 # Read by make_broker_wrapper and stack_start from the sourced harness.
@@ -250,87 +354,6 @@ check 'operator procedures retain their actual reader reason and traversal test'
  .required_behavior=="reader: actual listed shell function follows every explicit page before concluding absence" and
  .tests==[{"where":"packages/envoy/scripts/judge-check.test.sh","name":"listed finds a request on page three"}]) and
  all(.[]|select(.member|endswith("approve-a-request.md") or endswith("run-locally.md"));.role=="operator-procedure")' "$work/inventory.jsonl"
-cat >"$work/plans.txt" <<'EOF'
-2026-12-08 UTC [123] LOG:  duration: 1.0 ms  plan:
-	{
-	  "Query Text": "select cr.id from credential_requests cr where cr.approver=$1 limit $2",
-	  "Plan": {"Node Type":"Limit","Actual Rows":101,"Shared Hit Blocks":20,"Shared Read Blocks":2}
-	}
-2026-12-08 UTC [123] LOG:  duration: 1.0 ms  plan:
-	{
-	  "Query Text": "select cr.id from credential_requests cr where cr.approver=$1 order by cr.created_at desc",
-	  "Plan": {"Node Type":"Sort","Actual Rows":251,"Shared Hit Blocks":30,"Shared Read Blocks":2}
-	}
-EOF
-check 'real-process plan parser retains the unbounded causal statement' exit_is 0 bun "$PARSER" plans "$work/plans.txt"
-check 'plan blocks come from the top node' jq -se 'length==2 and .[0].shared_blocks==22 and .[0].bounded and (.[1].bounded|not) and .[1].rows==251' "$work/stdout"
-cat >"$work/call-plans.txt" <<'EOF'
-{"message":"duration: 1 ms plan: {\"Query Text\":\"select cr.id from credential_requests cr where cr.approver=$1 limit $2\",\"Plan\":{\"Actual Rows\":101,\"Shared Hit Blocks\":24,\"Shared Read Blocks\":1}}"}
-{"message":"duration: 1 ms plan: {\"Query Text\":\"select visibility from request_visibility where id=$1\",\"Plan\":{\"Actual Rows\":1,\"Shared Hit Blocks\":24,\"Shared Read Blocks\":1}}"}
-{"message":"duration: 1 ms plan: {\"Query Text\":\"select 'pending_cap_end_123_456'\",\"Plan\":{\"Actual Rows\":1,\"Shared Hit Blocks\":100,\"Shared Read Blocks\":0}}"}
-EOF
-check 'call plans retain non-list statements and identify only the exact harness marker' exit_is 0 bun "$PARSER" plans "$work/call-plans.txt"
-cp "$work/stdout" "$work/call-statements.jsonl"
-check 'two individually below fifty statements totaling fifty fail the call bound' exit_is 1 call_statements "$work/call-statements.jsonl"
-jq -c 'if .harness_marker or .list then . else .shared_blocks=24 end' "$work/call-statements.jsonl" >"$work/below-call.jsonl"
-check 'a below-fifty call ignores only its retained harness marker' exit_is 0 call_statements "$work/below-call.jsonl"
-check 'the separating plan case passes every statement bound but rejects the call total' exit_is 0 call_statements "$work/call-statements.jsonl" split
-check 'the same separating case would pass a per-statement-only assertion' exit_is 0 call_statements "$work/call-statements.jsonl" statements
-check 'a below-fifty total cannot establish a separating control' exit_is 1 call_statements "$work/below-call.jsonl" split
-# These made plans exercise verdict plumbing only. The declared patch is separately built and
-# driven through the real broker by controls mode.
-split_traversal_control() (
-	local defect="$1" served=0 declaration verdict
-	EVIDENCE="$work/split-$defect"; WORK="$EVIDENCE/work"; mkdir -p "$WORK"
-	begin_run || return 1
-	property stack-boot true
-	property corpus-seeded true
-	jq -cn '[range(101)|tostring]' >"$WORK/expected.json"
-	broker_get() {
-		served=$((served+1)); HTTP=200
-		jq -cn --argjson page "$served" '
-		 {pending:([range(101)|tostring]|if $page==1 then .[:100] else .[100:] end|map({record_id:.})),
-		  next_after:(if $page==1 then "actual-first-cursor" else "" end)}' >"$1"
-		[[ "$served" != 1 || -z "$4" ]] || return 1
-		[[ "$served" != 2 || "$4" == actual-first-cursor ]] || return 1
-		# shellcheck disable=SC2034 # Read by traverse from the sourced harness.
-		case "$defect" in
-			route) HTTP=500 ;;
-			wrong-ids) jq '.pending[0].record_id="wrong"' "$1" >"$WORK/wrong.json" && mv "$WORK/wrong.json" "$1" ;;
-		esac
-	}
-	trace_begin() { :; }
-	trace_end() {
-		jq -cn --arg defect "$defect" --argjson page "$served" '
-		 (if $page==1 then
-		    [{shared_blocks:25,rows:1,list:true,bounded:true,counts:false,harness_marker:false},
-		     {shared_blocks:25,rows:1,list:true,bounded:true,counts:false,harness_marker:false}]
-		  else [{shared_blocks:1,rows:1,list:true,bounded:true,counts:false,harness_marker:false}] end) |
-		 if $defect=="statement-at-fifty" then .[0].shared_blocks=50
-		 elif $defect=="late-statement" and $page==2 then .[0].shared_blocks=50
-		 elif $defect=="below-total" then map(.shared_blocks=1)
-		 elif $defect=="one-statement" then .[:1]
-		 elif $defect=="unbounded" then .[0].bounded=false
-		 elif $defect=="missing-plans" then []
-		 else . end | .[]' >"$EVIDENCE/$1-statements.jsonl"
-	}
-	traverse states 100 split "$WORK/expected.json" true || return 1
-	[[ "$defect" == unfinished ]] || property scenario-complete true
-	declaration="$(patch_headers "$script_dir/testdata/pending-cap-mutants/split-page-fill.patch")" || return 1
-	verdict="$(control_verdict "$EVIDENCE/properties.jsonl" "$declaration")" || return 1
-	if [[ "$defect" == separating ]]; then
-		[[ "$verdict" == CAUGHT ]] &&
-			jq -se 'any(.[];.property=="explicit-statements" and .status=="FAIL") and
-			 all(.[]|select(.property=="split-separating-preconditions" or .property=="split-statement-bounds" or
-			  .property=="explicit-ids" or .property=="explicit-page-bound");.status=="PASS")' "$EVIDENCE/properties.jsonl"
-	else
-		[[ "$verdict" == UNKNOWN ]]
-	fi
-)
-check 'only correct completed split traversal with bounded statements and excessive sum is caught' split_traversal_control separating
-for defect in statement-at-fifty late-statement below-total one-statement unbounded missing-plans wrong-ids route unfinished; do
-	check "split control stays unknown on $defect" split_traversal_control "$defect"
-done
 window_waits_for_route() (
 	local log="$work/route.log" offset child code=0
 	printf '%70003s' '' >"$log"

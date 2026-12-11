@@ -1,0 +1,27 @@
+# check: generation
+# binary: broker
+# must fail: generation-refusal
+# must fail: generation-telemetry
+--- a/packages/envoy/internal/cipher/requests/pending_page.go
++++ b/packages/envoy/internal/cipher/requests/pending_page.go
+@@ -9,7 +9,6 @@ import (
+ 	"fmt"
+ 	"io"
+ 	"slices"
+-	"strconv"
+ 	"strings"
+ 	"time"
+ 
+@@ -322,10 +321,8 @@ func (m *Machine) pendingPage(ctx context.Context, approver string, states Pendi
+ 		if err := tx.Commit(ctx); err != nil {
+ 			return nil, "", err
+ 		}
+-		generation := store.PendingMembershipGeneration
+-		m.logger().Warn(PendingGenerationUnreadyMessage, "generation", generation)
+-		m.PendingGenerationUnready.Inc([2]string{"generation", strconv.FormatInt(generation, 10)})
+-		return nil, "", PendingGenerationNotReady{Generation: generation}
++		rows, err := m.PendingForApprover(ctx, approver, states)
++		return rows, "", err
+ 	}
+ 	if len(candidates) == 0 {
+ 		if err := tx.Commit(ctx); err != nil {

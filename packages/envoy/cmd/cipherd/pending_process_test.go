@@ -345,7 +345,7 @@ func pendingWalk(t *testing.T, stack *pendingStack, approver string, states []st
 		if after == "" {
 			return all, pages, true
 		}
-		if seen[after] || len(answer.Pending) == 0 || len(pages) > 10 {
+		if seen[after] || len(pages) > 10 {
 			return all, pages, false
 		}
 		seen[after] = true
@@ -548,7 +548,7 @@ func pendingHidden(t *testing.T, stack *pendingStack, ids []string, e *pendingEv
 		all, pages, ok := pendingWalk(t, &checked, "alice@example.com", states, "100")
 		status, _, raw := pendingDirect(t, &checked, pendingQuery("alice@example.com", states, ""))
 		refused := pendingPagingRequired(status, raw)
-		visible = visible && ok && len(pages) == 3 && len(pages[0].Pending) == 100 && len(pages[1].Pending) == 100 && len(pages[2].Pending) == 51 &&
+		visible = visible && ok &&
 			pendingSame(all, ids, stack.exports["AGENT_SECRETS_URL"], true) &&
 			refused
 		answers = append(answers, map[string]any{"states": states, "pages": pages, "legacy_status": status, "paging_required": refused})

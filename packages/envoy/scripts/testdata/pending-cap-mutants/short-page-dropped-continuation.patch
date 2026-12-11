@@ -1,0 +1,15 @@
+# check: hidden
+# binary: broker
+# must fail: hidden-ids
+# must pass: hidden-preconditions
+--- a/packages/envoy/internal/cipher/requests/pending_page.go
++++ b/packages/envoy/internal/cipher/requests/pending_page.go
+@@ -356,7 +356,7 @@ func (m *Machine) pendingPage(ctx context.Context, approver string, states Pendi
+ 		at := slices.IndexFunc(candidates, func(c pendingCandidate) bool { return c.id == last })
+ 		return visible[:limit], encodePendingCursor(candidates[at].key(), login, states), nil
+ 	}
+-	if len(candidates) <= limit {
++	if len(visible) <= limit {
+ 		return visible, "", nil
+ 	}
+ 	return visible, encodePendingCursor(candidates[len(candidates)-1].key(), login, states), nil

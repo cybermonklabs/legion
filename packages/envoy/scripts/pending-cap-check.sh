@@ -7,7 +7,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 PARSER="$ROOT/scripts/e2e/lib/pending-cap-evidence.ts"
 PREDICATE="$ROOT/scripts/e2e/pending-relay-predicate.sh"
-HISTORY_SQL="$ROOT/packages/envoy/internal/cipher/store/storetest/bulk_history.sql"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/stack-entries.sh
@@ -17,7 +16,7 @@ usage() {
 	cat <<'EOF'
 usage: pending-cap-check.sh build --source-root DIR --out DIR
        pending-cap-check.sh capture|run|controls --binaries DIR --evidence DIR
-       pending-cap-check.sh proof-control --evidence DIR
+       pending-cap-check.sh proof-control [--binaries DIR] --evidence DIR
        pending-cap-check.sh registry-capture --image REF --evidence ABS_DIR
        pending-cap-check.sh readers --inventory-source FILE --required-commit SHA --evidence DIR
                             [--source-root DIR --registry-evidence ABS_DIR --from-captured DIR]
@@ -25,9 +24,9 @@ usage: pending-cap-check.sh build --source-root DIR --out DIR
                             [--source-root DIR --registry-evidence ABS_DIR --from-captured DIR]
 
 build/run/capture/controls belong outside an issue pod. Runtime modes require
-LEGION_TEST_PG_DSN (or BROKER_TEST_DATABASE_URL), a superuser on disposable PostgreSQL 18,
-and PENDING_CAP_PG_LOG, its readable stderr or jsonlog file. Only the stack's own broker
-database gets auto_explain settings. build writes flat dev-stack binaries and manifest.json.
+LEGION_TEST_PG_DSN (or BROKER_TEST_DATABASE_URL), a superuser on disposable PostgreSQL 18
+on a literal loopback address with explicit sslmode=disable.
+build writes flat dev-stack binaries, the explicitly compiled capture adapter and manifest.json.
 readers and production require DISPATCH_URL and PENDING_DEPLOY_REPO,
 PENDING_DEPLOY_PROGRAM, PENDING_PIN_PATH, PENDING_PIN_KEY, PENDING_BROKER_NAMESPACE,
 PENDING_BROKER_DEPLOYMENT, PENDING_BROKER_CONTAINER and PENDING_BROKER_SELECTOR.
@@ -87,6 +86,16 @@ property() { # <property> <assertion command...>; observations accumulate even a
 	jq -cn --arg property "$name" --arg status "$status" '{property:$property,status:$status}' >>"$EVIDENCE/properties.jsonl" || return 1
 	printf '%s: %s\n' "$status" "$name"
 }
+judged() { # <property> <adapter report>; malformed evidence is never a caught assertion
+	local name="$1" file="$2" status=UNKNOWN
+	if jq -e '.version==1 and (.judgments|type=="array" and length>0) and
+	  all(.judgments[];(.status=="PASS" or .status=="FAIL" or .status=="UNKNOWN") and (.reason|type=="string"))' "$file" >/dev/null 2>&1; then
+		status="$(jq -r 'if any(.judgments[];.status=="UNKNOWN") then "UNKNOWN" elif any(.judgments[];.status=="FAIL") then "FAIL" else "PASS" end' "$file")" || return 1
+	fi
+	jq -cn --arg property "$name" --arg status "$status" '{property:$property,status:$status}' >>"$EVIDENCE/properties.jsonl" || return 1
+	printf '%s: %s\n' "$status" "$name"
+	[[ "$status" != UNKNOWN ]]
+}
 control_verdict() { # <properties> <declaration>; an unfinished scenario never catches a mutant
 	jq -sn --slurpfile rows "$1" --argjson declaration "$2" '
 	 def status($p): [$rows[]|select(.property==$p)|.status] |
@@ -111,7 +120,7 @@ build_mode() (
 	mkdir -p "$OUT/mutants" || return 1
 	SOURCE_COMMIT="$(git -C "$SOURCE_ROOT" rev-parse HEAD)" || return 1
 	mutant_declarations >"$work/declarations.jsonl" || return 1
-	jq -se 'length==11 and ([.[].name]|unique|length)==11' "$work/declarations.jsonl" >/dev/null || return 1
+	jq -se 'length>0 and ([.[].name]|unique|length)==length' "$work/declarations.jsonl" >/dev/null || return 1
 	printf '[]\n' >"$work/binaries.json"
 	local entries=("${STACK_ENTRIES[@]}" requestseed=./internal/cipher/ciphertest/requestseed) packages=()
 	for entry in "${entries[@]}"; do
@@ -126,6 +135,13 @@ build_mode() (
 		record="$(binary_record "$OUT/$binary" '')" || return 1
 		jq --argjson record "$record" '.+[$record]' "$work/binaries.json" >"$work/next.json" && mv "$work/next.json" "$work/binaries.json" || return 1
 	done
+	(cd "$SOURCE_ROOT/packages/envoy" && CGO_ENABLED=0 GOWORK=off go test -c -trimpath -o "$OUT/pending-cap-driver" ./scripts/testdata/pending-cap-driver/) >"$OUT/adapter-build.txt" 2>&1 ||
+		{ build_failed adapter build "$OUT/adapter-build.txt"; return 1; }
+	record="$(binary_record "$OUT/pending-cap-driver" '')" || return 1
+	jq --argjson record "$record" '.+[$record]' "$work/binaries.json" >"$work/next.json" && mv "$work/next.json" "$work/binaries.json" || return 1
+	(cd "$SOURCE_ROOT" && sha256sum packages/envoy/scripts/testdata/pending-cap-driver/*.go \
+		packages/envoy/internal/cipher/ciphertest/pgrelay/*.go packages/envoy/internal/explaintest/envelope.go \
+		packages/envoy/internal/explaintest/batch.go) >"$OUT/capture-source.sha256" || return 1
 	printf '[]\n' >"$work/mutants.json"
 	for patch_file in "$SOURCE_ROOT/packages/envoy/scripts/testdata/pending-cap-mutants/"*.patch; do
 		name="${patch_file##*/}"; name="${name%.patch}"
@@ -149,29 +165,38 @@ build_mode() (
 	printf 'PENDING_CAP_BINARIES=%s\n' "$OUT"
 )
 
-# The wrapper adds the seed service and database-only tracing before any broker connection opens.
-# It execs the supplied, unmodified broker: identities below hash that executable, not this wrapper.
+# The wrapper delegates only process ownership and wire observation to the test
+# adapter. It always runs the supplied broker executable, including controls.
 make_broker_wrapper() {
 	{
 		printf '#!/usr/bin/env bash\nset -uo pipefail\n'
-		printf 'source %q\n' "$SCRIPT_DIR/lib/pg-url.sh"
 		cat <<'WRAPPER'
-url="${BROKER_DATABASE_URL//pool_max_conns=10/}"
-url="${url%&}"; url="${url%\?}"
-pg_url_run "$url" psql -X -q -v ON_ERROR_STOP=1 <<'SQL' || exit 1
-select format('alter database %I set session_preload_libraries = %L', current_database(), 'auto_explain') \gexec
-select format('alter database %I set auto_explain.log_min_duration = 0', current_database()) \gexec
-select format('alter database %I set auto_explain.log_analyze = on', current_database()) \gexec
-select format('alter database %I set auto_explain.log_buffers = on', current_database()) \gexec
-select format('alter database %I set auto_explain.log_format = %L', current_database(), 'json') \gexec
-select format('alter database %I set auto_explain.log_parameter_max_length = 0', current_database()) \gexec
-SQL
+export BROKER_DATABASE_URL="${BROKER_DATABASE_URL//pool_max_conns=10/}"
+BROKER_DATABASE_URL="${BROKER_DATABASE_URL%&}"; export BROKER_DATABASE_URL="${BROKER_DATABASE_URL%\?}"
 export BROKER_SERVICE_LOGINS="${BROKER_SERVICE_LOGINS:-} example-launcher=system:serviceaccount:example-system:example-launcher"
 export BROKER_SERVICES="${BROKER_SERVICES:-} example-launcher=system:serviceaccount:example:example-worker"
 WRAPPER
-		printf 'exec %q "$@"\n' "$1"
+		printf 'exec %q -test.run "^TestPendingCapService$" -test.timeout=0 -broker %q -socket %q -history %q -observer-url-file %q -start-unready=%q\n' \
+			"$BINARIES/pending-cap-driver" "$1" "$WORK/capture.sock" "$ROOT/packages/envoy/internal/cipher/store/storetest/bulk_history.sql" "$WORK/broker-observer-url" "${START_UNREADY:-false}"
 	} >"$WORK/broker-wrapper"
 	chmod 700 "$WORK/broker-wrapper"
+}
+# Route only Dispatch's own broker client through the transparent observer,
+# keeping the actual broker's own public URL, approve_url and pages untouched.
+make_dispatch_wrapper() {
+	{
+		printf '#!/usr/bin/env bash\nset -uo pipefail\n'
+		printf 'if [[ -n "${DISPATCH_AGENT_SECRETS_URL:-}" && -s %q ]]; then export DISPATCH_AGENT_SECRETS_URL="$(<%q)"; fi\n' "$WORK/broker-observer-url" "$WORK/broker-observer-url"
+		printf 'exec %q "$@"\n' "$1"
+	} >"$WORK/dispatch-wrapper"
+	chmod 700 "$WORK/dispatch-wrapper"
+}
+adapter() { curl --fail-with-body -sS --max-time "${CAPTURE_TIMEOUT:-180}" --unix-socket "$WORK/capture.sock" "http://localhost$1"; }
+offline_fixture() {
+	local kind="$1" boundary="${2:-0}"
+	curl --fail-with-body -sS --max-time 1800 --unix-socket "$WORK/capture.sock" --get http://localhost/fixture \
+		--data-urlencode "kind=$kind" --data-urlencode "boundary=$boundary" --data-urlencode "approver=$AGENT_SECRETS_APPROVER" >"$WORK/fixture-result.json" || return 1
+	jq -e '.status=="PASS"' "$WORK/fixture-result.json" >/dev/null
 }
 stack_stop() {
 	if [[ -n "${STACK_PID:-}" ]]; then kill -TERM "$STACK_PID" 2>/dev/null || true; wait "$STACK_PID" 2>/dev/null || true; STACK_PID=""; fi
@@ -207,7 +232,8 @@ boot_failed() { # <exited|readiness-timeout> <SECONDS at start>
 stack_start() {
 	local broker="$1" dispatch="$2" started="$SECONDS" key value line
 	make_broker_wrapper "$broker" || return 1
-	bash "$SCRIPT_DIR/dev-stack.sh" --binaries "$BINARIES" --broker-bin "$WORK/broker-wrapper" --dispatch-bin "$dispatch" >"$WORK/stack.txt" 2>&1 &
+	make_dispatch_wrapper "$dispatch" || return 1
+	bash "$SCRIPT_DIR/dev-stack.sh" --binaries "$BINARIES" --broker-bin "$WORK/broker-wrapper" --dispatch-bin "$WORK/dispatch-wrapper" >"$WORK/stack.txt" 2>&1 &
 	STACK_PID=$!
 	while ! grep -q '^dev-stack: ready\.$' "$WORK/stack.txt"; do
 		if ! kill -0 "$STACK_PID" 2>/dev/null; then boot_failed exited "$started"; return 1; fi
@@ -238,6 +264,9 @@ stack_start() {
 		binary_record "$value" '' >>"$EVIDENCE/processes.jsonl" || return 1
 	done
 	property stack-boot true
+	binary_record "$BINARIES/pending-cap-driver" '' >"$EVIDENCE/capture-adapter.json" || return 1
+	[[ ! -f "$BINARIES/capture-source.sha256" ]] || cp "$BINARIES/capture-source.sha256" "$EVIDENCE/capture-source.sha256" || return 1
+	adapter /boot >"$EVIDENCE/boot-capture.json" || return 1
 	curl -sS --max-time 10 -D "$WORK/dispatch-signin.headers" -o /dev/null --get "$DISPATCH_URL/auth/_dev/signin" --data-urlencode "login=$AGENT_SECRETS_APPROVER" || return 1
 	DISPATCH_COOKIE="$(header_cookie "$WORK/dispatch-signin.headers")"
 	[[ -n "$DISPATCH_COOKIE" ]] || return 1
@@ -271,7 +300,7 @@ select 1 / ((count(*)=1 and min(approver)<>'history@example.com')::integer) from
 update enrollments set lease_expires_at=now()+interval '1 day'
  where id=(select enrollment_id from hot_history_template);
 SQL
-	broker_sql --single-transaction -f "$HISTORY_SQL" >"$WORK/history-seed.txt" 2>&1 || return 1
+	offline_fixture history >"$WORK/history-seed.txt" 2>&1 || return 1
 	broker_sql -c 'analyze grants,requests,request_secrets,enrollments,credential_requests,credential_request_events,credential_request_dismissals' >/dev/null || return 1
 	history_corpus "$EVIDENCE/history-corpus-start.json"
 }
@@ -331,24 +360,9 @@ SQL
 	jq --arg who "$AGENT_SECRETS_APPROVER" --arg shape "$1" '[.[]|select(.approver==$who)|select(.state=="pending" or ($shape=="states" and .state=="expired"))] |
 		(sort_by(.at,.record_id)|reverse) | if $shape=="states" then ([.[]|select(.state=="pending")]+[.[]|select(.state=="expired")]) else . end | map(.record_id)' "$WORK/corpus.json" >"$2"
 }
-# Timestamp edits stay within the signature's 60s skew; the trigger is bypassed only in this transaction.
-tie_boundary() {
-	broker_sql -At -v boundary="$1" -v approver="$AGENT_SECRETS_APPROVER" <<'SQL'
-begin;
-set local session_replication_role = replica;
-create temporary table boundary_ties on commit drop as
- with ranked as (select id,created_at,row_number() over(order by created_at desc,id desc) n from credential_requests where approver=:'approver')
- select * from ranked where n between :boundary-2 and :boundary+2;
--- A slow seed must fail fixture setup, not silently skip the required ties.
-select 1 / ((count(*)=5 and max(created_at)-min(created_at)<interval '20 seconds')::integer) from boundary_ties;
-update credential_requests set created_at=(select min(created_at) from boundary_ties) where id in(select id from boundary_ties);
-select 1 / ((count(*)=5 and count(distinct cr.created_at)=1)::integer)
- from credential_requests cr join boundary_ties t on t.id=cr.id;
-with ranked as (select created_at,row_number() over(order by created_at desc,id desc) n from credential_requests where approver=:'approver')
- select 1 / ((count(*)=5 and count(distinct created_at)=1)::integer) from ranked where n between :boundary-2 and :boundary+2;
-commit;
-SQL
-}
+# Immutable timestamp edits are performed only after the adapter has stopped and
+# waited for its exact broker child, then derived and reconciled before restart.
+tie_boundary() { offline_fixture ties "$1"; }
 redact_body() {
 	jq 'if .==null then null else
 	 {pending:(if has("pending") then [.pending[]|{record_id}] else null end),items:(if has("items") then [.items[]|{record_id}] else null end),code,total,limit,offset} |
@@ -357,8 +371,9 @@ redact_body() {
 		jq --slurpfile raw "$1" '.+{next_after:($raw[0].next_after|if type!="string" then . elif .=="" then "" else "<continuation>" end)}' "$2" >"$WORK/redact.json" && mv "$WORK/redact.json" "$2" || return 1
 	fi
 }
-# A sentinel on a traced connection is acknowledged only after its auto_explain entry is written.
-trace_begin() { TRACE_OFFSET="$(stat -c %s "$PENDING_CAP_PG_LOG")"; }
+# The nonce travels through the same relay as the actual process. Replay ends
+# synchronously before another call or fixture mutation is allowed.
+trace_begin() { adapter /begin >"$WORK/capture-begin.json" && jq -e '.status=="PASS"' "$WORK/capture-begin.json" >/dev/null; }
 wait_window() {
 	local file="$1" offset="$2" dest="$3" pattern="$4" deadline=$((SECONDS+10))
 	while :; do
@@ -368,23 +383,11 @@ wait_window() {
 		sleep 0.05
 	done
 }
-call_statements() {
-	jq -se --arg mode "${2:-call}" '
-	  map(select(.harness_marker|not)) |
-	  length>0 and any(.[];.list) and
-	  all(.[];.shared_blocks<50 and (.counts|not)) and
-	  all(.[]|select(.list);.bounded and .rows<=101) and
-	  (if $mode=="split" then length>=2 and (map(.shared_blocks)|add)>=50
-	   elif $mode=="statements" then true
-	   else (map(.shared_blocks)|add)<50 end)' "$1"
-}
 trace_end() {
-	local name="$1" marker="pending_cap_end_${BASHPID}_${RANDOM}"
-	broker_sql -Atc "select '$marker'" >/dev/null || return 1
-	wait_window "$PENDING_CAP_PG_LOG" "$TRACE_OFFSET" "$WORK/pg-window.txt" "$marker" || return 1
-	bun "$PARSER" plans "$WORK/pg-window.txt" >"$EVIDENCE/$name-statements.jsonl" || return 1
-	jq -s 'map(select(.harness_marker|not))|{statements:length,list_statements:map(select(.list))|length,shared_blocks:(map(.shared_blocks)|add//0)}' \
-		"$EVIDENCE/$name-statements.jsonl" >"$EVIDENCE/$name-call.json" || return 1
+	local name="$1" pages="${2:-1}" probe="${3:-false}" body="${4:-$WORK/page.json}" compare_v1="${5:-false}" retry_after="${6:-}"
+	curl --fail-with-body -sS --max-time 180 --unix-socket "$WORK/capture.sock" \
+		--data-binary "@$body" \
+		"http://localhost/end?pages=$pages&probe=$probe&status=$HTTP&compare_v1=$compare_v1&retry_after=$retry_after" >"$EVIDENCE/$name-call.json" || return 1
 }
 broker_get() {
 	local dest="$1" shape="$2" limit="$3" after="$4"; shift 4
@@ -392,7 +395,7 @@ broker_get() {
 	[[ "$shape" != states ]] || query+=(--data-urlencode state=pending --data-urlencode state=expired)
 	[[ -z "$limit" ]] || query+=(--data-urlencode "limit=$limit")
 	[[ -z "$after" ]] || query+=(--data-urlencode "after=$after")
-	HTTP="$(curl -sS --max-time 15 -o "$dest" -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")") --get "$AGENT_SECRETS_URL/v1/pending" "${query[@]}")" || return 1
+	HTTP="$(curl -sS --max-time 15 -D "$WORK/broker.headers" -o "$dest" -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")") --get "$AGENT_SECRETS_URL/v1/pending" "${query[@]}")" || return 1
 	[[ "$HTTP" != 000 ]]
 }
 verify_signed_fixture() {
@@ -412,7 +415,7 @@ verify_signed_fixture() {
 		'$got[0]==$want[0] and ($got[0]|length)==($got[0]|unique|length)'
 }
 traverse() {
-	local shape="$1" limit="$2" prefix="$3" want="$4" separating="${5:-false}" after="" pages=0 valid=true
+	local shape="$1" limit="$2" prefix="$3" want="$4" after="" pages=0 valid=true
 	printf '[]\n' >"$WORK/ids.json"
 	while :; do
 		pages=$((pages+1)); ((pages<=30)) || return 1
@@ -420,15 +423,9 @@ traverse() {
 		broker_get "$WORK/page.json" "$shape" "$limit" "$after" || return 1
 		trace_end "$prefix-page-$pages" || return 1
 		redact_body "$WORK/page.json" "$EVIDENCE/$prefix-page-$pages.json" || return 1
+		judged explicit-statements "$EVIDENCE/$prefix-page-$pages-call.json" || return 1
 		if [[ "$HTTP" != 200 ]] || ! jq -e '(.pending|type=="array" and length<=100) and (.next_after|type=="string")' "$WORK/page.json" >/dev/null; then valid=false; break; fi
 		jq --slurpfile page "$WORK/page.json" '.+[$page[0].pending[].record_id]' "$WORK/ids.json" >"$WORK/next.json" && mv "$WORK/next.json" "$WORK/ids.json" || return 1
-		property explicit-statements call_statements "$EVIDENCE/$prefix-page-$pages-statements.jsonl"
-		if [[ "$separating" == true ]]; then
-			property split-statement-bounds call_statements "$EVIDENCE/$prefix-page-$pages-statements.jsonl" statements
-			if [[ "$pages" == 1 ]]; then
-				property split-separating-preconditions call_statements "$EVIDENCE/$prefix-page-$pages-statements.jsonl" split
-			fi
-		fi
 		after="$(jq -r .next_after "$WORK/page.json")"
 		[[ -n "$after" ]] || break
 	done
@@ -439,10 +436,10 @@ traverse() {
 }
 unmarked() {
 	local shape="$1" prefix="$2" want="$3" count
-	count="$(jq length "$want")" || return 1
+	count="${4:-$(jq length "$want")}" || return 1
 	trace_begin || return 1
 	broker_get "$WORK/unmarked.json" "$shape" '' '' || return 1
-	trace_end "$prefix-unmarked" || return 1
+	trace_end "$prefix-unmarked" 1 true "$WORK/unmarked.json" || return 1
 	redact_body "$WORK/unmarked.json" "$EVIDENCE/$prefix-unmarked.json" || return 1
 	if ((count<=100)); then
 		property unmarked-bound test "$HTTP" = 200
@@ -452,7 +449,7 @@ unmarked() {
 		property unmarked-bound test "$HTTP" = 409
 		property unmarked-bound jq -e '.code=="PENDING_PAGING_REQUIRED" and (has("pending")|not)' "$WORK/unmarked.json"
 	fi
-	property unmarked-statements call_statements "$EVIDENCE/$prefix-unmarked-statements.jsonl"
+	judged unmarked-statements "$EVIDENCE/$prefix-unmarked-call.json"
 }
 predicate_judged() {
 	# A violation is an assertion failure. Unreadable evidence and refused-only
@@ -462,7 +459,10 @@ predicate_judged() {
 relay_call() {
 	local route="$1" name="$2" offset
 	offset="$(stat -c %s "$DISPATCH_LOG")" || return 1
+	trace_begin || return 1
 	HTTP="$(curl -sS --max-time 20 -o "$WORK/relay.json" -w '%{http_code}' -H "Cookie: $DISPATCH_COOKIE" "$DISPATCH_URL$route")" || return 1
+	trace_end "$name" "$TRAVERSAL_PAGES" false "$WORK/relay.json" || return 1
+	judged relay-statements "$EVIDENCE/$name-call.json" || return 1
 	redact_body "$WORK/relay.json" "$EVIDENCE/$name-response.json" || return 1
 	wait_window "$DISPATCH_LOG" "$offset" "$WORK/relay-lines.txt" \
 		"msg=\"dispatch: request\" method=GET route=${route%%\?*}([[:space:]]|$)" || return 1
@@ -523,19 +523,146 @@ script_readers() (
 		property documented-reader jq -se --slurpfile want "$want" '[.[].record_id]==$want[0]' "$WORK/guide.jsonl"
 	done
 )
+hidden_scenario() {
+	local want="$1" shape name
+	curl --fail-with-body -sS --max-time 180 --unix-socket "$WORK/capture.sock" --get http://localhost/hidden \
+		--data-urlencode action=enable --data-urlencode "approver=$AGENT_SECRETS_APPROVER" >"$EVIDENCE/hidden-fixture.json" || return 1
+	jq -e '.status=="PASS" and (.hidden_ids|length)==151' "$EVIDENCE/hidden-fixture.json" >/dev/null || return 1
+	for shape in none states; do
+		name="hidden-$shape"
+		# At this boundary only 100 candidates are visible, but 151 newer actual
+		# private-project candidates precede them in the membership selection.
+		unmarked "$shape" "$name" "$want" 251 || return 1
+		traverse "$shape" 100 "$name" "$want" || return 1
+		property hidden-ids jq -ne --slurpfile got "$EVIDENCE/$name-ids.json" --slurpfile want "$want" '$got[0]==$want[0]'
+		property hidden-preconditions jq -e '.charges|length>0 and all(.[];.C==101)' "$EVIDENCE/$name-page-1-call.json"
+		property hidden-preconditions jq -e '.pending|length==0' "$EVIDENCE/$name-page-1.json"
+		property hidden-continuation jq -e '.next_after=="<continuation>"' "$EVIDENCE/$name-page-1.json"
+		if [[ "$shape" == states ]]; then relays "$want" hidden || return 1; fi
+	done
+	adapter '/hidden?action=read' >"$EVIDENCE/hidden-provider.json" || return 1
+	property hidden-preconditions jq -e '.project_calls>0' "$EVIDENCE/hidden-provider.json"
+	adapter '/hidden?action=clear' >"$WORK/hidden-clear.json" || return 1
+	jq -e '.status=="PASS"' "$WORK/hidden-clear.json" >/dev/null
+}
+header_retry_after() {
+	jq -Rsr 'split("\n")|map(select(test("^retry-after:";"i"))|sub("^[^:]+: *";"")|gsub("\r";""))|if length==1 then .[0] else "" end' "$1"
+}
+generation_fault_call() { # each real HTTP call must add exactly one WARN and one metric
+	local kind="$1" shape="$2" name="$3" offset before property_name=generation-refusal probe=false compare_v1=false retry_after=""
+	adapter /state >"$WORK/state-before.json" || return 1
+	jq -e '.status=="PASS"' "$WORK/state-before.json" >/dev/null || return 1
+	before="$(jq -r .generation_unready "$WORK/state-before.json")"
+	offset="$(stat -c %s "$DEV_STACK_DIR/logs/broker.log")" || return 1
+	trace_begin || return 1
+	case "$kind" in
+		explicit) broker_get "$WORK/fault.json" "$shape" 100 '' || return 1 ;;
+		unmarked) probe=true; broker_get "$WORK/fault.json" "$shape" '' '' || return 1 ;;
+		v1|v2)
+			property_name="generation-$kind-refusal"
+			local route="/api/$kind/credential-requests"
+			[[ "$kind" != v1 ]] || { route+='?approver=me'; compare_v1=true; }
+			HTTP="$(curl -sS --max-time 20 -D "$WORK/broker.headers" -o "$WORK/fault.json" -w '%{http_code}' -H "Cookie: $DISPATCH_COOKIE" "$DISPATCH_URL$route")" || return 1 ;;
+	esac
+	retry_after="$(header_retry_after "$WORK/broker.headers")"
+	trace_end "$name" 1 "$probe" "$WORK/fault.json" "$compare_v1" "$retry_after" || return 1
+	# Missing selector activity in a genuine startup-cache control is a valid
+	# structural FAIL. It must not stop the scenario before post-commit G3.
+	judged generation-fault-statements "$EVIDENCE/$name-call.json" || return 1
+	if [[ "$compare_v1" == true ]]; then
+		jq '{version:1,judgments:[.judgments[]|select(.property=="v1-same-call-bytes")]}' "$EVIDENCE/$name-call.json" >"$EVIDENCE/$name-v1-bytes.json" || return 1
+		judged generation-v1-refusal "$EVIDENCE/$name-v1-bytes.json" || return 1
+	fi
+	redact_body "$WORK/fault.json" "$EVIDENCE/$name-response.json" || return 1
+	property "$property_name" test "$HTTP" = 503
+	property "$property_name" jq -e '.code=="PENDING_GENERATION_NOT_READY" and (has("pending")|not) and (has("items")|not)' "$WORK/fault.json"
+	property "$property_name" jq -Rse 'test("(?im)^retry-after: 60\\r?$")' "$WORK/broker.headers"
+	adapter /state >"$WORK/state-after.json" || return 1
+	property generation-telemetry jq -e --argjson before "$before" '.status=="PASS" and .generation_unready==$before+1' "$WORK/state-after.json"
+	dd if="$DEV_STACK_DIR/logs/broker.log" bs=64K iflag=skip_bytes skip="$offset" status=none >"$WORK/generation-log.txt" || return 1
+	jq -Rn '[inputs | fromjson? | select(.message=="broker: pending membership generation is not ready; refusing the pending list")] |
+	 {warnings:length,correct:all(.[];.severity=="WARNING" and .generation==1)}' <"$WORK/generation-log.txt" >"$EVIDENCE/$name-telemetry.json" || return 1
+	property generation-telemetry jq -e '.warnings==1 and .correct' "$EVIDENCE/$name-telemetry.json"
+}
+generation_activation() {
+	local startup="$1"
+	if [[ "$startup" == true ]]; then
+		adapter /boot >"$EVIDENCE/g3-boot.json" || return 1
+		property generation-start-state jq -e '.started_unready and .own_generation==1 and (.constructor_reads|length)>0 and
+		 (.constructor_ready_values|length)>0 and all(.constructor_ready_values[];.==false)' "$EVIDENCE/g3-boot.json"
+	fi
+	adapter /state >"$EVIDENCE/g3-before-state.json" || return 1
+	generation_fault_call explicit states g3-precommit || return 1
+	property generation-precommit-refusal test "$HTTP" = 503
+	property generation-precommit-refusal jq -e '.code=="PENDING_GENERATION_NOT_READY"' "$WORK/fault.json"
+	broker_sql -c "insert into pending_membership_generations(generation,ready) values(1,true) on conflict(generation) do update set ready=true" >/dev/null || return 1
+	trace_begin || return 1
+	broker_get "$WORK/page.json" states 100 '' || return 1
+	trace_end g3-postcommit || return 1
+	judged generation-activation "$EVIDENCE/g3-postcommit-call.json" || return 1
+	property generation-activation test "$HTTP" = 200
+	property generation-activation jq -e --slurpfile want "$WORK/generation-expected.json" '[.pending[]?.record_id]==$want[0][:100] and (.next_after|type=="string")' "$WORK/page.json"
+	adapter /state >"$EVIDENCE/g3-after-state.json" || return 1
+	property generation-activation jq -ne --slurpfile before "$EVIDENCE/g3-before-state.json" --slurpfile after "$EVIDENCE/g3-after-state.json" '$before[0].pid==$after[0].pid'
+}
+generation_scenario() {
+	local startup="$1" shape
+	expected states "$WORK/generation-expected.json" || return 1
+	if [[ "$startup" != true ]]; then
+		broker_sql <<'SQL' >/dev/null || return 1
+create or replace function pending_membership_version() returns bigint language sql immutable as 'select 2::bigint';
+insert into pending_membership_generations(generation,ready) values(2,false);
+create table pending_memberships_generation_2(like pending_memberships);
+SQL
+		for shape in none states; do
+			expected "$shape" "$WORK/g1-expected.json" || return 1
+			traverse "$shape" 100 "g1-$shape" "$WORK/g1-expected.json" || return 1
+			property generation-own-build jq -ne --slurpfile got "$EVIDENCE/g1-$shape-ids.json" --slurpfile want "$WORK/g1-expected.json" '$got[0]==$want[0]'
+			unmarked "$shape" "g1-$shape" "$WORK/g1-expected.json" || return 1
+		done
+		for shape in v1 v2; do
+			local route="/api/v1/credential-requests?approver=me"
+			[[ "$shape" != v2 ]] || route='/api/v2/credential-requests?limit=100&offset=0'
+			trace_begin || return 1
+			HTTP="$(curl -sS --max-time 20 -o "$WORK/relay.json" -w '%{http_code}' -H "Cookie: $DISPATCH_COOKIE" "$DISPATCH_URL$route")" || return 1
+			trace_end "g1-$shape" 3 false "$WORK/relay.json" || return 1
+			judged generation-own-build "$EVIDENCE/g1-$shape-call.json" || return 1
+			property generation-own-build test "$HTTP" = 200
+			if [[ "$shape" == v1 ]]; then
+				property generation-own-build jq -e --slurpfile want "$WORK/generation-expected.json" '[.pending[]?.record_id]==$want[0]' "$WORK/relay.json"
+			else
+				property generation-own-build jq -e --slurpfile want "$WORK/generation-expected.json" '.total==($want[0]|length) and .limit==100 and .offset==0 and [.items[]?.record_id]==$want[0][:100]' "$WORK/relay.json"
+			fi
+		done
+		# Keep the later marker and relation, but restore the fixture writer's
+		# generation function before any future request mutation.
+		broker_sql -c "create or replace function pending_membership_version() returns bigint language sql immutable as 'select 1::bigint'" >/dev/null || return 1
+		broker_sql -c 'delete from pending_membership_generations where generation=1' >/dev/null || return 1
+		for shape in none states; do
+			generation_fault_call explicit "$shape" "g2-$shape-explicit" || return 1
+			generation_fault_call unmarked "$shape" "g2-$shape-unmarked" || return 1
+		done
+		generation_fault_call v1 states g2-v1 || return 1
+		generation_fault_call v2 states g2-v2 || return 1
+	fi
+	generation_activation "$startup"
+}
 scenario() (
 	local check="$1" broker="$2" dispatch="$3" count current=0 shape stage prefix deadline
 	local with_history="${4:-true}"
 	WORK="$(mktemp -d "${TMPDIR:-/tmp}/pending-cap-run.XXXXXX")" || return 1
 	STACK_PID=""; trap 'stack_stop; rm -rf "$WORK"' EXIT
 	begin_run || return 1
+	local START_UNREADY=false
+	[[ "$check" != generation-startup ]] || START_UNREADY=true
 	stack_start "$broker" "$dispatch" || return 3
 	seed 2 other || return 3
-	broker_sql -c "begin;set local session_replication_role=replica;update credential_requests set approver='other@example.com';commit" >/dev/null || return 3
+	offline_fixture other || return 3
 	local sizes=(251)
 	[[ "$check" != all && "$check" != capture ]] || sizes=(0 1 99 100 101 251)
 	if [[ "$with_history" == true ]]; then seed_history || return 3; fi
 	[[ "$check" != unmarked-bound ]] || sizes=(100 101)
+	[[ "$check" != hidden ]] || sizes=(100)
 	for count in "${sizes[@]}"; do
 		if ((count>current)); then seed "$((count-current))" "$count" || return 3; fi
 		current="$count"; stage="rows-$count"
@@ -544,13 +671,13 @@ scenario() (
 		property corpus-seeded true
 		if ((count==99 || count==251)); then tie_boundary 50 >/dev/null || return 3; fi
 		if ((count==251)); then tie_boundary 100 >/dev/null && tie_boundary 200 >/dev/null || return 3; fi
-		if ((count==99 || count==251)); then verify_signed_fixture >/dev/null || return 3; fi
+		if [[ "$check" != generation && "$check" != generation-startup ]] && ((count==99 || count==251)); then verify_signed_fixture >/dev/null || return 3; fi
 		for shape in none states; do
 			expected "$shape" "$EVIDENCE/$stage-$shape-expected.json" || return 3
 			prefix="$stage-$shape"
 			case "$check" in all|capture|unmarked-bound|unmarked-statements) unmarked "$shape" "$prefix" "$EVIDENCE/$prefix-expected.json" || return 3 ;; esac
-			case "$check" in explicit-call-total)
-				traverse "$shape" 100 "$prefix-limit-100" "$EVIDENCE/$prefix-expected.json" true || return 3 ;;
+			case "$check" in explicit-structure)
+				traverse "$shape" 100 "$prefix-limit-100" "$EVIDENCE/$prefix-expected.json" || return 3 ;;
 			esac
 			case "$check" in all|capture|explicit-limit|relays)
 				traverse "$shape" 100 "$prefix-limit-100" "$EVIDENCE/$prefix-expected.json" || return 3
@@ -558,11 +685,18 @@ scenario() (
 				traverse "$shape" 1000 "$prefix-limit-1000" "$EVIDENCE/$prefix-expected.json" || return 3 ;;
 			esac
 		done
+		if ((count==100)); then
+			case "$check" in all|capture|hidden) hidden_scenario "$EVIDENCE/$stage-states-expected.json" || return 3 ;; esac
+		fi
 		if ((count==251)); then
 			case "$check" in all|capture|approval) approval_page "$(jq -r '.[0]' "$EVIDENCE/$stage-none-expected.json")" || return 3 ;; esac
 			case "$check" in all|capture) script_readers "$EVIDENCE/$stage-none-expected.json" || return 3 ;; esac
 		fi
 	done
+	case "$check" in
+		all|capture|generation) generation_scenario false || return 3 ;;
+		generation-startup) generation_scenario true || return 3 ;;
+	esac
 	if [[ "$check" == all || "$check" == capture ]]; then
 		# Let the real sweeper end these requests; the states traversal must keep undismissed expired rows.
 		broker_sql -v approver="$AGENT_SECRETS_APPROVER" <<'SQL' >/dev/null || return 3
@@ -585,12 +719,12 @@ SQL
 	fi
 	if [[ "$with_history" == true ]]; then history_corpus "$EVIDENCE/history-corpus-end.json" || return 3; fi
 	property scenario-complete true
+	if jq -se 'any(.[];.status=="UNKNOWN")' "$EVIDENCE/properties.jsonl" >/dev/null; then return 3; fi
 	jq -se 'all(.[];.status=="PASS")' "$EVIDENCE/properties.jsonl" >/dev/null
 )
 runtime_inputs() {
 	need psql && need curl && need sha256sum && need bun || return 2
-	required_env PENDING_CAP_PG_LOG || return 2
-	[[ -r "$PENDING_CAP_PG_LOG" && -s "$BINARIES/manifest.json" ]] || { echo 'pending-cap-check: unread log or missing build manifest' >&2; return 2; }
+	[[ -x "$BINARIES/pending-cap-driver" && -s "$BINARIES/manifest.json" ]] || { echo 'pending-cap-check: missing capture adapter or build manifest' >&2; return 2; }
 	ADMIN_URL="${LEGION_TEST_PG_DSN:-${BROKER_TEST_DATABASE_URL:-}}"
 	[[ "$ADMIN_URL" =~ ^postgres(ql)?:// ]] || { echo 'pending-cap-check: needs LEGION_TEST_PG_DSN or BROKER_TEST_DATABASE_URL' >&2; return 2; }
 	export LEGION_TEST_PG_DSN="$ADMIN_URL"
@@ -635,14 +769,25 @@ positive_controls() (
 	done
 	jq -se 'all(.[];.status=="PASS")' "$EVIDENCE/properties.jsonl" >/dev/null
 )
+budget_controls() (
+	[[ -x "$BINARIES/pending-cap-driver" ]] || { echo 'pending-cap-check: missing capture adapter for fixed-C budget controls' >&2; return 3; }
+	local code=0
+	"$BINARIES/pending-cap-driver" -test.run '^TestPendingCapService$' -test.timeout=150s \
+		-budget-controls -budget-output "$EVIDENCE/budget-controls.json" >"$EVIDENCE/budget-controls-test.txt" 2>&1 || code=$?
+	if [[ "$code" != 0 ]] || ! jq -e 'type=="array" and length==6 and all(.[];(.status=="PASS" or .status=="FAIL" or .status=="UNKNOWN"))' "$EVIDENCE/budget-controls.json" >/dev/null 2>&1; then
+		return 3
+	fi
+	jq '{version:1,judgments:.}' "$EVIDENCE/budget-controls.json" >"$EVIDENCE/budget-report.json" || return 1
+	jq -e 'all(.judgments[];.status=="PASS")' "$EVIDENCE/budget-report.json" >/dev/null
+)
 controls_mode() (
 	runtime_inputs || return $?
 	local base="$EVIDENCE" control name declaration broker dispatch verdict status=0 code with_history
 	mutant_declarations >"$EVIDENCE/expected-mutants.jsonl" || return 1
 	jq -e --slurpfile expected "$EVIDENCE/expected-mutants.jsonl" '
-	 ($expected|length)==11 and
+	 ($expected|length)>0 and
 	 ([.mutants[]|{name,check,binary,must_fail,must_pass,preconditions}]|sort_by(.name))==($expected|sort_by(.name))' "$BINARIES/manifest.json" >/dev/null ||
-		{ echo 'pending-cap-check: mutant manifest does not match all eleven patch declarations' >&2; return 1; }
+		{ echo 'pending-cap-check: mutant manifest does not match every patch declaration' >&2; return 1; }
 	while IFS= read -r control; do
 		name="$(jq -er .name <<<"$control")" || return 1
 		[[ "$name" =~ ^[a-z0-9-]+$ ]] || return 1
@@ -663,6 +808,9 @@ controls_mode() (
 	done < <(jq -c '.mutants[]' "$BINARIES/manifest.json")
 	EVIDENCE="$base/positive"; mkdir -p "$EVIDENCE" || return 1
 	code=0; positive_controls || code=$?
+	if [[ "$code" == 1 ]]; then status=1; elif [[ "$code" != 0 && "$status" != 1 ]]; then status=3; fi
+	EVIDENCE="$base/budget"; mkdir -p "$EVIDENCE" || return 1
+	code=0; budget_controls || code=$?
 	if [[ "$code" == 1 ]]; then status=1; elif [[ "$code" != 0 && "$status" != 1 ]]; then status=3; fi
 	return "$status"
 )
@@ -686,7 +834,7 @@ capture_mode() (
 	property brokerless-null jq -e '.==null' "$WORK/brokerless.json"
 	jq -se 'all(.[];.status=="PASS")' "$EVIDENCE/properties.jsonl" >/dev/null
 )
-proof_control_mode() (
+predicate_proof_controls() (
 	local fixtures="$ROOT/scripts/e2e/lib/testdata/pending-relay-predicate" file expected_exit exit_code failed=0 name verdict cases input directory expected_rows expected_pages
 	: >"$EVIDENCE/proof-control.jsonl"
 	for file in "$fixtures"/*.txt "$fixtures"/*.jsonl "$fixtures"/*.json; do
@@ -721,6 +869,16 @@ proof_control_mode() (
 	done < <(find "$EVIDENCE" -name replay-cases.jsonl -type f)
 	cat "$EVIDENCE/proof-control.jsonl"
 	return "$failed"
+)
+proof_control_mode() (
+	local code=0 budget_code=0
+	predicate_proof_controls || code=$?
+	if [[ -n "$BINARIES" ]]; then
+		budget_controls || budget_code=$?
+	fi
+	if [[ "$code" == 1 || "$budget_code" == 1 ]]; then return 1; fi
+	if [[ "$code" != 0 ]]; then return "$code"; fi
+	return "$budget_code"
 )
 
 observe_read() {

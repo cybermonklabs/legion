@@ -274,6 +274,13 @@ var pendingReaderContracts = []callerRow{
 		why:   "test-only process driver and deployment reader: traverses the disposable broker and complete Dispatch relays, reads the existing inventory, and judges recorded serving identities rather than supplying a separately deployed list client",
 	},
 	{
+		files: []string{
+			"packages/envoy/scripts/testdata/pending-cap-driver/evidence_test.go",
+			"packages/envoy/scripts/testdata/pending-cap-driver/service_test.go",
+		},
+		why: "test-only process-proof adapter: observes the supplied broker's actual HTTP responses and opt-in PostgreSQL capture, then replays captured statements for accounting; provides no independent deployed pending-list reader",
+	},
+	{
 		files: []string{"docs/site/src/content/docs/dispatch/running-dispatch.md"},
 		why:   "operator documentation: applies the shared request-line predicate locally and in production, with no pending-list curl procedure",
 	},
@@ -469,11 +476,9 @@ var pendingMembershipWriterContracts = []callerRow{
 	},
 	{
 		files: []string{
-			"packages/envoy/scripts/pending-cap-check.sh::SQL::update credential_requests #1",
-			"packages/envoy/scripts/pending-cap-check.sh::SQL::update credential_requests #2",
 			"packages/envoy/scripts/pending-cap-check.sh::SQL::update requests #1",
 		},
-		why: "test-only cap-driver fixture SQL: the first credential update ties created_at and the second moves seed records to another approver, both with triggers bypassed in local transactions; the request update only advances fixture deadlines so the real sweeper performs expiry",
+		why: "test-only cap-driver deadline fixture: advances pending_expires_at so the real sweeper performs expiry; immutable credential timestamp and approver edits run offline in the adapter's BulkFixture",
 	},
 	{
 		files: []string{"packages/envoy/internal/cipher/enroll/enrolltest/enrolltest.go::InsertLiveGrant::insert requests #1"},

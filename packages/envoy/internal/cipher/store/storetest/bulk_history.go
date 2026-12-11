@@ -15,7 +15,9 @@ var bulkHistorySQL string
 // requests over 10,000 enrollments, including the store's existing enrollment. One record in ten
 // belongs to the store's measured approver; the remaining distribution is documented in the SQL.
 // Call it inside BulkFixture's load, which derives the history's membership set-wise and
-// migrates it ready. The real-process pending-cap harness runs that same file through psql.
+// migrates it ready. The real-process pending-cap harness runs the same file through
+// its adapter inside BulkFixture, using its own explicit template: that stack does
+// not meet SeedBulkHistory's one-enrollment/one-approver precondition.
 //
 // The store must hold exactly one enrollment and credential requests of exactly one approver;
 // it answers an error before writing otherwise. The helper keeps its template and history scratch

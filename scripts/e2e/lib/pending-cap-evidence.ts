@@ -83,77 +83,6 @@ function inventory(path: string): void {
   if (!seen.size) throw new Error("empty inventory");
 }
 
-function plans(path: string): void {
-  const text = read(path);
-  const documents: unknown[] = [];
-  let pending = "";
-  const accept = (message: string): void => {
-    const at = message.indexOf("plan:");
-    if (at < 0 || !/duration:/.test(message)) return;
-    const json = message.slice(at + 5).trim();
-    if (json) {
-      try {
-        documents.push(JSON.parse(json));
-        return;
-      } catch {
-        pending = json;
-      }
-    } else pending = " ";
-  };
-  for (const line of text.split("\n")) {
-    if (pending) {
-      if (
-        line.startsWith("\t") ||
-        line.trimStart().startsWith("{") ||
-        line.trimStart().startsWith("}")
-      ) {
-        pending += `\n${line.replace(/^\t/, "")}`;
-        try {
-          documents.push(JSON.parse(pending));
-          pending = "";
-        } catch {
-          /* More plan lines follow. */
-        }
-        continue;
-      }
-      throw new Error("truncated auto_explain plan");
-    }
-    if (line.startsWith("{")) {
-      const entry = JSON.parse(line) as { message?: string };
-      if (typeof entry.message === "string") accept(entry.message);
-    } else accept(line);
-  }
-  if (pending.trim()) throw new Error("truncated auto_explain plan");
-  for (const document of documents) {
-    const d = object(document);
-    const query = d["Query Text"];
-    if (typeof query !== "string") throw new Error("auto_explain query missing");
-    const top = object(d.Plan);
-    const rows = top["Actual Rows"];
-    const hits = top["Shared Hit Blocks"];
-    const reads = top["Shared Read Blocks"];
-    if (
-      typeof rows !== "number" ||
-      typeof hits !== "number" ||
-      typeof reads !== "number" ||
-      ![rows, hits, reads].every(Number.isFinite)
-    )
-      throw new Error("auto_explain buffers or rows missing");
-    const list =
-      /\b(?:from|join)\s+credential_requests\b/i.test(query) &&
-      (/\bcr\.approver\b/.test(query) || /\bcount\s*\(/i.test(query));
-    emit({
-      query,
-      plan: top,
-      rows,
-      shared_blocks: hits + reads,
-      list,
-      harness_marker: /^select 'pending_cap_end_\d+_\d+'$/i.test(query.trim()),
-      bounded: /\blimit\s+(?:\$\d+|\d+)\s*$/i.test(query),
-      counts: /\bcount\s*\(/i.test(query),
-    });
-  }
-}
 
 function approval(path: string, current: string, redacted?: string): void {
   const html = read(path);
@@ -337,9 +266,6 @@ try {
   switch (mode) {
     case "inventory":
       inventory(required(0));
-      break;
-    case "plans":
-      plans(required(0));
       break;
     case "approval":
       approval(required(0), required(1), args[2]);

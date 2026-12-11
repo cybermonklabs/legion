@@ -1,0 +1,15 @@
+# check: generation
+# binary: dispatch
+# must fail: generation-v2-refusal
+# must pass: generation-v1-refusal
+--- a/packages/envoy/internal/dispatch/api/v2_credentials.go
++++ b/packages/envoy/internal/dispatch/api/v2_credentials.go
+@@ -196,7 +196,7 @@ var (
+ 		Routes: []string{"GET /v1/pending"},
+ 		Refusals: []apicode.Refusal{
+ 			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerInternalRefusal, brokerRequestEndedRefusal,
+-			brokerStateInputRefusal, brokerPageInvalidRefusal, brokerPendingPagingRequiredRefusal, brokerPendingGenerationNotReadyRefusal,
++			brokerStateInputRefusal, brokerPageInvalidRefusal, brokerPendingPagingRequiredRefusal,
+ 		},
+ 	}
+ 	// brokerDecisionCall is Client.Approve and Client.Deny, whose routes answer alike.

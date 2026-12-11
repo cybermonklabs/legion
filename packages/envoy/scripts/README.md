@@ -104,27 +104,26 @@ Registry capture needs the Docker CLI with buildx, externally when unavailable l
 
 ```bash
 bash packages/envoy/scripts/pending-cap-check.sh build --source-root "$PWD" --out "$TMPDIR/pending-cap-bin"
-PENDING_CAP_PG_LOG="$POSTGRES_LOG" bash packages/envoy/scripts/pending-cap-check.sh capture \
+bash packages/envoy/scripts/pending-cap-check.sh capture \
   --binaries "$TMPDIR/pending-cap-bin" --evidence "$TMPDIR/pending-cap-capture"
-PENDING_CAP_PG_LOG="$POSTGRES_LOG" bash packages/envoy/scripts/pending-cap-check.sh run \
+bash packages/envoy/scripts/pending-cap-check.sh run \
   --binaries "$TMPDIR/pending-cap-bin" --evidence "$TMPDIR/pending-cap-evidence"
-PENDING_CAP_PG_LOG="$POSTGRES_LOG" bash packages/envoy/scripts/pending-cap-check.sh controls \
+bash packages/envoy/scripts/pending-cap-check.sh controls \
   --binaries "$TMPDIR/pending-cap-bin" --evidence "$TMPDIR/pending-cap-controls"
-bash packages/envoy/scripts/pending-cap-check.sh proof-control --evidence "$TMPDIR/pending-cap-controls"
+bash packages/envoy/scripts/pending-cap-check.sh proof-control \
+  --binaries "$TMPDIR/pending-cap-bin" --evidence "$TMPDIR/pending-cap-controls"
 ```
 
-Set `LEGION_TEST_PG_DSN` or `BROKER_TEST_DATABASE_URL` to a PostgreSQL 18 superuser that may create databases.
-`PENDING_CAP_PG_LOG` is the server's readable stderr or jsonlog file, not a client log; CSV logs are not supported.
-The broker wrapper sets `session_preload_libraries=auto_explain`, duration zero, analyze, buffers and JSON plans on this stack's broker database before the broker opens its connections.
-It turns parameter logging off so plans retain no token or login arguments.
+Set `LEGION_TEST_PG_DSN` or `BROKER_TEST_DATABASE_URL` to a PostgreSQL 18 superuser on a literal loopback address with explicit `sslmode=disable` that may create databases.
+The broker wrapper starts the explicitly compiled test-binary adapter (`pending-cap-driver`, built with `go test -c` from `scripts/testdata/pending-cap-driver`) which runs `broker migrate`, owns the opt-in `pgrelay` wire-capture ledger and a transparent loopback HTTP forwarder, and starts the supplied unmodified head or mutant broker executable.
 The wrapper also appends the seed launcher's service login and its worker-pod binding, which `requestseed` needs; `--audience` selects this stack's pod audience without changing the browser suite's default.
-It then execs the unchanged head or mutant broker.
-Evidence hashes that actual binary, not merely the wrapper.
-No server-wide or template-database setting changes.
+Evidence hashes the actual broker executable, the capture adapter binary, and the capture source files separately.
+No server-wide or template-database setting changes, and no auto_explain log parsing is used for Page accounting.
 
-`run` checks 0, 1, 99, 100, 101 and 251 records, equal-timestamp ties, another approver and mixed pending/expired rows.
+`run` checks 0, 1, 99, 100, 101 and 251 records, equal-timestamp ties, another approver, 151 newer hidden private-project candidates (short/empty nonterminal pages and unmarked 409 with `<=100` visible), build-generation isolation/fault/activation (`G1`/`G2`/`G3`), and mixed pending/expired rows.
 `run` and `capture` each seed the same 1,000,000 historical grants over 10,000 history enrollments as `storetest.SeedBulkHistory`, once per disposable broker database, before checking n0.
 Both callers use `internal/cipher/store/storetest/bulk_history.sql`; there is no reduced runtime corpus.
+All trigger-bypassed immutable fixture writes (the history load, another-approver updates, and timestamp-tie updates) quiesce and wait for the exact owned broker child, derive and reconcile membership offline via `storetest.BulkFixture` and `MigrateAll`, and then resume the broker.
 The harness creates one real signed request for the measured viewer, withdraws it through `requestseed`'s pod client, and verifies that it is cancelled before loading history.
 That request's enrollment and approver explicitly select the history template; another approver's earlier seed cannot select the viewer.
 The template enrollment's disposable lease is extended to a day, matching its 9,999 history copies, so the load cannot cause its lapse sweep to change the grant distribution.
@@ -134,41 +133,41 @@ Setup and completion fail unless the history has exactly 100 grants per enrollme
 Additional live stack enrollments, including the signed boundary requests, do not count toward the history's 10,000.
 
 `run` compares ordered record ids, all v2 pagination metadata, the actual judge helper and both documented procedures, the approval page's 100 forms and exact 151 unshown, and the shared relay predicate.
-Each route-call window retains every auto_explain statement and top-node shared hit plus read blocks, with a summary of their sum.
-Every statement and the call total must read fewer than 50 shared blocks, including continuations past hidden candidates.
-Only the exact harness sentinel statement is excluded from the total; unrelated background work in a process window may conservatively fail a call but cannot make it pass.
-`TestExplicitPendingCallsReadFewerThanFiftyBlocks` uses the unmarked probe's shared database setup, pgx tracer and EXPLAIN accounting.
-On one frozen fixture per disposable database, it checks exact ids for the first page, its real continuation, a continuation past 151 hidden candidates and the terminal page, under both state-filter SQL shapes.
-The concatenated pages must equal the complete in-process answer, including the expired tail.
-Like `TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe`, it seeds the full history once and belongs in CI or external infrastructure, never an issue pod.
-The retained `TestThePendingListReadsFewerThanFiftyBlocks` checks individual SQL statements; it does not replace either HTTP call-total test.
-An unmarked read over 100 must answer `409 PENDING_PAGING_REQUIRED`; a complete-list read or count before that refusal fails the trace assertion.
+Each route call is delimited in-band through the opt-in `pgrelay` capture relay with sealed, frame-associated nonce queries, and replayed immediately on a direct read-only `REPEATABLE READ` snapshot (recorded explicitly as a replay snapshot, not the original HTTP snapshot) after gating on exact semantic result and parameter-byte equivalence.
+Measurements reuse `internal/explaintest`'s `ExplainEnvelopeIn` across `force_custom_plan`, `force_generic_plan`, and warmed `auto` (`5` warmups), retaining full `Envelope` JSON (including load `SERIALIZE TEXT`/`BINARY` and observed `pg_prepared_statements` `GenericPlans`/`CustomPlans` counters).
+Each pending page transaction must execute one selection (`S<454`), at most 101 distinct selected candidates (`C<=101`, including hidden and lookahead), at most one set-oriented payload load (`H<=41*C`, zero loads at `C=0`), and total shared blocks `T<=4594`, with no unbounded complete/count read.
+Valid structural or budget violations record `FAIL`; incomplete, malformed, tampered, or replay-mismatched page, forbidden-read, or membership evidence records `UNKNOWN` and never catches a control.
+Background operations intersecting either nonce boundary remain in the capture, including their errors and ledger issues.
+Outside page transactions, only complete, side-effect-free reads can be replayed; background writes, row locks and side-effect functions remain recorded by id without being executed on the replay connection.
+Replay errors append `UNKNOWN` without discarding an earlier structural `FAIL`.
+`G1` confirms own generation `1` remains ready beside an unready later generation `2` with its own relation and `pending_membership_version()`.
+`G2` removes generation `1`'s committed ready marker and requires `503 PENDING_GENERATION_NOT_READY` with `Retry-After: 60`, one broker `WARNING` log line and one metric increment naming generation `1` per call, exact same-call byte-for-byte Dispatch v1 relay equality (including `answer_id` and `Retry-After`), and declared v2 `503` (never `502` or partial `200`).
+`G3` commits readiness again in the same running broker process (verified by unchanged PID) and requires the next call to immediately use the bounded page with no restart and no unbounded read.
+An unmarked read over 100 candidates (including hidden candidates) must answer `409 PENDING_PAGING_REQUIRED`.
 `capture` shares this driver and then boots a brokerless Dispatch wrapper, which unsets only the two broker-client settings, to capture v1's `null`.
-Raw tokens, cookies, process logs, query parameters and secret names stay in the run's temporary directory; only a stack that never became ready leaves a sanitized copy of its startup output, below.
-Evidence keeps record ids, counts, SQL plans, binary identities and predicate-redacted request lines as steps finish.
+Request tokens, cookies and raw process logs stay in the run's temporary directory; only a stack that never became ready leaves a sanitized copy of its startup output, below.
+HTTP response evidence retains a SHA-256 of the exact bytes and a record_id-only pending/items shape with continuation bytes redacted.
+The same-call v1 comparison uses raw bytes only in memory, retaining hashes and refusal bodies for its result.
+Capture retains exact owned-fixture SQL, bindings and database results for replay; authentication frames and BackendKeyData secrets are excluded.
+Evidence keeps record ids, counts, capture/replay reports, binary identities and predicate-redacted request lines as steps finish.
 Each scenario and positive-control run resets its own properties, replay manifest and startup record before boot; reusing its evidence directory cannot reuse an earlier verdict.
 The tie fixture fails unless all intended boundary rows share their timestamp, and its signed requests must still traverse completely.
 
 Each patch declares its scenario and causal assertions.
 A mutant is caught only after the stack booted, the corpus seeded and the scenario completed, with every declared failing assertion observed to fail and every declared passing assertion observed to pass.
-Boot or seed failure is UNKNOWN, never a catch.
-The `split-page-fill` broker mutant changes only the candidate batch size to one, preserving the existing query, output and cursor protocol.
-Its explicit-page scenario retains the normal `explicit-statements` call-total assertion.
-A separating catch requires correct complete ordered ids and page bodies, at least two statements in each shape's first call, every statement below 50 blocks throughout the traversal, and each first call's total at least 50.
-These are declared preconditions: an oversized individual statement, a smaller total, a failed route or an incomplete fixture/scenario makes the verdict UNKNOWN, not CAUGHT.
-The shell regression's made plans check this verdict logic but do not replace the compiled mutant's real-process run.
+Boot, seed, capture, or replay failure is `UNKNOWN`, never a catch.
+Declared broker and Dispatch mutants cover `second-selection-batch`, `per-candidate-loading`, `short-page-dropped-continuation`, `newest-marker-keying`, `unready-legacy-fallback`, `readiness-cached-at-start` (initialized unready before `api.Register`), `undeclared-generation-503`, `default-101` (exercised at the 101 boundary), `legacy-truncate` (`must pass: unmarked-statements`), `honor-1000`, `cap-complete-method`, `count-before-refuse`, `skip-second-continuation`, and all four Dispatch telemetry controls (`no-fields`, `rows-one-short`, `continuation-left`, `single-unmarked-request`).
 A stack that never prints `dev-stack: ready.` leaves `stack-startup.json` in that run's evidence directory before its temporary directory is removed.
 It records whether dev-stack exited by itself (`exited`) or was stopped by SIGTERM after 180 s without readiness (`readiness-timeout`), the exit status `wait` observed for that one child, and the elapsed seconds.
 Its `output` is dev-stack's own output from before readiness, which includes the log of a process that exited during startup; no state, token or log file of the stack is copied.
 Each export, Authorization, cookie, bearer or credential-named setting line is replaced by a marker, and JWTs, URL user information, hex runs of 32 or more characters and runs of 24 or more that mix upper case, lower case and digits are redacted; `removed_lines` and `redacted_values` count both.
 The harness prints the same reason and the last 40 sanitized lines.
-All eleven mutant identities and declarations, including their preconditions, must match the patch files before any control stack boots.
-Every control scenario that runs statement assertions also loads the full shared history once; approval-only and healthy telemetry controls need no additional history load.
-Statement assertions and their per-call totals are unchanged; an unfinished upstream page query can fail them on this required corpus, and that failure is not a pass.
+Every mutant identity and declaration in `manifest.json`, including preconditions, must match the patch files in `testdata/pending-cap-mutants/` before any control stack boots.
+Every control scenario that runs statement assertions also loads the full shared history once; approval-only controls need no additional history load.
 Every mutant is compiled during `build`, not merely checked for patch application, with its retained build log printed on failure.
 The healthy positive controls require a scopeless token's 403 to remain pending and a dismiss POST to be skipped.
+`controls` and `proof-control --binaries DIR` also execute the adapter's fixed-C adjacent measurement controls (`S=453` passes/`S=454` fails, `H=41*C` passes/`H=41*C+1` fails), with one combined positive case, through the exact same `budget` predicate used for actual explicit and unmarked calls.
 `proof-control` checks the predicate's committed captured cases and replays any control lines saved under its evidence directory.
-
 `readers --inventory-source packages/envoy/internal/textcheck/pending_readers_test.go --required-commit SHA --evidence DIR` expands the single reader inventory into one evidence row per member.
 Supply the compatible-reader expansion's actual merge commit on main, not the stacked branch SHA (the merge queue squashes) and not the cap checkout's HEAD.
 `PENDING_READER_COMMIT` is an alternative to `--required-commit`; omitting both or giving no full SHA is usage, before any network read.
@@ -235,7 +234,7 @@ No released Dispatch serves the access/person or access/projects APIs; the proof
 
 Only `visibility/hidden-candidates` and `visibility/provider-refusal` use extra actual head/control broker processes with the existing `projectaccesstest` HTTP provider.
 The provider supplies synthetic project and person facts, never pending rows; each extra broker keeps the supplied executable identity, actual database, public audience and account authentication.
-The first row retains 151 newer hidden candidates and requires exact 100/100/51 visible pages and unmarked `409 PENDING_PAGING_REQUIRED` responses with neither `pending` nor `next_after`, both without a state filter and with pending plus expired.
+The first row retains 151 newer hidden candidates and requires complete ordered visible traversal (permitting short or empty nonterminal one-batch pages) and unmarked `409 PENDING_PAGING_REQUIRED` responses with neither `pending` nor `next_after`, both without a state filter and with pending plus expired.
 The second row takes only the provider's project route down and starts a fresh process so its successful visibility cache cannot answer the refusal check.
 The production client refuses its kept hidden answer during that outage, so both explicit filter selections must answer `500 INTERNAL`, with neither pending rows nor a cursor.
 Both rows require an actual project-provider read and identify the synthetic dependency in their safe evidence.
