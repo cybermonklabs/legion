@@ -457,7 +457,7 @@ The 40 block asks and the Conversation's ask are open, so the issue margin's Nee
 It seeds through the API except for the second feed cut: `scale-seed.ts::writeCommentsWithEvents` inserts 3,050 comments and their real events in one transaction, so the writes can finish within the 20-second cut.
 Each cut restores the network on its own 20-second schedule and fails if its writes have not finished.
 
-Run the same four `e2e/doc-links*.ts` files first at the commit of `main` the change starts from, then at the pull request's head.
+Run the same five `e2e/doc-links*.ts` files first at the commit of `main` the change starts from, then at the pull request's head.
 Every load opens with the review margin open; the run records its state for each context, the base fails if it is not open, and at the head it fails the step.
 The base run records each link's text, title and target, and each margin card's question, options, option titles and thread, with minted ids normalized to tokens.
 It must observe both negative controls: on the first load at least 150 linked single-comment reads, 40 ask-map reads, and two single reads of each of the 40 open block asks, which the margin's cards send; and the Conversation's linked post reads repeated after a tab is hidden for 35 seconds.
@@ -470,6 +470,9 @@ It lists, and does not count, only the shortened id's graph read and a graph rea
 Every nonfinal batch is checked against every later item on the same route, including prefix-dependent and `#id` reads; every batch must keep both bounds.
 Step (4) holds every request that reads several records, plus the single reads and question-map reads a base build sends in their place.
 While they are held, each margin card must draw its question and as many options as at the base; within 5 seconds of the release, each card's thread must match the base and the `q5` card must show both replies.
+The same deadline holds every ask-block `#id` title and every margin option title to the base.
+Step (8) also opens a Conversation-only issue with no document links and no open asks.
+Its failed comment, ask and message references must recover through their own single reads on focus, with no gathered observer that can fill the same cache keys.
 The ledger's schema is `c-doc-links/3`, and a head refuses a base ledger of any other schema.
 
 From `packages/dispatch`:
@@ -489,7 +492,7 @@ mkdir -p "$TMPDIR/doc-links/head" &&
   2>"$TMPDIR/doc-links/head/run.stderr"
 ```
 
-The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts` and `doc-links-page.ts` under `e2e/` before it runs.
+The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts` and `doc-links-focus.ts` under `e2e/` before it runs.
 `DOC_LINKS_OUT` is an absolute output directory; `DOC_LINKS_BASE` names the base ledger in head mode.
 Optional `DOC_LINKS_COMMIT` names the served commit in the ledger.
 Run outside the issue pod: the driver builds the stack, waits through the specified focus windows and cuts, and writes the replay fixture.

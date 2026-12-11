@@ -72,6 +72,7 @@ import {
   editMessage,
   userHeaders,
 } from "./api";
+import { isolatedFocusRecovery } from "./doc-links-focus";
 import {
   classify,
   type Entry,
@@ -1349,16 +1350,31 @@ async function heldThenHidden(run: Run): Promise<void> {
     await hold.release();
     const shown = await heldEach(releasedAt + TITLE_MS, {
       document: async () => same(await documentDrawn(run, c.page), run.expected.document),
+      pointers: async () =>
+        same(
+          normalizedLists(run, pointersByBlock(run, await readPointers(c.page))),
+          run.expected.pointers
+        ),
       margin: async () => {
         const cards = await marginDrawn(run, c.page);
         const threads = marginUnlike(cards, run.expected.margin, threadOf);
         return threads.length === 0 && repliesDrawn(run, cards);
       },
+      marginOptions: async () =>
+        marginUnlike(
+          await marginDrawn(run, c.page),
+          run.expected.margin,
+          (card) => card.optionTitles
+        ).length === 0,
     });
     const titledAt = shown.document ?? null;
     const threadedAt = shown.margin ?? null;
     const titledMs = titledAt === null ? null : titledAt - releasedAt;
     const threadedMs = threadedAt === null ? null : threadedAt - releasedAt;
+    const pointersAt = shown.pointers ?? null;
+    const optionsAt = shown.marginOptions ?? null;
+    const pointerMs = pointersAt === null ? null : pointersAt - releasedAt;
+    const optionMs = optionsAt === null ? null : optionsAt - releasedAt;
     await shot(run, c, "released");
     const unlike = differences(await documentDrawn(run, c.page), run.expected.document);
     const marginAfter = await marginDrawn(run, c.page);
@@ -1372,6 +1388,12 @@ async function heldThenHidden(run: Run): Promise<void> {
           `not both replies' words, within ${TITLE_MS} ms`
       );
     }
+    if (pointerMs === null) {
+      s4Failures.push(`ask-block option links drew no base titles within ${TITLE_MS} ms`);
+    }
+    if (optionMs === null) {
+      s4Failures.push(`margin option links drew no base titles within ${TITLE_MS} ms`);
+    }
     run.written.steps.s4 = {
       held_families: heldFamilies,
       held_multi_reads: outstanding,
@@ -1384,6 +1406,8 @@ async function heldThenHidden(run: Run): Promise<void> {
         marginAfter[String(run.normalize(world.replied.ask))]?.thread ?? null,
       threads_within_ms: threadedMs,
       titled_within_ms: titledMs,
+      pointer_titles_within_ms: pointerMs,
+      margin_option_titles_within_ms: optionMs,
       unlike_base_after_release: unlike,
       untitled_while_held: untitled,
     };
@@ -1631,6 +1655,20 @@ async function failedThenShown(run: Run): Promise<void> {
   } finally {
     await close(run, f);
   }
+  const isolated =
+    await test.step("(8) failed Conversation-only references recover without gathered observers", () =>
+      isolatedFocusRecovery(
+        run.browser,
+        run.world.target,
+        run.world.linked,
+        run.expected.conversation.comment?.slice(0, 3) ?? [],
+        run.normalize
+      ));
+  run.written.steps.s8 = {
+    ...(run.written.steps.s8 as Record<string, unknown>),
+    isolated: isolated.reading,
+  };
+  verdict(run, "8", [...(run.written.verdicts["8"]?.failures ?? []), ...isolated.failures]);
 }
 
 /** (6) on the first document view, in one fresh context. */
