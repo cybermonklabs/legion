@@ -69,6 +69,9 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	dsn := migratedStoreTemplate.Clone(t, "legion_pause_measure")
 	trace := &pauseTracer{}
 	st := meteredStore(t, dsn, trace)
+	if _, err := st.Pool().Exec(ctx, withoutAutovacuum); err != nil {
+		t.Fatalf("disable autovacuum: %v", err)
+	}
 	base := 1000
 	var productionCounts map[string]json.RawMessage
 	if raw := os.Getenv("LEGION_PAUSE_HOLD_BASE_COUNTS"); raw != "" {
