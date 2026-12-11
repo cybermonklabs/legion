@@ -26,8 +26,9 @@ var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 // for example).
 type Wait struct {
 	// What is what the wait waited for. A wait that reached its end records it, for a later
-	// collateral line to name; a spent wait records nothing and prints no What (its own failure
-	// line names what it waited for), so a caller whose wait is always spent leaves What empty.
+	// collateral line to name, unless it began on a synctest bubble's clock (inBubble); a spent
+	// wait records nothing and prints no What (its own failure line names what it waited for), so
+	// a caller whose wait is always spent leaves What empty.
 	What           string
 	Began, End     time.Time
 	EndDescription string
@@ -52,13 +53,25 @@ type waited struct {
 // binary holds the state shared by every Envoy and daemon testwait package linked into this test
 // binary. The longest completed wait is named in a collateral failure; a first spent wait with no
 // completed wait does not make a false causal claim. A deadline bound that ended while its test
-// ran counts as completed once its timer runs (endedBounds). stacksPrinted says a give-up of the
-// binary has printed the goroutine stacks, which a spent wait prints only where none has.
+// ran counts as completed once its timer runs (endedBounds). A wait or a bound that began on a
+// synctest bubble's clock is not recorded, because that clock is not the real one (inBubble).
+// stacksPrinted says a give-up of the binary has printed the goroutine stacks, which a spent wait
+// prints only where none has.
 var binary struct {
 	sync.Mutex
 	longest       *waited
 	stacksPrinted bool
 }
+
+// processStart is the real clock's time as the package was initialised, which runs outside every
+// testing/synctest bubble. A bubble's clock starts at midnight UTC 2000-01-01, before any process
+// began, so a time before processStart was read on a bubble's clock.
+var processStart = time.Now()
+
+// inBubble says began was read on a testing/synctest bubble's clock (processStart). That clock is
+// not the real one the test binary's deadline runs on, so how long a wait or a bound that began on
+// it waited says nothing of how much of that deadline it used, and the binary records neither.
+func inBubble(began time.Time) bool { return began.Before(processStart) }
 
 // longer is whichever of a and b waited longer, a where they waited as long; nil is neither.
 func longer(a, b *waited) *waited {
@@ -69,6 +82,7 @@ func longer(a, b *waited) *waited {
 }
 
 // record makes c the binary's longest completed wait where it waited longer than the one recorded.
+// Its caller passes no wait that began on a synctest bubble's clock (inBubble).
 func record(c *waited) {
 	binary.Lock()
 	binary.longest = longer(binary.longest, c)
@@ -76,8 +90,9 @@ func record(c *waited) {
 }
 
 // diagnostics is the stack text that follows the failure of wait in t, and whether that text holds
-// the goroutine stacks. A wait that reached its end records itself and prints a dump. A wait that
-// began after its own end (Began is not before End) did not wait: its line says it is collateral,
+// the goroutine stacks. A wait that reached its end records itself, unless it began on a synctest
+// bubble's clock, which is not the real one (inBubble), and prints a dump. A wait that began after
+// its own end (Began is not before End) did not wait: its line says it is collateral,
 // how long it waited, how far after its caller's end it began, and names the longest completed
 // testwait wait recorded so far, a deadline bound of a test still running that has ended among them
 // (endedBounds); it records nothing of its own. Where no give-up of the binary has printed the
@@ -100,7 +115,7 @@ func diagnostics(t testing.TB, wait Wait, when string) (string, bool) {
 		binary.Lock()
 		// Only a wait longer than the one recorded allocates a waited record, reads t.Name, and escapes What.
 		candidate := waited{duration: duration}
-		if longer(binary.longest, &candidate) == &candidate {
+		if !inBubble(wait.Began) && longer(binary.longest, &candidate) == &candidate {
 			binary.longest = &waited{test: t.Name(), what: oneLine.Replace(wait.What), duration: duration}
 		}
 		binary.stacksPrinted = true
@@ -154,7 +169,8 @@ func printStacks(t testing.TB, stacks string) {
 // test reads a give-up's text at the moment it fails. Fatalf ends the goroutine (by runtime.Goexit,
 // or for some doubles by a panic) or returns, and each runs the step Fail defers: where t.Failed
 // then reports true, it marks t's watch explicit (markExplicit) and prints wait's diagnostics,
-// which records a wait that reached its end in the binary's state (a spent wait records none) and
+// which records a wait that reached its end in the binary's state (a spent wait records none, nor
+// does one that began on a synctest bubble's clock, which is not the real one) and
 // reads the stacks on the waiting goroutine inside Fatalf's exit, so that goroutine's stack is
 // still first and still runs through the wait's frames. A test, or a double that keeps its test's
 // Fatalf, so prints its failure line, then the stacks, then --- FAIL; a double's give-up in a test

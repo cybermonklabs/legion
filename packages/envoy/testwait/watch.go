@@ -79,7 +79,9 @@ var watchers sync.Map
 // is not explicit. A watcher marked afterBody keeps no span and arms no deadline timer.
 // A deadline bound counts as completed for another test once its timer, armed here on the bound's
 // own clock, has run. The test's own cleanup compares its dates and records it whether it failed
-// or not. A bound handed to a watcher whose cleanup has run is dropped (finish).
+// or not. A deadline bound that began on a synctest bubble's clock, which is not the real one, is
+// neither counted nor recorded (inBubble). A bound handed to a watcher whose cleanup has run is
+// dropped (finish).
 //
 // The watch's cleanup is one of the test's cleanups, which run last in, first out: one registered
 // before the test's first bound runs after it. A failure such a cleanup makes is outside the
@@ -165,7 +167,9 @@ func endedBounds() *waited {
 }
 
 // endedBound is the longest completed wait among w's deadline bounds that ended reports ended,
-// or nil. A span ends by itself, not at the binary's deadline, and a spent bound waited nothing.
+// or nil. A span ends by itself, not at the binary's deadline, a spent bound waited nothing, and a
+// bound that began on a synctest bubble's clock waited on a clock that is not the real one
+// (inBubble).
 // A watcher made after its test's body ended counts none: its bounds are no waits of the test's
 // own, and one made after the test's end would stand for a test still running for ever.
 // Its caller holds w.mu.
@@ -176,7 +180,7 @@ func (w *watcher) endedBound(ended func(*observedBound) bool) *waited {
 	var longest *observedBound
 	for i := range w.bounds {
 		b := &w.bounds[i]
-		if b.Span || !b.Began.Before(b.End) || !ended(b) {
+		if b.Span || !b.Began.Before(b.End) || inBubble(b.Began) || !ended(b) {
 			continue
 		}
 		if longest == nil || b.End.Sub(b.Began) > longest.End.Sub(longest.Began) {
