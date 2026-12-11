@@ -1,3 +1,5 @@
+import type { Store } from '../store';
+
 export interface CommitStatus {
   context:string;
   state:'pending' | 'success' | 'failure' | 'error';
@@ -53,4 +55,35 @@ export async function readStatusHistory(repo:string,sha:string,execute:StatusExe
     path=next;
   }
   return statuses.sort((a,b) => Date.parse(a.created_at)-Date.parse(b.created_at));
+}
+
+export interface StatusHistoryResult {statuses:CommitStatus[] | null;lastGoodAt:string | null;unknownFrom:string | null;error:string | null}
+
+export async function cachedStatusHistory(db:Store,repo:string,sha:string,refresh:boolean,execute:StatusExecutor,latest?:readonly CommitStatus[]):Promise<StatusHistoryResult> {
+  db.exec(`CREATE TABLE IF NOT EXISTS commit_status_rows (repo TEXT, sha TEXT, context TEXT, state TEXT, created_at TEXT, PRIMARY KEY(repo,sha,context,state,created_at));
+    CREATE TABLE IF NOT EXISTS commit_status_reads (repo TEXT, sha TEXT, read_at TEXT, ok INTEGER, error TEXT);`);
+  const previous=db.query<{read_at:string},[string,string]>('SELECT read_at FROM commit_status_reads WHERE repo=? AND sha=? AND ok=1 ORDER BY read_at DESC LIMIT 1').get(repo,sha)?.read_at ?? null;
+  const select=db.query<CommitStatus,[string,string]>('SELECT context,state,created_at FROM commit_status_rows WHERE repo=? AND sha=? ORDER BY created_at');
+  if (!refresh && previous) return {statuses:select.all(repo,sha),lastGoodAt:previous,unknownFrom:null,error:null};
+  try {
+    const statuses=await readStatusHistory(repo,sha,execute);
+    const old=select.all(repo,sha);
+    const observed=new Set(statuses.map(row => JSON.stringify([row.context,row.state,row.created_at])));
+    if (old.some(row => !observed.has(JSON.stringify([row.context,row.state,row.created_at])))) throw new Error('status history omitted a previously recorded row');
+    if (latest) for (const expected of latest) {
+      const found=statuses.filter(row => row.context === expected.context).at(-1);
+      if (!found || found.state !== expected.state || Date.parse(found.created_at) !== Date.parse(expected.created_at)) throw new Error(`status history disagrees with latest context ${expected.context}`);
+    }
+    const at=new Date().toISOString();
+    db.transaction(() => {
+      const insert=db.query('INSERT OR IGNORE INTO commit_status_rows(repo,sha,context,state,created_at) VALUES(?,?,?,?,?)');
+      for (const row of statuses) insert.run(repo,sha,row.context,row.state,row.created_at);
+      db.query('INSERT INTO commit_status_reads(repo,sha,read_at,ok,error) VALUES(?,?,?,?,?)').run(repo,sha,at,1,null);
+    })();
+    return {statuses:select.all(repo,sha),lastGoodAt:at,unknownFrom:null,error:null};
+  } catch (error) {
+    const message=String(error);
+    db.query('INSERT INTO commit_status_reads(repo,sha,read_at,ok,error) VALUES(?,?,?,?,?)').run(repo,sha,new Date().toISOString(),0,message);
+    return {statuses:previous ? select.all(repo,sha) : null,lastGoodAt:previous,unknownFrom:previous,error:message};
+  }
 }
