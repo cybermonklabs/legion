@@ -51,9 +51,11 @@ type lossCheck struct {
 	// inserted is the text this write's update inserted and left live, by the block holding it,
 	// restricted to the blocks some operation claims.
 	inserted pmdoc.AuthoredText
-	// suggestion names the accepted comment when the write is a suggestion accept rather than a
-	// batch of operations, which has one implicit operation and reports no index.
+	// suggestion names the suggestion, by its mark id, when the write is an accept or a reject of
+	// it rather than a batch of operations, which has one implicit operation and reports no index.
+	// rejected says the write is the reject.
 	suggestion string
+	rejected   bool
 }
 
 // newLossCheck records what a write inserted. inserted is every run the write's update added, by
@@ -89,9 +91,10 @@ func authoredClock(ctx context.Context, artifactID string, doc *crdt.Doc) uint64
 // recordInsertedText runs write, the Yjs update one batch of operations makes, and records on the
 // calling transaction's live write what that update inserted and where. since is the clock that
 // write had reached beforehand (authoredClock, taken outside the Yjs transaction), and suggestion
-// names the accepted comment when the write is an accept rather than a batch, which has one
-// implicit operation. Outside a transaction there is no fork and no window: the mutation reaches
-// the room inside its own apply, with no later merge to survive, so there is nothing to record.
+// names the suggestion, by its mark id, when the write is an accept or a reject of it rather than
+// a batch, which has one implicit operation; rejected says the write is the reject. Outside a
+// transaction there is no fork and no window: the mutation reaches the room inside its own apply,
+// with no later merge to survive, so there is nothing to record.
 //
 // The Yjs update decides which blocks are in play, and only then does blocks say which operation
 // wrote each of them - a batch that inserted nothing asks nothing of the tree at all. The walk is
@@ -100,6 +103,7 @@ func authoredClock(ctx context.Context, artifactID string, doc *crdt.Doc) uint64
 func recordInsertedText(
 	ctx context.Context,
 	artifactID, suggestion string,
+	rejected bool,
 	fragment *crdt.YXmlFragment,
 	since uint64,
 	blocks func(candidates map[string]struct{}) []map[string]struct{},
@@ -124,7 +128,7 @@ func recordInsertedText(
 		candidates[block] = struct{}{}
 	}
 	if check := newLossCheck(live.clientID, since, blocks(candidates), inserted); check != nil {
-		check.suggestion = suggestion
+		check.suggestion, check.rejected = suggestion, rejected
 		live.loss = check
 	}
 	return nil
@@ -178,7 +182,11 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 	if len(lost) == 0 {
 		return nil
 	}
-	refusal := &ErrEditLost{Suggestion: write.loss.suggestion, Participants: s.lostWriteParticipants(room, actor, answers)}
+	refusal := &ErrEditLost{
+		Suggestion:   write.loss.suggestion,
+		Rejected:     write.loss.rejected,
+		Participants: s.lostWriteParticipants(room, actor, answers),
+	}
 	if refusal.Suggestion == "" {
 		refusal.Ops = lost
 	}
@@ -288,9 +296,12 @@ func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
 type ErrEditLost struct {
 	// Ops are the operations whose text did not survive, by index in the request's batch.
 	Ops []int
-	// Suggestion names the accepted comment when the refused write is an accept, which has no
-	// operation index.
+	// Suggestion names the suggestion, by its mark id, when the refused write is an accept or a
+	// reject of it, which has one implicit operation and no operation index.
 	Suggestion string
+	// Rejected says the refused write is a reject of Suggestion: the text it lost is kept
+	// text the reject's update reinserted while removing the suggested insert.
+	Rejected bool
 	// Participants are the document's other connected actors at the moment of the check, on
 	// this process and on every other one that answered (lostWriteParticipants). Rooms track a
 	// set, so a loss names everyone who could have caused it rather than a culprit.
@@ -298,9 +309,14 @@ type ErrEditLost struct {
 }
 
 func (e *ErrEditLost) Error() string {
-	subject := "the accepted suggestion's text"
-	if e.Suggestion == "" {
+	var subject string
+	switch {
+	case e.Suggestion == "":
 		subject = fmt.Sprintf("the text %s wrote", operationList(e.Ops))
+	case e.Rejected:
+		subject = "the text that rejecting the suggestion wrote again"
+	default:
+		subject = "the accepted suggestion's text"
 	}
 	return fmt.Sprintf(
 		"%s was removed by a concurrent change to the document before this write could be versioned, so nothing was written%s; re-read the document and decide again",

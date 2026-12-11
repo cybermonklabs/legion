@@ -743,6 +743,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		summary := acceptedVersionName(comment.Body, comment.Anchor.Quote, comment.Suggestion.ReplaceWith)
 		named, err := s.deps.Docs.NamedVersion(documentCtx, comment.Anchor.ArtifactID, summary, actor)
 		if err != nil {
+			endBeforeLostEditRefusal(r.Context(), err, tx, ledger)
 			s.writeHandlerError(w, r, err)
 			return
 		}

@@ -27,16 +27,23 @@ var _ = declareRow(func(s *server) routeRow {
 			"Answers the comment as the delete leaves it and appends comment.deleted. 404 COMMENT_NOT_FOUND.",
 		Handler:  s.deleteCommentV2,
 		Resource: "comments", Kind: kindItem, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
-		Shape: routeShape{Status: http.StatusOK, Response: model.Comment{}},
+		Body: requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
+		Shape: routeShape{
+			Status: http.StatusOK, Response: model.Comment{},
+			// A delete whose reject of a pending insert suggestion reinserted kept text that a
+			// concurrent change removed before version capture (docs.ErrEditLost).
+			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
+		},
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadDeletedComment,
 		// A pending suggestion is rejected out of the document and the margin record projected
 		// again (RejectDeletedCommentSuggestion, projectThreadMark); an orphaned mark is recorded,
-		// not refused.
+		// not refused. A reject's update is checked for any kept text it reinserts when the
+		// delete settles its version (editLostRefusal).
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, postDeletedRefusal, deleteRacedSendRefusal,
+			editLostRefusal,
 		),
 	}
 })

@@ -225,33 +225,86 @@ func socketRoom(r *http.Request) string {
 	return path.Base(r.URL.Path)
 }
 
-// ServeHTTP serves the Hocuspocus-framed document websocket endpoint. A caller that does not
-// resolve is refused 401, except a person whose lapsed confirmation the sign-in issuer could not
-// renew (identity.ErrSignInUnavailable), who is still signed in and is refused 503
-// SIGNIN_UNAVAILABLE as every other route refuses them (identity.WriteError). A socket's admission
-// resolves the caller and reads the document's issue once each, here, and hands both to ygo's
-// authorization of the same request (authorize) on the connection's state; a warm room's schema
-// verdict is the one its commit note recorded (residentVerdict), so admitting a socket to a
-// warm room walks no rooms and renders nothing, and a cold one renders its document once
-// (admitDocument).
+// SocketCaller is the caller of a document socket as the api package decided it before the request
+// reached the document service: who the connection is, and whether the credential that admitted it
+// may write the document. The api package resolves the request's credential - a person's sign-in,
+// or an access token the secrets broker issued under DPoP, whose proof is spent once it is read and
+// so cannot be read a second time here - and hands the answer on the request's context
+// (WithSocketCaller), and the document service takes it as it is (requestCaller).
+type SocketCaller struct {
+	// Actor is who the connection is: the room registers the connection as it and credits it with
+	// the edits made while it is connected. A person's sign-in is the person (kind "user",
+	// Proven); a broker-issued token is the session it names, with the owner, Proven and Act an
+	// API write with the same token records.
+	Actor model.Actor
+	// Credentialed is the caller with its credential, as the api package resolves what that
+	// caller sees: for a broker-issued token, the caller the API decided for the token (its
+	// optionalActor), the session the token names with the token's credential and its list; for a
+	// person's sign-in, the person's browser (model.BrowserActor), which PersonCaller sets. The
+	// socket reads its room under this caller's viewer (socketViewer) at its admission and at
+	// every recheck, an access notification's (AccessChanged) and the API's heartbeat's
+	// (StillReads), so a token's socket reads what the API reads for the same token, and never
+	// what the browser of the token's person reads. The room neither registers nor credits it.
+	Credentialed model.Actor
+	// MayWrite is whether the credential may write this document. False makes the connection
+	// read-only for its whole life, its token message included (authorizeSchemaVersion); true
+	// leaves the decision to the document service's own conditions, the issue open and the live
+	// fleet admitting the page (authorize).
+	MayWrite bool
+	// Admitted, when set, is called once by authorize with whether it admitted the socket
+	// writable: MayWrite and the document service's own conditions together, which the api package
+	// cannot read itself. It is nil for a person's sign-in, whose socket the api package follows no
+	// further than its admission.
+	Admitted func(writable bool)
+}
+
+type socketCallerContextKey struct{}
+
+// WithSocketCaller is ctx carrying caller, the caller the api package decided for the document
+// socket a request opens, for ServeHTTP to take in place of resolving one itself.
+func WithSocketCaller(ctx context.Context, caller SocketCaller) context.Context {
+	return context.WithValue(ctx, socketCallerContextKey{}, caller)
+}
+
+// PersonCaller is the caller a person's sign-in is: the person (kind "user"), Proven, since the
+// credential proved the login, who may write wherever the document service's own conditions let
+// the socket write (authorize), and whose socket reads its room as the person's browser
+// (Credentialed, model.BrowserActor). It is the caller the api package hands for a socket a
+// sign-in opens, and the one requestCaller takes from the identity service when none is handed.
+func PersonCaller(login string) SocketCaller {
+	return SocketCaller{Actor: model.Actor{Kind: "user", ID: login, Proven: true}, Credentialed: model.BrowserActor(login), MayWrite: true}
+}
+
+// ServeHTTP serves the Hocuspocus-framed document websocket endpoint. Its caller is the one the
+// api package decided and handed on the request (SocketCaller), and with none handed the person
+// the identity service resolves (requestCaller). A request the identity service resolves to nobody
+// is refused 401, except a person whose lapsed confirmation the sign-in issuer could not renew
+// (identity.ErrSignInUnavailable), who is still signed in and is refused 503 SIGNIN_UNAVAILABLE as
+// every other route refuses them (identity.WriteError). A socket's admission takes the caller and
+// reads the document's issue once each, here, and hands both to ygo's authorization of the same
+// request (authorize) on the connection's state; a warm room's schema verdict is the one its
+// commit note recorded (residentVerdict), so admitting a socket to a warm room walks no rooms and
+// renders nothing, and a cold one renders its document once (admitDocument).
 //
-// The document's issue is read under the viewer of the person the caller signed in as, on the
-// request store (readAdmittedIssue), so row security decides what the read finds, as it
-// does for every route: a document the person does not see reads as a room nobody holds, 404, and
-// a viewer that cannot be read is refused 503. A service built with no request store
-// (Deps.Request) refuses every socket 500 there, since the system store would read the issue as
-// the table owner, whom no policy holds. Once admitted, the socket goes on only while its person
-// still reads its room: an access notification (AccessChanged) and the API's heartbeat ask again
-// (StillReads), and a room the person no longer reads closes the socket with
-// contracts.DocumentAdmissionRevokedCloseCode, on which the provider reconnects and is judged
-// again.
+// The document's issue is read under the viewer of the caller with its credential
+// (SocketCaller.Credentialed, socketViewer), on the request store (readAdmittedIssue),
+// so row security decides what the read finds, as it does for every route: for a broker-issued
+// token, the viewer the API resolves for the same token, with the token's credential and its list;
+// for a sign-in, the person's browser. A document that caller does not see reads as a room nobody
+// holds, 404, and a viewer that cannot be read is refused 503. A service built with no request
+// store (Deps.Request) refuses every socket 500 there, since the system store would read the issue
+// as the table owner, whom no policy holds. Once admitted, the socket goes on only while that
+// caller still reads its room: an access notification (AccessChanged) asks again of every socket,
+// and the API's heartbeat asks again too (StillReads), and a room the caller no longer reads closes
+// the socket with contracts.DocumentAdmissionRevokedCloseCode, on which the provider reconnects and
+// is judged again.
 //
 // Before it loads anything the socket takes its places under the caps, a connection's
 // (reserveConnection) and its room's (reserveRoom), and a socket that cannot take either is
 // refused 503 before the upgrade. Each place is taken in the same step that checks the cap, so
 // sockets that open at once never pass it, and each is a count, so the check walks no rooms. The
 // socket holds both until it ends. The connection's place is the connection's count once
-// authorize registers it, and removeConnection, which forgets the browser as the socket closes,
+// authorize registers it, and removeConnection, which forgets the connection as the socket closes,
 // ends it; a socket that ends unregistered - its admission or its authorization refused, its room's
 // load failed or panicked - gives it back. The room's place the socket gives back however it ends,
 // and a room ygo loaded keeps a place of its own until it unloads (releaseUnloadedRoom).
@@ -280,12 +333,12 @@ func socketRoom(r *http.Request) string {
 // alone - another transport, or another handler that reaches a room name by a path of its own,
 // opens a room under whatever name it passes, and no code here can stop that.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.hostname != "" {
-		w.Header().Set(ProcessHeader, s.hostname)
-		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + s.hostname + "\r\n")}
+	if name := s.ProcessName(); name != "" {
+		w.Header().Set(ProcessHeader, name)
+		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + name + "\r\n")}
 	}
 	room := socketRoom(r)
-	actor, err := s.requestActor(r)
+	caller, err := s.requestCaller(r)
 	if err != nil {
 		if errors.Is(err, identity.ErrSignInUnavailable) {
 			identity.WriteError(w, err)
@@ -303,7 +356,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "document not found: a document's address is its id as Dispatch writes it, lower case with dashes, here "+id.String(), http.StatusNotFound)
 		return
 	}
-	issue, viewer, err := s.readAdmittedIssue(r.Context(), actor.ID, room)
+	issue, viewer, err := s.readAdmittedIssue(r.Context(), caller.Credentialed, room)
 	if errors.Is(err, errNoRequestStore) {
 		s.log().Error("dispatch: refused a document socket", "room", room, "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
@@ -347,7 +400,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// is how a re-check closes the socket (RunSchemaAdmission).
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	connection := &connectionState{actor: actor, issue: issue, admission: &schemaAdmission{cancel: cancel}}
+	connection := &connectionState{caller: caller, issue: issue, admission: &schemaAdmission{cancel: cancel}}
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
 		s.releaseRoom(room)
@@ -385,9 +438,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The schema switch ends every socket this process holds on a schema it no longer serves
 	// through the same context a re-check closes it by, with a cause of its own
 	// (CloseDocumentSockets), and so does an access change that took the socket's room from its
-	// person (AccessChanged). ygo closes the peer when this context ends, with the close code the
+	// caller (AccessChanged). ygo closes the peer when this context ends, with the close code the
 	// cause names.
-	socket := &documentSocket{room: room, person: actor.ID, close: cancel, recheck: make(chan struct{}, 1)}
+	socket := &documentSocket{room: room, caller: caller.Credentialed, close: cancel, recheck: make(chan struct{}, 1)}
 	defer s.holdDocumentSocket(socket)()
 	// A switch counted since the admission read the document was decided against a schema this
 	// process may no longer serve, and its close ran before this socket was held, or ran while
@@ -428,6 +481,14 @@ func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room str
 // all, the host name of the process serving it - the pod's name in production - so a check that
 // opens sockets through a load balancer can record which process each one reached (plan D10).
 const ProcessHeader = "X-Dispatch-Process"
+
+// ProcessName is the host name ServeHTTP writes in ProcessHeader on its answers, "" when it writes
+// none: the host would not say, or its name holds bytes a header cannot carry (New). The api
+// package writes the same name on the answers it gives a document socket's request before the
+// request reaches ServeHTTP, so one rule decides a name that cannot be used.
+func (s *Service) ProcessName() string {
+	return s.hostname
+}
 
 // processHeaderWriter puts its line, ProcessHeader's, on a websocket upgrade made through it. The
 // upgrader (gorilla/websocket, which ygo's ServeHTTP and refuseOutsideSchema both use) takes the
@@ -571,21 +632,24 @@ func (s *Service) offerPreload(room string, loaded *persistence.LoadResult, rend
 }
 
 // authorize is ygo's authorization of a document socket ServeHTTP admitted, read-only unless its
-// page may write (schemaFleet.admits). It registers the browser as the caller ServeHTTP resolved,
-// and takes the issue read ServeHTTP made, so it resolves and reads neither again. The connection
-// is counted already: ServeHTTP took its place under the connection cap (reserveConnection)
-// before it loaded anything, so registering it counts nothing more, and no cap refuses it here,
-// where a refusal would reach the browser as ygo's 401, which says it is not signed in. The issue
-// is closed for the socket when that read says so or the room's state records it closed:
-// ServeHTTP's hold on the state (holdForAdmission) is where a close made while the socket loaded
-// its document is recorded (setRoomIssueOpen), so such a socket is admitted read-only, as one
-// opened after the close is. A closed issue, or a page the live fleet does not admit, admits the
-// socket read-only; a request no admission read the issue for is refused, as is a socket to a
-// failed room.
+// caller may write (SocketCaller.MayWrite) and its page may write (schemaFleet.admits). It
+// registers the connection as the caller ServeHTTP took (requestCaller) - a person, or the session
+// a broker-issued token names - and takes the issue read ServeHTTP made, so it resolves and reads
+// neither again. The connection is counted already: ServeHTTP took its place under the connection
+// cap (reserveConnection) before it loaded anything, so registering it counts nothing more, and no
+// cap refuses it here, where a refusal would reach the client as ygo's 401, which says it is not
+// signed in. The issue is closed for the socket when that read says so or the room's state records
+// it closed: ServeHTTP's hold on the state (holdForAdmission) is where a close made while the
+// socket loaded its document is recorded (setRoomIssueOpen), so such a socket is admitted
+// read-only, as one opened after the close is. A caller that may not write, a closed issue, or a
+// page the live fleet does not admit, admits the socket read-only; a request no admission read the
+// issue for is refused, as is a socket to a failed room.
 //
 // It decides the admission ServeHTTP put on the socket's context and records it with the service,
 // so a re-check can close the socket again (schemaAdmissions); the answer to the socket's token
-// is that same admission (authorizeSchemaVersion).
+// is that same admission (authorizeSchemaVersion), so a token message never makes writable a
+// socket its caller may not write through. It tells the caller's Admitted, when set, whether it
+// admitted the socket writable, once.
 func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {
 	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
 	if connection == nil {
@@ -607,14 +671,17 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
-	s.registerConnectionLocked(state, connection.id, connection.actor)
+	s.registerConnectionLocked(state, connection.id, connection.caller.Actor)
 	s.unlockState(room, state)
 	query := r.URL.Query()
 	admission := connection.admission
 	admission.key = schemaAdmissionKey{room: room, token: query.Get("schema_version")}
 	admission.page = schemaPageOf(query)
-	admission.writable = open && fleet.admits(admission.page, admission.documentSince)
+	admission.writable = connection.caller.MayWrite && open && fleet.admits(admission.page, admission.documentSince)
 	s.schemaAdmissions.admit(admission)
+	if connection.caller.Admitted != nil {
+		connection.caller.Admitted(admission.writable)
+	}
 	// A reader joining a room already resident here asks the other processes for their readers'
 	// awareness, so their cursors reach it at once; a room this join has yet to load asks once its
 	// load finishes (awarenessRelay.RoomActivated), and the connection registered above is what
@@ -632,9 +699,10 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 // no other's: the page's token is its schema_version alone - a server that predates the fleet
 // columns compares the whole token with its own version - so two sockets of one room can send one
 // token, and neither the key nor the order they arrive in tells them apart. It is read-write only
-// when this socket was admitted writable, no re-check has revoked it, and the room and token are
-// the ones it was admitted with (schemaAdmissions.writable); read-only in every other case. It
-// never refuses: a refusal closes the socket with 4401, after which the provider never reconnects.
+// when this socket was admitted writable - its caller may write, its issue is open and the fleet
+// admits its page (authorize) - no re-check has revoked it, and the room and token are the ones it
+// was admitted with (schemaAdmissions.writable); read-only in every other case. It never refuses:
+// a refusal closes the socket with 4401, after which the provider never reconnects.
 func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
 	var admission *schemaAdmission
 	if connection, ok := ctx.Value(connectionContextKey{}).(*connectionState); ok {
@@ -643,44 +711,66 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 	return websocket.ConnectionConfig{ReadOnly: !s.schemaAdmissions.writable(admission, room, token)}, nil
 }
 
-// requestActor is the person a document connection is: the identity service's answer, and nothing
-// else. The socket once took the shared agent token too, with the session named in a header the
-// caller wrote; that was a second, weaker door into Dispatch, and only the browser - a same-origin
-// cookie - ever connected through it (INFRA-264). The cookie proved the login, so the person is
-// Proven, as the API's cookie caller is.
-func (s *Service) requestActor(r *http.Request) (model.Actor, error) {
+// requestCaller is who a document connection is and whether it may write. The api package decides
+// that for every request it serves - a person's sign-in cookie, or an access token the secrets
+// broker issued under DPoP - and hands the answer on the request's context (WithSocketCaller); a
+// handed caller is taken as it is, with no identity lookup and no access-log note, since the api
+// package already noted the caller it decided, and a DPoP proof cannot be read twice. With no
+// caller handed, as on a server that serves the document service with no api package in front of
+// it, the identity service decides: the person it resolves, Proven as the API's cookie caller is,
+// since the credential proved the login, and noted on the access log as a person. Such a person may
+// write wherever the document service's own conditions let the socket write (authorize).
+//
+// The api package refuses the deployment's shared agent token, and the identity service reads
+// no bearer.
+func (s *Service) requestCaller(r *http.Request) (SocketCaller, error) {
+	if caller, handed := r.Context().Value(socketCallerContextKey{}).(SocketCaller); handed {
+		return caller, nil
+	}
 	if s.identity == nil {
-		return model.Actor{}, errors.New("document identity required")
+		return SocketCaller{}, errors.New("document identity required")
 	}
 	login, err := s.identity.Login(r)
 	if err != nil {
-		return model.Actor{}, err
+		return SocketCaller{}, err
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	return model.Actor{Kind: "user", ID: login, Proven: true}, nil
+	return PersonCaller(login), nil
 }
 
-// errViewerUnread is readAdmittedIssue's answer when it could not read what the person sees, which
-// ServeHTTP refuses 503: the room may be one the person reads.
-var errViewerUnread = errors.New("read what the person sees")
+// socketViewer is what caller, a document socket's caller with its credential
+// (SocketCaller.Credentialed), sees now: access.ResolveCaller on the system store, as the API's
+// viewer middleware resolves the same caller (its resolveViewer). It is the one viewer a socket
+// reads its room under, at its admission (readAdmittedIssue) and at each recheck (StillReads): for
+// a broker-issued token, the viewer of the token's own credential and its list; for a person's
+// sign-in, model.BrowserActor, what that person's browser sees. A caller that carries no
+// credential is refused (access.ErrUnresolvedActor) before any read.
+func (s *Service) socketViewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {
+	return access.ResolveCaller(ctx, s.store.Pool, caller)
+}
+
+// errViewerUnread is readAdmittedIssue's answer when it could not read what the socket's caller
+// sees, which ServeHTTP refuses 503: the room may be one the caller reads.
+var errViewerUnread = errors.New("read what the socket's caller sees")
 
 // errNoRequestStore is readAdmittedIssue's answer on a service built with no request store
-// (Deps.Request), which ServeHTTP refuses 500: the admission reads its room under the person's
+// (Deps.Request), which ServeHTTP refuses 500: the admission reads its room under the caller's
 // viewer on the request store, and no other store reads it under any policy.
 var errNoRequestStore = errors.New("docs: a document socket's admission reads its room on the request store (Deps.Request), and this service has none")
 
 // readAdmittedIssue is a document socket's admission read of room's issue (readIssue), on the
-// request store under the viewer of person, a browser at its sign-in (model.BrowserActor),
-// resolved on the system store (access.Resolve), so a document person does not see reads as no
-// row, as a room nobody holds does; a viewer that cannot be read is errViewerUnread. A service
-// with no request store reads nothing and answers errNoRequestStore.
-func (s *Service) readAdmittedIssue(ctx context.Context, person, room string) (issueRead, model.Viewer, error) {
+// request store under the viewer of caller, the socket's caller with its credential
+// (socketViewer), so a document that caller does not see reads as no row, as a room nobody holds
+// does; a viewer that cannot be read is errViewerUnread. A service with no request store reads
+// nothing and answers errNoRequestStore. It returns that viewer too, so the rest of the socket's
+// request reads under the same viewer.
+func (s *Service) readAdmittedIssue(ctx context.Context, caller model.Actor, room string) (issueRead, model.Viewer, error) {
 	if s.request == nil {
 		return issueRead{}, model.Viewer{}, errNoRequestStore
 	}
-	viewer, err := access.Resolve(ctx, s.store.Pool, model.BrowserActor(person))
+	viewer, err := s.socketViewer(ctx, caller)
 	if err != nil {
-		return issueRead{}, model.Viewer{}, fmt.Errorf("%w of %s: %w", errViewerUnread, person, err)
+		return issueRead{}, model.Viewer{}, fmt.Errorf("%w of %s: %w", errViewerUnread, ActorRef(caller), err)
 	}
 	issue, err := s.readIssue(store.WithViewer(ctx, viewer), s.request.Pool, room)
 	return issue, viewer, err

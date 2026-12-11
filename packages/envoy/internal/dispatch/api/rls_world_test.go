@@ -153,6 +153,10 @@ type rlsServerConfig struct {
 	// mergeWindowRepos is DepsInput.MergeWindowRepos (DISPATCH_MERGE_WINDOW_REPOS): the
 	// repositories the merge window runs for; nil is the window off.
 	mergeWindowRepos []string
+	// docTestHooks is docs.Deps.TestHooks: the document service keeps the state its test hooks
+	// read and steer (documentTestHooks, reached by asserting Deps.Docs), which a probe that holds
+	// a live write at a pause point needs; false is the service with none.
+	docTestHooks bool
 }
 
 // rlsServer is one test server and what it was built of.
@@ -218,7 +222,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 		input.System = config.system
 	}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
+	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: headerIdentity(database), TestHooks: config.docTestHooks})
 	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)

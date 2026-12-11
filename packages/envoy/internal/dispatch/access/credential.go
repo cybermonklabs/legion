@@ -7,9 +7,9 @@ import "slices"
 // internal/dispatch/api build a Credential with Listed. Listed is the credential's list of
 // projects, Person whether it acts for a person, and Browser whether it is the person's own
 // cookie. ResultsOnly is a results token's write limit, the one rule of that token and no rule of
-// what any credential sees: api's withinProjectScope is the one place that sets it, for a write a
-// results token makes, since the broker minted that token for the CI run of its one project
-// (CredentialCovers).
+// what any credential sees: api's projectCovers, which withinProjectScope and the document
+// socket's documentWritable both call, is the one place that sets it, for a write a results token
+// makes, since the broker minted that token for the CI run of its one project (CredentialCovers).
 type Credential struct {
 	Listed, PersonSees           []string
 	Person, Browser, ResultsOnly bool
@@ -29,8 +29,8 @@ type Credential struct {
 //
 // A results token's write (ResultsOnly) is covered for its one project alone, private or public:
 // the broker minted it for one CI run of that project, which writes that project's results and
-// nothing of any other (api's withinProjectScope). That limit is the token's, and only that write
-// check reads it; no read rule does.
+// nothing of any other (api's projectCovers). That limit is the token's, and only the write checks
+// that call projectCovers read it; no read rule does.
 //
 // It decides projects only. A write of the whole deployment is no project's, and a later slice
 // decides what a credential that lists projects may write of it: a list decides which private
@@ -39,7 +39,7 @@ type Credential struct {
 //
 // VisibleProjectsSQL is its SQL twin for reads, which TestTheListRuleIsOneInGoAndSQL holds equal to
 // it over every combination. Each write check in internal/dispatch/api calls it with Listed, and
-// withinProjectScope with ResultsOnly for a results token too, the project each write names, and
+// projectCovers with ResultsOnly for a results token too, the project each write names, and
 // that project's visibility, which each check reads in the statement or the transaction that
 // reads the project, before the write. The project check of a retraction asks it once more, for
 // the check's issue, before any other layer reads the request (api's secondProjectResolverFor),

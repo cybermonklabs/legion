@@ -307,10 +307,16 @@ type routeDecl struct {
 	// that says so, and how it answers a read at a past time, its as_of kind (AsOf) with what it
 	// answers at a cut (AtACut) (readEntry, read_classes.go). The limited-token gate
 	// (refuseLimitedToken) admits a read-only credential on a readWritesNothing route or a
-	// caller-introspection route. Every other route and GET /ws/live answer 403 READ_ONLY_TOKEN
-	// before anything else the route does, so a route added later is closed to it until someone
-	// has read the handler and classed it here. On a caller-introspection POST the token can
-	// reach the write layers, where signInRequired returns false.
+	// caller-introspection route. Every other route answers 403 READ_ONLY_TOKEN before anything
+	// else the route does, so a route added later is closed to it until someone has read the
+	// handler and classed it here. On a caller-introspection POST the token can reach the write
+	// layers, where signInRequired returns false. Both sockets beside the table, GET /ws/live and
+	// GET /ws/doc/{room}, refuse a read-only token the broker issued before the upgrade
+	// (refuseLimitedToken): 403 AS_OF_TOKEN_NOT_SERVED for one that carries a cut, 403
+	// READ_ONLY_TOKEN for any other. GET /ws/live answers a read-only personal token 403
+	// READ_ONLY_TOKEN too, while GET /ws/doc/{room} answers one with no sign-in 401
+	// DOC_SOCKET_CREDENTIAL_REFUSED, as it answers every personal token
+	// (refuseDocumentSocketCredential).
 	//
 	// Every GET route states a class and a kind, and no other route states either: a write is not
 	// a read whatever its handler does, and register refuses to mount a table that breaks either
@@ -324,13 +330,13 @@ type routeDecl struct {
 	// ResultsScope is a route a results token may call: a token the secrets broker minted from a
 	// result entry for one CI run, which holds the scope results alone and names a person, one
 	// project and the run (model.Credential.ResultsOnly). Every route that states neither
-	// ResultsScope nor CallerIntrospection, and GET /ws/live beside them, answers such a token
-	// 403 RESULTS_ONLY_TOKEN before anything else the route does (refuseLimitedToken), so a
-	// route added later stays closed to it until its declaration admits it. It is no value of
-	// OAuthScopes: a scope there is one the caller must hold, and no person holds results, so
-	// ResultsScope says what a credential that holds results alone may still call rather than
-	// what a route requires; for the same reason the route index (GET /api/v1), the OpenAPI
-	// document and the reference generated from it do not carry it.
+	// ResultsScope nor CallerIntrospection, and GET /ws/live and GET /ws/doc/{room} beside them,
+	// answers such a token 403 RESULTS_ONLY_TOKEN before anything else the route does
+	// (refuseLimitedToken), so a route added later stays closed to it until its declaration admits
+	// it. It is no value of OAuthScopes: a scope there is one the caller must hold, and no person
+	// holds results, so ResultsScope says what a credential that holds results alone may still call
+	// rather than what a route requires; for the same reason the route index (GET /api/v1), the
+	// OpenAPI document and the reference generated from it do not carry it.
 	ResultsScope bool
 
 	// CreatesCredential marks a route that a box sign-in with approve cannot call
@@ -341,9 +347,9 @@ type routeDecl struct {
 	// for a person's approve grant, binds to its own pod's key and spends through its proxy, never
 	// released (model.Credential.ApproveOnly). It acts as its person with the scopes person and
 	// approve (brokerApproveOnlyScopes). Every route that states neither ApproveOnly nor
-	// CallerIntrospection, and GET /ws/live beside them, answers it 403 APPROVE_ONLY_TOKEN
-	// before anything else the route does (refuseLimitedToken), so a route added later stays
-	// closed to it until its declaration admits it.
+	// CallerIntrospection, and GET /ws/live and GET /ws/doc/{room} beside them, answers it 403
+	// APPROVE_ONLY_TOKEN before anything else the route does (refuseLimitedToken), so a route added
+	// later stays closed to it until its declaration admits it.
 	//
 	// The routes that state it are the routes whose OAuthScopes name approve, the routes that
 	// settle what a person settles, less two: the mint and the change of a personal token, since a

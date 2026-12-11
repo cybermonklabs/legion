@@ -929,13 +929,13 @@ func (s *Service) loadEnded(load *residentLoad) bool {
 }
 
 // reserveConnection takes a place under the connection cap for a document socket, and is whether
-// it did. connections counts the browsers registered on the room records and the sockets holding a
+// it did. connections counts the sockets registered on the room records and the sockets holding a
 // place for the connection they are about to register. The check and the taking are one
 // compare-and-swap, so sockets that open at once never hold more places than the cap. A socket's
 // place is its connection's count from here: authorize registers the connection without counting
-// it again, and removeConnection, which drops the count as it forgets the browser, ends it; a
+// it again, and removeConnection, which drops the count as it forgets the socket, ends it; a
 // socket that ends unregistered gives it back (releaseConnection). The count lives outside the
-// room records: a failed room's eviction hands its browsers to the record that replaces it
+// room records: a failed room's eviction hands its sockets to the record that replaces it
 // (handOverFailedRoomLocked), which moves no connection.
 func (s *Service) reserveConnection() bool {
 	for {

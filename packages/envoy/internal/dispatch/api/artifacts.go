@@ -2154,6 +2154,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		if summary != "" {
 			namedVersion, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 			if err != nil {
+				endBeforeLostEditRefusal(r.Context(), err, tx, ledger)
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -2161,6 +2162,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		} else {
 			snapshot, err := s.deps.Docs.SnapshotVersion(documentCtx, artifact.ID, actor)
 			if err != nil {
+				endBeforeLostEditRefusal(r.Context(), err, tx, ledger)
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -2285,6 +2287,26 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 		return []model.Actor{}
 	}
 	return participants
+}
+
+// endBeforeLostEditRefusal ends tx and ledger when err is a lost edit's refusal (docs.ErrEditLost),
+// before the caller writes it. That refusal names the document's participants, and its answer
+// reduces each session the reader does not see (sightedAnswers) in a read of the pool, which the
+// pool refuses while the request's transaction is open (store.ErrNestedAcquire): every session
+// would then read as hidden, one the reader sees too. A lost edit commits nothing, so this ends
+// the transaction as the handler's return would, and the deferred Discard and Rollback after it
+// find nothing left. A lost edit is refused only at a version capture (docs' captureWrite, under
+// SnapshotVersion, SettleVersion and NamedVersion), and only ApplyOps, AcceptSuggestion and a
+// reject whose update reinserts kept text arm the loss check it
+// refuses on, so this is called after each capture the API makes that follows one of those writes:
+// applyEdits' two (NamedVersion and SnapshotVersion), for the edits routes, the suggestion
+// accept's named version (commentActionAs), and the comment delete's settled version, after its
+// reject of a pending insert suggestion (deleteCommentAs).
+func endBeforeLostEditRefusal(ctx context.Context, err error, tx pgx.Tx, ledger *docs.Ledger) {
+	if _, lost := errors.AsType[*docs.ErrEditLost](err); lost {
+		ledger.Discard()
+		_ = tx.Rollback(ctx)
+	}
 }
 
 // issueArtifactsStatement lists an issue's artifacts, $1 the issue key, in the order every

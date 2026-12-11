@@ -54,10 +54,13 @@ package api
 // A credential that names one project writes every project's objects that a credential naming
 // none may write. The one exception is a private project that the credential does not name.
 // access.CredentialCovers holds that test. A results token is held narrower than both by that same
-// test: withinProjectScope builds its credential with ResultsOnly, since the broker minted it for
+// test: projectCovers builds its credential with ResultsOnly, since the broker minted it for
 // one CI run of one project, so it writes that project's results and nothing of any other
 // project, private or not (routeDecl.ResultsScope). That limit is the results token's write
-// rule alone, and no rule of what any credential sees. Each resolver reads the visibility of the
+// rule alone, and no rule of what any credential sees. The document socket's write decision asks
+// the same test of a socket's room (documentWritable), and both build the credential and run the
+// test in one function (projectCovers), so a token's socket opens writable exactly where the edits
+// route takes the same token's write of that document. Each resolver reads the visibility of the
 // target's project in the statement that reads that project, and the check passes it to the test.
 // Each reads as the owner (ownerProject), and answers a target of a project the request's viewer
 // does not see as a target that resolves to nothing, so it tells a hidden target from a missing
@@ -261,17 +264,27 @@ func (s *server) projectOfProject(ctx context.Context, q queryer, r *http.Reques
 	return ownerProject(ctx, q, projectRow, r.PathValue("key"))
 }
 
-// projectOfArtifact reads the project_key every artifact carries (docs.ArtifactColumns), which is
-// its issue's for an issue document and its own for a project document. An agent conversation's
-// artifact carries none, so it resolves to no project and a project-scoped caller is refused
-// it.
+// projectOfArtifact is the project of the artifact the path names and that project's visibility
+// (artifactProject).
 func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+	return artifactProject(ctx, q, r.PathValue("id"))
+}
+
+// artifactProject reads the project_key every artifact carries (docs.ArtifactColumns), which is
+// its issue's for an issue document and its own for a project document, and whether that project
+// is private, in one statement read as the owner (ownerProject), which answers a project the
+// request's viewer does not see as no project. An agent conversation's artifact carries none, so
+// it resolves to no project and a project-scoped caller is refused it. It is the one read of an
+// artifact's project that both judges of a project-scoped token's write make: the project check
+// of a route that addresses an artifact (projectOfArtifact) and the document socket's write
+// decision (documentWritable), so the two cannot read it differently.
+func artifactProject(ctx context.Context, q queryer, id string) (string, bool, error) {
 	return ownerProject(ctx, q, `
 		select coalesce(a.project_key, ''), coalesce(p.visibility = 'private', false)
 		from artifacts a
 		left join projects p on p.key = a.project_key
 		where a.id = $1
-	`, r.PathValue("id"))
+	`, id)
 }
 
 // projectOfAsk resolves an ask's owner project and visibility through askedOfPersonJoins. An ask
@@ -394,11 +407,11 @@ func unaddressed(err error) bool {
 // For a caller whose credential names no project, a covered route costs one header read and
 // calls the handler. For one that names a project, the check resolves the target's project and
 // that project's visibility. A target of a project that access.CredentialCovers covers reaches
-// the handler, whichever project the credential names. A results token's credential carries
-// ResultsOnly there, so its one project narrows every project it writes: it writes the results of
-// that project alone. A target that resolves to no project or to nothing is refused, so the check
-// fails closed, and an object of a private project that the credential does not name gets that
-// same refusal.
+// the handler, whichever project the credential names (projectCovers). A results token's
+// credential carries ResultsOnly there, so its one project narrows every project it writes: it
+// writes the results of that project alone. A target that resolves to no project or to nothing is
+// refused, so the check fails closed, and an object of a private project that the credential does
+// not name gets that same refusal.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
@@ -424,13 +437,6 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				handler(w, r)
 				return
 			}
-			// A results token's one project narrows every project it writes, private or not
-			// (access.CredentialCovers' ResultsOnly): the broker minted it for one CI run of one
-			// project, and that run writes the results of its own project alone
-			// (routeDecl.ResultsScope, spec_results.go). That is the token's write rule, never a
-			// rule of what it sees. A named token's list narrows the private projects alone, as the
-			// file comment says.
-			credential := access.Credential{Listed: []string{covers}, ResultsOnly: resultsOnlyRequest(r)}
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -441,7 +447,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// private project that the credential does not name gets the same answer, so the
 			// caller cannot tell it from an id nobody holds. The check does not hide which ids
 			// exist, and it does not claim to (the file comment).
-			if belongsTo == "" || !access.CredentialCovers(credential, belongsTo, private) {
+			if !projectCovers(r, covers, belongsTo, private) {
 				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 				return
 			}
@@ -451,7 +457,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 					s.writeHandlerError(w, r, err)
 					return
 				}
-				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
+				if !projectCovers(r, covers, checkProject, checkPrivate) {
 					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 					return
 				}
@@ -476,6 +482,26 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 		// all (scopeNoWrite).
 		return handler
 	}
+}
+
+// projectCovers is whether the credential of r, which names the one project covers
+// (callerProject), may write an object of project, which is private or not: the one cover test of
+// a project-scoped token's write. withinProjectScope asks it of every project a route's write
+// resolves to, and documentWritable of the project of a document socket's room, so the two cannot
+// judge one token's write of one document differently. The credential is built here alone. A named
+// token's list narrows the private projects alone, as the file comment says: it writes every
+// public project and the private project it names. A results token's one project narrows every
+// project it writes, private or not (access.CredentialCovers' ResultsOnly): the broker minted it
+// for one CI run of one project, and that run writes the results of its own project alone
+// (routeDecl.ResultsScope, spec_results.go). That is the token's write rule, never a rule of what
+// it sees. A target that belongs to no project is covered by no credential, so both judges fail
+// closed.
+func projectCovers(r *http.Request, covers, project string, private bool) bool {
+	if project == "" {
+		return false
+	}
+	credential := access.Credential{Listed: []string{covers}, ResultsOnly: resultsOnlyRequest(r)}
+	return access.CredentialCovers(credential, project, private)
 }
 
 // outsideProjectScopeError is the refusal of a write whose target resolves to no project or to

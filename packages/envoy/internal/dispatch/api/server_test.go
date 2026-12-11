@@ -720,7 +720,10 @@ func waitBackgroundOf(t testing.TB, served *server) {
 // under its caller's viewer only behind viewed, and a method that does request work takes a
 // context carrying its caller's viewer (store.WithViewer).
 func directServer(deps Deps) *server {
-	return &server{deps: deps, lifetime: store.WithSystemWork(context.Background())}
+	served := &server{deps: deps, lifetime: store.WithSystemWork(context.Background())}
+	// The one broker-token check of both sockets' heartbeats, as register sets it.
+	served.brokerTokenHeartbeat = served.brokerTokenStillLive
+	return served
 }
 
 // awaitArmedAt waits until a timer for at is pending on fake, the server's clock, and fails naming
@@ -2606,10 +2609,11 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 	}
 }
 
-// The document socket takes a signed-in person's cookie and nothing else (INFRA-264). The shared
-// agent token the HTTP API accepts is no credential for it: the handshake is refused, where the
-// same room admits the cookie. A bearer once named its own session in a header the socket read,
-// which made it a second, weaker door into Dispatch.
+// The document socket takes a sign-in or an access token the secrets broker issued under DPoP, and
+// the shared agent token the HTTP API accepts is no credential for it: the handshake is
+// refused 401 DOC_SOCKET_CREDENTIAL_REFUSED, as JSON, where the same room admits the cookie. A
+// bearer beside a cookie that resolves is not read at all: the cookie's person is who the
+// connection is.
 func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 	t.Parallel()
 	handler, _, cookie, request := newCookieServer(t)
@@ -2640,11 +2644,17 @@ func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 	if connection != nil {
 		_ = connection.Close()
 	}
-	if err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("the document socket with the shared agent token: response=%#v err=%v, want a refused handshake (401)", response, err)
+	if response == nil {
+		t.Fatalf("the document socket with the shared agent token got no answer: %v", err)
+	}
+	var refusal refusalAnswer
+	if decodeErr := json.NewDecoder(response.Body).Decode(&refusal); err == nil || decodeErr != nil ||
+		response.StatusCode != http.StatusUnauthorized || refusal.Code != "DOC_SOCKET_CREDENTIAL_REFUSED" {
+		t.Fatalf("the document socket with the shared agent token: status=%d code=%q (%v, %v), want a refused handshake, 401 DOC_SOCKET_CREDENTIAL_REFUSED as JSON",
+			response.StatusCode, refusal.Code, err, decodeErr)
 	}
 	// The same room admits the person the browser signs in as, and a bearer beside that cookie is
-	// no second credential: the person is who the connection is.
+	// not read: the person is who the connection is.
 	for name, header := range map[string]http.Header{
 		"the signed-in person's cookie":             {"Cookie": []string{cookie.Name + "=" + cookie.Value}},
 		"that cookie beside the shared agent token": {"Cookie": []string{cookie.Name + "=" + cookie.Value}, "Authorization": []string{"Bearer agent-token"}},

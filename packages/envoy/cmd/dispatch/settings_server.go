@@ -14,7 +14,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_MAX_LIVE_ROOMS", Default: "`1000`", Required: "no",
 			Description: "Most document rooms the server holds in memory at once; a document socket that would open one more is refused (503) until a room goes. A positive integer."},
 		{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no",
-			Description: "Most browser connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer."},
+			Description: "Most socket connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer."},
 		{Name: "XDG_CONFIG_HOME", Default: "`~/.config`", Required: "no",
 			Description: "Directory whose `legion/envoy.json` is the user `envoy.json`, which `DISPATCH_SERVER_URL` and `NATS_URLS` fall back to; set but empty, it is `~/.config` too, and a path that is not absolute refuses startup."},
 		{Name: "DISPATCH_SERVER_URL", Default: "`dispatch.serverUrl` from `envoy.json`", Required: "no",

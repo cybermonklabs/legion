@@ -18,5 +18,8 @@ var _ = declareRoute(routeDecl{
 	ID:          &idRoute{Kind: "comment", NotFound: apicode.NotFound},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.Comment{}, Request: actorInput{}, OptionalRequest: true,
+		// A delete whose reject of a pending insert suggestion reinserted kept text that a
+		// concurrent change removed before version capture (docs.ErrEditLost).
+		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 	},
 })

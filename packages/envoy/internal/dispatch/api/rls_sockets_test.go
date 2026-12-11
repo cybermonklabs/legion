@@ -6,6 +6,7 @@ package api
 // rls_world_test.go.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -68,6 +70,14 @@ type socketWorldOptions struct {
 	public bool
 	// requestTracer sees every statement of the request store (rlsServerConfig.requestTracer).
 	requestTracer pgx.QueryTracer
+	// broker builds the server with a stub secrets broker (rlsServerConfig.broker), which the world
+	// holds with a caller whose key each broker token a row says is bound to (socketWorld.broker,
+	// socketWorld.caller), so a row opens a socket with a broker-issued token.
+	broker bool
+	// heartbeat replaces socketHeartbeat as the sockets' heartbeat (rlsServerConfig.streamHeartbeat):
+	// a row in which an access notification, and no heartbeat, must close a socket sets one longer
+	// than the row; zero keeps socketHeartbeat.
+	heartbeat time.Duration
 	// agentStream replaces the in-memory relay for a row that holds or records a session's answer.
 	agentStream agentstream.Source
 }
@@ -85,6 +95,11 @@ type socketWorld struct {
 	stream *agentstream.Memory
 	// issue is each project's first issue, and spec its primary document.
 	issue, spec map[string]string
+	// broker is the stub secrets broker the server asks about a broker token, and caller the agent
+	// whose key each token a row says to it is bound to: both nil on a world built without
+	// socketWorldOptions.broker.
+	broker *ciphertokentest.StubBroker
+	caller *brokerCaller
 }
 
 // newSocketWorld builds a row's world: the people, the server, each project with one issue and its
@@ -101,15 +116,23 @@ func newSocketWorld(t *testing.T, options socketWorldOptions) *socketWorld {
 		projects = []string{rlsOpen, rlsHush, rlsVeil, rlsList}
 	}
 	stream := agentstream.NewMemory()
+	var broker *ciphertokentest.StubBroker
+	if options.broker {
+		broker = ciphertokentest.NewStubBroker(t)
+	}
 	source := options.agentStream
 	if source == nil {
 		source = stream
 	}
 	server := newRLSServer(t, database, rlsServerConfig{
-		streamHeartbeat: socketHeartbeat, liveSocketClock: clocktest.Held(), agentStream: source, requestTracer: options.requestTracer,
+		streamHeartbeat: cmp.Or(options.heartbeat, socketHeartbeat), liveSocketClock: clocktest.Held(), agentStream: source,
+		requestTracer: options.requestTracer, broker: broker,
 	})
 	url, held := serveSockets(t, server)
-	world := &socketWorld{rlsServer: server, url: url, held: held, stream: stream, issue: map[string]string{}, spec: map[string]string{}}
+	world := &socketWorld{rlsServer: server, url: url, held: held, stream: stream, issue: map[string]string{}, spec: map[string]string{}, broker: broker}
+	if options.broker {
+		world.caller = newBrokerCaller(t)
+	}
 	for _, project := range projects {
 		world.asOK(t, rlsOwner, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "The " + project + " project"}, http.StatusCreated)
 		issue := createdIssue(t, "file "+project+"'s issue", world.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -187,12 +210,18 @@ func (w *socketWorld) roomURL(document string) string {
 	return w.url + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 }
 
-// openRoom connects login to document's room and waits for the room's answer to the peer's sync
-// step 1: the socket is admitted.
+// openRoom connects login's browser to document's room (openRoomWith).
 func (w *socketWorld) openRoom(t *testing.T, login, document string) *docstest.Peer {
 	t.Helper()
-	peer := docstest.Dial(t, w.roomURL(document), asUser(login), document, crdt.New())
-	testwait.Receive(t, login+"'s answer from the room of "+document, peer.Answers)
+	return w.openRoomWith(t, login, asUser(login), document)
+}
+
+// openRoomWith connects who, the caller whose credential header carries, to document's room and
+// waits for the room's answer to the peer's sync step 1: the socket is admitted.
+func (w *socketWorld) openRoomWith(t *testing.T, who string, header http.Header, document string) *docstest.Peer {
+	t.Helper()
+	peer := docstest.Dial(t, w.roomURL(document), header, document, crdt.New())
+	testwait.Receive(t, who+"'s answer from the room of "+document, peer.Answers)
 	return peer
 }
 

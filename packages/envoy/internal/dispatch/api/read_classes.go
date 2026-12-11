@@ -197,7 +197,7 @@ const asOfCallerDescription = "This route describes the caller now and keeps no 
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +
 	"It answers a read-only token that carries a cut, and its cut member names that cut. " +
 	"A route that answers as_of answers such a token as of its cut. " +
-	"Every other read of the read class, and GET /ws/live, refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + "."
+	"Every other read of the read class, GET /ws/live and GET /ws/doc/{room} refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + "."
 
 // asOfNoHistoryDescription is what a read (readWritesNothing) that holds no history
 // (asOfNoHistory) says of as_of and of a read-only token that carries a cut (asOfGate,

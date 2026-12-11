@@ -229,9 +229,9 @@ type Deps struct {
 	TestHooksEnabled bool
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, a document socket asks
-	// whether its person still reads its room (signInStillResolves), a live socket resolves what its
-	// caller sees again (watchSight), and a live socket pings its page and sends it a heartbeat
-	// frame.
+	// whether its caller still reads its room (documentSocketStillResolves, stillReadsRoom), a live
+	// socket resolves what its caller sees again (watchSight), and a live socket pings its page and
+	// sends it a heartbeat frame.
 	StreamHeartbeat time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
@@ -766,13 +766,18 @@ type RouteMux interface {
 // GET /api/v2/me name its cut, and caller-introspection routes answer with no cut. Every other
 // read and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Every route that states neither
 // ResultsScope (routeDecl.ResultsScope), which no /api/v2 row states, nor CallerIntrospection
-// answers a results token 403 RESULTS_ONLY_TOKEN.
-// These refusals come before anything else the route does (refuseLimitedToken).
+// answers a results token 403 RESULTS_ONLY_TOKEN, and every route that the approve list does not
+// name (apiRoute.ApproveOnly) and that states no CallerIntrospection an approve-only token 403
+// APPROVE_ONLY_TOKEN. These refusals come before anything else the route does
+// (refuseLimitedToken). GET /ws/doc/{room} answers each of those broker-issued tokens as GET
+// /ws/live does, and reads no personal token, a read-only one included
+// (refuseDocumentSocketCredential).
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
-// websocket. The live socket takes a bearer as well as a cookie, so it runs under
-// decideBrokerToken; the document websocket takes a cookie alone and does not. It also holds the
+// websocket. The live socket takes every credential the API takes, a bearer among them. The
+// document websocket takes a sign-in or a broker-issued token, and reads no bearer. Both run
+// under decideBrokerToken (liveSocketHandler, documentSocketHandler). It also holds the
 // event stream relay (INFRA-66), which every events subscription reads and which starts its own
 // listening connection on the first of them, also on lifetime. lifetime is the process's own
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
@@ -1084,6 +1089,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
 		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 	}}
+	s.brokerTokenHeartbeat = s.brokerTokenStillLive
 	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
@@ -1178,12 +1184,13 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if websocket, ok := deps.Docs.(interface {
 		ServeHTTP(http.ResponseWriter, *http.Request)
 	}); ok {
-		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
-		// re-checks that cookie and nothing the request carries beside it, and whether the person it
-		// names still reads the socket's room (signInStillResolves).
-		const pattern = "/ws/doc/{room}"
-		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
+		// A document service that serves no socket mounts none. The chain that admits a socket,
+		// a sign-in or a broker-issued token, is documentSocketHandler's (document_socket.go). Its
+		// heartbeat re-checks the credential that admitted the socket and nothing the request
+		// carries beside it, and whether the socket's caller still reads its room: a token's caller
+		// as the upgrade decided it, a sign-in's person as that person's browser
+		// (documentSocketStillResolves, stillReadsRoom).
+		mux.Handle("GET "+documentSocketPattern, s.documentSocketHandler(websocket.ServeHTTP))
 	}
 	// The live socket resolves its caller's viewer at the upgrade, and again for as long as it is
 	// open, and each subscription reads under the viewer it holds then.
@@ -1312,7 +1319,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// checks and the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
 	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
 	// for every other early answer.
-	handler = s.refuseLimitedToken(route, handler)
+	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, handler)
 	// One place for the whole table: every answer says its body depends on Dispatch-Trees
 	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
 	// trees an answer written for a reader without them. It is outside the scope gate and the
@@ -1394,8 +1401,8 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 //
 // The limited-token gate sits just inside decideBrokerToken, whose decision it reads, and ahead
 // of the upgrade. The socket is no row of the table and no read, since a socket delivers whatever
-// its views carry, so it passes the gate the zero route, which the gate names GET /ws/live
-// (liveSocketRoute): it classes nothing as a read and states neither ResultsScope nor ApproveOnly.
+// its views carry, so it passes the gate its own name (liveSocketRoute) and the empty route
+// (apiRoute{}), which classes nothing as a read and states neither ResultsScope nor ApproveOnly.
 // A read-only token of every kind is answered 403 before a socket is ever opened for it:
 // AS_OF_TOKEN_NOT_SERVED for a token that carries a cut, since the socket holds no past answer,
 // and READ_ONLY_TOKEN for every other. A results token is answered 403 RESULTS_ONLY_TOKEN and an
@@ -1404,7 +1411,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // its heartbeat resolves that same credential again (callerStillResolves).
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
-		s.refuseLimitedToken(apiRoute{},
+		s.refuseLimitedToken(liveSocketRoute, apiRoute{},
 			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock())
 }
 
@@ -1498,13 +1505,15 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is signInStillResolves, the browser credential alone
-// (a sign-in cookie, or an Identity-Aware Proxy assertion), since that is all the document service
-// admits it by. A check that resolved anything the request carries would let a credential that
-// admitted nothing keep the socket open once the one that did had ended. The check runs beside
-// the handler, which holds pooled connections of its own while it admits the socket, so it marks a
-// context of its own for the pool (store.ErrNestedAcquire), and it resolves on a context detached
-// from the access-log line, which names the caller the socket was admitted as (accesslog.Detached).
+// admitted it, and the document socket's is documentSocketStillResolves, which asks only of the
+// credential that admitted it - a broker-issued token, or the browser credential (a sign-in
+// cookie, or an Identity-Aware Proxy assertion) - and never of a bearer sent beside the cookie,
+// since the document socket admits by those two alone. A check that resolved anything the request
+// carries would let a credential that admitted nothing keep the socket open once the one that did
+// had ended. The check runs beside the handler, which holds pooled connections of its own while it
+// admits the socket, so it marks a context of its own for the pool (store.ErrNestedAcquire), and it
+// resolves on a context detached from the access-log line, which names the caller the socket was
+// admitted as (accesslog.Detached).
 //
 // A refusal that is only the credential's own life ending (identity.ErrCredentialExpired: an IAP
 // assertion, which lives about ten minutes while IAP signs a fresh one for every request it
@@ -1514,10 +1523,14 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 // and the document socket with the close frame ygo sends for that cause. The reopened socket's
 // upgrade carries a fresh assertion, judged again as any upgrade is, so no socket is served past
 // its assertion and none is cut as if its person had gone. An expired assertion that is wrong in
-// any other way (a key IAP withdrew, a person no longer admitted) is a refusal like any other. A
-// refusal that names a close code of its own (CloseCode, as the document service's answer for a
-// person who no longer reads the socket's room does) cancels the context with itself, so ygo sends
-// the document socket's peer that close frame.
+// any other way (a key IAP withdrew, a person no longer admitted) is a refusal like any other.
+//
+// Any other refusal that carries a close code of its own (CloseCode, as errCredentialExpired
+// does) cancels the context with that refusal, whose close frame ygo sends the document socket's
+// peer: errDocumentWriteRevoked, on which the provider reconnects and the new upgrade decides the
+// write again, and the document service's answer for a caller who no longer reads the socket's
+// room, on which the provider reconnects and is judged again. Every other refusal cancels the
+// context with no cause, and the socket closes with no close frame.
 func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
@@ -1535,9 +1548,9 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 				case <-heartbeat.C():
 					heartbeat.Reset(s.deps.StreamHeartbeat)
 					// The check resolves the admission's credential from a detached copy of
-					// the request, which for a broker-issued token on the live socket asks the
-					// broker's answer alone rather than the proof the upgrade already spent
-					// (callerStillResolves).
+					// the request, which for a broker-issued token asks the broker's answer
+					// alone rather than the proof the upgrade already spent
+					// (brokerTokenHeartbeat).
 					if err := stillResolves(check); err != nil {
 						var closes interface{ CloseCode() (int, string) }
 						switch {
@@ -1561,56 +1574,90 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 // credential its upgrade carried has expired (identity.ErrCredentialExpired). ygo reads CloseCode
 // off the cause and sends the document socket's peer that close frame, and the live socket reads
 // the cause itself (liveSocket.write).
-var errCredentialExpired error = credentialExpired{}
+var errCredentialExpired error = admissionRevoked{
+	reason: "the credential this socket was opened with has expired; the page opens it again with a fresh one",
+}
 
-// credentialExpired is that cause's type: an error whose CloseCode ygo sends.
-type credentialExpired struct{}
+// errDocumentWriteRevoked is the cause whileCallerResolves cancels a writable document socket's
+// context with once the spec-writer rule no longer lets the broker-issued token that opened it
+// write its document, or the rule's read fails (documentSocketStillResolves). ygo reads CloseCode
+// off the cause and sends the peer that close frame, on which the provider reconnects with a
+// fresh proof, and the new upgrade decides the write afresh: read-only where the rule refuses.
+var errDocumentWriteRevoked error = admissionRevoked{
+	reason: "the spec-writer rule no longer lets the token this socket was opened with write its document, or its read failed; the provider reconnects and the new upgrade decides the write again",
+}
 
-func (credentialExpired) Error() string {
-	return "the credential this socket was opened with has expired; the page opens it again with a fresh one"
+// admissionRevoked is the type of those two causes: an error whose CloseCode ygo sends. The type
+// is comparable and each cause is one value with a reason of its own, so errors.Is tells the two
+// apart, as the live socket does when it reads the cause (liveSocket.write).
+type admissionRevoked struct{ reason string }
+
+func (c admissionRevoked) Error() string {
+	return c.reason
 }
 
 // CloseCode is the close frame ygo sends the document socket's peer: the document socket's code
 // for a socket whose admission no longer stands, on which the provider reconnects and the
 // reconnect is admitted again (contracts.DocumentAdmissionRevokedCloseCode).
-func (credentialExpired) CloseCode() (int, string) {
+func (admissionRevoked) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
+}
+
+// signInLogin is the person the request's sign-in resolves to (Identity.Login): the sign-in
+// cookie, or under IAP identity the request's IAP assertion. It reads no Authorization header.
+// With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in that the
+// API's caller (optionalActor), the document socket's credential rule
+// (refuseDocumentSocketCredential) and that socket's heartbeat (signInStillResolves) make.
+func (s *server) signInLogin(r *http.Request) (string, error) {
+	if s.deps.Identity == nil {
+		return "", errorf(apicode.IdentityError, "identity service unavailable")
+	}
+	return s.deps.Identity.Login(r)
 }
 
 // signInStillResolves answers whether the browser credential a document socket was admitted with
 // still resolves - the sign-in cookie, or under IAP identity the upgrade's IAP assertion - and
-// whether the person it names still reads the socket's room, which is what whileCallerResolves asks
-// on that socket's every heartbeat. The document service admits a socket by that credential and
-// nothing else (docs.Service.requestActor, Identity.Login), and this asks the API's Identity the
-// same question; cmd/dispatch hands the API and the document service one Identity, so the two read
-// one credential the same way. It reads no Authorization header. A bearer or a broker-issued token
-// sent beside the cookie admitted nothing, so it keeps nothing open either: resolved here, it would
-// hold the socket open for the token's whole life after the cookie ended, a read-only token's
-// included, which may read a document through the API's reads and never through this socket.
+// whether the person it names still reads the socket's room, which is what the document socket's
+// heartbeat asks of a socket no broker-issued token opened (documentSocketStillResolves). The api
+// package admits such a socket by that credential and nothing else (refuseDocumentSocketCredential,
+// signInLogin), and this asks the same Identity the same question. It reads no Authorization
+// header. A bearer sent beside the cookie admitted nothing, so it keeps nothing open either:
+// resolved here, it would hold the socket open for the bearer's whole life after the cookie ended,
+// a read-only token's included, which may read a document through the API's reads and never
+// through this socket.
 //
-// The room is the document service's to judge (docs.Service.StillReads): it reads the room again
-// under the person's viewer, and answers a room the person no longer reads with a cause whose close
-// code ygo sends (4412), so the provider reconnects and is judged again. It is the backstop for an
+// The room is read again as the person's browser (model.BrowserActor), the caller a sign-in's
+// socket was admitted as (docs.PersonCaller), through stillReadsRoom. It is the backstop for an
 // access change whose notification the service missed.
 func (s *server) signInStillResolves(r *http.Request) error {
-	if s.deps.Identity == nil {
-		return errorf(apicode.IdentityError, "identity service unavailable")
-	}
-	login, err := s.deps.Identity.Login(r)
+	login, err := s.signInLogin(r)
 	if err != nil {
 		return err
 	}
+	return s.stillReadsRoom(r, model.BrowserActor(login))
+}
+
+// stillReadsRoom asks the document service whether caller, the caller with its credential that a
+// document socket was admitted as (docs.SocketCaller.Credentialed), still reads the socket's room
+// (docs.Service.StillReads): the document service reads the room again under that caller's viewer,
+// and answers a room the caller no longer reads with a cause whose close code ygo sends (4412), so
+// the provider reconnects and is judged again. The document socket's heartbeat asks it of a
+// sign-in's socket with the person's browser (signInStillResolves) and of a broker-issued token's
+// with the token's caller as the upgrade decided it (documentSocketStillResolves). A document
+// service that judges no room answers nil.
+func (s *server) stillReadsRoom(r *http.Request, caller model.Actor) error {
 	if rooms, ok := s.deps.Docs.(documentRooms); ok {
-		return rooms.StillReads(r.Context(), login, r.PathValue("room"))
+		return rooms.StillReads(r.Context(), caller, r.PathValue("room"))
 	}
 	return nil
 }
 
-// documentRooms is the document service's judgement of whether a person still reads a document
-// socket's room (docs.Service.StillReads): nil while they do, a cause that carries the socket's
-// close code once they do not, and the read's error when the read fails.
+// documentRooms is the document service's judgement of whether a caller still reads a document
+// socket's room (docs.Service.StillReads): nil while it does, a cause that carries the socket's
+// close code once it does not, and the read's error when the read fails. The caller carries its
+// credential: a broker-issued token's caller as the API decided it, or a person's browser.
 type documentRooms interface {
-	StillReads(ctx context.Context, person, room string) error
+	StillReads(ctx context.Context, caller model.Actor, room string) error
 }
 
 // apiError is a refusal a handler returns rather than writes: its code, which carries the name
@@ -1777,10 +1824,7 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		return actor, false, nil
 	}
 	// What is left is credentialSignIn: no Authorization header, or a blank one.
-	if s.deps.Identity == nil {
-		return model.Actor{}, false, errorf(apicode.IdentityError, "identity service unavailable")
-	}
-	login, err := s.deps.Identity.Login(r)
+	login, err := s.signInLogin(r)
 	if err != nil {
 		return model.Actor{}, false, err
 	}
@@ -2107,14 +2151,19 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // read-only credential (model.Credential.ReadOnly) to the read class, a results-only one
 // (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
 // (model.Credential.ApproveOnly) to the routes the approve list names. Caller-introspection
-// routes are the exception (routeRow.CallerIntrospection). register wraps every route
-// of the table in it, both versions' alike, with the mounted route, which carries all three: its
-// read class (routeRow.Read: a row's own, or a route file's routeDecl.Read, which v1Route copies), whether
-// a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
-// which no /api/v2 row states) and whether an approve-only token may (apiRoute.ApproveOnly, which
-// applyApprovePolicy stamps); and GET /ws/live with the zero route, which the gate names GET
-// /ws/live (liveSocketRoute) and which classes nothing as a read and states neither. It reads
-// every credential that can be limited:
+// routes are the exception (routeRow.CallerIntrospection). name is the route as the gate names
+// it, in the refusal of a cut and in whether it refuses a cut at all. register wraps every route
+// of the table in it, both versions' alike, with the route's "<method> <pattern>" and the mounted
+// route, which carries all three: its read class (routeRow.Read: a row's own, or a route file's
+// routeDecl.Read, which v1Route copies), whether a results token may call it
+// (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope, which no /api/v2 row states) and
+// whether an approve-only token may (apiRoute.ApproveOnly, which applyApprovePolicy stamps); and
+// GET /ws/live with its own name (liveSocketRoute) and the empty route (apiRoute{}), which
+// classes nothing as a read and states neither, nor CallerIntrospection, so the exception never
+// applies to a socket. GET /ws/doc/{room} runs it with its own name (documentSocketRoute) and the
+// empty route too, but only on a request that presents a broker-issued token
+// (refuseDocumentSocketCredential), so there it resolves no personal token. It reads every
+// credential that can be limited:
 //
 //   - A broker-issued token is already decided by decideBrokerToken, which runs outside it and
 //     carries its decision on the context (resolvedCallerKey); verifying it again would present
@@ -2136,18 +2185,19 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // answered 403 RESULTS_ONLY_TOKEN on every route that does not state ResultsScope
 // (apiRoute.ResultsScope), and one whose credential is approve-only, likewise a broker-issued
 // token's alone, 403 APPROVE_ONLY_TOKEN on every route the approve list does not name
-// (apiRoute.ApproveOnly), GET /ws/live among them for both, and next does not run. Then a caller
-// whose credential is read-only (readOnlyCredential, which a results read reads the caller by too)
-// and carries a cut (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut
-// and the row, on GET /ws/live and on every read of kind asOfNoHistory: every read but GET
-// /api/v1/whoami and GET /api/v2/me (asOfCaller) and the rows of kind answers (asOfAnswers), and
-// next does not run: such a row holds no answer at a past time, and it must not answer the token
-// with the present.
-// Every other read-only credential is refused with 403 READ_ONLY_TOKEN on every row that is
-// not a read (readWritesNothing), every live conversation read, and GET /ws/live.
-// In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the
-// token's cut, and a row of kind answers answers as of it (asOfGate). The broker's verifier
-// marks a credential as at most one of these three kinds (ciphertoken.shapeOf).
+// (apiRoute.ApproveOnly), GET /ws/live and GET /ws/doc/{room} among them for both, and next does
+// not run. Then a caller whose credential is read-only (readOnlyCredential, which a results read
+// reads the caller by too) and carries a cut (model.Credential.Cut) is answered 403
+// AS_OF_TOKEN_NOT_SERVED, naming the cut and the row, on GET /ws/live, on GET /ws/doc/{room} and
+// on every read of kind asOfNoHistory: every read but GET /api/v1/whoami and GET /api/v2/me
+// (asOfCaller) and the rows of kind answers (asOfAnswers), and next does not run: such a row holds
+// no answer at a past time, and it must not answer the token with the present. A socket is refused
+// for its cut first, since a socket delivers the present as it changes. Every other read-only
+// credential is refused with 403 READ_ONLY_TOKEN on every row that is not a read
+// (readWritesNothing), every live conversation read, and both sockets. In each case next does not
+// run. Other requests run next: whoami and GET /api/v2/me name the token's cut, and a row of kind
+// answers answers as of it (asOfGate). The broker's verifier marks a credential as at most one of
+// these three kinds (ciphertoken.shapeOf).
 //
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
@@ -2155,16 +2205,12 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // reads, and the results and approve refusals' messages are the routes each list names, in words
 // (server.resultsRefusal, built by resultsOnlyRefusal, and server.approveRefusal, which names
 // both versions' routes), followed by the mounted caller-introspection routes.
-func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+func (s *server) refuseLimitedToken(name string, route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
-	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
-	name := liveSocketRoute
-	if route.Pattern != "" {
-		name = route.Method + " " + route.Pattern
-	}
-	// A cut holds no answer on the socket, nor on a read that holds no history (asOfNoHistory).
-	// whoami and GET /api/v2/me (asOfCaller) name the cut, and a row of kind answers answers at it.
-	refusesACut := name == liveSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
+	// A cut holds no answer on either socket, which the gate knows by its name since each passes
+	// the empty route, nor on a read that holds no history (asOfNoHistory). whoami and GET
+	// /api/v2/me (asOfCaller) name the cut, and a row of kind answers answers at it.
+	refusesACut := name == liveSocketRoute || name == documentSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
@@ -2264,6 +2310,11 @@ const readOnlyRefusal = "this request's credential is a read-only token, which m
 
 // liveSocketRoute is GET /ws/live as the limited-token gate names it.
 const liveSocketRoute = http.MethodGet + " " + liveSocketPattern
+
+// documentSocketRoute is GET /ws/doc/{room} as the limited-token gate names it, the name
+// refuseDocumentSocketCredential passes the gate: the gate refuses a cut there as it does on the
+// live socket.
+const documentSocketRoute = http.MethodGet + " " + documentSocketPattern
 
 // cutText is a cut (model.Credential.Cut) as Dispatch writes it, in the answers of GET
 // /api/v1/whoami and GET /api/v2/me and in the refusal of a token that carries a cut: RFC 3339 in

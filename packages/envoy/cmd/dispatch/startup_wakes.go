@@ -97,9 +97,11 @@ func (startup *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
-	// Access notifications share this process's LISTEN connection. The callbacks signal sockets
-	// or clear memory without blocking the hub. Session access writes do not clear reach memory,
-	// since that would make each reach write undo its own remembered result.
+	// Access notifications share this process's LISTEN connection. Each document socket reads its
+	// room again under its caller's viewer, and each live socket resolves what its caller sees
+	// again. The callbacks signal sockets or clear memory without blocking the hub. Session access
+	// writes do not clear reach memory, since that would make each reach write undo its own
+	// remembered result.
 	accessChanged := func() {
 		documentService.AccessChanged()
 		if recheck := startup.liveSocketsAccessChanged.Load(); recheck != nil {

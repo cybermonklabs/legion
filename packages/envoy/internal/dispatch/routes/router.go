@@ -1421,14 +1421,16 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // former address's host, at any port, every such request is refused, whatever its Origin and
 // Sec-Fetch-Site say (hostOrigins.atFormer): the server no longer serves that address, and a page
 // there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
-// its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
-// Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
-// to the socket's own upgrade, which holds it to the page's origin. The RUM forward likewise
-// reads only person identity, so an Authorization header there never skips this guard. A POST
-// /api/csp-reports passes whatever cookie, Origin or Sec-Fetch-Site it carries, at a former
-// address's host too: a browser sends a page's CSP report with or without the reader's cookie and
-// with an Origin of its own choice, and the route reads no credential and writes nothing as anyone
-// (takeCSPReports).
+// its upgrade is a GET: it can carry the person's edits on the cookie, and an Authorization
+// header beside the cookie does not make it an agent's here. This check refuses every such socket
+// at a former address, whatever Authorization header it carries, though a broker-issued token
+// beside the cookie would decide the socket in place of the cookie (api's
+// refuseDocumentSocketCredential). Everywhere else it is left to the socket's own upgrade, which
+// holds it to the page's origin. The RUM forward likewise reads only person identity, so an
+// Authorization header there never skips this guard. A POST /api/csp-reports passes whatever
+// cookie, Origin or Sec-Fetch-Site it carries, at a former address's host too: a browser sends a
+// page's CSP report with or without the reader's cookie and with an Origin of its own choice, and
+// the route reads no credential and writes nothing as anyone (takeCSPReports).
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The method and the headers are read before any cookie is parsed, as most requests are
@@ -1474,8 +1476,6 @@ func unsafeMethod(method string) bool {
 	}
 }
 
-// opensDocumentSocket reports whether req opens a document room's socket (api's GET /ws/doc/{room}),
-// which writes a document as the person whose session cookie opened it.
 func opensDocumentSocket(req *http.Request) bool {
 	return req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/ws/doc/")
 }

@@ -14,7 +14,7 @@ import (
 // projects table's trigger record_project_made_private for a switch to private by SQL alone). It
 // carries no payload: a listener reads what it needs afresh. cmd/dispatch hears it, beside
 // events.SessionAccessChannel, on the process's shared listener: the document service reads each
-// open socket's room again under its person's viewer and closes one its person no longer reads
+// open socket's room again under its caller's viewer and closes one its caller no longer reads
 // (docs.Service.AccessChanged), every live socket resolves its caller's viewer again and ends each
 // subscription of one whose caller came to see otherwise (api.Background.AccessChanged), and the
 // API forgets every session's reach memory (api.Background.ForgetSessionReach).

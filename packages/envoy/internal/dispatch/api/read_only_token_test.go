@@ -6,7 +6,10 @@
 // Idempotency-Key, and before it runs the handler. A token that carries a cut is answered as of
 // its cut on the routes of kind answers and named by GET /api/v1/whoami and GET /api/v2/me.
 // Caller-introspection routes answer with no cut; every other read and GET /ws/live answer it
-// 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken, as_of_token_test.go).
+// 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken, as_of_token_test.go). GET /ws/doc/{room}
+// answers each read-only broker-issued token as GET /ws/live does, 403 AS_OF_TOKEN_NOT_SERVED for
+// one that carries a cut and 403 READ_ONLY_TOKEN for every other, and a read-only personal token
+// with no sign-in beside it 401 DOC_SOCKET_CREDENTIAL_REFUSED, as it answers every personal token.
 // register refuses a table whose GET routes are not all classed, and a personal token the gate
 // resolves before the route keeps the answer it had before the gate.
 //
@@ -34,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -394,6 +398,25 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Logf("walked the table's %d rows and GET %s with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
 }
 
+// documentProcessOf is the host name documents names its process by (docs.ProcessHeader), read
+// off an answer the document service writes itself, with no layer of the API's in front of it. It
+// fails the test when the service names none, since an answer that names none could then not be
+// told from one that names it.
+func documentProcessOf(t *testing.T, documents docs.API) string {
+	t.Helper()
+	served, ok := documents.(http.Handler)
+	if !ok {
+		t.Fatalf("the document service %T serves no socket", documents)
+	}
+	answer := httptest.NewRecorder()
+	served.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/ws/doc/00000000-0000-0000-0000-000000000001", nil))
+	process := answer.Header().Get(docs.ProcessHeader)
+	if process == "" {
+		t.Fatalf("the document service's own answer (%d %s) names no process in %s", answer.Code, strings.TrimSpace(answer.Body.String()), docs.ProcessHeader)
+	}
+	return process
+}
+
 // TestTheMountedServerAnswersEachReadOnlyTokenByItsClass walks the server register mounted, test
 // hooks in, with every kind of read-only token. Caller-introspection routes skip the read-class
 // and cut refusals. Elsewhere, non-reads answer 403 READ_ONLY_TOKEN and reads other than
@@ -403,9 +426,16 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 // token resolved (or its scopes' OAUTH_SCOPE_REQUIRED, for a token that does not hold them).
 // GET /ws/live answers the cut token 403 AS_OF_TOKEN_NOT_SERVED naming the cut and every other
 // token 403 READ_ONLY_TOKEN. GET /api/v1/whoami and GET /api/v2/me answer every token
-// 200 with the cut it carries, null for none, and GET /ws/doc/{room}, which reads no broker token
-// at all, answers 401. A row is counted once its assertions have run, and each token's count is
-// held to the rows the registered server mounts, as the walk above is.
+// 200 with the cut it carries, null for none. GET /ws/doc/{room} answers each token the broker
+// issued as GET /ws/live does, the token with a cut 403 AS_OF_TOKEN_NOT_SERVED naming the cut and
+// GET /ws/doc/{room}, and each personal token 401 DOC_SOCKET_CREDENTIAL_REFUSED, since the
+// document socket looks no personal token up; each of those answers names the process the
+// document service names (documentProcessOf). A row is counted once its assertions have run, and
+// each token's count is held to the rows the registered server mounts, as the walk above is.
+//
+// Control: the document socket's gate run with liveSocketRoute in place of its own name
+// (documentSocketRoute) refuses the token with a cut naming GET /ws/live, and the row fails on
+// the message.
 func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -413,6 +443,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := readOnlyTable()
 	mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
+	process := documentProcessOf(t, rig.deps.Docs)
 
 	for _, token := range tokens {
 		var tally readOnlyTally
@@ -459,16 +490,36 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, liveWant)
 		}
 		room := "/ws/doc/00000000-0000-0000-0000-000000000001"
-		if document := rig.serve(token.presenting(t, caller, http.MethodGet, room, nil)); document.Code != http.StatusUnauthorized {
-			t.Errorf("%s: GET %s answered %d %s, want 401: the document socket takes a cookie alone", token.name, room, document.Code, document.Body.String())
+		document := rig.serve(token.presenting(t, caller, http.MethodGet, room, nil))
+		documentWant := "401 DOC_SOCKET_CREDENTIAL_REFUSED"
+		switch {
+		case token.personal:
+			if refusal := gateRefusalOf(document); document.Code != http.StatusUnauthorized || refusal.Code != "DOC_SOCKET_CREDENTIAL_REFUSED" {
+				t.Errorf("%s: GET %s answered %d %s, want 401 DOC_SOCKET_CREDENTIAL_REFUSED: the document socket looks no personal token up",
+					token.name, room, document.Code, strings.TrimSpace(document.Body.String()))
+			}
+		default:
+			documentWant = "403 " + liveWant
+			if why := notTheGatesRefusal(document, liveWant, token.cut); why != "" {
+				t.Errorf("%s: GET %s %s, want 403 %s, as GET %s answers it", token.name, room, why, liveWant, liveSocketPattern)
+			}
+			// A cut's refusal names the route that refused it, written out here so a refusal that
+			// named the live socket fails.
+			want := "this token reads Dispatch as of " + cutText(token.credential.Cut) + "; GET /ws/doc/{room} holds no past answer"
+			if refused := gateRefusalOf(document).Error; token.cut != "" && refused != want {
+				t.Errorf("%s: GET %s refused the token with the message %q, want %q", token.name, room, refused, want)
+			}
+		}
+		if named := document.Header().Get(docs.ProcessHeader); named != process {
+			t.Errorf("%s: GET %s names the process %q in %s, want %q, the one the document service names", token.name, room, named, docs.ProcessHeader, process)
 		}
 
 		if tally.walked == 0 || tally.walked != mounted {
 			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
 		}
-		t.Logf("%s: walked %d of the mounted table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d answered by their handler; GET %s refused %s, GET /ws/doc/{room} 401",
+		t.Logf("%s: walked %d of the mounted table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d answered by their handler; GET %s refused %s, GET /ws/doc/{room} %s",
 			token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
-			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
+			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant, documentWant)
 	}
 	t.Logf("walked the mounted table's %d rows, GET %s and GET /ws/doc/{room} with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
 }

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -24,11 +26,18 @@ import (
 // Writes go through the same HTTP handlers as requests outside the test.
 type actorAnswerWorld struct {
 	*actorSightWorld
-	caller          *brokerCaller
+	caller *brokerCaller
+	// broker is the stub secrets broker the world's server asks about a broker token: a probe
+	// stages a token of its own on it (Says), bound to caller's key.
+	broker          *ciphertokentest.StubBroker
 	values          map[string]string
 	getVariants     map[string][]string
 	expected        actorExpectations
 	hiddenSuccessor *atomic.Bool
+	// sockets and socketServer serve the world's handler on a listener of its own, where a probe
+	// opens a document socket (openDocumentAs); the server closes with the world.
+	sockets      *servedSockets
+	socketServer *httptest.Server
 }
 
 func newActorAnswerWorld(t *testing.T) *actorAnswerWorld {
@@ -55,10 +64,13 @@ func newActorAnswerWorld(t *testing.T) *actorAnswerWorld {
 		return true
 	})
 	w := &actorAnswerWorld{
-		actorSightWorld: newActorSightWorldWith(t, rlsServerConfig{broker: broker, app: options.app, githubAPIBase: options.githubAPIBase, envoyURL: listener.URL, embedder: &fakeEmbedder{vectors: map[string][]float32{"lantern": queryVector()}}}),
-		caller:          caller, values: map[string]string{"project": rlsOpen, "session": sightSeen, "person": rlsMember, "phase": "plan"},
+		actorSightWorld: newActorSightWorldWith(t, rlsServerConfig{broker: broker, app: options.app, githubAPIBase: options.githubAPIBase, envoyURL: listener.URL, embedder: &fakeEmbedder{vectors: map[string][]float32{"lantern": queryVector()}}, docTestHooks: true}),
+		caller:          caller, broker: broker, values: map[string]string{"project": rlsOpen, "session": sightSeen, "person": rlsMember, "phase": "plan"},
 		hiddenSuccessor: hiddenSuccessor,
+		sockets:         &servedSockets{finished: make(map[string]chan struct{})},
 	}
+	w.socketServer = httptest.NewServer(w.sockets.serve(w.handler.ServeHTTP))
+	testcleanup.Add(t, w.socketServer.Close)
 	// The visible recipient's conversation is read through bob, who sees OPEN.
 	w.exec(t, `insert into session_owners (session_id, login) values ($1, $2)`, sightSeen, rlsMember)
 	issue := createdIssue(t, "T's covered issue", w.writeT(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -237,6 +249,20 @@ func (w *actorAnswerWorld) personT(t *testing.T, login, method, target string, b
 func (w *actorAnswerWorld) document(t *testing.T, owner, name, content string) uploadedArtifact {
 	t.Helper()
 	return decodeBody[uploadedArtifact](t, w.writeT(t, http.MethodPost, owner+"/artifacts", map[string]any{"name": name, "content": content, "precondition": uploadBaseNamed(t, w.handler, owner+"/artifacts", name)}, http.StatusCreated))
+}
+
+// openDocumentAs opens room's document socket as the dashboard's editor does, on the world's
+// socket server, presenting token under DPoP with a fresh proof of the world's caller's key
+// (presentingAt), as documentSocketTokenRig.openDocument opens one, and closes it when t ends.
+func (w *actorAnswerWorld) openDocumentAs(t *testing.T, room, token string) *syncedPeer {
+	t.Helper()
+	peer := &syncedPeer{
+		wsURL: "ws" + strings.TrimPrefix(w.socketServer.URL, "http") + "/ws/doc/" + room, sockets: w.sockets,
+		headers: presentingAt(t, w.caller, room, token), artifactID: room, doc: crdt.New(),
+	}
+	peer.connect(t)
+	testcleanup.Add(t, peer.close)
+	return peer
 }
 
 // searchHitRoutes are the routes whose answer is a page of search hits. target reads each at

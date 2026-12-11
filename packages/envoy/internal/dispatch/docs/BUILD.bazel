@@ -409,6 +409,7 @@ go_test(
         "short_row_suggestion_test.go",
         "shutdown_test.go",
         "socket_admission_test.go",
+        "socket_caller_test.go",
         "socket_record_test.go",
         "statement_timing_test.go",
         "status_frames_capture_test.go",

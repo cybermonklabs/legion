@@ -32,7 +32,7 @@ Each item below names a variable, then its purpose.
   One value, or several separated by whitespace, so the shared token can rotate with an overlap:
   write the new value followed by the old one, move every consumer to the new one, then write the new value alone.
   The first is the current value; the API accepts every value, comparing a bearer with each in constant time.
-  The document websocket takes no bearer at all: it is a person's cookie connection only.
+  The document websocket admits no bearer, the shared token included: it takes a person's sign-in or an access token the secrets broker issued (below).
   Whitespace at either end is ignored; startup refuses an empty entry (two whitespace characters in a row, a CR LF among them) or a repeated one, naming its position, never its value.
   Unset, empty or nothing but whitespace, no shared token is set: the API matches no bearer as one, so a request that presents a former value gets 401 as any unknown bearer does, and every caller presents a credential of its own.
   A request that authenticates with a value after the first logs one WARN line, `dispatch: request authenticated with a previous shared agent token`, with `entry` (the value's position), `address` (the caller's address, `auth.ForwardedAddress`: the rightmost `X-Forwarded-For` entry, or the connection's own address without one, and from a proxy that `DISPATCH_TRUSTED_PROXY_RANGES` lists the client entry that proxy appended, below), `user_agent` and `path`, at most once per address and User-Agent every 10 minutes, and never a token.
@@ -185,10 +185,10 @@ Each item below names a variable, then its purpose.
 
 - `DISPATCH_MAX_LIVE_ROOMS`, `DISPATCH_MAX_DOC_CONNECTIONS`
 
-  Each process's own caps on the document rooms it holds in memory and the browser connections to them, so two processes of one deployment hold up to twice each;
+  Each process's own caps on the document rooms it holds in memory and the socket connections to them, a browser's or a broker token's, so two processes of one deployment hold up to twice each;
   a document socket past either is refused `503` before it upgrades, never `401`.
   A socket takes its place under both caps before it loads anything, in the same step that checks each, so sockets that open at once never pass a cap:
-  the room cap counts the rooms held and the rooms sockets being admitted reserved, each room once, and the connection cap the browsers connected and the sockets being admitted.
+  the room cap counts the rooms held and the rooms sockets being admitted reserved, each room once, and the connection cap the sockets connected and the sockets being admitted.
   The caps are counts kept as rooms load and unload and as sockets come and go, so admission walks no rooms.
   Boot logs both with the cold reads' cache budget, `dispatch: document rooms' limits` with `max_live_rooms`, `max_doc_connections` and `read_budget_bytes`;
   that budget is no setting but one sixteenth of the Go memory limit, at least 64 MiB and at most 1 GiB, and 256 MiB when no limit is set.
@@ -245,7 +245,7 @@ A request whose `Host` names a former address's host name, at any port (`weborig
 
 - Every unsafe request that carries a session cookie or an Identity-Aware Proxy assertion and no `Authorization` header answers `403 ORIGIN_REFUSED` ("invalid request origin"), whatever its `Origin` and `Sec-Fetch-Site` say.
 
-- A document socket (`GET /ws/doc/{room}`) opened with a session cookie or an Identity-Aware Proxy assertion answers the same `403`, whatever `Authorization` header it carries, because the socket carries the person's edits on that credential alone (`opensDocumentSocket`).
+- A document socket (`GET /ws/doc/{room}`) opened with a session cookie or an Identity-Aware Proxy assertion answers the same `403`, whatever `Authorization` header it carries (`opensDocumentSocket`): the socket can carry the person's edits on that credential, and a page at a former address writes as no one.
 
 - A broker token's proof that names a former address is refused at every `Host`.
 
@@ -371,9 +371,24 @@ it names no session, it names neither a person nor a service, it was issued to a
 nothing was asked of the broker) and `503 BROKER_UNAVAILABLE` (the broker gave no answer on the token, so the token was never judged
 — a 503 for the reason `OIDC_ISSUER_UNAVAILABLE` is one;
 where the broker answered `503` with `Retry-After`, as it does while it cannot read the key set of the issuer of Dispatch's own account token, the answer carries that wait, rounded up to whole seconds, and otherwise none).
-The live socket (`GET /ws/live`) re-resolves its caller every heartbeat from the request that opened it, and for this credential that re-resolution is the broker's introspection answer alone:
+The live socket (`GET /ws/live`) and the document socket (`GET /ws/doc/{room}`) each ask on every heartbeat whether the credential that opened them still resolves.
+For this credential both ask one check, the broker's introspection answer alone (`api.brokerTokenStillLive`):
 the upgrade's proof authenticated it and cannot be presented a second time.
+That check spends nothing of the source address's introspection bucket, so a stranger who empties the bucket of an address that every client behind one load balancer shares closes no socket opened from it.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
+
+The document socket (`GET /ws/doc/{room}`) takes two credentials: a person's sign-in, and an access token the secrets broker issued, presented under DPoP as on the API (`internal/dispatch/api/document_socket.go`).
+A broker token is decided there as the API decides it, with the same refusals (above), and each limited broker token is answered as on `GET /ws/live`, each before the upgrade: `403 AS_OF_TOKEN_NOT_SERVED` for a read-only token that carries a cut, naming the socket, `403 READ_ONLY_TOKEN` for every other read-only token, `403 RESULTS_ONLY_TOKEN` for a results token and `403 APPROVE_ONLY_TOKEN` for an approve-only token (below).
+A cookie beside a broker token is not read.
+The socket reads no bearer: it looks up no personal token, verifies no Kubernetes service-account token and compares no shared token, with or without `X-Dispatch-Actor`.
+A request whose sign-in resolves is admitted as that person, whatever bearer it carries beside it.
+A request that presents no broker token and whose sign-in does not resolve is `401 DOC_SOCKET_CREDENTIAL_REFUSED` when it carries an `Authorization` header that is not blank.
+With no such header, it is answered as the API answers it: `401 NO_IDENTITY`, or `503 SIGNIN_UNAVAILABLE` for a sign-in whose lapsed confirmation the issuer cannot renew.
+Each refusal is JSON, names nothing of the credential, and carries `X-Dispatch-Process` (Which process served a socket, below).
+A broker token's socket may write only where the same token may write the document through `POST /api/v1/artifacts/{id}/edits`:
+the token names a person, a token that names a project writes a document of every project `access.CredentialCovers` covers for it, every public project and each private project it names, and no document of no project, as the project check judges the edits route (below), and the check of who writes an issue's spec and Verification document lets the token write it (`403 DOCUMENT_WRITER_NOT_ARCHITECT`, Document errors below).
+Every other broker token's socket opens read-only, a token that names no person among them.
+The document service's own conditions, an open issue and a fleet that admits the page (Two builds at once, below), apply to both credentials.
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
 A Dispatch sign-in holds the scopes its person approved: `person` and `p0`, each where its person ticked it, possibly neither.
@@ -460,7 +475,7 @@ Every other route of the table but a caller-introspection route, and `GET /ws/li
 A read-only token that carries a cut reads at that cut (Reads at a past time, below).
 A `/api/v1` read that answers `as_of` answers it as of its cut, and `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me` name the cut.
 Caller-introspection routes (below) answer it with no cut.
-Every other read and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present.
+Every other read, `GET /ws/live` and `GET /ws/doc/{room}` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present.
 No `/api/v2` route answers `as_of`.
 Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use: a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
 `GET /api/v1/issues/{key}/results` is a read: a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
@@ -499,10 +514,14 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 
 Dispatch stops serving a read-only broker token at most ten seconds after the broker ends it: Dispatch reuses a live answer for `ciphertoken.AffirmativeCacheTTL`, five seconds, from the introspection that gave it, and an introspection already in flight when the token ends may take `introspectTimeout`, five seconds, to finish.
 
-The other mounts outside the table read no broker token: `/ws/doc/{room}` answers a read-only broker token `401`, and `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics` take no broker token at all.
+The document socket answers a read-only broker token as `GET /ws/live` does: `403 READ_ONLY_TOKEN`, or `403 AS_OF_TOKEN_NOT_SERVED` naming the socket for one that carries a cut.
+It reads no personal token, so a read-only personal token with no sign-in beside it is `401 DOC_SOCKET_CREDENTIAL_REFUSED`, as every personal token is there (above).
+The other mounts outside the table, `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics`, take no broker token at all.
 `/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
-The document socket's heartbeat re-checks the browser credential it was admitted with, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried (Identity, above), and nothing the request carries beside it (`api.signInStillResolves`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
-The same heartbeat asks whether the person that credential names still reads the socket's room (`docs.Service.StillReads`, Stored documents below), as each access change this process hears does.
+The document socket's heartbeat asks again only of the credential that opened it (`api.documentSocketStillResolves`).
+A socket that a broker token opened asks the broker, as the live socket does (above), and a socket that a sign-in opened checks only that sign-in again, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried (Identity, above), and nothing the request carries beside it (`api.signInStillResolves`).
+So a bearer sent beside a cookie, a read-only personal token among them, cannot keep that socket open once the cookie ends.
+The heartbeat also asks whether the socket's caller still reads the socket's room (`docs.Service.StillReads`, Stored documents below), as each access change this process hears does for every document socket: for a socket that a broker token opened, the token's caller as the upgrade decided it, read under the viewer the API resolves for that token; for a socket that a sign-in opened, the person that sign-in names, as that person's browser.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 A results token is the token the broker mints from a result entry's grant (`BROKER_EXCHANGE_RESULT_WORKFLOWS`) for one GitHub Actions run.
@@ -1994,6 +2013,7 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   the live socket closes with `4001` (reason `credential expired`), on which the page reopens it at once and shows nothing, and the document socket with `4412` (`DOC_ADMISSION_REVOKED`), on which the provider reconnects.
   The reopened socket's upgrade carries a fresh assertion, judged again as any upgrade is, so no socket is served past its assertion, and an IAP user's sockets each reopen about every ten minutes.
   Any other refusal on a heartbeat closes the socket as before, an expired assertion that IAP's keys no longer verify (a key IAP withdrew) or whose person the rule no longer admits included: `1008` on the live socket, and no close frame (`1006`) on the document socket.
+  A writable document socket that a broker token opened closes with `4412` for one more cause, the check of who writes an issue's spec and Verification document (Two builds at once, below).
 
 - `header:X-Dispatch-User` is for tests and local harnesses only, never for a production Dispatch deployment.
   It accepts the `X-Dispatch-User` header's value, lowercases it and records the person.
@@ -2251,7 +2271,7 @@ curl -s http://127.0.0.1:<port>/debug/vars | jq .dispatch_rooms
 
 - `room_records`: the room records the document service keeps.
 
-- `connections`: the browsers connected to rooms and the sockets being admitted to one, the count `DISPATCH_MAX_DOC_CONNECTIONS` caps.
+- `connections`: the sockets connected to rooms and those being admitted to one, the count `DISPATCH_MAX_DOC_CONNECTIONS` caps.
 
 - `pending_updates`: the browser updates the rooms' persistence has yet to take.
 
@@ -2682,8 +2702,8 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 
   1. Before the write forks, every member that holds the room stores its updates, so the write sees what a person on another process typed.
 
-  2. Before the commit, the lost-edit check has every member share its room's unstored updates and its connected people.
-     `409 EDIT_LOST_TO_CONCURRENT_CHANGE` names the people connected on this process and on every member that answered.
+  2. Before the commit, the lost-edit check has every member share its room's unstored updates and its connected actors.
+     `409 EDIT_LOST_TO_CONCURRENT_CHANGE` names the actors connected on this process and on every member that answered.
 
   3. After the commit, every member that holds the room stores its updates again, and `lost_ops` is judged on the document at the stored head.
 
@@ -2703,12 +2723,12 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   An edit that waits for its admission, or for its turn, holds none.
 
 - **Which process served a socket.**
-  Every answer that the document service's handler sends to a `/ws/doc/{room}` request carries `X-Dispatch-Process: <host name>`: the pod's name in production.
-  That includes the `101` upgrade and the handler's `401`, `404` and `503` answers.
-  A check that opens sockets through a load balancer reads it to record which process each socket reached.
+  Every answer to a `/ws/doc/{room}` request carries `X-Dispatch-Process: <host name>`: the pod's name in production.
+  The document service's handler sets it on its own answers, the `101` upgrade and the handler's `401`, `404` and `503` answers among them.
+  The api package sets the same name on every answer it gives the request before that handler runs (`api.nameDocumentSocketProcess`, with the name from `docs.Service.ProcessName`).
+  So every refusal of the socket's credential (Required configuration, above) carries it, and so do the `400` answers that refuse a room id or a query parameter that holds U+0000 or bytes that are not UTF-8.
+  A check that opens sockets through a load balancer reads it to record which process each socket reached, or which process refused it.
   A host name the process cannot read, or one that holds bytes a header cannot carry, sends no header.
-  The `400` answers sent before that handler carry no header.
-  They refuse a room id or a query parameter that holds U+0000 or bytes that are not UTF-8.
 
 The processes a question waits for are the members: the processes whose listener connection is named `dispatch-listener <process id>` in `pg_stat_activity`.
 Each process makes its id when it starts.
@@ -2852,7 +2872,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A renderer change (the markdown a tree renders as) and a reference-grammar change (what a body's references parse as) are reader-first too:
   a build whose renderer writes an unchanged document differently writes no new version of it, and a rewrite of a body keeps the reference edges to node kinds this build does not know.
 
-- **Stored documents: the document socket, and ygo's encoding.**
+- **Stored documents: the document socket.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):
   each process registers V, the schema version it reads, and R, the highest `since` among the elements it may create, in `server_processes` (migration `20261101030537_server_processes_schema`).
   A page presents its own V and R as `schema_version` and `schema_creatable`, and is writable on an open issue when its R is at most every live process's V and at most the highest R among the live processes, and its V is at least every live process's R and the highest `since` among the elements the document holds; otherwise it is read-only.
@@ -2862,10 +2882,15 @@ So for each surface the two builds share, this is what build N+1 may change whil
   the close frame goes out once the message the server has in flight on that socket is out, which it waits at most a second for, so a peer too slow to take it in that second gets no close frame at all and reads the end as `1006`;
   the provider reconnects on either, the new socket is admitted again, and the reconnect's sync restores what was in flight, so the second is a bound on the close code a page reads and on nothing else.
   The same close ends a document socket whose upgrade's IAP assertion has expired (Identity, above), with the same reconnect.
-  A document socket reads its room under the viewer of the person its browser signed in as: the upgrade to the room of a document that person does not see is refused `404` `document not found`, the answer a room nobody holds gets, and one whose viewer cannot be read `503`.
-  While it is open, each access change this process hears (`dispatch_access_changed`, `dispatch_session_access_changed`, on its one shared listener connection) and each heartbeat read the room again under the person's viewer, and a socket whose person no longer reads its room closes with `4412` too, with the same reconnect, whose upgrade is then refused as above;
+  It also ends a writable document socket that a broker token opened on an issue's spec or Verification document, at the first heartbeat (15 seconds, `api.documentSocketStillResolves`) after the check of who writes those documents stops letting that token write it (`403 DOCUMENT_WRITER_NOT_ARCHITECT`, Document errors below), or after that check's read fails.
+  The provider reconnects, and the new upgrade decides the write again: the socket is read-only where the check refuses the token.
+  A document socket reads its room under the viewer the API resolves for its caller (`docs.SocketCaller.Credentialed`): for a broker token, the token's caller as the API decided it at the upgrade, with the token's credential and its list, so the socket reads what `GET /api/v1/artifacts/{id}` reads for the same token and never what the browser of the token's person reads; for a sign-in, the person it names, as that person's browser.
+  The upgrade to the room of a document that caller does not see is refused `404` `document not found`, the answer a room nobody holds gets, and one whose viewer cannot be read `503`.
+  While it is open, each access change this process hears (`dispatch_access_changed`, `dispatch_session_access_changed`, on its one shared listener connection), and each heartbeat of the socket, read the room again under that socket's own caller, never under a login shared with other sockets, and a socket whose caller no longer reads its room closes with `4412` too, with the same reconnect, whose upgrade is then refused as above;
   a recheck whose read fails closes the socket with no close frame, which the page reads as `1006` and reconnects on.
-  A person who sees every project (a full member while no project is private) reads every room, so the room is not read again.
+  A caller who sees every project (any caller but a limited member's, while no project is private) reads every room, so the room is not read again.
+
+- **Stored documents: ygo's encoding.**
   A change of ygo's own update encoding is the one stored-document change no build can answer and no test here proves: a build that meets history written with an encoding it does not know cannot decode it, and the build that cannot is already serving when the new encoding arrives, so the reader-first rule above has nothing to act on.
   An upgrade of that dependency that changes the encoding is therefore a release deployed with no server of the earlier release running, like the migrations that took that exception, rather than a roll.
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
@@ -8117,8 +8142,8 @@ On a route of kind answers, Dispatch answers as of the token's cut, whatever `as
 It does not compare the token's cut with `now()`, because the broker refuses a cut later than the trade.
 `GET /api/v1/whoami` and `GET /api/v2/me` answer the token and name its cut.
 Caller-introspection routes answer with no cut.
-Each other read of the read class, and `GET /ws/live`, answer `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) before the handler runs, with the message `this token reads Dispatch as of <cut>; <route> holds no past answer`.
-The live socket checks the cut before it gives `READ_ONLY_TOKEN`.
+Each other read of the read class, `GET /ws/live`, and `GET /ws/doc/{room}` for a broker-issued token, answer `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) before the handler runs, with the message `this token reads Dispatch as of <cut>; <route> holds no past answer`.
+Each socket checks the cut before it gives `READ_ONLY_TOKEN`.
 A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it answers each read-only token, unless it is a caller-introspection route.
 
 **The errors and their codes**, each generated from `packages/contracts`:
@@ -8133,7 +8158,7 @@ A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it an
   A route of kind answers gives the same code for a filter that the records at the cut cannot evaluate, and names that filter: `route_status` and `pinned` on `GET /api/v1/issues`, whatever their value, and `at` on `GET /api/v1/issues/{key}/results`.
   `GET /api/v1/issues/{key}/asks`, `GET /api/v1/issues/{key}/comments` and `GET /api/v1/issues/{key}/messages` give it for `order`, whatever its value, because a page of threads (`?order=activity`) is answered at the present only (`refuseThreadPageAtCut`).
 
-- `403 AS_OF_TOKEN_NOT_SERVED`: a read-only token that carries a cut, on `GET /ws/live` or on a read that holds no past answer other than the two identity reads and caller-introspection routes (above).
+- `403 AS_OF_TOKEN_NOT_SERVED`: a read-only token that carries a cut, on `GET /ws/live`, on `GET /ws/doc/{room}` or on a read that holds no past answer other than the two identity reads and caller-introspection routes (above).
 
 - `409 AS_OF_SEARCH_NOT_FILLED` (`contracts.DispatchAsOfSearchNotFilled`): a search at a cut that the fill of the keyword table has not reached (below).
 
@@ -8265,7 +8290,7 @@ A view's snapshot and deltas are read under that viewer.
 A viewer that sees every project, as every viewer does while no project is private and no member is limited, adds nothing to the key, so all such subscribers share one view read as the server's own work.
 When what the socket's caller sees moves, or only its `deliverySightKey` changes (`refreshSight`), the hub ends every delivery and Legion view the socket holds (`behind`).
 The page subscribes each again, and the hub keys the new view by the sight the socket holds then.
-`GET /ws/doc/{room}` reads its room under the viewer of the person its browser signed in as, so a room that person does not see answers `404` as a room nobody holds.
+`GET /ws/doc/{room}` reads its room under the viewer the API resolves for its caller, a broker token's caller with the token's credential and its list, or a sign-in's person as that person's browser, so a room that caller does not see answers `404` as a room nobody holds.
 `/auth/*` and the dashboard's files read no project's row.
 A row that row security hides gets the answer a missing row gets from the same caller.
 A read that finds no row takes the route's answer for a missing object, and a write whose row a policy refuses, PostgreSQL's `42501` naming a row-level security policy, answers as a missing object too.
@@ -10202,6 +10227,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   Delete a comment, its author alone (`403 NOT_AUTHOR`): the comment keeps its place, and no read of it gives its body again.
   Its rules are its description in its route file under `internal/dispatch/api` (`route_<path>+<method>.go`), which `GET /api/v1` serves and the docs site's API reference prints.
+  When rejecting a pending insert suggestion rewrites kept text and a concurrent browser change removes that text before the delete's version is rendered, the delete answers `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, and nothing is deleted.
   Its `/api/v2` successor is `DELETE /api/v2/comments/{id}`, the same delete (`deleteCommentAs`), which answers a missing comment `404 COMMENT_NOT_FOUND`.
 
 - `/api/v1/comments/{id}/history?before=` (GET; cookie, trusted header, or bearer)

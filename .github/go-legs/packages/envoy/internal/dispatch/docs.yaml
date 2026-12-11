@@ -50,6 +50,7 @@
   - TestADocumentAlreadyHoldingABlockIDPastTheBoundIsIndexedAndLeavesOwed  # 0.7 s
   - TestADocumentHoldingAnUnknownElementReadsAsNewerContent  # 0.7 s
   - TestADocumentSocketHoldsItsAwarenessBoundThroughARealUpgrade  # 2.8 s
+  - TestADocumentSocketKeepsTodaysWriteConditionsForAToken
   - TestADocumentSocketTakingAnAwarenessClientAwayMayAnnounceAnother  # 0.0 s
   - TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgrade  # 1.4 s
   - TestADocumentSocketWhoseMessageNeverNamesItselfEnds  # 0.0 s
@@ -147,6 +148,7 @@
   - TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent  # 18.5 s
   - TestAStoredHistoryYgoRefusesFromItsClocksCannotLoad  # 0.5 s
   - TestAStoredLogThatDoesNotFoldIsRefusedNamingItsReasonOnce  # 0.0 s
+  - TestATokenConnectionIsReadAsTheSessionItIs
   - TestATokenIsAnsweredFromItsOwnSocketInEitherOrder  # 0.0 s
   - TestATokenIsAnsweredFromTheAdmissionItsSocketCarries  # 0.2 s
   - TestATransactionHoldingTheRoomLockFailsFastOnItsFailedRoom  # 1.6 s
@@ -494,6 +496,8 @@
   - TestADeferredVersionThePreviousReleaseIndexesReachesTheStore  # 8.6 s
   - TestADeletingOperationIsNeverReportedLost  # 0.6 s
   - TestADocumentEditOfADecidedAsksWordingIsWrittenBackAndLeavesItsRow  # 1.2 s
+  - TestADocumentSocketTakesTheCallerItIsHanded
+  - TestADocumentSocketsReadOnlyMarkOutlivesItsTokenMessage
   - TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed  # 0.6 s
   - TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits  # 1.1 s
   - TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows  # 0.5 s

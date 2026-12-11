@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The rig of dispatch://INFRA-4425's checks K2, K3 and K4, and of dispatch://INFRA-4799's C2: every
+# The rig of the client and token-renewal checks below, and of the proxy check: every
 # Dispatch client a Legion deployment runs, writing with a token the secrets broker issued, and a
 # tool's reads through `dispatch proxy`, against a real broker, a real Dispatch and the real
 # clients. The driver
@@ -24,8 +24,16 @@
 #     its experiment, its commits and its plan are refused 403 STEP_WRITER and its role holders 403
 #     ROLE_HOLDER_FORBIDDEN, since that token's session is no daemon's, and an upload into another
 #     session's conversation 403 SESSION_SCOPE.
+#   - TestARoleOpensADocumentWithItsOwnToken: the document socket
+#     GET /ws/doc/<room>, opened through the proxy with the Authorization and DPoP headers the
+#     daemon's client puts on that upgrade, admits a broker-issued token as the API scopes it. The
+#     daemon's token of its project gets 101 with X-Dispatch-Process on a document of that project,
+#     and the room's answer to its token message is read-write; another project's daemon token gets
+#     101 and read-write on the same document, of a public project, as the edits route takes that
+#     token's write; the shared bearer alone is refused 401 DOC_SOCKET_CREDENTIAL_REFUSED and no
+#     credential 401 NO_IDENTITY, each as JSON with X-Dispatch-Process.
 #   - K3, TestEveryClientRenewsAndStopsOnARefusal, with LEGION_E2E_TOKEN_RENEWAL=1 and in place of
-#     the two above: the three long-lived clients write over three lifetimes of a 420 s token,
+#     the three above: the three long-lived clients write over three lifetimes of a 420 s token,
 #     renewing it with no restart, and stop with the broker's refusal once their pod's token is
 #     one the broker refuses for good, sending Dispatch nothing. It takes about fifteen minutes.
 #   - C2, TestTheProxyServesAToolRunWithOneTradeForEachRenewal, with LEGION_E2E_PROXY=1 and alone,
@@ -98,7 +106,7 @@ export_broker_database_url() {
 }
 export_broker_database_url
 # The tests the mode selects, and go test's -run for them.
-tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken TestBrokerDaemonPublishesProjectController)
+tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken TestARoleOpensADocumentWithItsOwnToken TestBrokerDaemonPublishesProjectController)
 if [ "${LEGION_E2E_TOKEN_RENEWAL:-}" = 1 ]; then
   tests=(TestEveryClientRenewsAndStopsOnARefusal)
 fi
