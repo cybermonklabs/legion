@@ -2772,13 +2772,12 @@ func (s *Postgres) HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, project, 
 // the statement read holds: a claim token names its issue, so the claim a start of one of startsOf
 // names stands on that issue, which heldOf reads.
 //
-// The own-token expression below (coalesce over the start's claim) is a copy of store's
-// startOwnTokenSQL: this package cannot import store, so a no-claim start's own token is spelled
-// here once more, the way the claims table holds it.
+// The own-token expression below (coalesce over the start's claim) has the same value as store's
+// startOwnTokenSQL: outbox.project is generated from the issue's project key.
 func holderClaimsStatement(startsOf, heldOf, projectArg string) string {
 	return `with starts as (
 			select o.issue,
-				coalesce(o.payload->>'claim', 'legion-' || lower(split_part(o.issue, '-', 1)) || '-' || lower(o.issue) || '-' || coalesce(o.payload->>'role', '')) as token,
+				coalesce(o.payload->>'claim', 'legion-' || lower(o.project) || '-' || lower(o.issue) || '-' || coalesce(o.payload->>'role', '')) as token,
 				coalesce(o.payload->>'role', '') as role, min(o.created_at) as queued_at
 			from outbox o
 			where o.kind = $2 and o.payload->>'op' = 'start' and o.project = ` + projectArg + `

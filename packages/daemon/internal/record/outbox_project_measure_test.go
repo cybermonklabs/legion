@@ -173,6 +173,15 @@ func TestMeasureProjectOutboxStatements(t *testing.T) {
 			}
 			for i, statement := range statements {
 				t.Logf("call=%s statement=%d writes=%t SQL:\n%s\nparameters=%#v", tc.name, i+1, statement.Writes, statement.SQL, statement.Args)
+				if tc.name == "HolderClaims" || tc.name == "HolderClaimsOfIssue" || tc.name == "DueRows/issue" {
+					projectFilter := "o.project = $"
+					if tc.name == "DueRows/issue" {
+						projectFilter = "outbox.project = $"
+					}
+					if !strings.Contains(statement.SQL, projectFilter) || strings.Contains(strings.ToLower(statement.SQL), "split_part") {
+						t.Errorf("%s: statement must filter on %s and contain no split_part", tc.name, projectFilter)
+					}
+				}
 				forms := map[pgplan.Form]bool{}
 				for _, measured := range statement.Measured {
 					forms[measured.Form] = true
@@ -196,10 +205,10 @@ func TestMeasureProjectOutboxStatements(t *testing.T) {
 						if !scopedIndex {
 							t.Errorf("%s: %s did not use the project or issue index", measured.Form, tc.name)
 						}
-						if tc.name == "HolderClaims" && measured.Form == pgplan.Generic {
+						if (tc.name == "HolderClaims" && measured.Form == pgplan.Generic) || (tc.name == "HolderClaimsOfIssue" && measured.Form == pgplan.Generic) || tc.name == "DueRows/issue" {
 							for _, node := range pgplan.Nodes(t, measured.Plan) {
 								if node.Relation == "outbox" && node.Type == "Bitmap Heap Scan" {
-									t.Errorf("generic HolderClaims uses a bitmap heap scan of outbox")
+									t.Errorf("%s %s uses a bitmap heap scan of outbox", measured.Form, tc.name)
 								}
 							}
 						}

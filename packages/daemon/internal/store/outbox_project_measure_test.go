@@ -106,6 +106,9 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 			}
 			for i, statement := range statements {
 				t.Logf("call=%s statement=%d writes=%t SQL:\n%s\nparameters=%#v", tc.name, i+1, statement.Writes, statement.SQL, statement.Args)
+				if tc.name == "ExpeditePauseStopRowsTx" && (!strings.Contains(statement.SQL, "project = $1") || strings.Contains(strings.ToLower(statement.SQL), "split_part")) {
+					t.Error("ExpeditePauseStopRowsTx: statement must filter on project = $1 and contain no split_part")
+				}
 				if !statement.Writes {
 					t.Errorf("%s did not capture a write", tc.name)
 				}
