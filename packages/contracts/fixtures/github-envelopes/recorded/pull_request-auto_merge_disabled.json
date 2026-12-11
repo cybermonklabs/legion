@@ -1,0 +1,31 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-2.legion.pr.8805",
+      "payload_summary": "pr auto_merge_disabled: scrubbed-login-2/legion#8805 DO NOT MERGE - webhook delivery fixture",
+      "payload": {
+        "action": "auto_merge_disabled",
+        "author": "scrubbed-login-1[bot]",
+        "author_association": "CONTRIBUTOR",
+        "base_ref": "main",
+        "body": "## For the reviewer\n\n**Outcome:** This fixture-only PR produces real GitHub webhook events. It must close unmerged.\n**Why:** Webhook payload fixtures must come from actual public GitHub deliveries.\n**Change:** Adds one harmless marker on a unique temporary branch. It changes no production code, workflow, protection or check.\n**Proven by:** No product verification is claimed. The capture audit records the real events and cleanup.\n**Size:** One marker file, one added line.\n\nThe deliberately non-conventional title keeps the existing required pr-title check red. Request no reviews, approvals or labels. Do not merge or enqueue this PR. Auto-merge may be toggled only under the separately reviewed fixture procedure and then disabled immediately.\n\n**Checks:** Required pr-title failure is the fixture's merge block, not a check to override.\n**Threads:** none.\n**Thermo:** Fixture data only; no product-code change.\n**Fast-follow:** none.\n**Chain:** not stacked. Fixture base: de4914008508f10fd3e9c1c29d258890e58fae73.\n",
+        "draft": "false",
+        "head_ref": "fixture-intake-20261211T050417Z-ef79bcde-auto",
+        "head_repo": "scrubbed-login-2/legion",
+        "head_sha": "d46d4d72e90e52d16d73be46756807b624f00426",
+        "kind": "pr",
+        "merge_commit_sha": "f6024a77807c5e90ba041ac4594e3da88bbf0dc3",
+        "merged": "false",
+        "number": "8805",
+        "repo": "scrubbed-login-2/legion",
+        "sender": "scrubbed-login-1[bot]",
+        "stack_read": "true",
+        "state": "open",
+        "title": "DO NOT MERGE - webhook delivery fixture",
+        "updated_at": "2026-12-11T05:10:36Z",
+        "url": "https://example.invalid/scrubbed-login-2/legion/pull/8805"
+      }
+    }
+  ],
+  "ci_observations": []
+}
