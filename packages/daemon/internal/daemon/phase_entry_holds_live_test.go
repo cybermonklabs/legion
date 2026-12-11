@@ -319,7 +319,7 @@ func (h *phaseEntryHolds) samePullRequest(what string, before, after entryAt) {
 	}
 	if was, is := of(before.pr), of(after.pr); !reflect.DeepEqual(asJSON(t, was), asJSON(t, is)) {
 		t.Fatalf("%s: the record read before the move holds the pull request %s, and the record read after it %s, so neither is the record at the move",
-			what, compactJSON(was), compactJSON(is))
+			what, lineJSON(was), lineJSON(is))
 	}
 }
 

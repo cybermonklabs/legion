@@ -193,7 +193,7 @@ func (l decisionLine) instant(t *testing.T, key string) time.Time {
 
 // shown is line as a note prints it: its time, its message and its keys, as JSON.
 func (l decisionLine) shown() string {
-	return fmt.Sprintf("%s %q %s", l.time.Format(time.RFC3339Nano), l.msg, compactJSON(l.attrs))
+	return fmt.Sprintf("%s %q %s", l.time.Format(time.RFC3339Nano), l.msg, lineJSON(l.attrs))
 }
 
 // issueLines is every line of the daemon's JSON log that names the proof's issue, oldest first.
@@ -669,22 +669,22 @@ func (r *liveProof) wantKeys(what string, line decisionLine, want map[string]any
 	var wrong []string
 	for key, value := range line.attrs {
 		if _, named := want[key]; !named {
-			wrong = append(wrong, fmt.Sprintf("%s = %s, want no such key", key, compactJSON(value)))
+			wrong = append(wrong, fmt.Sprintf("%s = %s, want no such key", key, lineJSON(value)))
 		}
 	}
 	for key, value := range want {
 		got, present := line.attrs[key]
 		switch stored, isStored := value.(storedTime); {
 		case !present:
-			wrong = append(wrong, fmt.Sprintf("%s is missing, want %s", key, compactJSON(value)))
+			wrong = append(wrong, fmt.Sprintf("%s is missing, want %s", key, lineJSON(value)))
 		case isStored:
 			text, _ := got.(string)
 			at, err := time.Parse(time.RFC3339Nano, text)
 			if err != nil || !at.Truncate(time.Microsecond).Equal(time.Time(stored)) {
-				wrong = append(wrong, fmt.Sprintf("%s = %s, want %s to the microsecond", key, compactJSON(got), time.Time(stored).Format(time.RFC3339Nano)))
+				wrong = append(wrong, fmt.Sprintf("%s = %s, want %s to the microsecond", key, lineJSON(got), time.Time(stored).Format(time.RFC3339Nano)))
 			}
 		case !reflect.DeepEqual(asJSON(t, got), asJSON(t, value)):
-			wrong = append(wrong, fmt.Sprintf("%s = %s, want %s", key, compactJSON(got), compactJSON(value)))
+			wrong = append(wrong, fmt.Sprintf("%s = %s, want %s", key, lineJSON(got), lineJSON(value)))
 		}
 	}
 	if len(wrong) > 0 {
@@ -800,9 +800,9 @@ func inUTC(v any) any {
 	return v
 }
 
-// compactJSON is v as JSON on one line, a storedTime as the time it holds, or Go's own writing of
+// lineJSON is v as JSON on one line, a storedTime as the time it holds, or Go's own writing of
 // v where it has no JSON.
-func compactJSON(v any) string {
+func lineJSON(v any) string {
 	if at, stored := v.(storedTime); stored {
 		return time.Time(at).Format(time.RFC3339Nano)
 	}

@@ -364,7 +364,7 @@ func (read rankRead) hold(t *testing.T, started time.Time) rankHeld {
 			standing = i
 			state := read.writes[i]
 			if state.Decision == nil || state.Unread != nil {
-				add("the line %s took a decision where the store's write %d holds %s", line.shown(), i+1, compactJSON(state))
+				add("the line %s took a decision where the store's write %d holds %s", line.shown(), i+1, lineJSON(state))
 				continue
 			}
 			ask, ok := rankAskID(line)
@@ -467,7 +467,7 @@ func (read rankRead) holdExchanges(t *testing.T, h *rankHeld, answers []decision
 		served, _ := rankServed(asked)
 		served.Waiting, served.Returned, served.RequestedAt = asked.ask.Waiting, asked.ask.Returned, decision.RequestedAt
 		if got, want := asJSON(t, line.attrs["decision"]), asJSON(t, rankDecisionKeys(served)); !reflect.DeepEqual(got, want) {
-			add("the line %s does not carry Dispatch's answer %s with the issues of the ask %s: want the decision %s", line.shown(), asked.answer.body, asked.body, compactJSON(want))
+			add("the line %s does not carry Dispatch's answer %s with the issues of the ask %s: want the decision %s", line.shown(), asked.answer.body, asked.body, lineJSON(want))
 		}
 		floor := started
 		for _, other := range read.asked {
@@ -642,16 +642,16 @@ func rankKeysDiffer(t *testing.T, line decisionLine, want map[string]any) []stri
 	var wrong []string
 	for key, value := range line.attrs {
 		if _, named := want[key]; !named {
-			wrong = append(wrong, fmt.Sprintf("%s = %s, want no such key", key, compactJSON(value)))
+			wrong = append(wrong, fmt.Sprintf("%s = %s, want no such key", key, lineJSON(value)))
 		}
 	}
 	for key, value := range want {
 		got, present := line.attrs[key]
 		switch {
 		case !present:
-			wrong = append(wrong, fmt.Sprintf("%s is missing, want %s", key, compactJSON(value)))
+			wrong = append(wrong, fmt.Sprintf("%s is missing, want %s", key, lineJSON(value)))
 		case !reflect.DeepEqual(asJSON(t, got), asJSON(t, value)):
-			wrong = append(wrong, fmt.Sprintf("%s = %s, want %s", key, compactJSON(got), compactJSON(value)))
+			wrong = append(wrong, fmt.Sprintf("%s = %s, want %s", key, lineJSON(got), lineJSON(value)))
 		}
 	}
 	slices.Sort(wrong)
@@ -730,7 +730,7 @@ func (p *deliveryRankProof) noRouteLines(a *rankProject) {
 	})
 	stored := read.state
 	if stored.Unread == nil || stored.Unread.Reason != record.RankReasonNoRoute {
-		t.Fatalf("the store holds the rank state %s, want the unread state %q", compactJSON(stored), record.RankReasonNoRoute)
+		t.Fatalf("the store holds the rank state %s, want the unread state %q", lineJSON(stored), record.RankReasonNoRoute)
 	}
 	for _, line := range read.answered() {
 		if !rankSetAside(line) {
@@ -887,7 +887,7 @@ func (s *rankLineStep) wantUnread(what string, line decisionLine, stored record.
 	t := s.t
 	t.Helper()
 	if stored.Unread == nil {
-		t.Fatalf("%s: the store holds the rank state %s, with no unread state", what, compactJSON(stored))
+		t.Fatalf("%s: the store holds the rank state %s, with no unread state", what, lineJSON(stored))
 	}
 	shown := s.r.d.state().Admission.Rank
 	if shown == nil || shown.Unread == nil || shown.Unread.Reason != stored.Unread.Reason || !shown.Unread.Since.Equal(stored.Unread.Since) {
@@ -910,7 +910,7 @@ func (s *rankLineStep) firstBoot(beforeBoot, booted time.Time) {
 	})
 	stored := read.state
 	if stored.Decision != nil || stored.Unread == nil || stored.Unread.Reason != record.RankReasonBoot {
-		t.Fatalf("the store holds the rank state %s while the boot's first read is held, want the boot's unread state alone", compactJSON(stored))
+		t.Fatalf("the store holds the rank state %s while the boot's first read is held, want the boot's unread state alone", lineJSON(stored))
 	}
 	start := withMessage(read.lines, admit.RankStartLine)[0]
 	at := start.instant(t, "at")
@@ -947,7 +947,7 @@ func (s *rankLineStep) setAside(released time.Time, before record.RankState) {
 	}
 	stored := read.state
 	if stored.Unread == nil {
-		t.Fatalf("the store holds the rank state %s once the held read was set aside", compactJSON(stored))
+		t.Fatalf("the store holds the rank state %s once the held read was set aside", lineJSON(stored))
 	}
 	ask, _ := rankAskID(line)
 	wrote := before.Unread == nil || before.Unread.Reason != stored.Unread.Reason
@@ -983,7 +983,7 @@ func (s *rankLineStep) refused() {
 		line := answers[i]
 		at := line.instant(t, "at")
 		if stored.Unread == nil || !stored.Unread.Since.Before(at) {
-			t.Fatalf("the line %s of a refused read: the store holds the rank state %s, want an unread state whose wait began before the line", line.shown(), compactJSON(stored))
+			t.Fatalf("the line %s of a refused read: the store holds the rank state %s, want an unread state whose wait began before the line", line.shown(), lineJSON(stored))
 		}
 		before := storedBefore(read, held, line)
 		ask, _ := rankAskID(line)
@@ -1054,9 +1054,9 @@ func (s *rankLineStep) restart() {
 	r.d.stop()
 	left := s.storedNow()
 	if left.Decision == nil || left.Unread == nil || left.Decision.HiddenInputs {
-		t.Fatalf("the stopped daemon left the rank state %s, want an unread state that keeps a decision with no hidden inputs", compactJSON(left))
+		t.Fatalf("the stopped daemon left the rank state %s, want an unread state that keeps a decision with no hidden inputs", lineJSON(left))
 	}
-	s.note("the stopped daemon left the rank state %s", compactJSON(left))
+	s.note("the stopped daemon left the rank state %s", lineJSON(left))
 	rebindHeldPorts(t, &r.cfg)
 	booting := time.Now()
 	r.boot()
