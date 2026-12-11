@@ -172,6 +172,7 @@ func (r *repairRewriteRow) await(t *testing.T, done <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, "the deleting caller to return after its repair and rewrite", done)
 	r.deleter.rewrites.await(testwait.Context(t))
+	r.wire.syncConsumer(t, r.deleter.deps.consumers.consumers)
 }
 
 func (r *repairRewriteRow) requireRewrite(t *testing.T, what string, least int) {
@@ -321,6 +322,8 @@ func repairRewriteStop(t *testing.T) {
 	if r.deleter.logCount(causeFilterUnjudged, r.s.id) != 0 || r.deleter.logCount(fenceExhaustionLine, r.s.id) != 0 {
 		t.Fatal("the repair fence was not settled before the freeze")
 	}
+	// The repair has made its last consumer call. Fence it before the ordered stop drains B.
+	r.wire.syncConsumer(t, r.deleter.deps.consumers.consumers)
 	sentBefore := r.deleter.harness.client.Conn.Stats().OutMsgs
 	r.deleter.client.Freeze()
 	server := httptest.NewServer(r.deleter.mux)
@@ -370,6 +373,7 @@ func repairRewriteDeadline(t *testing.T) {
 	testwait.Receive(t, "the delete's deadline to end its attempt and hand over the rewrite", done)
 	r.deleter.client.Restore()
 	r.deleter.rewrites.await(testwait.Context(t))
+	r.wire.syncConsumer(t, r.deleter.deps.consumers.consumers)
 	r.requireRewrite(t, "the rewrite handed over at the delete's deadline", 1)
 	r.next(t, "B's delete-deadline handoff", true)
 }
@@ -485,6 +489,7 @@ func repairRewriteRefused(t *testing.T) {
 	}
 	done := r.race(t, testwait.Context(t), "sweep", true, nil)
 	if cas.reachedBefore(t, "B's first rewrite compare-and-swap", done) {
+		r.wire.syncConsumer(t, r.deleter.deps.consumers.consumers)
 		r.register(t, r.s, "A's unchanged heartbeat that wins B's first compare-and-swap", wantUnchangedPath)
 		cas.release()
 	} else {
@@ -568,6 +573,7 @@ func repairRewriteRefusals(t *testing.T) {
 	refuse.Store(false)
 	r.deleter.rewrites.stopping()
 	r.deleter.rewrites.await(testwait.Context(t))
+	r.wire.syncConsumer(t, r.deleter.deps.consumers.consumers)
 	_, outcomes := r.window.sent()
 	if outcomes["refused"] < 2 {
 		t.Errorf("the rewrite loop had %d refused compare-and-swaps, want repeated refusals before its context ended", outcomes["refused"])
@@ -621,6 +627,7 @@ func repairRewriteRegistration(t *testing.T) {
 		t.Fatal("B's registration did not reach the consumer repair")
 	}
 	r.deleter.rewrites.await(testwait.Context(t))
+	r.wire.syncConsumer(t, r.deleter.deps.consumers.consumers)
 	sent, outcomes := w.sent()
 	requireOutcomes(t, "the registration repair", sent, outcomes, map[string]int{})
 	w.requireCounted(t, "the registration repair", 0)

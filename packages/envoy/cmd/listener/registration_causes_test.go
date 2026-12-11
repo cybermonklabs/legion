@@ -377,17 +377,32 @@ func (r *causeRig) logCount(line, sessionID string) int {
 }
 
 // causeWire reads, off the wire, the JetStream API requests sent in a row's account, as
-// watchTakeoverWire does: a connection of the row's own subscribes every API subject, and a mark
-// it publishes after a registration's answer reaches the channel after every request the server
-// took before it. log holds each subject read so far, in order, and data each one's body, at the
-// same index.
+// watchTakeoverWire does: a connection of the row's own subscribes every API subject, and sync
+// reads the channel up to a mark. The server hands on what one connection sends in the order that
+// connection sent it, and sets no order between two connections: it can answer a request, and the
+// registration that sent it can return, before it hands the wire that request's copy. So a mark
+// the wire's own connection publishes after a registration's answer orders only what that
+// connection sent. A count that must hold every request another connection sent before the mark
+// needs a mark on that connection too, supplied for that observation or kept in follows. log holds
+// each subject read so far, in order, and data each one's body, at the same index.
 type causeWire struct {
 	conn     *natsgo.Conn
 	messages chan *natsgo.Msg
 	mark     string
+	follows  []causeWireConn
 	log      []string
 	data     [][]byte
 }
+
+// causeWireConn is a connection a causeWire follows: name says which, and publish sends a mark on
+// it, as takeoverWire.countAfter's publishMark does.
+type causeWireConn struct {
+	name    string
+	publish func(mark *natsgo.Msg) error
+}
+
+// causeWireOwnMark names the mark the wire's own connection publishes.
+const causeWireOwnMark = "the wire's own connection"
 
 // subjects defaults to all JetStream API requests. A row that needs a real no-responders answer
 // observes only the subjects it counts: subscribing to an absent consumer's pull subject would
@@ -409,22 +424,65 @@ func watchCauseWire(t *testing.T, url string, subjects ...string) *causeWire {
 	return w
 }
 
-// sync reads what the wire carried up to a mark published now, and answers the length of the log.
-func (w *causeWire) sync(t *testing.T) int {
+// sync reads what the wire carried up to a mark published now on its own connection, on each
+// connection it follows, and on the producers of this observation. Each mark carries the name of
+// the connection that published it and reaches the channel after every message that connection
+// sent before it. Producers supplied for one observation are not followed by later observations.
+func (w *causeWire) sync(t *testing.T, producers ...causeWireConn) int {
 	t.Helper()
-	if err := w.conn.Publish(w.mark, nil); err != nil {
+	if err := w.conn.PublishMsg(&natsgo.Msg{Subject: w.mark, Data: []byte(causeWireOwnMark)}); err != nil {
 		t.Fatalf("publish the wire mark: %v", err)
 	}
 	if err := w.conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the wire mark: %v", err)
 	}
-	for {
-		msg := testwait.Receive(t, "the wire mark, published after the requests the count is of", w.messages)
-		if msg.Subject == w.mark {
-			return len(w.log)
+	pending := make([]string, 1, 1+len(w.follows)+len(producers))
+	pending[0] = causeWireOwnMark
+	for _, scope := range [2][]causeWireConn{w.follows, producers} {
+		for _, follow := range scope {
+			if err := follow.publish(&natsgo.Msg{Subject: w.mark, Data: []byte(follow.name)}); err != nil {
+				t.Fatalf("publish the wire mark on %s: %v", follow.name, err)
+			}
+			pending = append(pending, follow.name)
 		}
-		w.log, w.data = append(w.log, msg.Subject), append(w.data, msg.Data)
 	}
+	awaited := func() string {
+		return "the wire marks of " + strings.Join(pending, " and ") + ", each published after the requests of its connection the count is of"
+	}
+	what := awaited()
+	for len(pending) > 0 {
+		msg := testwait.Receive(t, what, w.messages)
+		if msg.Subject != w.mark {
+			w.log, w.data = append(w.log, msg.Subject), append(w.data, msg.Data)
+			continue
+		}
+		if index := slices.Index(pending, string(msg.Data)); index >= 0 {
+			pending = slices.Delete(pending, index, index+1)
+			what = awaited()
+		}
+	}
+	return len(w.log)
+}
+
+// syncRig fences the stores, listener consumer calls and test consumer reads of the rig being
+// measured now. It selects that rig on each call, including after a case replaces its listener.
+// Core marks pass a selective relay without releasing or waiting for an intercepted API request.
+func (w *causeWire) syncRig(t *testing.T, rig *sessionConsumerRig) int {
+	t.Helper()
+	ctx := testwait.Context(t)
+	return w.sync(t,
+		causeWireConn{"the listener's main connection", func(mark *natsgo.Msg) error { return rig.harness.client.Connection().PublishMsg(mark) }},
+		causeWireConn{"the listener's session-consumer connection", func(mark *natsgo.Msg) error { return rig.deps.consumers.consumers.Publish(ctx, mark) }},
+		causeWireConn{"the test's view of the session consumers", func(mark *natsgo.Msg) error { return rig.consumers.Publish(ctx, mark) }},
+	)
+}
+
+// syncConsumer fences a secondary listener's completed consumer work while its connection is
+// usable. Later heartbeats must not follow a listener the row has stopped or frozen.
+func (w *causeWire) syncConsumer(t *testing.T, consumers *bus.SessionConsumers) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	w.sync(t, causeWireConn{"the secondary listener's session-consumer connection", func(mark *natsgo.Msg) error { return consumers.Publish(ctx, mark) }})
 }
 
 // count counts subject in the log between from and to.
@@ -513,25 +571,25 @@ func (c *causeCase) registerBody(t *testing.T, s *causeSession, body causeBody, 
 	t.Helper()
 	encoded := s.encoded(t, body)
 	rig := c.a
-	answer, from := registerOnWire(t, c.wire, rig.met, s, what, want, func() *httptest.ResponseRecorder {
+	answer, from := registerOnWire(t, c.wire, rig.sessionConsumerRig, rig.met, s, what, want, func() *httptest.ResponseRecorder {
 		return rig.send(http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
 	})
 	c.lastFrom = from
 	return answer
 }
 
-// registerOnWire runs send, one registration of s on the listener whose productionCheckCounters
-// met reads, reads the path it took by both of registerBody's oracles on wire and requires want of
-// it. It answers the registration's answer and the wire's log length when the registration began.
-// A listener whose requests go through more than its routes, an edge listener's credential among
-// them, sends its own way.
-func registerOnWire(t *testing.T, wire *causeWire, met *metrics.Registry, s *causeSession, what string, want causeWant, send func() *httptest.ResponseRecorder) (subscribeAnswer, int) {
+// registerOnWire runs send, one registration of s on rig, whose productionCheckCounters met reads,
+// reads the path it took by both of registerBody's oracles on wire and requires want of it. Both
+// ends of its window fence rig's actual producers. It answers the registration's answer and the
+// wire's log length when the registration began. A listener whose requests go through more than
+// its routes, an edge listener's credential among them, sends its own way.
+func registerOnWire(t *testing.T, wire *causeWire, rig *sessionConsumerRig, met *metrics.Registry, s *causeSession, what string, want causeWant, send func() *httptest.ResponseRecorder) (subscribeAnswer, int) {
 	t.Helper()
-	from := wire.sync(t)
+	from := wire.syncRig(t, rig)
 	fullBefore, unchangedBefore := registrationsOn(t, met)
 	recorder := send()
 	fullAfter, unchangedAfter := registrationsOn(t, met)
-	infos := wire.count(causeInfoSubject(s.consumer), from, wire.sync(t))
+	infos := wire.count(causeInfoSubject(s.consumer), from, wire.syncRig(t, rig))
 	full, unchanged := fullAfter-fullBefore, unchangedAfter-unchangedBefore
 	t.Logf("%s (%s): answered %d; envoy_listener_registrations_total full +%d, unchanged +%d; %d CONSUMER.INFO of its consumer",
 		what, s.id, recorder.Code, full, unchanged, infos)
@@ -662,13 +720,16 @@ func requireCauseLogged(t *testing.T, rig *causeRig, s *causeSession, line strin
 }
 
 // js is a JetStream context of the row's own on the server, which plays the server's own acts and
-// an earlier build's writes.
+// an earlier build's writes. The wire follows its connection so a planting read of the stream
+// cannot arrive inside a later heartbeat's no-stream-read window.
 func (c *causeCase) js(t *testing.T) natsgo.JetStreamContext {
 	t.Helper()
-	js, err := testnats.Connect(t, c.url).JetStream(testnats.MaxWait(t))
+	conn := testnats.Connect(t, c.url)
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
+	c.wire.follows = append(c.wire.follows, causeWireConn{"the test's JetStream connection " + id.New(), conn.PublishMsg})
 	return js
 }
 
@@ -922,9 +983,10 @@ func plantNothingKept(t *testing.T) {
 		causeWant{path: causeFull, status: http.StatusConflict, reason: deliveryReasonNotRequested})
 	c.fullThenUnchanged(t, s, "a refused registration, which kept nothing")
 
-	from := c.wire.sync(t)
+	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
 	next := newCauseRig(t, c.url, false, causeRigConfig{})
 	c.a.relays.setOwned(false)
+	c.wire.syncRig(t, c.a.sessionConsumerRig)
 	next.relays.setOwned(true)
 	c.wire.awaitPull(t, s.consumer, from)
 	c.a = next
@@ -967,6 +1029,7 @@ func plantInterestRowMoved(t *testing.T) {
 	b := c.second(t, causeRigConfig{})
 	b.postOK(t, "/v1/interests/unsubscribe", unsubscribe)
 	c.awaitCachedRow(t, s, "the unsubscribe", without)
+	c.wire.syncConsumer(t, b.deps.consumers.consumers)
 	c.fullThenUnchanged(t, s, "an unsubscribe on a second listener")
 }
 
@@ -1205,6 +1268,7 @@ func plantFilterUnconfirmed(t *testing.T) {
 	requireCauseLogged(t, b, s, causeFilterUnjudged, unjudged)
 	// B's unjudged write reaches A through B's rewrite of the entry, made off this goroutine.
 	b.deps.consumers.rewrites.await(testwait.Context(t))
+	c.wire.syncConsumer(t, b.deps.consumers.consumers)
 	c.fullThenUnchanged(t, s, "an unsubscribe's filter write left unjudged on a second listener")
 }
 
@@ -1260,7 +1324,7 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 			awaitPulled(t, c.a.consumers, []string{s.id})
 			c.register(t, s, "the heartbeat kept before the second listener deletes the consumer", wantUnchangedPath)
 			heard, paused = c.a.logCount(causeRelayPullEnded, s.id), c.a.logCount(causeRelayPaused, s.id)
-			beforeDelete = c.wire.sync(t)
+			beforeDelete = c.wire.syncRig(t, c.a.sessionConsumerRig)
 		}
 	})
 	b.hooks.beforeDeleteRepair.set(func(sessionID string) {
@@ -1282,6 +1346,7 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 		t.Fatalf("the second listener's delete of the consumer of %s did not reach its repair", s.id)
 	}
 	b.deps.consumers.rewrites.await(ctx)
+	c.wire.syncConsumer(t, b.deps.consumers.consumers)
 	testwait.Eventually(t, "A's relay to hear the second listener's delete of the consumer", func() bool {
 		return c.a.logCount(causeRelayPullEnded, s.id) > heard
 	})
@@ -1290,7 +1355,7 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 		if c.a.logCount(causeRelayPaused, s.id) > paused {
 			return true
 		}
-		return slices.Contains(c.wire.log[beforeDelete:c.wire.sync(t)], pull)
+		return slices.Contains(c.wire.log[beforeDelete:c.wire.syncRig(t, c.a.sessionConsumerRig)], pull)
 	})
 }
 
@@ -1349,6 +1414,7 @@ func plantConsumerRecreated(t *testing.T) {
 	})
 	b.postOK(t, "/v1/interests/subscribe", s.encoded(t, s.body))
 	b.hooks.afterRepairPlan.set(nil)
+	c.wire.syncConsumer(t, b.deps.consumers.consumers)
 	if !deleted.Load() {
 		t.Fatalf("the plant did not take: the second listener's registration of %s made no repair", s.id)
 	}
@@ -1451,9 +1517,12 @@ func plantConsumerDeletedAndCreated(t *testing.T) {
 	if err != nil || entry.ConsumerStart != info.Config.OptStartSeq {
 		t.Errorf("the full registration stored consumer_start %d, %v; want %d", entry.ConsumerStart, err, info.Config.OptStartSeq)
 	}
-	// The registration names the consumer B's repair made, so A's relay restarts onto it, and its
-	// restart's consumer read is not the heartbeat's (fullThenUnchangedAfterRestart).
-	c.wire.awaitPull(t, s.consumer, c.lastFrom)
+	// A's relay ended its restart after the delete in one of two ways (reapOnSecond): it found the
+	// consumer B's repair made and pulls from it, and this registration restarts nothing; or it
+	// paused, and this registration, which names that consumer, restarts it onto it. The heartbeat
+	// waits for a pull on that consumer, which in the second way follows the restart's consumer
+	// read, so that read is not the heartbeat's; the first way leaves no new pull to wait for.
+	awaitPulled(t, c.a.consumers, []string{s.id})
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
@@ -1495,6 +1564,7 @@ func plantConsumerUnconfirmed(t *testing.T) {
 	b.postOK(t, "/v1/interests/subscribe", s.encoded(t, s.body))
 	b.hooks.beforeRepairPlan.set(nil)
 	requireCauseLogged(t, b, s, causeRepairReadFailed, failed)
+	c.wire.syncConsumer(t, b.deps.consumers.consumers)
 	c.fullThenUnchanged(t, s, "a second listener's registration whose consumer its repair left unconfirmed")
 }
 
@@ -1581,6 +1651,7 @@ func plantFormerHolderUnnarrowed(t *testing.T) {
 		// A narrowing left undone on a second listener reaches A through B's rewrite of the
 		// entry too, made off this goroutine; the answering listener holds no rewrites.
 		rig.deps.consumers.rewrites.await(testwait.Context(t))
+		c.wire.syncConsumer(t, rig.deps.consumers.consumers)
 		c.awaitCachedRow(t, s, "the takeover", func(topics []string) bool { return !slices.Contains(topics, roleTopic) })
 		c.fullThenUnchanged(t, s, "a takeover of the session's controller role whose narrowing was left undone "+where)
 	}

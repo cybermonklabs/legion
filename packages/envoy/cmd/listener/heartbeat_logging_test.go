@@ -252,7 +252,7 @@ func newEdgeHeartbeatRig(t *testing.T, url string, owns bool, stores io.Writer) 
 func edgeRegistration(t *testing.T, rig *edgeRig, met *metrics.Registry, wire *causeWire, s *causeSession, token, what string, want causeWant) (subscribeAnswer, int) {
 	t.Helper()
 	body := s.encoded(t, s.body)
-	return registerOnWire(t, wire, met, s, what, want, func() *httptest.ResponseRecorder {
+	return registerOnWire(t, wire, rig.sessionConsumerRig, met, s, what, want, func() *httptest.ResponseRecorder {
 		return rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", body)
 	})
 }

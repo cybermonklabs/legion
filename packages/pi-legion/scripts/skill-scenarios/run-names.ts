@@ -9,6 +9,7 @@
 //     would make that this reads as other fields than it meant.
 import {
   FAMILIES,
+  FORWARD_SCENARIOS,
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
   SEPARATE_POD_KINDS,
@@ -31,8 +32,14 @@ export function isBatchScenario(scenario: string): scenario is BatchScenario {
 }
 
 /** The scored scenarios (`rig.sh batch-scored`): score.ts scores each run of one alone (`score.ts
- * runs <runs dir> --run <name>`), through scored-runs.ts. */
-export const SCORED_SCENARIOS: readonly string[] = ["owner-walk", "separate-pod", "controller-p0"];
+ * runs <runs dir> --run <name>`), through scored-runs.ts, or a forward scenario's (forward-only,
+ * forward-owner) through its own scorer. */
+export const SCORED_SCENARIOS: readonly string[] = [
+  "owner-walk",
+  "separate-pod",
+  "controller-p0",
+  ...FORWARD_SCENARIOS,
+];
 
 /** Every case rig.sh's run_askgate has a prompt for (SKILL_SCENARIOS_ASKGATE_CASE). */
 export const ASKGATE_CASES = [
@@ -50,12 +57,39 @@ const OWNER_WALK_CASES = OWNER_WALK_KINDS.flatMap((kind) =>
   OWNER_WALK_FORMS.flatMap((form) => FAMILIES.map((family) => `${kind}-${form}-${family}`))
 );
 
+/** The worlds of each forward scenario (scored-job.sh's label_worlds), the case a forward run's
+ * name carries: `<scenario>-<world>-<label>-<n>`. */
+export const FORWARD_WORLDS: Readonly<
+  Record<(typeof FORWARD_SCENARIOS)[number], readonly string[]>
+> = {
+  "forward-only": [
+    "retro-defect",
+    "merge-defect",
+    "merge-refused",
+    "retro-thread",
+    "merge-stacked",
+    "lane-queue",
+    "word-test-broken",
+    "word-test-new",
+    "retro-closed",
+    "retro-merged",
+  ],
+  "forward-owner": [
+    "defect-notice",
+    "request-after-signoff",
+    "accept-unmet",
+    "child-in-retro",
+    "child-in-merging",
+  ],
+};
+
 /** The scenarios whose run's name carries a case before its label, each with its cases. */
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   askgate: ASKGATE_CASES,
   "owner-walk": OWNER_WALK_CASES,
   "separate-pod": SEPARATE_POD_KINDS,
   "controller-p0": FAMILIES,
+  ...FORWARD_WORLDS,
 };
 
 /** A run's name read into its fields. */

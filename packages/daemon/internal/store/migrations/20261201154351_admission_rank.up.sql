@@ -4,6 +4,8 @@
 -- later read fails. Unread records why the line cannot use a decision and when that wait began.
 --
 -- There is no down file: migrations are forward-only. An older daemon does not use this table.
+--
+-- It carries no way back: an older daemon does not use this table.
 create table admission_rank (
     project text primary key,
     decision jsonb,
