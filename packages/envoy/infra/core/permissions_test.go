@@ -133,31 +133,18 @@ var sessionConsumerPublish = []string{
 	"$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
 }
 
-// taskBucketReadPublish are the reads of the Legion daemons' task bucket that ListenerPermissions
-// alone adds after the session consumers' calls (its stream's info, its direct and stored-message
-// gets, its watch's consumer create and delete, and their flow-control replies): no create,
-// update or write of the bucket.
-var taskBucketReadPublish = []string{
-	"$JS.API.STREAM.INFO.KV_legion_tasks",
-	"$JS.API.DIRECT.GET.KV_legion_tasks.>",
-	"$JS.API.STREAM.MSG.GET.KV_legion_tasks",
-	"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>",
-	"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>",
-	"$JS.FC.KV_legion_tasks.>",
-}
-
 // selectionBucketPublish are the session consumers' selection bucket's calls, which the fresh
 // consumer naming mode keeps and the operator alone creates: the record store's leader read and
-// key writes (natsgrant.KVRecordStore), which ListenerPermissions adds after the task bucket's
-// reads.
+// key writes (natsgrant.KVRecordStore), which ListenerPermissions adds after the session consumers'
+// calls.
 var selectionBucketPublish = []string{
 	"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 	"$KV.envoy_session_consumers.>",
 }
 
 // listenerPublish is the listener's own publish grant: the base grant, then the session consumers'
-// calls, then the task bucket's reads, then the selection bucket's.
-var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, taskBucketReadPublish, selectionBucketPublish)
+// calls, then the selection bucket's.
+var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, selectionBucketPublish)
 
 // listenerSubscribe is the listener's subscribe grant for example-host-a: reply inboxes, then the
 // role lanes in the machine's queue group and in the one every listener shares.
@@ -666,23 +653,17 @@ func TestTheTaskBucketMatcherAdmitsWhatNATSAdmits(t *testing.T) {
 	}
 }
 
-// The listener's two sets hold the task bucket's reads and none of its writes.
-func TestListenerPermissionsReadTheTaskBucketAndWriteNothingOfIt(t *testing.T) {
+// The listener's own sets hold no subject of the task bucket.
+func TestListenerPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	for name, p := range map[string]core.Permissions{
-		"listener":      core.ListenerPermissions("example-host-a"),
-		"listener host": core.ListenerHostPermissions("example-host-a"),
+		"listener":              core.ListenerPermissions("example-host-a"),
+		"listener host":         core.ListenerHostPermissions("example-host-a"),
+		"webhook listener host": core.WebhookListenerHostPermissions("example-host-a"),
 	} {
-		require.Subset(t, p.Publish.Allow, taskBucketReadPublish, "the %s set", name)
-		for _, call := range []string{
-			"$JS.API.STREAM.CREATE.KV_legion_tasks",
-			"$JS.API.STREAM.UPDATE.KV_legion_tasks",
-			"$KV.legion_tasks.legion-example-infra-1-implementer",
-		} {
-			for _, entry := range p.Publish.Allow {
-				require.False(t, subjectAdmits(entry, call), "the %s set's entry %q admits %q", name, entry, call)
-			}
-		}
+		t.Run(name, func(t *testing.T) {
+			requireNoTaskBucketGrant(t, p)
+		})
 	}
 }
 
@@ -706,10 +687,7 @@ func TestSessionPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	requireNoTaskBucketGrant(t, core.SessionPermissions())
 }
 
-// An edge listener's user holds nothing of the task bucket, though its set is the listener's with
-// the edge's changes: one bucket holds every project's claims, under keys no grant can hold to the
-// edge's projects, and the listener's reads carry the bucket's direct get, which the edge holds of
-// no bucket.
+// An edge listener's user holds no subject of the task bucket, as the listener's grant holds none.
 func TestEdgePermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {

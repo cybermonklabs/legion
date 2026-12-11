@@ -1,6 +1,5 @@
-// Package legiontasks names the Legion task bucket. natsgrant.Listener keeps the bucket's reads for
-// a listener of an earlier build, which read the bucket; no program of this build reads or writes
-// it.
+// Package legiontasks names the Legion task bucket.
+// The topology table is its remaining program user and declares the bucket's store.
 package legiontasks
 
 // Bucket is the Legion task bucket's name.

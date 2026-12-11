@@ -30,16 +30,12 @@ var taskBucketConfig = jetstream.KeyValueConfig{
 	Bucket: legiontasks.Bucket, History: 1, Storage: jetstream.FileStorage, Replicas: 1,
 }
 
-// On one server enforcing the users this module renders, a writer holding the calls a writer of
-// the task bucket makes (natsgrant.KVWrite) creates the bucket, updates its stream, reads its
-// stream's creation time, writes, reads, watches and deletes a claim's value; the listener's grant
-// reads the same creation time and value and watches every write, and the server refuses its
-// write, delete, create and update of the bucket; and the session's grant is refused every call on
-// the bucket, each refusal read as the server's own permissions violation naming the subject, not
-// taken from a timeout.
+// On one server enforcing the rendered users, the test writer creates, updates and reads the task
+// bucket's stream. It writes, reads, watches and deletes a claim's value through natsgrant.KVWrite.
+// The listener and session cannot open the existing bucket or publish any of its call subjects.
+// Each refusal is the server's permissions violation naming the subject, not a timeout alone.
 //
-// The writer is a user of the test's own: no set this module renders writes the bucket, and
-// DaemonPermissions holds no subject of it.
+// The writer is a test-only user. DaemonPermissions names no task-bucket subject.
 func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	t.Parallel()
 	writerSeed, writerKey := testnats.User(t)
@@ -72,7 +68,6 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err, "the writer's grant could not create the task bucket")
 	_, err = writerJS.UpdateKeyValue(taskContext(t), taskBucketConfig)
 	require.NoError(t, err, "the writer's grant could not update the task bucket's stream")
-	created := taskStreamCreated(t, writerJS)
 
 	value := []byte(`{"task":1}`)
 	first, err := kv.Put(taskContext(t), taskKey, value)
@@ -82,50 +77,33 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, value, first)
 	requireTaskUpdatesCaughtUp(t, writerWatch)
 
-	listener, listenerLegacy, listenerErrs := connectGranted(t, uri, listenerSeed, 10*time.Second)
+	listener, _, listenerErrs := connectGranted(t, uri, listenerSeed, time.Second)
 	listenerJS, err := jetstream.New(listener)
 	require.NoError(t, err)
-	read, err := listenerJS.KeyValue(taskContext(t), legiontasks.Bucket)
-	require.NoError(t, err, "the listener's grant could not open the task bucket")
-	require.True(t, created.Equal(taskStreamCreated(t, listenerJS)), "the listener reads another creation time of the bucket's stream than the writer")
-	requireTaskValue(t, read, listenerLegacy, value, first)
-	listenerWatch := watchTasks(t, read)
-	requireTaskUpdate(t, listenerWatch, jetstream.KeyValuePut, value, first)
-	requireTaskUpdatesCaughtUp(t, listenerWatch)
 
 	value = []byte(`{"task":2}`)
 	second, err := kv.Put(taskContext(t), taskKey, value)
 	require.NoError(t, err)
 	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, value, second)
-	requireTaskUpdate(t, listenerWatch, jetstream.KeyValuePut, value, second)
 
-	// The listener's writes are refused, each by the server naming the subject.
+	// The listener cannot open the existing bucket or publish any task-bucket call subject.
 	refused := func(call func(ctx context.Context) error) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		require.Error(t, call(ctx))
 	}
-	refused(func(ctx context.Context) error { _, err := read.Put(ctx, taskKey, value); return err })
-	requirePublishRefused(t, listenerErrs, "$KV."+legiontasks.Bucket+"."+taskKey)
-	refused(func(ctx context.Context) error { return read.Delete(ctx, taskKey) })
-	requirePublishRefused(t, listenerErrs, "$KV."+legiontasks.Bucket+"."+taskKey)
-	refused(func(ctx context.Context) error {
-		_, err := listenerJS.CreateKeyValue(ctx, taskBucketConfig)
-		return err
-	})
-	requirePublishRefused(t, listenerErrs, "$JS.API.STREAM.CREATE."+taskStream)
-	refused(func(ctx context.Context) error {
-		_, err := listenerJS.UpdateKeyValue(ctx, taskBucketConfig)
-		return err
-	})
-	requirePublishRefused(t, listenerErrs, "$JS.API.STREAM.UPDATE."+taskStream)
-	requireTaskValue(t, read, listenerLegacy, value, second)
+	refused(func(ctx context.Context) error { _, err := listenerJS.KeyValue(ctx, legiontasks.Bucket); return err })
+	requirePublishRefused(t, listenerErrs, "$JS.API.STREAM.INFO."+taskStream)
+	for _, subject := range taskBucketCalls {
+		require.NoError(t, listener.Publish(subject, nil))
+		require.NoError(t, listener.Flush())
+		requirePublishRefused(t, listenerErrs, subject)
+	}
+	requireTaskValue(t, kv, writerLegacy, value, second)
 
 	require.NoError(t, kv.Delete(taskContext(t), taskKey), "the writer's grant could not delete a claim's value")
-	deleted := requireTaskUpdate(t, writerWatch, jetstream.KeyValueDelete, nil, 0)
-	require.Equal(t, deleted, requireTaskUpdate(t, listenerWatch, jetstream.KeyValueDelete, nil, 0),
-		"the listener's watch saw the delete at another revision than the writer's")
+	requireTaskUpdate(t, writerWatch, jetstream.KeyValueDelete, nil, 0)
 
 	// The session is refused the bucket's open, every subject a call on the bucket publishes, and
 	// the subscribe a watch's delivery needs.
@@ -134,19 +112,7 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	refused(func(ctx context.Context) error { _, err := sessionJS.KeyValue(ctx, legiontasks.Bucket); return err })
 	requirePublishRefused(t, sessionErrs, "$JS.API.STREAM.INFO."+taskStream)
-	for _, subject := range []string{
-		"$JS.API.INFO",
-		"$JS.API.STREAM.INFO." + taskStream,
-		"$JS.API.STREAM.CREATE." + taskStream,
-		"$JS.API.STREAM.UPDATE." + taskStream,
-		"$JS.API.STREAM.PURGE." + taskStream,
-		"$JS.API.DIRECT.GET." + taskStream + ".$KV." + legiontasks.Bucket + "." + taskKey,
-		"$JS.API.STREAM.MSG.GET." + taskStream,
-		"$KV." + legiontasks.Bucket + "." + taskKey,
-		"$JS.API.CONSUMER.CREATE." + taskStream + ".example.$KV." + legiontasks.Bucket + "." + taskKey,
-		"$JS.API.CONSUMER.DELETE." + taskStream + ".example",
-		"$JS.FC." + taskStream + ".example.1.2",
-	} {
+	for _, subject := range append([]string{"$JS.API.INFO"}, taskBucketCalls...) {
 		require.NoError(t, session.Publish(subject, nil))
 		require.NoError(t, session.Flush())
 		requirePublishRefused(t, sessionErrs, subject)
@@ -174,16 +140,6 @@ func taskContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	return ctx
-}
-
-// taskStreamCreated reads the creation time of the task bucket's stream through js.
-func taskStreamCreated(t *testing.T, js jetstream.JetStream) time.Time {
-	t.Helper()
-	stream, err := js.Stream(taskContext(t), taskStream)
-	require.NoError(t, err, "read the task bucket's stream")
-	created := stream.CachedInfo().Created
-	require.False(t, created.IsZero(), "the task bucket's stream names no creation time")
-	return created
 }
 
 // requireTaskValue reads the claim's value through kv's direct get and through legacy's stored
@@ -232,8 +188,8 @@ func nextTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher) jetstream.KeyVal
 }
 
 // requireTaskUpdate requires the watcher's next update to be op on the claim's key, holding want
-// at revision for a put, and returns its revision.
-func requireTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher, op jetstream.KeyValueOp, want []byte, revision uint64) uint64 {
+// at revision for a put.
+func requireTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher, op jetstream.KeyValueOp, want []byte, revision uint64) {
 	t.Helper()
 	entry := nextTaskUpdate(t, watcher)
 	require.NotNil(t, entry, "the watch caught up where it should deliver the claim's %s", op)
@@ -243,7 +199,6 @@ func requireTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher, op jetstream.
 		require.Equal(t, revision, entry.Revision())
 		require.Equal(t, want, entry.Value())
 	}
-	return entry.Revision()
 }
 
 // requireTaskUpdatesCaughtUp requires the watcher's next update to be its marker that it has
