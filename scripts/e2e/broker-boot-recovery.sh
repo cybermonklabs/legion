@@ -11,7 +11,7 @@
 # what each case drives, what each condition line checks and how this script reads them.
 #
 # Run from a checkout of the pull request's head on a Linux host with go, psql, python3,
-# docker, git, tar, curl and jq, as
+# docker, git, tar, curl, jq and flock, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/broker-boot-recovery.sh [--evidence-dir <dir>] [--nginx-image <ref>]
 # With no --case it makes the whole of K9: it reads the merge base of HEAD with main from
@@ -48,14 +48,17 @@
 # with nr_throttled grown on every sidecar from minute 2 to the end; the stall must fail
 # introspection-availability after setup, fixture-load, timeline-complete and stall-observed
 # passed; the cancel's counts must match. A failed build, a test that skipped or matched nothing,
-# a missing component and a failed setup or load are never a control that bit.
+# a missing component and a failed setup or load are never a control that bit. After each run's
+# verdict the script reads that run's Docker cleanup apart from it (docker_cleanup_of): a run whose
+# reaper left no clean record ends the script as a harness failure, never a pass of K9.
 #
 # LEGION_TEST_PG_DSN is required and names the PostgreSQL every database of the run is made on;
 # lib/loopback-dsn.sh's require_loopback_env refuses a host that is not this machine's, reading
 # the DSN by its name so `bash -x` traces no credential. BROKER_BOOT_RECOVERY_EVIDENCE_DIR, or
 # --evidence-dir, names the evidence directory, by default a fresh one under TMPDIR, kept and
 # printed: one directory for each run, with its go test log, one CSV row for each broker call,
-# the fixture's metadata, the registrars' logs, each sidecar's cgroup v2 cpu.stat reads and every
+# the fixture's metadata, the registrars' logs, each sidecar's cgroup v2 cpu.stat reads and kernel
+# listen-queue reads, the journal of the run's Docker objects (docker-objects) and every
 # component's log, none holding a token.
 # The fixture's tokens, keys and the sidecars' certificate stay in scratch the run removes.
 #
@@ -65,8 +68,9 @@
 # --memory 256m reads no nr_periods, nr_throttled or throttled_usec in /sys/fs/cgroup/cpu.stat,
 # a missing or non-loopback LEGION_TEST_PG_DSN, an argument it does not take, or, with no --case,
 # a compare or a fetch of the base commit that failed. Exit 1 is every other failure, each named by
-# its step; a run by hand of the base's timeline or of --case stall exits 1 as K9 expects, its line
-# under the run's name saying whether it failed as expected.
+# its step, a run whose Docker cleanup is not clean among them (cleanup HARNESS); a run by hand of
+# the base's timeline or of --case stall exits 1 as K9 expects, its line under the run's name
+# saying whether it failed as expected.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -100,14 +104,19 @@ EOF
 default_image=ghcr.io/cybermonklabs/legion/ci@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
 daemon_dir=packages/daemon/internal/daemon
 # The driver's files, which the base's tree takes from this checkout as they are, and the
-# adapter file, the one place the two sides differ.
+# adapter file, the one place the two sides differ. broker_boot_recovery_docker_test.go is the
+# owner of each case's Docker objects and its reaper; that owner's tests against a fake docker
+# (broker_boot_recovery_docker_owner_test.go) are no part of the driver and stay out of the base.
 driver_files=(
   broker_boot_recovery_diagnostics_test.go
   broker_boot_recovery_capture_test.go
-  broker_boot_recovery_forwarder_test.go
+  broker_boot_recovery_origin_test.go
+  broker_boot_recovery_kernel_test.go
+  broker_boot_recovery_docker_test.go
   broker_boot_recovery_lifecycle_live_test.go
   broker_boot_recovery_live_test.go
   broker_boot_recovery_infra_live_test.go
+  broker_boot_recovery_network_live_test.go
   broker_boot_recovery_observe_live_test.go
   broker_dispatch_setup_live_test.go
 )
@@ -162,20 +171,19 @@ else
 fi
 
 work=''
-# The prefix of every container a run starts (the driver names each sidecar with it), which the
-# EXIT trap removes whatever the driver's own end did.
+# The prefix of the names of every Docker object a run makes (BROKER_BOOT_RECOVERY_CONTAINERS: the
+# driver names each object <prefix>-<case>-<128 random bits>-<role>), so that a person can read
+# which run made an object. Nothing finds or removes an object by it: each case's reaper removes
+# the objects it created, by the ID each create printed or by the exact name chosen before it.
 containers="broker-boot-recovery-$$"
 summary=''
 
-# finish removes the run's containers and its scratch, which holds the builds, the base's tree,
-# the fixture's tokens and keys and the sidecars' certificate, keeps the evidence, and prints the
-# last line.
+# finish removes the run's scratch, which holds the builds, the base's tree, the fixture's tokens
+# and keys and the sidecars' certificate, keeps the evidence, and prints the last line. It touches
+# no Docker object.
 finish() {
   local status=$1
   trap - EXIT
-  if command -v docker >/dev/null 2>&1; then
-    docker ps -aq --filter "name=^${containers}-" | xargs -r docker rm -f -v >/dev/null 2>&1 || true
-  fi
   if [ -n "$work" ]; then
     rm -rf -- "$work" || true
   fi
@@ -186,7 +194,7 @@ finish() {
 trap 'finish "$?"' EXIT
 
 check=prerequisites
-for tool in go psql python3 docker git tar curl jq; do
+for tool in go psql python3 docker git tar curl jq flock; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
 docker info >/dev/null 2>&1 || refuse "docker does not answer, and the nginx sidecars run in it"
@@ -311,6 +319,11 @@ details_of() {
 # show_conditions NAME LOG prints each condition line of LOG under the run's name.
 show_conditions() {
   awk -v run="$1" '$1 == "K9_CONDITION" { line = $0; sub(/^K9_CONDITION [^ ]+ [^ ]+ /, "", line); print run ": " $3 " " $2 " " line }' "$2"
+}
+
+# show_data NAME LOG prints kernel and pass-through counts as evidence, not conditions.
+show_data() {
+  awk -v run="$1" '$1 == "K9_DATA" && ($2 == "sidecar-listen" || $2 == "pass-through-502") { print run ": " $0 }' "$2"
 }
 
 # binaries_of LOG SIDE checks that the run of SIDE ran the three binaries this script built, and
@@ -481,13 +494,56 @@ judge() {
   esac
 }
 
+# docker_cleanup_of DIR waits for this case's reaper, then reports its journal without cleaning.
+# Only start-of-line summary entries count; a request's "result <seq> unknown ..." is no summary.
+docker_cleanup_of() {
+  python3 - "$1" <<'PY'
+import fcntl
+import pathlib
+import sys
+
+journal = pathlib.Path(sys.argv[1]) / "docker-objects"
+done = offending = False
+try:
+    with journal.with_name("docker-objects.lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        with journal.open() as stream:
+            for line in stream:
+                line = line.rstrip("\n")
+                if line == "done":
+                    done = True
+                if line.startswith(("leak ", "unknown ", "unverified ")):
+                    print(line)
+                    offending = True
+except (OSError, UnicodeError):
+    print("docker cleanup: not clean (lock or journal unavailable)")
+    sys.exit(1)
+if not done or offending:
+    reasons = []
+    if not done:
+        reasons.append("missing done")
+    if offending:
+        reasons.append("offending summary entries")
+    print("docker cleanup: not clean (" + ", ".join(reasons) + ")")
+    sys.exit(1)
+print("docker cleanup: clean")
+PY
+}
+
 # expect NAME EXPECTATION SIDE TREE BINARY CASE CPU WORKERS runs one case and judges it; a run
-# that does not match its expectation is added to mismatched.
+# that does not match its expectation is added to mismatched. Cleanup is a separate HARNESS
+# result after that unchanged behavioral verdict, never a change to the driver's exit status.
 mismatched=()
 expect() {
   run_case "$1" "$3" "$4" "$5" "$6" "$7" "$8"
   show_conditions "$1" "$evidence/$1/go-test.log"
+  show_data "$1" "$evidence/$1/go-test.log"
   judge "$1" "$2" "$3" "$case_status" "$evidence/$1/go-test.log" || mismatched+=("$1")
+  echo "$1: Docker cleanup"
+  if ! docker_cleanup_of "$evidence/$1"; then
+    check='cleanup HARNESS'
+    fail "$1: Docker cleanup is not clean"
+  fi
 }
 
 if [ -z "$case_name" ]; then
