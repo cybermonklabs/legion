@@ -19,9 +19,7 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -114,44 +112,24 @@ func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 // (legion.DeleteSettings). A project with no setting is 404 NOT_FOUND, and an unknown one 404
 // PROJECT_NOT_FOUND.
 func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
-	var input actorInput
-	var ignored string
-	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 && jsonContentTypeRefusal(r) != nil {
-		// The old route ignored such bodies without reading them; a slow sender must not delay it.
-		ignored = "non-JSON"
-	} else if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
-		data, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes+1))
-		switch {
-		case err != nil:
-			ignored = "unreadable"
-		case int64(len(data)) > maxJSONRequestBytes:
-			ignored = "oversized"
-		case len(data) > 0 && !json.Valid(data):
-			ignored = "non-JSON"
-		case len(data) > 0:
-			// A valid object may name an actor; other JSON was ignored before this field existed.
-			var envelope struct {
-				Actor json.RawMessage `json:"actor"`
-			}
-			if json.Unmarshal(data, &envelope) == nil && len(envelope.Actor) > 0 && string(envelope.Actor) != "null" {
-				var supplied model.Actor
-				switch {
-				case unstorableJSON("actor", envelope.Actor) != nil:
-					ignored = "invalid actor"
-				case json.Unmarshal(envelope.Actor, &supplied) != nil:
-					ignored = "invalid actor"
-				default:
-					input.Actor = &supplied
-				}
-			}
-		}
-	}
-	actor, ok := s.requireActor(w, r, input.Actor)
-	if !ok {
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if ignored != "" {
-		slog.Warn("dispatch: ignored "+ignored+" daemon DELETE body", "caller", actor.ID, "caller_kind", actor.Kind, "project", r.PathValue("key"), "content_length", r.ContentLength)
+	sessionBound := !human && credentialProvesSession(caller)
+	bodyPresent := r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0
+	var input actorInput
+	if !human && !sessionBound && !s.decodeOptionalJSON(w, r, &input) {
+		return
+	}
+	actor, err := recordedActor(r, caller, human, input.Actor)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	if bodyPresent && (human || sessionBound) {
+		slog.Warn("dispatch: ignored legacy daemon DELETE body", "caller", actor.ID, "caller_kind", actor.Kind, "project", r.PathValue("key"), "content_length", r.ContentLength)
 	}
 	project, ok := s.legionProject(w, r)
 	if !ok {

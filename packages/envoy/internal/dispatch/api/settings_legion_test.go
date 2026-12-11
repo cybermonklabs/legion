@@ -102,6 +102,56 @@ func TestALegionSettingRoundTripsAndIsRemoved(t *testing.T) {
 	}
 }
 
+func TestLegionDaemonDeletePreservesSessionBoundLegacyBodies(t *testing.T) {
+	// Not parallel: captureLog replaces the process-wide logger.
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "a-session-bound-token"
+	rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+	seedProject(t, rig, brokerTestProject, "Broker")
+	logged := captureLog(t)
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/projects/" + brokerTestProject + "/legion/daemon"
+		for _, tc := range []struct{ name, contentType, body string }{
+			{"plain", "text/plain", "legacy payload"},
+			{"actor string", "application/json", `{"actor":"legacy"}`},
+			{"user actor", "application/json", `{"actor":{"kind":"user","id":"legacy"}}`},
+			{"matching session", "application/json", `{"actor":{"kind":"session","id":"` + brokerTestSession + `","origin":{"host":"forged-host"}}}`},
+			{"conflicting session", "application/json", `{"actor":{"kind":"session","id":"different-session"}}`},
+			{"no actor", "application/json", `{"legacy":"value"}`},
+			{"no body", "application/json", ""},
+		} {
+			t.Run(version+"/"+tc.name, func(t *testing.T) {
+				written := rig.asPerson(t, http.MethodPut, path, map[string]any{"state_url": "https://daemon.internal.example"})
+				if written.Code != http.StatusOK {
+					t.Fatalf("set: status=%d body=%s", written.Code, written.Body.String())
+				}
+				before := len(logged.String())
+				request := caller.presenting(t, http.MethodDelete, path, token, nil)
+				request.Body = io.NopCloser(strings.NewReader(tc.body))
+				request.ContentLength = int64(len(tc.body))
+				request.Header.Set("Content-Type", tc.contentType)
+				answer := rig.serve(request)
+				if answer.Code != http.StatusNoContent {
+					t.Fatalf("delete: status=%d body=%s", answer.Code, answer.Body.String())
+				}
+				log := logged.String()[before:]
+				warnings := strings.Count(log, "ignored legacy daemon DELETE body")
+				wantWarnings := 1
+				if tc.body == "" {
+					wantWarnings = 0
+				}
+				if warnings != wantWarnings || !strings.Contains(log, "caller="+brokerTestSession) || !strings.Contains(log, "caller_kind=session") {
+					t.Fatalf("warning = %q, want %d warning(s) and the proved caller", log, wantWarnings)
+				}
+				if strings.Contains(log, "forged-host") || strings.Contains(log, "different-session") {
+					t.Fatalf("legacy actor details leaked into log: %q", log)
+				}
+			})
+		}
+	}
+}
+
 func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 	t.Parallel()
 	server := &server{}
@@ -112,7 +162,7 @@ func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 	}{
 		{"missing actor", `{}`, "ACTOR_KIND"},
 		{"session actor", `{"actor":{"kind":"session","id":"session-1"}}`, "INVALID_PROJECT"},
-		{"unstorable actor", `{"actor":{"kind":"session","id":"bad\u0000id"}}`, "ACTOR_KIND"},
+		{"unstorable actor", `{"actor":{"kind":"session","id":"bad\u0000id"}}`, "NUL_CHARACTER"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(tc.body))
@@ -128,6 +178,20 @@ func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 	}
 }
 
+func TestLegionDaemonDeleteUnboundBearerUsesBodyLimit(t *testing.T) {
+	t.Parallel()
+	server := &server{}
+	request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(strings.Repeat(" ", int(maxJSONRequestBytes)+1)))
+	request.Header.Set("Content-Type", "application/json")
+	request.SetPathValue("key", "bad")
+	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
+	answer := httptest.NewRecorder()
+	server.deleteLegionSetting(answer, request)
+	if code := decodeBody[refusalAnswer](t, answer).Code; answer.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
+		t.Fatalf("status=%d body=%s, want REQUEST_TOO_LARGE", answer.Code, answer.Body.String())
+	}
+}
+
 // A legacy DELETE body was ignored before the actor field existed. It remains accepted, and the
 // warning identifies who sent it so operators can find callers before a later refusal.
 func TestLegionDaemonDeleteWarnsAndAcceptsNonJSONBodies(t *testing.T) {
@@ -139,11 +203,11 @@ func TestLegionDaemonDeleteWarnsAndAcceptsNonJSONBodies(t *testing.T) {
 		name, version, contentType, body string
 		warning                          string
 	}{
-		{"plain text", "v1", "text/plain", "legacy payload", "non-JSON"},
-		{"malformed JSON", "v2", "application/json", "{not-json", "non-JSON"},
-		{"invalid actor", "v1", "application/json", `{"actor":"legacy"}`, "invalid actor"},
-		{"unstorable actor", "v2", "application/json", `{"actor":{"kind":"session","id":"bad\u0000id"}}`, "invalid actor"},
-		{"JSON without actor", "v2", "application/json", `{"legacy":"value"}`, ""},
+		{"plain text", "v1", "text/plain", "legacy payload", "legacy"},
+		{"malformed JSON", "v2", "application/json", "{not-json", "legacy"},
+		{"invalid actor", "v1", "application/json", `{"actor":"legacy"}`, "legacy"},
+		{"unstorable actor", "v2", "application/json", `{"actor":{"kind":"session","id":"bad\u0000id"}}`, "legacy"},
+		{"JSON without actor", "v2", "application/json", `{"legacy":"value"}`, "legacy"},
 		{"no body", "v1", "application/json", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -191,7 +255,7 @@ func TestLegionDaemonDeleteWarnsAndIgnoresInvalidLegacyActor(t *testing.T) {
 			t.Fatalf("legacy actor %s: status=%d body=%s, want it ignored before project validation", body, answer.Code, answer.Body.String())
 		}
 		log := logged.String()[before:]
-		if !strings.Contains(log, "ignored invalid actor daemon DELETE body") || !strings.Contains(log, "caller=alice") {
+		if !strings.Contains(log, "ignored legacy daemon DELETE body") || !strings.Contains(log, "caller=alice") {
 			t.Fatalf("legacy actor warning = %q, want ignored actor and caller=alice", log)
 		}
 	}
@@ -206,19 +270,42 @@ func (body *observedDeleteBody) Read([]byte) (int, error) {
 
 func (*observedDeleteBody) Close() error { return nil }
 
-func TestLegionDaemonDeleteDoesNotReadNonJSONBody(t *testing.T) {
+func TestLegionDaemonDeleteDoesNotReadPersonBody(t *testing.T) {
+	t.Parallel()
+	server := &server{}
+	for _, contentType := range []string{"text/plain", "application/json"} {
+		t.Run(contentType, func(t *testing.T) {
+			body := &observedDeleteBody{}
+			request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", nil)
+			request.Body, request.ContentLength = body, 1
+			request.Header.Set("Content-Type", contentType)
+			request.SetPathValue("key", "bad")
+			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+			answer := httptest.NewRecorder()
+			server.deleteLegionSetting(answer, request)
+			if body.read {
+				t.Fatal("DELETE read the person's legacy body")
+			}
+			if code := decodeBody[refusalAnswer](t, answer).Code; answer.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
+				t.Fatalf("status=%d body=%s, want the request to reach project validation", answer.Code, answer.Body.String())
+			}
+		})
+	}
+}
+
+func TestLegionDaemonDeleteDoesNotReadBoundSessionBody(t *testing.T) {
 	t.Parallel()
 	server := &server{}
 	body := &observedDeleteBody{}
 	request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", nil)
 	request.Body, request.ContentLength = body, 1
-	request.Header.Set("Content-Type", "text/plain")
+	request.Header.Set("Content-Type", "application/json")
 	request.SetPathValue("key", "bad")
-	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "session", ID: "proved", Credential: scopelessCredential}}))
 	answer := httptest.NewRecorder()
 	server.deleteLegionSetting(answer, request)
 	if body.read {
-		t.Fatal("DELETE read the legacy non-JSON body")
+		t.Fatal("DELETE read the session-bound caller's body")
 	}
 	if code := decodeBody[refusalAnswer](t, answer).Code; answer.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
 		t.Fatalf("status=%d body=%s, want the request to reach project validation", answer.Code, answer.Body.String())

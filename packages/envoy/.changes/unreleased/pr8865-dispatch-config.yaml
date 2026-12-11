@@ -3,7 +3,7 @@ body: |-
   Add the generated `dispatch_config` tool contract.
   Daemon removal accepts an acting session from a bearer caller.
   Write delivery-rank order and new-issue defaults through the settings API.
-  A legacy non-JSON daemon-removal body is ignored and logged with its caller.
+  Daemon removal ignores and logs legacy bodies from a person or a session-bound credential.
 time: 2026-12-11T07:02:38Z
 custom:
   Issue: pr8865
