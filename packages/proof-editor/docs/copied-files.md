@@ -253,15 +253,15 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In a heading of level 3 to 6 and in a table cell, where the default writes a hard break as a space, both handlers write a break before inline HTML, and the HTML, as the defaults do.
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
 
-75. A task item's first paragraph and source lines.
-    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack and calls `taskContinuationLine` from `./task-continuation-line`, Legion's own module, once for a task item's first paragraph.
-    It builds the document's LF view once per call with `lineFeedText` from `./line-feeds`, Legion's own module, and converts each tree offset it reads into that view with the view's `at`.
-    `taskContinuationLine` takes the view, the paragraph's tree offset and the ancestors, and returns an offset in the view.
-    Its answer decides whether to skip the paragraph's first line, which the document service reads from the checkbox, or to judge the returned line with `unsupportedDirectiveReason`.
-    The paragraph loop splits the view's text of the paragraph at LF and tracks each line's offset in the view, and the returned offset identifies the line under the checkbox.
-    Both refusals throw with the line that `lineNumber` from `./line-feeds` gives for the judged line's offset in the view.
-    They call it only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
-    `MarkdownNode` carries the list item's `checked` to identify its first paragraph.
+75. A paragraph's lines, a task item's first paragraph, and source lines.
+    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack of the nodes around each paragraph.
+    It builds the document's LF view once per call with `lineFeedText` from `./line-feeds`, Legion's own module.
+    Beside it, once per call too, it makes the view's paragraph line reader with `paragraphLineReader` from `./paragraph-lines`, Legion's own module, from the view and `unsupportedDirectiveReason` itself.
+    For each paragraph it calls that reader once, with the paragraph's start and end offsets in the tree, the ancestors, whether the paragraph opens with a checkbox and the count of directives around it.
+    That call judges the paragraph's lines as the document service reads them and gives the first it refuses, in document order: that line's offset in the view and its reason, or nothing.
+    Where it gives a line, the copy throws an error whose message is `line <n>: ` then the reason, where n is the line that `lineNumber` from `./line-feeds` gives for that offset.
+    It calls `lineNumber` only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
+    `MarkdownNode` carries a list item's `checked`, by which `reject` finds a task item's first paragraph, the one paragraph it marks as opening with a checkbox.
 
 76. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
 
