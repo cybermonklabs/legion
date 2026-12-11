@@ -187,14 +187,24 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 	m.reread(ctx, refusal.store)
 }
 
+// The marker also identifies a retry of this read, which needs no refused-write pacing window.
+const committedRetirementRead = "RetireDelivery (already committed)"
+
+// rereadRetirement rebuilds from the transaction that already retired the delivery. Its claim
+// write committed with the delete, so memory cannot be written back over that row.
+func (m *Machine) rereadRetirement(ctx context.Context) {
+	m.giveBackHeld()
+	m.reread(ctx, committedRetirementRead)
+}
+
 // reread reads the claim and its pending delivery from the store (Store.ReadClaim), once, under
-// the claim-write bound (bounded), after a refused claim write: settleRefusal's read, and each try
-// of it again while it is owed (awaitRead). store is the refused write's store call, which each
-// line names.
+// the claim-write bound (bounded), after a refused write or an already committed retirement,
+// and at each retry while the read is owed (awaitRead). store identifies the read in the log.
 //
-// A read that lands builds the machine again over the row it read (rebuild), and opens a window:
-// until a probe interval from now no claim write reaches the store (Machine.writesWaitUntil,
-// withheld). So a claim whose every write is refused tries one write in each probe interval, and a
+// A read that lands builds the machine again over the row it read (rebuild). After a refused
+// write it also opens a window: until a probe interval from now no claim write reaches the store
+// (Machine.writesWaitUntil, withheld). A claim whose every write is refused thus tries one write
+// in each probe interval, and a
 // launch in the window starts no process, since a launch's first step is its launching write and
 // the launch ends where that write fails (writeTry). No launch is dropped for it: one whose
 // launching write the window held is tried again at the probe interval, a request's whose admission
@@ -223,7 +233,9 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	owed, dropped := m.rereadOwed != "", m.rereadDropped
 	m.rereadOwed, m.rereadDropped = "", nil
 	m.rebuild(ctx, row)
-	m.writesWaitUntil = m.deps.Clock.Now().Add(probe)
+	if store != committedRetirementRead {
+		m.writesWaitUntil = m.deps.Clock.Now().Add(probe)
+	}
 	attrs := []any{"store", store, "state", row.State, "generation", row.Generation, "delivery", pendingID(row.Pending),
 		"writesWaitUntil", m.writesWaitUntil}
 	if owed {

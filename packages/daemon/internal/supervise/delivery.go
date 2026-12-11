@@ -97,6 +97,7 @@ type PhaseCompletion struct {
 }
 
 // Matches reports whether this record proves that session completed this exact assignment.
+// A plan task can visit several steps in one phase, so an unnumbered step cannot distinguish them.
 func (p PhaseCompletion) Matches(session string, generation uint64, current phase.Phase, task string, entry int64) bool {
 	return session != "" && generation != 0 && current != "" &&
 		(current != phase.Step || entry > 0) &&
@@ -2225,17 +2226,9 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // that wait, rebuilds the machine from the store, where a run left unwritten would refuse the
 // completion the worker's next turn reports.
 //
-// A refusal that says the claim holds no such delivery (ErrNoSuchDelivery) is read as the
-// retirement the store has already made rather than as a failure. The store runs the claim write
-// and the fenced delete in one transaction, so a delete that removed no row with nothing stored
-// under the claim at all is a retirement some earlier call committed — this one, whose answer a
-// broken connection lost. Memory moves to match the store, because the delivery is gone there: a
-// machine that went on holding it would call this function again at the head of every decision
-// (settle) and be refused the same way every time, and each refusal drops that claim's event for
-// good (supervisor.decisionFailed in internal/daemon), which is the opposite of what the owed
-// write exists to do. The claim write is marked owed all the same, because the same transaction
-// rolled it back with the delete, so what the store holds of the claim is older than what this
-// retirement wrote; the repair at the claim's next decision is what records it.
+// ErrNoSuchDelivery means an earlier retirement committed its claim write and deletion together.
+// The machine rebuilds from that stored claim instead of writing its older in-memory copy over it.
+// If the read fails, the machine waits for a successful read before making another decision.
 //
 // The store's other refusal of a delete that removed no row — the claim's row holding a delivery
 // under another id (ErrOtherDelivery) — is no retirement already made, and is returned as the
@@ -2327,7 +2320,16 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		m.unsaved = true
 		return err
 	}
-	if err != nil && !errors.Is(err, ErrNoSuchDelivery) && m.sortWriteFailure("RetireDelivery", err) == WriteRefused {
+	if errors.Is(err, ErrNoSuchDelivery) {
+		m.log.Warn("supervise: the store holds no such delivery; rebuilding from its committed retirement",
+			"delivery", p.ID, "error", err)
+		m.rereadRetirement(ctx)
+		if m.rereadOwed != "" {
+			return err
+		}
+		return nil
+	}
+	if err != nil && m.sortWriteFailure("RetireDelivery", err) == WriteRefused {
 		m.recorded(ctx, err)
 		return err
 	}
@@ -2340,20 +2342,13 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	// its confirmation (Machine.restoredDoubt), which names a task the claim no longer holds.
 	m.claim, m.unsaved = retired, false
 	m.completedTask = ""
-	m.owedCompletion = PhaseCompletion{}
 	m.forgetOutstanding()
 	m.clearRestoredDoubt()
 	switch {
-	case errors.Is(err, ErrNoSuchDelivery):
-		m.log.Warn("supervise: the store holds no such delivery; the refusal is of a retirement it has already made",
-			"delivery", p.ID, "error", err)
-		m.oweWrite("RetireDelivery", err)
-		m.recorded(ctx, err)
-		return nil
 	case err != nil:
 		// Owed: the retirement stands in memory and on the mark, for the repair to make.
 		m.oweWrite("RetireDelivery", err)
-		m.owedCompletion = completion
+		m.owedWrite.completion = completion
 		m.owedWrite.retire = p.ID
 		m.recorded(ctx, err)
 		return err

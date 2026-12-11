@@ -360,6 +360,7 @@ var rebuildFields = map[string]string{
 	"answeredBusy":           built,
 	"resulted":               built,
 	"ranTask":                built,
+	"completedTask":          built + ": a rebuild has no proven result of an outstanding prompt",
 	"restoredDoubt":          built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":           built,
 	"askFirst":               built,

@@ -2008,10 +2008,10 @@ type Machine struct {
 	// the rule neither logs nor tells again. The decision ends by reading the claim's row and
 	// building the machine again over it (settleRefusal), which clears it.
 	refusal *claimRefusal
-	// rereadOwed is the store call of a refused claim write whose read of the claim's row then
-	// failed or found no row (settleRefusal), "" for none and once a read lands: the line of each
-	// read tried again names that call, as the first one's does. While it stands the machine
-	// decides nothing: memory is what the refused decision left, given back of what it held
+	// rereadOwed names a failed read after a refused claim write or a retirement already committed
+	// (settleRefusal, rereadRetirement), "" for none and once the read lands. The line of each
+	// retry names it. While it stands the machine decides nothing: memory is the state left by
+	// the decision, given back of what it held
 	// (giveBackHeld), and no reader reads it — Claim answers the view published before that
 	// decision, and unlock publishes nothing. Its one timer (TimerReread) tries the read at each
 	// probe interval; a request, and every other locked section, answers a wait until that try
@@ -2188,8 +2188,6 @@ type Machine struct {
 	// completedTask is the pending delivery whose own result reported status completed. It is
 	// memory-only until the delivery is retired with the claim's CompletedPhase record.
 	completedTask string
-	// owedCompletion is retained only while a completed delivery's fenced retirement is owed.
-	owedCompletion PhaseCompletion
 	// restoredDoubt is the pending delivery whose confirmation is in doubt where this machine holds
 	// no send or prompt of its own whose answer could settle it, and the event that left it so. Two
 	// things leave such a confirmation. One is a build from the store over a row whose delivery is
@@ -2720,7 +2718,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
-	m.completedTask, m.owedCompletion = "", PhaseCompletion{}
+	m.completedTask = ""
 	m.askFirst, m.unansweredAsks = false, 0
 	m.held, m.heldLaunch, m.staleRelaunch, m.busyTurn = nil, false, nil, false
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
@@ -2947,6 +2945,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// The write a decision owes is made before anything reads or writes the claim again: settle
 	// can retire a delivery, and the repair must write what the failed decision left.
 	m.repair(ctx)
+	if m.rereadOwed != "" {
+		return m.awaitRead(ctx, ev)
+	}
 	// A repair the store refused ends the decision: the event would be decided over a claim the
 	// rebuild is about to replace, and no write of it would reach the store.
 	if m.refusal != nil {
@@ -3218,7 +3219,7 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish fu
 		return 0, err
 	}
 	m.repair(ctx)
-	if m.refusal != nil {
+	if m.refusal != nil || m.rereadOwed != "" {
 		return 0, fmt.Errorf("%w: %w", ErrMachineBusy, writesHeldUntil(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe)))
 	}
 	switch {
