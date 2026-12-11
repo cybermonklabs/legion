@@ -506,22 +506,24 @@ for (const [before, at, after, caret, items] of [
 // a link's words end without, as in the editor, and where it is the mark's only word before the
 // caret, the new item takes the whole mark; a backslash of the words that ends what is left gets
 // its second one. A backslash that ends a bare web address is the address's, which the closing
-// delimiter ends, and stays one. `|` marks the caret, before the key and after it.
+// delimiter ends, and stays one. Where nothing but the line break follows the caret in a link's
+// words, the new item holds the link over one space, as the editor holds that line break
+// (`textarea-list-newline-blanks.test.ts`). `|` marks the caret, before the key and after it.
 for (const [before, after, runs] of [
   [
     "- [Bold\\ |\n](https://x.y)",
-    "- [Bold\\\\](https://x.y)\n- |",
+    "- [Bold\\\\](https://x.y)\n- [| ](https://x.y)",
     [
       [null, [["Bold\\", "link https://x.y"]]],
-      [null, []],
+      [null, [[" ", "link https://x.y"]]],
     ],
   ],
   [
     "- [Bold\\ |\n][r]\n\n[r]: https://x.y",
-    "- [Bold\\\\][r]\n- |\n\n[r]: https://x.y",
+    "- [Bold\\\\][r]\n- [| ][r]\n\n[r]: https://x.y",
     [
       [null, [["Bold\\", "linkReference"]]],
-      [null, []],
+      [null, [[" ", "linkReference"]]],
     ],
   ],
   [
@@ -582,10 +584,10 @@ for (const [before, after, runs] of [
   ],
   [
     "- [Bold\\\\ |\n](https://x.y)",
-    "- [Bold\\\\](https://x.y)\n- |",
+    "- [Bold\\\\](https://x.y)\n- [| ](https://x.y)",
     [
       [null, [["Bold\\", "link https://x.y"]]],
-      [null, []],
+      [null, [[" ", "link https://x.y"]]],
     ],
   ],
   [

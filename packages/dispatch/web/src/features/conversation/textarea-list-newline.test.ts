@@ -1,8 +1,9 @@
 /**
  * The newline key on a list item's line, as the Proof editor's Enter acts there: at the end of
- * the line, inside its words and at their start; where it stays the browser's; after item
- * 999999999; a list written with it and Tab; its one native command; and a box that takes no
- * typing. The key's other cases are in the `textarea-list-newline-*.test.ts` suites.
+ * the line, inside its words and at their start; the block syntax it escapes in the words it puts
+ * first in the new item; where it stays the browser's; after item 999999999; a list written with
+ * it and Tab; its one native command; and a box that takes no typing. The key's other cases are
+ * in the `textarea-list-newline-*.test.ts` suites.
  */
 
 import { expect, test } from "bun:test";
@@ -13,6 +14,7 @@ import {
   COMMAND_ENGINES,
   expectMarked,
   itemDepth,
+  itemRuns,
   markedBox,
   pressNewline,
   standInExecCommand,
@@ -289,6 +291,158 @@ for (const [before, at, after, caret, items, typed] of [
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
     expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+/** Items as `itemRuns` reads them where each holds its words as one run with no mark. */
+function plainItems(...words: readonly string[]) {
+  return words.map((each) => [null, [[each, ""]]] as const);
+}
+
+// The words the newline key puts first in the new item's content were words where they stood, and
+// stay words there, as the editor holds them: where GFM would read block syntax at that place, a
+// backslash escapes their first character, or a number's `.` or `)`, as the editor's writer
+// escapes the start of a paragraph's line. That syntax is a bullet, a number's `.` or `)`, or a
+// run of one to six `#`, each followed by a space, a tab or the line's end, which open a list or
+// a heading; a `>`, which opens a quote; a thematic break, which can take in the new marker, as
+// `- --` does; a code fence; an HTML block; a directive; and a task's box. The words are those
+// after the caret on its line, after any mark the caret's place follows, in a quote, a numbered
+// list and a nested item, and the line after it that goes on with the paragraph the key splits at
+// the line's end, which becomes the first line of the new item's content. The caret ends before
+// the backslash, so the words typed there go before the words it escapes. Where that later line
+// stands four or more columns past the new item's content column, GFM would read it as code: its
+// space or tab at that column is written as its numeric reference, as the editor's writer writes
+// whitespace that would open code, and a tab that reaches past the column as spaces up to it and
+// then its reference, so GFM reads the line as the item's words, which start with that whitespace
+// and the indentation after it. `|` marks the caret, before the key and after it.
+for (const [before, after, runs, typed] of [
+  [
+    "- Monday| - Friday",
+    "- Monday\n- | \\- Friday",
+    plainItems("Monday", "- Friday"),
+    plainItems("Monday", "Zed - Friday"),
+  ],
+  ["- a|- y", "- a\n- |\\- y", plainItems("a", "- y"), plainItems("a", "Zed- y")],
+  ["- a|+ y", "- a\n- |\\+ y", plainItems("a", "+ y"), plainItems("a", "Zed+ y")],
+  ["- a|* y", "- a\n- |\\* y", plainItems("a", "* y"), plainItems("a", "Zed* y")],
+  [
+    "- see|1. Intro",
+    "- see\n- |1\\. Intro",
+    plainItems("see", "1. Intro"),
+    plainItems("see", "Zed1. Intro"),
+  ],
+  [
+    "- in 2024| 1. done",
+    "- in 2024\n- | 1\\. done",
+    plainItems("in 2024", "1. done"),
+    plainItems("in 2024", "Zed 1. done"),
+  ],
+  ["- a|1) y", "- a\n- |1\\) y", plainItems("a", "1) y"), plainItems("a", "Zed1) y")],
+  ["- a|3) y", "- a\n- |3\\) y", plainItems("a", "3) y"), plainItems("a", "Zed3) y")],
+  [
+    "1. Step|- detail",
+    "1. Step\n2. |\\- detail",
+    plainItems("Step", "- detail"),
+    plainItems("Step", "Zed- detail"),
+  ],
+  [
+    "- a|---\n- b",
+    "- a\n- |\\---\n- b",
+    plainItems("a", "---", "b"),
+    plainItems("a", "Zed---", "b"),
+  ],
+  ["- a|--", "- a\n- |\\--", plainItems("a", "--"), plainItems("a", "Zed--")],
+  ["- a|***", "- a\n- |\\***", plainItems("a", "***"), plainItems("a", "Zed***")],
+  ["- a|# y", "- a\n- |\\# y", plainItems("a", "# y"), plainItems("a", "Zed# y")],
+  ["- a|### y", "- a\n- |\\### y", plainItems("a", "### y"), plainItems("a", "Zed### y")],
+  ["- a|> y", "- a\n- |\\> y", plainItems("a", "> y"), plainItems("a", "Zed> y")],
+  ["- a|```js", "- a\n- |\\```js", plainItems("a", "```js"), plainItems("a", "Zed```js")],
+  ["- a|~~~ y", "- a\n- |\\~~~ y", plainItems("a", "~~~ y"), plainItems("a", "Zed~~~ y")],
+  ["- a|<div> y", "- a\n- |\\<div> y", plainItems("a", "<div> y"), plainItems("a", "Zed<div> y")],
+  [
+    "- a|:::note y",
+    "- a\n- |\\:::note y",
+    plainItems("a", ":::note y"),
+    plainItems("a", "Zed:::note y"),
+  ],
+  ["- a|[ ] y", "- a\n- |\\[ ] y", plainItems("a", "[ ] y"), plainItems("a", "Zed[ ] y")],
+  ["- a| [x] y", "- a\n- | \\[x] y", plainItems("a", "[x] y"), plainItems("a", "Zed [x] y")],
+  ["- a|\n  2. b", "- a\n- |\n  2\\. b", plainItems("a", "2. b"), plainItems("a", "Zed\n2. b")],
+  [
+    "1. a|\n   2. b",
+    "1. a\n2. |\n   2\\. b",
+    plainItems("a", "2. b"),
+    plainItems("a", "Zed\n2. b"),
+  ],
+  [
+    "- a|\n      2. b",
+    "- a\n- |\n  &#32;   2. b",
+    plainItems("a", "    2. b"),
+    plainItems("a", "Zed\n    2. b"),
+  ],
+  [
+    "- a|\n\t\t2. b",
+    "- a\n- |\n  &#9;\t2. b",
+    plainItems("a", "\t\t2. b"),
+    plainItems("a", "Zed\n\t\t2. b"),
+  ],
+  [
+    "1. a|\n       2. b",
+    "1. a\n2. |\n   &#32;   2. b",
+    plainItems("a", "    2. b"),
+    plainItems("a", "Zed\n    2. b"),
+  ],
+  [
+    "1. a|\n   \t   2. b",
+    "1. a\n2. |\n   &#9;   2. b",
+    plainItems("a", "\t   2. b"),
+    plainItems("a", "Zed\n\t   2. b"),
+  ],
+  [
+    "9. a|\n       2. b",
+    "9. a\n10. |\n    &#32;   2. b",
+    plainItems("a", "    2. b"),
+    plainItems("a", "Zed\n    2. b"),
+  ],
+  [
+    "- [Bold\\|\n](https://x.y) - y",
+    "- [Bold](https://x.y)\n- | \\- y",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["- y", ""]]],
+    ],
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["Zed - y", ""]]],
+    ],
+  ],
+  [
+    "- **x|** - y",
+    "- **x**\n- | \\- y",
+    [
+      [null, [["x", "strong"]]],
+      [null, [["- y", ""]]],
+    ],
+    [
+      [null, [["x", "strong"]]],
+      [null, [["Zed - y", ""]]],
+    ],
+  ],
+  ["> - a|- y", "> - a\n> - |\\- y", plainItems("a", "- y"), plainItems("a", "Zed- y")],
+  [
+    "- x\n  - a|> y",
+    "- x\n  - a\n  - |\\> y",
+    plainItems("x", "a", "> y"),
+    plainItems("x", "a", "Zed> y"),
+  ],
+  ["1. a| - y", "1. a\n2. | \\- y", plainItems("a", "- y"), plainItems("a", "Zed - y")],
+] as const) {
+  test(`the newline key escapes block syntax the new item's words open with: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(itemRuns(text)).toEqual(runs);
+    expect(itemRuns(typeZed(text, caret))).toEqual(typed);
   });
 }
 
