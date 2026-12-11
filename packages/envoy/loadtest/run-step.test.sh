@@ -995,3 +995,11 @@ printf 'PASS: a --before-window script exiting 0 runs after reset with the step 
   fi
 )
 printf 'PASS: pg_conf_preload_statements adds the preload line once after the existing lines, keeps a file that has it unchanged, and refuses a missing file\n'
+
+# Preparation diagnostics run through this registered shell-test surface, with isolated dependencies.
+# Cases: prepare-diagnostic-timeout, prepare-diagnostic-server-exit,
+# prepare-diagnostic-query-failure, prepare-diagnostic-log-failure,
+# prepare-diagnostic-upload-failure, prepare-diagnostic-capture-timeout,
+# prepare-diagnostic-success and prepare-diagnostic-export-safety.
+env -u LOADTEST_ROOT -u LOADTEST_SRC -u LOADTEST_DISPATCH_SRC -u LOADTEST_LOCK_TOKEN \
+  bash "$here/jobs/compare-prepare.test.sh"

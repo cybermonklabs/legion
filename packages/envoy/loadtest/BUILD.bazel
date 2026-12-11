@@ -374,7 +374,12 @@ harness_test(
     name = "run_step_test",
     src = "run-step.test.sh",
     data = [
+        "jobs/compare-prepare.test.sh",
         "jobs/compare-replay.sh",
+        "jobs/prepare-debt.sql",
+        "jobs/prepare-diagnostics.sh",
+        "jobs/prepare-log.jq",
+        "jobs/prepare-metadata.jq",
         "restart-step.sh",
         "run-series.sh",
         "run-step.sh",

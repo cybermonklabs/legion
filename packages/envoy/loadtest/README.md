@@ -2820,7 +2820,7 @@ page cache, a 100 GiB scratch volume for the seed, both templates and a step's c
 `/dev/shm` for Postgres's parallel work. Supply `BUILD_NAMESPACE`,
 `BUILD_WORKER`, `BUILD_BUCKET`, `LABEL_DOMAIN`, `COMPARE_SESSION`, `COMPARE_RUN`, `COMPARE_IMAGE`,
 `BASE_COMMIT`, `HEAD_COMMIT`, `REPLAY_RATE`, `REPLAY_RNG_SEED`, `REPLAY_GOMAXPROCS`,
-`REPLAY_MODE` (`calibrate` or `compare`), and `REPLAY_STUB_LATENCY` for calibration
+`REPLAY_MODE` (`calibrate`, `compare` or `prepare`), and `REPLAY_STUB_LATENCY` for calibration
 (the pilot's starting delay in whole seconds, such as `20s`).
 `REPLAY_WINDOW_END_BURST` sets the starting number of title writes for both builds in compare
 mode, default 480. Calibration ignores it and sends no burst.
@@ -2831,7 +2831,7 @@ the shell expressions in the manifest remain intact:
 
 ```bash
 export LABEL_DOMAIN="${LABEL_DOMAIN:?Set LABEL_DOMAIN to the deployment label domain}"
-envsubst '${BUILD_NAMESPACE} ${BUILD_WORKER} ${BUILD_BUCKET} ${LABEL_DOMAIN} ${COMPARE_SESSION} ${COMPARE_RUN} ${COMPARE_IMAGE} ${BASE_COMMIT} ${HEAD_COMMIT} ${REPLAY_RATE} ${REPLAY_RNG_SEED} ${REPLAY_GOMAXPROCS} ${REPLAY_STUB_LATENCY} ${REPLAY_MODE} ${REPLAY_WINDOW_END_BURST}' \
+envsubst '${BUILD_NAMESPACE} ${BUILD_WORKER} ${BUILD_BUCKET} ${LABEL_DOMAIN} ${COMPARE_SESSION} ${COMPARE_RUN} ${COMPARE_IMAGE} ${BASE_COMMIT} ${HEAD_COMMIT} ${REPLAY_RATE} ${REPLAY_RNG_SEED} ${REPLAY_GOMAXPROCS} ${REPLAY_STUB_LATENCY} ${REPLAY_MODE} ${REPLAY_WINDOW_END_BURST} ${REPLAY_STAGED_INDEX_GENERATION} ${REPLAY_STAGED_INDEX_SHA256}' \
   <packages/envoy/loadtest/jobs/compare-replay.yaml >"$TMPDIR/compare-replay.yaml"
 KUBECONFIG="$MANAGER_KUBECONFIG" kubectl -n "$BUILD_NAMESPACE" create --dry-run=server -f "$TMPDIR/compare-replay.yaml"
 ```
@@ -2847,6 +2847,25 @@ measured steps at the logged `--stub-latency`. The replacement has its own certi
 uses the same address and port: Dispatch includes them in the model identity and would
 otherwise re-embed the seed. Each step logs that it reused its prepared template. A missing
 template refuses preparation rather than using the delayed stub.
+
+`REPLAY_MODE=prepare` runs `compare-replay.sh --prepare-only`.
+It prepares `BASE_COMMIT` once and exits before head setup, measured-stub setup or any replay slot.
+`HEAD_COMMIT` identifies the harness containing the diagnostic repair, not the server being reproduced.
+Set `REPLAY_STAGED_INDEX_GENERATION` and `REPLAY_STAGED_INDEX_SHA256` to the recovered staged-index generation and hash.
+The diagnostic fetches that exact generation, verifies the index hash, and verifies every part's generation and SHA-256 before preparation.
+Render this one-shot diagnostic with `backoffLimit: 0` and `restartPolicy: Never`; the comparison template's retry default is not a diagnostic retry policy.
+A successful preparation uploads only `prepare-result.json` with `diagnostic-not-reproduced`, never a comparison pass.
+
+A preparation failure keeps its original nonzero status while the parent attempts bounded collection before stopping Postgres.
+`prepare-<commit16>.tar.gz` contains allowlisted metadata, both raw debt counts and bounded row identities, plus sanitized prepare-server records and their raw-file byte counts and hashes.
+Retired, versionless and missing-source rows remain in the diagnostic population; the readiness predicate is unchanged.
+Unsafe log text, tool output and metadata fields are withheld, and missing, truncated or redacted evidence is explicit.
+The archive and `prepare-<commit16>-stage-status.json` use the existing per-pod output prefix.
+Stage records distinguish collection, sanitization, archive and upload failures without replacing the preparation failure.
+Read the recorded bounds and stage outcomes rather than treating absent evidence as success.
+Run `TMPDIR="${TMPDIR:?}" bash packages/envoy/loadtest/run-step.test.sh` before using a changed capture path.
+Its injected preparation cases cover both gate failures, missing/failed evidence, cleanup ordering, bounded termination, upload failure, metadata-only success and synthetic credential/body export safety.
+
 
 Run the calibration first with `REPLAY_MODE=calibrate`. It runs a base pilot and doubles
 the starting latency until a pilot ends with pending embeddings, without reaching Dispatch's

@@ -87,32 +87,50 @@ run_comparison() {
 set -euo pipefail
 
 calibrate=false
+prepare_only=false
 stub_latency=
 while (($#)); do
   case $1 in
     --calibrate) calibrate=true; shift ;;
+    --prepare-only) prepare_only=true; shift ;;
     --stub-latency) stub_latency=${2:?--stub-latency needs a duration}; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-# Dispatch's Azure request deadline is 60 s. Whole seconds also let the pilot double the delay.
-[[ $stub_latency =~ ^([1-9]|[1-5][0-9])s$ ]] ||
-  { echo '--stub-latency must be a whole number of seconds from 1s through 59s' >&2; exit 2; }
+if $prepare_only && $calibrate; then
+  echo '--prepare-only and --calibrate cannot be used together' >&2
+  exit 2
+fi
+# Preparation uses only the zero-latency stub, not the measured step's latency.
+if ! $prepare_only; then
+  # Dispatch's Azure request deadline is 60 s. Whole seconds let the pilot double the delay.
+  [[ $stub_latency =~ ^([1-9]|[1-5][0-9])s$ ]] ||
+    { echo '--stub-latency must be a whole number of seconds from 1s through 59s' >&2; exit 2; }
+fi
 
 : "${LABEL_DOMAIN:?}" "${BUILD_BUCKET:?}" "${COMPARE_RUN:?}" "${COMPARE_POD_UID:?}" "${COMPARE_SCRATCH:?}"
 : "${BASE_COMMIT:?}" "${HEAD_COMMIT:?}" "${REPLAY_RATE:?}" "${REPLAY_RNG_SEED:?}" "${REPLAY_GOMAXPROCS:?}"
-if ! $calibrate && [[ ! ${REPLAY_WINDOW_END_BURST:-} =~ ^[1-9][0-9]*$ ]]; then
+if ! $prepare_only && ! $calibrate && [[ ! ${REPLAY_WINDOW_END_BURST:-} =~ ^[1-9][0-9]*$ ]]; then
   echo 'REPLAY_WINDOW_END_BURST is required in compare mode and must be a positive whole number' >&2
   exit 2
 fi
+if $prepare_only; then
+  : "${REPLAY_STAGED_INDEX_GENERATION:?}" "${REPLAY_STAGED_INDEX_SHA256:?}"
+  [[ $REPLAY_STAGED_INDEX_GENERATION =~ ^[0-9]+$ && $REPLAY_STAGED_INDEX_SHA256 =~ ^[a-f0-9]{64}$ ]] ||
+    { echo 'Preparation requires a numeric staged index generation and its SHA256' >&2; exit 2; }
+fi
 [[ $COMPARE_RUN =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo 'COMPARE_RUN must be a path component' >&2; exit 2; }
 [[ $COMPARE_POD_UID =~ ^[0-9a-f-]+$ ]] || { echo 'COMPARE_POD_UID is not a pod UID' >&2; exit 2; }
-for tool in go uv gcc jq curl flock taskset git tar; do
+for tool in go uv gcc jq curl flock taskset git tar timeout sha256sum stat; do
   command -v "$tool" >/dev/null || { echo "toolchain image is missing $tool" >&2; exit 2; }
 done
 ((EUID != 0)) || { echo 'Postgres will not initialize as root' >&2; exit 2; }
 
-printf 'Embedding stub latency: prepare 0s, initial replay steps %s\n' "$stub_latency"
+if $prepare_only; then
+  printf 'Embedding stub latency: prepare 0s (prepare-only diagnostic; no measured replay steps)\n'
+else
+  printf 'Embedding stub latency: prepare 0s, initial replay steps %s\n' "$stub_latency"
+fi
 
 export LOADTEST_SRC=$COMPARE_SCRATCH/src LOADTEST_ROOT=$COMPARE_SCRATCH/stack
 export TMPDIR=$COMPARE_SCRATCH/tmp GOCACHE=$COMPARE_SCRATCH/go-build GOMODCACHE=$COMPARE_SCRATCH/go-mod
@@ -133,7 +151,7 @@ storage=https://storage.googleapis.com
 
 gcs() {
   local token
-  token=$(curl -q -fsS --max-time 15 -H 'Metadata-Flavor: Google' "$metadata" | jq -er '.access_token | select(length > 0)')
+  token=$(curl -q -fsS --max-time 15 -H 'Metadata-Flavor: Google' "$metadata" | jq -er '.access_token | select(length > 0)') || return "$?"
   curl -q -fsS --connect-timeout 15 -H @/dev/fd/3 "$@" 3<<<"Authorization: Bearer $token"
 }
 
@@ -148,11 +166,18 @@ upload() {
   encoded=$(jq -rn --arg name "$out_prefix/$name" '$name | @uri')
   gcs --max-time 900 --request POST --upload-file "$file" --output /dev/null \
     --header "Content-Type: $content_type" \
-    "$storage/upload/storage/v1/b/$BUILD_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$encoded"
+    "$storage/upload/storage/v1/b/$BUILD_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$encoded" || return "$?"
   printf 'Uploaded %s/%s\n' "$out_prefix" "$name"
 }
 
-gcs --max-time 120 --output "$parts/staged.jsonl" "$(object_url "$in_prefix/staged.jsonl")?alt=media"
+index_generation=
+if $prepare_only; then index_generation="&generation=$REPLAY_STAGED_INDEX_GENERATION"; fi
+gcs --max-time 120 --output "$parts/staged.jsonl" "$(object_url "$in_prefix/staged.jsonl")?alt=media$index_generation"
+if $prepare_only; then
+  actual=$(sha256sum -- "$parts/staged.jsonl")
+  [[ ${actual%% *} == "$REPLAY_STAGED_INDEX_SHA256" ]] ||
+    { echo 'Staged index SHA256 differs from the pinned preparation input' >&2; exit 1; }
+fi
 # Compare all names and hashes with the checkout's replay manifest before downloading any part.
 # Each fetch then names the staged generation, and checks the bytes before replay-get sees them.
 jq -ers --arg prefix "$in_prefix/" --slurpfile manifest "$loadtest/replay-2026-10-26.json" '
@@ -180,9 +205,100 @@ stop_stub() {
     stub_pid=
   fi
 }
+prepare_active=false
+prepare_commit=
+prepare_outcome=preparation-failed
+write_prepare_stages() {
+  local file=$1 original=$2 collection=$3 sanitization=$4 archive=$5 upload_rc=$6
+  jq -n --argjson original "$original" --argjson collection "$collection" \
+    --argjson sanitization "$sanitization" --argjson archive "$archive" --argjson upload "$upload_rc" \
+    --arg at "$(date -u +%FT%TZ)" '
+    def stage($rc;$bound):
+      {status:(if $rc == -2 then "not-attempted" elif $rc == -1 then "in-progress"
+               elif $rc == 0 then "complete" elif $rc == 124 or $rc == 137 then "timed-out"
+               elif $rc == 153 then "truncated-size-limit" else "failed" end),
+       exit_status:(if $rc < 0 then null else $rc end),bound_seconds:$bound,kill_grace_seconds:2};
+    {record:"preparation-diagnostic-stages",recorded_at:$at,preparation_exit_status:$original,
+     collector_output:"withheld-by-policy",collection:stage($collection;120),
+     sanitization:(stage($sanitization;120)+{per_log_bound_seconds:45}),
+     archive:(stage($archive;45)+{max_bytes:268435456}),
+     upload:stage($upload;90)}' >"$file"
+}
+capture_prepare() {
+  local original_status=$1 capture_status=0 archive_status=0 upload_status=0 sanitization_status=-2
+  local name=prepare-${prepare_commit:0:16} out archive file
+  local paths=()
+  out=$COMPARE_SCRATCH/$name
+  archive=$COMPARE_SCRATCH/$name.tar.gz
+  mkdir -p -- "$out" || { echo 'Cannot create preparation diagnostic directory' >&2; return 1; }
+  write_prepare_stages "$out/stage-status.json" "$original_status" -1 -2 -2 -2
+  timeout -k 2 120 bash "$loadtest/jobs/prepare-diagnostics.sh" \
+    "$out" "$prepare_commit" "$original_status" "$prepare_outcome" >/dev/null 2>&1 || capture_status=$?
+  local missing=()
+  for file in metadata.json capture.json counts.json rows.json sanitization-status.json; do
+    [[ -s $out/$file ]] || missing+=("$file")
+  done
+  jq -n --argjson rc "$capture_status" --args \
+    '{collection_exit_status:$rc,partial_output_possible:($rc!=0),
+      collector_output:"withheld-by-policy",missing_items:$ARGS.positional}' \
+    "${missing[@]}" >"$out/collection-status.json"
+  if [[ -f $out/sanitization-status.json ]]; then
+    sanitization_status=$(jq -r '.exit_status // -2' "$out/sanitization-status.json") || sanitization_status=1
+    if [[ $sanitization_status == -2 ]] && jq -e '.status=="in-progress"' "$out/sanitization-status.json" >/dev/null; then
+      sanitization_status=$capture_status
+      ((sanitization_status != 0)) || sanitization_status=1
+    fi
+  fi
+  write_prepare_stages "$out/stage-status.json" "$original_status" "$capture_status" "$sanitization_status" -1 -2
+  # Explicit allowlist: even interrupted collectors cannot add raw temporary files to the archive.
+  for file in metadata.json capture.json capture.jsonl counts.json rows.json build.json seed.json \
+    input-generations.json prepared.json database.json harness.sha256 collection-status.json \
+    sanitization-status.json stage-status.json; do
+    [[ ! -f $out/$file ]] || paths+=("$file")
+  done
+  for file in "$out"/logs/dispatch-replay-prepare-*; do
+    [[ -f $file && ! -L $file ]] || continue
+    [[ ${file##*/} =~ ^dispatch-replay-prepare-[a-f0-9]{16}\.log\.(jsonl|coverage\.json)$ ]] || continue
+    paths+=("logs/${file##*/}")
+  done
+  (ulimit -f 262144; exec timeout -k 2 45 tar -czf "$archive" -C "$out" -- "${paths[@]}") \
+    2>/dev/null || archive_status=$?
+  if [[ -f $archive ]] && (( $(stat -c %s -- "$archive") >= 268435456 )); then archive_status=153; fi
+  write_prepare_stages "$out/stage-status.json" "$original_status" "$capture_status" "$sanitization_status" "$archive_status" -1
+  # One process group and one 90 s budget cover the archive upload and the stage-status sidecar.
+  timeout -k 2 90 bash -c "$(declare -f gcs upload write_prepare_stages)
+    set -u
+    name=\$1 archive=\$2 out=\$3 original=\$4 collection=\$5 sanitization=\$6 archive_rc=\$7
+    upload_rc=0
+    if ((archive_rc == 0)); then upload \"\$name.tar.gz\" \"\$archive\" || upload_rc=\$?; fi
+    printf '%d\\n' \"\$upload_rc\" >\"\$out/upload-exit-status\"
+    write_prepare_stages \"\$out/stage-status.json\" \"\$original\" \"\$collection\" \"\$sanitization\" \"\$archive_rc\" \"\$upload_rc\"
+    sidecar_rc=0
+    upload \"\$name-stage-status.json\" \"\$out/stage-status.json\" application/json || sidecar_rc=\$?
+    ((sidecar_rc == 0)) || exit \"\$sidecar_rc\"
+    exit \"\$upload_rc\"" prepare-upload "$name" "$archive" "$out" "$original_status" \
+      "$capture_status" "$sanitization_status" "$archive_status" || upload_status=$?
+  if ((upload_status == 0)) && [[ -s $out/upload-exit-status ]]; then
+    read -r upload_status <"$out/upload-exit-status"
+  fi
+  write_prepare_stages "$out/stage-status.json" "$original_status" "$capture_status" "$sanitization_status" "$archive_status" "$upload_status"
+  # The Job log preserves this final record even when storage refuses the status sidecar.
+  cat -- "$out/stage-status.json"
+  printf 'Preparation diagnostic: outcome=%s original_status=%d collection_status=%d archive_status=%d upload_status=%d\n' \
+    "$prepare_outcome" "$original_status" "$capture_status" "$archive_status" "$upload_status"
+  ((capture_status == 0 && archive_status == 0 && upload_status == 0))
+}
 cleanup() {
-  bash "$stack" stop || true
+  local original_status=$?
+  trap - EXIT
+  set +e
+  if ((original_status != 0)) && $prepare_active; then
+    capture_prepare "$original_status" || echo 'Preparation diagnostics also failed' >&2
+  fi
+  prepare_command bash "$stack" stop || echo 'Stack cleanup also failed' >&2
   stop_stub
+  rm -f -- "$COMPARE_SCRATCH/stub-private.log"
+  exit "$original_status"
 }
 start_stub() {
   local cert=$1 latency=$2 i
@@ -206,13 +322,41 @@ DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=$quota
 SSL_CERT_FILE=$cert
 EOF
 }
+prepare_command() {
+  local preparing=false
+  [[ ${3:-} != replay-prepare ]] || preparing=true
+  if ! $prepare_only && ! $preparing; then "$@"; return; fi
+  local rc=0 sanitizer_status=0 private_log=$COMPARE_SCRATCH/prepare-command-private.log
+  local safe_log=$COMPARE_SCRATCH/prepare-command-safe.jsonl
+  "$@" >"$private_log" 2>&1 || rc=$?
+  if $prepare_only || ((rc != 0)); then
+    timeout -k 2 20 jq -Rc -f "$loadtest/jobs/prepare-log.jq" "$private_log" \
+      >"$safe_log" 2>/dev/null || sanitizer_status=$?
+    cat -- "$safe_log"
+    if $preparing && ((rc != 0)); then
+      jq -s 'map(select(.message_class=="stack.sh: block-index backfill timeout" or
+                       .message_class=="stack.sh: dispatch exited during block-index backfill")) | last // null' \
+        "$safe_log" >"$COMPARE_SCRATCH/prepare-gate.json"
+    fi
+    rm -f -- "$safe_log"
+  else
+    cat -- "$private_log"
+  fi
+  rm -f -- "$private_log"
+  if ((sanitizer_status != 0)); then echo 'Preparation command output sanitization failed' >&2; fi
+  ((rc == 0)) || return "$rc"
+  return "$sanitizer_status"
+}
 prepare_template() {
-  bash "$stack" start
-  bash "$stack" replay-get --from-dir "$parts"
-  bash "$stack" replay-prepare
+  prepare_command bash "$stack" start
+  prepare_command bash "$stack" replay-get --from-dir "$parts"
+  prepare_command bash "$stack" replay-prepare
 }
 trap cleanup EXIT
-LOADTEST_DISPATCH_COMMIT=$BASE_COMMIT bash "$stack" setup
+export metadata storage out_prefix BUILD_BUCKET
+prepare_active=true
+prepare_commit=$BASE_COMMIT
+LOADTEST_DISPATCH_COMMIT=$BASE_COMMIT prepare_command bash "$stack" setup
 # A local test key, not a credential for a remote service.
 stub_key=replay-local-stub
 printf '%s\n' "$stub_key" >"$COMPARE_SCRATCH/stub.key"
@@ -222,11 +366,40 @@ write_stub_env "$LOADTEST_DISPATCH_ENV" "$COMPARE_SCRATCH/stub.pem" 1000000
 # 1,800 s bound, so the prepare runs Dispatch with a quota that does not pace it and a stub that
 # answers at once; the measured steps keep the quota above.
 write_stub_env "$LOADTEST_PREPARE_DISPATCH_ENV" "$COMPARE_SCRATCH/stub-prepare.pem" 100000000
-start_stub "$COMPARE_SCRATCH/stub-prepare.pem" 0s
+if $prepare_only; then
+  start_stub "$COMPARE_SCRATCH/stub-prepare.pem" 0s >"$COMPARE_SCRATCH/stub-private.log" 2>&1
+else
+  start_stub "$COMPARE_SCRATCH/stub-prepare.pem" 0s
+fi
 LOADTEST_DISPATCH_COMMIT=$BASE_COMMIT LOADTEST_PG_DIRECT=${LOADTEST_PG_DIRECT-1} prepare_template
+if $prepare_only; then
+  # This is not a failed-state capture. Success preserves metadata only, without SQL or an archive.
+  prepare_active=false
+  result_dir=$COMPARE_SCRATCH/prepare-result
+  metadata_status=0
+  timeout -k 2 120 bash "$loadtest/jobs/prepare-diagnostics.sh" --metadata-only \
+    "$result_dir" "$BASE_COMMIT" 0 diagnostic-not-reproduced || metadata_status=$?
+  if ((metadata_status != 0)); then
+    printf 'Preparation succeeded, but diagnostic metadata failed (status %d). No failed-state capture ran.\n' "$metadata_status" >&2
+    exit "$metadata_status"
+  fi
+  metadata_upload_status=0
+  timeout -k 2 90 bash -c "set -euo pipefail; $(declare -f gcs upload); upload \"\$@\"" prepare-result-upload \
+    prepare-result.json "$result_dir/result.json" application/json || metadata_upload_status=$?
+  if ((metadata_upload_status != 0)); then
+    printf 'Preparation succeeded, but diagnostic metadata upload failed (status %d). No failed-state capture ran.\n' "$metadata_upload_status" >&2
+    exit "$metadata_upload_status"
+  fi
+  printf 'Preparation-only diagnostic: preparation succeeded (diagnostic-not-reproduced). No measured slots ran.\n'
+  exit 0
+fi
+prepare_active=false
 if ! $calibrate; then
+  prepare_active=true
+  prepare_commit=$HEAD_COMMIT
   LOADTEST_DISPATCH_COMMIT=$HEAD_COMMIT bash "$stack" setup
   LOADTEST_DISPATCH_COMMIT=$HEAD_COMMIT LOADTEST_PG_DIRECT=${LOADTEST_PG_DIRECT-1} prepare_template
+  prepare_active=false
 fi
 
 # The steps reuse the prepared templates. If one is missing, refuse to start its prepare

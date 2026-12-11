@@ -84,6 +84,11 @@ spec:
           value: "${REPLAY_WINDOW_END_BURST}"
         - name: REPLAY_MODE
           value: "${REPLAY_MODE}"
+        # Required only for the preparation-only diagnostic's immutable input index.
+        - name: REPLAY_STAGED_INDEX_GENERATION
+          value: "${REPLAY_STAGED_INDEX_GENERATION}"
+        - name: REPLAY_STAGED_INDEX_SHA256
+          value: "${REPLAY_STAGED_INDEX_SHA256}"
         - name: COMPARE_POD_UID
           valueFrom:
             fieldRef:
@@ -110,7 +115,8 @@ spec:
               export REPLAY_WINDOW_END_BURST="${REPLAY_WINDOW_END_BURST:-480}"
               ;;
             calibrate) flags=(--calibrate --stub-latency "${REPLAY_STUB_LATENCY:?}") ;;
-            *) echo 'REPLAY_MODE must be compare or calibrate' >&2; exit 2 ;;
+            prepare) flags=(--prepare-only) ;;
+            *) echo 'REPLAY_MODE must be compare, calibrate or prepare' >&2; exit 2 ;;
           esac
           exec bash "$COMPARE_SCRATCH/src/packages/envoy/loadtest/jobs/compare-replay.sh" "${flags[@]}"
         resources:
