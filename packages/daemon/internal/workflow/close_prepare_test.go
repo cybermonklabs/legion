@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -22,8 +23,9 @@ import (
 )
 
 // closeHistory is source data decoded by the live event decoder, not authority attached to the
-// closing fact. The status changed at S=2, then a comment advanced the complete reading to V=3.
-func closeHistory(t *testing.T, key, status string, actor dispatch.Actor, links []intake.PullRequestLink) (intake.DispatchIssue, []json.RawMessage) {
+// closing fact. The issue was created at from (S=1), its status changed from that to status at S=2,
+// then a comment advanced the complete reading to V=3.
+func closeHistory(t *testing.T, key, from, status string, actor dispatch.Actor, links []intake.PullRequestLink) (intake.DispatchIssue, []json.RawMessage) {
 	t.Helper()
 	external := make([]map[string]string, 0, len(links))
 	detail := make([]dispatch.IssueLink, 0, len(links))
@@ -32,12 +34,13 @@ func closeHistory(t *testing.T, key, status string, actor dispatch.Actor, links 
 		external = append(external, map[string]string{"url": url})
 		detail = append(detail, dispatch.IssueLink{URL: url})
 	}
-	payload := map[string]any{"key": key, "status": status, "title": "the complete reading", "parent": waitRoot,
-		"rank": "V", "labels": []string{}, "resolved_repo": waitRepo, "blocked_by": []string{},
-		"external_links": external, "changed": []string{"status"}}
+	created := map[string]any{"key": key, "status": from, "title": "the complete reading", "parent": waitRoot,
+		"rank": "V", "labels": []string{}, "resolved_repo": waitRepo, "blocked_by": []string{}, "external_links": external}
+	payload := maps.Clone(created)
+	payload["status"], payload["changed"] = status, []string{"status"}
 	var events []json.RawMessage
 	for _, event := range []map[string]any{
-		{"issue_key": key, "seq": 1, "type": "issue.created", "actor": dispatch.Actor{Kind: "user", ID: "the-author"}, "payload": payload},
+		{"issue_key": key, "seq": 1, "type": "issue.created", "actor": dispatch.Actor{Kind: "user", ID: "the-author"}, "payload": created},
 		{"issue_key": key, "seq": 2, "type": "issue.updated", "actor": actor, "payload": payload},
 		{"issue_key": key, "seq": 3, "type": "comment.created", "actor": dispatch.Actor{Kind: "user", ID: "the-author"}, "payload": map[string]any{"body": "the later comment"}},
 	} {
@@ -105,7 +108,7 @@ func closeReadingOpen(t *testing.T, rig *waitRig, key string) bool {
 func TestProspectiveCloseConsumesItsPhaseReading(t *testing.T) {
 	t.Parallel()
 	rig := pendingCloseRig(t, "")
-	reading, events := closeHistory(t, waitChild, "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, nil)
+	reading, events := closeHistory(t, waitChild, "retro", "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, nil)
 	mirrorCloseReading(t, rig, reading)
 	reads := 0
 	rig.engine.cfg.ReadCloseSource = func(ctx context.Context, recorded record.Issue, original *intake.DispatchIssue) (*intake.ReadingSource, error) {
@@ -137,7 +140,7 @@ func TestProspectiveCloseConsumesItsPhaseReading(t *testing.T) {
 func TestProspectiveCloseLeavesAPersonsNewerReadingOpen(t *testing.T) {
 	t.Parallel()
 	rig := pendingCloseRig(t, "")
-	reading, events := closeHistory(t, waitChild, "in_progress", dispatch.Actor{Kind: "user", ID: "the-person"}, nil)
+	reading, events := closeHistory(t, waitChild, "retro", "in_progress", dispatch.Actor{Kind: "user", ID: "the-person"}, nil)
 	mirrorCloseReading(t, rig, reading)
 	rig.engine.cfg.ReadCloseSource = func(ctx context.Context, recorded record.Issue, original *intake.DispatchIssue) (*intake.ReadingSource, error) {
 		return closeSourceOf(t, recorded, reading, events), nil
@@ -166,7 +169,7 @@ func TestProspectiveCloseReadsNoSourceThroughAnotherHold(t *testing.T) {
 				role = claim.RoleTester
 			}
 			rig := pendingCloseRig(t, role)
-			reading, _ := closeHistory(t, waitChild, "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, nil)
+			reading, _ := closeHistory(t, waitChild, "retro", "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, nil)
 			mirrorCloseReading(t, rig, reading)
 			switch hold {
 			case "an open defect":
@@ -229,7 +232,7 @@ func TestPreparedCloseRechecksGenerationMirrorAndLinkScope(t *testing.T) {
 					return err
 				})
 			}
-			reading, events := closeHistory(t, waitChild, "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, links)
+			reading, events := closeHistory(t, waitChild, "retro", "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, links)
 			mirrorCloseReading(t, rig, reading)
 			rig.engine.cfg.ReadCloseSource = func(ctx context.Context, recorded record.Issue, original *intake.DispatchIssue) (*intake.ReadingSource, error) {
 				return closeSourceOf(t, recorded, reading, events), nil
@@ -269,6 +272,11 @@ func TestCloseSourceConsumptionClosesAnotherHolder(t *testing.T) {
 	rig := pendingCloseRig(t, "")
 	const holder = "LEGION-210"
 	rig.seedChild(holder, phase.Verifying, "testing")
+	// The holder last observed retro, as the closing child did, so its history's testing is a real
+	// status change rather than a write of the status it already showed.
+	held := rig.issue(holder)
+	held.DispatchStatus = "retro"
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error { return rig.engine.store.PutIssue(t.Context(), tx, held) })
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		return rig.engine.store.ReplacePullRequestLinks(t.Context(), tx, holder,
 			[]record.PullRequestLink{{Issue: holder, Repo: deployLink.Repo, Number: deployLink.Number}})
@@ -281,7 +289,7 @@ func TestCloseSourceConsumptionClosesAnotherHolder(t *testing.T) {
 		if key == waitChild {
 			links = []intake.PullRequestLink{deployLink}
 		}
-		readings[key], histories[key] = closeHistory(t, key, "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, links)
+		readings[key], histories[key] = closeHistory(t, key, "retro", "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, links)
 		mirrorCloseReading(t, rig, readings[key])
 	}
 	var read []string
@@ -308,7 +316,7 @@ func TestCloseSourceConsumptionClosesAnotherHolder(t *testing.T) {
 func TestAnUnprovedCloseKeepsItsCloseAndRecoversOnTheTick(t *testing.T) {
 	t.Parallel()
 	rig := pendingCloseRig(t, "")
-	reading, events := closeHistory(t, waitChild, "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, nil)
+	reading, events := closeHistory(t, waitChild, "retro", "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, nil)
 	mirrorCloseReading(t, rig, reading)
 	var logged testlog.Buffer
 	rig.engine.log = slog.New(slog.NewTextHandler(&logged, nil))

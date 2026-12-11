@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -212,17 +213,21 @@ func closePreparingFact(fact intake.Fact) bool {
 
 const unpreparedCloseLine = "workflow: a closed member's newer reading has no valid prepared source; the reading holds its parent"
 
-// consumeClose runs only at an actual done write, before leave can judge the ancestors and before
-// Admission runs. Missing or invalid preparation does not undo that independent close.
+// consumeClose runs only at an actual done write (putStanding), before leave can judge the
+// ancestors and before Admission runs. Missing or invalid preparation does not undo that
+// independent close. Only a closed member can have a pending reading (record.ClosedMemberReading),
+// so a root, a handed-over issue or a record short of done/done reads no mirror row here.
 func (e *Engine) consumeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, error) {
+	if issue.Phase != phase.Done || issue.Status != record.DoneStatus || issue.HandedOverFrom != "" || claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return issue, nil
+	}
 	mirrors, err := e.store.DispatchIssuesOf(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return issue, err
 	}
-	pending := slices.ContainsFunc(mirrors, func(row record.DispatchIssueRow) bool {
+	if !slices.ContainsFunc(mirrors, func(row record.DispatchIssueRow) bool {
 		return record.ClosedMemberReading(issue, row.Status, row.Seq)
-	})
-	if issue.Phase != phase.Done || !pending {
+	}) {
 		return issue, nil
 	}
 	prepared, _, ok := closePreparedFor(ctx, issue.Key)
