@@ -573,6 +573,10 @@
       "needs": "the worker image and the Job pack-memory-job.sh creates: it is that measurement's probe, not a proof of its own, and the harness writes it and lib/pack-memory-peak.py into the Job's command because a Job holds no checkout to read them from; it runs the image's own cache and provision on the Job's disk volume and judges nothing a runner could give it"
     },
     {
+      "script": "dispatch-browser-rows-job.sh",
+      "needs": "a pod whose projected Kubernetes credential may create a Job, or a kubeconfig that may (--kubeconfig, a MultiKueue manager's included), python3, kubectl, a Google identity that writes the results bucket from the Job's pod and reads it from the caller's, the worker image digest (--image), and the deployment's bucket, object prefix, namespace, compute class, labels and annotations (--bucket, --object-prefix, --namespace, --node-selector, --label, --annotation); it starts one gVisor Job of that image, which fetches the commit from GitHub, builds Dispatch and runs the browser rows, an hour and more for the default rows, and nothing of its own"
+    },
+    {
       "script": "repository-cache-burst-job.sh",
       "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), kubectl, jq and a checkout of the head measured, whose double of Cloud Storage it writes into the Job's command, the worker image digest to test (--image, from the Worker Image run's Record digest step), and the deployment's compute class, storage class, labels and annotations (--node-selector, --storage-class, --label, --annotation, or --job-settings); it starts one gVisor Job of that image with a disk volume of 120Gi and 16 CPU for its fetchers by default, about ten minutes on the default repository (nodejs/node), and nothing of its own"
     },
