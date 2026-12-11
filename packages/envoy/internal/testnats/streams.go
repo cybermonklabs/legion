@@ -273,17 +273,12 @@ func (a leaderlessAttempt) String() string {
 // context.go:75-79). UpdateStream then fails the test, naming the stream and the error, rather than
 // return while the update can still land, and does not send it again (below).
 //
-// Each read, those before the send included, waits as long as the reads before it showed the
-// server needs (updateReadLimit). heldBeforeUpdate says which reads before the send are sent again
-// and what their wait's give-up names; for a stream that does not exist, the update's own answer,
-// the server's refusal among them, then decides.
-//
 // It waits through the shared wait (testwait.Until), the reads before the send included, and has
-// no bound and no pace of its own; after the send, each try reads the stream once, unless the
-// stream already held config. When nothing ends the wait after the send, the give-up names the
-// stream and prints what the update drew and each setting the last read held otherwise, or, for a
-// stream that already held config, that it held them before the send, so no read can end the
-// wait.
+// no bound and no pace of its own. Each read waits as long as the reads before it showed the server
+// needs (updateReadLimit), and after the send each try reads the stream once, unless the stream
+// already held config. When nothing ends the wait after the send, the give-up names the stream and
+// prints what the update drew and each setting the last read held otherwise, or, for a stream that
+// already held config, that it held them before the send, so no read can end the wait.
 //
 // It sends the update again only after the 503 with error code 10008 (leaderUnknown): a member
 // answers that while it knows no leader of the metadata group, before anything is proposed
@@ -398,31 +393,32 @@ func (r updateRead) String() string {
 }
 
 // heldBeforeUpdate reads the stream config names before UpdateStream sends its update, and reports
-// whether the stream held every setting of config then (settingsNotHeld). A read that comes to
-// nothing (readLost) is sent again through the shared wait (testwait.Until), with no bound and no
-// pace of its own, each read waiting as long as limit says; the wait's give-up names the stream and
-// what the last read drew. A read answered with another error, as "stream not found", shows a
-// stream that does not hold config.
+// whether the stream held every setting of config then: whether a read was answered with the
+// stream's info and settingsNotHeld names no setting of config that the info holds otherwise.
+//
+// Only an answer about the stream decides that: the stream's info, or "stream not found", which
+// js.StreamInfo returns as natsgo.ErrStreamNotFound (nats.go v1.55.0 jsm.go:1016-1019) and which
+// shows a stream that does not hold config; for a stream that does not exist, the update's own
+// answer, which can be the server's refusal, then decides. Every other error is no answer about the
+// stream, so it says nothing about whether the stream holds config: no answer within the read's
+// wait or the leader-unknown 503 (readLost), no server subscribed to the read's subject
+// (natsgo.ErrNoResponders), a connection that dropped or closed while the read waited
+// (natsgo.ErrDisconnected, natsgo.ErrConnectionClosed), and any other. requestWithContext returns
+// those three (context.go:71, :73 and :84), and js.StreamInfo returns the request's error unchanged
+// (jsm.go:1006-1008). Taking such an error for a stream that does not hold config would let a read
+// end the wait while the update is in flight: when the stream holds config, the first read after
+// the send holds it too, before the update lands. So the read is sent again, through the shared
+// wait (testwait.Until), with no bound and no pace of its own, each read waiting as long as limit
+// says (updateReadLimit); the wait's give-up names the stream and the error the last read drew.
 func heldBeforeUpdate(t testing.TB, js natsgo.JetStreamContext, config natsgo.StreamConfig, limit *updateReadLimit) bool {
 	t.Helper()
-	what := fmt.Sprintf("a read of stream %s, before its update is sent, to be answered", config.Name)
-	read := testwait.Until(t, what, func() (readBeforeUpdate, bool) {
+	what := fmt.Sprintf("a read of stream %s, before its update is sent, to be answered with its info or \"stream not found\"", config.Name)
+	describe := func(*natsgo.StreamInfo) string { return "the read of stream " + config.Name }
+	read := testwait.Until(t, what, func() (infoRead[natsgo.StreamInfo], bool) {
 		info, err := readStream(js, config.Name, limit)
-		return readBeforeUpdate{stream: config.Name, info: info, err: err}, !readLost(err)
+		return infoRead[natsgo.StreamInfo]{info: info, err: err, describe: describe}, err == nil || errors.Is(err, natsgo.ErrStreamNotFound)
 	})
 	return read.err == nil && len(settingsNotHeld(config, read.info.Config)) == 0
-}
-
-// readBeforeUpdate is one read of heldBeforeUpdate's wait: the info it was answered with, or the
-// error it drew, which the wait's give-up prints.
-type readBeforeUpdate struct {
-	stream string
-	info   *natsgo.StreamInfo
-	err    error
-}
-
-func (r readBeforeUpdate) String() string {
-	return fmt.Sprintf("the read of stream %s drew %v", r.stream, r.err)
 }
 
 // readStream reads stream through js, waiting for the answer as long as limit says, and sets the
@@ -700,8 +696,10 @@ func describeCluster(cluster *natsgo.ClusterInfo) string {
 		Copies(cluster), cluster.Leader, since, strings.Join(peers, "; "))
 }
 
-// infoRead is one read of awaitInfo's wait: what the describer says of the info it read, and the
-// server's answer, which is what the failure of a wait that ran out prints.
+// infoRead is one read of a wait that reads an info, awaitInfo's or heldBeforeUpdate's: the info it
+// read and the error it drew, and the failure of a wait that ran out prints what the describer says
+// of that info and that error. heldBeforeUpdate's describer names only the stream it reads, since
+// that wait asks for no fact of the info, only for a read answered about the stream.
 type infoRead[T any] struct {
 	info     *T
 	err      error
