@@ -337,7 +337,8 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 // LineFeeds is text with each CR LF and each lone carriage return written as a line feed. Both
 // end a line in CommonMark and in the browser editor, so text a caller writes into a document is
 // converted where it enters (ParseForWrite, ParseInline, and the server's other writes of caller
-// text), and the parser and the renderer see line feeds alone.
+// text), so the parser sees line feeds alone; a carriage return a character reference decodes
+// stays in the text, and the renderer writes it back as `&#13;` (needsInlineEscape).
 func LineFeeds(text string) string {
 	if !strings.Contains(text, "\r") {
 		return text
