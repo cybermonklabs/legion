@@ -158,8 +158,8 @@ func (r *staleBackgroundLive) awaitReport(w *staleWorker, kind string, since tim
 	return row
 }
 
-// reportNames is whether the row holds a report at or after since and at or after its last turn
-// start that names kind among its running kinds.
+// reportNames is whether the row holds a report naming kind among its running kinds,
+// at or after since's millisecond and at or after its last turn start.
 func reportNames(row staleRow, kind string, since time.Time) bool {
 	if !row.ActivityBackground || row.ActivityAt == nil || !slices.Contains(strings.Split(row.ActivityKinds, ","), kind) {
 		return false
@@ -167,7 +167,7 @@ func reportNames(row staleRow, kind string, since time.Time) bool {
 	if row.LastTurnStart != nil && row.ActivityAt.Before(row.LastTurnStart.Truncate(time.Microsecond)) {
 		return false
 	}
-	return !row.ActivityAt.Before(since.Truncate(time.Microsecond))
+	return reportedSince(row.ActivityAt, since)
 }
 
 // awaitChildReported is underTheOldDaemon's wait on a worker with a child: its report names an
@@ -562,9 +562,18 @@ func (r *staleBackgroundLive) writeInterruptionWitness(from, to uint64, seen sta
 	writeInterruptionWitness(r.evidence, from, to, seen)
 }
 
-// reportsRunning is whether the row holds a running async job's report at or after since.
+// reportedSince compares a plugin report with since at the client's precision.
+// The plugin dates reports with Date.toISOString, which retains only milliseconds.
+// A report made after since within the same millisecond is dated before since,
+// so the bound is since's millisecond; reports from earlier milliseconds stay older.
+func reportedSince(at *time.Time, since time.Time) bool {
+	return at != nil && !at.Before(since.Truncate(time.Millisecond))
+}
+
+// reportsRunning is whether the row holds a running async job's report at or after
+// since's millisecond.
 func reportsRunning(row staleRow, since time.Time) bool {
-	return row.ActivityBackground && row.ActivityAt != nil && !row.ActivityAt.Before(since.Truncate(time.Microsecond)) &&
+	return row.ActivityBackground && reportedSince(row.ActivityAt, since) &&
 		slices.Contains(strings.Split(row.ActivityKinds, ","), "async-job")
 }
 

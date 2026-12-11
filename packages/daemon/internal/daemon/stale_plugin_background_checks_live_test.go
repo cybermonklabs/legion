@@ -551,7 +551,7 @@ func (r *staleBackgroundLive) readFailedMarker() {
 	var settled staleRow
 	r.await("F's settled report after F1", staleReportWithin, func() bool {
 		settled = r.row(f.token)
-		return !settled.ActivityBackground && settled.ActivityAt != nil && settled.ActivityAt.After(r.f1Marked) && settled.Generation == r.before[f.token].Generation
+		return !settled.ActivityBackground && reportedSince(settled.ActivityAt, r.f1Marked) && settled.Generation == r.before[f.token].Generation
 	})
 	r.awaitIdle(f.token, staleReportWithin)
 	r.awaitPasses(r.daemon.count(), 2)

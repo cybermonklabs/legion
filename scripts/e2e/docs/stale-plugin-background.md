@@ -83,6 +83,11 @@ Every wait is on a fact — a store row, a log line, a file, a field of the daem
 From each child's flag on, the driver reads the claim's row and the processes bound to that child (its claim's Oh My Pi and the child itself, at `/proc/<pid>`) every 200 ms, so the first read that finds a process gone or a generation moved comes within 200 ms of the change; those reads stop once both have been seen.
 A relaunch is bound to a child's marker when that first read of the old Oh My Pi gone and the first read of the row at the next generation both come after the marker's time.
 
+The plugin dates activity reports with `Date.toISOString()`, which retains milliseconds.
+For a command or marker time sampled by the driver, `reportedSince` uses that time's millisecond as the lower bound.
+A report in an earlier millisecond remains stale.
+This precision rule applies only to the driver's command and marker bounds, not the daemon's activity admission.
+
 ## The main run
 
 | check | driven by | read back as |
