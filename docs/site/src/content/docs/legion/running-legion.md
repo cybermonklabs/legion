@@ -1669,8 +1669,8 @@ rolling back the image. If you must roll back, do it in this order:
    The boot is done when the answer's `claims` array shows the controller as `retired`.
    If the boot is refused, stop and follow the refusal's entry in
    [Troubleshooting](/legion/legion/troubleshooting/).
-2. Stop that daemon: the earlier release must not run beside it for the same project, and while it
-   runs it still holds the claim in memory, so any write of that claim would put the row back.
+2. Stop that daemon before modifying the row: the earlier release must not run beside it for the
+   same project, and a running daemon may reload and write the claim.
 3. `<project>` is your `project` lowercased with every character outside `a-z0-9` dropped
    (`project: LEGION` gives `legion-legion-controller`). Run
    `select token, state from claims where token = 'legion-<project>-controller';`, which must

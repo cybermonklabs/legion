@@ -101,7 +101,6 @@ func readInventory(t *testing.T, path string) map[string]inventoryLine {
 var claimKinds = []string{"token", "upsert", "boot-hash", "issue", "issue-probe", "issues", "session", "tree",
 	"tree-live", "live", "shown", "project", "boot-database", "migration"}
 
-
 // Every statement in packages/daemon that reads claims is a line of the inventory, and each line is
 // a statement the walk finds: a statement added with no line, or a line whose statement is gone,
 // fails here, naming it. The walk reads the packages a main package of the module reaches, and each

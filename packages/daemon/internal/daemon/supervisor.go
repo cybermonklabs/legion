@@ -51,10 +51,10 @@ type supervisor struct {
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
 
-	mu      sync.RWMutex
-	stopped bool
+	mu                  sync.RWMutex
+	stopped             bool
 	keepRetiredMachines bool // parity tests only; set before supervision starts
-	feeding sync.WaitGroup
+	feeding             sync.WaitGroup
 	// members and issues contain only machines still supervised. Readers use immutable snapshots
 	// so a decision holding a machine lock never takes mu.
 	members sync.Map
