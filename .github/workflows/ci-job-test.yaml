@@ -268,6 +268,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start scripts/red-at-base.test.sh bash scripts/red-at-base.test.sh
       - name: Test the build cache prune of the cache fills
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cache-working-set.test.sh .github/scripts/go-cache-working-set.test.sh
+      - name: Test the Envoy vet entry point and its tool adapter
+        run: .github/scripts/harness-pool.sh start .github/scripts/go-vet.test.sh .github/scripts/go-vet.test.sh
       - name: Test the testcontainers link check
         run: .github/scripts/harness-pool.sh start .github/scripts/testcontainers_links.test.sh .github/scripts/testcontainers_links.test.sh
       - name: Test the go.work.sum check over fixture workspaces and a file proxy
@@ -292,6 +294,8 @@ jobs:
         with:
           restore-disk-cache: 'false'
           export-go-env: 'true'
+      - name: Test bazel-test's run, start and collect modes
+        run: .github/scripts/harness-pool.sh start .github/scripts/bazel-test.test.sh .github/scripts/bazel-test.test.sh
       - name: Test the workflow rules
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-workflow-rules.test.sh .github/scripts/ci-workflow-rules.test.sh
       - name: Test fetching main's history

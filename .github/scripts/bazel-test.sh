@@ -27,7 +27,6 @@
 # run nothing and pass.
 #
 # The argument says which part of the mode to do:
-#   (none)    All of it: run keeps the evidence after Bazel, whatever Bazel's status.
 #   execute   Selection and Bazel (run), or selection and the queueing (start): the action's run step.
 #   evidence  The evidence alone (run), or the evidence and the judgement (collect): the action's
 #             step under always(), so a run that failed or was cancelled keeps what it left.
@@ -46,7 +45,7 @@
 # GITHUB_WORKSPACE, GITHUB_OUTPUT, GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT as the runner sets them.
 # It runs from the root of the checkout, which holds the two pin files the runtime identity hashes.
 # Its harnesses are bazel-test.test.sh beside it, over real Bazel and the real pool, and
-# bazel/bazel-select.test.sh, over the action's run step.
+# bazel/bazel-select.test.sh, over the action's run step in both run and start modes.
 set -euo pipefail
 # No OIDC request variable in this script's Bazel commands, its queries and a started unit's
 # pooled command among them: Bazel writes its client's whole environment into the build events
@@ -67,9 +66,9 @@ if [ "${LIST_ONLY:-false}" = true ] && [ "$mode" != run ]; then
 fi
 part=${1:-}
 case "$part" in
-  "" | execute | evidence) ;;
+  execute | evidence) ;;
   *)
-    echo "usage: bazel-test.sh [execute | evidence]" >&2
+    echo "usage: bazel-test.sh execute | evidence" >&2
     exit 2
     ;;
 esac
@@ -195,9 +194,13 @@ keep_go_events() {
 # in an `||` or `&&` list: bash turns errexit off inside such a list, subshells included.
 keep_evidence() {
   local pass status
+  local -a passes=(keep_provenance keep_testlogs keep_go_events)
+  if [ "$mode" = collect ]; then
+    passes+=(judge_entry)
+  fi
   evidence_status=0
   set +e
-  for pass in keep_provenance keep_testlogs keep_go_events; do
+  for pass in "${passes[@]}"; do
     (set -e; "$pass")
     status=$?
     if [ "$status" != 0 ] && [ "$evidence_status" = 0 ]; then
@@ -243,17 +246,16 @@ judge_entry() {
   echo "bazel-test: $JOB/$UNIT leg $LEG passed: its Bazel command, pool entry ${base##*/}, exited 0"
 }
 
-if [ "$mode" = collect ]; then
-  keep_evidence
-  judge_entry || exit 1
-  exit "$evidence_status"
-fi
 if [ "$part" = evidence ]; then
   if [ "$mode" = start ] || [ "${LIST_ONLY:-false}" = true ]; then
     exit 0
   fi
   keep_evidence
   exit "$evidence_status"
+fi
+if [ "$mode" = collect ]; then
+  # The action has no execute step for collect; only evidence judges the queued execution.
+  exit 0
 fi
 
 if [ ! -f "$WORKFLOW_FILE" ] || [ ! -s "$WORKFLOW_FILE" ]; then
@@ -366,13 +368,4 @@ if [ "$mode" = start ]; then
   printf '%s\n' "$entry_name" > "$queued"
   exit 0
 fi
-if [ "$part" = execute ]; then
-  exec "${bazel[@]}"
-fi
-status=0
-"${bazel[@]}" || status=$?
-keep_evidence
-if [ "$status" = 0 ]; then
-  status=$evidence_status
-fi
-exit "$status"
+exec "${bazel[@]}"

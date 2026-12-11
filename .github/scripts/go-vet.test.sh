@@ -463,7 +463,6 @@ mkdir -p "$root/deep/module/lib" "$root/deep/module/only" "$work/recording-bin"
 printf 'package lib\n' > "$root/deep/module/lib/plain.go"
 printf '//go:build feature\n\npackage lib\n\nconst On = 1\n' > "$root/deep/module/lib/on.go"
 printf '//go:build !feature\n\npackage lib\n\nconst Off = 1\n' > "$root/deep/module/lib/off.go"
-printf '//go:build race && !feature\n\npackage lib\n\nconst Race = 1\n' > "$root/deep/module/lib/race_on.go"
 printf '//go:build hidden\n\npackage only\n' > "$root/deep/module/only/only.go"
 cat > "$work/recording-bin/go" <<'PY'
 #!/usr/bin/env python3
@@ -482,14 +481,12 @@ PY
 chmod +x "$work/recording-bin/go"
 export VET_TEST_REAL_GO="$real_go" VET_TEST_RECORD="$work/inventory.jsonl"
 : > "$VET_TEST_RECORD"
-# The darwin vet alone opts into the adapter; the linux vet's wiring is a later change's.
-for platform in darwin; do
-  extract_command "$platform" "$root/$platform.sh" "$parameters"
-  status=0
-  output=$(cd "$root/deep/module" && PATH="$work/recording-bin:$PATH" CGO_ENABLED=0 bash -eo pipefail "$root/$platform.sh" 2>&1) || status=$?
-  if [ "$status" -ne 0 ]; then printf '%s\n' "$output" >&2; fi
-  check "inventory: actual $platform command completes" "$(is "$status" 0)"
-done
+# The darwin command opts into the adapter for every enumerated tag configuration.
+extract_command darwin "$root/darwin.sh" "$parameters"
+status=0
+output=$(cd "$root/deep/module" && PATH="$work/recording-bin:$PATH" CGO_ENABLED=0 bash -eo pipefail "$root/darwin.sh" 2>&1) || status=$?
+if [ "$status" -ne 0 ]; then printf '%s\n' "$output" >&2; fi
+check "inventory: actual darwin command completes" "$(is "$status" 0)"
 inventory=$(python3 - "$root" "$native_control" <<'PY'
 import collections
 import json

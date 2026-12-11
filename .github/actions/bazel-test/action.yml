@@ -54,8 +54,8 @@ description: >-
   step before the leg's run can decide from the targets that run takes (an install one target's
   tests need). The later step of the same job, unit and leg then runs that kept list rather than
   reading the leg again: each step downloads bazel-reached on its own, and a download that failed
-  in one step and not the other would give the two different targets. A list-only step runs no
-  unit, and `bazel/bazel-select.sh units` reads it as none.
+  in one step and not the other would give the two different targets. A list-only or collect step
+  runs no unit, and `bazel/bazel-select.sh units` reads either as none.
 
   Bazel must be on PATH (.github/actions/setup-bazel). Go-test callers must also install Go
   (actions/setup-go) for `go tool test2json`. A missing Go tool fails event conversion.

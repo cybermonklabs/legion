@@ -16,27 +16,30 @@ name: CI job envoy-go-build
 # tests are envoy-go-checks' and run in the merge queue only
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
-# Four of the job's commands run through .github/scripts/harness-pool.sh, beside its Bazel steps:
-# the pack of the release's listener archives, the Go format check, the pmdoc differential and the
-# migration lint.
-# Each of their steps queues its command and returns, the commands run beside each other and
-# beside the Bazel steps, no more of them at once than the runner has cores, and the step "Wait
-# for the script harnesses and judge them" before the uploads and the ci-ok report is their
-# verdict, with each command's log, exit status and wall and CPU seconds in its log and the job
-# summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
-# .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order). Its
-# tests, its builds and its darwin vet are targets of its three units, which bazel test and bazel
-# build run beside each other. What stays synchronous: the checkout, early Go setup and go-envoy
-# restore, the paired architecture-check and spec-check build, their composite actions and count
-# steps (before the later Go setup, failing early on a refused tree), setup-bun, bun install,
-# the later setup-go and the remaining cache restores (every pooled command inherits their PATH,
-# installed tools and caches); the operating-limits link gate, "Check that envoy-dispatch links every
-# package that declares an operating limit", after the pack and the format check are queued;
-# the migration-base step before the differential and migration lint are queued (it is the
-# job's one command that fetches with a depth, through .github/scripts/edited-migrations-base.sh
-# and .github/scripts/fetch-depth-if-shallow.sh, and writes GITHUB_OUTPUT, which a pooled
-# command cannot write for later steps); and every step that runs bazel, since one Bazel
-# server runs one command at a time and a second waits for the first.
+# Four native commands and the selected darwin vet run through .github/scripts/harness-pool.sh,
+# beside the foreground Bazel chain: the pack of the release's listener archives, the Go format
+# check, the pmdoc differential, the migration lint and the darwin vet.
+# Each start step queues its command and returns. The pool keeps its processor-count slot limit,
+# and "Wait for the script harnesses and judge them" judges every queued command before the
+# uploads and ci-ok report, printing each command's log, exit status and wall and CPU seconds
+# in its log and the job summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
+# .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order).
+# The tests, builds and darwin vet keep their three units. Right after setup-bazel, the darwin
+# vet's bazel-test mode: start step queues its run, before the foreground test/build chain. The
+# vet uses --batch and its own output base to avoid the foreground server's lock and leave no
+# server behind, with a 1 GiB JVM heap on the 16 GiB runner.
+# Its Bazel test timeout and the job's 15-minute ceiling bound it; the pool adds no bound.
+# After the wait, a mode: collect step keeps the started vet's evidence and judges its exit
+# status. On cancellation the wait names a still-running vet unfinished; its collect step
+# fails it unfinished and keeps the partial evidence.
+# What stays synchronous: the checkout, early Go setup and go-envoy restore, the paired
+# architecture-check and spec-check build, their composite actions and count steps (before the
+# later Go setup, failing early on a refused tree), setup-bun, bun install, the later setup-go
+# and the remaining cache restores (every pooled command inherits their PATH, installed tools
+# and caches); the operating-limits link gate after the pack and format check are queued; the
+# migration-base step before the differential and migration lint are queued (it is the job's one
+# command that fetches with a depth and writes GITHUB_OUTPUT for later steps); and the foreground
+# Bazel chain, whose commands share one server and run one at a time.
 #
 # The README guard runs in the file's second job, readme-guard, on a runner of its own
 # (.github/ci-notes/ci.md#why-a-job-of-its-own-guards-the-dispatch-server-readme).
@@ -320,6 +323,20 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
+      - id: vet-darwin-start
+        name: Vet envoy for darwin, its tagged tests included
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-build
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: vet-darwin
+          mode: start
+          flags: --test_timeout=1800
+          startup-flags: --batch --output_base=${{ runner.temp }}/bazel-vet-darwin --host_jvm_args=-Xmx1g
       # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
       # contracts Go generation check, pmdoc fixture check and the typecheck of pmdoc's generator
       # scripts.
@@ -369,25 +386,15 @@ jobs:
           bazel build --config=ci //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
           bin="$(bazel info execution_root)/$(bazel cquery --config=ci --output=files //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations)"
           "$bin" --base "$BASE"
-      - name: Vet envoy for darwin, its tagged tests included
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
-        env:
-          GOCACHE: ${{ runner.temp }}/go-build-darwin
-        uses: ./.github/actions/bazel-test
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: envoy-go-build
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: vet-darwin
-          flags: --test_timeout=1800
-      # The verdict on the commands the steps above queued: it waits for the last of them, prints
-      # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
-      # command that failed (.github/scripts/harness-pool.sh). A job that passed every step to here
-      # queued all four, so a wait that finds none fails it; one that failed before its pooled
-      # steps has nothing to judge, and --allow-none keeps that from adding a second error to the
-      # first. `!cancelled()` rather than `always()`: the runner signals a running step on a cancel
-      # only when its condition no longer holds, and the wait answers that signal by naming each
-      # command still running with its log so far; `exec`, so the signal reaches the wait itself.
+      # The verdict on the four native commands and the started darwin vet: it waits for the last,
+      # prints each one's log with its wall and CPU seconds, and fails naming each command that
+      # failed (.github/scripts/harness-pool.sh). A job that passed every step to here queued all
+      # four native commands and the selected vet, so a wait that finds none fails it; one that
+      # failed before its pooled steps has nothing to judge, and --allow-none avoids a second
+      # error. `!cancelled()` rather than `always()`: the runner signals a running step on a
+      # cancel only when its condition no longer holds. The wait names each unfinished command
+      # with its log so far; `exec` sends the signal to the wait itself. The collect step below
+      # then fails an unfinished vet and keeps its partial evidence.
       - id: harness-wait
         name: Wait for the script harnesses and judge them
         if: ${{ !cancelled() }}
@@ -402,6 +409,15 @@ jobs:
       - name: Name the script harnesses a cancelled job left
         if: cancelled() && steps.harness-wait.outcome == 'skipped'
         run: .github/scripts/harness-pool.sh wait --allow-none --now
+      - name: Collect the darwin vet's evidence
+        if: always() && steps.vet-darwin-start.outcome == 'success'
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-build
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: vet-darwin
+          mode: collect
       # After the wait: Pack envoy binaries writes these archives in the pool.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

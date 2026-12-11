@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Tests for bazel-test.sh, the shell of .github/actions/bazel-test, in each of its modes: a run
-# with no mode named runs Bazel and keeps its evidence in one call; a started unit returns at once
-# while its Bazel runs in the harness pool beside a run of another unit in an output base of its
-# own; and a collection after the pool's wait keeps that one execution's evidence, runs no Bazel,
-# and passes only an entry that exited 0, never one that failed, still runs, was cancelled or is
+# with no mode named executes Bazel, then keeps its evidence in a separate call; a started unit
+# returns at once while its Bazel runs in the harness pool beside a run of another unit in an
+# output base of its own; and a collection after the pool's wait keeps that one execution's
+# evidence, runs no Bazel, and passes only an entry that exited 0, never one that failed, still
+# runs, was cancelled or is
 # missing. It also holds the refusals of a mode that would run nothing, a started leg with no
 # target, and the provenance kept after a run or collection, even when its execution failed or
 # was cancelled before producing a complete BEP file.
@@ -19,9 +20,9 @@
 # rules_shell that bazel_tools' test tools load; and the registry is an empty directory, so that a
 # module or file a later Bazel needs fails the first Bazel command with its name instead of going
 # to the network. Each unit's Bazel takes the startup flags a started unit needs: --batch, so no
-# server outlives it, its own output base, an output user root under the harness's directory, and
-# --host_jvm_args=-Xmx512m. The cases run one Bazel at a time in one output base, but for overlap,
-# whose foreground unit runs beside the started one in a second.
+# server outlives it, an output user root under the harness's directory, and
+# --host_jvm_args=-Xmx512m. Cases use the shared serial output base or their own; overlap runs
+# two concurrent bases, with the foreground unit beside the started one.
 #
 # The order overlap proves is read from the tests' own marker files, written by the tests as they
 # start and end, never from a sleep: the started test has begun and not ended when the foreground
@@ -203,8 +204,8 @@ base() {
   export STARTUP_FLAGS="--batch --nohome_rc --nosystem_rc --output_base=$1 --output_user_root=$root --host_jvm_args=-Xmx512m"
 }
 
-# invoke [<argument>]: bazel-test.sh from the fixture's root, as the action's steps run it; sets
-# status and output.
+# invoke <execute | evidence>: bazel-test.sh from the fixture's root, as the action's steps run it;
+# sets status and output. Refusal cases also pass a missing or invalid part.
 invoke() {
   status=0
   output=$(cd "$fixture" && timeout 120 "$script" "$@" 2>&1) || status=$?
@@ -316,13 +317,17 @@ invocations() {
 echo "case: default-run"
 # No MODE at all, as bazel/bazel-select.test.sh runs the action's step: the mode is run.
 fresh default-run pass
-invoke
-expect 0 "one call with no mode passes for a passing target"
+invoke execute
+expect 0 "execute with no mode passes for a passing target"
 check "it printed the leg's line and its targets before Bazel ran them" \
   "$(contains "$output" '^bazel-test: fixture/default-run leg 1 of 1 runs 1 target(s):$')"
 check "  and the target itself" "$(contains "$output" '^//:pass$')"
 check "the test ran, and had ended when the call returned" "$(yes_if test -f "$control/pass.ended")"
 check "the BEP file is there, and says the build finished" "$(finished)"
+check "execute leaves evidence collection to its own call" \
+  "$(absent "$out/provenance.json" "$out/test-results.jsonl" "$out/testlogs")"
+invoke evidence
+expect 0 "the evidence part of the default run passes"
 check "test-results.jsonl holds the target's one result, executed and passed, and testlogs its test.log" "$(results PASSED)"
 check "the default run kept provenance for this leg's actual head, run and attempt" "$(provenance)"
 check "the stable-proof consumer proves the default run with its recorded provenance" \
@@ -344,7 +349,7 @@ check "the leg's invocation is listed once, with its targets beside the events" 
 echo "case: overlap"
 fresh overlap block
 start_began=$(date +%s.%N)
-MODE=start invoke
+MODE=start invoke execute
 expect 0 "start of a unit whose test waits for its release returns"
 check "  before its test ended, which it cannot until the release this harness writes later" \
   "$(absent "$control/block.ended" "$control/release")"
@@ -371,13 +376,15 @@ started_temp=$RUNNER_TEMP started_out=$out started_control=$control
 # The foreground unit, in an output base of its own, while the started one waits.
 fresh foreground pass
 base "$work/foreground-base"
-invoke
+invoke execute
 expect 0 "a run of another unit in its own output base passes while the started test waits"
 foreground_finished=$(finished)
 started_ended=$(yes_if test -e "$started_control/block.ended")
 foreground_end=$(cat "$control/pass.ended")
 check "its BEP file says its build finished while the started test had not ended" \
   "$(is "$foreground_finished/$started_ended" true/false)"
+invoke evidence
+expect 0 "the foreground run's separate evidence call passes"
 check "  and it kept its own result" "$(results PASSED)"
 export UNIT=overlap RUNNER_TEMP=$started_temp HARNESS_POOL_DIR=$started_temp/pool GITHUB_STEP_SUMMARY=$started_temp/summary
 out=$started_out control=$started_control
@@ -403,7 +410,7 @@ check "collect called no Bazel, and the test ran once" \
 
 echo "case: failed-unit"
 fresh failed-unit fail
-MODE=start invoke
+MODE=start invoke execute
 expect 0 "start of a failing unit returns"
 wait_pool
 expect 1 "the pool's wait fails"
@@ -420,7 +427,7 @@ check "collect called no Bazel" "$(absent "$BAZEL_CALLED")"
 
 echo "case: unfinished-unit"
 fresh unfinished-unit block
-MODE=start invoke
+MODE=start invoke execute
 expect 0 "start of a unit whose test waits returns"
 check "the test runs" "$(appears "$control/block.started")"
 collect
@@ -440,7 +447,7 @@ expect 0 "the released entry ends, and the pool's wait passes"
 
 echo "case: collect-after-wait"
 fresh collect-after-wait pass
-MODE=start invoke
+MODE=start invoke execute
 expect 0 "start returns"
 wait_pool
 expect 0 "the pool's wait passes"
@@ -461,7 +468,7 @@ check "neither collect called Bazel" "$(absent "$BAZEL_CALLED")"
 
 echo "case: cancelled-unit"
 fresh cancelled-unit block
-MODE=start invoke
+MODE=start invoke execute
 expect 0 "start returns"
 check "the test runs" "$(appears "$control/block.started")"
 # The job's cancellation path: the pool judged as it is, with nothing waited for.
@@ -519,18 +526,23 @@ check "it kept no provenance or test evidence and queued nothing" \
 
 echo "case: refusals and a leg with no target"
 fresh refusals pass
-MODE=wrong invoke
+invoke
+expect 2 "a missing part is refused"
+check "  naming the two parts" "$(contains "$output" '^usage: bazel-test.sh execute | evidence$')"
+invoke wrong
+expect 2 "an unknown part is refused"
+MODE=wrong invoke execute
 expect 1 "an unknown mode is refused"
 check "  by name" "$(contains "$output" "^::error::bazel-test: mode is 'wrong', and a leg is run, started or collected")"
 for mode in start collect; do
-  MODE=$mode LIST_ONLY=true invoke
+  MODE=$mode LIST_ONLY=true invoke execute
   expect 1 "list-only with the mode $mode is refused"
   check "  saying list-only takes the mode run" "$(contains "$output" "^::error::bazel-test: list-only reads a leg's targets for a later run step, so it takes mode run, not $mode\$")"
 done
 check "nothing was queued or run" "$(absent "$HARNESS_POOL_DIR" "$out/bep.json")"
 # A start whose download failed while changes succeeded fails before choosing targets: its
 # collection is no pass of a leg that chose none.
-MODE=start DOWNLOAD=failure invoke
+MODE=start DOWNLOAD=failure invoke execute
 expect 1 "a start that cannot read its leg's targets fails"
 collect
 expect 1 "  and its collection fails, not passing a leg with no target"
@@ -541,7 +553,7 @@ fresh no-target pass
 echo whole > "$RUNNER_TEMP/bazel-reached/$JOB/$UNIT.1.txt"
 echo //:pass >> "$RUNNER_TEMP/bazel-reached/$JOB/$UNIT.1.txt"
 cp "$RUNNER_TEMP/bazel-reached/$JOB/$UNIT.1.txt" "$RUNNER_TEMP/bazel-reached/$JOB/$UNIT.2.txt"
-COMMAND=build MODE=start invoke
+COMMAND=build MODE=start invoke execute
 expect 0 "start of a leg that takes no target passes"
 check "  and queues nothing" "$(absent "$HARNESS_POOL_DIR")"
 COMMAND=build collect

@@ -536,6 +536,10 @@ runs on ubuntu-24.04 alone, the runner envoy-go-build runs on, and its key carri
 architecture as every family's does. A job of its own, so neither this fill nor the
 envoy jobs' can stop the other.
 
+The fill and the consuming darwin target use `.github/scripts/go-vet.sh` for every tag configuration that `.github/scripts/go_build_tags.py` enumerates.
+The adapter removes only vet's forwarded no-effect tags flag from its handshake, so Go's own cache can reuse identical-input vet actions across tag sets.
+The selected files, native diagnostics and failures stay Go's.
+
 ## Why the fills delete the module zips
 
 Go reads a module it has extracted from its tree, ~/go/pkg/mod/<module>@<version>. The zip that

@@ -136,15 +136,11 @@ def go_vet_darwin(name, data = [], tags = [], reuse_tag_cache = False):
     and the module files it binds, which choose the toolchain and each module's version) and the
     trees of the other modules this one imports through go.work.
 
-    With reuse_tag_cache, go-vet.sh removes only vet's no-effect tags flag from the tool handshake.
-    Otherwise cmd/go forwards that flag and splits identical-input vet actions by configuration.
-
     Args:
       name: the target's name.
       data: the trees of the other modules the module imports.
       tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
-      reuse_tag_cache: use go-vet.sh to omit vet's forwarded no-effect tags flag, allowing Go's
-        native vet cache to reuse identical-input actions across configurations.
+      reuse_tag_cache: use go-vet.sh to reuse identical-input vet actions across tag sets.
     """
     directory = native.package_name()
     root = "../" * (directory.count("/") + 1)
