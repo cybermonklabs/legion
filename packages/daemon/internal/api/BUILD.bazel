@@ -196,6 +196,8 @@ go_test(
         "complete_step_retro_after_close_test.go",
         "complete_step_runs_test.go",
         "complete_step_test.go",
+        "completion_retro_report_test.go",
+        "completion_standing_test.go",
         "contract_20261125181047_p-0-bound_test.go",
         "contract_20261125181104_repository-correction_test.go",
         "contract_20261125182642_agent-actions_test.go",

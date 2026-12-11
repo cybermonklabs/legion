@@ -764,11 +764,6 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
-//
-// The plan of the issue's run is read at most once, where the first reader of it needs it: the
-// reach of a pull request on a task's branch (settlementReachOn), else the scope of the agent of
-// the implementation step outside merging (pullRequestScopeIn). The reads between the two write
-// nothing.
 func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token) error {
 	now := settledViewOf(*pr)
 	settled := now.line()

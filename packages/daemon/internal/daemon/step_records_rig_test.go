@@ -31,7 +31,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -50,12 +52,13 @@ import (
 type stepRecordsRig struct {
 	liveProof
 	walkIssue
-	rt       *fake.Runtime
-	built    *built
-	dispatch *scratchDispatch
-	github   *stepRecordsGitHub
-	issues   []walkIssue
-	claims   map[claim.Token]*stepClaimant
+	githubRepository string
+	rt               *fake.Runtime
+	built            *built
+	dispatch         *scratchDispatch
+	github           *stepRecordsGitHub
+	issues           []walkIssue
+	claims           map[claim.Token]*stepClaimant
 	// reviews counts the reviews published, which numbers each.
 	reviews int
 	// waits names the claim of each agent's request that began its wait for the claim's machine
@@ -687,20 +690,24 @@ func (r *stepRecordsRig) publishReview(number int, state string) {
 
 // publishReviewBy is author submitting state on pull request number at head, the body naming the
 // review's number and ending with footer, as Envoy relays GitHub's review.
-func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer string) {
+func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer string) string {
 	t := r.t
 	t.Helper()
 	r.reviews++
+	repository := r.githubRepository
+	if repository == "" {
+		repository = liveRepo
+	}
 	payload, err := json.Marshal(map[string]string{
-		"action": "submitted", "kind": "review", "repo": liveRepo, "number": strconv.Itoa(number), "state": state,
+		"action": "submitted", "kind": "review", "repo": repository, "number": strconv.Itoa(number), "state": state,
 		"commit_id": head, "head_sha": head, "author": author, "body": "round " + strconv.Itoa(r.reviews) + footer,
 		"review_id": strconv.Itoa(number*10 + r.reviews), "submitted_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), number)
-	r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
+	subject := fmt.Sprintf("%s.pr.%d.review", intake.GitHubRepositoryPrefix(ghrepo.MustParse(repository)), number)
+	return r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
 // accept is the tree architect answering and signing off the walk's issue (signOff), which moves it
@@ -1298,7 +1305,7 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	if model == "" {
 		model = stepRecordsModel
 	}
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: r.key, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: model,
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: model,
 		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d

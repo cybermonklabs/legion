@@ -71,7 +71,7 @@ Each item below names a function, then what it does.
 
   starts CMD as `start_held` does, with the same settings, on a copy of the socket the keeper KEEPER holds (`exec --from`)
 
-- `report_port LOG PATTERN`
+- `report_port LOG PATTERN` (in [`lib/report-port.sh`](./report-port.md#libreport-portsh), which this rig sources)
 
   prints the port a process that bound port 0 itself reported:
   the digits right after the first match of the extended regex PATTERN in LOG (`'Listening for client connections on [^ ]*:'` for `nats-server -p -1`).

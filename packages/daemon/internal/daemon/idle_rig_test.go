@@ -760,23 +760,6 @@ func (idleRigTokens) Token(context.Context, ghrepo.Repository) (string, error) {
 	return "idle-rig-provision", nil
 }
 
-// idleRigBundleTokens is the App token source the rig's gh bundles are built over
-// (appauth.GitHubBundles): each App installed on liveRepo's owner alone, leasing a placeholder
-// token for an hour.
-type idleRigBundleTokens struct{}
-
-func (idleRigBundleTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
-	return appauth.Lease{Token: "ghs_idle_rig", ExpiresAt: time.Now().Add(time.Hour)}, nil
-}
-
-func (t idleRigBundleTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	return t.Token(ctx, role, owner)
-}
-
-func (idleRigBundleTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
-	return []string{strings.Split(liveRepo, "/")[0]}, nil
-}
-
 // launch waits until the issue's pod runs its role: its process registered, and its claim ready,
 // working or idle. The session's first activity report comes just after the ready and is not
 // waited for (quiet says what that leaves for a stop made at once). The daemon starts the

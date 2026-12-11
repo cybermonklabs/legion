@@ -1430,16 +1430,16 @@ type withdrawnAt struct {
 
 // withdrawnAtOf is where the task of pr, a pull request of issue, stands (withdrawnAt), on stored,
 // the plan of the issue's run, nil for a run with no plan rows: read on pr's scope
-// (pullRequestScopeIn), as every fact of the pull request is. The place is the one
-// record.PlacedAt names, as mergeForward reads it, so a parent held for its children stands where
-// its task does on the line of the retro beside the merge.
+// (pullRequestScopeIn), as every fact of the pull request is. The phase and the place are the ones
+// the task's standing names (TaskScope.standsAt, placedAt), as mergeForward reads them, so a parent
+// held for its children stands where its task does on the line of the retro beside the merge.
 func withdrawnAtOf(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (withdrawnAt, error) {
 	s, err := pullRequestScopeIn(issue, stored, pr)
 	if err != nil {
 		return withdrawnAt{}, err
 	}
-	at := record.StandsAt(s.issue)
-	place, _ := s.walk.placeIn(record.PlacedAt(s.issue))
+	at := s.standsAt()
+	place, _ := s.walk.placeIn(s.placedAt())
 	if !mergeForwardStands(s.walk, place) {
 		return withdrawnAt{}, nil
 	}
@@ -1459,7 +1459,7 @@ func mergedForwardHead(pr record.PullRequest) bool {
 	return asked != nil && asked.Landed != "" && asked.Landed == pr.HeadSHA
 }
 
-// mergedForwardRefusal is the completion fence of a merge forward (dispatch://INFRA-4374 R1): a
+// mergedForwardRefusal is the completion fence of a merge forward: a
 // completion of planning, testing, reviewing, step or retro whose commit is the head a merge
 // forward was asked of, once that merge landed and the pull request stands at another head,
 // reports work on code the issue no longer stands on, and is refused with

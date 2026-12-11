@@ -950,6 +950,7 @@ test("a retried handoff_complete sends the report its call built, whichever requ
       { ...implementer, role: "tester" },
       stateAtPhase("testing"),
       {
+        completionPhases: { [implementer.claimToken]: "testing" },
         outage: { route: failing, before: () => pane.write(y) },
       }
     );
@@ -992,6 +993,7 @@ test("the implementer's retried handoff_complete sends the commit its workspace 
   for (const phase of ["implementing", "retro"] as const) {
     let stands = x;
     const { ops, routes, posted } = runtime(implementer, stateAtPhase(phase), {
+      completionPhases: { [implementer.claimToken]: phase },
       outage: {
         route: "/legion/v1/issues/LEGION-208/record",
         before: () => {
@@ -1065,7 +1067,9 @@ test("the implementer's completion fails on its @- read only where its report us
       handoffVersion: 1,
     });
   }
-  const retro = runtime(implementer, stateAtPhase("retro"));
+  const retro = runtime(implementer, stateAtPhase("retro"), {
+    completionPhases: { [implementer.claimToken]: "retro" },
+  });
   await expect(
     executePhaseOp(pane(retro.ops), { op: "handoff_complete", summary: "Retro done." })
   ).rejects.toThrow(failure);

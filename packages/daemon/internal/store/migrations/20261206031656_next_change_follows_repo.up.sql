@@ -33,9 +33,10 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every daemon of the database
--- stopped, before the earlier image is pinned, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1,
--- and before the way back of 20261204192929, which ships with it, since a rollback runs the ways
--- back newest first. The release before names each column of issues in every statement it runs and
+-- stopped, before the earlier image is pinned, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in
+-- docs/kubernetes.md). The release before names each column of issues in every statement it runs and
 -- names none of this one, so it boots with the columns in place, but it never writes them: a
 -- repository left in place would stand beside the number of a later change that release starts,
 -- and this release would read the two as one merge after the roll-forward, and a start merge left in

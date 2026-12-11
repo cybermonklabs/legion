@@ -385,6 +385,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
+	// The record a phase with a handoff ends with is read back and held to the completion before
+	// anything is recorded: always when the role works the issue's phase, and for a phase it left
+	// only when the completion names one. A completion of a left phase that names none is the
+	// engine's to decide (workflow's leftItsPhase), which answers HANDOFF_NOT_CURRENT_PHASE when
+	// the role's completion of that phase already stands or no role works the issue's phase. A
+	// phase that writes none takes no record, and a completion of such a phase that names one is
+	// refused.
+	//
 	// The rating of the plan is held here to its form alone (planRatingOf), which no state of the
 	// issue changes; which completion ends the retro, and so carries a rating or must, is the
 	// workflow's to judge where it ends the retro, on the issue its transaction reads under the

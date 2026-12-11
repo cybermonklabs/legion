@@ -77,11 +77,11 @@ func (e *Engine) ownerWorkOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	return ownedWork{scope: s, step: step, owes: found}, nil
 }
 
-// ownerRetroTask is the task the owner is told for its retro on s, the scope of the run that owes
-// it: the task of a retro after a close (retroAfterCloseTask) for an issue out of the workflow, else
-// the task of the retro beside the merge (retroBesideMergeTask), each composed from the standing
-// the owner reads (standingPart, marked as the owner's, so it says how the owner reports it), the
-// task's pull request and the topic findings go to.
+// ownerRetroTask composes the owner's retro when its run keeps no first telling (owedTask):
+// after the close, beside a stacked merge, waiting in verifying after its own merge, or beside
+// the merger. It uses the common retro builders and marks the standing as the owner's, so each
+// says how the owner reports it. Only a closed issue or a stacked merge sends findings to the
+// root architect's topic; an open issue whose own work merged reports a defect for its next change.
 func (e *Engine) ownerRetroTask(ctx context.Context, tx pgx.Tx, s TaskScope, retro *record.RunRetro) (string, error) {
 	at, err := e.standingPart(ctx, tx, s, nil)
 	if err != nil {
@@ -92,14 +92,24 @@ func (e *Engine) ownerRetroTask(ctx context.Context, tx pgx.Tx, s TaskScope, ret
 	if err != nil {
 		return "", err
 	}
-	topic, err := rootArchitectTopic(s.issue)
-	if err != nil {
-		return "", err
-	}
 	if !record.InWorkflow(s.issue) {
+		topic, err := rootArchitectTopic(s.issue)
+		if err != nil {
+			return "", err
+		}
 		return retroAfterCloseTask(s.issue, at, pr, topic), nil
 	}
-	return retroBesideMergeTask(s.issue, at, pr, topic), nil
+	if record.MergedIntoIssueBranch(pr) {
+		topic, err := rootArchitectTopic(s.issue)
+		if err != nil {
+			return "", err
+		}
+		return retroStackedMergeTask(s.issue, at, pr, topic), nil
+	}
+	if record.IssueMerged(pr) && s.issue.OwnState == record.IssueVerifying {
+		return retroMergedTask(s.issue, at, pr), nil
+	}
+	return retroBesideMergeTask(s.issue, at, pr), nil
 }
 
 // restartOwnersRetro queues the start of the owner's failed claim for retro, at the issue's

@@ -228,6 +228,16 @@ func (r *podUpdateRig) wantPodWaitToldNothing(what string) {
 // opened; it dated a start's wait by its row's created_at, so the decline read after the start
 // began to wait opened the round; and it left a start's wait to the start's own fence, so the walk
 // told nothing of it.
+//
+// A decline of a pod no path can read, read after the wait began, holds the round back past the
+// hour after which a failed read is tried again (pods.DeclineUnreadRetry): no time ends it. Where
+// no earlier read of the pod found work, the notice says that no path in the pod can read its
+// workspace, points to the pod's workspace-no-reader notice and to the full rules
+// (noReaderStepLinks), and says neither that a read found work nor that an hour ends the wait.
+// Where an earlier read of the pod found work, the decline keeps that work
+// (store.Store.DeclinedWorkOf), and the notice still has a role push it. The controls are
+// declinedHold before its no-reader branch, which words the first notice as work a read found, and
+// that branch with no guard on known work, which drops the push from the second.
 func TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead(t *testing.T) {
 	t.Parallel()
 	waits := []struct {
@@ -261,6 +271,55 @@ func TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead(t *testing.T
 				for _, want := range []string{"work that no branch or tag on origin holds", "starts or runs a turn"} {
 					if !strings.Contains(told, want) {
 						t.Errorf("the notice %q does not name %q", told, want)
+					}
+				}
+			})
+		}
+	}
+	for _, w := range waits {
+		for _, known := range []bool{false, true} {
+			name := "a decline that found no reader after " + w.name
+			if known {
+				name = "a decline that found no reader, over work an earlier read found, after " + w.name
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
+				w.wait(rig)
+				rig.clock.advance(time.Minute)
+				if known {
+					declineWriters[0].write(rig, rig.clock.Now())
+				}
+				work, err := rig.st.DeclinedWorkOf(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod)
+				if err != nil {
+					t.Fatal(err)
+				}
+				declined, err := noReaderDecline(podUpdateIssue, claim.RoleImplementer, store.PodReleaseUpdateRound, rig.clock.Now(),
+					noReaderRead(podUpdateIssue, podUpdatePod), work)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rig.st.DeclinePodReplacement(rig.ctx, podUpdateProject, podUpdateIssue, declined); err != nil {
+					t.Fatal(err)
+				}
+				rig.clock.advance(2 * pods.DeclineUnreadRetry)
+				rig.sweepsSettled(2)
+				rig.noRoundOver("while a decline that found no reader, read after the wait began, stands past the retry of a failed read", claim.RoleImplementer)
+				told := rig.wantPodWaitToldOnce("two sweeps while the decline that found no reader stands", checkerRole)
+				says := append([]string{"No path in the pod can read its workspace", string(record.WorkspaceNoReaderNotice), "Follow the steps"}, noReaderStepLinks...)
+				never := []string{"found work that no branch or tag on origin holds", "one hour after that read"}
+				if known {
+					says = []string{"found work that no branch or tag on origin holds", "starts or runs a turn", "push that work"}
+					never = append([]string{"one hour after that read"}, noReaderStepLinks...)
+				}
+				for _, want := range says {
+					if !strings.Contains(told, want) {
+						t.Errorf("the notice %q does not say %q", told, want)
+					}
+				}
+				for _, not := range never {
+					if strings.Contains(told, not) {
+						t.Errorf("the notice %q says %q, which it does not say of this decline", told, not)
 					}
 				}
 			})
