@@ -33,6 +33,7 @@ go_test(
         "descendants_other_test.go",
         "main_test.go",
         "receive_linux_test.go",
+        "socketcontrol_test.go",
     ],
     data = [
         "//packages/envoy:listener_go_srcs",  # keep
