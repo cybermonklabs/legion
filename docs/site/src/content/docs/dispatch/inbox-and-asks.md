@@ -198,8 +198,8 @@ The browser gets your own asks, threads and Agent conversations from one server 
 `GET /api/v1/me/inbox`.
 Each entry carries the node, the relations tying it to you and the row the list draws.
 The same route serves the Inbox, unread counts and the paged Dismissed view.
-The older Inbox, replies and agent-message reads remain served for one release, but the browser
-does not call them.
+The older Inbox, replies and agent-message reads remain served for one release.
+The browser falls back to the older Inbox and replies reads only when the new route is missing during a roll or after rollback.
 
 The **Assign to me** button is on an ask Dispatch names no person for, so no ask carries it while
 every project names a default assignee. Choosing it makes the issue yours, so the ask is in your

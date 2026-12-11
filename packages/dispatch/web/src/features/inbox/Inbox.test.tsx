@@ -4247,10 +4247,12 @@ async function fieldOptionNames(user: UserEvent, label: string): Promise<string[
 /** Whether an option's name carries a count of rows (`, 2 rows`). */
 const COUNTED = /, \d+ rows?$/;
 
-// INFRA-3135, round 25's B2, by the architect's ruling of 2026-11-24 08:07Z: a count beside a
-// value is drawn only after the one read answers. Every type can contain threads, including a
-// Question whose thread starts at an answered ask, so no field counts rows while it is out.
-test("no field draws a count while the one read is out or refused, and each counts its typed rows once it answers", async () => {
+// A count beside a value is drawn only once the data it counts has answered. The reader's own
+// questions and their threads come from one read, the one read, so while that read is out or
+// refused the list draws none of those rows, and no field draws a count for rows nobody has read;
+// once it answers, the Type list counts the questions and the reply threads, and every other
+// field counts asks and threads together.
+test("the list draws no row to count while the one read is out or refused, and the read's counts once it answers", async () => {
   const user = userEvent.setup();
   const asks = [
     issueAsk({ id: "ask-1", question: "First question?" }),
@@ -4288,14 +4290,7 @@ test("no field draws a count while the one read is out or refused, and each coun
             "alert"
           );
         }
-        expect(await fieldOptionNames(user, "Type"), `one read ${how}`).toEqual([
-          "Question", "Decision", "Approval", "Comment", "Message", "Agent message",
-        ]);
-        for (const label of ["Priority", "Assignee"]) {
-          const names = await fieldOptionNames(user, label);
-          expect(names.length, `one read ${how}: ${label}'s values`).toBeGreaterThan(0);
-          expect(names.filter((name) => COUNTED.test(name))).toEqual([]);
-        }
+        expect(screen.queryByRole("button", { name: /^Filter(?: · \d+)?$/ })).toBeNull();
         expect(rowIds(), `one read ${how}`).toEqual([]);
       } finally {
         unmount();

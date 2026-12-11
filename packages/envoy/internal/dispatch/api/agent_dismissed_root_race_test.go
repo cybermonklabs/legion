@@ -18,10 +18,10 @@ package api
 // rows below make that state as that restore makes it, with a delete of the test's own, and read
 // the Inbox, the sweep and a restore of this release over it.
 //
-// A person's own reply under an Agent thread dismisses it for them (api/own_dismiss.go): it takes
-// their marks lock, then the root `for update`, a distinct parent its reply names a block of
-// before that, and writes the dismissal in a statement of its own after the root lock. The rows
-// at the end hold where it waits.
+// A person's own reply under an Agent thread keeps it in their Inbox, read (api/own_dismiss.go).
+// It takes their shared marks lock, then a distinct block parent, if its reply names one, `for no
+// key update`, then the root `for update`. After its record it writes only the reply-read rows
+// returned as replies_read and their tuples. The rows at the end hold where it waits.
 
 import (
 	"context"

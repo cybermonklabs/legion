@@ -307,7 +307,7 @@ export const askThreadQuery = (threadId: string) =>
 
 /** Every row of the reader's own Inbox from the one read, in one unpaged read of its `inbox`
  *  state: the open asks that wait on them, and their Reply and Agent rows, read or not, less what
- *  they have dismissed explicitly or by their own answer or reply. Reading a thread does not take
+ *  they have dismissed explicitly or by their own answer or decline. Reading a thread does not take
  *  it away. The page, its drawer, the sidebar and the Needs-you count read this one key. The
  *  reader's own ask cards mount their threads from its asks, so its requests count in the
  *  generations an ask event in flight marks (`ask-thread-freshness.ts`), as the open asks' do. */

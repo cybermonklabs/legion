@@ -193,9 +193,10 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	if marked := markedByType(t, seed.handler, "alice", time.Now(), replies); marked != 2 {
 		t.Fatalf("Mark all read under Comment and Message marked %d threads, want the comment and the message thread", marked)
 	}
+	readEvent := newestEventOf(t, seed.database, "user_thread_state.updated", "alice")
 	for _, thread := range []struct{ kind, id string }{{graphstore.KindComment, seed.comment}, {graphstore.KindMessage, seed.message}} {
 		requireMarkMatchesRow(t, seed.database, graphstore.TupleReadThrough, thread.kind+":"+thread.id,
-			newestEventOf(t, seed.database, "user_thread_state.updated", "alice"),
+			readEvent,
 			threadRowMark(t, seed.database, "read_through", thread.id))
 	}
 	if got, want := unread(), sorted(seed.question, seed.approval, seed.decision, seed.agent); !slices.Equal(got, want) {
@@ -211,9 +212,10 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	if dismissed := dismissedByType(t, seed.handler, "alice", time.Now(), replies); dismissed != 2 {
 		t.Fatalf("a dismissal under Comment and Message took %d threads, want the comment and the message thread", dismissed)
 	}
+	dismissEvent := newestEventOf(t, seed.database, "user_thread_state.updated", "alice")
 	for _, thread := range []struct{ kind, id string }{{graphstore.KindComment, seed.comment}, {graphstore.KindMessage, seed.message}} {
 		requireMarkMatchesRow(t, seed.database, graphstore.TupleDismissed, thread.kind+":"+thread.id,
-			newestEventOf(t, seed.database, "user_thread_state.updated", "alice"),
+			dismissEvent,
 			threadRowMark(t, seed.database, "dismissed_at", thread.id))
 	}
 	if got, want := threadsInState(t, seed.handler, "alice", myRepliesStateInbox),

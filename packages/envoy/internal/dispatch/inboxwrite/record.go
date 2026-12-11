@@ -630,9 +630,9 @@ func (r Recording) QueueAuthored(b *store.WriteBatch, event int64, afterAuthor f
 // nothing between them may follow with another), in Record's steps and order. Each tuple an
 // answer's catch-up owes carries the event of the write it belongs to instead. The store's queue
 // writers it calls answer nothing, their refusals failing Send (graphstore.QueueWrite); its error
-// is that of a step of its own that cannot be queued. A person's own answer or reply queues its
-// dismissal of the thread right after this, so it reads the writer's read mark as step 5 left it
-// (api's own_dismiss.go).
+// is that of a step of its own that cannot be queued. A person's own answer or decline queues its
+// dismissal of the thread right after this, so it reads the writer's read mark as step 5 left it.
+// An own Agent reply queues only its read marks after this record (api's own_dismiss.go).
 func (r Recording) Queue(b *store.WriteBatch, event int64) error {
 	return r.queue(b, event, nil)
 }

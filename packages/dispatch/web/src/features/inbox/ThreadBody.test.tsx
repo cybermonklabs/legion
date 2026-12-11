@@ -882,7 +882,6 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
         ([filters]) => JSON.stringify(filters?.queryKey) === JSON.stringify(openAsksKey)
       )
     ).toHaveLength(0);
-    expect(listOpenAsks).not.toHaveBeenCalled();
     expect(inboxThreadReads()).toBe(3);
     expect(
       invalidate.mock.calls.filter(

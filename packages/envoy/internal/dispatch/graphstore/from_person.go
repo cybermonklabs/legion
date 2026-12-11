@@ -203,9 +203,9 @@ func QueueMarksEnded(b *store.WriteBatch, kind, toKind, toID string, people Mark
 // moment of their mark and the id of the toKind node it is about - FromPerson's mark of kind from
 // that person into that node, asserted at the row's moment, made by who under event: for a write
 // whose mark is the answer of a statement's own write, a row whose upsert moved a read mark
-// (inboxwrite's keep of a writer's own row) or a row a person's own answer or reply dismissed or
-// marked read (api's own_dismiss.go), so the mark is stated where the row was written and nowhere
-// else without the answer being read in Go. The arm is the expression rows_stated, so one
+// (inboxwrite's keep of a writer's own row) or a row an own answer or decline dismissed, or an own
+// Agent reply marked read (api's own_dismiss.go), so the mark is stated where the row was written
+// and nowhere else without the answer being read in Go. The arm is the expression rows_stated, so one
 // statement may hold an arm for each of several such rows. Its parameters are bound from $first
 // on, after the caller's own, and it ends with no comma. The person of every row holds a node
 // already - the caller writes it earlier in the same write phase (ToPerson) - so the arm writes

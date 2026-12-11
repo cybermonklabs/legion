@@ -5517,7 +5517,7 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
 // counts both questions and both comment threads.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the Inbox's Type list draws no count for the thread kinds or the questions while the one read is out or refused @firefox @webkit", async ({
+test("no Type value in the Inbox draws a count while the one read is out or refused @firefox @webkit", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -5591,11 +5591,11 @@ test("the Inbox's Type list draws no count for the thread kinds or the questions
       wrong.push(
         ...names
           .filter((name) => /, \d+ rows?$/u.test(name))
-          .map((name) => `thread read ${how}: the Type list offers "${name}"`)
+          .map((name) => `one read ${how}: the Type list offers "${name}"`)
       );
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
-    // The control: the same Inbox with its one read answered counts both asks and both reply
+    // The control: the same Inbox with its one read answered counts both asks and both comment
     // threads.
     await page.goto("/");
     await expect(rows).toHaveCount(4);
