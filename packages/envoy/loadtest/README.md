@@ -5284,10 +5284,14 @@ Start the supervisor in the PostgreSQL container with
 `--postgres-control /scratch/pg-control` to restore, start, stop, drive and cold-case in the runner.
 The shared control directory receives atomic NUL-separated argument vectors, not shell programs.
 The supervisor permits only those recipe actions, writes each response and receipt, and keeps
-a heartbeat while an action runs. A missing heartbeat fails the caller after 60 s. The runner
-stops PostgreSQL, then writes `/scratch/pg-control/done` when finished. The directory, run output
-and temporary files named in requests must be on the shared volume, at identical paths.
-Without the flag the commands still run locally, but their result cannot count.
+a heartbeat while an action runs. A missing heartbeat fails the caller after 60 s; in the drive's
+cleanup that fails the recovery barrier's restore, and the cleanup still drops the run's
+databases and removes its temporary directory, the private recovery credentials among them. The
+runner stops PostgreSQL, then writes `/scratch/pg-control/done` when finished; the supervisor then
+stops its heartbeat and its log streams, each stream its own `tail` processes, by PID, and waits
+for them before it exits. The directory, run output and temporary files named in requests must be
+on the shared volume, at identical paths. Without the flag the commands still run locally, but
+their result cannot count.
 
 Keep the base run's `shared_buffers` (2 GiB), work_mem (4 MiB), rate and concurrency (16).
 The repaired fixture's `embeddings_cosine` is 11,205,263,360 bytes, 5.218 times shared_buffers;
@@ -5320,7 +5324,11 @@ type, size and device number), and `postgres-{cold-start,measured-start,measured
 The latter records contain memory.max, memory.current, memory.stat's file and file_dirty, peak,
 anonymous/shared memory and OOM counters from the PostgreSQL container. The analysis prints the
 records in analysis.md beside the measured time per block read. Missing records, an unlimited
-limit, a limit that could cache the index or local/same-container mode refuse a counted verdict.
+limit, a limit that could cache the index, a boundary record with no memory.events `oom_kill`
+count, an OOM kill after the start, an incomplete device record or local/same-container mode
+refuse a counted verdict. A limit no cgroup file holds (cgroup v1, a root cgroup) is recorded as
+null, and a findmnt or lsblk that cannot run is a problem of the device record: a local
+diagnosis still runs and records both, and neither counts.
 The cache-state records also retain the run database's autovacuum and autoanalyze counts and last
 autovacuum time at each boundary. The analysis reports a sampled histogram of active backends
 running the embedding commit's statement over its block-read window, not the configured HTTP
@@ -5335,11 +5343,30 @@ after a restart, to its own container's output. It preserves the fixture's loggi
 `log_lock_waits` must be on and `log_min_duration_statement` between 0 and 5000 ms (the fixture
 uses 1000 ms), so lock waits and completed statements over 5 s are visible without exec.
 
-`drive --lock-wait-limit S` bounds the whole lock-wait phase, default 14400 s (four hours).
-`lock-waits --phase-limit-s S` records the current site when that bound is reached and retains
-finished-site records. A process-group timeout also covers setup or cleanup that cannot return:
-TERM at the bound, KILL after 30 s if needed. A timeout writes `lock-waits-bound.json` and fails
-the analysis even if the saved sites look complete. No unfinished site becomes a pass.
+`drive --lock-wait-limit S` bounds the whole lock-wait phase, default 14400 s (four hours), from
+1 to 86400 s as `lock-waits --phase-limit-s` takes it; the drive refuses another value before
+its setup. The drive runs `lock-waits` under a process-group timeout of S from the phase's start:
+TERM to the whole group at the bound, and KILL 30 s later if `lock-waits` is still running.
+`lock-waits`' own `--phase-limit-s` clock starts later, after its sign-in, connections and setup,
+so in a drive the timeout ends the phase. Before each attempt at a site, `lock-waits` writes
+`lock-waits.json` naming that attempt as `in_flight` (the site, the attempt, the attempts of the
+site already ended and the sites not driven whole), beside every finished site's record. A
+timeout (exit 124) or a KILL (exit 137) writes `lock-waits-bound.json`: the exit status, the
+seconds the phase ran, whether it reached its bound (a KILL before the bound is recorded as not
+the timeout's) and `lock-waits.json`'s `in_flight`, or, where `lock-waits` had written no
+`lock-waits.json`, that it was still in its setup. The analysis fails naming that site and
+attempt, even if the saved sites look complete. No unfinished site becomes a pass. The TERM ends
+`lock-waits` at once; each second boot it started gets the same TERM and stops its server within
+its own stop grace, and no site cleanup of the attempt in flight runs.
+
+Each attempt at a site also has its own bound, ten times the slowest site measured so far and
+never below the site's own documented hold, reach and completion bounds. When that bound, or
+`--phase-limit-s` in a `lock-waits` run outside a drive, is reached, `lock-waits` stops the
+attempt's drive before it ends the phase. It ends the holder and watch sessions and their
+backends and cancels the staging session's statement, so each of the drive's statements fails at
+once; the drive's own cleanup then opens its gates, resumes the processes it paused, stops its
+second boots and servers and runs its site cleanups. `in_flight.stopped` keeps the stopped
+attempt's record with each cleanup failure, and the phase fails naming the site.
 
 The ops runner uploads a progress bundle every five minutes, containing the phase log, saved
 site records, container memory/peak/OOM reading and source/sizing records. Once the measured-end
@@ -5347,6 +5374,8 @@ statement, cache-state and container readings exist, it uploads their immutable 
 and `window-summary.json`, without waiting for sampler settling, R3 or final analysis.
 `bun short-transactions.ts window-summary --run DIR --out FILE` uses the same embedding-commit
 identity, reset and delta checks as analysis; its figure is observation only, never acceptance.
+A failover cold case's pair ends at `statements.json`, after the tail, so its summary takes
+`--after tail` to read the same pair as its analysis.
 
 The rerun's Job budget is 21600 s, explicitly computed rather than inherited silently:
 3900 s before the lock-wait phase (the two-container smoke observed 3681 s), a 14400 s phase
@@ -5368,8 +5397,9 @@ Job, never in an issue pod. The Job needs PostgreSQL 18 with pgvector, `btree_gi
 `pg_stat_statements`, `auto_explain` and `pg_buffercache` (all three contrib modules ship in
 Debian's and Ubuntu's `postgresql-18` package, which the worker image installs),
 `bun`, `psql`, `python3`, `openssl`, `curl`, GNU `date`, `tar` (for `checkpoint` and `restore`),
-and these binaries, built before the
-recipe starts:
+`timeout` (the lock-wait phase's bound), `findmnt` and `lsblk` from util-linux where PostgreSQL
+runs (postgres-record's device record) and `tail` there (the supervisor's log streams), and these
+binaries, built before the recipe starts:
 
 - each server under test, built from its commit and stamped with it, as the image build stamps
   it: `go build -ldflags "-X main.buildCommit=<commit>" -o <bin> ./cmd/dispatch`. The recipe

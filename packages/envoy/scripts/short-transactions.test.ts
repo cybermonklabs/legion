@@ -19,6 +19,7 @@ import {
   readFileSync,
   rmSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1473,6 +1474,10 @@ interface Analysis {
   resources: Record<string, unknown>;
   transactions: Record<string, unknown>;
   pressure: {
+    embedding_commit_concurrency: {
+      maximum_active_backends: number;
+      samples_by_active_backends: Record<string, number>;
+    };
     index_to_shared_buffers: number | null;
     cache_preparation: Record<string, unknown> | null;
     meaning_catalog_floor: Record<string, unknown>;
@@ -1501,7 +1506,7 @@ interface Analysis {
  */
 function analyzeRaw(
   dir: string,
-  expectation: "head" | "baseline" | "reverted" | "control",
+  expectation: "head" | "baseline" | "reverted" | "control" | "none",
   flags: string[]
 ): Analysis {
   const run = Bun.spawnSync([
@@ -4731,12 +4736,6 @@ for (const [name, change] of [
     },
   ],
   [
-    "a limit that could cache the whole index",
-    (_setup: Record<string, unknown>, start: MutablePostgresStart) => {
-      start.memory_max = String(1024 ** 3);
-    },
-  ],
-  [
     "missing device",
     (_setup: Record<string, unknown>, start: MutablePostgresStart) => {
       start.device = null;
@@ -4762,26 +4761,130 @@ for (const [name, change] of [
   });
 }
 
+/** The boundary records of a run, by label, as tests change them. */
+type MutablePostgresRecord = { memory_max: string; memory_events?: Record<string, number> };
+
+/** changePostgresRecords rewrites dir's four boundary records as change leaves them. */
+function changePostgresRecords(
+  dir: string,
+  change: (records: Record<string, MutablePostgresRecord>) => void
+): void {
+  const labels = ["start", "cold-start", "measured-start", "measured-end"];
+  const records: Record<string, MutablePostgresRecord> = Object.fromEntries(
+    labels.map((label) => [
+      label,
+      JSON.parse(readFileSync(join(dir, `postgres-${label}.json`), "utf8")),
+    ])
+  );
+  change(records);
+  for (const label of labels) {
+    writeFileSync(join(dir, `postgres-${label}.json`), JSON.stringify(records[label]));
+  }
+}
+
+test("plan v27: a memory limit whose page-cache bound could hold the whole index cannot count", () => {
+  const dir = writeRun({});
+  // Every boundary keeps the same fixed limit, so the page-cache bound is the one check that can
+  // refuse it.
+  changePostgresRecords(dir, (records) => {
+    for (const record of Object.values(records)) record.memory_max = String(1024 ** 3);
+  });
+  const result = analyze(dir, "head");
+  const problem =
+    "PostgreSQL's memory limit minus its shared memory leaves no page-cache bound below embeddings_cosine's size";
+  expect(result.exit).toBe(1);
+  expect(result.postgres_container.problems).toEqual([problem]);
+  expect(result.failures).toContain(`PostgreSQL storage evidence: ${problem}`);
+});
+
+for (const [name, change, problem] of [
+  [
+    "a boundary record without memory.events' oom_kill",
+    (records: Record<string, MutablePostgresRecord>) => {
+      delete records["measured-end"]?.memory_events?.oom_kill;
+    },
+    "postgres-measured-end.json records no memory.events oom_kill count, so an OOM kill by then is not ruled out",
+  ],
+  [
+    "a start record without memory.events",
+    (records: Record<string, MutablePostgresRecord>) => {
+      delete records.start?.memory_events;
+    },
+    "postgres-start.json records no memory.events oom_kill count, so an OOM kill by then is not ruled out",
+  ],
+  [
+    "an OOM kill after the start",
+    (records: Record<string, MutablePostgresRecord>) => {
+      const events = records["measured-start"]?.memory_events;
+      if (events !== undefined) events.oom_kill = 1;
+    },
+    "PostgreSQL's container had an OOM kill by measured-start",
+  ],
+] as const) {
+  test(`plan v27: ${name} cannot count`, () => {
+    const dir = writeRun({});
+    changePostgresRecords(dir, change);
+    const result = analyze(dir, "head");
+    expect(result.exit).toBe(1);
+    expect(result.postgres_container.counted).toBe(false);
+    expect(result.postgres_container.problems).toEqual([problem]);
+  });
+}
+
 test("plan v27: debug_io_direct is diagnosis only even on slow storage", () => {
   const result = analyze(writeRun({ settings: { ...SETTINGS, debug_io_direct: "data" } }), "head");
   expect(result.exit).toBe(1);
   expect(result.failures.join("\n")).toContain("direct I/O diagnoses count for no check");
 });
 
+test("plan v27: the embedding commit's concurrency counts the statement its block-read pair reads, not the atomic owed-issue commit", () => {
+  const during = { from: LOAD_START + 0.1 * S, to: LOAD_START + 0.6 * S };
+  const regular: Tx = { pid: 611, vxid: "7/11", ...during, query: COMMIT };
+  const atomic: Tx = {
+    pid: 612,
+    vxid: "7/12",
+    ...during,
+    query:
+      "update embeddings e set text_snapshot = v.text, content_hash = v.hash, embedding = v.embedding::vector from unnest($1) as v(text, hash, embedding)",
+  };
+  // Both run, active, in the same samples of the measured window; only the regular one is the
+  // statement the window's pair of pg_stat_statements reads takes.
+  const { embedding_commit_concurrency: concurrency } = analyze(
+    writeRun({ transactions: [regular, atomic] }),
+    "head"
+  ).pressure;
+  expect(concurrency.maximum_active_backends).toBe(1);
+  expect(Object.keys(concurrency.samples_by_active_backends).sort()).toEqual(["0", "1"]);
+});
+
+test("a run with no production pair gets one failure for it, whatever its expectation", () => {
+  // A reproduced control: the control's own check names the missing pair, once.
+  const control = analyzeRaw(
+    writeRun({ coldCase: { case: "restart" }, transactions: [COLD_LONG_COMMIT] }),
+    "control",
+    []
+  );
+  expect(control.exit).toBe(1);
+  expect(control.failures).toEqual([
+    "no --production-io: the window's time per block read stands beside no production pair",
+  ]);
+  // A base that reproduces every group and wait: the counted-window check names it, once.
+  const base = analyzeRaw(
+    baselineRun(() => true),
+    "baseline",
+    []
+  );
+  expect(base.exit).toBe(1);
+  expect(base.failures).toEqual([
+    "no valid production I/O pair: a counted window must use storage no faster than production's",
+  ]);
+});
+
 test("plan v27: a local diagnosis still records evidence with expect none", () => {
   const dir = writeRun({});
   unlinkSync(join(dir, "postgres-container.json"));
-  const child = Bun.spawnSync([
-    process.execPath,
-    SCRIPT,
-    "analyze",
-    "--run",
-    dir,
-    "--expect",
-    "none",
-  ]);
-  expect(child.exitCode).toBe(0);
-  const result = JSON.parse(readFileSync(join(dir, "analysis.json"), "utf8"));
+  const result = analyzeRaw(dir, "none", []);
+  expect(result.exit).toBe(0);
   expect(result.verdict).toBe("recorded");
   expect(result.postgres_container).toMatchObject({ mode: "unrecorded", counted: false });
 });
@@ -4904,6 +5007,169 @@ printf 'statuses=%s,%s\\n' "$first" "$second"`,
   expect(result.stdout.toString()).toContain("statuses=7,2");
 });
 
+test("plan v27: a findmnt that cannot run is a problem of the device record, which cannot count", () => {
+  const root = join(work, `pg-record-no-findmnt-${runs++}`);
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  // lsblk alone on PATH: findmnt is not installed, so Bun cannot start it.
+  writeFileSync(join(bin, "lsblk"), `#!/bin/sh\nprintf '%s\\n' '{"blockdevices":[]}'\n`);
+  chmodSync(join(bin, "lsblk"), 0o755);
+  const out = join(root, "record.json");
+  const child = Bun.spawnSync(
+    [
+      process.execPath,
+      SCRIPT,
+      "postgres-record",
+      "--data",
+      root,
+      "--label",
+      "start",
+      "--cgroup",
+      join(root, "cgroup"),
+      "--device",
+      "yes",
+      "--out",
+      out,
+    ],
+    { env: { ...process.env, PATH: bin } }
+  );
+  expect(child.exitCode).toBe(0);
+  const record = JSON.parse(readFileSync(out, "utf8"));
+  expect(record.device).toMatchObject({ findmnt: null, lsblk: [] });
+  expect(record.device.problems).toEqual([expect.stringMatching(/^findmnt could not run: /)]);
+  // The same device record in a run that is otherwise whole refuses its counted verdict.
+  const dir = writeRun({});
+  const start = JSON.parse(readFileSync(join(dir, "postgres-start.json"), "utf8"));
+  start.device = record.device;
+  writeFileSync(join(dir, "postgres-start.json"), JSON.stringify(start));
+  const result = analyze(dir, "head");
+  expect(result.exit).toBe(1);
+  expect(result.postgres_container.problems).toEqual([
+    "no complete findmnt and lsblk record of the device under PostgreSQL's data directory",
+  ]);
+});
+
+test("plan v27: a drive whose PostgreSQL limits no cgroup file holds records them null and goes on", () => {
+  const out = join(work, `pg-resources-${runs++}`);
+  mkdirSync(out);
+  const resources = (limits: { memory_max: string | null; cpu_max: string | null }) => {
+    writeFileSync(
+      join(out, "postgres-start.json"),
+      JSON.stringify({ schema: "short-transactions/postgres-record/v1", label: "start", ...limits })
+    );
+    const ran = recipeShell(
+      ["st_resources"],
+      `
+set -euo pipefail
+st_ts=$1 st_out=$2
+bun() { "$ST_BUN" "$@"; }
+st_die() { printf '%s\\n' "$*" >&2; exit 1; }
+st_resources "$st_out/resources.json"`,
+      [SCRIPT, out],
+      { ST_BUN: process.execPath }
+    );
+    expect(ran.exitCode).toBe(0);
+    return JSON.parse(readFileSync(join(out, "resources.json"), "utf8")).postgres;
+  };
+  // cgroup v1, or a root cgroup: neither file, so postgres-record wrote null for both.
+  expect(resources({ memory_max: null, cpu_max: null })).toEqual({
+    memory_max: null,
+    cpu_max: null,
+  });
+  // Recorded limits are copied as the strings the record holds.
+  expect(resources({ memory_max: "5767168000", cpu_max: "800000 100000" })).toEqual({
+    memory_max: "5767168000",
+    cpu_max: "800000 100000",
+  });
+});
+
+test("a drive's cleanup goes on to drop its databases and remove its work when the supervisor stopped answering", () => {
+  const root = join(work, `cleanup-dead-supervisor-${runs++}`);
+  const control = join(root, "control");
+  const stWork = join(root, "work");
+  mkdirSync(control, { recursive: true });
+  mkdirSync(stWork, { recursive: true });
+  writeFileSync(join(stWork, "recovery-credentials"), "admin\0app\0");
+  writeFileSync(join(stWork, "recovery-barrier.json"), "{}");
+  // The supervisor's last heartbeat is two minutes old: it stopped answering.
+  writeFileSync(join(control, "alive"), "");
+  const stale = Date.now() / 1000 - 120;
+  utimesSync(join(control, "alive"), stale, stale);
+  const ran = recipeShell(
+    ["st_cleanup", "st_pg", "st_postgres_request", "st_stop_pid"],
+    `
+st_postgres_control=$1 st_work=$2 st_out=$3
+st_barrier_state="$st_work/recovery-barrier.json"
+st_stats_database=run_db_stats st_created_databases=(run_db) st_keep_databases="" st_partial=""
+st_sampler_pid="" st_clock_pid="" st_load_pid="" st_listener_pid="" st_oidc_pid=""
+st_natsd_pid="" st_stub_pid="" st_stub_paused=""
+baseline_stop_server() { :; }
+baseline_stop() { :; }
+st_copy_server_logs() { :; }
+st_drop_database() { printf 'dropped %s\\n' "$1"; }
+st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
+st_cleanup 0`,
+    [control, stWork, root],
+    {}
+  );
+  expect(ran.stderr.toString()).toContain(
+    "short-transactions.sh: PostgreSQL container stopped answering (request "
+  );
+  expect(ran.stdout.toString()).toBe("dropped run_db_stats\ndropped run_db\n");
+  expect(existsSync(stWork)).toBe(false);
+  expect(ran.exitCode).toBe(1);
+});
+
+test("plan v27: the supervisor stops its log streams and their tails by PID when it ends, after streaming the log", () => {
+  const root = join(work, `pg-streams-${runs++}`);
+  mkdirSync(root);
+  // postgres-start stands in as the cluster's collector writing its first log file.
+  const fake = join(root, "recipe");
+  writeFileSync(
+    fake,
+    `#!/bin/sh\nif [ "$1" = postgres-start ]; then mkdir -p "$3/log"; printf 'first collector line\\n' >"$3/log/postgresql.log"; fi\n`
+  );
+  const served = join(root, "served.log");
+  const ran = recipeShell(
+    ["st_postgres_request", "st_postgres_serve", "st_postgres_log_stream", "st_now_us"],
+    `
+st_ts=$1 st_self=$2
+bun() { "$ST_BUN" "$@"; }
+st_die() { printf '%s\\n' "$*" >&2; exit 1; }
+st_refuse() { exit 2; }
+children() { local task; for task in /proc/"$1"/task/*/children; do [[ ! -r "$task" ]] || cat "$task"; done; }
+st_postgres_serve "$3" >"$5" 2>&1 &
+supervisor=$!
+st_postgres_request "$3" postgres-start --dir "$4" >/dev/null
+# The stream starts a tail at its first look at the new log directory.
+tails=()
+for ((try = 0; try < 100 && \${#tails[@]} == 0; try++)); do
+  for stream in $(children "$supervisor"); do
+    for pid in $(children "$stream"); do
+      [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" != tail ]] || tails+=("$pid")
+    done
+  done
+  sleep 0.1
+done
+touch "$3/done"
+wait "$supervisor"
+left=()
+for pid in "\${tails[@]}"; do ! kill -0 "$pid" 2>/dev/null || left+=("$pid"); done
+# A tail left running is ended here, so this run ends whatever it finds.
+((\${#left[@]} == 0)) || kill "\${left[@]}"
+printf 'tails=%s\\nleft=%s\\n' "\${tails[*]}" "\${left[*]}"`,
+    [SCRIPT, fake, join(root, "control"), join(root, "pg"), served],
+    { ST_BUN: process.execPath }
+  );
+  expect(ran.exitCode).toBe(0);
+  const said = ran.stdout.toString();
+  expect(said).toMatch(/^tails=\d+$/m);
+  expect(said).toContain("\nleft=\n");
+  const streamed = readFileSync(served, "utf8");
+  expect(streamed).toContain(` postgres-log ${join(root, "pg", "log", "postgresql.log")}\n`);
+  expect(streamed).toContain("first collector line\n");
+}, 20_000);
+
 test("the lock-wait phase bound ends a site that never finishes, and a late rejection after it is not unhandled", async () => {
   // A bound already spent ends at the next timer turn, whatever the site does.
   const stuck = Promise.withResolvers<string>();
@@ -5007,6 +5273,259 @@ test("a whole-phase timeout marker fails the run even when every saved site reco
   expect(result.failures).toContain(
     "lock-wait phase bound: the lock-wait phase exceeded its 14400 s bound"
   );
+});
+
+/**
+ * lockWaitPhase runs the drive's st_lock_wait_phase with LIMIT over COMMAND in st_out, and
+ * answers the shell's result, its lock_status line and the marker it wrote, if any.
+ */
+function lockWaitPhase(stOut: string, limit: number, command: string[], env = {}) {
+  mkdirSync(join(stOut, "logs"), { recursive: true });
+  const ran = recipeShell(
+    ["st_lock_wait_phase", "st_log", "st_now_us"],
+    `
+set -euo pipefail
+st_ts=$1 st_out=$2 limit=$3
+shift 3
+bun() { "$ST_BUN" "$@"; }
+lock_status=0
+st_lock_wait_phase "$limit" "$@"
+printf 'lock_status=%s\\n' "$lock_status"`,
+    [SCRIPT, stOut, String(limit), ...command],
+    { ST_BUN: process.execPath, ...env }
+  );
+  const marker = join(stOut, "lock-waits-bound.json");
+  return {
+    ran,
+    status: /lock_status=(\d+)/.exec(ran.stdout.toString())?.[1],
+    bound: existsSync(marker) ? JSON.parse(readFileSync(marker, "utf8")) : null,
+  };
+}
+
+/** The analysis of a passing head run beside the marker a phase wrote, as the drive runs it. */
+function analyzedWithBound(bound: unknown): Analysis {
+  const dir = writeRun({});
+  writeFileSync(join(dir, "lock-waits-bound.json"), JSON.stringify(bound));
+  return analyze(dir, "head");
+}
+
+test("the phase's timeout keeps the attempt lock-waits.json named in flight, and the analysis names it", () => {
+  const stOut = join(work, `phase-in-flight-${runs++}`);
+  // The site attempt lock-waits writes before a drive again: its second attempt at a site, the
+  // first attempt, ended and needing a drive again, kept beside it.
+  const inFlight = {
+    site: "issue-create",
+    site_number: 2,
+    sites: 3,
+    attempt: 2,
+    started_us: T0,
+    finished_attempts: [{ id: "issue-create", failures: [] }],
+    not_driven_whole: ["issue-create", "agent-state"],
+    stopped: null,
+  };
+  const phase = join(work, `phase-in-flight-${runs++}.sh`);
+  writeFileSync(
+    phase,
+    `printf '%s' '${JSON.stringify({ version: 3, waits: [{ id: "edit-owner" }], in_flight: inFlight })}' >"$1/lock-waits.json"\necho "start issue-create (site 2 of 3)"\nexec sleep 30\n`
+  );
+  const { ran, status, bound } = lockWaitPhase(stOut, 1, ["bash", phase, stOut]);
+  expect(ran.exitCode).toBe(0);
+  expect(status).toBe("124");
+  expect(readFileSync(join(stOut, "logs/lock-waits.log"), "utf8")).toContain(
+    "start issue-create (site 2 of 3)"
+  );
+  expect(bound).toMatchObject({
+    limit_s: 1,
+    status: 124,
+    deadline_reached: true,
+    in_flight: inFlight,
+  });
+  expect(bound.failure).toMatch(
+    /^the lock-wait phase reached its 1 s bound and ended with exit 124 after \d+ s; unfinished sites cannot count$/
+  );
+  expect(analyzedWithBound(bound).failures).toContain(
+    `lock-wait phase bound: ${bound.failure}; site issue-create (2 of 3) was in flight at attempt 2, after 1 attempts of it that ended (kept in lock-waits.json), and 2 sites were not driven whole`
+  );
+}, 20_000);
+
+test("a KILL before the phase's bound is recorded as a kill, not as its bound, with the attempt in flight", () => {
+  const stOut = join(work, `phase-killed-${runs++}`);
+  const inFlight = {
+    site: "edit-owner",
+    site_number: 1,
+    sites: 3,
+    attempt: 1,
+    started_us: T0,
+    finished_attempts: [],
+    not_driven_whole: ["edit-owner", "issue-create", "agent-state"],
+    stopped: null,
+  };
+  // As the OOM killer ends a process: SIGKILL, long before the phase's 30 s bound.
+  const phase = join(work, `phase-killed-${runs++}.sh`);
+  writeFileSync(
+    phase,
+    `printf '%s' '${JSON.stringify({ version: 3, waits: [], in_flight: inFlight })}' >"$1/lock-waits.json"\nkill -KILL $$\n`
+  );
+  const { ran, status, bound } = lockWaitPhase(stOut, 30, ["bash", phase, stOut]);
+  expect(ran.exitCode).toBe(0);
+  expect(status).toBe("137");
+  expect(bound).toMatchObject({
+    limit_s: 30,
+    status: 137,
+    deadline_reached: false,
+    in_flight: inFlight,
+  });
+  expect(bound.failure).toMatch(
+    /^the lock-wait phase was killed \(exit 137\) after \d+ s, before its 30 s bound, so not by its timeout; unfinished sites cannot count$/
+  );
+  const result = analyzedWithBound(bound);
+  expect(result.exit).toBe(1);
+  expect(result.failures).toContain(
+    `lock-wait phase bound: ${bound.failure}; site edit-owner (1 of 3) was in flight at attempt 1, after 0 attempts of it that ended (kept in lock-waits.json), and 3 sites were not driven whole`
+  );
+}, 20_000);
+
+test("lock-waits that its timeout ends before its first site leaves the marker saying it was in its setup", () => {
+  const stOut = join(work, `phase-setup-${runs++}`);
+  mkdirSync(stOut, { recursive: true });
+  // The server under test takes the sign-in's connection and never answers, so lock-waits waits
+  // in its setup, before any site, when its bound comes.
+  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  try {
+    const plan = inputs.lock_waits as unknown as { sites: { id: string }[] };
+    const inputsPath = join(stOut, "inputs.json");
+    writeFileSync(
+      inputsPath,
+      JSON.stringify({
+        ...inputs,
+        lock_waits: { ...plan, sites: plan.sites.filter(({ id }) => id === "issue-create") },
+      })
+    );
+    const fixturePath = join(stOut, "fixture.json");
+    writeFileSync(
+      fixturePath,
+      JSON.stringify({
+        fingerprint: inputs.fixture_fingerprint,
+        person: "lock-wait-person",
+        project: "LWSETUP",
+        projects: ["LWSETUP"],
+      })
+    );
+    const capturePath = join(stOut, "capture.json");
+    writeFileSync(
+      capturePath,
+      JSON.stringify({ installed_us: 1, removed_us: null, tables: 0, row_tables: [], failures: [] })
+    );
+    const { ran, status, bound } = lockWaitPhase(
+      stOut,
+      2,
+      [
+        process.execPath,
+        SCRIPT,
+        "lock-waits",
+        "--url",
+        `http://127.0.0.1:${silent.port}`,
+        "--token-env",
+        "ST_SETUP_TOKEN",
+        "--database-env",
+        "ST_SETUP_DATABASE",
+        "--stats-env",
+        "ST_SETUP_DATABASE",
+        "--inputs",
+        inputsPath,
+        "--fixture",
+        fixturePath,
+        "--capture",
+        capturePath,
+        "--out",
+        join(stOut, "lock-waits.json"),
+        "--phase-limit-s",
+        "2",
+      ],
+      {
+        ST_SETUP_TOKEN: "token",
+        ST_SETUP_DATABASE: "host=127.0.0.1 port=9 user=nobody dbname=nothing",
+      }
+    );
+    expect(ran.exitCode).toBe(0);
+    expect(status).toBe("124");
+    expect(existsSync(join(stOut, "lock-waits.json"))).toBe(false);
+    expect(bound).toMatchObject({ limit_s: 2, status: 124, deadline_reached: true });
+    expect(bound).not.toHaveProperty("in_flight");
+    expect(bound.failure).toMatch(
+      /^the lock-wait phase reached its 2 s bound and ended with exit 124 after \d+ s; it wrote no lock-waits\.json, so it ended in its setup, before its first site; unfinished sites cannot count$/
+    );
+    expect(analyzedWithBound(bound).failures).toContain(`lock-wait phase bound: ${bound.failure}`);
+  } finally {
+    silent.stop(true);
+  }
+}, 20_000);
+
+test("drive refuses a --lock-wait-limit past lock-waits' 86400 s before its setup, and takes 86400", () => {
+  const root = join(work, `lock-wait-limit-${runs++}`);
+  const stubs = join(root, "stubs");
+  mkdirSync(stubs, { recursive: true });
+  // The commands the drive requires, last on PATH, so a host's own run first; none runs before
+  // the refusals this reads.
+  for (const name of [
+    "bun",
+    "cmp",
+    "curl",
+    "diff",
+    "grep",
+    "openssl",
+    "psql",
+    "python3",
+    "sha256sum",
+    "timeout",
+  ]) {
+    writeFileSync(join(stubs, name), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(stubs, name), 0o755);
+  }
+  const drive = (limit: string) =>
+    Bun.spawnSync(
+      [
+        "bash",
+        join(import.meta.dir, "short-transactions.sh"),
+        "drive",
+        "--admin-dsn-env",
+        "ST_LIMIT_ADMIN",
+        "--app-dsn-env",
+        "ST_LIMIT_APP",
+        "--fixture-dir",
+        root,
+        "--database",
+        "lock_wait_limit_run",
+        "--server-commit",
+        "0".repeat(40),
+        "--loadgen-binary",
+        process.execPath,
+        "--natsd-binary",
+        process.execPath,
+        "--listener-binary",
+        process.execPath,
+        "--oidc-issuer-binary",
+        process.execPath,
+        "--out",
+        join(root, `out-${limit}`),
+        "--lock-wait-limit",
+        limit,
+      ],
+      { env: { ...process.env, PATH: `${process.env.PATH}:${stubs}` } }
+    );
+  const past = drive("86401");
+  expect(past.stderr.toString()).toContain(
+    "short-transactions.sh: --lock-wait-limit must be 1 to 86400"
+  );
+  expect(past.exitCode).toBe(2);
+  expect(existsSync(join(root, "out-86401"))).toBe(false);
+  // 86400 passes, and the drive goes on to its next refusal: this directory holds no fixture.
+  const at = drive("86400");
+  expect(at.stderr.toString()).toContain(
+    "short-transactions.sh: --fixture-dir holds no fixture.json"
+  );
+  expect(at.stderr.toString()).not.toContain("--lock-wait-limit must");
+  expect(at.exitCode).toBe(2);
 });
 
 test("the early window summary uses the analysis' exact embedding-commit pair without a full analysis", () => {

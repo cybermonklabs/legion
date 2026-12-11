@@ -195,10 +195,10 @@ st_postgres_request() {
   request="$control/$id"
   printf '%s\0' "$@" >"$request.partial"
   mv "$request.partial" "$request.request"
-  started=$(date +%s)
+  printf -v started '%(%s)T' -1
   while [[ ! -f "$request.status" ]]; do
     sleep 0.1
-    now=$(date +%s)
+    printf -v now '%(%s)T' -1
     beat=$(stat -c %Y "$control/alive" 2>/dev/null || printf '%s' "$started")
     ((now - beat <= 60)) || st_die "PostgreSQL container stopped answering (request $id)"
   done
@@ -210,9 +210,11 @@ st_postgres_request() {
 
 # Stream each PostgreSQL collector log from its beginning as it appears, including after a
 # restart. This runs in PostgreSQL's container, not the runner; it changes no fixture setting.
+# On TERM it stops each tail it started, by PID, and waits for it, so no tail outlives the stream.
 st_postgres_log_stream() {
   local dir=$1 log
   local -A streamed=()
+  trap 'kill "${streamed[@]}" 2>/dev/null; wait "${streamed[@]}" 2>/dev/null; exit 0' TERM
   while :; do
     for log in "$dir/log/"*; do
       [[ -f "$log" && -z "${streamed[$log]:-}" ]] || continue
@@ -237,8 +239,10 @@ st_postgres_serve() {
   export ST_POSTGRES_SERVE="$control"
   (while :; do touch "$control/alive"; sleep 2; done) &
   heartbeat=$!
+  # The supervisor stops what it started, by PID, and waits for it, however it ends: the heartbeat
+  # and each log stream, which stops and waits for its own tails first (st_postgres_log_stream).
   # shellcheck disable=SC2064 # Capture this local PID before the function returns.
-  trap "kill $heartbeat 2>/dev/null || true" EXIT
+  trap "kill $heartbeat 2>/dev/null; wait $heartbeat 2>/dev/null; true" EXIT
   while :; do
     for request in "$control"/*.request; do
       [[ -f "$request" ]] || continue
@@ -263,7 +267,7 @@ st_postgres_serve() {
             st_postgres_log_stream "$dir" &
             log_watchers["$dir"]=$!
             # shellcheck disable=SC2064 # Capture these local PIDs before returning.
-            trap "kill $heartbeat ${log_watchers[*]} 2>/dev/null || true" EXIT
+            trap "kill $heartbeat ${log_watchers[*]} 2>/dev/null; wait $heartbeat ${log_watchers[*]} 2>/dev/null; true" EXIT
           fi
         done
       fi
@@ -273,7 +277,12 @@ st_postgres_serve() {
       printf '%s\n' "$status" >"${request%.request}.status.partial"
       mv "${request%.request}.status.partial" "${request%.request}.status"
     done
-    [[ ! -f "$control/done" ]] || return 0
+    if [[ -f "$control/done" ]]; then
+      trap - EXIT
+      kill "$heartbeat" "${log_watchers[@]}" 2>/dev/null || true
+      wait "$heartbeat" "${log_watchers[@]}" 2>/dev/null || true
+      return 0
+    fi
     sleep 0.1
   done
 }
@@ -682,9 +691,12 @@ st_cleanup() {
   if [[ -n "$st_out" && -n "$st_work" && -f "$st_work/stub-embed.log" ]]; then
     cp "$st_work/stub-embed.log" "$st_out/logs/stub-embed.log"
   fi
+  # In a subshell: a supervisor that stopped answering ends the request with st_die, which then
+  # fails this restore, prints why and leaves the drops and removals below to run, the private
+  # recovery credentials and barrier state in st_work among them.
   if [[ -n "$st_barrier_state" && -f "$st_barrier_state" ]]; then
-    st_pg barrier none --action restore --state "$st_barrier_state" \
-      --out "$st_out/recovery-snapshot.json" || rc=1
+    (st_pg barrier none --action restore --state "$st_barrier_state" \
+      --out "$st_out/recovery-snapshot.json") || rc=1
   fi
   [[ -z "$st_stats_database" ]] || st_drop_database "$st_stats_database"
   if [[ -z "$st_keep_databases" ]]; then
@@ -847,7 +859,9 @@ st_index_ratio() {
 # (pg_statio_user_indexes) and the database's statistics reset, from which the analysis takes a
 # window's share of block accesses that were reads from outside the buffer cache. The session
 # that read it is the recipe's own, named in the file. The operating system's page cache is not
-# read, and nothing here changes it.
+# read, and nothing here changes it. It then writes postgres-LABEL.json, PostgreSQL's own
+# container's memory at that moment (postgres-record, in that container through st_pg), on the
+# data directory st_postgres_setup_record read before any caller runs.
 st_cache_state() {
   PGAPPNAME=short-transactions-cache-state st_psql "$1" -tA -v label="$2" \
     >"$st_out/cache-state-$2.json" <<'SQL' || st_die "could not read shared_buffers' state ($2)"
@@ -889,8 +903,7 @@ select json_build_object(
                                    order by s.indexrelname)
                      from pg_statio_user_indexes s where s.relid = 'embeddings'::regclass));
 SQL
-  [[ -z "$st_postgres_data" ]] || st_pg record --label "$2" --data "$st_postgres_data" \
-    --out "$st_out/postgres-$2.json"
+  st_pg record --label "$2" --data "$st_postgres_data" --out "$st_out/postgres-$2.json"
 }
 
 # st_database_blocks CONNINFO OUT: as the administrative role, on the run's copy CONNINFO names,
@@ -938,11 +951,12 @@ st_resources() {
   [[ ! -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ]] || quota="$(</sys/fs/cgroup/cpu/cpu.cfs_quota_us)"
   [[ ! -r /sys/fs/cgroup/cpu/cpu.cfs_period_us ]] || period="$(</sys/fs/cgroup/cpu/cpu.cfs_period_us)"
   [[ ! -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]] || limit="$(</sys/fs/cgroup/memory/memory.limit_in_bytes)"
+  # PostgreSQL's own container's limits, as postgres-start.json records them: a limit no cgroup
+  # file held (cgroup v1, a root cgroup) stays null.
   local pg_limits=()
-  if [[ -f "$st_out/postgres-start.json" ]]; then
-    pg_limits+=("postgres.memory_max:s=$(bun "$st_ts" get --file "$st_out/postgres-start.json" --key memory_max)")
-    pg_limits+=("postgres.cpu_max:s=$(bun "$st_ts" get --file "$st_out/postgres-start.json" --key cpu_max)")
-  fi
+  [[ ! -f "$st_out/postgres-start.json" ]] ||
+    pg_limits=("postgres.memory_max:json-member=$st_out/postgres-start.json:memory_max"
+      "postgres.cpu_max:json-member=$st_out/postgres-start.json:cpu_max")
   bun "$st_ts" manifest --out "$file" -- \
     "processors_online:s=$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf '')" \
     "cgroup.cpu_max:s=$cpu_max" \
@@ -1730,7 +1744,10 @@ st_drive() {
   fi
   BASELINE_LISTEN_LIMIT="$listen_limit" baseline_read_listen_limit
   st_positive --fill-limit "$fill_limit"
-  [[ -z "$lock_wait_limit" ]] || st_positive --lock-wait-limit "$lock_wait_limit"
+  # lock-waits takes --phase-limit-s from 1 to 86400 s; a value past it is refused here, before the
+  # setup, the boots and the load that would run ahead of the phase's own refusal.
+  st_positive --lock-wait-limit "$lock_wait_limit"
+  ((lock_wait_limit <= 86400)) || st_refuse "--lock-wait-limit must be 1 to 86400"
   [[ -f "$fixture_dir/fixture.json" ]] || st_refuse "--fixture-dir holds no fixture.json"
   [[ -z "$match" || -f "$match/inputs.json" ]] || st_refuse "--match-run holds no inputs.json"
   [[ -z "$production_io" || -f "$production_io" ]] || st_refuse "--production-io names no file"
@@ -2006,6 +2023,43 @@ SQL
   return "$analysis_status"
 }
 
+# st_lock_wait_phase LIMIT COMMAND...: runs the lock-wait phase's COMMAND (lock-waits, given
+# --phase-limit-s LIMIT) under a process-group timeout of LIMIT seconds from now, TERM to the whole
+# group at the bound and KILL 30 s later if the command is still running, with its output teed to
+# logs/lock-waits.log and the Job's own output, and sets the caller's lock_status to its exit
+# status. lock-waits' own clock starts after its sign-in, connections and setup, so this timeout is
+# the phase's cutoff. An exit of 124 (the timeout) or 137 (a KILL) writes lock-waits-bound.json,
+# which fails the analysis: the status, the seconds the phase ran, whether it reached its bound (a
+# KILL before the bound is none of the timeout's), and the site attempt lock-waits.json named in
+# flight (in_flight) or, where lock-waits had written no lock-waits.json, that it was still in its
+# setup, before its first site.
+st_lock_wait_phase() {
+  local limit=$1 started ran_us reached=false failure
+  shift
+  local bound=("limit_s:n=$limit")
+  started="$(st_now_us)"
+  timeout --signal=TERM --kill-after=30 "${limit}s" "$@" 2>&1 | tee "$st_out/logs/lock-waits.log" ||
+    lock_status=$?
+  [[ "$lock_status" == 124 || "$lock_status" == 137 ]] || return 0
+  ran_us=$(($(st_now_us) - started))
+  if [[ "$lock_status" == 124 ]] || ((ran_us >= limit * 1000000)); then
+    reached=true
+    failure="the lock-wait phase reached its $limit s bound and ended with exit $lock_status after $((ran_us / 1000000)) s"
+  else
+    failure="the lock-wait phase was killed (exit $lock_status) after $((ran_us / 1000000)) s, before its $limit s bound, so not by its timeout"
+  fi
+  if [[ -f "$st_out/lock-waits.json" ]]; then
+    bound+=("in_flight:json-member=$st_out/lock-waits.json:in_flight")
+  else
+    failure+="; it wrote no lock-waits.json, so it ended in its setup, before its first site"
+  fi
+  failure+="; unfinished sites cannot count"
+  st_log "FAIL: $failure"
+  bun "$st_ts" manifest --out "$st_out/lock-waits-bound.json" -- "${bound[@]}" \
+    "status:n=$lock_status" "elapsed_s:n=$((ran_us / 1000000))" "deadline_reached:b=$reached" \
+    "failure:s=$failure"
+}
+
 # st_drive_window: a drive's window, inside st_drive, whose locals it reads and sets.
 st_drive_window() {
   # The window: the cold phase from the measured boot, then the measured window of the same load,
@@ -2057,8 +2111,7 @@ st_drive_window() {
   done
   lock_start_us="$(st_now_us)"
   # Each site's start and end line, with its time, goes to the Job's own output as well as the
-  # phase's log, and --lock-wait-limit bounds the whole phase (a named failure, sites kept).
-  local phase_limit=(--phase-limit-s "$lock_wait_limit")
+  # phase's log, and --lock-wait-limit bounds the whole phase (st_lock_wait_phase).
   st_log "the lock-wait phase: each moved lock held while the request or pass that takes it waits (logs/lock-waits.log), within $lock_wait_limit s"
   ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$st_conninfo" ST_LOCK_STATS="$stats_conninfo" \
     ST_BOOT_LIB="$st_root/packages/dispatch/e2e/acceptance/lib-baseline.sh" \
@@ -2066,18 +2119,11 @@ st_drive_window() {
     ST_BOOT_TOKEN="$baseline_token" ST_BOOT_SIGNIN_KEY="$baseline_signin_key" \
     ST_BOOT_LISTEN_LIMIT="$baseline_listen_limit" ST_BOOT_EXTRA_ENV="$BASELINE_EXTRA_ENV" \
     ST_BOOT_BINARY="$baseline_binary" ST_BOOT_DATABASE_URL="$baseline_database_url" \
-    timeout --signal=TERM --kill-after=30 "${lock_wait_limit}s" bun "$st_ts" lock-waits --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    st_lock_wait_phase "$lock_wait_limit" bun "$st_ts" lock-waits --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --database-env ST_LOCK_DATABASE --stats-env ST_LOCK_STATS --inputs "$st_out/inputs.json" \
     --fixture "$fixture_json" --capture "$st_out/capture.json" --out "$st_out/lock-waits.json" \
     --boot-script "$st_work/second-boot.sh" --listener-url "$st_listener_url" --nats-url "$st_nats_url" \
-    --listener-token-file "$st_listener_identity" "${phase_limit[@]}" \
-    2>&1 | tee "$st_out/logs/lock-waits.log" || lock_status=$?
-  if [[ "$lock_status" == 124 || "$lock_status" == 137 ]]; then
-    st_log "FAIL: lock-wait phase exceeded its ${lock_wait_limit} s bound; unfinished sites cannot count"
-    bun "$st_ts" manifest --out "$st_out/lock-waits-bound.json" -- \
-      "limit_s:n=$lock_wait_limit" "status:n=$lock_status" \
-      "failure:s=the lock-wait phase exceeded its ${lock_wait_limit} s bound; unfinished sites cannot count"
-  fi
+    --listener-token-file "$st_listener_identity" --phase-limit-s "$lock_wait_limit"
   lock_end_us="$(st_now_us)"
   : >"$st_work/lock-waits.done"
   local load_status=0
@@ -2194,11 +2240,12 @@ st_r3_drive_readings() {
 # the start and at the measured load's end, so the window after the start has a pair of reads of
 # its own; R3 reads the window from the start to the tail.
 st_cold_window() {
-  local data="$st_case_dir/data" mode=fast served_dir
+  local data="$st_case_dir/data" mode=fast
   [[ "$st_case" == restart ]] || mode=immediate
-  served_dir="$(st_admin_psql -tAc 'show data_directory')" || st_die "could not read the cluster's data directory"
-  [[ "$(cd "$served_dir" && pwd -P)" == "$(cd "$data" && pwd -P)" ]] ||
-    st_refuse "the administrative DSN's cluster serves $served_dir, not --dir's $data"
+  # st_postgres_setup_record read the served data directory on the same administrative DSN, and
+  # nothing has restarted PostgreSQL since.
+  [[ "$(cd "$st_postgres_data" && pwd -P)" == "$(cd "$data" && pwd -P)" ]] ||
+    st_refuse "the administrative DSN's cluster serves $st_postgres_data, not --dir's $data"
   st_cache_state "$admin_conninfo" cold-start
   window_start="$(st_now_us)"
   st_log "the window starts: the server boots again (log measured.log)"

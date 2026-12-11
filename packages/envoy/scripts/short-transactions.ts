@@ -50,6 +50,7 @@ import {
   readFileSync,
   readSync,
   realpathSync,
+  renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -2219,17 +2220,26 @@ const RECORD_MEMORY_EVENTS = ["high", "max", "oom", "oom_kill"];
 /**
  * dataDevice is the block device under path: findmnt's row of the file system holding it, and
  * lsblk's row of that file system's device with each device above it in lsblk's tree (a
- * partition's disk), found by the device number findmnt gives.
+ * partition's disk), found by the device number findmnt gives. A command that cannot run (not
+ * installed: Bun.spawnSync throws rather than answering an exit code) is a problem of the record,
+ * as one that exits other than 0 is.
  */
 function dataDevice(path: string): NonNullable<PostgresRecord["device"]> {
   const problems: string[] = [];
   const answer = (command: string[]): unknown => {
-    const run = Bun.spawnSync(command, { stderr: "pipe" });
-    if (run.exitCode !== 0) {
-      problems.push(`${command[0]} exited ${run.exitCode}: ${run.stderr.toString().trim()}`);
+    let stdout: string;
+    try {
+      const run = Bun.spawnSync(command, { stderr: "pipe" });
+      if (run.exitCode !== 0) {
+        problems.push(`${command[0]} exited ${run.exitCode}: ${run.stderr.toString().trim()}`);
+        return null;
+      }
+      stdout = run.stdout.toString();
+    } catch (error) {
+      problems.push(`${command[0]} could not run: ${messageOf(error)}`);
       return null;
     }
-    const parsed = parseJSON(run.stdout.toString());
+    const parsed = parseJSON(stdout);
     if (parsed === null) problems.push(`${command[0]} printed no JSON`);
     return parsed;
   };
@@ -2319,8 +2329,9 @@ async function runPostgresRecord(flags: Flags): Promise<number> {
 /**
  * Read the PostgreSQL-container evidence of a run. Local runs remain useful for diagnosis, but
  * plan v27 counts only buffered-I/O windows restored and read in PostgreSQL's limited container.
+ * directIO is the run's recorded debug_io_direct, which must be the empty (buffered) setting.
  */
-function postgresContainerReport(dir: string, indexBytes: number | null) {
+function postgresContainerReport(dir: string, indexBytes: number | null, directIO: unknown) {
   const read = <T>(name: string): T | null => {
     const text = readIfPresent(`${dir}/${name}`);
     return text === undefined ? null : (parseJSON(text) as T | null);
@@ -2372,7 +2383,14 @@ function postgresContainerReport(dir: string, indexBytes: number | null) {
       problems.push(
         `postgres-${label}.json lacks a fixed memory.max, memory.current, file or file_dirty`
       );
-    if ((record.memory_events?.oom_kill ?? 0) > (start?.memory_events?.oom_kill ?? 0))
+    // A count no reading recorded is no zero: an OOM kill by this boundary is then not ruled out.
+    const kills = record.memory_events?.oom_kill;
+    const killsAtStart = start?.memory_events?.oom_kill;
+    if (typeof kills !== "number" || !Number.isFinite(kills))
+      problems.push(
+        `postgres-${label}.json records no memory.events oom_kill count, so an OOM kill by then is not ruled out`
+      );
+    else if (typeof killsAtStart === "number" && kills > killsAtStart)
       problems.push(`PostgreSQL's container had an OOM kill by ${label}`);
   }
   const device = start?.device ?? null;
@@ -2396,6 +2414,8 @@ function postgresContainerReport(dir: string, indexBytes: number | null) {
     problems.push(
       "PostgreSQL's memory limit minus its shared memory leaves no page-cache bound below embeddings_cosine's size"
     );
+  if (directIO !== "")
+    problems.push("debug_io_direct is set or unrecorded: direct I/O diagnoses count for no check");
   return {
     mode: setup?.mode ?? "unrecorded",
     setup,
@@ -8011,9 +8031,42 @@ interface LockWaitsFile {
   waits: WaitRecord[];
   failures: string[];
   capture: CaptureRecord;
+  /** The site attempt the phase had started and not ended when it last wrote the file. */
+  in_flight: InFlight | null;
+}
+
+/**
+ * InFlight is a site attempt the lock-wait phase has started and not ended. The phase writes it
+ * before the attempt starts, so a phase that its process-group timeout or a kill ends from outside
+ * leaves the site, the attempt and the attempts of that site already ended (each needing a drive
+ * again, so the site holds no record of a whole drive). stopped is the attempt's own record where
+ * the phase's own bound stopped its drive (runLockWaits' stopDrive). A site that ends goes into
+ * waits, and the phase writes in_flight null once no attempt is left unended.
+ */
+interface InFlight {
+  site: string;
+  /** The site's place in the plan, from 1, and the plan's number of sites. */
+  site_number: number;
+  sites: number;
+  /** 1 for the site's first drive, and one more for each drive again. */
+  attempt: number;
+  started_us: number;
+  finished_attempts: WaitRecord[];
+  /** This site and every later one of the plan. */
+  not_driven_whole: string[];
+  stopped: WaitRecord | null;
 }
 
 const LOCK_WAITS_VERSION = 3;
+
+/**
+ * writeLockWaits writes the phase's record whole or leaves the last whole one: a kill during the
+ * write leaves lock-waits.json.partial beside it, never a cut lock-waits.json.
+ */
+function writeLockWaits(out: string, file: LockWaitsFile): void {
+  writeFileSync(`${out}.partial`, canonical(file));
+  renameSync(`${out}.partial`, out);
+}
 
 /** connect opens a pool of one connection on conninfo, so every statement runs on one backend. */
 function connect(conninfo: Conninfo): SQL {
@@ -9275,9 +9328,9 @@ interface Phase {
 
 /**
  * withinBound answers work's result, or "phase bound" once leftMs has passed first (no bound
- * where leftMs is infinite). A drive left behind at the bound may still reject once its sessions
- * close; that is the bound's outcome, already recorded by the caller, never an unhandled
- * rejection that ends the process before the phase writes its record.
+ * where leftMs is infinite). It stops nothing: a drive the bound leaves in flight is the caller's
+ * to stop and wait for (runLockWaits' stopDrive), and a rejection of work after the race is never
+ * an unhandled rejection that ends the process before the phase writes its record.
  */
 export async function withinBound<T>(work: Promise<T>, leftMs: number): Promise<T | "phase bound"> {
   if (!Number.isFinite(leftMs)) return work;
@@ -9328,7 +9381,10 @@ function siteBoundS(plan: LockPlan, site: Site): number {
   return Math.max(SLOWEST_MEASURED_SITE_S * SITE_BOUND_MARGIN, floor);
 }
 
-/** siteBounds is each planned site's attempt bound (siteBoundS), by site id, for the record. */
+/**
+ * siteBounds is each planned site's attempt bound (siteBoundS), by site id: the bound runLockWaits
+ * gives each attempt of the site, which the site's start line prints. No record stores it.
+ */
 export function siteBounds(plan: LockPlan): Record<string, number> {
   return Object.fromEntries(
     plan.sites.flatMap(({ id }) => {
@@ -9348,9 +9404,12 @@ export function siteBounds(plan: LockPlan): Record<string, number> {
  * (waitProblems); the plan's sites no request reaches are listed there and fail nothing. A site
  * whose work a second boot does (Site.reach "boot") boots the server under test again through
  * --boot-script, which short-transactions.sh writes (bootServer).
- * --phase-limit-s bounds the whole phase: a site in flight or not yet started at that bound ends
- * the phase with a failure naming it, every site already ended keeps its record, and each site's
- * start and end line carries its time.
+ * --phase-limit-s bounds the whole phase, and each attempt at a site has its own bound
+ * (siteBoundS). Before each attempt lock-waits.json names it (in_flight), with the site's attempts
+ * already ended, so a phase ended from outside leaves which site and attempt it was driving; a
+ * bound reached before a site ends the phase there, and one reached during an attempt stops that
+ * attempt's drive (stopDrive) and ends the phase with a failure naming it. Every site already
+ * ended keeps its record, and each site's start and end line carries its time.
  */
 async function runLockWaits(flags: Flags): Promise<number> {
   refuseUnknown(flags, [
@@ -9456,6 +9515,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       waits: [],
       failures: [],
       capture: installed,
+      in_flight: null,
     };
     const phase: Phase = {
       url,
@@ -9504,11 +9564,57 @@ async function runLockWaits(flags: Flags): Promise<number> {
     const runDir = out.includes("/") ? out.slice(0, out.lastIndexOf("/")) : ".";
     const activityLive = new LiveSamplerReader(`${runDir}/samples.ndjson.gz.live.ndjson`);
     const clockLive = new LiveSamplerReader(`${runDir}/clock-samples.ndjson.gz.live.ndjson`);
+    // The site whose drive a bound stopped (stopDrive), whose holder and watch sessions it ended.
+    // Typed by assertion: stopDrive assigns it from a closure, which narrowing does not follow.
+    let stoppedSite = null as string | null;
+    // stopDrive ends the drive a bound left in flight before the phase goes on. The holder and
+    // watch sessions end at once, so each statement of the drive on them fails and it takes, holds
+    // and polls nothing more; their backends end too, one waiting for a lock among them, and the
+    // staging session's statement is cancelled, which keeps that session for the cleanup. The
+    // drive's own finally (driveSite) then opens its gates, lets its paused processes go on, stops
+    // its second boots and servers and runs its site cleanups, each failure in its record, which
+    // stopDrive answers once the drive has ended, or null where the drive itself failed.
+    const stopDrive = async (siteId: string, work: Promise<WaitRecord>) => {
+      stoppedSite = siteId;
+      await Promise.all([holder.close({ timeout: 0 }), watch.close({ timeout: 0 })]);
+      const control = connect(statistics);
+      try {
+        const named = sessions.filter(({ role }) => role !== "contention");
+        const signalled: { role: string; pid: number; ended: boolean }[] = await control`
+          select s.role, a.pid,
+                 case when s.role = 'stage' then pg_cancel_backend(a.pid)
+                      else pg_terminate_backend(a.pid, 5000) end as ended
+          from unnest(${`{${named.map(({ role }) => role).join(",")}}`}::text[],
+                      ${`{${named.map(({ pid }) => pid).join(",")}}`}::int[],
+                      ${`{${named.map(({ backend_start_us }) => backend_start_us).join(",")}}`}::float8[])
+                 s (role, pid, backend_start_us)
+          join pg_stat_activity a on a.pid = s.pid
+           and (extract(epoch from a.backend_start) * 1000000)::float8 = s.backend_start_us`;
+        for (const { role, pid, ended } of signalled) {
+          if (role !== "stage" && !ended)
+            file.failures.push(`the ${role} backend ${pid} did not end within 5 s of the bound`);
+        }
+      } catch (error) {
+        file.failures.push(
+          `the bound could not end the holder and watch backends: ${messageOf(error)}`
+        );
+      } finally {
+        await control.close();
+      }
+      try {
+        return await work;
+      } catch (error) {
+        file.failures.push(
+          `the drive the bound stopped at site ${siteId} failed: ${messageOf(error)}`
+        );
+        return null;
+      }
+    };
     try {
       const phaseStarted = performance.now();
       const phaseLeftMs = () => phaseStarted + phaseLimitS * 1000 - performance.now();
       // A site's own record, or a bound reached while the site ran (its own attempt bound, or
-      // the phase's backstop): the drive is then left behind, and the phase ends naming it.
+      // the phase's backstop): the drive is then stopped, and the phase ends naming it.
       for (const [index, { id }] of plan.sites.entries()) {
         const siteStarted = performance.now();
         const elapsedS = () => Math.round((performance.now() - siteStarted) / 1000);
@@ -9527,15 +9633,39 @@ async function runLockWaits(flags: Flags): Promise<number> {
         console.log(
           `${isoOf(nowMicros())} start ${id} (site ${index + 1} of ${plan.sites.length}; attempt bound ${siteLimitS} s, phase bound ${Math.round(phaseLeftMs() / 1000)} s left)`
         );
-        const withinBounds = async (work: Promise<WaitRecord>) => {
+        const paused: WaitRecord[] = [];
+        // Before each attempt the file names it, with the site's attempts already ended, so a
+        // phase ended from outside (the drive's process-group timeout, a kill) leaves which site
+        // and which attempt it was driving.
+        const attempt = (): InFlight => {
+          const inFlight: InFlight = {
+            site: id,
+            site_number: index + 1,
+            sites: plan.sites.length,
+            attempt: paused.length + 1,
+            started_us: nowMicros(),
+            finished_attempts: [...paused],
+            not_driven_whole: notDriven,
+            stopped: null,
+          };
+          file.in_flight = inFlight;
+          writeLockWaits(out, file);
+          return inFlight;
+        };
+        const withinBounds = async (inFlight: InFlight, work: Promise<WaitRecord>) => {
           const outcome = await withinBound(work, Math.min(siteLimitS * 1000, phaseLeftMs()));
           if (outcome !== "phase bound") return outcome;
-          return {
-            bound:
-              phaseLeftMs() <= 0
-                ? `the lock-wait phase reached its ${phaseLimitS} s bound`
-                : `site ${id} passed its ${siteLimitS} s attempt bound`,
-          };
+          const bound =
+            phaseLeftMs() <= 0
+              ? `the lock-wait phase reached its ${phaseLimitS} s bound`
+              : `site ${id} passed its ${siteLimitS} s attempt bound`;
+          const atS = elapsedS();
+          console.log(`${isoOf(nowMicros())} BOUND during ${id} after ${atS} s: ${bound}`);
+          inFlight.stopped = await stopDrive(id, work);
+          console.log(
+            `${isoOf(nowMicros())} stopped ${id}'s drive ${elapsedS() - atS} s after its bound`
+          );
+          return { bound, atS };
         };
         // A site whose drive past 5 s ends in a refusal is driven again, its holder letting go
         // before the site's own deadline, so the waiting call succeeds (Site.contention).
@@ -9543,7 +9673,8 @@ async function runLockWaits(flags: Flags): Promise<number> {
         // at most 100 ms that joins another sampler's wide gap. Every attempt remains evidence.
         const drive = async (): Promise<WaitRecord> => {
           const record = await driveSite(phase, site, "hold");
-          if (site.contention !== undefined)
+          // A bound that stopped the hold drive leaves the contention drive unstarted.
+          if (site.contention !== undefined && stoppedSite === null)
             record.contention_drive = await driveSite(phase, site, "contention");
           return record;
         };
@@ -9606,50 +9737,43 @@ async function runLockWaits(flags: Flags): Promise<number> {
             return false;
           }
         };
-        const paused: WaitRecord[] = [];
-        const first = await withinBounds(drive());
+        const first = await withinBounds(attempt(), drive());
         if ("bound" in first) {
           file.failures.push(
-            `${first.bound} while site ${id} ran (${elapsedS()} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
+            `${first.bound} while site ${id} ran (${first.atS} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
           );
-          writeFileSync(out, canonical(file));
-          console.log(
-            `${isoOf(nowMicros())} BOUND during ${id} after ${elapsedS()} s: ${first.bound}`
-          );
+          writeLockWaits(out, file);
           break;
         }
         let record = first;
-        let bounded: string | null = null;
+        let bounded: { bound: string; atS: number } | null = null;
         while (paused.length < DRIVE_AGAINS && (await gapped(record))) {
           paused.push(record);
           console.log(
             `${isoOf(nowMicros())} again ${id}: its drive has a proved node pause or a contention coverage gap over 100 ms; earlier evidence is retained`
           );
-          const again = await withinBounds(drive());
+          const again = await withinBounds(attempt(), drive());
           if ("bound" in again) {
-            bounded = again.bound;
+            bounded = again;
             break;
           }
           record = again;
         }
         if (bounded !== null) {
-          // The attempts already finished stay as evidence; the site counts as not driven whole.
-          record.paused_attempts = paused.slice(0, -1);
-          file.waits.push(record);
+          // The attempts already ended stay as evidence (in_flight.finished_attempts); the site
+          // holds no record of a whole drive.
           file.failures.push(
-            `${bounded} while site ${id} ran again (${elapsedS()} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
+            `${bounded.bound} while site ${id} ran again (${bounded.atS} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
           );
-          writeFileSync(out, canonical(file));
-          console.log(
-            `${isoOf(nowMicros())} BOUND during ${id} (again) after ${elapsedS()} s: ${bounded}`
-          );
+          writeLockWaits(out, file);
           break;
         }
         if (paused.length > 0) record.paused_attempts = paused;
         file.waits.push(record);
+        file.in_flight = null;
         // A later site can wait for a natural claim lapse or compaction. Preserve completed-site
         // evidence if the enclosing process is interrupted before the final record is written.
-        writeFileSync(out, canonical(file));
+        writeLockWaits(out, file);
         const problems = waitProblems(record, plan);
         console.log(
           `${isoOf(nowMicros())} ${problems.length === 0 ? "ok  " : "FAIL"} ${id} after ${elapsedS()} s: reached ${record.reached?.how ?? "never"}, held ${Math.round(record.held_ms ?? 0)} ms, ${record.waiters.length} waiting transactions, answered ${record.answer?.status ?? "nothing"}${problems.length === 0 ? "" : `: ${problems.join("; ")}`}`
@@ -9673,7 +9797,8 @@ async function runLockWaits(flags: Flags): Promise<number> {
     file.failures.push(...installed.failures);
     for (const { id, reason } of plan.not_driven) console.log(`not driven ${id}: ${reason}`);
     // The analysis leaves these backends' transactions out of the server's, so they must still be
-    // the backends they were named as.
+    // the backends they were named as. A bound that stopped a drive ended the holder and watch
+    // sessions itself (stopDrive), which is said rather than read.
     const contentionNow = await contention.session();
     const contentionNamed = sessions.find((session) => session.role === "contention");
     if (
@@ -9683,8 +9808,13 @@ async function runLockWaits(flags: Flags): Promise<number> {
     ) {
       file.failures.push("the contention session's backend changed during the phase");
     }
+    if (stoppedSite !== null)
+      file.failures.push(
+        `the bound ended the holder and watch sessions to stop site ${stoppedSite}'s drive, so their backends are not read again`
+      );
     for (const [index, sql] of [holder, watch, stage].entries()) {
       const named = sessions[index];
+      if (stoppedSite !== null && sql !== stage) continue;
       const now = await sessionOf(sql);
       if (
         named !== undefined &&
@@ -9694,7 +9824,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       }
     }
     file.ended_us = nowMicros();
-    writeFileSync(out, canonical(file));
+    writeLockWaits(out, file);
     return file.failures.length === 0 &&
       file.waits.every((record) => waitProblems(record, plan).length === 0) &&
       plan.not_driven.length === 0
@@ -14715,14 +14845,17 @@ function statementPair(
 }
 
 /**
- * The regular embedding-commit statement's snapshot rows, compared with production's same
- * statement. The owed-issue atomic text/hash/vector variant is protected by the second R1
- * pattern and reported among that path's statements, not mixed into this comparison.
+ * The regular embedding-commit statement: its path's first pattern. The owed-issue atomic
+ * text/hash/vector variant is protected by the second R1 pattern and reported among that path's
+ * statements, not mixed into the comparison with production's same statement.
  */
+const EMBEDDING_COMMIT_STATEMENT = PATHS.find((path) => path.id === "embedding-commit")
+  ?.patterns[0];
+
+/** The regular embedding-commit statement's snapshot rows, compared with production's. */
 function embeddingCommitRows(rows: StatementRow[] | null): StatementRow[] | null {
   if (rows === null) return null;
-  const pattern = PATHS.find((path) => path.id === "embedding-commit")?.patterns[0];
-  return rows.filter((row) => pattern?.test(row.query) === true);
+  return rows.filter((row) => EMBEDDING_COMMIT_STATEMENT?.test(row.query) === true);
 }
 
 /**
@@ -15396,6 +15529,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // A cold case's measured window starts with PostgreSQL's new start: every transaction from there
   // on runs on what the stop and the page-cache drop left.
   const measuredStart = coldCase?.postmaster_start_us ?? run.load_start_us;
+  // The failover case judges its margin and its time per block read over one window, from the new
+  // postmaster's start to the judged window's end: its pair ends at the read after the tail
+  // (statements.json), as hnsw_insert_cost.tail does, so embedding commits that drain in the tail
+  // count too. A drive and the restart case keep the measured load's end.
+  const failoverPair = coldCase?.case === "failover";
   const evidenceFailures: string[] = [];
   const failures: string[] = [];
   const notes: string[] = [];
@@ -15493,11 +15631,24 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // A cold case has no lock-wait phase: its moved waits are the drive's.
   const lockWaits =
     coldCase === null ? readLockWaits(dir, run.inputs.lock_waits, evidenceFailures) : null;
+  // lock-waits-bound.json: the drive's process-group timeout, or a KILL, ended the phase from
+  // outside (short-transactions.sh st_lock_wait_phase). Its failure says which; the site attempt
+  // that lock-waits.json named in flight, which the marker copies where there was a record, is
+  // said beside it.
   const phaseBound = parseJSON(readIfPresent(`${dir}/lock-waits-bound.json`) ?? "null");
-  if (coldCase === null && phaseBound !== null)
+  if (coldCase === null && phaseBound !== null) {
+    const failure = member(phaseBound, "failure") ?? "the phase did not finish within its bound";
+    const inFlight = member(phaseBound, "in_flight") as InFlight | null | undefined;
     evidenceFailures.push(
-      `lock-wait phase bound: ${String(member(phaseBound, "failure") ?? "the phase did not finish within its bound")}`
+      `lock-wait phase bound: ${String(failure)}${
+        inFlight === undefined
+          ? ""
+          : inFlight === null
+            ? "; lock-waits.json named no site attempt in flight when it was last written"
+            : `; site ${inFlight.site} (${inFlight.site_number} of ${inFlight.sites}) was in flight at attempt ${inFlight.attempt}, after ${inFlight.finished_attempts.length} attempts of it that ended (kept in lock-waits.json), and ${inFlight.not_driven_whole.length} sites were not driven whole`
+      }`
     );
+  }
   const recipeSessions = lockWaits?.sessions ?? [];
   const waiterPaths = new Map<string, number>();
   for (const record of (lockWaits?.waits ?? []).flatMap(allWaitDrives)) {
@@ -15510,7 +15661,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
 
   // Samples: the window's coverage, every transaction any sample saw, the rows that name none,
   // and every statement seen in the window.
-  const texts = new Map<string, { path: number; snippet: string }>();
+  const texts = new Map<string, { path: number; snippet: string; commit: boolean }>();
   const transactions = new Map<string, Transaction>();
   const unidentified: Unidentified[] = [];
   const statements = new Map<string, Statement>();
@@ -15561,8 +15712,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
   let outageCrossed = false;
   let outageErrors = 0;
   // Observation only: the embedding commit's own active-backend concurrency, not HTTP client
-  // concurrency. Keep the histogram over the same window as its statement-counter pair.
-  const commitPath = PATHS.findIndex((path) => path.id === "embedding-commit");
+  // concurrency. The histogram counts the statement its statement-counter pair reads
+  // (EMBEDDING_COMMIT_STATEMENT), over the same window.
   const commitConcurrency = new Map<number, number>();
   for await (const line of gzipLines(`${dir}/samples.ndjson.gz`)) {
     // A line of the sampler's own file, in the shape runSample writes it.
@@ -15591,7 +15742,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
     if (record.type === "text") {
       const query = record.query ?? "";
-      texts.set(record.key ?? "", { path: classify(query), snippet: query.slice(0, 4000) });
+      texts.set(record.key ?? "", {
+        path: classify(query),
+        snippet: query.slice(0, 4000),
+        commit: EMBEDDING_COMMIT_STATEMENT?.test(query) === true,
+      });
       continue;
     }
     const tUs = record.t_us ?? 0;
@@ -15682,7 +15837,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       const wait = waitType === "" ? "" : `${waitType}:${String(row.get("wait_event") ?? "")}`;
       const migration = row.get("migration_lock") === true;
       const backendType = String(row.get("backend_type") ?? "");
-      if (state === "active" && !migration && text?.path === commitPath) activeCommits++;
+      if (state === "active" && !migration && text?.commit === true) activeCommits++;
       if (inWindow && typeof queryStart === "number" && text !== undefined && !migration) {
         const statementKey = textKey;
         let statement = statements.get(statementKey);
@@ -15792,10 +15947,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       tx.lastCpu = cpu ?? tx.lastCpu;
       seen.add(tx);
     }
-    if (
-      tUs >= measuredStart &&
-      tUs <= (coldCase?.case === "failover" ? windowEnd : run.load_end_us)
-    )
+    if (tUs >= measuredStart && tUs <= (failoverPair ? windowEnd : run.load_end_us))
       commitConcurrency.set(activeCommits, (commitConcurrency.get(activeCommits) ?? 0) + 1);
     const across: HiddenTransaction[] = [];
     for (const tx of present) {
@@ -16903,7 +17055,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // window from a valid pair of reads, beside production's from its own pair.
   const pressureBytes =
     (coldStart?.index_statio ?? []).find((row) => row.index === PRESSURE_INDEX)?.bytes ?? null;
-  const postgresContainer = postgresContainerReport(dir, pressureBytes);
+  const postgresContainer = postgresContainerReport(dir, pressureBytes, settings?.debug_io_direct);
   const buffersBytes = coldStart?.shared_buffers_bytes ?? null;
   if (pressureBytes === null || buffersBytes === null || !(buffersBytes > 0)) {
     evidenceFailures.push(
@@ -16932,11 +17084,6 @@ async function runAnalyze(flags: Flags): Promise<number> {
       `the measured window gives no share of ${PRESSURE_INDEX}'s block accesses read from outside the buffer cache: ${share.problems.join("; ")}`
     );
   }
-  // The failover case judges its margin and its time per block read over one window, from the new
-  // postmaster's start to the judged window's end: its pair ends at the read after the tail
-  // (statements.json), as hnsw_insert_cost.tail does, so embedding commits that drain in the tail
-  // count too. A drive and the restart case keep the measured load's end.
-  const failoverPair = coldCase?.case === "failover";
   const windowPair = statementPair(
     embeddingCommitReads(measuredStartRows),
     embeddingCommitReads(failoverPair ? wholeWindowRows : measuredEnd),
@@ -17789,19 +17936,17 @@ async function runAnalyze(flags: Flags): Promise<number> {
             `the compared base run (${compared.dir}) read ${typeof baseShare === "number" ? baseShare.toFixed(3) : "no share"} of ${PRESSURE_INDEX}'s block accesses from outside the buffer cache, not at least ${PRESSURE_READ_SHARE_FLOOR}, so it is no base run under production's cache pressure`
           );
         }
-        const basePair = member(
-          member(member(compared.pressure, "time_per_block_read"), "measured_window"),
-          "valid"
+        const baseWindow = member(
+          member(compared.pressure, "time_per_block_read"),
+          "measured_window"
         );
+        const basePair = member(baseWindow, "valid");
         if (basePair !== true) {
           failures.push(
             `the compared base run (${compared.dir}) has no valid pair of reads of the embedding commit, so its time per block read stands beside nothing`
           );
         }
-        const baseMs = member(
-          member(member(compared.pressure, "time_per_block_read"), "measured_window"),
-          "ms_per_block_read"
-        );
+        const baseMs = member(baseWindow, "ms_per_block_read");
         if (
           basePair === true &&
           productionMs !== null &&
@@ -17866,20 +18011,17 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // a pass nor a failure until it runs again on storage no slower than production's.
   // Plan v27: local/same-container runs and direct-I/O diagnoses never count. Keep their
   // observations, but refuse a counted verdict without the two-container provenance.
-  if (settings?.debug_io_direct !== "")
-    postgresContainer.problems.push(
-      "debug_io_direct is set or unrecorded: direct I/O diagnoses count for no check"
-    );
-  postgresContainer.counted = postgresContainer.problems.length === 0;
   (expect === "none" ? notes : failures).push(
     ...postgresContainer.problems.map((problem) => `PostgreSQL storage evidence: ${problem}`)
   );
   if (expect !== "none" && expect !== "head") {
-    if (productionPair === null || !productionPair.valid)
-      failures.push(
-        "no valid production I/O pair: a counted window must use storage no faster than production's"
-      );
-    else if (storage === "faster")
+    if (productionPair === null || !productionPair.valid) {
+      // A control has named its missing or invalid production pair above.
+      if (expect !== "control")
+        failures.push(
+          "no valid production I/O pair: a counted window must use storage no faster than production's"
+        );
+    } else if (storage === "faster")
       failures.push(
         `the drive's storage is faster per block read than production's (${driveMs} ms against ${productionMs} ms), so its reproduction does not count`
       );
