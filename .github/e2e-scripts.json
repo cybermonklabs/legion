@@ -387,6 +387,18 @@
       "jj": true
     },
     {
+      "script": "infra-8409-audit.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["tmux"],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "",
+      "timeout_minutes": 45,
+      "why_hosted": "Scratch audit with PostgreSQL and one planted no-write control per daemon package.",
+      "dispatch_only": true,
+      "jj": true
+    },
+    {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["tmux"],
