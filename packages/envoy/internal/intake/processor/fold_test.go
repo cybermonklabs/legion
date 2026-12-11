@@ -9,13 +9,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/held"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
@@ -204,4 +208,95 @@ func TestTheProcessorFindsOwedRevisionsAfterARestart(t *testing.T) {
 	awaitSettlements(t, rig, h, 1)
 	awaitRecordSettled(t, rig, h)
 	requireRevisions(t, rig, h, 1)
+}
+
+// A held delivery may map to CI after a restart. Both recorder methods must use the
+// hosted fold, just as a new delivery from the durable does, with Config.CI unset.
+func TestAHeldDeliveryAfterRestartRecordsIntoTheHostedFold(t *testing.T) {
+	t.Parallel()
+	for _, event := range []string{"check_run", "check_suite"} {
+		t.Run(event, func(t *testing.T) {
+			t.Parallel()
+			rig := stateRig(t)
+			base := time.Now().UTC()
+			clk := clocktest.New(base)
+			body := intaketest.GitHubFixture(t, ciFixture)
+			if event == "check_suite" {
+				body = actionsSuite(t)
+			}
+			normal := githubDelivery{event: event, id: "a1d2c3e4-0000-4000-8000-000000000601", body: body}
+			var payload map[string]any
+			require.NoError(t, json.Unmarshal(body, &payload))
+			payload[event].(map[string]any)["head_sha"] = strings.Repeat("a", 40)
+			replayedBody, err := json.Marshal(payload)
+			require.NoError(t, err)
+			replayed := githubDelivery{event: event, id: "a1d2c3e4-0000-4000-8000-000000000602", body: replayedBody}
+			h := ciHead(t, replayed)
+			observations := contracts.GithubCIObservations(event, payload, "")
+			require.Len(t, observations, 1)
+			want := observations[0]
+
+			first := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "before-restart", Fold: true, Clock: clk})
+			testwait.Receive(t, "the first processor's hosted fold", first.Started())
+			kv, err := bus.OpenKeyValue(testwait.Context(t), rig.Conn, rig.JS, bus.IntakeHeldBucket)
+			require.NoError(t, err)
+			store, err := held.Open(kv, clk)
+			require.NoError(t, err)
+			written, err := store.Hold(testwait.Context(t), delivery.Delivery{
+				Route: delivery.GitHub, SenderID: replayed.id, Event: event, Body: replayed.body, Received: base,
+			}, "publish_denied")
+			require.NoError(t, err)
+			require.True(t, written)
+			require.Len(t, rig.HeldKeys(t), 1)
+			first.Kill(t)
+			require.Zero(t, recordRevision(t, rig, h), "the held delivery ran before the restart")
+
+			restarted := rig.StartProcessor(t, proctest.ProcessorSetup{
+				Holder: "after-restart", Fold: true, Clock: clocktest.New(base.Add(2 * held.LeaseTerm)),
+			})
+			testwait.Receive(t, "the restarted processor's hosted fold", restarted.Started())
+			testwait.Until(t, "the persisted held delivery to finish processing", func() (int64, bool) {
+				n := intaketest.Count(restarted.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Processed})
+				return n, n == 1
+			})
+			require.Empty(t, rig.HeldKeys(t), "the successfully recorded held delivery remains held")
+			got, revision := record(t, rig, h)
+			require.NotNil(t, got, "the hosted fold wrote no CI record")
+			require.Positive(t, revision)
+			require.Equal(t, h.owner, got.Owner)
+			require.Equal(t, h.repo, got.Repo)
+			require.Equal(t, h.number, got.Number)
+			require.Equal(t, h.sha, got.SHA)
+			require.True(t, got.Webhook)
+			require.Equal(t, base.Add(2*held.LeaseTerm).UnixMilli(), got.WebhookAt)
+			require.Equal(t, 1, got.Schema)
+			if event == "check_run" {
+				require.Len(t, got.Checks, 1)
+				require.Empty(t, got.Suites)
+				check, ok := got.Checks[want.CheckName]
+				require.True(t, ok)
+				require.Equal(t, want.CheckName, check.Name)
+				require.Equal(t, want.CheckRunID, uint64(check.CheckRunID))
+				require.Equal(t, want.URL, check.URL)
+				require.Equal(t, want.Status, check.Status)
+				require.Equal(t, want.Conclusion, check.Conclusion)
+				require.Equal(t, want.ObservedAt, check.ObservedAt)
+				require.Equal(t, want.AppID, check.AppID)
+			} else {
+				require.Empty(t, got.Checks)
+				require.Equal(t, map[string]cistore.Suite{want.SuiteID: {
+					ID: want.SuiteID, AppID: want.AppID, Status: want.Status, Conclusion: want.Conclusion,
+					ObservedAt: want.ObservedAt, NoPullRequest: want.SuiteListsNoPullRequest,
+				}}, got.Suites)
+			}
+
+			requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), normal), "a normal durable CI delivery")
+			awaitAcknowledged(t, rig)
+			durable, _ := record(t, rig, ciHead(t, normal))
+			require.NotNil(t, durable)
+			require.Equal(t, durable.Checks, got.Checks, "held replay and durable processing used different check recording")
+			require.Equal(t, durable.Suites, got.Suites, "held replay and durable processing used different suite recording")
+			require.Empty(t, rig.CI.Runs(), "hosted processing used the rig's injected recorder")
+		})
+	}
 }

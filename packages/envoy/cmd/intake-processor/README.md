@@ -7,6 +7,7 @@ It maps each delivery with the listener's own mappers and publishes each envelop
 It records each CI observation into the CI fold it hosts on `envoy_ci_state`, whose summary loop publishes the settlements.
 It publishes each GitHub delivery's CI-lane observation, or keeps a pending copy of it.
 It holds a delivery whose envelope NATS refuses for good in `envoy_intake_held`, and reclaims the bodies no delivery names.
+If a held delivery maps to CI when retried, including after a restart, it records into the same hosted fold as a new delivery before its held record is deleted.
 Once Dispatch hands its three CI loops over, it runs the CI reconcile, the answers to the CI store's verify and read requests, and the sweep of its App's webhook.
 `--help` prints its settings without connecting to NATS.
 
@@ -470,9 +471,12 @@ Held-record listing and stored-delivery processing remain available during that 
 
 The program registers its signal context before boot.
 The first SIGINT or SIGTERM degrades readiness at once.
-The processor then stops pulling from its three durables, processes each delivery and pending copy in hand to its acknowledgement, stops its summary loop and the fold's watch, gives up its leases, and drains NATS.
+The stop closes the admin listener, drains the processor, then shuts down the metrics HTTP server, in that order.
+It attempts every stage even if an earlier one fails, within the same thirty-second bound, and returns all cleanup failures.
+During the processor drain, it stops pulling from its three durables, processes each delivery and pending copy in hand to its acknowledgement, stops its summary loop and the fold's watch, gives up its leases, and drains NATS.
 A delivery it has not acknowledged by the limit comes back after its durable's thirty-second wait.
 The whole drain is bounded by thirty seconds (`processor.DrainLimit`) through `serviceboot.Run`.
 A successful drain exits zero; a deadline or drain error exits nonzero without another wait.
+It logs `intake processor stopped` only when all cleanup stages succeed.
 A second signal during boot or drain restores the operating system's immediate termination behavior.
 Give the deployment at least thirty-five seconds of termination grace.

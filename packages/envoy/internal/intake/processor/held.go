@@ -49,6 +49,8 @@ func (p *Processor) HeldRecords(ctx context.Context) ([]held.Record, error) {
 // re-holds or acknowledges a durable. The timer owns its record's conditional
 // update/delete and purges its body only after the record no longer names it.
 func (p *Processor) publishHeld(ctx context.Context, d delivery.Delivery) error {
+	p.ciMu.RLock()
+	defer p.ciMu.RUnlock()
 	if d.Object != "" {
 		body, err := p.bodies.Objects().GetBytes(d.Object, nats.Context(ctx))
 		if errors.Is(err, nats.ErrObjectNotFound) {
@@ -69,7 +71,7 @@ func (p *Processor) publishHeld(ctx context.Context, d delivery.Delivery) error 
 	if err := json.Unmarshal(d.Body, &payload); err != nil {
 		return err
 	}
-	h := handling{p: p, route: d.Route, ci: p.config.CI}
+	h := handling{p: p, route: d.Route, ci: p.ci}
 	var refusal, err error
 	if d.Route == delivery.Slack {
 		refusal, err = h.slack(ctx, d, payload)

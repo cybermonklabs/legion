@@ -207,6 +207,11 @@ type Processor struct {
 	// lane is the CI lane: its publish, its pending copies and the pending durable's probe.
 	lane *pending.Lane
 
+	// ci is the recorder shared by durable handling and held replay. Run binds the hosted
+	// fold before starting either path; ciMu keeps it alive through an in-flight held replay.
+	ciMu sync.RWMutex
+	ci   CIRecorder
+
 	processed, lateCopies, unlistedHooks, storeFull *metrics.Counter
 	legacyHeld                                      *metrics.Gauge
 	// github counts the GitHub calls and the grants, recorder records each GitHub call, live reads
@@ -336,6 +341,7 @@ func New(config Config) (*Processor, error) {
 		buckets:       b,
 		bodies:        store,
 		pendingBodies: pendingStore,
+		ci:            config.CI,
 		processed:     config.Metrics.NewCounter(ProcessedMetric, "Deliveries the intake processor acknowledged, by route and outcome."),
 		lateCopies:    config.Metrics.NewCounter(LateCopiesMetric, "Copies the intake processor took more than 72 hours after they were stored, by hook."),
 		unlistedHooks: config.Metrics.NewCounter(UnlistedHookMetric, "Stored deliveries whose hook is not on the intake processor's hook list, by hook."),
@@ -397,6 +403,14 @@ func (p *Processor) Run(ctx context.Context) error {
 	if p.config.CI != nil {
 		ci = p.config.CI
 	}
+	p.ciMu.Lock()
+	p.ci = ci
+	p.ciMu.Unlock()
+	defer func() {
+		p.ciMu.Lock()
+		defer p.ciMu.Unlock()
+		p.ci = p.config.CI
+	}()
 	// pulling ends at Drain or at ctx's end: the pulls of the three durables, the held records'
 	// timer, which gives up its lease as it returns, and the reclaim. ctx alone ends the handling
 	// of a delivery or a pending copy in hand, and settling ends once that handling has.

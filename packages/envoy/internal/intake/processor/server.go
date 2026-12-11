@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -150,27 +151,31 @@ func (s *Server) HealthHandler() http.Handler {
 }
 
 // Stop is the processor's stop order from the first signal: it answers degraded, with its
-// required gate accepting failing, before anything else, runs the processor's drain (Ready), and
-// then closes the metrics port. serviceboot.Run bounds it with DrainLimit, even where the drain
-// ignores ctx.
+// required gate accepting failing, before anything else, closes the admin port, runs the
+// processor's drain (Ready), and then closes the metrics port, attempting every stage even if
+// an earlier one fails. serviceboot.Run bounds it with DrainLimit, even where the drain ignores ctx.
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	s.stopping = true
 	s.health = listenerwire.Health{Status: listenerwire.HealthDegraded, Error: stoppingGate}
 	drain := s.drain
 	s.mu.Unlock()
+	var stopped error
 	if s.admin != nil {
 		if err := s.admin.Stop(ctx); err != nil {
-			return err
+			stopped = errors.Join(stopped, fmt.Errorf("stop intake admin HTTP: %w", err))
 		}
 	}
 	if drain != nil {
 		if err := drain(ctx); err != nil {
-			return err
+			stopped = errors.Join(stopped, fmt.Errorf("drain intake processor: %w", err))
 		}
 	}
 	if err := s.http.Shutdown(ctx); err != nil {
-		return err
+		stopped = errors.Join(stopped, fmt.Errorf("stop intake metrics HTTP: %w", err))
+	}
+	if stopped != nil {
+		return stopped
 	}
 	s.logger.Info(StoppedLine)
 	return nil
