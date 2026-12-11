@@ -30,8 +30,8 @@ func TestAnActorsProvenMarkRoundTripsAndIsWrittenOnlyWhenTrue(t *testing.T) {
 		},
 		{
 			"a person whose agent's session its credential proved",
-			Actor{Kind: "user", ID: owner, Proven: true, Act: &ActorAct{Session: "ses_1", SessionProven: true, Scopes: []string{ScopePerson}}},
-			`{"kind":"user","id":"alice@example.com","act":{"session":"ses_1","session_proven":true,"scopes":["person"]},"proven":true}`,
+			Actor{Kind: "user", ID: owner, Proven: true, Act: &ActorAct{Session: "ses_1", SessionProven: true, Scopes: []string{ScopeMessages}}},
+			`{"kind":"user","id":"alice@example.com","act":{"session":"ses_1","session_proven":true,"scopes":["messages"]},"proven":true}`,
 		},
 		{
 			"a person whose agent named its own session",
