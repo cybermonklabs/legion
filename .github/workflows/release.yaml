@@ -1247,7 +1247,8 @@ jobs:
       attest_digest: ${{ needs.worker_image.outputs.digest }}
       # why: .github/ci-notes/release.md#why-the-attest-call-is-handed-the-image-repository
       image: ${{ needs.worker_image.outputs.image }}
-      skip_attest: ${{ github.ref == 'refs/heads/main' && needs.publish.outputs.pair_ok != 'true' }}
+      # why: .github/ci-notes/release.md#why-the-image-attestation-is-a-second-call-of-worker-imageyaml
+      skip_attest: ${{ (github.ref == 'refs/heads/main' && needs.publish.outputs.pair_ok != 'true') || needs.worker_image.outputs.kept == 'true' }}
 
   # why: .github/ci-notes/release.md#what-names-the-worker-image-on-the-legion-release
   worker_image_release:
@@ -1255,7 +1256,7 @@ jobs:
     if: >-
       always() &&
       needs.worker_image.result == 'success' &&
-      needs.worker_image_attest.result == 'success' &&
+      (needs.worker_image_attest.result == 'success' || (needs.worker_image_attest.result == 'skipped' && needs.worker_image.outputs.kept == 'true')) &&
       (needs.publish.result == 'success' || needs.publish.result == 'failure') &&
       needs.publish.outputs.tag != ''
     runs-on: ubuntu-24.04
@@ -1301,7 +1302,7 @@ jobs:
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
           if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image pushed"
+            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image gave"
             exit 1
           fi
           echo "$IMAGE:$VERSION names $DIGEST"
