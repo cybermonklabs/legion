@@ -1307,7 +1307,8 @@ function withoutDateCwdReminder(message: unknown): unknown {
  * as a case that runs across midnight UTC does.
  */
 export function ownMessages(body: Record<string, unknown>): unknown[] {
-  const messages: unknown[] = Array.isArray(body.messages) ? body.messages : [];
+  const { messages: listed } = body;
+  const messages: unknown[] = Array.isArray(listed) ? listed : [];
   return messages.map(withoutDateCwdReminder).filter((message) => message !== undefined);
 }
 
@@ -1337,7 +1338,8 @@ export interface ToolResult {
 
 /** The `tool_result` blocks of a Messages request's user messages, in conversation order. */
 export function toolResultsIn(request: Request): ToolResult[] {
-  const messages: unknown[] = Array.isArray(request.body.messages) ? request.body.messages : [];
+  const { messages: listed } = request.body;
+  const messages: unknown[] = Array.isArray(listed) ? listed : [];
   return messages.flatMap((message) => {
     if (typeof message !== "object" || message === null) return [];
     if (!("role" in message) || message.role !== "user") return [];
@@ -1383,14 +1385,15 @@ export function call(name: string, input: Record<string, unknown>): Block {
 /** Whether a Messages request is one of a compaction's summary calls, which the host sends under
  *  their own system prompt: a host that rewords that prompt is fixed here. */
 export function isSummarization(request: Request): boolean {
-  return JSON.stringify(request.body.system ?? null).includes(
+  const { system } = request.body;
+  return JSON.stringify(system ?? null).includes(
     "Summarize user–AI coding-assistant conversations"
   );
 }
 
 /** The text of a Messages request's system prompt: its string, or its text blocks joined. */
 export function systemText(request: Request): string {
-  const system = request.body.system;
+  const { system } = request.body;
   if (typeof system === "string") return system;
   if (!Array.isArray(system)) return "";
   return system
@@ -1459,9 +1462,8 @@ export interface OmpNatsGuard {
  * switch is `GITHUB_ACTIONS === "true"`, not `CI`, which agent harnesses on the devbox export.
  */
 export function ompNatsGuard(): OmpNatsGuard {
-  const binary = process.env.LEGION_TEST_OMP;
-  const nats = process.env.LEGION_TEST_NATS_URL;
-  const onActions = process.env.GITHUB_ACTIONS === "true";
+  const { LEGION_TEST_OMP: binary, LEGION_TEST_NATS_URL: nats, GITHUB_ACTIONS } = process.env;
+  const onActions = GITHUB_ACTIONS === "true";
   return {
     skip: (binary === undefined || nats === undefined) && !onActions,
     onActions,
@@ -1658,11 +1660,12 @@ export function transcriptRecordsIn(
   customType: string
 ): TranscriptRecord[] {
   return customEntriesIn(entries, customType).map((entry) => {
-    const at = Date.parse(String(entry.timestamp));
+    const { timestamp, data } = entry;
+    const at = Date.parse(String(timestamp));
     if (!Number.isFinite(at)) {
       throw new Error(`a ${customType} entry carries no timestamp: ${JSON.stringify(entry)}`);
     }
-    return { at, data: entry.data };
+    return { at, data };
   });
 }
 
@@ -1834,7 +1837,8 @@ export async function runLegionPane(
       if (!url.pathname.startsWith("/v1/")) {
         return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
       }
-      const sessionID = typeof body.session_id === "string" ? body.session_id : "";
+      const { session_id: named } = body;
+      const sessionID = typeof named === "string" ? named : "";
       return Response.json({
         session_id: sessionID,
         machine_id: `${name}-machine`,
@@ -1858,9 +1862,12 @@ export async function runLegionPane(
     turns: turnRequests,
     selfChecks: selfCheckRequests,
   };
-  await writeStandinProfile(home, base, [...(options.config ?? []), ...storage.config], {
-    providers: options.providers,
-  });
+  await writeStandinProfile(
+    home,
+    base,
+    [...(options.config ?? []), ...storage.config],
+    options.providers === undefined ? {} : { providers: options.providers }
+  );
 
   /**
    * One life of the pane: omp started with `args` on its command line, given each prompt of
@@ -2033,7 +2040,7 @@ export async function runLegionPane(
     },
     transcript,
     transcriptEntries: async (customType) =>
-      customEntriesIn(await transcript(), customType).map((entry) => entry.data),
+      customEntriesIn(await transcript(), customType).map(({ data }) => data),
     transcriptRecords: async (customType) => transcriptRecordsIn(await transcript(), customType),
     resume: async (more, prompt, life) => {
       scripted.push(...more);

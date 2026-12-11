@@ -496,9 +496,9 @@ with no sentence. The session file records each answers message a request sends,
 text, structured items, the kind/id identities actually printed and the message it followed.
 Every later request of the session, in the same process or in one that resumed the session,
 carries each of them again right after that
-message, with the same bytes unless Stop withdrew an item it contains. Stop filters message
-items by Dispatch id, not by matching words in the rendered prompt. A request otherwise changes
-no byte that an earlier request sent, with three exceptions: a request made while a compaction
+message, with the same bytes unless Stop withdrew an item it contains or the targeted-message
+take rule below removes one. Both rules match Dispatch ids, not words in the rendered prompt.
+A request otherwise changes no byte that an earlier request sent, with three exceptions: a request made while a compaction
 runs (below), an inherited Stop read that becomes unavailable (below), and a message the session
 file did not record, because the host moved to another session while the read waited or the write
 failed. The session's next request does not carry such an unrecorded message again, and adds the
@@ -525,6 +525,34 @@ An affected legacy list without structured items uses the current fresh or cache
 An explicit omission at a cut is no such source.
 If neither source exists, the request omits only that unsafe list and still carries the current list, the omission notice or the failure line.
 The plugin logs this exceptional legacy path once per session and never refuses the model request for it.
+
+A person's targeted Dispatch message is in a request's lists only once the session's file proves the session took it.
+Dispatch marks such a message `targeted` in the list: a direct message, a Send, an Aside, a BTW, a person's command, a message on an issue aimed at the session or at a role it holds, and a broadcast delivered to it.
+The rule goes by the message's Dispatch id, never by its words, and reads only the owning session's file-scoped take reducer.
+The reducer keeps the newest take rows fitting 256 rows and 16 KiB of JSON, with dropped-key filters for older Dispatch ids and untagged turn keys.
+A query that might need an evicted take loads that session's full history before deciding; it never treats an evicted proof as no take.
+Outside mixed-version recovery below, it adds no network call.
+After a history load, the request reads its branch, Stop state and takes again before filtering and recording, without an await between those reads and the decision.
+The path-scoped answers reducer also keeps target identities and final-command proofs from unanchored historical lists, up to 256 identities and 16 KiB, or an overflow fence.
+These facts survive partial resume without retaining rendered text or scanning the whole file on each request.
+The proof is a message the host wrote: a typed turn whose tag names the message, or a card whose details name it.
+A local shell-report card can be written while its final reply POST is pending, so its details identify new input but prove no take.
+The plugin writes a take entry (`envoy-dispatch-message-taken`) for a `pi.sendUserMessage` turn, a BTW whose answer Dispatch took, a command whose final reply Dispatch took without an outcome, and a `/` command the host ran that printed nothing, which posts no reply: the host's answer that it handled the command is the command's end.
+The entry holds the session's id and the Dispatch message's id; a text turn's entry also holds its message key so new input is recognized after resume.
+A command whose outcome reads `ran`, `refused` or `not_sent` is taken whatever the file holds; `not_known` is also what a command still running reads, so it needs the entry.
+A handled attempt, a claim or a frame received proves nothing: a message the host still holds, one whose frame has not reached the plugin, as at a start or a resume, and one an older release took on a path that left no proof, are all left out until the session takes them or they leave the 72 hours.
+A request also leaves out every targeted message it carries as its new input, after its last reply, so the first request after the session's reply to it adds a list that holds it.
+A `task` subagent reads its parent's take reducer through the parent's history manager, and carries none of its parent's conversation.
+Each list rendered again for this keeps its header, its window and its cut: the items it still prints keep their bytes, and its left-out line counts the same items, so no item the character cap left out takes a removed item's place.
+An answers message sent before that prints such a message, as an older release could send, is rebuilt the same way, by the target the current read names where its own items name none; an affected legacy list without structured items follows the legacy path above.
+An item Dispatch marks no target for, every item of an older Dispatch among them, stays as read.
+When the session's file cannot be read, targeted messages need a posted final command outcome; every other item stays and the log says why once.
+With differently released extension copies loaded together, this copy recovers a trailing legacy list from the same session and Dispatch URL's raw memory or disk cache only if its complete re-render matches.
+A matching cache without targeted metadata keeps the legacy bytes.
+If no cache matches, this copy uses its ordinary ordered read under the read's deadline, then applies the take rule.
+That mixed-version recovery is the only extra network-read path; the log says whether cache recovery or the ordered read ran.
+Already interleaved host lists are identified at their recorded anchors and rebuilt once from their structured records; ordinary quoted lists remain conversation.
+Take-aware extension copies share a separate decision marker and publish safe decisions to older copies too, so neither handler order can restore an unfiltered list.
 
 A request adds an answers message after its last message when its read gives a list or the
 failure line and the request holds no answers message. Otherwise it adds one only when the read

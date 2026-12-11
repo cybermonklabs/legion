@@ -152,12 +152,14 @@ import {
 } from "@legion/envoy-client/relay-registration";
 import {
   readSessionAnswers,
+  recoverSessionAnswersSnapshot,
   sessionAnswersFailureLine,
 } from "@legion/envoy-client/session-answers";
 import {
   type SessionConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
+  sessionDispatchUrl,
   sessionSettings,
 } from "@legion/envoy-client/session-settings";
 import { postSlackReply } from "@legion/envoy-client/slack-post";
@@ -247,7 +249,7 @@ import {
   RoleNotHeldError,
 } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
-import { historyFence, readHistory } from "@legion/pi-shared/session-history";
+import { historyFence, isHistoryNotLoaded, readHistory } from "@legion/pi-shared/session-history";
 import { declareSessionReducers, readReducer } from "@legion/pi-shared/session-reducers";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
 import {
@@ -294,9 +296,11 @@ import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
 import {
   ANSWERS_SENT_ENTRY,
+  answersTakesReducer,
   type AnswersWithdrawals,
   type CarriedAnswers,
   carriedAnswers,
+  LEGACY_OMISSIONS,
   withSessionAnswers,
 } from "../src/session-answers-context";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
@@ -340,6 +344,12 @@ import {
   shellCommandShutdownReport,
   shellCommandWithheldReport,
 } from "../src/typed-shell";
+import {
+  MESSAGE_TAKEN_ENTRY,
+  messageTaken,
+  NO_TAKES,
+  type SessionTakes,
+} from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { shouldSuppressControllerWatchedWorkflowSuccess } from "../src/watched-workflow-filter";
 import { type AskGateRegistration, registerAskGate } from "./askgate/askgate";
@@ -358,7 +368,10 @@ import {
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
 
-const SESSION_REDUCERS = envoySessionReducers(historyFence);
+const SESSION_REDUCERS = {
+  ...envoySessionReducers(historyFence),
+  takes: answersTakesReducer(historyFence),
+};
 
 // The host's built-in slash commands, each marked when only its terminal runs it, which our fork
 // exports beside `sendUserInput`. Loaded once and never awaited, through
@@ -966,7 +979,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Register synchronously before any hook can run or a resume snapshot can be admitted.
   declareSessionReducers(
     pi,
-    [...ENVOY_UNCARRIED, ADVISOR_GATE_ENTRY_TYPE, ADVISOR_GATE_RECORD_ENTRY_TYPE],
+    [
+      ...ENVOY_UNCARRIED,
+      MESSAGE_TAKEN_ENTRY,
+      ADVISOR_GATE_ENTRY_TYPE,
+      ADVISOR_GATE_RECORD_ENTRY_TYPE,
+    ],
     [...Object.values(SESSION_REDUCERS), EXPERIMENT_ARM]
   );
   // Whether this session's stop has begun (`shutDownSession`), the one stop reading every gate
@@ -1939,6 +1957,36 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
   };
 
+  // Records in the session's file that it took the person's targeted Dispatch message
+  // `messageId` (`MESSAGE_TAKEN_ENTRY`) where no message of its conversation names that message:
+  // a `pi.sendUserMessage` turn (`message`, whose key the record keeps, so a request that carries
+  // the turn as new input is known as one after a resume too), a BTW whose answer Dispatch took,
+  // a command whose final reply Dispatch took naming no outcome, or a `/` command the host ran that
+  // printed nothing, which posts no reply. A card's `details` and a typed turn's tag name their
+  // message themselves, and are the record of their take. The list of what people wrote holds a
+  // targeted message only once the session's file proves its take (`withSessionAnswers`). The entry
+  // goes only to the transcript of `session`, the session the message was delivered to, while the
+  // host and this instance are both on it (`transcriptSessionID`): a take that lands while the host
+  // is on another session is not recorded, and the log says so; that session's list then leaves the
+  // message out.
+  const recordTake = (session: string, messageId: string, message?: unknown): void => {
+    if (transcriptSessionID() !== session) {
+      logger.warn(
+        "envoy: a person's Dispatch message this session took was not recorded: the host is on another session",
+        { addressed: session, messageID: messageId, open: hostSessionID() }
+      );
+      return;
+    }
+    try {
+      pi.appendEntry(MESSAGE_TAKEN_ENTRY, messageTaken(session, messageId, message));
+    } catch (error) {
+      logger.warn(
+        "envoy: a person's Dispatch message this session took could not be recorded in the session file",
+        { error: messageFor(error), messageID: messageId }
+      );
+    }
+  };
+
   const unwritten = new UnwrittenFrames({
     sessionID: () => sessionID,
     // Whether the host is on `card`, the conversation a card handed now reaches: a card for any
@@ -2469,7 +2517,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               typedPictures.withdraw(turn.messageId);
               void unwritten.turnHandled(turn.messageId);
             }
-            return typedInputAnswer(turn, result);
+            const answer = typedInputAnswer(turn, result);
+            // A `/` command the host ran that printed nothing has no reply to post, and reads
+            // `not known` in the list, as a command not answered yet does: the host's answer that
+            // it handled the command is the command's end, so the session records the take now.
+            if (
+              answer === undefined &&
+              result.handled === "command" &&
+              slashCommandFrom(turn.body) !== undefined
+            ) {
+              recordTake(replySessionID, turn.messageId);
+            }
+            return answer;
           },
           (error: unknown) => {
             if (input?.cancellation.signal.aborted) return undefined;
@@ -2486,6 +2545,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           refreshAgentStreamSettings(hostSessionID());
           if (reply === undefined) return;
           await postTypedInputReply(delivery, replySessionID, reply);
+          // A command's final reply that names no outcome reads `not known` in the list, as a
+          // command not answered yet does, so the session records the take once Dispatch has the
+          // reply. One that names an outcome is the list's own proof.
+          if (slashCommandFrom(turn.body) !== undefined && reply.command_outcome === undefined) {
+            recordTake(replySessionID, turn.messageId);
+          }
         })
         .catch((error: unknown) => {
           logger.warn("envoy: the reply to a person's typed input did not reach Dispatch", {
@@ -3304,7 +3369,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           finishCommand(
             answerCommand(
               command,
-              () => postDispatchReply(direct, result, session),
+              async () => {
+                await postDispatchReply(direct, result, session);
+                // A final reply that names no outcome, as for a shell whose result is unknown,
+                // reads `not known` in the list, as a command not answered yet does, so the
+                // session records the take once Dispatch has the reply.
+                if (result.command_outcome === undefined) recordTake(session, direct.id);
+              },
               command.state === "refuse" || command.state === "shell-too-late"
             )
           );
@@ -3407,6 +3478,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             try {
               const reply = await answer({ prompt: delivery.body });
               await postDispatchReply(delivery, { body: reply.replyText }, session);
+              // The side turn's answer enters no conversation, so once Dispatch has it the
+              // session records the take of the person's message.
+              if (delivery.resource === "message") recordTake(session, delivery.id);
               await taken();
             } catch (error) {
               if (writeStillRunning(error)) {
@@ -5199,6 +5273,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (!shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
     recordAgentStreamMessage(message, false, host);
+    // Unlike a typed turn or card, a sendUserMessage turn names no Dispatch message. Match it
+    // at the actual write, independently of the delivery claim, which may already have settled
+    // or have no identity. Earlier stream events only memoize this match; they prove no take.
+    const dispatchMessage = matchInjectedUserTurn(host, message);
+    if (dispatchMessage !== undefined && messageTag(message) === undefined) {
+      recordTake(host, dispatchMessage, message);
+    }
     // Every message of a turn moves the context window's filling, and this is where the host has
     // finished one.
     refreshAgentStreamContext(host);
@@ -7316,6 +7397,62 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
+  // Read the owning session's file-scoped take reducer, not getEntries on each request.
+  // A dropped identity lifts that manager's history fence; unreadable files prove no take.
+  const takesUnread = new Set<string>();
+  const answersTakes = (
+    session: string,
+    own: SessionContext["sessionManager"],
+    ownID: string,
+    ids: readonly string[],
+    messages: readonly unknown[]
+  ): SessionTakes | Promise<SessionTakes> => {
+    if (session === "") return NO_TAKES;
+    const failed = (error: unknown): SessionTakes => {
+      if (isHistoryNotLoaded(error)) throw error;
+      if (!takesUnread.has(session)) {
+        takesUnread.add(session);
+        logger.warn(
+          `envoy: the people's Dispatch messages session ${session} took could not be read (${messageFor(error)}); targeted messages need a posted final command outcome, and every other item stays`
+        );
+      }
+      return NO_TAKES;
+    };
+    try {
+      const manager = session === ownID ? own : liveAgentSession(session)?.sessionManager;
+      if (manager === undefined) return failed("no live session in this process holds its file");
+      const reading = readHistory(
+        manager,
+        () => {
+          if (manager.getSessionId() !== session) {
+            return failed("the host moved to another session while the request waited on the read");
+          }
+          const source =
+            manager.readReducer !== undefined
+              ? manager
+              : {
+                  getBranch: () => manager.getBranch?.() ?? [],
+                  getEntries: () => {
+                    const getter: unknown = Reflect.get(manager, "getEntries");
+                    const entries: unknown =
+                      typeof getter === "function" ? getter.call(manager) : undefined;
+                    if (!Array.isArray(entries))
+                      throw new Error("the session exposes no take-state reader");
+                    return entries;
+                  },
+                };
+          const takes = readReducer(source, SESSION_REDUCERS.takes, { session, ids, messages });
+          takesUnread.delete(session);
+          return takes;
+        },
+        "pi-envoy targeted-message takes"
+      );
+      return reading instanceof Promise ? reading.catch(failed) : reading;
+    } catch (error) {
+      return failed(error);
+    }
+  };
+
   if (atStart.dispatch.enabled || inbound) {
     // Every card in a request says when this session got it, beside when it was sent
     // (`../src/card-age`), so a reader whose inbox ran behind does not take a late card's stamp
@@ -7395,8 +7532,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const knownAnswersSession =
         sessionID === "" ? resolveEnvoySession(context.sessionManager.getSessionFile()) : id;
       let answersWithdrawals = withdrawalsOf(knownAnswersSession);
-      // Each pure reducer query lifts its own manager's fence. withSessionAnswers re-reads both
-      // sources after any load, then filters and records without another await.
+      let answersSession = knownAnswersSession;
+      const resolveAnswersSession = async (): Promise<string> => {
+        const session = await replyAddress(context, id);
+        answersSession = session;
+        if (session !== knownAnswersSession) {
+          answersWithdrawals = withdrawalsOf(session);
+          // Preserve a newly resolved parent's last complete Stop state across the Dispatch wait.
+          const initial = answersWithdrawals?.();
+          if (initial instanceof Promise) await initial;
+        }
+        return session;
+      };
+      // Every pure query lifts its owning manager's fence. After any load all readers run again.
       const messages = await withSessionAnswers(queryMessages, {
         branch: (messages, position) => {
           const manager = context.sessionManager;
@@ -7405,10 +7553,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             () =>
               manager.getSessionId() !== id
                 ? undefined
-                : readReducer(manager, SESSION_REDUCERS.answers, {
-                    messages,
-                    position,
-                  }),
+                : readReducer(manager, SESSION_REDUCERS.answers, { messages, position }),
             "pi-envoy answer anchors and Stop withdrawals"
           );
         },
@@ -7424,21 +7569,31 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               ("compactionSpeculation" in live && live.compactionSpeculation === "running"))
           );
         },
-        read: async () => {
-          const session = await replyAddress(context, id);
-          if (session !== knownAnswersSession) {
-            answersWithdrawals = withdrawalsOf(session);
-            // This reader did not exist during the first historical pass. Capture its real
-            // answer before Dispatch waits, so a parent switch retains that session's Stop state.
-            const initial = answersWithdrawals?.();
-            if (initial instanceof Promise) await initial;
-          }
-          return sessionAnswersText(session);
-        },
+        read: async () => sessionAnswersText(await resolveAnswersSession()),
         withdrawals: () => answersWithdrawals?.(),
-        legacyOmitted: () =>
+        takes: (ids, messages) =>
+          answersTakes(answersSession, context.sessionManager, id, ids, messages),
+        legacySnapshot: async (text, reason) => {
+          await resolveAnswersSession();
+          const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });
+          if (url === undefined || answersSession === "") return undefined;
+          return recoverSessionAnswersSnapshot(text, {
+            session: answersSession,
+            url,
+            env: process.env,
+            reason,
+          });
+        },
+        legacyFallback: (source) =>
           logger.warn(
-            "envoy: an older answers list could not be rebuilt after Stop. This request omits only that list and keeps the current list, the omission notice or the failure line.",
+            source === "cache"
+              ? "envoy: rebuilding an older extension copy's answers list from its exact matching local cache"
+              : "envoy: no local cache matches the older extension copy's answers list; using the ordinary bounded ordered read",
+            { sessionID: id }
+          ),
+        legacyOmitted: (cause) =>
+          logger.warn(
+            `envoy: ${LEGACY_OMISSIONS[cause].log}. This request omits only that list and keeps the current list, the omission notice or the failure line.`,
             { sessionID: id }
           ),
         // Never append into another session after a switch while the request waited.

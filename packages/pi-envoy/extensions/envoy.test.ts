@@ -24047,6 +24047,7 @@ console.log(JSON.stringify(args));
             options: { now: expect.any(Number), total: 1, asOf: undefined },
             shown: [{ kind: "answer", id: "ask_1" }],
           },
+          taken_rule: true,
         },
       },
     ]);
@@ -24283,7 +24284,7 @@ console.log(JSON.stringify(args));
         {
           type: "custom",
           customType: ANSWERS_SENT,
-          data: { after: "user@1", blocks: [sessionAnswersFailureLine(reason)] },
+          data: { after: "user@1", blocks: [sessionAnswersFailureLine(reason)], taken_rule: true },
         },
       ]);
 
@@ -24389,6 +24390,7 @@ console.log(JSON.stringify(args));
               options: { now: expect.any(Number), total: 1, asOf: undefined },
               shown: [{ kind: "answer", id: "ask_1" }],
             },
+            taken_rule: true,
           },
         },
       ]);
@@ -24562,6 +24564,7 @@ console.log(JSON.stringify(args));
               options: { now: expect.any(Number), total: 1, asOf: undefined },
               shown: [{ kind: "answer", id: "ask_1" }],
             },
+            taken_rule: true,
           },
         },
       ]);
@@ -24661,7 +24664,7 @@ console.log(JSON.stringify(args));
         {
           type: "custom",
           customType: ANSWERS_SENT,
-          data: { after: "user@1", blocks: [sessionAnswersFailureLine(reason)] },
+          data: { after: "user@1", blocks: [sessionAnswersFailureLine(reason)], taken_rule: true },
         },
       ]);
       expect(answersSent(child.entries)).toHaveLength(2);
