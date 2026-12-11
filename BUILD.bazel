@@ -145,15 +145,6 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_daemon_textcheck",
-    srcs = [
-        # guide_and_skill_texts_test.go reads the example.
-        "deploy/kubernetes/daemon/legion.yaml.example",
-    ],
-    visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
-)
-
-filegroup(
     name = "reads_dispatch_harness",
     srcs = [
         # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
@@ -226,8 +217,7 @@ filegroup(
 )
 
 # Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs (the release-path and notices checks of lint) and of
-# //packages/envoy (pack_envoy_binaries, envoy-go-build's pack of the release's archives).
+# targets of //.github/ci/jobs (the release-path and notices checks of lint).
 # keep
 exports_files(
     [
@@ -239,7 +229,6 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/cmd/legion:__pkg__",
-        "//packages/envoy:__pkg__",
     ],
 )
 
@@ -338,8 +327,7 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs (.github/scripts/check-ci-images.sh reads its image references).
+# The step targets of //.github/ci/jobs: .github/scripts/check-ci-images.sh reads its image references.
 # keep
 exports_files(
     [
@@ -347,19 +335,6 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
-        "//packages/envoy/internal/textcheck:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        ".dispatch/architecture/dispatch-store.md",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )
 
@@ -408,6 +383,7 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
+        ".github/ci/stable-proofs.json",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
@@ -1101,7 +1077,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions/textversionstest:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
-        "//packages/envoy/internal/docnumbers:all_files",
         "//packages/envoy/internal/dpopproof:all_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:all_files",
         "//packages/envoy/internal/envconf:all_files",
@@ -1245,6 +1220,7 @@ filegroup(
         "//tools/bazelci/cmd/bazel-replay:all_files",
         "//tools/bazelci/cmd/bazel-s3proxy:all_files",
         "//tools/bazelci/cmd/bazel-sweep:all_files",
+        "//tools/bazelci/cmd/ci-test-results:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/internal/shell:all_files",

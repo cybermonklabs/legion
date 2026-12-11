@@ -251,8 +251,6 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	s.noteBootRounds(claims)
 	sweep := s.beginPodUpdateSweep(now, byIssue)
 	s.forgetLaunchRounds(byIssue)
-	// A reviewer's wait is kept for the issues with a live claim alone (reviewerPods.keepOnly).
-	s.reviewerPods.keepOnly(issues)
 	s.forgetBootRounds(byIssue)
 	var replacements []podReplacement
 	for _, issue := range issues {
@@ -534,9 +532,7 @@ func (h podHolds) owedLaunch(role claim.Role) bool {
 // pod a launch, with each role it owes one. These are the holds a round's bound can move by
 // (podHolds.since) and the holds that can still keep a pod for a role (podHolds.owes). Each
 // issue's holds are read through its claims (podHolds.awaited) and the pod's lacked roles
-// (podHolds.lacked). For a reviewer awaiting the
-// contract-floor round, only held merge-forward rows and role messages to its claim stop
-// counting as held work for that round.
+// (podHolds.lacked).
 //
 // issue, when it is not "", is the one issue whose pod the caller decides: the read takes that
 // issue's holds alone, so it probes no other issue's claims (store.PausePodHoldsSince). The sweep
@@ -544,21 +540,17 @@ func (h podHolds) owedLaunch(role claim.Role) bool {
 func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Claim, now time.Time, issue string) (map[string]podHolds, error) {
 	since := now
 	groups := map[string][]supervise.Claim{}
-	var floorWaits []string
 	for _, c := range claims {
 		if c.UpdateOpenedAt != nil && c.UpdateOpenedAt.Before(since) {
 			since = *c.UpdateOpenedAt
 		}
 		groups[c.Issue] = append(groups[c.Issue], c)
-		if s.reviewerPods.awaitsFloorRound(c) {
-			floorWaits = append(floorWaits, c.Issue)
-		}
 	}
 	var issues []string
 	if issue != "" {
 		issues = []string{issue}
 	}
-	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now, floorWaits, issues)
+	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now, issues)
 	if s.afterPauseHoldsRead != nil {
 		s.afterPauseHoldsRead()
 	}
@@ -806,10 +798,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.takeBootRound(open)
 	}
 	if open == "" && !drift.reasons.OpensRound() {
-		// A pod that has drifted from nothing, or only in kinds its roles keep working under and
-		// that no start waits on, with no round open over it, needs no replacement: it keeps
-		// working on its old image and settings until a release of it (dispatch://INFRA-4754 R1,
-		// R4). Returning here is what keeps the code below from opening a round over it.
+		// Ordinary draining drift does not open a round.
 		return nil
 	}
 	if open == "" && !drift.reasons.Breaks() {
@@ -900,11 +889,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.log.Info(keptForWaitingLaunchLine, "issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 		return nil
 	}
-	// A reviewer that waits on a pod below the contract floor opens it outside both limits
-	// (reviewerWaitsOnFloor): its start waits on this replacement, which the floor's drift opens
-	// anyway.
-	unpaced := s.reviewerWaitsOnFloor(issue, group, pod, round, drift.reasons)
-	switch step := s.openPodUpdateUnderLimits(ctx, sweep, issue, told, pod, terms, drift.repository, clock, unpaced); {
+	switch step := s.openPodUpdateUnderLimits(ctx, sweep, issue, told, pod, terms, drift.repository, clock); {
 	case step.pauseHeld:
 		s.log.Info("supervise: a project's pause holds this drifted issue's pod; no update round opens over it until the hold ends",
 			"issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
@@ -4002,15 +3987,13 @@ type podOpeningStep struct {
 // opening carried. No limit holds that post back and nothing more is charged for it: it is the
 // same opening, holding the slot it was charged
 // (podUpdateSweep.reposts). Any other round is an opening, which a limit of the project may hold
-// back (podUpdateSweep.holds), and then nothing is posted, unless unpaced: a reviewer waits on
-// the pod below the contract floor (reviewerWaitsOnFloor), so no limit holds the opening back,
-// and it is charged as any opening is. Otherwise it is posted with reasons,
+// back (podUpdateSweep.holds), and then nothing is posted. Otherwise it is posted with reasons,
 // and charged to the sweep and to this daemon's record of its own openings
 // (recordPodUpdateOpening) only where that post can reach a claim whose machine records the round
 // (openPodUpdate): an opening no claim records holds no slot, and charged all the same it would
 // hold one for ever.
 func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUpdateSweep, issue string,
-	told []supervise.Claim, pod, reasons string, repository ghrepo.Repository, clock roundClock, unpaced bool) podOpeningStep {
+	told []supervise.Claim, pod, reasons string, repository ghrepo.Repository, clock roundClock) podOpeningStep {
 	if clock.held() {
 		return podOpeningStep{pauseHeld: true}
 	}
@@ -4019,10 +4002,8 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 		s.openPodUpdate(ctx, issue, told, pod, inFlight.reasons, repository, clock)
 		return podOpeningStep{reasons: inFlight.reasons}
 	}
-	if !unpaced {
-		if limit, held := sweep.holds(issue); held {
-			return podOpeningStep{held: limit}
-		}
+	if limit, held := sweep.holds(issue); held {
+		return podOpeningStep{held: limit}
 	}
 	opened := s.openPodUpdate(ctx, issue, told, pod, reasons, repository, clock)
 	if opened {
@@ -4790,9 +4771,9 @@ func readPodPlanRoles(ctx context.Context, read planRoleReader, issue string, wa
 // start's wait (retryAt), and a claim's machine dates its own, publishing the pod its launch waits
 // on and the date of that wait together (supervise.Machine.AwaitsPod). A start's date is its row's,
 // which a restart keeps; a claim's wait is memory only, and a restart begins it again. The zero
-// time is the answer only where nothing waits on pod, and then there is no wait to hold back. A
-// start whose role's read failed is dated nowhere, so each caller decides nothing on a reading
-// whose plans hold a failed read (podPlanRoles.err).
+// time is the answer where no start or claim waits on pod. A start whose role's read failed is
+// dated nowhere, so each caller decides nothing on a reading whose plans hold a failed read
+// (podPlanRoles.err).
 func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles) time.Time {
 	var oldest time.Time
 	older := func(at time.Time) {
@@ -4868,11 +4849,12 @@ func mergedHeadsReason(pod string, heads int) string {
 }
 
 // repositoryDrift is one of the reasons the runtime cannot state itself (waitingStartDrift and
-// mergedHeadsDrift are the others): the pod was built from one repository, and the issue's record
-// names another now, because Dispatch moved the issue and the daemon's record followed it
-// (record.Store.CorrectIssueRepository). The pod clones its repository into the issue's workspace
-// once, at its creation, and holds the gh directories and the token of that repository's owner for
-// its whole life, so the issue works the repository it has left until the pod is replaced.
+// mergedHeadsDrift are the others): the pod was built from one repository,
+// and the issue's record names another now, because Dispatch moved the issue and the daemon's
+// record followed it (record.Store.CorrectIssueRepository). The pod clones its repository into the
+// issue's workspace once, at its creation, and holds the gh directories and the token of that
+// repository's owner for its whole life, so the issue works the repository it has left until the
+// pod is replaced.
 //
 // The two names are read by the one rule the daemon decides whether an issue has left a
 // repository by (repositories.left, ghrepo.Renames.Same): without regard to case, as GitHub

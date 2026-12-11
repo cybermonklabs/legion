@@ -560,8 +560,14 @@ func refusingPostgres(t *testing.T, code, message string) (string, *atomic.Int32
 // storeOpenWaits is each wait the daemon logged between two attempts to open its store.
 func storeOpenWaits(t *testing.T, logs string) []map[string]any {
 	t.Helper()
+	return bootProbeWaits(t, logs, "Postgres store")
+}
+
+// bootProbeWaits is each transient retry the daemon logged for probe.
+func bootProbeWaits(t *testing.T, logs, probe string) []map[string]any {
+	t.Helper()
 	return slices.DeleteFunc(loggedMessages(t, logs, "boot probe failed transiently; waiting to run it again"), func(line map[string]any) bool {
-		return line["probe"] != "Postgres store"
+		return line["probe"] != probe
 	})
 }
 
@@ -1384,6 +1390,12 @@ type daemon struct {
 	stopped atomic.Bool
 }
 
+// testOwedPassRest is the floor of the rest the owed admission pass keeps in a test's daemon
+// (overrides.owedRest), in place of owedPassRest's two seconds: the rest stays at least twice the
+// summed duration of the passes of its cycle, so the owed passes still hold the fact lock at most a
+// third of the time.
+const testOwedPassRest = 10 * time.Millisecond
+
 // startDaemon runs the daemon until the test stops it, and returns once it answers /healthz.
 func startDaemon(t *testing.T, cfg config.Config, o overrides) *daemon {
 	t.Helper()
@@ -1403,7 +1415,9 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 // that fails ends that subtest alone: a FailNow of the top-level test from inside a subtest ends
 // the whole run. A test that points its workflow at no GitHub of its own gets repositoriesGitHub,
 // so every launch on a repository reads its default branch from a stand-in rather than from
-// github.com.
+// github.com, and a test that sets no rest of its own for the owed admission pass gets
+// testOwedPassRest (overrides.owedRest), so a fact's owed pass runs within milliseconds of the
+// last pass rather than two seconds of the wall clock after it.
 //
 // It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
 // within a fixed time: the boot takes what the machine's load makes it take, and a bound of the
@@ -1423,6 +1437,9 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	fail.Helper()
 	if o.githubAPI == "" {
 		o.githubAPI = repositoriesGitHub(t)
+	}
+	if o.owedRest == 0 {
+		o.owedRest = testOwedPassRest
 	}
 	kept := &syncBuffer{}
 	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
@@ -1591,8 +1608,8 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
 // returns an error if encoding or transport fails or if the daemon answers with anything but
-// 204. Posting before agent_end lets the daemon use the report without holding a task that
-// adopts the shared working copy while it waits for the finished turn's report.
+// 204 or the retired-claim refusal the real client accepts. Posting before agent_end lets the
+// daemon use the report without holding a task that adopts the shared working copy.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,
@@ -1610,9 +1627,45 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
 		body, _ := io.ReadAll(response.Body)
-		return fmt.Errorf("the turn's report of %s = %d %s, want 204", token, response.StatusCode, body)
+		var refusal api.Failure
+		if response.StatusCode == http.StatusConflict && json.Unmarshal(body, &refusal) == nil &&
+			refusal.Code == "CLAIM_RETIRED" && refusal.Error != "" {
+			return nil
+		}
+		return fmt.Errorf("the turn's report of %s = %d %s, want 204 or CLAIM_RETIRED", token, response.StatusCode, body)
 	}
 	return nil
+}
+
+func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		ok     bool
+	}{
+		{"accepted", 204, "", true},
+		{"retired", 409, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, true},
+		{"missing sentence", 409, `{"code":"CLAIM_RETIRED"}`, false},
+		{"empty sentence", 409, `{"code":"CLAIM_RETIRED","error":""}`, false},
+		{"wrong code", 409, `{"code":"OTHER","error":"the claim is retired"}`, false},
+		{"wrong status", 403, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, false},
+		{"malformed", 409, `{`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			d := &daemon{client: server.Client(), base: server.URL}
+			err := d.reportActivity("token", "session", "secret", claim.BackgroundWork{})
+			if (err == nil) != tc.ok {
+				t.Fatalf("reportActivity error = %v, want success %t", err, tc.ok)
+			}
+		})
+	}
 }
 
 func (d *daemon) state() api.State {
@@ -2173,6 +2226,7 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 			clock:          stillClock{},
 			workflowTokens: tokens,
 			githubAPI:      repositoriesGitHub(t),
+			owedRest:       testOwedPassRest,
 		})
 	}()
 	t.Cleanup(func() {
@@ -2321,7 +2375,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		done <- run(ctx, cfg, quietLogger(), overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: github.url,
+			githubAPI: github.url, owedRest: testOwedPassRest,
 		})
 	}()
 	t.Cleanup(func() {
@@ -2402,7 +2456,7 @@ func TestRunRefusesToBootWithoutTheNotificationStream(t *testing.T) {
 		done <- run(ctx, cfg, quietLogger(), overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: repositoriesGitHub(t),
+			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
 		})
 	}()
 	select {
@@ -2428,7 +2482,7 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 		done <- run(ctx, cfg, quietLogger(), overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: repositoriesGitHub(t),
+			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
 		})
 	}()
 	stream, err := workflowJetStream(t, natsURL).Stream(context.Background(), "ENVOY_NOTIFICATIONS")

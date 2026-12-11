@@ -47,14 +47,19 @@
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
 // the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt files,
 // MERGER_QUEUED_CONFLICT_BASE_PROMPTS, written over that snapshot before the pane starts. The
-// base is the immutable historical fixture 372cd0be293af95ee147ef4533df6d842b5b2cd7, which the
-// script resolves (scripts/e2e/merger-queued-conflict.sh, queued_base). Its revision alone does not
-// prove a negative control; each scenario's observed base verdict determines whether it bites.
+// base is the fixed commit 372cd0be293af95ee147ef4533df6d842b5b2cd7, the first parent of the
+// commit that added the rule for such an entry to the merger's prompt (merger-queued-conflict.sh,
+// base_sha and base_rule), which the script resolves as an immutable historical fixture
+// (queued_base). The two arms differ by every change to the merger's prompts between them, so the
+// comparison does not isolate that one rule, and the base's revision alone does not prove a
+// negative control: each scenario's observed base verdict determines whether it bites.
 // The run first plants a marker of its own at the end of the snapshot's merger prompt
 // (sessionsRun.boot), reads the launched prompt back and holds it to its arm (sessionsRun.checkArm):
 // the head's holds that marker and the base's, whose merger prompt replaced the marked one, does not.
 // Independently composed arm parts also hold the launched prompt to the complete arm input in
 // composer order (queuedCheckArm), including the planted markers on the head's fresh snapshot.
+// Where the two arms' merger parts are the same bytes, the base arm is no control, and the run
+// says so.
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM

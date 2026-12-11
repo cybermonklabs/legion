@@ -30,8 +30,9 @@
 // loader's own default (testConfig), so the state a pane's `legion` tool reads is one the daemon
 // API contract describes.
 //
-// What is stood in for lies outside what a session decides. GitHub is the package's
-// repositoriesGitHub, and no session has a GitHub credential. The two Apps' tokens are
+// What is stood in for lies outside what a session decides. GitHub is versionNewsGitHub, the
+// repositories as the package's repositoriesGitHub answers them and the pull request of each member
+// a reviewer is launched from, and no session has a GitHub credential. The two Apps' tokens are
 // workflowTokenRecorder's placeholders, or those of a token source a run gives in their place
 // (sessionsRun.workflowTokens). The daemon's own notices go to the package's
 // noticeListener, so a session hears what the daemon sends only as a task on its worker stream,
@@ -473,6 +474,9 @@ type sessionsRun struct {
 	repo       string
 	launchable map[claim.Token]bool
 	members    []*sessionsMember
+	// pulls is the pull request the seed recorded for each member in testing or reviewing, by its
+	// number, which the run's GitHub answers (versionNewsGitHub) for a reviewer's launch to read.
+	pulls map[int]versionNewsPull
 	// deadline is the run's bound.
 	deadline time.Time
 	// beforePanes, where a run sets it, runs in boot once the daemon's boot has written the
