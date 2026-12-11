@@ -90,6 +90,7 @@ func counted(t testing.TB, registry *metrics.Registry, name string) map[string]i
 // (sweep.AppBackoffKey) holds is sent to nobody.
 func TestEachProcessorGitHubCallIsLoggedAndCounted(t *testing.T) {
 	t.Parallel()
+	t.Run("Actions and currentness routes", testActionsCallAccounting)
 	var mu sync.Mutex
 	var reached []string
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -226,5 +227,74 @@ func TestEachProcessorGitHubCallIsLoggedAndCounted(t *testing.T) {
 	defer mu.Unlock()
 	if len(reached) != before || len(log.Lines(t, github.CallLine, "")) != 2*len(github.Calls())+2 {
 		t.Fatal("the App's call under its backoff reached GitHub or wrote a line")
+	}
+}
+
+// Both jobs pages, the filtered lookup, identified run and Repair-C currentness use the read
+// caller's existing installation-token recorder. Each page has its own line and counter charge.
+func testActionsCallAccounting(t *testing.T) {
+	routes := []struct{ path, template string }{
+		{"/repos/acme/proofs/actions/runs?check_suite_id=22&head_sha=head&per_page=100&page=1", "/repos/{owner}/{repo}/actions/runs"},
+		{"/repos/acme/proofs/actions/runs/33", "/repos/{owner}/{repo}/actions/runs/{run_id}"},
+		{"/repos/acme/proofs/actions/runs/33/attempts/2/jobs?per_page=100&page=1", "/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs"},
+		{"/repos/acme/proofs/actions/runs/33/attempts/2/jobs?per_page=100&page=2", "/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs"},
+		{"/repos/acme/proofs/pulls/44", "/repos/{owner}/{repo}/pulls/{pull_number}"},
+	}
+	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		known := slices.ContainsFunc(routes, func(route struct{ path, template string }) bool { return route.path == r.URL.RequestURI() })
+		if !known {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		serveCapture(t, w, readCapture(t, "ratelimit-200.txt"), "")
+	}})
+	log := &lineLog{}
+	registry := metrics.New()
+	clk := clocktest.New(time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC))
+	recorder := github.NewRecorder(github.RecorderConfig{AppID: "123456", Installations: rigInstallations,
+		Clock: clk, Logger: log.Logger(), Metrics: github.NewMetrics(registry)})
+	client, err := github.NewClient(github.ClientConfig{Transport: recorder.Transport(server.Client().Transport, github.CallRead, github.AuthInstallationToken), APIBase: server.URL, Clock: clk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, route := range routes {
+		if i == len(routes)-1 {
+			clk.Advance(5 * time.Minute)
+		}
+		path, _, _ := strings.Cut(route.path, "?")
+		if template := github.Template(path); template != route.template {
+			t.Fatalf("route %s logged as %s, want %s", path, template, route.template)
+		}
+		if _, err := client.Get(t.Context(), github.Template(path), "acme", route.path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := log.Lines(t, github.CallLine, "")
+	if len(lines) != len(routes) {
+		t.Fatalf("Actions/currentness call lines=%d, want %d", len(lines), len(routes))
+	}
+	for i, line := range lines {
+		if line["template"] != routes[i].template || line["auth"] != github.AuthInstallationToken || line["installation"] != float64(1) || line["call"] != github.CallRead || line["answer"] != float64(200) || line["rate_limit"] != float64(15000) {
+			t.Errorf("call %d has wrong route/auth/accounting: %v", i, line)
+		}
+		fields := slices.Sorted(maps.Keys(line))
+		fields = slices.DeleteFunc(fields, func(name string) bool { return name == "time" || name == "level" || name == "msg" })
+		if !slices.Equal(fields, requestLineFields) {
+			t.Errorf("Actions call fields=%v, want %v", fields, requestLineFields)
+		}
+	}
+	if got := counted(t, registry, github.CallsMetric)[`{call="read",answer="200"}`]; got != len(routes) {
+		t.Errorf("Actions calls counted=%d, want %d", got, len(routes))
+	}
+	if got := recorder.Own("1")[github.CallRead]; got != len(routes) {
+		t.Errorf("installation own calls=%d, want %d", got, len(routes))
+	}
+	readings := log.Lines(t, githubrate.Msg, "")
+	if len(readings) != 2 {
+		t.Fatalf("rate readings=%d, want two", len(readings))
+	}
+	own, _ := readings[1]["core_own"].(map[string]any)
+	if own[github.CallRead] != float64(len(routes)) {
+		t.Errorf("rate reading omitted Actions/currentness pages: %v", readings[1])
 	}
 }

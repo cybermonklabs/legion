@@ -42,6 +42,9 @@ type Object = map[string]any
 // commit statuses, each list to its last page.
 type Answer struct {
 	Runs, Suites, Statuses []Object
+	// Ordinary reads keep their existing tolerated status failure. A quiet comparison needs
+	// both complete snapshots and cannot treat that failure as an empty successful list.
+	statusesMissing bool
 }
 
 // HeadReader reads a head from GitHub whole and writes what it read through the fold, as Dispatch's
@@ -89,6 +92,7 @@ func (r HeadReader) ReadWhole(ctx context.Context, client *github.Client, head c
 		r.Logger.Warn("intake reads read no commit status of a head",
 			"repository", head.Owner+"/"+head.Repo, "pr", head.Number, "sha", head.SHA, "error", err.Error())
 		answer.Statuses = nil
+		answer.statusesMissing = true
 	}
 	return answer, nil
 }
@@ -251,15 +255,21 @@ func permanent(err error) bool {
 // leaves queued with no run of its own holds nothing, as it holds nothing in the record.
 func runningSuite(suites []Object) string {
 	for _, raw := range suites {
-		if status, _ := raw["status"].(string); status == "" || status == "completed" {
+		if !suiteStillRunning(raw) {
 			continue
 		}
-		if count, ok := raw["latest_check_runs_count"].(float64); ok && count > 0 {
-			if id, ok := raw["id"].(float64); ok {
-				return strconv.FormatFloat(id, 'f', -1, 64)
-			}
-			return fmt.Sprint(raw["id"])
+		if id, ok := raw["id"].(float64); ok {
+			return strconv.FormatFloat(id, 'f', -1, 64)
 		}
+		return fmt.Sprint(raw["id"])
 	}
 	return ""
+}
+
+// suiteStillRunning is the existing entry condition, shared by the normal hold and its
+// verify-only Actions exception. App identity never changes which suites enter the hold.
+func suiteStillRunning(raw Object) bool {
+	status, _ := raw["status"].(string)
+	count, ok := raw["latest_check_runs_count"].(float64)
+	return status != "" && status != "completed" && ok && count > 0
 }

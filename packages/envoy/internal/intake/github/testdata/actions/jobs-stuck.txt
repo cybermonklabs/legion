@@ -1,0 +1,27 @@
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+Cache-Control: private, max-age=60, s-maxage=60
+Content-Security-Policy: default-src 'none'
+Content-Type: application/json; charset=utf-8
+Date: Fri, 11 Dec 2026 19:21:49 GMT
+Etag: W/"780e18dd2f04367d342eb5c4bed72e0e36a2ea6f71892f307dbb432d0057fbad"
+Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+Server: github.com
+Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+Vary: Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With
+X-Accepted-Github-Permissions: actions=read
+X-Content-Type-Options: nosniff
+X-Frame-Options: deny
+X-Github-Api-Version-Selected: 2022-11-28
+X-Github-Edge-Region: westus2
+X-Github-Media-Type: github.v3; format=json
+X-Github-Request-Id: 380B:1A4467:9619E:E89F6:6B1C4D4D
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 13026
+X-Ratelimit-Reset: 1797017221
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 1974
+X-Xss-Protection: 0
+
+{"total_count":1,"jobs":[{"id":146916043486,"run_id":47899819869,"workflow_name":"Private names","head_branch":"legion/INFRA-7699","run_url":"https://api.github.com/repos/cybermonklabs/legion/actions/runs/47899819869","run_attempt":1,"node_id":"CR_kwDORFy7ds8AAAAiNODq3g","head_sha":"3d07aa07009edeeded284c5fddcdd258f680e066","url":"https://api.github.com/repos/cybermonklabs/legion/actions/jobs/146916043486","html_url":"https://github.com/cybermonklabs/legion/runs/146916043486","status":"completed","conclusion":"success","created_at":"2026-12-07T19:38:06Z","started_at":"2026-12-07T19:38:06Z","completed_at":"2026-12-07T19:38:06Z","name":"quality-report","steps":[],"check_run_url":"https://api.github.com/repos/cybermonklabs/legion/check-runs/146916043486","labels":[],"runner_id":null,"runner_name":null,"runner_group_id":null,"runner_group_name":null}]}

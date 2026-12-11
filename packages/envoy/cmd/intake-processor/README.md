@@ -293,10 +293,15 @@ The processor keeps no store of seen ids.
 
 The processor holds no App key and no GitHub token.
 Each GitHub call goes through Cipher's airlock proxy, under a grant of one of two profile entries (`internal/intake/github`).
-The read entry, which `ENVOY_INTAKE_GITHUB_READ_PROFILE` names, serves the check runs, check suites, commit statuses and pull requests the reconcile and the read answers read, and its token needs read access to checks, commit statuses, pull requests and metadata alone.
+The read entry, which `ENVOY_INTAKE_GITHUB_READ_PROFILE` names, serves check runs, check suites, commit statuses, pull requests, filtered workflow lookups, identified workflow runs and explicit current-attempt jobs.
+Its installation token needs read access to checks, commit statuses, pull requests, metadata and Actions.
 The App's entry, the `profile` of the hook list's App, serves the App's JSON Web Token for the sweep's and the admin port's calls on the App's webhook deliveries.
 The processor asks Cipher for each grant under its pod enrollment, waits for it to be served before the loop that needs it calls GitHub, asks again before the grant's end, and stops using a grant that Cipher ended or that a read of its live grants no longer lists.
 It asks for one read grant for each at most 100 covered repositories of one account whose installation the hook list names, never for a whole account, and asks again when Dispatch's covered list changes.
+Before deployment, the live read-profile policy must authorize Actions read, and the deployment must prove all three Actions routes return 200 under the real tracked-repository grant.
+A control grant without Actions read must refuse them with 403.
+These are deployment prerequisites, not code-merge or release gates; fake-server tests prove neither.
+No wider repository target, App-JWT fallback, second App or runtime switch is used.
 A repository is read only while a live grant names it.
 When a group is removed or the processor stops, its Keeper clears coverage and its transport without revoking the broker grant or reporting a refusal or an early end.
 All removed groups are cancelled before the processor waits for any of them to exit.
@@ -327,6 +332,9 @@ Each call writes one `intake github call` line at INFO, with the field names of 
 |`rate_limit`, `rate_remaining`, `rate_used`, `rate_reset`|`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Used` and `X-RateLimit-Reset`, each as a number, or `"unknown"` where the answer carried none.|
 
 The templates are `/repos/{owner}/{repo}`, `/repos/{owner}/{repo}/commits/{ref}/check-runs`, `/repos/{owner}/{repo}/commits/{ref}/check-suites`, `/repos/{owner}/{repo}/commits/{ref}/status`, `/repos/{owner}/{repo}/commits/{ref}/statuses`, `/repos/{owner}/{repo}/check-suites/{check_suite_id}/check-runs`, `/repos/{owner}/{repo}/pulls`, `/repos/{owner}/{repo}/pulls/{pull_number}`, the same lists under `/repositories/{repository_id}/` that GitHub's next-page links name, `/app/hook/deliveries`, `/app/hook/deliveries/{delivery_id}` and `/app/hook/deliveries/{delivery_id}/attempts`.
+Verify-only Actions calls add `/repos/{owner}/{repo}/actions/runs`, `/repos/{owner}/{repo}/actions/runs/{run_id}` and `/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs`.
+Every lookup page includes both `check_suite_id` and `head_sha`, `per_page=100` and its explicit page number.
+The processor never uses unfiltered workflow history or the default latest-attempt jobs route.
 
 For each installation it calls under, the processor writes a `github_rate_reading` line at INFO (`githubrate.Write`), at the first answer that names the installation's core counter, at most every 5 minutes after, and once in the last minute before that counter resets:
 
@@ -445,6 +453,61 @@ That record is the reconcile's last listing of each repository and each `pull_re
 A verify request held because GitHub still runs a check suite of its head is retired only where that record holds a readable row of its pull request, and a read of the pull request by its number, made at most once each 30 minutes for one request in this process, answers 200 with the same number, a state and a head SHA, closed or open at another commit.
 Its episode then ends with one stop of the record, and the request is deleted only once that stop is recorded or the episode had ended.
 
+### Verify-only Actions quiet comparison
+
+The existing suite hold starts only for a nonempty status other than `completed`, with `latest_check_runs_count` greater than zero.
+Zero-count suites start no Actions GET, and only positive App id 15368 identifies GitHub Actions.
+A known hold from another or unidentified App, or an unconcluded check run of the candidate suite, needs no Actions probe.
+Ordinary legacy and contract reads, reconcile and restoration acquire no Actions dependency.
+
+For each candidate the verify path reads the filtered workflow lookup, exactly one identified run and every jobs page of its positive current attempt.
+Queued, waiting, requested, pending and unknown workflows hold without jobs GETs.
+An in-progress run with a complete empty jobs list stays held.
+Every required check and job must be completed with a conclusion and readable provider completion time.
+A skipped completion before creation or start remains valid evidence.
+Missing, partial, ambiguous or mismatched repository/head/suite/run/attempt evidence holds the request.
+Wrappers and stable `total_count` must agree with all returned items; a lookup at the provider's 1,000-result search cap proves no complete search.
+The new listings refuse a next page beyond 100 before sending request 101.
+
+Quiet means two minutes since the newest provider suite `updated_at`, check-run `completed_at` or job `completed_at`.
+This is a policy margin spanning two existing one-minute held retries, not a measured upper bound on GitHub's dependent-job delay.
+Future or unreadable provider times hold.
+No local-first-read time, sleep in an answer worker or extra pool is used; days-old provider times need no new local wait.
+At quiet, the same answer attempt rereads the head whole, all pinned-attempt jobs, and finally the identified run.
+It repeats no lookup.
+Changed check/job membership, unconcluded added work or a changed current attempt holds.
+A restart discards unfinished comparisons and requires a fresh pair.
+The fold records only real observations, never a forged completed suite.
+The comparison mutation checks the captured claim id and generation inside every record CAS, retains the stream guard and writes only the captured request revision.
+Refusal cannot delete the request or emit success evidence; an authorized replay is a separate durable outcome.
+Deletion is exact at that captured revision, never the latest request.
+
+One-page request totals are three GETs for a whole head, six for a held pass reaching a queued job, and eleven for a quiet release while the suite remains non-completed.
+The release sequence is `base × 3 → lookup → run → attempt jobs → base × 3 → same-attempt jobs → final run`.
+Each extra page adds exactly one GET.
+A due Repair-C named-pull read adds one; its thirty-minute memo counts failed reads too.
+Repair-C tests declare each path's probe count independently: `3*whole + 3*probes + pulls`.
+Restoration and ordinary whole reads contribute no probe.
+Every Actions call uses the existing `read` caller, scoped installation transport, logs, pace, budget and shared backoff.
+
+Every new workflow/job failure, including 403, 404, 410, decode, cancellation, page exhaustion or incomplete identity, is a running-suite hold rather than a permanent verify failure.
+It does not delete the request or suppress Repair-C currentness when due.
+Only Repair C's existing captured claim/generation/stream/revision fences can authorize an obsolete episode's retirement.
+Failed deletes retry through `RetireVerify`, never a remembered stop.
+Restoration keeps its independent whole/fresh-currentness reads and exact-stop guards.
+
+**Actions memory account.**
+There are still at most eight answer workers, with no retained comparison state between attempts.
+Each candidate retains selected run identity, two SHA-256 fingerprints of sorted unique check/job IDs and the newest provider time, not entire workflow/job trees.
+Each listing has at most 100 pages of at most 100 entries; job IDs are compacted to one fingerprint before the next suite.
+Charge both candidate-summary slices, the candidate-ID set, one reusable check-ID slice, one job-ID slice reserved from the validated total, and one typed entry of selected fields.
+Summary capacity is the whole-head suite count; each ID slice has exactly its validated list count as capacity, at most 10,000, with no append growth or retained old ID arrays.
+The wrapper borrows validated response spans rather than copying `RawMessage` arrays; charge the overlapping 8-MiB HTTP response, the standard decoder's buffer and growth, selected string allocations, decoder temporaries, transport/header buffers and worker stacks.
+The first and second generic whole-head answers and their fold projections can overlap until collection; the Actions terms do not replace that existing account.
+All eight workers' overlapping terms belong in the complete process derivation beside CI/evidence populations, incoming/held/pending work, refresh, runtime and non-heap reserves.
+This describes memory shape only: it proves neither fit within the existing limit nor the combined 70%-of-2-GiB resident bound.
+
+
 The reads send at most 10 GitHub requests a second, the reconcile at most 2 and the sweep at most 1.
 Reads and reconcile calls take their final pace slot after reading the installation's shared backoff, so delayed NATS replies cannot collect calls into a burst.
 A call that waits for a pace slot reads the shared backoff again before admission and is counted in the minute it starts, not the minute it began waiting.
@@ -487,6 +550,8 @@ Each line below names its head by `repository`, `pr` and `sha`; a request's line
 |`intake reads dropped a verdict check: ENVOY_VERDICT_APP_ID is not set`|WARN|`check`, `app_id`, `repository`, `pr`|
 |`intake reads ignored a verdict check another App created`|WARN|`check`, `app_id`, `expected_app_id`, `repository`, `pr`|
 |`intake reads held a verify answer: GitHub still runs a check suite of the head`|INFO|the request's, `suite`|
+|`intake reads answered past a non-completed Actions suite`|INFO, only after an authorized comparison|the request's, `episode`, `stream`, `claim_id`, `suite`, `run`, `attempt`, `newest_change`, `quiet_interval`; one per still-non-completed suite|
+|`intake reads kept an Actions running-suite hold`|WARN|the request's, `suite`, `error`; no verification or deletion authorization|
 |`intake reads did not answer a verify request: <what failed>`, `intake reads did not answer a read request: <what failed>`|WARN|the request's, `failures`, `retry_in`, `error`|
 |`intake reads gave up a verify episode: no later read of the head mends its failure`, `intake reads gave up a read request: no later read of the head mends its failure`|ERROR|the request's, `reason`, `failures`, `error`|
 |`intake reads read a held head from GitHub`|INFO|the request's|

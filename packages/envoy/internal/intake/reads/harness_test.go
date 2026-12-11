@@ -355,6 +355,11 @@ func runningSuiteHarness(t *testing.T, options ...cistore.Option) (h *harness, s
 	running["latest_check_runs_count"] = float64(1)
 	h.github.SetCheckRuns(gitHubOwner, gitHubName, headSHA, run)
 	h.github.SetCheckSuites(gitHubOwner, gitHubName, headSHA, running)
+	// New probe inputs alone are derived. The original suite/App/checks stay unchanged, and a
+	// queued current-attempt job makes this a genuine hold even with old provider times.
+	h.github.Capture("/repos/"+gitHubRepository+"/actions/runs", 1, "actions/repairc-lookup.txt")
+	h.github.Capture("/repos/"+gitHubRepository+"/actions/runs/47899819869", 1, "actions/repairc-run.txt")
+	h.github.Capture("/repos/"+gitHubRepository+"/actions/runs/47899819869/attempts/1/jobs", 1, "actions/repairc-jobs.txt")
 	h.post(checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z"), 7)
 	return h, settlements, requests
 }
@@ -946,28 +951,41 @@ func (h *harness) timeoutProofPull() {
 	h.transport = pullTimeout{base: h.github.Transport()}
 }
 
-// requireProofReads requires whole reads of the head's check runs and check suites, and pulls
-// reads of its pull request by number.
-func (h *harness) requireProofReads(whole, pulls int) {
+// requireProofReads pins every complete base/probe read and this PR's named-pull reads.
+// other is declared by the row: reconcile list calls and another PR's named read, never traffic
+// observed by the fake. Partial reads have their own explicit path/total assertions.
+func (h *harness) requireProofReads(whole, probes, pulls, other int) {
 	h.t.Helper()
-	for path, want := range map[string]int{checkRunsPath: whole, checkSuitesPath: whole, namedPullPath: pulls} {
+	h.requireActionsProbes(probes)
+	for path, want := range map[string]int{checkRunsPath: whole, checkSuitesPath: whole, statusesPath: whole, namedPullPath: pulls} {
 		if got := h.github.Count(path); got != want {
 			h.t.Errorf("GitHub received %d reads of %s, want %d", got, path, want)
 		}
+	}
+	if got, want := len(h.github.Received()), 3*whole+3*probes+pulls+other; got != want {
+		h.t.Errorf("GitHub received %d requests, want %d", got, want)
 	}
 }
 
 // assertRunningSuiteReads requires whole reads of the head's three lists and pulls reads of its
 // pull request, and no other GitHub request: the processor mints no token, Cipher does.
-func (h *harness) assertRunningSuiteReads(whole, pulls int) {
+func (h *harness) assertRunningSuiteReads(whole, probes, pulls int) {
 	h.t.Helper()
-	for path, want := range map[string]int{checkRunsPath: whole, checkSuitesPath: whole, statusesPath: whole, namedPullPath: pulls} {
-		if got := h.github.Count(path); got != want {
-			h.t.Errorf("GitHub received %d requests of %s, want %d", got, path, want)
+	h.requireProofReads(whole, probes, pulls, 0)
+}
+
+// Every row declares probes from its intended verify path, not received traffic. Ordinary and
+// restoration whole reads have zero probes. Each one-page probe always costs exactly three GETs.
+func (h *harness) requireActionsProbes(probes int) {
+	h.t.Helper()
+	root := "/repos/" + gitHubRepository + "/actions/runs"
+	for _, path := range []string{root, root + "/47899819869", root + "/47899819869/attempts/1/jobs"} {
+		if got := h.github.Count(path); got != probes {
+			h.t.Errorf("GitHub received %d Actions reads of %s, want %d", got, path, probes)
 		}
 	}
-	if got, want := len(h.github.Received()), 3*whole+pulls; got != want {
-		h.t.Errorf("GitHub received %d requests, want %d", got, want)
+	if got := h.github.CountWhere(func(request proctest.Received) bool { return strings.Contains(request.Path, "/actions/") }); got != 3*probes {
+		h.t.Errorf("GitHub received %d Actions requests, want 3*%d", got, probes)
 	}
 }
 

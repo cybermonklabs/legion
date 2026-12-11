@@ -25,7 +25,7 @@ filegroup(
 # keep
 filegroup(
     name = "captured_answers",
-    srcs = glob(["testdata/*.txt"]),
+    srcs = glob(["testdata/**/*.txt"]),
     visibility = [
         "//packages/envoy/internal/intake/processor:__pkg__",
         "//packages/envoy/internal/intake/reads:__pkg__",
