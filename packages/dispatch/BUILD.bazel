@@ -272,6 +272,16 @@ filegroup(
     ],
 )
 
+# Forward the five CI identity fields to the browser targets with an early timing preload.
+# The reader refuses CI evidence if any field is missing.
+_CI_IDENTITY = [
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
+    "GITHUB_JOB",
+    "RUNNER_NAME",
+    "GITHUB_SHA",
+]
+
 # The shard job's legs: six a lane (its matrix, `shard: [1, 2, 3, 4, 5, 6]`), each running
 # .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <connections> <legs> with four
 # Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a spec added
@@ -312,6 +322,7 @@ _SHARD_TOOLS = tool_attributes([
         ],
         directory = "packages/dispatch",
         env = _SHARD_TOOLS.env,
+        env_inherit = _CI_IDENTITY,
         tags = [
             "cpu:4",
             "external",
@@ -345,6 +356,7 @@ _SHARD_TOOLS = tool_attributes([
             "//.github/scripts:dispatch-browser-samples.sh",
         ],
         directory = "packages/dispatch",
+        env_inherit = _CI_IDENTITY,
         tags = ["no-sandbox"],
     )
     for project in [
@@ -371,10 +383,13 @@ step_test(
         "DISPATCH_E2E_WEB_DIST_B=\"$${RUNNER_TEMP}/dispatch-previous/web\" " +
         "bun run e2e:multiprocess:run -- two-builds.multiprocess && " +
         "bun run e2e:multiprocess:run && " +
-        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc bunx playwright test --config e2e/playwright.config.ts",
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc " +
+        "NODE_OPTIONS=\"$${NODE_OPTIONS:+$$NODE_OPTIONS }--require \\\"$$PWD/e2e/tools/module-timing-preload.cjs\\\"\" " +
+        "bunx playwright test --config e2e/playwright.config.ts",
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -404,6 +419,7 @@ step_test(
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -424,6 +440,7 @@ step_test(
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -442,13 +459,14 @@ step_test(
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
     ],
 )
 
-# Prepared ask-card target; CI runs this suite as a separate complete native job.
+# Selects CI's ask-card unit; the job executes the suite natively.
 # It writes e2e/test-results in the checkout, so this target runs alone.
 step_test(
     name = "e2e_ask_card",
@@ -481,6 +499,7 @@ step_test(
         "//.github/scripts:dispatch-browser-visual-suite.sh",
     ],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
