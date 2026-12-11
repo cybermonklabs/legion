@@ -39,9 +39,7 @@ func (rankRule) Order(line []IssueState) []IssueState { return recordedOrder(lin
 
 func (rankRule) compareStates(a, b *IssueState) int { return compareLine(a, b, 0, 0) }
 
-// priorityFirstRule is that line banded by the priority admission reads of each issue — the one
-// Dispatch resolves for it, else its own (IssueState.Priority) — P0 first and the issues with
-// no priority last, as the daemon's own line stands today.
+// priorityFirstRule preserves the old priority-banded tree order as an explicit what-if.
 type priorityFirstRule struct{}
 
 // Order answers line banded by priority, each band holding the recorded releases' order. One

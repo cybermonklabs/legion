@@ -4,6 +4,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,11 +57,6 @@ func TestEveryRecordedReleaseIsARuleValue(t *testing.T) {
 // admission that release ran and not the daemon's of today.
 func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 	t.Parallel()
-	// The phases the daemon keeps a slot in today, those past the review on the binding of an
-	// approval alone, and the phases release 19.57.3 kept one in: every phase of the workflow
-	// until the merger's ready mark in merging.
-	today := []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing,
-		phase.Testing, phase.Reviewing, phase.Step, phase.Accepting, phase.Retro, phase.Merging, phase.Held}
 	beforeStep := []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing,
 		phase.Testing, phase.Reviewing, phase.Held}
 	everyPhase := []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing,
@@ -97,18 +93,6 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 				linkWaitGivesBack: true, childrenWaitGivesBack: true, conflict: conflictImplementerMergesForward,
 			},
 		},
-		{
-			// The daemon's own rule, read from record.MainRule and the choices the daemon now
-			// always makes.
-			name: "main",
-			want: slotRule{
-				name: "main", order: lineByPriorityFirst, keepsSlotIn: today, bindsPastReview: true,
-				linkWaitGivesBack: true, childrenWaitGivesBack: true, childrenWaitStopsPhase: true,
-				criteriaJoinsGate: true, openChildHoldsAcceptance: true, conflict: conflictMergeForward,
-				startsNow: true, retroAfterClose: true, retroBesideMerge: true, conflictDefersForRound: true,
-				readmissionReleasesTree: true, verifyingChildClosed: true,
-			},
-		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -127,104 +111,32 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 	}
 }
 
-// The simulator's `main` is a reading of record.MainRule, the value the daemon is built with,
-// and not a copy of its choices: a change of a field record.MainRule keeps changes the rule the
-// simulator runs, in its fields and in what a pass under it decides.
-func TestTheMainRuleReadsTheKeptFieldsOfRecordMainRule(t *testing.T) {
+// Runnable post-review work needs no approval binding. Person and children waits count zero,
+// while idle runnable work and stored post-review links keep their counted rows.
+func TestMainCountsRunnableRunsRatherThanApprovalBindings(t *testing.T) {
 	t.Parallel()
-	// A pass with one holder standing in the phase given: reviewing, the phase the rows below
-	// take out of the daemon's rule, or accepting with no approval bound to its head, which the
-	// daemon's rule keeps a slot in only with one (record.MainRule.BindsPastReview).
-	holding := func(stands phase.Phase) Pass {
-		return Pass{
-			At: at(t, "10:00"), Kind: PassArrival, Cap: 2,
-			Holding: []IssueState{{Key: "ACME-1", Phase: stands, Slot: true}},
-		}
-	}
+	rule := mainRuleFrom(record.MainRule)
 	for _, row := range []struct {
-		name string
-		// change is what the test makes of record.MainRule before the simulator reads it.
-		change func(record.SlotRule) record.SlotRule
-		// reads says what the reading must then hold, and releases whether a pass under it
-		// takes back the slot of a holder standing in holder.
-		reads    func(slotRule) bool
-		holder   phase.Phase
-		releases bool
+		name  string
+		state IssueState
+		keeps bool
 	}{
-		{
-			name:   "the daemon's own value",
-			change: func(r record.SlotRule) record.SlotRule { return r },
-			reads: func(r slotRule) bool {
-				return slices.Equal(r.keepsSlotIn, record.MainRule.KeepsSlotIn) && r.linkWaitGivesBack &&
-					r.startsNow && r.signals == record.MainRule.Signals
-			},
-			holder: phase.Reviewing,
-		},
-		{
-			name:     "the daemon's own value past the review with no approval",
-			change:   func(r record.SlotRule) record.SlotRule { return r },
-			reads:    func(r slotRule) bool { return slices.Contains(r.keepsSlotIn, phase.Accepting) },
-			holder:   phase.Accepting,
-			releases: true,
-		},
-		{
-			name: "a phase the daemon's rule no longer keeps a slot in",
-			change: func(r record.SlotRule) record.SlotRule {
-				r.KeepsSlotIn = slices.DeleteFunc(slices.Clone(r.KeepsSlotIn), func(at phase.Phase) bool {
-					return at == phase.Reviewing
-				})
-				return r
-			},
-			reads:    func(r slotRule) bool { return !slices.Contains(r.keepsSlotIn, phase.Reviewing) },
-			holder:   phase.Reviewing,
-			releases: true,
-		},
-		{
-			name: "a slot kept past the review with no approval bound to it",
-			change: func(r record.SlotRule) record.SlotRule {
-				r.BindsPastReview = false
-				return r
-			},
-			reads:  func(r slotRule) bool { return !r.bindsPastReview },
-			holder: phase.Accepting,
-		},
-		{
-			name: "a link wait that keeps the slot",
-			change: func(r record.SlotRule) record.SlotRule {
-				r.LinkWaitGivesBack = false
-				return r
-			},
-			reads:  func(r slotRule) bool { return !r.linkWaitGivesBack },
-			holder: phase.Reviewing,
-		},
-		{
-			name: "no P0 issue started outside the cap",
-			change: func(r record.SlotRule) record.SlotRule {
-				r.StartsNow = false
-				return r
-			},
-			reads:  func(r slotRule) bool { return !r.startsNow },
-			holder: phase.Reviewing,
-		},
-		{
-			name: "admission by signals turned on in the daemon's own rule",
-			change: func(r record.SlotRule) record.SlotRule {
-				r.Signals = signals.Ceiling
-				return r
-			},
-			reads:  func(r slotRule) bool { return r.signals == signals.Ceiling },
-			holder: phase.Reviewing,
-		},
+		{"accepting without approval", IssueState{Phase: phase.Accepting}, true},
+		{"retro without approval", IssueState{Phase: phase.Retro}, true},
+		{"merging without approval", IssueState{Phase: phase.Merging}, true},
+		{"person wait", IssueState{Phase: phase.AwaitingPerson}, false},
+		{"children wait", IssueState{Phase: phase.AwaitingChildren}, false},
+		{"held before retro", IssueState{Phase: phase.Retro, HeldForChildren: true}, false},
+		{"idle runnable planning", IssueState{Phase: phase.Planning}, true},
+		{"stored post-review link", IssueState{Phase: phase.Accepting, WaitKind: WaitLink}, true},
+		{"unfinished prerequisite", IssueState{Phase: phase.Planning, WaitKind: WaitLink}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rule := mainRuleFrom(row.change(record.MainRule))
-			if !row.reads(rule) {
-				t.Errorf("the simulator's main reads %+v, which does not follow the changed record.MainRule", rule)
-			}
-			released := rule.Pass(holding(row.holder)).Release
-			if gave := len(released) > 0; gave != row.releases {
-				t.Errorf("a pass under it gives back %v; want the slot of a holder in %s back: %v", released, row.holder, row.releases)
+			state := row.state
+			state.Key, state.Slot, state.Permitted = "ACME-1", true, true
+			got := rule.Pass(Pass{Cap: 0, Holding: []IssueState{state}})
+			if keeps := len(got.Release) == 0; keeps != row.keeps {
+				t.Fatalf("release = %v; want counted row kept: %t", got.Release, row.keeps)
 			}
 		})
 	}
@@ -250,10 +162,8 @@ func rank(t *testing.T, issue *window.Issue, priority, key string) {
 	issue.Rank = []window.RankAt{{At: at(t, "09:00"), Rank: key}}
 }
 
-// The cap holds the start of an issue below P0 while the holders it counts fill it, and the
-// issue starts at the pass that finds a slot free. It counts no P0 holder under a rule that
-// starts a P0 issue outside it, so a P0 issue below a full cap starts all the same.
-func TestTheCapHoldsAStartBelowP0(t *testing.T) {
+// Numeric priority changes neither the common ceiling nor the live board order.
+func TestTheCommonCeilingCountsEveryPriority(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name      string
@@ -278,19 +188,17 @@ func TestTheCapHoldsAStartBelowP0(t *testing.T) {
 			},
 		},
 		{
-			// ACME-2 is P0, so it stands first in the line and starts outside the cap; the cap's
-			// one slot is left for ACME-1, which the cap would otherwise have held.
-			name: "the cap holds no P0 start", second: "P0", admission: "main+cap=1",
+			name: "P0 uses the same ceiling and board order", second: "P0", admission: "main+cap=1",
 			want: map[string]IssueResult{
 				"ACME-1": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
-				"ACME-2": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
+				"ACME-2": ran(t, "12:00", []string{"12:00-14:00"}, "14:00"),
 			},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			got := runFixture(t, capFixture(t, row.second), Options{
-				Admission: row.admission, Merge: "recorded", Priority: "priority-first", Seed: 1,
+				Admission: row.admission, Merge: "recorded", Priority: "shared-rank", Seed: 1,
 			})
 			requireIssues(t, got, row.want)
 		})
@@ -315,123 +223,45 @@ func p0Fixture(t *testing.T, bound int) window.Window {
 	return w
 }
 
-// An issue the line reads as P0 starts outside the cap, and as many of them hold a slot at once
-// as the P0 bound in force allows: the bound the rule's name gives, or the window's own where its
-// name gives none. Under a rule that starts no P0 issue outside the cap, each of them waits for a
-// slot of the cap as any issue does.
-func TestAP0IssueStartsOutsideTheCapUpToItsBound(t *testing.T) {
+// A legacy P0 bound is historical input, not a separate pool of live capacity.
+func TestMainDoesNotGiveP0ASeparateCapacityPool(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		bound     int
-		admission string
-		want      map[string]IssueResult
-	}{
-		{
-			// No bound is in force, so both P0 issues start outside the cap at once and the
-			// cap's one slot goes to the P1 issue: three issues run under a cap of one.
-			name: "no bound in force", admission: "main+cap=1",
-			want: map[string]IssueResult{
-				"ACME-1": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
-				"ACME-2": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
-				"ACME-3": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
-			},
-		},
-		{
-			// The rule's name bounds the P0 slots at one: ACME-2 waits until ACME-1's slot comes
-			// back at 12:00, while the P1 issue takes the cap's own slot at 10:00.
-			name: "the bound the rule's name gives", admission: "main+cap=1+p0bound=1",
-			want: map[string]IssueResult{
-				"ACME-1": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
-				"ACME-2": ran(t, "12:00", []string{"12:00-14:00"}, "14:00"),
-				"ACME-3": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
-			},
-		},
-		{
-			// The window's own bound, which the rule reads where its name gives none.
-			name: "the window's own bound", bound: 1, admission: "main+cap=1",
-			want: map[string]IssueResult{
-				"ACME-1": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
-				"ACME-2": ran(t, "12:00", []string{"12:00-14:00"}, "14:00"),
-				"ACME-3": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
-			},
-		},
-		{
-			// The rule of releases 20.25.1 and 20.42.5 starts no issue outside the cap, so the
-			// three run one after another on the cap's one slot, in the line's order.
-			name: "a rule that starts no P0 outside the cap", admission: "legion-v20.42.5+cap=1",
-			want: map[string]IssueResult{
+	for _, bound := range []int{0, 1, 10} {
+		t.Run(Number(float64(bound)), func(t *testing.T) {
+			got := runFixture(t, p0Fixture(t, bound), Options{
+				Admission: "main+cap=1", Merge: "recorded", Priority: "shared-rank", Seed: 1,
+			})
+			requireIssues(t, got, map[string]IssueResult{
 				"ACME-1": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
 				"ACME-2": ran(t, "12:00", []string{"12:00-14:00"}, "14:00"),
 				"ACME-3": ran(t, "14:00", []string{"14:00-16:00"}, "16:00"),
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			got := runFixture(t, p0Fixture(t, row.bound), Options{
-				Admission: row.admission, Merge: "recorded", Priority: "priority-first", Seed: 1,
 			})
-			requireIssues(t, got, row.want)
 		})
 	}
 }
 
-// boundFixture is the window of the line's test at the P0 bound: a P1 issue that holds the cap's
-// one slot all day, a P0 issue that starts outside the cap, and a P0 and a P1 issue that both
-// reach todo at 11:00 and wait, one for the bound and one for the cap.
-func boundFixture(t *testing.T) window.Window {
-	t.Helper()
-	holder := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "18:00"))
-	urgent := fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Planning, "10:00", "12:00"))
-	waitsForBound := fixtureIssue(t, "ACME-3", "11:00", work(t, phase.Planning, "11:00", "13:00"))
-	waitsForCap := fixtureIssue(t, "ACME-4", "11:00", work(t, phase.Planning, "11:00", "12:00"))
-	rank(t, holder, "P1", "a")
-	rank(t, urgent, "P0", "c")
-	rank(t, waitsForBound, "P0", "b")
-	rank(t, waitsForCap, "P1", "d")
-	return fixtureWindow(t, 1, holder, urgent, waitsForBound, waitsForCap)
-}
-
-// A P0 issue the bound holds waits first in the line, where its priority places it: the first
-// slot a P0 holder gives back is its own, before the work below P0 that has waited as long for
-// the cap's slot, which goes on waiting.
-func TestAP0IssueWaitsFirstInTheLineAtTheBound(t *testing.T) {
+// A permit, not Returned or a priority label, restores a continuation. All restores are
+// counted before even the highest-ranked new run, at zero, full and overfull ceilings.
+func TestMainContinuesBeforeNewAdmissionRegardlessOfCeilingOrSignals(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		admission string
-		want      map[string]IssueResult
-	}{
-		{
-			// The bound of one holds ACME-3 from 11:00; ACME-2's slot comes back at 12:00 and
-			// ACME-3 takes it at once, while ACME-4 waits for the cap until 18:00.
-			name: "the bound holds the P0 issue first in the line", admission: "main+cap=1+p0bound=1",
-			want: map[string]IssueResult{
-				"ACME-1": ran(t, "10:00", []string{"10:00-18:00"}, "18:00"),
-				"ACME-2": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
-				"ACME-3": ran(t, "12:00", []string{"12:00-14:00"}, "14:00"),
-				"ACME-4": ran(t, "18:00", []string{"18:00-19:00"}, "19:00"),
-			},
-		},
-		{
-			// With no bound in force the same P0 issue starts the moment it reaches the line.
-			name: "no bound holds it", admission: "main+cap=1",
-			want: map[string]IssueResult{
-				"ACME-1": ran(t, "10:00", []string{"10:00-18:00"}, "18:00"),
-				"ACME-2": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
-				"ACME-3": ran(t, "11:00", []string{"11:00-13:00"}, "13:00"),
-				"ACME-4": ran(t, "18:00", []string{"18:00-19:00"}, "19:00"),
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			got := runFixture(t, boundFixture(t), Options{
-				Admission: row.admission, Merge: "recorded", Priority: "priority-first", Seed: 1,
-			})
-			requireIssues(t, got, row.want)
-		})
+	for _, cap := range []int{0, 1, 2, 3} {
+		for _, kind := range []PassKind{PassArrival, PassBoot, PassTick} {
+			rule := mainRuleFrom(record.MainRule)
+			rule.signals = signals.Ceiling
+			p := Pass{Kind: kind, Cap: cap, Line: []IssueState{
+				{Key: "ACME-NEW", Phase: phase.Planning, Rank: "a", Priority: "P0"},
+				{Key: "ACME-BACK", Phase: phase.Implementing, Permitted: true},
+				{Key: "ACME-NEXT", Phase: phase.Reviewing, Permitted: true},
+			}}
+			got := rule.Pass(p)
+			want := []Start{{Key: "ACME-BACK", Slot: true}, {Key: "ACME-NEXT", Slot: true}}
+			if cap > 2 && kind != PassTick {
+				want = append(want, Start{Key: "ACME-NEW", Slot: true})
+			}
+			if !reflect.DeepEqual(got.Start, want) {
+				t.Fatalf("cap=%d kind=%s: starts=%v; want %v", cap, kind, got.Start, want)
+			}
+		}
 	}
 }
 
@@ -602,13 +432,10 @@ func TestTheSlotGoesBackAtTheReadyMarkUnderLegionV19573(t *testing.T) {
 			},
 		},
 		{
-			// The daemon's own rule keeps a slot in merging only on the binding of an approval of
-			// the issue's head, which this record holds none of, so the slot comes back when the
-			// issue reaches merging and the mark decides nothing.
-			name: "the daemon's own rule keeps no slot in merging", marked: true, admission: "main+cap=1",
+			name: "main counts merging until its work ends", marked: true, admission: "main+cap=1",
 			want: map[string]IssueResult{
-				"ACME-1": ran(t, "10:00", []string{"10:00-11:00"}, "14:00"),
-				"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+				"ACME-1": ran(t, "10:00", []string{"10:00-14:00"}, "14:00"),
+				"ACME-2": ran(t, "14:00", []string{"14:00-15:00"}, "15:00"),
 			},
 		},
 	} {
@@ -668,10 +495,8 @@ func idleFixture(t *testing.T) window.Window {
 	return w
 }
 
-// A signal at or above its limit holds the start of an issue below P0 under a rule that admits by
-// signals, and the start is made at the pass of the moment the signal falls below it again, which
-// the rule asks the run for. A P0 issue, which starts outside the cap, is held by no signal.
-func TestASignalOverItsLimitHoldsAStartBelowP0(t *testing.T) {
+// Signals apply to every ordinary new run, including P0.
+func TestASignalOverItsLimitHoldsEveryNewPriority(t *testing.T) {
 	t.Parallel()
 	t.Run("the kills the window records", func(t *testing.T) {
 		t.Parallel()
@@ -693,13 +518,11 @@ func TestASignalOverItsLimitHoldsAStartBelowP0(t *testing.T) {
 				},
 			},
 			{
-				// The same window and rule with ACME-2 P0: it starts outside the cap, which the
-				// signals do not decide, so the kill holds it not at all.
-				name: "a signal holds no P0 start", priority: "P0",
+				name: "P0 waits for the same signal", priority: "P0",
 				admission: "main+cap=2+signals=ceiling+limit.kills=1",
 				want: map[string]IssueResult{
 					"ACME-1": ran(t, "10:00", []string{"10:00-14:00"}, "14:00"),
-					"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+					"ACME-2": ran(t, "11:30", []string{"11:30-12:30"}, "12:30"),
 				},
 			},
 			{
@@ -915,36 +738,236 @@ func TestALinkWaitLeavesThePhaseRunningAndGivesTheSlotBackToWorkUnderWay(t *test
 	})
 }
 
-// The line offers a slot to work that came back before work that never started, whatever the
-// board's rank says: the daemon's line stands in two parts within each priority's band, the
-// issues it has already started whose work came back and then the issues whose first phase has
-// never started (record.PartReturned, record.PartStarting, record.Waiting). Every rule the
-// recorded releases ran reads the two parts the same way; they band no priority before them
-// (SlotRule.PriorityFirst at their tags), which the `rank` rule this runs under holds.
+// Live main keeps acceptance and the gap before rework as one counted permitted run. The
+// immutable release still returns acceptance's row and puts returned work before new work.
 func TestTheLineOffersWorkThatCameBackBeforeWorkThatNeverStarted(t *testing.T) {
 	t.Parallel()
-	// ACME-1 plans for an hour, stands in accepting for half of one, which keeps it no slot with
-	// no approval of its head bound to one, and
-	// its implementing falls due at 12:00; ACME-2 takes the slot its acceptance freed and is
-	// done at 12:00; ACME-3 reaches the line at 11:30 and has never started. Its board rank
-	// stands above ACME-1's, so only the line's two parts can decide the slot at 12:00.
-	back := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "11:00"),
-		work(t, phase.Accepting, "11:00", "11:30"), work(t, phase.Implementing, "12:00", "13:00"))
-	back.Rank = []window.RankAt{{At: at(t, "09:00"), Rank: "b0"}}
-	holder := fixtureIssue(t, "ACME-2", "11:00", work(t, phase.Planning, "11:00", "12:00"))
-	holder.Rank = []window.RankAt{{At: at(t, "09:00"), Rank: "c0"}}
-	fresh := fixtureIssue(t, "ACME-3", "11:30", work(t, phase.Planning, "12:00", "13:00"))
-	fresh.Rank = []window.RankAt{{At: at(t, "09:00"), Rank: "a0"}}
+	for _, row := range []struct {
+		admission string
+		want      map[string]IssueResult
+	}{
+		{"main+cap=1", map[string]IssueResult{
+			"ACME-1": ran(t, "10:00", []string{"10:00-13:00"}, "13:00"),
+			"ACME-2": ran(t, "14:00", []string{"14:00-15:00"}, "15:00"),
+			"ACME-3": ran(t, "13:00", []string{"13:00-14:00"}, "14:00"),
+		}},
+		{"legion-v20.42.5+cap=1", map[string]IssueResult{
+			"ACME-1": ran(t, "10:00", []string{"10:00-11:00", "12:00-13:00"}, "13:00"),
+			"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+			"ACME-3": ran(t, "13:00", []string{"13:00-14:00"}, "14:00"),
+		}},
+	} {
+		t.Run(row.admission, func(t *testing.T) {
+			t.Parallel()
+			back := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "11:00"),
+				work(t, phase.Accepting, "11:00", "11:30"), work(t, phase.Implementing, "12:00", "13:00"))
+			back.Rank = []window.RankAt{{At: at(t, "09:00"), Rank: "b0"}}
+			holder := fixtureIssue(t, "ACME-2", "11:00", work(t, phase.Planning, "11:00", "12:00"))
+			holder.Rank = []window.RankAt{{At: at(t, "09:00"), Rank: "c0"}}
+			fresh := fixtureIssue(t, "ACME-3", "11:30", work(t, phase.Planning, "12:00", "13:00"))
+			fresh.Rank = []window.RankAt{{At: at(t, "09:00"), Rank: "a0"}}
+			got := runFixture(t, fixtureWindow(t, 1, back, holder, fresh), Options{
+				Admission: row.admission, Merge: "recorded", Priority: "rank", Seed: 1,
+			})
+			requireIssues(t, got, row.want)
+		})
+	}
+}
 
-	got := runFixture(t, fixtureWindow(t, 1, back, holder, fresh), Options{
-		Admission: "main+cap=1", Merge: "recorded", Priority: "rank", Seed: 1,
-	})
-
-	// The slot ACME-2 gives back at 12:00 goes to ACME-1, whose work came back, and ACME-3
-	// waits for the one ACME-1 gives back at 13:00.
+func TestMainPersonWaitRetainsPermissionAcrossRestartAndZeroCeiling(t *testing.T) {
+	t.Parallel()
+	one := fixtureIssue(t, "ACME-1", "10:00",
+		work(t, phase.Planning, "10:00", "11:00"),
+		work(t, phase.AwaitingPerson, "11:00", "12:00"),
+		work(t, phase.Implementing, "12:00", "13:00"))
+	two := fixtureIssue(t, "ACME-2", "11:00", work(t, phase.Planning, "11:00", "15:00"))
+	three := fixtureIssue(t, "ACME-3", "12:00", work(t, phase.Planning, "12:00", "13:00"))
+	rank(t, one, "P3", "z")
+	rank(t, two, "P2", "b")
+	rank(t, three, "P0", "a")
+	w := fixtureWindow(t, 1, one, two, three)
+	w.Caps = append(w.Caps, window.CapAt{At: at(t, "12:00"), Cap: 0}, window.CapAt{At: at(t, "14:00"), Cap: 1})
+	w.DownSpans = []window.Span{{From: at(t, "11:30"), To: at(t, "11:45")}}
+	got := runFixture(t, w, Options{Admission: "main", Merge: "recorded", Priority: "shared-rank", Seed: 1})
 	requireIssues(t, got, map[string]IssueResult{
-		"ACME-1": ran(t, "10:00", []string{"10:00-11:00", "12:00-13:00"}, "13:00"),
-		"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
-		"ACME-3": ran(t, "13:00", []string{"13:00-14:00"}, "14:00"),
+		one.Key:   ran(t, "10:00", []string{"10:00-11:00", "12:00-13:00"}, "13:00"),
+		two.Key:   ran(t, "11:00", []string{"11:00-15:00"}, "15:00"),
+		three.Key: ran(t, "15:00", []string{"15:00-16:00"}, "16:00"),
 	})
+}
+
+func TestMainANewGenerationNeedsItsOwnAdmission(t *testing.T) {
+	t.Parallel()
+	one := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "11:00"),
+		work(t, phase.Implementing, "13:00", "14:00"))
+	one.Timeline.Entries = []window.Entry{
+		{At: at(t, "10:00"), Tree: one.Key, Generation: 1},
+		{At: at(t, "13:00"), Tree: one.Key, Generation: 2, Reopen: true},
+	}
+	one.Timeline.Leaves = []window.Leave{{At: at(t, "11:00"), Status: "backlog"}, {At: at(t, "14:00"), Status: "done"}}
+	w := fixtureWindow(t, 1, one)
+	w.Caps = append(w.Caps, window.CapAt{At: at(t, "12:00"), Cap: 0})
+	got := runFixture(t, w, Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireIssues(t, got, map[string]IssueResult{one.Key: ran(t, "10:00", []string{"10:00-11:00"}, "")})
+}
+
+func TestMainRestoresLegacyCurrentGenerationButNotAnOldPermit(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"legacy cutover", "matching permit", "old generation permit"} {
+		t.Run(source, func(t *testing.T) {
+			one := fixtureIssue(t, "ACME-1", "06:00", work(t, phase.Accepting, "07:00", "10:00"))
+			one.Timeline.Entries = []window.Entry{{At: at(t, "06:00"), Tree: one.Key, Generation: 2}}
+			w := fixtureWindow(t, 0, one)
+			opts := Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1}
+			if source == "matching permit" {
+				opts.InitialPermits = map[string]uint64{one.Key: 2}
+			} else if source == "old generation permit" {
+				opts.InitialPermits = map[string]uint64{one.Key: 1}
+			}
+			got := runFixture(t, w, opts)
+			var slots []string
+			done := ""
+			if source != "old generation permit" {
+				slots = []string{"08:00-10:00"}
+				done = "10:00"
+			}
+			requireIssues(t, got, map[string]IssueResult{one.Key: ran(t, "", slots, done)})
+		})
+	}
+}
+
+func TestMainReportsMissingLegacyHandoverPermissionEvidence(t *testing.T) {
+	t.Parallel()
+	one := fixtureIssue(t, "ACME-1", "06:00", work(t, phase.Accepting, "07:00", "10:00"))
+	one.Timeline.Entries = []window.Entry{{At: at(t, "06:00"), Tree: "ACME-9", Generation: 2,
+		Trees: []window.TreeAt{{At: at(t, "07:30"), Tree: one.Key}}}}
+	_, err := Run(fixtureWindow(t, 1, one), Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
+	if err == nil || !strings.Contains(err.Error(), "missing initial run permission for ACME-1 generation 2") {
+		t.Fatalf("want a named missing permission input, got %v", err)
+	}
+}
+
+func TestMainWholeTreeReadmissionEndsMemberPermission(t *testing.T) {
+	t.Parallel()
+	root := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Admitted, "10:00", "11:00"),
+		work(t, phase.Admitted, "13:00", "14:00"))
+	root.Timeline.Entries = []window.Entry{
+		{At: at(t, "10:00"), Tree: root.Key, Generation: 1},
+		{At: at(t, "13:00"), Tree: root.Key, Generation: 2, Reopen: true},
+	}
+	root.Timeline.Leaves = []window.Leave{{At: at(t, "11:00"), Status: "backlog"}, {At: at(t, "14:00"), Status: "done"}}
+	root.Gates = openedGate(t, "10:00")
+	member := fixtureIssue(t, "ACME-2", "10:30", work(t, phase.Implementing, "10:30", "15:00"))
+	member.Timeline.Entries = []window.Entry{{At: at(t, "10:30"), Tree: root.Key, Generation: 1}}
+	w := fixtureWindow(t, 2, root, member)
+	w.Caps = append(w.Caps, window.CapAt{At: at(t, "12:00"), Cap: 0})
+	got := runFixture(t, w, Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireIssues(t, got, map[string]IssueResult{
+		root.Key:   ran(t, "10:00", []string{"10:00-11:00"}, ""),
+		member.Key: ran(t, "10:30", []string{"10:30-11:00"}, ""),
+	})
+}
+
+func TestMainSendBackKeepsItsRunAtAZeroCeiling(t *testing.T) {
+	t.Parallel()
+	one := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Reviewing, "10:00", "11:00"),
+		work(t, phase.Implementing, "11:00", "12:00"))
+	one.Timeline.Moves = []window.PhaseMove{{At: at(t, "11:00"), From: "reviewing", To: "implementing",
+		Trigger: "review_rejected", Cause: "review_changes"}}
+	w := fixtureWindow(t, 1, one)
+	w.Caps = append(w.Caps, window.CapAt{At: at(t, "10:30"), Cap: 0})
+	got := runFixture(t, w, Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireIssues(t, got, map[string]IssueResult{one.Key: ran(t, "10:00", []string{"10:00-12:00"}, "12:00")})
+}
+
+func TestMainIdlePodReleaseDoesNotMakeRunnableWorkAWait(t *testing.T) {
+	t.Parallel()
+	one := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "11:00"),
+		work(t, phase.Implementing, "13:00", "14:00"))
+	one.Timeline.Turns = turns(t, "worker", "10:00", "11:00", "worker", "13:00", "14:00")
+	two := fixtureIssue(t, "ACME-2", "12:00", work(t, phase.Planning, "12:00", "13:00"))
+	got := runFixture(t, fixtureWindow(t, 1, one, two), Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireIssues(t, got, map[string]IssueResult{
+		one.Key: ran(t, "10:00", []string{"10:00-14:00"}, "14:00"),
+		two.Key: ran(t, "14:00", []string{"14:00-15:00"}, "15:00"),
+	})
+}
+
+// A merged issue can keep its generation and remain in flight while it waits to close.
+// Only its remaining work or queue obligations count toward the live ceiling, not that wait.
+func TestMainMergedRunReturnsItsRowWithoutEndingPermission(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		queued bool
+		retro  bool
+		given  string
+		done   string
+	}{
+		{name: "verifying", given: "10:00", done: "10:30"},
+		{name: "queue still running", queued: true, given: "11:00", done: "11:30"},
+		{name: "retro still runnable", retro: true, given: "10:30", done: "11:00"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			merged := mergedWork(t, "09:00", "10:00")
+			merged.EndedBy = "held_merge"
+			root := fixtureIssue(t, "ACME-1", "09:00", merged)
+			if row.retro {
+				root.Timeline.Segments = append(root.Timeline.Segments, work(t, phase.Retro, "10:00", "10:30"))
+			}
+			root.Timeline.Leaves = nil
+			member := fixtureIssue(t, "ACME-2", "09:30", work(t, phase.Planning, "09:30", "10:00"))
+			w := fixtureWindow(t, 1, root, member)
+			if row.queued {
+				w = queuedPull(t, root, queueStay(t, "09:30", "11:00", "merged"))
+				w.Issues[member.Key] = member
+			}
+			w = recordedBy(w, "main")
+			r, err := prepare(w, Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.loop()
+			for _, want := range []struct {
+				key    string
+				result IssueResult
+			}{
+				{root.Key, ran(t, "09:00", []string{"09:00-" + row.given}, "")},
+				{member.Key, ran(t, row.given, []string{row.given + "-" + row.done}, row.done)},
+			} {
+				iss := r.issues[want.key]
+				got := IssueResult{FirstStart: iss.firstStart, Slots: iss.slots, Done: iss.done}
+				if !reflect.DeepEqual(got, want.result) {
+					t.Errorf("%s ran as %s; want %s", want.key, showIssue(got), showIssue(want.result))
+				}
+			}
+			iss := r.issues[root.Key]
+			if !r.permitted(iss) || iss.out || !iss.flight.flying {
+				t.Error("verifying must keep its run permission and remain in flight")
+			}
+			if state := r.lineFields(iss); state.Phase != phase.Verifying || state.Slot {
+				t.Errorf("verifying state = %+v; want verifying with no row", state)
+			}
+			if demand := r.slotDemand(iss); demand != SlotExempt {
+				t.Errorf("verifying slot demand = %v; want SlotExempt", demand)
+			}
+		})
+	}
+}
+
+func TestRecordedP0RunsStillUseTheirReleasesCeiling(t *testing.T) {
+	t.Parallel()
+	for _, release := range []string{"legion-v19.57.3", "legion-v20.42.5", "legion-v22.14.1"} {
+		t.Run(release, func(t *testing.T) {
+			got := runFixture(t, p0Fixture(t, 1), Options{
+				Admission: release + "+cap=1", Merge: "recorded", Priority: "priority-first", Seed: 1,
+			})
+			requireIssues(t, got, map[string]IssueResult{
+				"ACME-1": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
+				"ACME-2": ran(t, "12:00", []string{"12:00-14:00"}, "14:00"),
+				"ACME-3": ran(t, "14:00", []string{"14:00-16:00"}, "16:00"),
+			})
+		})
+	}
 }

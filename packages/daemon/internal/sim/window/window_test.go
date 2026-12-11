@@ -60,6 +60,7 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 				Key:              "ACME-1",
 				Project:          "ACME",
 				Repo:             "acme/repo-1",
+				Created:          at(t, "2001-03-05T09:00:00Z"),
 				Priority:         []PriorityAt{{At: at(t, "2001-03-05T10:00:00Z"), Priority: "P1"}},
 				ResolvedPriority: []ResolvedAt{{At: at(t, "2001-03-05T10:00:00Z"), Priority: "P1", Recorded: true}},
 				Rank:             []RankAt{{At: at(t, "2001-03-05T10:00:00Z"), Rank: "a0"}},

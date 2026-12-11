@@ -92,6 +92,12 @@ type IssueState struct {
 	Priority string
 	// Rank is the issue's board rank key.
 	Rank string
+	// Created is the issue's creation time, not its arrival or reopen in admission.
+	Created time.Time
+	// Generation is the current recorded generation, or the stage number for a fixture
+	// without entries. Permitted is evidence of admission for that generation alone.
+	Generation uint64
+	Permitted  bool
 	// Root is the root of the tree the daemon's record names the issue in, which the line orders
 	// the work that never started by, and RootRank that root's board rank key.
 	Root     string
@@ -207,6 +213,12 @@ type AdmissionRule interface {
 	// asks it after each pass and runs a pass of kind deadline at the moment it names, where
 	// that moment is after the pass and inside the window.
 	NextDeadline(p Pass) time.Time
+}
+
+// AdmissionWrapper preserves the wrapped rule's work lifecycle while changing its pass
+// decisions. The loop still calls the wrapper's Pass and NextDeadline.
+type AdmissionWrapper interface {
+	WrappedAdmission() AdmissionRule
 }
 
 // PriorityRule orders the line of issues waiting to start.

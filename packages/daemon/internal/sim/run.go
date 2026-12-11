@@ -26,6 +26,10 @@ type Options struct {
 	Admission string
 	Merge     string
 	Priority  string
+	// InitialPermits supplies known post-cutover permission, by issue and generation.
+	// Nil models the one-time legacy cutover from current-generation recorded evidence.
+	// A non-nil map never infers a permit from phase or from an earlier start.
+	InitialPermits map[string]uint64
 	// GitDirs names captured local clones by owner/repo for an optional merge-rule
 	// observer. No clone means no local Git answer, never an assumed clean answer.
 	GitDirs map[string]string
@@ -160,7 +164,13 @@ func Run(w window.Window, opts Options) (Result, error) {
 // error is read, and that error fails the run as an ObservationError.
 func (r *run) execute(collect func()) (err error) {
 	defer func() { err = closeMergeRule(r.merge, err) }()
+	if r.inputErr != nil {
+		return r.inputErr
+	}
 	r.loop()
+	if rank, ok := r.priority.(*sharedRankRule); ok && rank.err != nil {
+		return rank.err
+	}
 	if observer, ok := r.merge.(EndObserver); ok {
 		observer.ObserveEnd(r.endQueues(), r.end)
 	}
@@ -175,6 +185,11 @@ func (r *run) execute(collect func()) (err error) {
 		}
 	}
 	collect()
+	// Measures order recorded readings too, so an unread creation tie found there also
+	// prevents publishing a result.
+	if rank, ok := r.priority.(*sharedRankRule); ok && rank.err != nil {
+		return rank.err
+	}
 	return nil
 }
 
@@ -636,6 +651,9 @@ type run struct {
 	// bound is each issue the run last bound a slot of to an approval (run.bindAt), which
 	// accountBindings walks at each pass; an issue whose binding has ended since leaves it there.
 	bound []*issueRun
+	// permits are durable run-generation grants, separate from transient capacity rows.
+	permits  map[string]runPermit
+	inputErr error
 	// recorded is the rule each part of the window names, by the part's own name: the rule
 	// the record was written under, which the fields that shape recorded work act only where
 	// the run's own rule differs from.
@@ -766,7 +784,11 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	}
 	r.flights, r.inFlight = fitted.flights, fitted.inFlight
 	r.conflicts = newConflicts(opts.Conflicts, fitted.conflicts, r.draws.of(DrawConflict))
-	r.rule, r.shaped = admission.(slotRule)
+	shape := admission
+	if wrapped, ok := admission.(AdmissionWrapper); ok {
+		shape = wrapped.WrappedAdmission()
+	}
+	r.rule, r.shaped = shape.(slotRule)
 	r.holdsStarted = admission.WaitStopsPhase(WaitChildren)
 	r.criteriaJoins = r.shaped && r.rule.criteriaJoinsGate
 	r.recorded = recordedRules(w, opts.registry())
@@ -816,6 +838,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	r.scheduleFacts()
 	r.readReaders()
 	r.enter()
+	r.initializePermits(opts.InitialPermits)
 	r.cross()
 	return r
 }
@@ -1345,6 +1368,7 @@ func (r *run) pass(kind PassKind) {
 	if r.binds() {
 		r.accountBindings()
 	}
+	r.restorePermittedRows()
 	p := Pass{
 		At:      r.now,
 		Kind:    kind,
@@ -1380,8 +1404,29 @@ func (r *run) pass(kind PassKind) {
 			line = append(r.orderBuf[:0], r.line...)
 			r.orderBuf = line
 		}
-		r.ordered = r.priority.Order(line)
-		r.orderRead, moved = true, true
+		orderNew := true
+		if _, shared := r.priority.(*sharedRankRule); shared && r.shaped && r.rule.continuation {
+			count := 0
+			for _, state := range p.Holding {
+				if state.Permitted && !r.rule.givesBack(state) {
+					count++
+				}
+			}
+			for _, state := range line {
+				if state.Permitted && !state.Slot && r.rule.keepsSlotAt(state) {
+					count++
+				}
+			}
+			orderNew = count < r.rule.ceiling(p)
+		}
+		if orderNew {
+			r.ordered = r.priority.Order(line)
+		} else {
+			// With no ordinary capacity only return age is needed. Missing new-rank
+			// inputs must not prevent a permitted continuation from regaining its row.
+			r.ordered = recordedOrder(line)
+		}
+		r.orderRead, moved = orderNew, true
 	}
 	p.Line = r.ordered
 	// The simulator's own rule, admitting by no signal, decides a pass by its holders, its
@@ -1460,11 +1505,9 @@ func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]
 	return state
 }
 
-// lineFields is what a rule reads of one issue at the run's moment but for what holds it and the
-// issues whose start waits on it: its own facts, the root of the tree the daemon's record names
-// it in with that root's board rank (treeOf), which the daemon's line orders the work that never
-// started by (record's starting part, by byKey[Tree] at legion-v19.57.3, legion-v20.42.5,
-// legion-v22.14.1 and today), and whether that tree has stopped.
+// lineFields supplies one issue's own facts, tree root and root rank at the run's moment,
+// excluding its waits and dependents. Historical release orders use the root's board place
+// for new work. The live shared-rank order uses the issue's own and inherited rank.
 func (r *run) lineFields(iss *issueRun) IssueState {
 	root := r.treeOf(iss)
 	// The moment on the state is the moment of the start the issue waits to make: an issue
@@ -1483,14 +1526,17 @@ func (r *run) lineFields(iss *issueRun) IssueState {
 	// the rank it was created with until then (issueRun.factsAt).
 	facts := iss.factsAt(r.now)
 	return IssueState{
-		Key:      iss.key,
-		Project:  iss.in.Project,
-		Phase:    iss.standsAt(),
-		Priority: priorityOf(iss.in, facts),
-		Rank:     rankOf(iss.in, facts),
-		Root:     root,
-		RootRank: r.rankOf(root),
-		Arrived:  iss.arrived(),
+		Key:        iss.key,
+		Project:    iss.in.Project,
+		Phase:      r.slotPhase(iss),
+		Priority:   priorityOf(iss.in, facts),
+		Rank:       rankOf(iss.in, facts),
+		Created:    iss.in.Created,
+		Generation: r.generationOf(iss),
+		Permitted:  r.permitted(iss),
+		Root:       root,
+		RootRank:   r.rankOf(root),
+		Arrived:    iss.arrived(),
 		// The issue has run work since it arrived, so its next start is work coming back: the
 		// daemon's line stands it in the returned part of its band, ahead of the issues whose
 		// first phase has never started (record.PartReturned, record.Waiting, which stands a
@@ -2092,10 +2138,14 @@ func (r *run) startIssue(key string, slot bool) {
 	if iss == nil {
 		return
 	}
+	if r.shaped && r.rule.continuation && !r.permitted(iss) && !slot && iss.standsAt() != phase.AwaitingPerson {
+		return
+	}
 	if iss.running {
 		if slot && !iss.slot {
 			r.recordReturn(iss)
 			r.takeSlot(iss)
+			r.grantPermission(iss)
 		}
 		return
 	}
@@ -2110,6 +2160,7 @@ func (r *run) startIssue(key string, slot bool) {
 	}
 	if slot && !iss.slot {
 		r.takeSlot(iss)
+		r.grantPermission(iss)
 	}
 	if iss.firstStart.IsZero() && !iss.entered {
 		iss.firstStart = r.now
@@ -2967,6 +3018,7 @@ func (r *run) leaveIfOver(iss *issueRun) {
 	}
 	iss.out, iss.exited = true, r.now
 	r.unbind(iss)
+	delete(r.permits, iss.key)
 	iss.stage++
 	if _, flew := iss.flight.finish(r.now); flew {
 		r.changeFlight(-1)
@@ -3072,16 +3124,27 @@ func (r *run) backUnderPause(iss *issueRun) bool {
 // back: a root whose work the rule moved past the re-admission has not left, and no slot of its
 // tree is one a pause held.
 func (r *run) releaseReadmittedTree(root *issueRun) {
-	if !r.shaped || !r.rule.readmissionReleasesTree || !r.pausedNow() || !r.readmittedRoot(root) {
+	if !r.shaped || !r.rule.readmissionReleasesTree || !r.readmittedRoot(root) {
 		return
 	}
+	// A whole-tree readmission ends member permission even when their own generation
+	// number stays the same. Historical slot release remains limited to the paused path.
 	for _, iss := range r.order {
-		if (!iss.slot && !iss.forWait) || r.treeOf(iss) != root.key {
+		if r.treeOf(iss) != root.key {
+			continue
+		}
+		if r.rule.continuation {
+			delete(r.permits, iss.key)
+			if iss.running {
+				r.cutPiece(iss)
+			}
+			r.touch(iss)
+		}
+		if !r.pausedNow() && !r.rule.continuation {
 			continue
 		}
 		if iss.slot {
 			r.releaseSlot(iss, false)
-			continue
 		}
 		iss.forWait = false
 		r.touch(iss)
@@ -3100,6 +3163,142 @@ func (r *run) readmittedRoot(root *issueRun) bool {
 		}
 	}
 	return false
+}
+
+// A stage is one run, not a worker-piece incarnation. Send-backs, waits, boots and pod
+// release do not replace it. Recorded generation numbers additionally bind explicit grants.
+type runPermit struct {
+	stage          *stage
+	generation     uint64
+	tree           string
+	treeGeneration uint64
+}
+
+func (r *run) generationOf(iss *issueRun) uint64 {
+	if stage := iss.current(); stage != nil && stage.entry != nil {
+		return stage.entry.Generation
+	}
+	return uint64(iss.stage + 1)
+}
+
+func (r *run) permitted(iss *issueRun) bool {
+	permit, ok := r.permits[iss.key]
+	if !ok || permit.stage != iss.current() || permit.generation != r.generationOf(iss) || iss.out {
+		return false
+	}
+	tree := r.treeOf(iss)
+	if tree != permit.tree {
+		// Moving a run between trees does not itself readmit it.
+		permit.tree, permit.treeGeneration = tree, r.treeGeneration(tree)
+		r.permits[iss.key] = permit
+	}
+	return permit.treeGeneration == r.treeGeneration(tree)
+}
+
+func (r *run) treeGeneration(key string) uint64 {
+	root := r.issues[key]
+	if root == nil {
+		return 0
+	}
+	if !root.inStage(r.now) {
+		if entry := root.entryAt(r.now); entry != nil {
+			return entry.Generation
+		}
+	}
+	return r.generationOf(root)
+}
+
+func (r *run) grantPermission(iss *issueRun) {
+	if r.shaped && r.rule.continuation && !r.permitted(iss) {
+		if r.permits == nil {
+			r.permits = make(map[string]runPermit)
+		}
+		tree := r.treeOf(iss)
+		r.permits[iss.key] = runPermit{stage: iss.current(), generation: r.generationOf(iss),
+			tree: tree, treeGeneration: r.treeGeneration(tree)}
+		r.touch(iss)
+	}
+}
+
+func (r *run) initializePermits(initial map[string]uint64) {
+	if !r.shaped || !r.rule.continuation {
+		return
+	}
+	for _, iss := range r.order {
+		if initial != nil {
+			if generation, ok := initial[iss.key]; ok && generation == r.generationOf(iss) && iss.current() != nil {
+				r.grantPermission(iss)
+			} else if iss.entered && iss.started && iss.running {
+				// A carried phase in a known post-cutover state is not permission to
+				// keep running. It must wait for its own ordinary admission.
+				r.cutPiece(iss)
+			}
+			continue
+		}
+		if !iss.entered || !iss.started || iss.out || iss.current() == nil {
+			continue
+		}
+		// A row or explicit wait release belongs to this entered generation. A mere
+		// earlier grant that has since ended is not a cutover input.
+		stage := iss.current()
+		from := stage.arrive
+		if stage.entry != nil {
+			from = stage.entry.At
+		}
+		evidenced := iss.slot || iss.forWait && !iss.givenAt.Before(from)
+		if !evidenced {
+			at := iss.standsAt()
+			if at == phase.Admitted {
+				if iss.running {
+					r.cutPiece(iss)
+				}
+				continue
+			}
+			entry := iss.current().entry
+			root := r.issues[r.treeOf(iss)]
+			ambiguous := entry == nil || at == phase.Held
+			if entry != nil {
+				for _, moved := range entry.Trees {
+					ambiguous = ambiguous || !moved.At.After(r.now) && moved.Tree == iss.key && entry.Tree != iss.key
+				}
+			}
+			if root != nil && root != iss {
+				rootEntry := root.entryAt(r.now)
+				ambiguous = ambiguous || rootEntry != nil && rootEntry.Reopen && !root.slot && !root.forWait &&
+					root.standsAt() == phase.Admitted
+			}
+			if ambiguous {
+				r.inputErr = fmt.Errorf("sim: missing initial run permission for %s generation %d: legacy cutover needs hand-over and tree-promotion facts absent from this window; supply InitialPermits for a known post-cutover state",
+					iss.key, r.generationOf(iss))
+				return
+			}
+			evidenced = true
+		}
+		if evidenced {
+			r.grantPermission(iss)
+		}
+	}
+}
+
+// Restoration also reaches runnable work with no due worker start, such as acceptance and
+// merging while a queue runs. It reads no rank answer, ceiling or signal.
+func (r *run) restorePermittedRows() {
+	if !r.shaped || !r.rule.continuation {
+		return
+	}
+	for iss := range r.each(r.active) {
+		if iss.slot || !r.permitted(iss) || r.treeStopped(r.treeOf(iss)) {
+			continue
+		}
+		wait, _ := r.heldOf(iss)
+		state := r.lineFields(iss)
+		state.WaitKind, state.Waiting = wait, wait != ""
+		if wait != "" || r.rule.givesBack(state) {
+			continue
+		}
+		r.recordReturn(iss)
+		r.takeSlot(iss)
+	}
 }
 
 // readControls reads whether a span in which no pass of the daemon runs (run.daemonDown) and a

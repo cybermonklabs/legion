@@ -39,7 +39,7 @@ func TestSlotlessPastReviewWorkDemandsOnlyTheSlotsItsRecordedRuleKeeps(t *testin
 		{"legion-v19.57.3", 2},
 		{"legion-v20.42.5", 0},
 		{"legion-v22.14.1", 0},
-		{"main", 2}, // The record cannot prove that a binding is absent.
+		{"main", 2}, // Runnable post-review work needs a row, with or without approval.
 		{"unknown-rule", 2},
 		{"test-draw+cap=1", 2}, // Registered, but opaque to the simulator.
 	} {
@@ -104,10 +104,9 @@ func TestTheRecordsSlotDemandFollowsReadyMarksAndReleaseParts(t *testing.T) {
 	}
 }
 
-// A run knows its binding. An approval before the window binds ACME-1, but no recorded slot
-// or owed start restores one at entry, so the genuine bound waiter remains in the pairs.
-// With no approval the same merging work is exempt. Reading (a) counts both cases apart.
-func TestMainSlotDemandFollowsItsSimulatedBinding(t *testing.T) {
+// A known permitted post-review run restores its row above the ceiling without consulting
+// approval history. Neither version remains a slotless admission waiter.
+func TestMainRestoresPostReviewRowsRegardlessOfApprovalHistory(t *testing.T) {
 	t.Parallel()
 	for _, bound := range []bool{false, true} {
 		name := "unbound"
@@ -122,12 +121,12 @@ func TestMainSlotDemandFollowsItsSimulatedBinding(t *testing.T) {
 				in.Timeline.Segments = append([]window.WorkSegment{approvedReview(t, "06:00", "07:00")}, in.Timeline.Segments...)
 				in.Timeline.Moves = []window.PhaseMove{{At: at(t, "07:00"), From: "reviewing", To: "merging", Trigger: "review_approved"}}
 			}
-			card := runFixture(t, w, Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1}).Scorecard
-			share, podHours := 0.0, 0.0
-			if bound {
-				share, podHours = 1, 5.0/60
+			result := runFixture(t, w, Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1,
+				InitialPermits: map[string]uint64{"ACME-1": 1, "ACME-2": 1}})
+			requireSlotDemandCard(t, result.Scorecard, 0, 0)
+			if slots := result.Issues["ACME-1"].Slots; len(slots) != 1 || !slots[0].Taken.Equal(w.From) {
+				t.Fatalf("approval=%t: runnable continuation rows=%v; want a row restored at window start", bound, slots)
 			}
-			requireSlotDemandCard(t, card, share, podHours)
 		})
 	}
 }
@@ -257,8 +256,7 @@ func TestAdmittedParentsAndLinkWaitersStillDemandSlots(t *testing.T) {
 	}
 }
 
-// Opaque callers retain the conservative reading even where the built-in main would prove
-// the same work unbound. The assumption must be named, not silently lost at the type boundary.
+// Opaque callers retain conservative demand because their slot exemptions are unknown.
 func TestAnOpaqueCallersSlotDemandStaysConservative(t *testing.T) {
 	t.Parallel()
 	w := slotDemandWindow(t, phase.Merging)
@@ -272,10 +270,9 @@ func TestAnOpaqueCallersSlotDemandStaysConservative(t *testing.T) {
 	}
 }
 
-// Unknown recorded binding is not an absent binding. Of 48 hours, three run turns and two
-// hold a slot, with no overlap, leaving 43 exposed issue-hours. The first day holds one turn
-// hour and both slot hours, leaving 21. The reach on each side must not enter either integral.
-func TestUnknownRecordedBindingHasConservativeDemandAndClippedExposure(t *testing.T) {
+// Live recorded post-review work has definite row demand independent of approval bindings.
+// Its clipped demand stays measured, but no unknown-binding exposure is attributed to it.
+func TestLiveRecordedPostReviewDemandHasNoUnknownBindingExposure(t *testing.T) {
 	t.Parallel()
 	w := slotDemandWindow(t, phase.Merging)
 	w.To = onDay(t, 7, "08:00")
@@ -317,17 +314,16 @@ func TestUnknownRecordedBindingHasConservativeDemandAndClippedExposure(t *testin
 	if err := json.Unmarshal(encoded, &output); err != nil {
 		t.Fatal(err)
 	}
-	if math.Abs(output.R3.Hours-43) > 1e-9 || math.Abs(output.FirstDay.R3.Hours-21) > 1e-9 ||
-		!strings.Contains(output.R3.Warning, "binding and owed-start") || !strings.Contains(output.R3.Warning, "conservatively") {
-		t.Errorf("missing meaningful R3 exposure or conservative warning: %s", encoded)
+	if output.R3.Hours != 0 || output.FirstDay.R3.Hours != 0 || output.R3.Warning != "" {
+		t.Errorf("live runnable work was attributed unknown approval-binding exposure: %s", encoded)
 	}
 	for _, measure := range MeasuresOf(card) {
 		if strings.Contains(measure.Name, "unknownBinding") || strings.Contains(measure.Name, "r3") {
 			t.Errorf("R3 exposure became an R4 measurement: %+v", measure)
 		}
 	}
-	if !slices.Contains(AssumptionsOf(w, AssumptionContext{}), 33) {
-		t.Error("the recorded binding assumption was hidden when the simulated rule does not bind")
+	if slices.Contains(AssumptionsOf(w, AssumptionContext{}), 33) {
+		t.Error("the live non-binding rule still names approval-binding uncertainty")
 	}
 }
 
@@ -384,9 +380,8 @@ func recordedTreeDemandWindow(t *testing.T, in phase.Phase) (window.Window, *win
 	return w, root
 }
 
-// Each row measures 08:00 to 10:00. The member is past review with an unknown binding:
-// every hour in a live tree contributes one pod-hour, one exposed binding issue-hour and
-// half the window's priority-taken share. A stopped tree contributes none of those.
+// Each row measures 08:00 to 10:00. The runnable member's row demand contributes one
+// pod-hour and half the window's priority-taken share per live hour, with no binding uncertainty.
 func TestRecordedSlotDemandFollowsItsTreesRecordedLifecycle(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -488,12 +483,8 @@ func TestRecordedSlotDemandFollowsItsTreesRecordedLifecycle(t *testing.T) {
 			}
 			card := Score(w)
 			requireSlotDemandCard(t, card, row.hours/2, row.hours)
-			exposure := row.hours
-			if row.rule != "" {
-				exposure = 0
-			}
-			if math.Abs(card.R3.UnknownBindingIssueHours-exposure) > 1e-9 {
-				t.Errorf("unknown-binding exposure = %g; want %g", card.R3.UnknownBindingIssueHours, exposure)
+			if card.R3.UnknownBindingIssueHours != 0 {
+				t.Errorf("live non-binding demand has unknown-binding exposure: %g", card.R3.UnknownBindingIssueHours)
 			}
 			if card.InFlight != (Occupancy{Average: 2, Max: 2, Hours: 4}) ||
 				card.PastReviewNotHolding != (Occupancy{Average: 1, Max: 1, Hours: 2}) ||
@@ -619,8 +610,8 @@ func TestRecordedSlotDemandFollowsRecordedTreeOwnership(t *testing.T) {
 			row.change(t, &w, middle)
 			card := Score(w)
 			requireSlotDemandCard(t, card, row.hours/2, row.hours)
-			if math.Abs(card.R3.UnknownBindingIssueHours-row.hours) > 1e-9 {
-				t.Errorf("unknown-binding exposure = %g; want %g", card.R3.UnknownBindingIssueHours, row.hours)
+			if card.R3.UnknownBindingIssueHours != 0 {
+				t.Errorf("live non-binding ownership has unknown-binding exposure: %g", card.R3.UnknownBindingIssueHours)
 			}
 		})
 	}

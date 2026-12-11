@@ -33,13 +33,38 @@ type DemandDiagnostic struct {
 
 const unknownBindingWarning = "Assumption 33: recorded binding and owed-start state are unavailable; slotless waiting work past review is counted conservatively, so slot demand, priority-taken pairs and waiting-pod hours can run high."
 
+// slotPhase keeps completed merge work distinct from a runnable merging visit. Under the live
+// rule an exhausted merged run waits in verifying, without ending its generation's permission.
+// A queue obligation or remaining work, including a retro beside the merge, still needs its row.
+func (r *run) slotPhase(iss *issueRun) phase.Phase {
+	inPhase := iss.standsAt()
+	if !r.shaped || !r.rule.continuation || !iss.workOver() || iss.inQueue > 0 {
+		return inPhase
+	}
+	stage := iss.current()
+	if stage == nil || stage.entering() {
+		return inPhase
+	}
+	for at := len(stage.pieces) - 1; at >= 0; at-- {
+		ended := &stage.pieces[at]
+		if ended.phase == phase.Retro {
+			continue
+		}
+		if ended.merged {
+			return phase.Verifying
+		}
+		break
+	}
+	return inPhase
+}
+
 // slotDemand uses the run's actual rule and binding. WaitKind is deliberately absent from the
 // rule state: a slot given back for a link wait is still demanded, even while it blocks reading (a).
 func (r *run) slotDemand(iss *issueRun) SlotDemand {
 	if !r.shaped {
 		return SlotUnknown
 	}
-	inPhase := iss.standsAt()
+	inPhase := r.slotPhase(iss)
 	if r.stoppedForChildren(iss) {
 		inPhase = phase.AwaitingChildren
 	}
