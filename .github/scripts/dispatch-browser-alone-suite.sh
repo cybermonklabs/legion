@@ -105,7 +105,9 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
 # for the reason dispatch-browser-shard-suite.sh gives at length.
 rm -f "$RUNNER_TEMP/suite-status"
-{ bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
+{ python3 ../../.github/scripts/own-servers-capture.py browser --name "$project" -- \
+    bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 \
+    --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
     echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
 status=0
 [ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")

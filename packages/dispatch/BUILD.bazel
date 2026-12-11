@@ -259,6 +259,7 @@ filegroup(
         ":e2e_inputs",
         "//:bun_install_inputs",
         "//:go_work",
+        "//.github/scripts:own-servers-capture.py",
         "//packages/contracts:api_documents",
         "//packages/contracts:reads_dispatch_harness",
         "//packages/envoy:dispatch_e2e_binaries",
@@ -366,11 +367,14 @@ step_test(
     command = [
         "bash",
         "-c",
+        "python3 ../../.github/scripts/own-servers-capture.py browser --name previous-build -- " +
         "env -u DISPATCH_E2E_PG_STALL_DIR " +
         "DISPATCH_E2E_WEB_DIST_B=\"$${RUNNER_TEMP}/dispatch-previous/web\" " +
         "bun run e2e:multiprocess:run -- two-builds.multiprocess && " +
+        "python3 ../../.github/scripts/own-servers-capture.py browser --name ordinary -- " +
         "bun run e2e:multiprocess:run && " +
-        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc bunx playwright test --config e2e/playwright.config.ts",
+        "python3 ../../.github/scripts/own-servers-capture.py browser --name oidc -- " +
+        "env DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc bunx playwright test --config e2e/playwright.config.ts",
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
@@ -435,6 +439,12 @@ step_test(
     name = "e2e_embedder",
     timeout = "moderate",
     command = [
+        "python3",
+        "../../.github/scripts/own-servers-capture.py",
+        "browser",
+        "--name",
+        "embedder",
+        "--",
         "bun",
         "run",
         "e2e:embedder:run",

@@ -19,6 +19,30 @@
 # so the OMP it names is a stub that answers the gate's load probe and nothing else, under a home
 # of the run's own that holds the checkout's plugin manifest where the gate reads it.
 set -euo pipefail
+# Scratch-only executed-source trace. No BASH_COMMAND, xtrace, arguments or values.
+# Bash restores the interrupted command's status after DEBUG; this trap always returns zero.
+# functrace includes functions and command substitutions, but records only this source file.
+own_servers_trace_ready=
+if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+  own_servers_trace_source=${BASH_SOURCE[0]}
+  if { exec 19>"$TEST_UNDECLARED_OUTPUTS_DIR/stage1-assertions.locations"; } 2>/dev/null &&
+    cp -- "$own_servers_trace_source" "$TEST_UNDECLARED_OUTPUTS_DIR/stage1-source.sh" 2>/dev/null &&
+    sha256sum "$TEST_UNDECLARED_OUTPUTS_DIR/stage1-source.sh" >"$TEST_UNDECLARED_OUTPUTS_DIR/stage1-source.sha256" 2>/dev/null; then
+    own_servers_trace_ready=1
+    own_servers_trace_location() {
+      local own_servers_prior=$1 own_servers_line=$2 own_servers_subshell=$3 own_servers_source=$4
+      if [ "$own_servers_source" = "$own_servers_trace_source" ]; then
+        printf 'location\tstage1-source.sh\t%s\t%s\t%s\n' \
+          "$own_servers_line" "$own_servers_subshell" "$own_servers_prior" >&19 2>/dev/null || :
+      fi
+      return 0
+    }
+    # Fields: kind, captured source, source line, subshell depth, previous command status.
+    # The original EXIT trap below remains the only EXIT trap and keeps its original status.
+    set -T
+    trap 'own_servers_trace_location "$?" "$LINENO" "$BASH_SUBSHELL" "${BASH_SOURCE[0]}"' DEBUG
+  fi
+fi
 
 pid=
 # lib/rig.sh's start_kept and keep_port set these: each daemon's pid, copied to pid on each start
@@ -48,7 +72,7 @@ mkdir -p "$work/logs"
 # daemons, the proxy and the keepers are the evidence, and each log that holds anything is
 # printed — and goes when the run passed.
 cleanup() {
-  local log
+  local log own_servers_exit=$?
   if [ -n "${pid:-}" ]; then kill -TERM "$pid" 2>/dev/null || true; fi
   if [ -n "${proxy_pid:-}" ]; then kill -TERM "$proxy_pid" 2>/dev/null || true; fi
   if [ -n "${daemon_keeper_pid:-}" ]; then kill -TERM "$daemon_keeper_pid" 2>/dev/null || true; fi
@@ -65,6 +89,9 @@ cleanup() {
       cat "$log" || true
     done
     echo "the run's workspace is $work"
+  fi
+  if [ -n "${own_servers_trace_ready:-}" ]; then
+    printf 'end\t%s\n' "$own_servers_exit" >&19 2>/dev/null || :
   fi
   return 0
 }

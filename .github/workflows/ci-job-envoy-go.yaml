@@ -44,6 +44,8 @@ jobs:
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-legs:
     name: envoy-go (leg ${{ matrix.leg }})
+    # Scratch capture admits only skips and natslive-plain, never this whole native fallback.
+    if: false
     runs-on: ubuntu-24.04-arm
     strategy:
       # One leg's failure leaves the others running, so each reports its own packages.

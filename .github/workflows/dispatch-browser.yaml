@@ -31,6 +31,8 @@ env:
 jobs:
   # why: .github/ci-notes/dispatch-browser.md#binaries
   binaries:
+    # Scratch admission: only the alone jobs need these binaries; ask-card remains native.
+    if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#binaries-budget
     timeout-minutes: 10
@@ -898,8 +900,22 @@ jobs:
         run: |
           export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
           export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
-          bun run e2e:ask-card:run
+          mkdir -p "$RUNNER_TEMP/own-servers-native"
+          printf '%s\n' '//packages/dispatch:e2e_ask_card' > "$RUNNER_TEMP/own-servers-native/targets.txt"
+          (cd ../.. && python3 .github/scripts/own-servers-capture.py metadata \
+            --workflow .github/workflows/dispatch-browser.yaml \
+            --out "$RUNNER_TEMP/own-servers-native/pre-test" --)
+          python3 ../../.github/scripts/own-servers-capture.py browser --name ask-card -- bun run e2e:ask-card:run
         working-directory: packages/dispatch
+      - name: Keep the complete native ask-card capture on success or failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: own-servers-native-ask-card-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/own-servers-native
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
       # why: .github/ci-notes/dispatch-browser.md#ask-card
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()

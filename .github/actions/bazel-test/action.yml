@@ -268,9 +268,14 @@ runs:
           mkdir -p "$cpu"
           extra+=("--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel" "--test_env=GO_CPU_DIR=$cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION "--sandbox_writable_path=$cpu")
         fi
-        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
-          --build_event_json_file="$out/bep.json" \
-          --target_pattern_file="$out/targets.txt"
+        extra+=(--nocache_test_results --noremote_accept_cached --noremote_upload_local_results \
+          --remote_download_outputs=all "--execution_log_compact_file=$out/execution-log.binpb.zst" \
+          "--build_event_json_file=$out/bep.json" "--target_pattern_file=$out/targets.txt")
+        # Scratch-only capture. Record the complete actual argv before query/aquery/test.
+        python3 .github/scripts/own-servers-capture.py metadata \
+          --workflow "$WORKFLOW_FILE" --out "$out/pre-test" --targets "$out/targets.txt" \
+          --bazel-command "$COMMAND" -- "${flags[@]}" "${extra[@]}"
+        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}"
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
     # path holds whatever configuration the unit's flags chose.

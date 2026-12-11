@@ -1376,3 +1376,18 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+
+# Scratch capture only; the same receipt implementation reads ordinary and Bazel runs.
+filegroup(
+    name = "own_servers_bun_receipts",
+    srcs = [
+        "bun_test_record.py",
+        "bun_test_run.py",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    ["own-servers-capture.py"],
+    visibility = ["//visibility:public"],
+)
