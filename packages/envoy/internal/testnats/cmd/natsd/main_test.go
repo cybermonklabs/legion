@@ -24,8 +24,9 @@ func testAdminKey(t *testing.T) string {
 	return key
 }
 
-// Behind the callout natsd applies the whole table as its own admin user before any client
-// connects, each store at the build's configuration, so the dev stack's listener and Dispatch,
+// Behind the callout natsd applies the table as its own admin user before any client connects.
+// The session consumers' selection bucket stays absent so pre-cut fixed-mode listeners can start.
+// Each other store uses the build's configuration, so the dev stack's listener and Dispatch,
 // which run beside the auth service and make none, find them; the admin's seed is written nowhere,
 // and the configuration names its public key alone.
 func TestBehindTheCalloutTheTableIsAppliedAsTheAdmin(t *testing.T) {
@@ -64,6 +65,10 @@ func TestBehindTheCalloutTheTableIsAppliedAsTheAdmin(t *testing.T) {
 			continue
 		}
 		info, err := js.StreamInfo(stream.Name)
+		if stream.Name == "KV_envoy_session_consumers" {
+			require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "natsd made %s without a cutover sentinel", stream.Name)
+			continue
+		}
 		require.NoError(t, err, "natsd did not make %s", stream.Name)
 		var drift []string
 		for _, difference := range streamset.Drift(stream, streamset.Info{StreamInfo: *info}) {

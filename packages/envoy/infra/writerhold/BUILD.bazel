@@ -201,6 +201,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/legiontasks",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_jsm_go//api",
         "@com_github_nats_io_jwt_v2//:jwt",

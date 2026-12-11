@@ -41,7 +41,6 @@ go_test(
     # The test runs Linux release binaries of nats-server, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",

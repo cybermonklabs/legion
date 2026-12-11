@@ -23,8 +23,8 @@ go_test(
         "streaming_test.go",
         "ttl_test.go",
     ],
-    embed = [":archivecheck"],
     deps = [
+        ":archivecheck",
         "@com_github_klauspost_compress//s2",
         "@com_github_nats_io_nats_server_v2//server/archive",
     ],

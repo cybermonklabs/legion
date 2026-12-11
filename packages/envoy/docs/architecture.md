@@ -567,6 +567,31 @@ compare-and-swap at the revision it read (a create when it read none), so it nev
 write since, and a redelivery of its observations writes nothing. A ping given up on runs on to its
 own end and changes nothing a later ping would not.
 
+## Topology health and full stores
+
+Dispatch creates or changes no stream or bucket.
+It checks `ENVOY_NOTIFICATIONS` at startup with `bus.StreamPresent`.
+Once NATS answers that the stream is absent, startup ends naming it.
+The start waits up to 10 seconds for NATS to connect; silence or another error stops no start.
+
+With NATS enabled, `/healthz` reports `missing_streams`, `missing_buckets` and `topology`.
+Dispatch reads the needed stores at startup and every 10 seconds, asking them together within a 10-second budget:
+the notification stream and, where the webhook redelivery sweep runs, `envoy_webhook_redelivery`.
+The missing lists are sorted and empty when no store is missing.
+The topology report carries `version`, `inputs`, `needs`, `missing` and, after an incomplete read, `read_failed_at`.
+Its deployed version and digest are the most common pair among the needed stores; ties prefer the higher version and then the greater digest.
+Each missing entry names its store and whether it is `missing`, `unreadable` for want of a grant, or `stale`.
+An incomplete read keeps the preceding complete report and records when the failed read ended.
+With NATS disabled those three fields are absent.
+They never decide readiness: the outbox keeps its owed events while a store is unavailable.
+
+`/metrics` reports `envoy_topology_store_missing{store}` as 1 for a missing, unreadable or stale needed store and 0 otherwise, with no sample before the first complete read.
+`envoy_topology_version{kind}` names this build's needed version and, after a complete read, the deployed version.
+Neither metric exists with NATS disabled.
+A full stream increments `envoy_dispatch_outbox_publish_failures_total{reason="stream_full"}`; the outbox backs off and sends again once there is room.
+A webhook redelivery write refused by a full bucket increments `envoy_dispatch_store_full_refusals_total{store="KV_envoy_webhook_redelivery"}`.
+The sweep logs the refusal with its store and decides the delivery again on its next pass.
+
 ## Subscription visibility
 
 An OMP extension keeps its direct NATS subscriptions locally and persists them through

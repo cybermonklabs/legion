@@ -220,8 +220,11 @@ const makeStreamsWait = time.Minute
 
 // makeStreams applies the table on the server at url as admin (testnats.Provision), at one copy
 // with the table's byte limits and session age, the settings the dev stack's programs run with,
-// and closes its connection. Apply makes each store the server lacks and moves each one it holds
-// toward its row, so a restart on the same store changes nothing.
+// and closes its connection.
+// It leaves out the session consumers' selection bucket, as cmd/fixturebuckets does: a pre-cut
+// fixed-mode listener runs without it but waits at startup on a bucket with no cutover sentinel.
+// Apply makes each remaining store the server lacks and moves each one it holds toward its row,
+// so a restart on the same store changes nothing.
 func makeStreams(url string, admin nkeys.KeyPair) error {
 	adminKey, err := admin.PublicKey()
 	if err != nil {
@@ -234,7 +237,7 @@ func makeStreams(url string, admin nkeys.KeyPair) error {
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), makeStreamsWait)
 	defer cancel()
-	if _, err := testnats.Provision(ctx, conn, testnats.WithReplicas(1)); err != nil {
+	if _, err := testnats.Provision(ctx, conn, testnats.WithReplicas(1), testnats.WithoutSessionConsumersBucket()); err != nil {
 		return fmt.Errorf("apply the table as the admin user: %w", err)
 	}
 	// scripts/lib/callout-stack.sh waits for this line before it starts what reads the stores.

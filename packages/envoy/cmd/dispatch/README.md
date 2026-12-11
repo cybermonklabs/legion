@@ -489,7 +489,9 @@ Its table shows each delivery's GUID, event and action as `githubapp.ShownBody` 
 It reads the same App credentials and NATS configuration as the server, and opens the database `DATABASE_URL` names for the rate limits every process shares;
 it migrates nothing, so it runs against a database the server of its release has already migrated.
 It owns nothing on the bus: unlike the server it neither creates nor updates `ENVOY_NOTIFICATIONS`, and it refuses a NATS server that is not the machine it runs on, naming the URL by its position in `NATS_URLS`.
-It opens the redelivery bucket the provisioning step made, as the server does, and makes and changes none: a bucket the server does not hold stops it, naming the bucket.
+It opens the redelivery bucket as the server does, at `ENVOY_NATS_REPLICAS` copies (creating it, or raising one it finds with fewer), so run it with the server's value;
+a value other than a whole number from 1 to 5 stops it before it connects.
+It runs no keeper: the server's keeper raises the bucket back to the server's value every 30 seconds, and a refused raise names the bucket, `raise KV_envoy_webhook_redelivery: ENVOY_NATS_REPLICAS=3: context deadline exceeded` under a grant without its stream update.
 Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
 It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
 a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.
@@ -7347,31 +7349,6 @@ A query of excluded words alone at the copy's newest event, which matches nearly
 On the synthetic corpus, on 16 vCPUs, vacuumed and analyzed as production's tables are, with each statement at a cut in a read-only transaction of its own, a search with meaning at a cut took at most 3.4 s on its first run after a restart of PostgreSQL and at most 2.9 s warm, against at most 8.3 s and 8.0 s at the present.
 On its first run right after the build it took at most 2.9 s, and the present search at most 7.5 s.
 Random vectors spread the HNSW graph unlike production's embeddings, so that is no measure of production's meaning arms, and the copy of the events holds no document text, so the document leg was timed on empty text.
-
-## Topology health and full stores
-
-Dispatch creates or changes no stream or bucket.
-It checks `ENVOY_NOTIFICATIONS` at startup with `bus.StreamPresent`.
-Once NATS answers that the stream is absent, startup ends naming it.
-The start waits up to 10 seconds for NATS to connect; silence or another error stops no start.
-
-With NATS enabled, `/healthz` reports `missing_streams`, `missing_buckets` and `topology`.
-Dispatch reads the needed stores at startup and every 10 seconds, asking them together within a 10-second budget:
-the notification stream and, where the webhook redelivery sweep runs, `envoy_webhook_redelivery`.
-The missing lists are sorted and empty when no store is missing.
-The topology report carries `version`, `inputs`, `needs`, `missing` and, after an incomplete read, `read_failed_at`.
-Its deployed version and digest are the most common pair among the needed stores; ties prefer the higher version and then the greater digest.
-Each missing entry names its store and whether it is `missing`, `unreadable` for want of a grant, or `stale`.
-An incomplete read keeps the preceding complete report and records when the failed read ended.
-With NATS disabled those three fields are absent.
-They never decide readiness: the outbox keeps its owed events while a store is unavailable.
-
-`/metrics` reports `envoy_topology_store_missing{store}` as 1 for a missing, unreadable or stale needed store and 0 otherwise, with no sample before the first complete read.
-`envoy_topology_version{kind}` names this build's needed version and, after a complete read, the deployed version.
-Neither metric exists with NATS disabled.
-A full stream increments `envoy_dispatch_outbox_publish_failures_total{reason="stream_full"}`; the outbox backs off and sends again once there is room.
-A webhook redelivery write refused by a full bucket increments `envoy_dispatch_store_full_refusals_total{store="KV_envoy_webhook_redelivery"}`.
-The sweep logs the refusal with its store and decides the delivery again on its next pass.
 
 ## Dispatch topics
 
