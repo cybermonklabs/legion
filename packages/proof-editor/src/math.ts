@@ -1051,9 +1051,10 @@ interface InlineDollar {
  * Markdown holds, in verb content too. Verb regions hide their braces and dollars from pairing,
  * but only a held group keeps their dollars bare. The one scan visits held groups' content rather
  * than skipping them, so it can pair a dollar inside one with a partner beyond it.
- * A dollar `\char`'s backtick takes (charTokenAt) pairs with nothing. A run of backslashes counts
- * every unit here, a verb region's too, as Markdown's dollar rule reads it: a `$` it reads as
- * escaped needs no backslash, and one it reads bare outside a held group gets one.
+ * The token `\char` takes after its backtick (charTokenAt, charTokenEnd) is data: no `\char` starts
+ * inside it, a brace in it opens or closes no group, and a dollar in it pairs with nothing. A run
+ * of backslashes counts every unit here, a verb region's too, as Markdown's dollar rule reads it: a
+ * `$` it reads as escaped needs no backslash, and one it reads bare outside a held group gets one.
  */
 function unescapedDollars(source: string): InlineDollar[] {
   const dollars: InlineDollar[] = [];
@@ -1068,7 +1069,9 @@ function unescapedDollars(source: string): InlineDollar[] {
   let backslashes = 0;
   let verbEnd = 0;
   let heldEnd = 0;
-  let charToken = -1;
+  // The bounds of the token the last `\char` read takes as its character.
+  let charStart = 0;
+  let charEnd = 0;
   // Whether an odd run of backslashes, which holds no unit of a verb region, ends right before
   // `index`, as KaTeX's lexer reads it (withoutComments).
   let escaped = false;
@@ -1079,9 +1082,13 @@ function unescapedDollars(source: string): InlineDollar[] {
     if (index >= heldEnd) {
       heldEnd = char === "\\" && backslashes % 2 === 0 ? (held?.get(index) ?? 0) : 0;
     }
-    if (char === "\\" && index >= verbEnd && !escaped) {
+    const consumed = charStart <= index && index < charEnd;
+    if (char === "\\" && index >= verbEnd && !escaped && !consumed) {
       const at = charTokenAt(source, index);
-      if (at > 0) charToken = at;
+      if (at > 0) {
+        charStart = at;
+        charEnd = charTokenEnd(source, at, verbs[next]);
+      }
     }
     if (index < verbEnd) {
       if (char === "$" && backslashes % 2 === 0 && heldEnd === 0) {
@@ -1092,7 +1099,7 @@ function unescapedDollars(source: string): InlineDollar[] {
         dollars.push({ at: index, replacement: heldEnd === 0 ? "$" : "", held: heldEnd });
         const depth = pending.length - 1;
         const open = pending[depth];
-        if (index === charToken) {
+        if (consumed) {
           // `\char` takes this dollar as its character: it pairs with nothing.
         } else if (open >= 0) {
           if (heldEnd === 0 || dollars[open].held !== heldEnd) {
@@ -1103,6 +1110,8 @@ function unescapedDollars(source: string): InlineDollar[] {
         } else {
           pending[depth] = dollars.length - 1;
         }
+      } else if (consumed) {
+        // A brace `\char` takes as its character opens or closes no group.
       } else if (char === "{") {
         pending.push(-1);
       } else if (char === "}" && pending.length > 1) {
@@ -1119,8 +1128,8 @@ function unescapedDollars(source: string): InlineDollar[] {
  * The offset just past the backtick of a `\char` that KaTeX reads at index, an unescaped backslash
  * outside verb regions, or zero: the control word `\char`, then any spaces, tabs, LFs and CRs,
  * which KaTeX's lexer reads into the control word, then a backtick. KaTeX's `\char` macro
- * (src/macros.ts) takes the token right after that backtick as its character, unexpanded, so a
- * `$` there is data and no math shift.
+ * (src/macros.ts) takes the token right after that backtick as its character, unexpanded
+ * (charTokenEnd).
  */
 function charTokenAt(source: string, index: number): number {
   if (!source.startsWith("\\char", index)) return 0;
@@ -1128,6 +1137,47 @@ function charTokenAt(source: string, index: number): number {
   if (controlWordLetter.test(source.charAt(at))) return 0;
   while (at < source.length && " \t\n\r".includes(source.charAt(at))) at++;
   return source.charAt(at) === "`" ? at + 1 : 0;
+}
+
+/**
+ * The offset just past the token KaTeX's `\char` macro takes as its character at `at`, the offset
+ * charTokenAt gives; `verb` is the first closed verb token of `source` after that `\char`. The
+ * macro pops the one token KaTeX's lexer (src/Lexer.ts, tokenRegexString) reads there, unexpanded:
+ * a run of spaces, tabs, LFs and CRs; a control space; a verb token; a control word with the
+ * spaces, tabs, LFs and CRs after it; a control symbol, a backslash then one unit that is no
+ * surrogate; or one code point, a surrogate pair being one, with the combining marks (U+0300 to
+ * U+036F) after it. That token is data: none of its units is a command, a brace or a math shift. A
+ * `%` is one code point here, as the passes before leave no comment that a line feed ends. At the
+ * source's end the token is empty, and a backslash before the end or before a surrogate, which
+ * KaTeX refuses, is a token of its own.
+ */
+function charTokenEnd(source: string, at: number, verb: VerbToken | undefined): number {
+  if (at === source.length) return at;
+  if (verb?.start === at) return verb.end;
+  let end = at + 1;
+  const over = (set: string) => {
+    while (end < source.length && set.includes(source.charAt(end))) end++;
+  };
+  const char = source.charAt(at);
+  if (" \t\n\r".includes(char)) {
+    over(" \t\n\r");
+  } else if (char !== "\\") {
+    if ((source.codePointAt(at) as number) > 0xffff) end++;
+    while (combiningMark.test(source.charAt(end))) end++;
+  } else if (end === source.length) {
+    // A backslash at the end, which KaTeX refuses.
+  } else if (" \t\n\r".includes(source.charAt(end))) {
+    // A control space: spaces, tabs and CRs, at most one LF, then spaces, tabs and CRs.
+    over(" \t\r");
+    if (source.charAt(end) === "\n") end++;
+    over(" \t\r");
+  } else if (controlWordLetter.test(source.charAt(end))) {
+    while (controlWordLetter.test(source.charAt(end))) end++;
+    over(" \t\n\r");
+  } else if (!/[\ud800-\udfff]/.test(source.charAt(end))) {
+    end++;
+  }
+  return end;
 }
 
 /**

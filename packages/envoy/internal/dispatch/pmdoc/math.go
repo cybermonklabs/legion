@@ -631,11 +631,15 @@ func readsBackAsItself(source string, cell bool) bool {
 // dollar the run already escapes needs no further backslash. The held groups and verb regions are
 // the ones the written source holds, which its next read finds.
 //
-// Some dollars are data to KaTeX rather than math shifts. A `$` right after the backtick of
+// Some tokens are data to KaTeX rather than commands, braces or math shifts. After the backtick of
 // `\char` (an unescaped backslash outside verb regions, then `char` and no further letter or `@`,
-// then any spaces, tabs, LFs and CRs, then the backtick) is the character KaTeX's `\char` macro
-// takes, unexpanded (src/macros.ts), wherever it stands: it pairs with nothing, stays as it is
-// inside a held group and is written `\$` outside one, since `\char` reads the control symbol
+// then any spaces, tabs, LFs and CRs, then the backtick), KaTeX's `\char` macro takes the next
+// lexer token, whole and unexpanded, as its character (src/macros.ts), wherever it stands: a run
+// of whitespace, a control space, one code point with its combining marks, a verb token, a control
+// word with the whitespace after it, or a control symbol. No `\char` starts inside that token:
+// where it is another `\char`, the backtick after it is text and a `$` after that backtick is a
+// math shift. A brace in it opens or closes no group. A `$` in it pairs with nothing, stays as it
+// is inside a held group and is written `\$` outside one, since `\char` reads the control symbol
 // `\$` as the same character.
 //
 // In a table cell an escaped `|`, with its last backslash, is written `\Vert`, followed by a space
@@ -1679,9 +1683,10 @@ type inlineDollar struct {
 // which dollars Markdown holds, in verb content too. Verb regions hide their braces and dollars
 // from pairing, but only a held group keeps their dollars bare. The one scan visits held groups'
 // content rather than skipping them, so it can pair a dollar inside one with a partner beyond it.
-// A dollar `\char`'s backtick takes (charTokenAt) pairs with nothing. A run of backslashes counts
-// every byte here, a verb region's too, as Markdown's dollar rule reads it: a `$` it reads as
-// escaped needs no backslash, and one it reads bare outside a held group gets one.
+// The token `\char` takes after its backtick (charTokenAt, charTokenEnd) is data: no `\char` starts
+// inside it, a brace in it opens or closes no group, and a dollar in it pairs with nothing. A run
+// of backslashes counts every byte here, a verb region's too, as Markdown's dollar rule reads it: a
+// `$` it reads as escaped needs no backslash, and one it reads bare outside a held group gets one.
 func unescapedDollars(source string) []inlineDollar {
 	if !strings.Contains(source, "$") {
 		return nil
@@ -1696,7 +1701,9 @@ func unescapedDollars(source string) []inlineDollar {
 	})
 	var dollars []inlineDollar
 	pending := []int{-1}
-	backslashes, verbEnd, heldEnd, charToken := 0, 0, 0, -1
+	backslashes, verbEnd, heldEnd := 0, 0, 0
+	// charStart and charEnd bound the token the last `\char` read takes as its character.
+	charStart, charEnd := 0, 0
 	// escaped is whether an odd run of backslashes, which holds no byte of a verb region, ends
 	// right before index, as KaTeX's lexer reads it (withoutComments).
 	escaped := false
@@ -1712,9 +1719,10 @@ func unescapedDollars(source string) []inlineDollar {
 				heldEnd = held[index]
 			}
 		}
-		if char == '\\' && index >= verbEnd && !escaped {
+		consumed := charStart <= index && index < charEnd
+		if char == '\\' && index >= verbEnd && !escaped && !consumed {
 			if at := charTokenAt(source, index); at > 0 {
-				charToken = at
+				charStart, charEnd = at, charTokenEnd(source, at, verbs)
 			}
 		}
 		switch {
@@ -1733,7 +1741,7 @@ func unescapedDollars(source string) []inlineDollar {
 				dollars = append(dollars, inlineDollar{at: index, replacement: replacement, held: heldEnd})
 				depth := len(pending) - 1
 				switch open := pending[depth]; {
-				case index == charToken:
+				case consumed:
 					// `\char` takes this dollar as its character: it pairs with nothing.
 				case open >= 0:
 					if heldEnd == 0 || dollars[open].held != heldEnd {
@@ -1743,10 +1751,13 @@ func unescapedDollars(source string) []inlineDollar {
 				default:
 					pending[depth] = len(dollars) - 1
 				}
+			// A brace `\char` takes as its character opens or closes no group.
 			case '{':
-				pending = append(pending, -1)
+				if !consumed {
+					pending = append(pending, -1)
+				}
 			case '}':
-				if len(pending) > 1 {
+				if !consumed && len(pending) > 1 {
 					pending = pending[:len(pending)-1]
 				}
 			}
@@ -1765,7 +1776,7 @@ func unescapedDollars(source string) []inlineDollar {
 // unescaped backslash outside verb regions, and zero where none stands there: the control word
 // `\char`, then any spaces, tabs, LFs and CRs, which KaTeX's lexer reads into the control word,
 // then a backtick. KaTeX's `\char` macro (src/macros.ts) takes the token right after that
-// backtick as its character, unexpanded, so a `$` there is data and no math shift.
+// backtick as its character, unexpanded (charTokenEnd).
 func charTokenAt(source string, index int) int {
 	const word = `\char`
 	if !strings.HasPrefix(source[index:], word) {
@@ -1782,6 +1793,60 @@ func charTokenAt(source string, index int) int {
 		return at + 1
 	}
 	return 0
+}
+
+// charTokenEnd is the offset just past the token KaTeX's `\char` macro takes as its character at
+// at, the offset charTokenAt gives; verbs, in order, are the closed verb tokens of source after
+// that `\char`. The macro pops the one token KaTeX's lexer (src/Lexer.ts, tokenRegexString) reads
+// there, unexpanded: a run of spaces, tabs, LFs and CRs; a control space; a verb token; a control
+// word with the spaces, tabs, LFs and CRs after it; a control symbol, a backslash then one UTF-16
+// unit that is no surrogate; or one code point, a surrogate pair being one, with the combining
+// marks (U+0300 to U+036F) after it. That token is data: none of its bytes is a command, a brace or
+// a math shift. A `%` is one code point here, as the passes before leave no comment that a line
+// feed ends. At the source's end the token is empty, and a backslash before the end or before a
+// code point above U+FFFF, which KaTeX refuses, is a token of its own.
+func charTokenEnd(source string, at int, verbs []verbToken) int {
+	if at == len(source) {
+		return at
+	}
+	if len(verbs) > 0 && verbs[0].start == at {
+		return verbs[0].end
+	}
+	end := at + 1
+	over := func(set string) {
+		for end < len(source) && strings.IndexByte(set, source[end]) >= 0 {
+			end++
+		}
+	}
+	switch char := source[at]; {
+	case strings.IndexByte(" \t\n\r", char) >= 0:
+		over(" \t\n\r")
+	case char != '\\':
+		_, width := utf8.DecodeRuneInString(source[at:])
+		end = at + width
+		for combiningMarkAt(source, end) {
+			end += len("\u0300")
+		}
+	case end == len(source):
+		// A backslash at the end, which KaTeX refuses.
+	case strings.IndexByte(" \t\n\r", source[end]) >= 0:
+		// A control space: spaces, tabs and CRs, at most one LF, then spaces, tabs and CRs.
+		over(" \t\r")
+		if end < len(source) && source[end] == '\n' {
+			end++
+		}
+		over(" \t\r")
+	case controlWordLetter(source[end]):
+		for end < len(source) && controlWordLetter(source[end]) {
+			end++
+		}
+		over(" \t\n\r")
+	default:
+		if symbol, width := utf8.DecodeRuneInString(source[end:]); symbol <= 0xffff {
+			end += width
+		}
+	}
+	return end
 }
 
 // trimInlineSource is source with the whitespace at either end and an ending backslash that
