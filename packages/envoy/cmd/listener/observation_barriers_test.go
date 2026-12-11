@@ -492,6 +492,8 @@ func TestTheNormalListenerHasNoObservationRoute(t *testing.T) {
 			{http.MethodGet, "/test/holds"}, {http.MethodPost, "/test/holds"}, {http.MethodPost, "/test/holds/h1/release"},
 			{http.MethodGet, "/test/events"}, {http.MethodGet, "/test/clock"}, {http.MethodPost, "/test/clock"},
 			{http.MethodGet, "/test/census"},
+			{http.MethodGet, "/test/metric-clock"}, {http.MethodPost, "/test/metric-clock"},
+			{http.MethodPost, "/test/binding-probe"},
 			{http.MethodPost, "/test/jsapi"},
 		} {
 			if status, body := callListener(t, started.Port, route.method, route.path, "{}"); status != http.StatusNotFound {

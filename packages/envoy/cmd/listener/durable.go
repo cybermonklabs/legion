@@ -455,6 +455,10 @@ const durableProbeConfirm = 250 * time.Millisecond
 // that is load-bearing: a JetStream deadline or a reconnect gap must not count as a probe failure,
 // because the monitor splits its transient and terminal counts on exactly that.
 //
+// The binding-evidence observer captures generation, subscription and metric-clock time before
+// each native read and observes its raw result. It changes no health return or confirming wait;
+// neither an unclassified read error nor an interrupted wait is positive binding evidence.
+//
 // Each read runs under ctx, so the shutdown's cancellation cuts a read the server has not
 // answered rather than leaving it to run out. ctx carries no deadline of its own, so nats.go puts
 // the JetStream handle's 10 s MaxWait (internal/bus/nats.go:247) under it, and a read stays
@@ -469,12 +473,14 @@ const durableProbeConfirm = 250 * time.Millisecond
 // bound, returns whatever the rules above return for it. ctx ending during the confirming wait
 // reports success too: the unbound read was never confirmed, and an unconfirmed read is no more a
 // probe failure than an unclassified error is.
-func durableProbe(ctx context.Context, client *bus.Client, consumer string) error {
+func durableProbe(ctx context.Context, client *bus.Client, consumer string, bindings *bindEvidenceHolder) error {
 	for read := range 2 {
 		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
 			return nil
 		}
+		evidence := bindings.beginMetricRead(client.SubSubject())
 		info, err := durableInfo(ctx, client, consumer)
+		evidence.settled(info, err, client.SubSubject())
 		if err != nil {
 			if errors.Is(err, nats.ErrConsumerNotFound) {
 				return err

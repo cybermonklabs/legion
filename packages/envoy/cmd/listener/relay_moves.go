@@ -370,6 +370,8 @@ type bindEvidenceHolder struct {
 	bound bool
 	// latest is the evidence of the latest successful bind, nil before the first.
 	latest *bindEvidence
+	// metric is freshness metadata only; immutable bind evidence above never changes.
+	metric bindingMetricEvidence
 }
 
 // started records at, the time the server wrote on the stream info answer the listener read after
@@ -483,6 +485,7 @@ func (a *bindAcquisition) bound(own string) {
 	}
 	evidence := &bindEvidence{bindID: nuid.Next(), acquisition: a.ordinal, heldBefore: h.bound, holder: a.held, read: read, deliverSubject: own, processStart: h.processStart}
 	h.latest = evidence
+	h.metric.positive = h.metricNowLocked()
 	h.bound = true
 	h.acquiring = nil
 	h.mu.Unlock()

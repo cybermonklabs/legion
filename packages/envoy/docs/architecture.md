@@ -502,12 +502,13 @@ A reading takes the JetStream API counter bank's series per process lifetime, be
 | `envoy_webhook_body_bytes` | listener | histogram | `route` | the body size, in bytes, of each delivery `envoy_webhook_deliveries_total` counts | sum of the buckets |
 | `envoy_webhook_body_bytes_max` | listener | gauge | `route` | the largest body size of the last 2 minutes, 0 for a window with none ("Maximum gauges", below) | maximum |
 | `envoy_ci_observations_total` | listener | counter | `outcome`: `new`, `transition`, `repeat`, `other` | each check observation of a webhook delivery that the CI record folds, by what the record decided ("Webhook deliveries", below) | sum |
-| `envoy_registrations_total` | listener | counter | `plugin`, `plugin_version`: kept whole; `resume`: `yes`, `no`, `other` | each registration, once, on the listener that admits it; `yes` for one that carries a resume point (`delivery.resume`) | sum |
-| `envoy_live_sessions` | listener | gauge | `plugin`; `plugin_version` | this machine's live sessions, reported only by the process that holds the machine's durable binding, and only while its binding evidence is fresh ("Registrations and live sessions", below) | sum |
-| `envoy_roles_held` | listener | gauge | none | the roles this machine's sessions hold, reported as `envoy_live_sessions` is | sum |
-| `envoy_session_starts_total` | listener | counter | none | each registration that creates its session's record | sum |
-| `envoy_session_ends_total` | listener | counter | `how`: `clean_stop`, `reaped`, `expired`, `other` | each end of a session's record, by how it ended ("Registrations and live sessions", below) | sum |
-| `envoy_session_topics` | listener | histogram | none | the topic count of each admitted registration | sum of the buckets |
+| `envoy_registrations_total` | listener | counter | `plugin`, `plugin_version`: kept whole; `resume`: `yes`, `no`, `other` | each registration the listener admits, once, where it answers it 200, renewals included; `yes` for one that carries a resume point (`delivery.resume`) | sum |
+| `envoy_session_deregistrations_total` | listener | counter | `result`: `deleted`, `kept_another_instance`, `kept_later_registration`, `kept_lost_race`, `refused`, `unavailable`, `abandoned`, `other`; `caller`: `daemon_clean_stop`, `session`, `other` | each request to `DELETE /v1/sessions/{session_id}` the route ends, once, at its first final status ("Deregistrations", below) | sum |
+| `envoy_live_sessions` | listener | gauge | `plugin`, `plugin_version`: kept whole | this machine's live sessions, reported only by the process that holds the machine's durable binding, and only while its binding evidence is fresh ("Registrations and live sessions", below) | sum |
+| `envoy_roles_held` | listener | gauge | none | the roles this machine's live sessions hold, reported as `envoy_live_sessions` is | sum |
+| `envoy_session_starts_total` | listener | counter | none | each registration write that landed where no registration of its session stood: an absent key, a delete or purge marker, or a value that is no registration; once, by the process whose write landed | sum; starts minus ends is no count of live sessions |
+| `envoy_session_ends_total` | listener | counter | `how`: `clean_stop`, `reaped`, `other` | each delete that removed a session's registration, once, by the process whose delete landed, by how it ended ("Registrations and live sessions", below); a record the bucket's maximum age drops is in no count | sum |
+| `envoy_session_topics` | listener | histogram | none | the topic count of each admitted registration's stored interest row, the session's agent subject among them | sum of the buckets |
 | `envoy_session_topics_max` | listener | gauge | none | the largest topic count of the last 2 minutes, 0 for a window with none | maximum |
 | `envoy_role_sends_total` | listener | counter | `path`: `publish`, `send_mark`, `core_lane`, `other`; `caller`: `session`, `daemon`, `dispatch`, `service`, `shared_token`, `core_unverified`, `other` | each role send, by its path and its caller's class, each with one log line that names its caller ("Role sends", below) | sum |
 | `envoy_relay_replies_total` | listener | counter | `word`: `received`, `progress`, `done`, `nak`, `other` | each reply on a relay frame's reply subject, once, by its word ("Relay replies", below) | sum |
@@ -919,7 +920,7 @@ The listener's own durable is counted by its acknowledgements where the listener
 
 ### Labels kept whole
 
-A label whose values a reading needs whole keeps each value, with no list in code and no `other`: the registration series' `plugin` and `plugin_version`, and the webhook series' `route`, `event` and `hook`.
+A label whose values a reading needs whole keeps each value, with no list in code and no `other`: the registration and live-session series' `plugin` and `plugin_version`, and the webhook series' `route`, `event` and `hook`.
 None of them holds a session id, a role name, a topic or a hook URL, and each has few values, so its series stay few:
 
 | Label | Its values | Expected count |
@@ -930,13 +931,15 @@ None of them holds a session id, a role name, a topic or a hook URL, and each ha
 | `event` | a GitHub delivery's `X-GitHub-Event`; a Slack delivery's kind, `contracts.SlackKind`: `mention` or `message` | 19: the 17 events of the action list (below) and the 2 Slack kinds |
 | `hook` | a GitHub delivery's `X-GitHub-Hook-ID`; `none` for a Slack delivery | 2: the App's one webhook (dispatch://INFRA-8421/spec) and `none` |
 
-A registration from a client that predates the plugin fields names no plugin and no version, and counts under the empty value of each.
+A registration from a client that predates the plugin fields names no plugin and no version, and counts under the empty value of each; the listener trims both before it counts or stores them, so a value of spaces alone is the empty value too.
+`envoy_live_sessions` reads the plugin and version the session's stored registration names, the same trimmed values.
 
 A whole value is not known before it comes, so a series with labels kept whole serves no sample of a tuple of whole values before that tuple's first count.
 From that count on, the tuple serves every value of the series' other labels that the tuple can take, from their lists in code, `other` among them, each at 0 until counted (`metrics.WholeLabels`).
 For `envoy_webhook_deliveries_total`, a tuple's `action` values are its event's own actions from the action list (below), with `none` and `other`, each with every `result`: a first delivery of `issues` serves the 16 actions of `issues`, `none` and `other` with each of the six results, and no action of another event, so a tuple serves only the series its event can count.
 An event outside the action list, and a Slack kind, serve `none` and `other` alone.
 `envoy_webhook_refused_total` serves every `reason`, and `envoy_webhook_body_bytes` and its maximum their one series, for each `route` from its first count.
+`envoy_live_sessions` is read at each collection, so it serves one sample for each tuple of plugin and version that this machine's live sessions name at that collection, and none for a tuple no live session names.
 
 ### Webhook deliveries
 
@@ -998,12 +1001,29 @@ dispatch://INFRA-8421's corpus takes its mix of events and actions from this lis
 
 ### Registrations and live sessions
 
-`envoy_registrations_total{plugin, plugin_version, resume}` counts each registration on the listener that admits it, so each request counts once; `resume` is `yes` for a registration that carries a resume point (`delivery.resume`) and `no` for one that does not.
-`envoy_session_starts_total` counts each registration that creates its session's record.
-`envoy_session_ends_total{how}` counts each end of a session's record, by how it ended: `clean_stop` for a clean stop (`DELETE /v1/sessions/{session_id}`), `reaped` for a record the session reaper deleted past the gone horizon (`session.SessionRegistry.ReapSessions`), `expired`, or `other`.
-`envoy_session_topics` observes the topic count of each admitted registration; a session registers about every 103 s (dispatch://INFRA-6725/artifact/measure-md, 6.4), so each session weighs alike.
+`envoy_registrations_total{plugin, plugin_version, resume}` counts each registration the listener admits, where it answers it 200 (`answerRegistration`), so each request counts once on the listener that answers it, and each renewal counts as a registration; `resume` is `yes` for a registration that carries a resume point (`delivery.resume`) and `no` for one that does not.
+`envoy_session_topics` observes, at the same answer, the topic count of the interest row the registration stored, the session's agent subject among them (dispatch://INFRA-6725/artifact/measure-md, 3.6 counts 2,169 `agent` topics, one per session); a session registers about every 103 s (the same measure, 6.4), so each session weighs alike.
 
-`envoy_live_sessions{plugin, plugin_version}` and `envoy_roles_held` report this machine's live sessions and the roles they hold.
+`envoy_session_starts_total` counts each registration write that landed where no registration of the session stood: the write's winning attempt read an absent key, a delete or purge marker, or a stored value that is no registration (`session.SessionRegistry.PutWithin`).
+A renewal, whose winning attempt read the session's registration, counts none, and so does a write the bucket refused.
+The process whose write landed counts it, inside the bounded bucket call (`bus.BoundedOn`), so a write that lands after its caller stopped waiting still counts once.
+
+`envoy_session_ends_total{how}` counts each delete that removed a session's registration, by how it ended, once, by the process whose delete landed, inside the bounded bucket call, so a delete that lands after its caller stopped waiting still counts once:
+
+- `clean_stop`: a clean stop (`DELETE /v1/sessions/{session_id}`) that deleted the session's registration, by either of the route's deletes: the unconditional one (`session.SessionRegistry.Delete`) and the conditional one (`session.SessionRegistry.DeleteIf`).
+  A stop of a key already absent deletes nothing and counts no end, though the route answers it as a delete; a value that does not decode as a registration, or a server-written value the leader classifies as such, counts no end either.
+
+- `reaped`: a record the session reaper deleted past the gone horizon (`session.SessionRegistry.ReapSessions`), at the revision the pass judged; a delete the bucket refused, because the session registered again or another listener's pass deleted the record first, counts none.
+
+- `other`: the fixed list's value for anything else; nothing counts it now.
+
+No local cache expiry, prune, change replay or reconcile counts a start or an end.
+A record the bucket's maximum age drops is in no count: JetStream delivers no notice of that expiry, and each listener's copy drops the row on its own; this happens when no reaper deletes the record between the gone horizon and that age (by default the horizon plus one hour, `session.BucketMaxAge`).
+A server-written copy under a session key at its source's own sequence can be read as a registration: a conditional stop or a reaper pass that deletes it counts one end (`clean_stop` or `reaped`), while a registration written over it reads as a renewal and counts no start.
+So starts minus ends is no count of live sessions; `envoy_live_sessions` is.
+
+`envoy_live_sessions{plugin, plugin_version}` and `envoy_roles_held` report this machine's live sessions and the roles they hold: the registrations the listener's session copy holds that name this machine and read live (`session.Live`), by the plugin and version each names, and the roles the role claim copy names for those sessions.
+`envoy_roles_held` reports no sample while the claim copy cannot answer (`store.Registry.RoleViewErr`).
 Only the process that holds the machine's durable binding reports them, so two processes of one machine id, as in a rolling deploy, report the machine's sessions once.
 The collector reads the owned state that `sessionRelays.setOwned` keeps, and makes no second ownership flag.
 It reports a sample only while the process holds the binding, has not begun to stop, and holds positive binding evidence younger than 90 seconds.
@@ -1023,9 +1043,27 @@ So after an unclean loss of the binding, the old process's contribution stays on
 While confirmation fails or is skipped, a holder's gauges can undercount once its evidence expires.
 The evidence and its expiry change no delivery: every return, wait, retry, rebuild and `setOwned` transition of the binding stays as it was, and an expiry sends no NATS request and changes no relay state.
 
+### Deregistrations
+
+`envoy_session_deregistrations_total{result, caller}` counts each request `deleteSessionHandler` ends, once, decided at the route's first final status write and never revised.
+If the caller's request context (`r.Context()`) has ended by then, the request counts `abandoned`, whatever status follows, 200 included.
+Otherwise it counts what the route writes:
+
+- `deleted`: a 200 that removed the registration, or a delete, conditional or unconditional, of a key already absent.
+
+- `kept_another_instance`, `kept_later_registration`, `kept_lost_race`: the three 200s that kept the registration (`session.EntryKeptForAnotherInstance`, `session.EntryKeptForALaterRegistration`, `session.EntryKeptAfterLostRace`).
+
+- `refused`: every 4xx the route writes.
+
+- `unavailable`: every 5xx the route writes, the store errors `writeStoreError` answers among them; the route's own bounded context ending while the caller still waits is `unavailable`, not `abandoned`.
+
+`caller` is `daemon_clean_stop` for a request `daemonCleanStop` admitted, and `session` for every other.
+A request the listener's authentication refuses before the route runs is not counted here, and neither is the consumer delete after the answer (`deleteAfterAnswer`), whose outcomes are its own.
+A panic before any status counts nothing, and one after the first status leaves the count that status made; the count changes no answer and no panic handling.
+
 ### Role sends
 
-`envoy_role_sends_total{path, caller}` counts each role send once, by its path: `publish` for a role publish (`sendToRole`), `send_mark` for a send to a role (`answerRoleSend`), `core_lane` for the core role lane (`coreNATSDeliveryHandler`, `resolveRoleForward`), or `other`.
+`envoy_role_sends_total{path, caller}` counts each role send once, by its path: `publish` for a role publish, as the publish route hands it to `sendToRole`; `send_mark` for a send marked with a role whose target does not hold it, as the send route hands it to `answerRoleSend`; `core_lane` for a role message the core role lane takes (`coreNATSDeliveryHandler`), as it resolves its holder (`resolveRoleForward`), and not again where a stale resolution is made again; or `other`.
 Its `caller` is the class of the caller:
 
 - `session`: a broker token.
@@ -1040,9 +1078,9 @@ Its `caller` is the class of the caller:
 
 - `core_unverified`: the core lane, which names its caller only in the envelope's unverified `SourceSession`.
 
-- `other`: a class outside the list.
+- `other`: a class outside the list, such as a request the open `/v1` admitted with no credential.
 
-Each role send writes one INFO line, `listener role send caller`, with the caller's class, its principal or session, and the path.
+Each role send writes one INFO line, `listener role send caller`, with the caller's class (`caller_class`), its principal or session (`caller`) and the path (`path`): the broker token's session, the verified principal of an identity token, and for the shared token, an open request and the core lane the request's or envelope's own unverified `source_session`.
 
 ### Relay replies
 

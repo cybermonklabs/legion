@@ -114,6 +114,7 @@ type listenerDeps struct {
 	// reaches the gone horizon.
 	sendsToUnresponsive *metrics.Counter
 	publishes           *bus.Publishes
+	census              *censusSeries
 	// registrationRefusals counts each registration subscribeHandler refuses, by cause
 	// (registrationRefusals); nil, which counts nothing, in a test that builds the deps without it.
 	registrationRefusals *registrationRefusals
@@ -1564,6 +1565,10 @@ func main() {
 
 	// Metrics registry — /metrics available during startup (like /healthz).
 	met := metrics.New()
+	censusTraffic := newCensusSeries(met)
+	lifecycle := session.NewLifecycleCounts(met)
+	contributions := &bindingContributions{}
+	registerBindingContributions(met, contributions.liveSessions, contributions.rolesHeld)
 	// An edge listener (ENVOY_EDGE_PROJECTS) holds itself to its own NATS grant from its first
 	// connection on (edgeGrant): every connection names its inboxes under its machine's prefix, the
 	// main client reads the stream and owns none, no role lane opens, no wake report is published,
@@ -1766,7 +1771,7 @@ func main() {
 	// successful bind writes its record through the relay log, as the relays write theirs (nil,
 	// writing none, unless ENVOY_RELAY_LOG=1).
 	relayLog := newRelayLog(cfg.RelayLog, logger, process)
-	bindings := &bindEvidenceHolder{log: relayLog}
+	bindings := &bindEvidenceHolder{log: relayLog, metric: bindingMetricEvidence{clock: bindingMetricClock()}}
 	if at, err := client.StreamInfoTime(bus.Stream); err != nil {
 		log.Fatalf("read the server's time at the listener's start: %v", err)
 	} else {
@@ -1899,6 +1904,7 @@ func main() {
 		session.WithSessionLiveWindow(sessionLiveWindow),
 		session.WithSessionGoneHorizon(sessionGoneHorizon),
 		session.WithSessionRequestWait(storeRequestWait()),
+		session.WithSessionLifecycle(lifecycle),
 	)
 	if err != nil {
 		log.Fatal(err)
@@ -2066,6 +2072,7 @@ func main() {
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
+		census:                censusTraffic,
 		edge:                  edge,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
@@ -2192,6 +2199,7 @@ func main() {
 	}
 	// The relays write their log records through this writer, set before the first setOwned(true).
 	relays.setLog(relayLog)
+	contributions.relays.Store(relays)
 	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
 	// own, as the main client's but for its name, whose slow consumers stay off the main
 	// connection's last error (confirmPublished reads it); every other listener serves none.
@@ -2261,6 +2269,7 @@ func main() {
 	stopping, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	observationStopsWith(stopping)
+	contributions.stopping.Store(&stopping)
 
 	// The live window the session registry runs with: what the role claim reaper weighs a
 	// standing claim's renewal against, read from the registry itself so the two can never be
@@ -2286,6 +2295,7 @@ func main() {
 
 		sendsToUnresponsive:  sendsToUnresponsive,
 		publishes:            publishes,
+		census:               censusTraffic,
 		registrationRefusals: registrationRefusals,
 		records:              records,
 		senderLimit:          senderMessageLimit,
@@ -2508,8 +2518,9 @@ func main() {
 	// rebind wait run under monitorCtx, each JetStream read included, so the shutdown's monitorCancel
 	// cuts a read the server has not answered and the 10 s shutdown budget is held by neither.
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
+	observeBindingProbe(func() error { return durableProbe(monitorCtx, client, consumer, bindings) })
 	probeDurable := func() error {
-		err := durableProbe(monitorCtx, client, consumer)
+		err := durableProbe(monitorCtx, client, consumer, bindings)
 		if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) {
 			relays.setOwned(false)
 		}

@@ -168,7 +168,9 @@ const (
 	observationRunExit = "run-exit"
 	// observationBindHolderRead: an acquisition read found another process holding the binding,
 	// after advancing the marks' epoch and before releasing the lock a mark snapshots it under.
-	observationBindHolderRead = "bind-holder-read"
+	observationBindHolderRead       = "bind-holder-read"
+	observationBindingReadSettled   = "binding-read-settled"
+	observationBindingProbeReturned = "binding-probe-returned"
 )
 
 // The ends of a batch the census fetched, as a census-batch-settled event names them.
@@ -277,10 +279,11 @@ type observedFloor struct {
 // reports each one, each relay loop pass, each stopAll, each gain's start, each pull request and
 // each batch the census settled.
 type observationEvent struct {
-	Seq     uint64 `json:"seq"`
-	Kind    string `json:"kind"`
-	Barrier string `json:"barrier,omitempty"`
-	Hold    string `json:"hold,omitempty"`
+	Seq     uint64                   `json:"seq"`
+	Kind    string                   `json:"kind"`
+	Barrier string                   `json:"barrier,omitempty"`
+	Hold    string                   `json:"hold,omitempty"`
+	Binding *observedBindingEvidence `json:"binding,omitempty"`
 	observationPoint
 	Boundary *observedBoundary    `json:"boundary,omitempty"`
 	Request  *observedPullRequest `json:"request,omitempty"`
