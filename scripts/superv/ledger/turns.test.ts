@@ -4,13 +4,20 @@ import { turnsOf, madeChange } from './turns';
 import { classify, patterns, segments } from './toolclass';
 
 test('five wakes and 22 calls have no changes', () => {
-  const turns = turnsOf(fixture.messages,fixture.calls,[]);
+  const turns = turnsOf(fixture.messages.filter(message => message.ts < '2026-12-10 18:00:00'),fixture.calls.filter(call => call.started_at < '2026-12-10 18:00:00'),[]);
   expect(turns).toHaveLength(5);
   expect(turns.flatMap(turn => turn.calls)).toHaveLength(22);
   expect(turns.map(turn => madeChange(turn,[],[]).made)).toEqual([false,false,false,false,false]);
   const matches = turns.flatMap(turn => turn.calls).filter(call => call.command?.includes('commit'));
   expect(matches).toHaveLength(6);
   expect(matches.every(call => !madeChange({calls:[call],started_at:call.started_at!,ended_at:call.ended_at!,session:call.session_id},[],[]).made)).toBe(true);
+});
+
+test('the later delivery opens a new turn that owns the push', () => {
+  const turns=turnsOf(fixture.messages,fixture.calls,[]);
+  expect(turns).toHaveLength(6);
+  expect(turns.slice(-2).map(turn => madeChange(turn,[],[]).made)).toEqual([false,true]);
+  expect(turns.at(-1)?.started_at).toBe('2026-12-10 18:09:41.047');
 });
 
 test('splits shell separators only outside quotes', () => {
@@ -60,4 +67,22 @@ test('classifies loop bodies, pipelines, substitutions and mixed commands by pre
 test('does not classify commands written as heredoc data or quoted text', () => {
   expect(classify("cat <<'END'\ngit show HEAD\nEND")).toBe('other');
   expect(classify('echo \"git show HEAD\"')).toBe('other');
+});
+
+test('an idle Envoy delivery starts a new turn, but a delivery during a pending call does not', () => {
+  const messages = [
+    {session_id:'s',ts:'2026-12-10T17:37:31Z',role:'user',kind:'user'},
+    {session_id:'s',ts:'2026-12-10T17:38:40Z',role:'assistant',kind:'assistant'},
+    {session_id:'s',ts:'2026-12-10T18:09:40Z',role:'custom:legion-workspace-recreated',kind:'system'},
+    {session_id:'s',ts:'2026-12-10T18:09:41Z',role:'custom:envoy-message',kind:'system'},
+    {session_id:'s',ts:'2026-12-10T18:10:00Z',role:'assistant',kind:'assistant'},
+    {session_id:'s',ts:'2026-12-10T18:11:00Z',role:'custom:envoy-message',kind:'system'},
+    {session_id:'s',ts:'2026-12-10T18:20:00Z',role:'toolResult',kind:'tool_result'},
+    {session_id:'s',ts:'2026-12-10T18:21:00Z',role:'assistant',kind:'assistant'},
+  ];
+  const calls=[{session_id:'s',call_id:'p',started_at:'2026-12-10T18:10:30Z',ended_at:'2026-12-10T18:20:00Z',exit_code:0,is_error:false,command:'git push'}];
+  const turns=turnsOf(messages,calls,[]);
+  expect(turns.map(turn => turn.started_at)).toEqual(['2026-12-10T17:37:31Z','2026-12-10T18:09:41Z']);
+  expect(turns[0].ended_at).toBe('2026-12-10T17:38:40Z');
+  expect(turns.map(turn => madeChange(turn,[],[]).made)).toEqual([false,true]);
 });

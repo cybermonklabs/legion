@@ -8,16 +8,37 @@ export interface Head { pushed_at: string | null; checks_started_at: string | nu
 const instant = (time: string) => Date.parse(time.includes('T') ? time : time.replace(' ','T') + 'Z');
 
 export function turnsOf(messages: readonly Message[], calls: readonly Call[], _changes: readonly Change[]): Turn[] {
-  const users = messages.filter(message => message.role === 'user' && message.ts !== null).sort((a,b) => instant(a.ts!) - instant(b.ts!));
-  return users.map((user,index) => {
-    const start = instant(user.ts!);
-    const next = users.slice(index + 1).find(message => message.session_id === user.session_id);
-    const end = next?.ts ? instant(next.ts) : Infinity;
-    const turnCalls = calls.filter(call => call.session_id === user.session_id && call.started_at && instant(call.started_at) >= start && instant(call.started_at) < end);
-    const times = [user.ts!,...messages.filter(message => message.session_id === user.session_id && message.ts && instant(message.ts) >= start && instant(message.ts) < end).map(message => message.ts!),...turnCalls.flatMap(call => call.ended_at && instant(call.ended_at) < end ? [call.ended_at] : [])];
-    times.sort((a,b) => instant(a)-instant(b));
-    return {session:user.session_id,started_at:user.ts!,ended_at:times.at(-1)!,calls:turnCalls};
-  });
+  const result:Turn[] = [];
+  const sessions=new Set([...messages.map(message => message.session_id),...calls.map(call => call.session_id)]);
+  for (const session of sessions) {
+    const rows=messages.filter(message => message.session_id === session && message.ts !== null).sort((a,b) => instant(a.ts!)-instant(b.ts!));
+    const sessionCalls=calls.filter(call => call.session_id === session && call.started_at !== null);
+    let current:Turn | null = null;
+    let last:'assistant' | 'input' | 'busy' | null = null;
+    for (const row of rows) {
+      const at=instant(row.ts!);
+      const input=row.role === 'user' || ['custom:envoy-message','custom:irc:incoming','custom:async-result'].includes(row.role);
+      const pending=input && current !== null && last === 'assistant' && sessionCalls.some(call => instant(call.started_at!) <= at && (!call.ended_at || instant(call.ended_at) > at));
+      if (input && (!current || (last === 'assistant' && !pending))) {
+        current={session,started_at:row.ts!,ended_at:row.ts!,calls:[]};
+        result.push(current);
+      }
+      if (!current) continue;
+      if (input) { current.ended_at=row.ts!; last='input'; }
+      else if (row.role === 'assistant') { current.ended_at=row.ts!; last=row.kind === 'assistant' ? 'assistant' : 'busy'; }
+      else if (row.role === 'toolResult') { current.ended_at=row.ts!; last='busy'; }
+    }
+    const turns=result.filter(turn => turn.session === session);
+    for (const call of sessionCalls) {
+      const at=instant(call.started_at!);
+      let turn:Turn | undefined;
+      for (let index=turns.length-1;index>=0;index--) if (instant(turns[index].started_at) <= at) { turn=turns[index]; break; }
+      if (!turn) continue;
+      turn.calls.push(call);
+      if (call.ended_at && instant(call.ended_at) > instant(turn.ended_at)) turn.ended_at=call.ended_at;
+    }
+  }
+  return result.sort((a,b) => instant(a.started_at)-instant(b.started_at));
 }
 
 export function madeChange(turn: Turn, changes: readonly Change[], heads: readonly Head[]): {made:boolean; kinds:string[]} {
