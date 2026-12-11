@@ -804,6 +804,11 @@ forwards to, and a read that did not answer ends the walk as a failed one. Each 
 carries `kept_at`, the Unix-millisecond time the listener kept it, so the holder can judge the
 message's age.
 
+On shutdown, the listener cancels every handover of a kept role lane. It waits for them within
+the existing HTTP shutdown budget before draining the role lane or the main client. A wait whose
+work has finished reports success even when its shutdown context has also ended. If handovers are
+still running at the deadline, the listener warns and continues its bounded shutdown.
+
 Each copy is kept for one hour from the time the stream stored it, or for the keep time Dispatch
 asked (`keep_for`, below). No walk forwards a copy whose
 keep ended: the first walk that reads it drops it, whether or not any session holds the role, and
