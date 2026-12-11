@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import fixture from './fixtures/turns.json';
+import fixture from './fixtures/idle-wakes.json';
 import { turnsOf, madeChange } from './turns';
 import { classify, patterns, segments } from './toolclass';
 

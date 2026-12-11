@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import fixture from './fixtures/turns.json';
+import fixture from './fixtures/idle-wakes.json';
 import { validateWindow } from './validate';
 
 test('reports wakes, calls, changes and read-only commit-like commands', () => {
