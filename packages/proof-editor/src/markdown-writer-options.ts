@@ -42,8 +42,11 @@ const spacesOrTabs = /^[ \t]+$/;
 /** The marks written with delimiter runs: strong, emphasis and delete. */
 const delimiterMarkTypes: Record<string, true> = { strong: true, emphasis: true, delete: true };
 
-/** Encode a whole astral neighbour before containerPhrasing can encode one UTF-16 unit of it.
- *  Its peek sees the reference too, so attention handlers see punctuation on both sides. */
+/** Encode a whole astral neighbour before containerPhrasing can encode one UTF-16 unit of it, and
+ *  a whole astral first or last character of an encoded word mark before the mark's standard
+ *  handler can: that handler encodes the characters beside the mark's delimiter runs, inside it
+ *  as well as outside. Its peek sees the reference too, so attention handlers see punctuation on
+ *  both sides. */
 function spaceTextHandler(
   previous: Handle,
   encodesNeighbours: (node: InlineContent | undefined, state: State) => boolean
@@ -52,8 +55,10 @@ function spaceTextHandler(
     const first = node.value.codePointAt(0) ?? 0;
     const last = node.value.codePointAt(node.value.length - 2) ?? 0;
     const index = first > 0xffff || last > 0xffff ? (parent?.children.indexOf(node) ?? -1) : -1;
-    const before = index > 0 && encodesNeighbours(parent?.children[index - 1], state);
-    const after = index >= 0 && encodesNeighbours(parent?.children[index + 1], state);
+    // A first or last child stands beside its parent's own delimiter run.
+    const before =
+      index >= 0 && encodesNeighbours(index > 0 ? parent?.children[index - 1] : parent, state);
+    const after = index >= 0 && encodesNeighbours(parent?.children[index + 1] ?? parent, state);
     const encodeFirst = before && first > 0xffff;
     const encodeLast = after && last > 0xffff;
     if (encodeFirst || encodeLast) {

@@ -1093,8 +1093,9 @@ for (const [name, content, written, read = content, live = written] of [
 }
 
 // An underscore cannot open or close inside a word. Regions with a space-only mark must choose
-// usable word delimiters too, including at either end, across touching chains and at punctuation.
-// Compare the read-back trees, not the writers' choice of character references.
+// usable word delimiters too, including at either end, across touching chains and at punctuation,
+// and keep an astral character whole at the inner edge of a word mark whose delimiter needs
+// flanking encoding. Compare the read-back trees, not the writers' choice of character references.
 for (const [name, content] of [
   [
     "italic d inside Zed before a bold space and More",
@@ -1203,6 +1204,26 @@ for (const [name, content] of [
       textNode("Zed", { type: "strong", attrs: { marker: "_" } }),
       textNode(".Mid", { type: "emphasis", attrs: { marker: "_" } }),
       textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+    ],
+  ],
+  [
+    "an emoji ending bold Mid after italic Zed and a bold space",
+    [
+      textNode("A"),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+      textNode("Zed", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode("Mid😀", { type: "strong", attrs: { marker: "_" } }),
+      textNode("x"),
+    ],
+  ],
+  [
+    "an emoji starting bold Mid after italic Zed and a bold space",
+    [
+      textNode("A"),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+      textNode("Zed", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode("😀Mid", { type: "strong", attrs: { marker: "_" } }),
+      textNode("x"),
     ],
   ],
 ] as const) {

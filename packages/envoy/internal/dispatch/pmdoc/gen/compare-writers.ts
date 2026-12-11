@@ -36,9 +36,10 @@
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 //
 // How it classifies. The head may change how the words under a span mark are written, and the
-// bytes the writer sizes from their written width, and how six shapes are written, and make no
-// other edit. The span marks are the six marks the Proof editor writes as a `<span>` around their
-// words (SPAN_MARKS: Proof's authorship, flag, approval, comment and suggestion, and Dispatch's
+// bytes the writer sizes from their written width, and how six shapes are written, and the bytes
+// of whitespace that Milkdown moves out of a mark that holds words, and make no other edit. The
+// span marks are the six marks the Proof editor writes as a `<span>` around their words
+// (SPAN_MARKS: Proof's authorship, flag, approval, comment and suggestion, and Dispatch's
 // ask). The head writes the words of each span, their text and each mark in them, in the bytes it
 // writes them in at the same place with that span's own mark taken off and every other mark kept,
 // with one exception: a backslash that ends them, and so would escape the closing tag's `<`, is
@@ -110,29 +111,46 @@
 //                 Markdown for it and for its copy without its shapes, and that copy is written
 //                 alike at base and head: the names of the shapes it holds, joined with "+" in the
 //                 order above (a base refusal the head writes is classed so too);
+//   moved-edge-space
+//                 when it is neither, the head writes Markdown for it and it holds a run of a mark
+//                 that holds words (a code span excepted) whose first text starts with a space or
+//                 whose last text ends with one: Milkdown's serializer moves the whitespace at that
+//                 edge out of the mark, so the writer is given it as a text of its own
+//                 (movedEdgeSpaces). The head's writing is the base's but for the bytes of such
+//                 moved whitespace, found where it and a copy of the block with that run's mark
+//                 taken off part, at the mark's opening or after its closing: those bytes are the
+//                 copy's, and the base's bytes in their place stand for the same characters
+//                 (isMovedEdgeSpace). A space between words inside a mark is no such whitespace, so
+//                 its block must keep the base's bytes. It is a class of its own, and neither a
+//                 shape nor part of span-content: a shape's copy takes the shape out and so lets
+//                 the head write it in any bytes, and span-content takes only span marks and keeps
+//                 the base's bytes outside every span, where this whitespace stands;
 //   other         for anything else, which is what the comparison is there to catch: a change to
-//                 a block that holds neither a span mark nor a shape; where the block holds a span
-//                 mark, a span tag added, dropped, changed or moved over other words (an ask
-//                 inside a comment is written without a span of its own, at base and head alike),
-//                 a byte outside the spans changed, a table's padding or delimiter row or a setext
-//                 underline of another width than the head's written one, a closing tag escaped by
-//                 a backslash, a span's words written in other bytes than without its own mark, a
-//                 mark inside a span written in other bytes than outside one, an error at one side
-//                 only; and where it holds a shape, the head's refusal of the block or of its copy
-//                 without its shapes, or that copy written otherwise at base and head. A block
-//                 that holds both is other only where neither class holds.
+//                 a block that holds neither a span mark, nor a shape, nor such a mark; where the
+//                 block holds a span mark, a span tag added, dropped, changed or moved over other
+//                 words (an ask inside a comment is written without a span of its own, at base and
+//                 head alike), a byte outside the spans changed, a table's padding or delimiter row
+//                 or a setext underline of another width than the head's written one, a closing tag
+//                 escaped by a backslash, a span's words written in other bytes than without its
+//                 own mark, a mark inside a span written in other bytes than outside one, an error
+//                 at one side only; where it holds a shape, the head's refusal of the block or of
+//                 its copy without its shapes, or that copy written otherwise at base and head; and
+//                 where it holds such a mark, a byte changed other than its moved whitespace, or
+//                 that whitespace written otherwise than in the copy without the mark. A block
+//                 that holds more than one of these is other only where no class holds.
 // A block written alone does not show a writer's choice that rests on the block before it (the
 // marker of a list after a list, the lines between two blocks), so each entry's whole document is
-// compared too, by the same rules, through copies of the whole document when it holds a span mark
-// or a shape: a whole writing that fails them is listed as block "whole", class other.
+// compared too, by the same rules, through copies of the whole document when it holds a span mark,
+// a shape or such a mark: a whole writing that fails them is listed as block "whole", class other.
 //
 // It prints one line per differing block: its entry, block, writer and class, base's and head's
 // writings, and where it is other, its copies' writings: where it holds a span mark, its
-// neutralized copy's at base and head and the head's of each copy without one span mark, and
-// where it holds a shape, its copy without its shapes' at base and head. Then a count per writer
-// and class. When any block is other, it then lists each such block and exits 1. Otherwise its
-// last lines list, for each class, each block whose writing changed in it, with the writers that
-// changed it, and it exits 0.
+// neutralized copy's at base and head and the head's of each copy without one span mark, where
+// it holds a shape, its copy without its shapes' at base and head, and where it holds a mark whose
+// edge whitespace Milkdown moves, the head's of each copy without one such mark. Then a count per
+// writer and class. When any block is other, it then lists each such block and exits 1. Otherwise
+// its last lines list, for each class, each block whose writing changed in it, with the writers
+// that changed it, and it exits 0.
 import {
   copyFileSync,
   existsSync,
@@ -184,12 +202,16 @@ const shapes = [
 ] as const;
 type Shape = (typeof shapes)[number];
 /** The blocks whose writing the head may change, and the changes it may make to them, as the
- *  run's closing lines name them: span-content's, then the shapes' classes'. */
+ *  run's closing lines name them: span-content's, then the shapes' classes', then
+ *  moved-edge-space's. */
 const spanMarked = "a mark written as a span (Proof's five marks and Dispatch's ask)";
 const spanContentEdit =
   "a rewrite of the words inside each span to the bytes the head writes for them in place with that span's own mark taken off, but for one more backslash before each closing tag that an odd run of backslashes would otherwise escape, and of each table's padding and delimiter row and each setext underline to the head's written width; every other byte outside the spans and every span tag as at the base";
 const shapeEdit =
   "in a block that holds a shape, written alike at base and head once the shapes are taken out";
+const spaceMoving = "a mark that holds words with whitespace at its edge, which Milkdown moves out";
+const movedSpaceEdit =
+  "a rewrite of the whitespace that Milkdown moves out of a mark that holds words to the bytes the head writes for it with that mark taken off, every other byte as at the base";
 
 const pmdocPath = (checkout: string, ...path: string[]) =>
   join(checkout, "packages", "envoy", "internal", "dispatch", "pmdoc", ...path);
@@ -422,17 +444,17 @@ const neutralized = (node: DocumentJSON) => withoutMarks(node, (mark) => SPAN_MA
 /** A mark as one key: its type and attributes. */
 const markKey = (mark: DocumentMarkJSON) => `${mark.type} ${JSON.stringify(mark.attrs ?? {})}`;
 
-/** Each run of a span mark in `node`: the mark's key (markKey) and the inline nodes side by side
- *  in one textblock that carry it, which the writer writes as one span. */
-function spanMarkRuns(
+/** Each run in `node` of a mark that `picks`: the mark's key (markKey) and the inline nodes side
+ *  by side in one textblock that carry it, which the writer writes as one mark, a span mark as one
+ *  span. */
+function markRuns(
   node: DocumentJSON,
+  picks: (mark: DocumentMarkJSON) => boolean,
   runs: { key: string; nodes: Set<DocumentJSON> }[] = []
 ): { key: string; nodes: Set<DocumentJSON> }[] {
   const open = new Map<string, Set<DocumentJSON>>();
   for (const child of node.content ?? []) {
-    const keys = new Set(
-      (child.marks ?? []).filter((mark) => SPAN_MARKS.has(mark.type)).map(markKey)
-    );
+    const keys = new Set((child.marks ?? []).filter(picks).map(markKey));
     for (const key of open.keys()) if (!keys.has(key)) open.delete(key);
     for (const key of keys) {
       let nodes = open.get(key);
@@ -443,20 +465,20 @@ function spanMarkRuns(
       }
       nodes.add(child);
     }
-    spanMarkRuns(child, runs);
+    markRuns(child, picks, runs);
   }
   return runs;
 }
 
 /**
- * For each run of a span mark in `node` (spanMarkRuns), a copy of `node` with that mark taken off
+ * For each run of a span mark in `node` (markRuns), a copy of `node` with that mark taken off
  * that run and every other mark kept: the head writes the words of each span in the bytes it writes
  * for them in the copy without the span's own mark. A Proof mark writes an ask inside it as the
  * ask's words alone (withoutAsks, packages/proof-editor/src/proof-mark-writer.ts), so a Proof
  * mark's run has a second copy, with each ask on that run's nodes taken off them too.
  */
 function withoutEachSpanMark(node: DocumentJSON): DocumentJSON[] {
-  return spanMarkRuns(node).flatMap(({ key, nodes }) => {
+  return markRuns(node, (mark) => SPAN_MARKS.has(mark.type)).flatMap(({ key, nodes }) => {
     const own = (mark: DocumentMarkJSON, carrier: DocumentJSON) =>
       nodes.has(carrier) && markKey(mark) === key;
     const copies = [withoutMarks(node, own)];
@@ -470,6 +492,41 @@ function withoutEachSpanMark(node: DocumentJSON): DocumentJSON[] {
       );
     }
     return copies;
+  });
+}
+
+/** A run of a mark whose edge whitespace Milkdown moves out of it (movedEdgeSpaces): the
+ *  whitespace moved from its start and from its end, either of them empty, and the block's copy
+ *  without that run's mark, as a document, its index in the list written, or its writing. */
+type MovedSpaces<Copy> = { leading: string; trailing: string; copy: Copy };
+
+/**
+ * For each run in `node` of a mark that holds words (markRuns), a node other than a text of spaces
+ * or tabs alone, whose first node is a text that starts with a space or whose last node is a text
+ * that ends with one: the whitespace that Milkdown's serializer moves out of the mark at each of
+ * those edges, and a copy of `node` with that run's mark taken off and every other mark kept. The
+ * serializer (`#moveSpaces` in @milkdown/transformer) takes all the whitespace at such an edge out
+ * of the mark; the repository's patch of it leaves the spaces and tabs of a mark that holds
+ * nothing else inside that mark. It writes a code mark's text as the code span's value, and moves
+ * nothing out of it.
+ */
+function movedEdgeSpaces(node: DocumentJSON): MovedSpaces<DocumentJSON>[] {
+  return markRuns(node, (mark) => mark.type !== "inlineCode").flatMap(({ key, nodes }) => {
+    const run = [...nodes];
+    // A node other than a text has no text, and so no whitespace to move.
+    const first = run[0].text ?? "";
+    const last = run[run.length - 1].text ?? "";
+    const leading = first.startsWith(" ")
+      ? first.slice(0, first.length - first.trimStart().length)
+      : "";
+    const trailing = last.endsWith(" ") ? last.slice(last.trimEnd().length) : "";
+    const holdsWords = run.some(
+      (child) => child.type !== "text" || !/^[ \t]+$/.test(child.text ?? "")
+    );
+    if (!holdsWords || (leading === "" && trailing === "")) return [];
+    const own = (mark: DocumentMarkJSON, carrier: DocumentJSON) =>
+      nodes.has(carrier) && markKey(mark) === key;
+    return [{ leading, trailing, copy: withoutMarks(node, own) }];
   });
 }
 
@@ -1101,18 +1158,78 @@ function isSpanContent(
 }
 
 /**
+ * Whether a writing that differs between base and head changes nothing but whitespace that
+ * Milkdown moves out of a mark that holds words, given each such run of a mark with the head's
+ * writing of the block's copy without it (movedEdgeSpaces), and writes that whitespace in the
+ * bytes the head writes for it in that copy. The moved whitespace of a run stands where the head's
+ * writing and the copy's part: the whitespace moved from the mark's start ends where the two first
+ * differ, at the mark's opening, and the whitespace moved from its end starts where the two last
+ * differ, after the mark's closing. So its bytes there are the copy's, and they must stand for that
+ * whitespace (pastText). Every other byte of the head's writing must be the base's, and the base's
+ * bytes in place of each moved run must stand for the same characters. A space between words
+ * inside a mark stands at no such place, so a change to its bytes leaves the block other.
+ */
+function isMovedEdgeSpace(
+  base: Rendering,
+  head: Rendering,
+  moved: MovedSpaces<Rendering>[]
+): boolean {
+  if (!("markdown" in base && "markdown" in head)) return false;
+  const was = base.markdown;
+  const is = head.markdown;
+  // Where each moved run's bytes start in the head's writing, and where they end.
+  const runs = new Map<number, number>();
+  for (const { leading, trailing, copy } of moved) {
+    if (!("markdown" in copy)) continue;
+    const without = copy.markdown;
+    if (leading !== "") {
+      let end = 0;
+      while (end < is.length && is[end] === without[end]) end++;
+      // A character is written as itself or as a character reference of at most 10 bytes.
+      for (let start = end - 1; start >= Math.max(0, end - 10 * leading.length); start--) {
+        if (pastText(is, start, leading) === end) {
+          runs.set(start, end);
+          break;
+        }
+      }
+    }
+    if (trailing !== "") {
+      let kept = 0;
+      while (kept < is.length && is[is.length - 1 - kept] === without[without.length - 1 - kept])
+        kept++;
+      const end = pastText(is, is.length - kept, trailing);
+      if (end !== undefined) runs.set(is.length - kept, end);
+    }
+  }
+  let at = 0;
+  let from = 0;
+  for (const [start, end] of [...runs].sort(([left], [right]) => left - right)) {
+    const same = start - from;
+    if (same < 0 || was.slice(at, at + same) !== is.slice(from, start)) return false;
+    const past = pastText(was, at + same, textOf(is.slice(start, end)));
+    if (past === undefined) return false;
+    at = past;
+    from = end;
+  }
+  return was.slice(at) === is.slice(from);
+}
+
+/**
  * The class of a writing that differs between base and head: span-content where isSpanContent
  * holds; else, where the block holds a shape, given its shapes and the writings of its copy
  * without them (withoutShapes), the names of those shapes joined with "+" when the head writes
  * Markdown for the block and for that copy and the copy is written alike at base and head, a base
- * refusal the head writes included; else other.
+ * refusal the head writes included; else moved-edge-space where isMovedEdgeSpace holds, given
+ * each run of a mark that Milkdown moves whitespace out of with the head's writing of its copy
+ * (movedEdgeSpaces); else other.
  */
 function classify(
   base: Rendering,
   head: Rendering,
   spanCopies: SpanCopies | undefined,
   spansIn: (markdown: string) => boolean,
-  shapeCopy: { shapes: Shape[]; base: Rendering; head: Rendering } | undefined
+  shapeCopy: { shapes: Shape[]; base: Rendering; head: Rendering } | undefined,
+  movedSpaces: MovedSpaces<Rendering>[]
 ): string {
   if (isSpanContent(base, head, spanCopies, spansIn)) return "span-content";
   if (
@@ -1122,6 +1239,7 @@ function classify(
     show(shapeCopy.base) === show(shapeCopy.head)
   )
     return shapeCopy.shapes.join("+");
+  if (isMovedEdgeSpace(base, head, movedSpaces)) return "moved-edge-space";
   return "other";
 }
 
@@ -1210,7 +1328,8 @@ console.error(
 // Every document written, in one list each writer takes whole: per entry its whole document, then
 // each of its blocks alone, each followed by its copy without its shapes where it holds one
 // (`shapeless`, its index in that list); then the neutralized copy of each that holds a span mark
-// (`neutral`), then each one's copies without one span mark (`ownMarkOff`), which only the head
+// (`neutral`); then each one's copies without one span mark (`ownMarkOff`), and each unit's copies
+// without one mark that Milkdown moves whitespace out of (`movedSpaces`), which only the head
 // writes. A document is listed once however many units or copies it is (an entry of one block is
 // that block's document too), at the index where it was first listed. Every block of every entry
 // is written, not only the blocks of an entry whose whole writing differs: the editor states take
@@ -1224,6 +1343,7 @@ type Unit = {
   shapeless?: number;
   neutral?: number;
   ownMarkOff: number[];
+  movedSpaces: MovedSpaces<number>[];
 };
 const documents: DocumentJSON[] = [];
 const listedDocuments = new Map<string, number>();
@@ -1250,6 +1370,7 @@ const units: Unit[] = fixtures.flatMap(({ name, pm_json }) =>
       shapes: copy.shapes,
       shapeless: copy.shapes.length > 0 ? listed(copy.doc) : undefined,
       ownMarkOff: [],
+      movedSpaces: [],
     };
   })
 );
@@ -1258,6 +1379,12 @@ for (const unit of marked) unit.neutral = listed(neutralized(documents[unit.doc]
 // The documents both checkouts write.
 const atBoth = documents.length;
 for (const unit of marked) unit.ownMarkOff = withoutEachSpanMark(documents[unit.doc]).map(listed);
+for (const unit of units) {
+  unit.movedSpaces = movedEdgeSpaces(documents[unit.doc]).map(({ copy, ...edges }) => ({
+    ...edges,
+    copy: listed(copy),
+  }));
+}
 
 const renderings = {} as Record<Writer, { base: Rendering[]; head: Rendering[] }>;
 for (const writer of writers) {
@@ -1317,14 +1444,17 @@ for (const writer of writers) {
       },
       shapeless === undefined
         ? undefined
-        : { shapes: unit.shapes, base: base[shapeless], head: head[shapeless] }
+        : { shapes: unit.shapes, base: base[shapeless], head: head[shapeless] },
+      unit.movedSpaces.map(({ copy, ...edges }) => ({ ...edges, copy: head[copy] }))
     );
     // A whole document is listed only when it fails: each of its blocks that changed is listed.
     if (unit.block === "whole" && kind !== "other") continue;
     counts[writer].set(kind, (counts[writer].get(kind) ?? 0) + 1);
     // A failing block shows its copies' writings too: where it holds a span mark, its neutralized
     // copy's at base and head, and the head's of each copy without one span mark, which the words
-    // of a span are held to; where it holds a shape, its copy without its shapes' at base and head.
+    // of a span are held to; where it holds a shape, its copy without its shapes' at base and head;
+    // where it holds a mark that Milkdown moves whitespace out of, the head's of each copy without
+    // one such mark, which that whitespace is held to.
     const spanCopiesWritten =
       neutral !== undefined && kind === "other"
         ? ` neutralized base ${show(base[neutral])} head ${show(head[neutral])} each without its own mark ${unit.ownMarkOff.map((copy) => show(head[copy])).join(" ")}`
@@ -1333,9 +1463,13 @@ for (const writer of writers) {
       shapeless !== undefined && kind === "other"
         ? ` without its shapes base ${show(base[shapeless])} head ${show(head[shapeless])}`
         : "";
+    const movedCopiesWritten =
+      unit.movedSpaces.length > 0 && kind === "other"
+        ? ` each without a mark it moves whitespace out of ${unit.movedSpaces.map(({ copy }) => show(head[copy])).join(" ")}`
+        : "";
     const name = `${unit.entry} block ${unit.block}`;
     console.log(
-      `${name} ${writer} ${kind} base ${show(base[doc])} head ${show(head[doc])}${spanCopiesWritten}${shapeCopyWritten}`
+      `${name} ${writer} ${kind} base ${show(base[doc])} head ${show(head[doc])}${spanCopiesWritten}${shapeCopyWritten}${movedCopiesWritten}`
     );
     if (kind === "other") failures.push(`${name} (${writer})`);
     else {
@@ -1346,8 +1480,8 @@ for (const writer of writers) {
   }
 }
 
-/** A class's place in the order its shapes take in `shapes`, after span-content, which names
- *  none of them. */
+/** A class's place in the order its shapes take in `shapes`, after the classes that name none of
+ *  them, span-content and moved-edge-space, which keep the order they were first met in. */
 const classOrder = (kind: string) =>
   kind
     .split("+")
@@ -1358,11 +1492,12 @@ const classes = [...changed.keys()].sort((left, right) =>
 );
 const blocks = units.filter((unit) => unit.block !== "whole");
 const markedBlocks = blocks.filter((unit) => unit.neutral !== undefined);
+const movingBlocks = blocks.filter((unit) => unit.movedSpaces.length > 0);
 const holding = shapes.map(
   (shape) => `${shape} ${blocks.filter((unit) => unit.shapes.includes(shape)).length}`
 );
 console.log(
-  `\nsummary: ${blocks.length} blocks of ${fixtures.length} entries (${editorStates.length} of them editor states), ${markedBlocks.length} of the blocks holding ${spanMarked}, and holding each shape: ${holding.join(", ")}`
+  `\nsummary: ${blocks.length} blocks of ${fixtures.length} entries (${editorStates.length} of them editor states), ${markedBlocks.length} of the blocks holding ${spanMarked}, ${movingBlocks.length} holding ${spaceMoving}, and holding each shape: ${holding.join(", ")}`
 );
 console.log(`  base ${checkouts.base}\n  head ${checkouts.head}`);
 for (const writer of writers) {
@@ -1373,13 +1508,13 @@ for (const writer of writers) {
 }
 if (failures.length > 0) {
   console.log(
-    `\nFAIL: ${failures.length} changed other than by ${spanContentEdit}, or ${shapeEdit}:`
+    `\nFAIL: ${failures.length} changed other than by ${spanContentEdit}, or ${shapeEdit}, or by ${movedSpaceEdit}:`
   );
   for (const failure of failures) console.log(`  ${failure}`);
   process.exit(1);
 }
 console.log(
-  `\nOK: every change is ${spanContentEdit}, or is ${shapeEdit}. The blocks each class changes:`
+  `\nOK: every change is ${spanContentEdit}, or is ${shapeEdit}, or is ${movedSpaceEdit}. The blocks each class changes:`
 );
 for (const kind of classes) {
   const inClass = changed.get(kind) ?? new Map<string, Writer[]>();
