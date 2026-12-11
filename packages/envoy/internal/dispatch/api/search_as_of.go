@@ -566,17 +566,26 @@ var searchAsOfAskProject = `coalesce(i.project_key, ` + searchAsOfAskDocumentPro
 // arm's test of a window whose ask's issue does not exist at the cut (searchAsOfAskWindowProject).
 // An ask has an issue or a document of its own, never both (asks_one_owner), so the shadow is read
 // only for an ask whose issue is not at the cut.
+//
+// The document id is computed as a subquery row's column behind offset 0, which keeps the
+// planner from folding the shadow lookup into the artifacts join. The join compares plain uuid
+// columns, so artifacts_pkey remains usable under row security.
 const searchAsOfAskDocumentProject = `(
-           select p.key from artifacts a join projects p on p.key = a.project_key
-            where a.id = case when k.artifact_id is null then (select b.block_artifact_id from asks b where b.id = k.id) else k.artifact_id end)`
+           select p.key
+             from (select case when k.artifact_id is null then (select b.block_artifact_id from asks b where b.id = k.id) else k.artifact_id end as id offset 0) document_address
+             join artifacts a on a.id = document_address.id
+             join projects p on p.key = a.project_key)`
 
 // searchAsOfAskDocumentSession is the session whose conversation file the document of the ask
 // aliased k is at the cut, read as searchAsOfAskDocumentProject reads its project: null for a
 // document of a project and for an ask on no document. It is read for an ask of no project alone
-// (searchAsOfOwnedReadable), and no write moves a document between a project and a session.
+// (searchAsOfOwnedReadable), and no write moves a document between a project and a session. Its
+// document id is also a subquery-row column behind offset 0, so the artifacts join keeps
+// artifacts_pkey under row security.
 const searchAsOfAskDocumentSession = `(
-           select a.session_id from artifacts a
-            where a.id = case when k.artifact_id is null then (select b.block_artifact_id from asks b where b.id = k.id) else k.artifact_id end)`
+           select a.session_id
+             from (select case when k.artifact_id is null then (select b.block_artifact_id from asks b where b.id = k.id) else k.artifact_id end as id offset 0) document_address
+             join artifacts a on a.id = document_address.id)`
 
 // searchAsOfDocumentLegs is searchDocumentKeywordLeg at the cut, a timestamptz literal: each
 // document's newest version at the cut, the newest artifact_versions row with markdown whose
@@ -663,8 +672,9 @@ const searchAsOfRankedPage = "ranked_page"
 // or its anchor's), its typed block while that block is a node of the graph (askBlockNodeSQL), and
 // the project, slug and name of its own or its block's document. A meaning arm's row carries the
 // same values from the same shadows, so its rows take them from here too. An ask's document is
-// joined on its column of a lateral subquery (searchAsOfAskDocument), so artifacts keeps its
-// primary key under row security; so does the meaning ask arm at a cut (searchAsOfMeaningBody).
+// joined on a subquery-row column behind offset 0 (searchAsOfAskDocument,
+// searchAsOfAskDocumentProject and searchAsOfAskDocumentSession), so artifacts keeps its primary
+// key under row security; so does the meaning ask arm at a cut (searchAsOfMeaningBody).
 //
 // Each lateral probe compares its post's primary key with the hit's id read as a canonical uuid,
 // store.CanonicalUUID of r.id, a column of the ranked page outside the probe. Under dispatch_app

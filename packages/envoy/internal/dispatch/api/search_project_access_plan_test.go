@@ -328,6 +328,8 @@ type planCorpusNode struct {
 // statement without the tests reads it, provided it does not read more of it. Written as a coalesce
 // or a case, an access test is priced as passing half the rows, which can make the planner trade
 // owner reads by primary key for whole reads of issues, artifacts and embeddings.
+// Under the request role, neither plan may read a growing table whole more times than the plan
+// without its access tests.
 // A failing statement check writes every EXPLAIN JSON plan it read to TEST_UNDECLARED_OUTPUTS_DIR when set.
 //
 // bob, who may not read VAULT, pays for nothing but the rows he may read: each statement reads, for
@@ -391,6 +393,10 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 					plans[roleIndex][modeIndex] = [4][]byte{with.plan, bare.plan, restrictedReads.plan, readableReads.plan}
 					label := role + " " + mode
 					for _, table := range planCorpusGrowingTables {
+						if role == "request" && with.whole[table] > bare.whole[table] {
+							t.Errorf("%s, %s plan: reads %s whole %d times, and %d without its access tests",
+								statement.name, label, table, with.whole[table], bare.whole[table])
+						}
 						if with.table[table] > bare.table[table]*5/4+64 {
 							t.Errorf("%s, %s plan: reads %d shared buffers of %s (%d scans of it whole), and %d (%d) without its access tests",
 								statement.name, label, with.table[table], table, with.whole[table], bare.table[table], bare.whole[table])
