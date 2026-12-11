@@ -12,8 +12,8 @@
 #                               clone (git merge --no-edit), which pushes nothing;
 #   --commit <c> --base <b>     the commit b, with every file under packages/dispatch/e2e/ that c
 #                               adds or changes against b copied from c over it, so the spec runs
-#                               against b's code: a negative control. A c that deletes a file there
-#                               is refused, since the copy would leave it in place.
+#                               against b's code: a negative control. A c that deletes or renames
+#                               a file there is refused, since the copy would leave it in place.
 #
 # It downloads Go and Bun at the versions that tree pins and checks each against the SHA-256 the
 # tree pins beside it (below), then runs `bun install --frozen-lockfile --ignore-scripts`, the Go
@@ -38,8 +38,9 @@
 # commit pins and no value of the caller's can drift from it. Go is `ARG GO_VERSION` of
 # packages/daemon/docker/worker.Dockerfile, its go.dev tarball held to `ARG GO_SHA256` beside it;
 # Bun is .bun-version, its release binary held to the digest of the bun-linux-x64 row of
-# .github/ci-tools.yaml, whose version must be .bun-version's. Each file pins a version and its
-# digest together.
+# .github/ci-tools.yaml, whose version must be .bun-version's, both read through the tree's
+# .github/scripts/ci-tools.sh, as .github/actions/setup-bun reads them. Each file pins a version
+# and its digest together.
 #
 # Inputs. Every value private to a deployment is an input and never a literal here: this
 # repository is public, and its deployment's namespace, compute class, storage class, bucket and
@@ -49,7 +50,8 @@
 #                                   (docs/kubernetes.md, "Pin by digest, never by tag"): the one
 #                                   .github/workflows/dispatch-browser.yaml's `alone` job runs, built
 #                                   from .github/docker/browser.Dockerfile, with Playwright's
-#                                   browsers, PostgreSQL 18, node, git, curl, unzip, jq and python3.
+#                                   browsers, PostgreSQL 18, node, git, curl, unzip, jq and python3
+#                                   with PyYAML.
 #   --spec <path>                   required: the spec file, packages/dispatch/e2e/<file>.e2e.ts,
 #                                   from the repository's root; the tree the Job builds must hold it.
 #   --commit <commit>               required: the full commit the Job checks out, or with --base
@@ -95,11 +97,12 @@
 # Exit statuses:
 #
 #   0      Playwright exited 0 and every row of its report passed.
-#   1      a row did not pass: Playwright exited 1, or it exited 0 with no row in its report or with
-#          a row that did not pass (a skipped one).
+#   1      a row did not pass: Playwright exited 1 with a row in its report, or it exited 0 with a
+#          row that did not pass (a skipped one).
 #   2      the harness could not run: a usage error, a missing input, no Kubernetes credential or
-#          a namespace that refuses the Job, a report that could not be read, or a Job that stopped
-#          before Playwright ran, whose report then holds its log. Nothing is proved.
+#          a namespace that refuses the Job, a report that could not be read, a Job that stopped
+#          before Playwright ran, whose report then holds its log, or a report that holds no row,
+#          whatever Playwright exited with. Nothing is proved.
 #   3      the Job reached no report inside its deadline. Nothing is proved.
 #   other  Playwright's own exit status, passed on.
 #
@@ -179,8 +182,8 @@ The values of --namespace, --node-selector, --storage-class, --out and of the la
 annotations are the deployment's own; this public repository carries none of them.
 
 exit statuses: 0 Playwright exited 0 and every row passed; otherwise Playwright's own status, or 1
-where it exited 0 with no row or a row that did not pass; 2 the harness could not run and nothing
-is proved; 3 the Job reached no report inside its deadline.
+where it exited 0 with a row that did not pass; 2 the harness could not run, or the report holds
+no row, and nothing is proved; 3 the Job reached no report inside its deadline.
 USAGE
 }
 
@@ -321,11 +324,11 @@ done
 
 # ---------------------------------------------------------------------------------------------
 # What the Job's container runs. Every value comes from its environment (DSJ_*), which the
-# manifest sets. `work` runs the steps up to and with Playwright, stopping at the first that fails
-# (its own errexit), and records the stage it reached; whatever happened, the container then
-# uploads the report directory with the Job's whole log and exits 0, so a failed row or a failed
-# step does not make the Job run again. Only a failed upload exits non-zero: then nothing came
-# back, and the Job's next attempt starts from the beginning.
+# manifest sets. `steps` runs the Job's steps up to and with Playwright, stopping at the first
+# that fails (its own errexit), and records the stage it reached; whatever happened, the container
+# then uploads the report directory with the Job's whole log and exits 0, so a failed row or a
+# failed step does not make the Job run again. Only a failed upload exits non-zero: then nothing
+# came back, and the Job's next attempt starts from the beginning.
 # ---------------------------------------------------------------------------------------------
 read -r -d '' job_body << 'SH' || true
 set -uo pipefail
@@ -335,7 +338,7 @@ mkdir -p "$OUT"
 printf '%s\n' "run=$DSJ_RUN" "pod=${HOSTNAME:-}" "mode=$DSJ_MODE" "commit=$DSJ_COMMIT" \
   "base=$DSJ_BASE" "spec=$DSJ_SPEC" > "$OUT/run.txt"
 
-work() {
+steps() {
   set -euo pipefail
   export HOME=$S/home TMPDIR=$S/tmp
   export GOPATH=$S/gopath GOCACHE=$S/gocache GOTOOLCHAIN=local
@@ -378,12 +381,12 @@ work() {
     base)
       git fetch -q --depth 1 origin "$DSJ_BASE" "$DSJ_COMMIT"
       git checkout -q --detach "$DSJ_BASE"
-      deleted=$(git diff --name-only --diff-filter=D "$DSJ_BASE" "$DSJ_COMMIT" -- packages/dispatch/e2e/)
+      deleted=$(git diff --no-renames --name-only --diff-filter=D "$DSJ_BASE" "$DSJ_COMMIT" -- packages/dispatch/e2e/)
       if [ -n "$deleted" ]; then
         echo "$DSJ_COMMIT deletes files under packages/dispatch/e2e/ that the copy would leave in place: $deleted"
         return 1
       fi
-      mapfile -t copied < <(git diff --name-only --diff-filter=AMRT "$DSJ_BASE" "$DSJ_COMMIT" -- packages/dispatch/e2e/)
+      mapfile -t copied < <(git diff --no-renames --name-only --diff-filter=AMT "$DSJ_BASE" "$DSJ_COMMIT" -- packages/dispatch/e2e/)
       if [ "${#copied[@]}" -eq 0 ]; then
         echo "$DSJ_COMMIT adds and changes no file under packages/dispatch/e2e/ against $DSJ_BASE"
         return 1
@@ -421,11 +424,13 @@ work() {
     return 1
   fi
   bun_version=$(tr -d '[:space:]' < .bun-version)
-  read -r row_version bun_sha256 < <(awk '$1 == "-" && $2 == "name:" { row = ($3 == "bun-linux-x64") }
-    row && $1 == "version:" { version = $2 } row && $1 == "digest:" { digest = $2 }
-    END { print version, digest }' .github/ci-tools.yaml)
-  if [ "${row_version:-}" != "$bun_version" ] || ! [[ ${bun_sha256:-} =~ ^[0-9a-f]{64}$ ]]; then
-    echo ".github/ci-tools.yaml's bun-linux-x64 row ([${row_version:-}] [${bun_sha256:-}]) pins no digest of .bun-version's Bun $bun_version"
+  # The tree's one reader of .github/ci-tools.yaml, as .github/actions/setup-bun reads it. It reads
+  # the manifest with python3's yaml, which the image carries.
+  . .github/scripts/ci-tools.sh
+  bun_row_version=$(ci_tools_field bun-linux-x64 version)
+  bun_sha256=$(ci_tools_digest bun-linux-x64)
+  if [ "$bun_row_version" != "$bun_version" ]; then
+    echo ".github/ci-tools.yaml's bun-linux-x64 row pins Bun [$bun_row_version], not .bun-version's $bun_version"
     return 1
   fi
   echo "go=$go_version sha256 $go_sha256 (the tarball)" | tee -a "$OUT/run.txt"
@@ -437,7 +442,7 @@ work() {
   go version
   curl -fsSL --retry 3 -o "$S/tools/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v${bun_version}/bun-linux-x64.zip"
   unzip -q -o "$S/tools/bun.zip" -d "$S/tools"
-  echo "$bun_sha256  $S/tools/bun-linux-x64/bun" | sha256sum -c -
+  ci_tools_verify bun-linux-x64 "$S/tools/bun-linux-x64/bun" "$(ci_tools_source_name bun-linux-x64 primary)"
   mv "$S/tools/bun-linux-x64/bun" "$S/tools/bin/bun"
   ln -sf bun "$S/tools/bin/bunx"
   rm -rf "$S/tools/bun.zip" "$S/tools/bun-linux-x64"
@@ -463,7 +468,7 @@ work() {
   phase playwright "playwright"
   export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
   export PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/report.json"
-  export PLAYWRIGHT_HTML_OUTPUT_DIR="$OUT/playwright-report" PLAYWRIGHT_HTML_REPORT="$OUT/playwright-report"
+  export PLAYWRIGHT_HTML_OUTPUT_DIR="$OUT/playwright-report"
   export PLAYWRIGHT_HTML_OPEN=never
   # shellcheck disable=SC2054 # the commas separate the reporters of one --reporter option
   cmd=(bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1
@@ -476,7 +481,7 @@ work() {
   set -e
   echo "playwright_status=$status" >> "$OUT/run.txt"
   echo "PLAYWRIGHT EXIT STATUS: $status"
-  cp -a e2e/test-results "$OUT/test-results" 2> /dev/null || true
+  mv e2e/test-results "$OUT/test-results" 2> /dev/null || true
   disk
 
   # 5. Each row, with its errors and every attachment, read from the JSON report.
@@ -513,7 +518,7 @@ for error in report.get("errors", []) or []:
 PY
 }
 
-work 2>&1 | tee "$OUT/job.log"
+steps 2>&1 | tee "$OUT/job.log"
 worked=${PIPESTATUS[0]}
 if [ "$worked" -ne 0 ]; then
   stage=$(cat "$OUT/stage" 2> /dev/null || echo start)
@@ -815,7 +820,9 @@ echo
 echo "== the Job's report"
 report=$work/report
 mkdir "$report"
-if ! gcs_get "$report_object" "$work/report.tgz" media || ! tar -xzf "$work/report.tgz" -C "$report" ||
+# Only what this script reads: the HTML report and the test results stay in the object.
+if ! gcs_get "$report_object" "$work/report.tgz" media ||
+  ! tar --exclude=./playwright-report --exclude=./test-results -xzf "$work/report.tgz" -C "$report" ||
   [ ! -s "$report/run.txt" ]; then
   echo "the report gs://$out_bucket/$report_object could not be read"
   case " $conditions " in
@@ -865,9 +872,12 @@ if [ -n "$rows" ]; then
 fi
 echo "rows: $total, passed: $passed"
 echo "PLAYWRIGHT EXIT STATUS: $playwright_status"
-if [ "$playwright_status" -eq 0 ] && [ "$total" -eq 0 ]; then
-  echo "Playwright exited 0 with no row in its report, so this run exits 1"
-  exit 1
+# A report with no row proves nothing either way: a spec the chromium project ignores, or one that
+# fails to load at a --base commit, exits 1 with no row, which would read as a negative control
+# that held.
+if [ "$total" -eq 0 ]; then
+  echo "Playwright exited $playwright_status with no row in its report: nothing ran, so this run exits 2"
+  exit 2
 fi
 if [ "$playwright_status" -eq 0 ] && [ "$passed" -ne "$total" ]; then
   echo "Playwright exited 0, and $((total - passed)) of $total rows did not pass, so this run exits 1"

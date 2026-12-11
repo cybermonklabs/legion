@@ -22,8 +22,8 @@ The Job clones nothing whole: it fetches what the way it builds needs, from `htt
   The merge commit is the Job's alone, and nothing is pushed.
   `run.txt` records the tip of `main` it merged as `main=`.
 
-- `--commit <c> --base <b>`: `b` and `c` at depth one; it checks out `b` and copies from `c` every file under `packages/dispatch/e2e/` that `c` adds or changes against `b` (`git diff --diff-filter=AMRT`), so the spec and its helpers run against `b`'s code.
-  A `c` that deletes a file there is refused, since the copy would leave it in place, and so is a `c` that adds and changes nothing there.
+- `--commit <c> --base <b>`: `b` and `c` at depth one; it checks out `b` and copies from `c` every file under `packages/dispatch/e2e/` that `c` adds or changes against `b` (`git diff --no-renames --diff-filter=AMT`), so the spec and its helpers run against `b`'s code.
+  A `c` that deletes or renames a file there is refused, since the copy would leave it in place (`--no-renames` reads a rename as a delete and an add), and so is a `c` that adds and changes nothing there.
   `run.txt` records the files it copied as `copied=`.
 
 Each way prints the log of the commits it read and `git status --short`, records the commit the spec runs at as `ran_at=` and the spec's SHA-256 in `run.txt`, and stops where that tree holds no `--spec`.
@@ -36,6 +36,7 @@ The Job downloads both at the versions the checked-out tree pins, and checks eac
 - Go: `ARG GO_VERSION` of `packages/daemon/docker/worker.Dockerfile`, and its `go.dev/dl` tarball checked against `ARG GO_SHA256` beside it.
 
 - Bun: `.bun-version`, and the binary `bun-linux-x64/bun` of that release's zip checked against the `digest` of the `bun-linux-x64` row of `.github/ci-tools.yaml`, whose `version` must be `.bun-version`'s.
+  The Job reads that row and checks the binary through the tree's `.github/scripts/ci-tools.sh` (`ci_tools_field`, `ci_tools_digest` and `ci_tools_verify`), the one reader of that manifest, as `.github/actions/setup-bun` does, with the image's python3 and PyYAML.
 
 Each of those files pins a version and its digest together, and the tree is the one the Job builds, so a run at the merged commit after the merge builds with what that commit pins, and the caller passes no value that could drift from it.
 `packages/envoy/go.mod` names Go's version but no digest.
@@ -72,6 +73,7 @@ The script waits for the Job's end on the cluster it created the Job on.
 A Job that a MultiKueue manager holds in its queue is suspended and has not failed;
 once it has started, it ends within its deadline of 5400 s, which the wait gives 900 s more to be recorded.
 The script then reads the report with its own credential and prints its object with its generation, `run.txt`, `rows.txt`, one line for each row of the JSON report and Playwright's exit status.
+It takes everything but the HTML report and the test results out of the tarball, since it reads neither; both stay in the object.
 A row passed where Playwright's outcome for it is `expected`.
 For the report of a negative-control run of 2026-12-11 the lines read:
 
@@ -86,8 +88,8 @@ PLAYWRIGHT EXIT STATUS: 1
 | Exit status | When |
 | --- | --- |
 | 0 | Playwright exited 0 and every row of its report passed. |
-| 1 | Playwright exited 1, or it exited 0 with no row in its report or with a row that did not pass (a skipped one). |
-| 2 | The harness could not run, and nothing is proved: a usage error, a missing input, no Kubernetes credential or a namespace that refuses the Job, a report that could not be read, or a Job that stopped before Playwright ran, whose last 100 lines of log it prints. |
+| 1 | Playwright exited 1 with a row in its report, or it exited 0 with a row that did not pass (a skipped one). |
+| 2 | The harness could not run, and nothing is proved: a usage error, a missing input, no Kubernetes credential or a namespace that refuses the Job, a report that could not be read, a Job that stopped before Playwright ran, whose last 100 lines of log it prints, or a report that holds no row, whatever Playwright exited with, such as a spec the `chromium` project ignores (a `*.stub.e2e.ts`) or one that fails to load. |
 | 3 | The Job reached no report inside its deadline, and nothing is proved. |
 | other | Playwright's own exit status, passed on. |
 
