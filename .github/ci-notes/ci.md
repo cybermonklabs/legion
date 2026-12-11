@@ -17,8 +17,7 @@ where every one of these comments first stood.
 
 No path filter or generated filter table is consulted for selection.
 Modelled tests, checks, builds and harnesses have Bazel targets beside their code.
-Complete native fallbacks remain for `test`, `envoy-go`'s five unit legs, `envoy-go-race-docs`,
-the pull-request lane's `ask-card`, and the browser and pgvector-textsearch image jobs.
+Complete native fallbacks remain for `test`, `envoy-go`'s five unit legs, `envoy-go-race-docs`.
 Their prepared graph declarations do not select or execute those native units.
 Each modelled job declares its runner shape as one or
 more Bazel *units* in the `env:` of the sub-job that runs it (in the workflow its ci.yaml job
@@ -119,10 +118,8 @@ time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build
 the source, not which files a change touched.
 
 `ci_ok_classes.native_fallbacks` identifies policy-only native callers whose outputs do not read their own `steps.select.outputs.<output>` value.
-A different output can still suppress a native call when a full lane replaces it.
 Graph checks retain the native callers' prepared step-input declarations, while the coverage tool inventories their actual native commands.
 Native status does not apply to modelled siblings in the same reusable workflow.
-The native ask-card inventory retains its pull-request-only eligibility; it is not merge-group execution.
 
 ## Scope before checkout
 
@@ -862,6 +859,21 @@ The lint job's Gazelle check compares the full checked-out tree with Gazelle's o
 pull requests and merge groups, without reading a changed-package list
 (.github/ci-notes/ci-job-lint.md#the-full-tree-gazelle-check).
 
+The no-base fact, `CI_COMPARISON_KIND=none`, says that a run has no base to compare its change with, such as a contributor's run of a checker before a push.
+A run with a base sets no `CI_COMPARISON_KIND`, and with the variable unset each checker below finds its base, or the event it reads its base from, as its own header says.
+Each of them refuses `CI_COMPARISON_KIND` of any other value, the empty value and `NONE` among them, and names the value it refuses.
+Each that takes an explicit base also refuses the fact beside it: the daemon API contract check beside a `DAEMON_API_CONTRACT_BASE` that names a base, and the edited-migrations check, the clone gate and the pmdoc differential beside a `--base`, even an empty one.
+Under the fact no checker reads an event, a merge ref or a base, or fetches.
+Each still runs what it can judge from the head alone, and says that it compared nothing with a base.
+These checkers honour the fact, and each one's header says which of its rules run with no base:
+
+- the daemon API contract check, `.github/scripts/check-daemon-api-contract.sh`;
+- the edited-migrations check, `packages/envoy/internal/pgmigrate/cmd/edited-migrations/main.go`;
+- the choice of `check` or `check --exact` for the lint job's step "Dispatch reaches Envoy through public packages", `.github/scripts/dispatch-modules-mode.sh`;
+- dispatch-ui's clone gate, `packages/dispatch/web/scripts/clone-gate.ts`;
+- the pmdoc differential, `packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`;
+- the moves registry test, `tools/moves/registry/registry_test.go#TestRegistryMoves`.
+
 ## The commit main pointed at before the push the bypass check read
 
 The commit main pointed at before the push the bypass check read. It has two readers, and a
@@ -972,11 +984,6 @@ absent one fails the verdict, since nothing else says the job ran. `changes` is 
 it selects the modelled jobs, `lint` because every change is linted, and `priority-conflicts`
 because any change can conflict with a priority pull request
 (.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails).
-The native `browser-image` and `pgvector-textsearch-image` jobs have no Bazel execution unit.
-Their policy-only outputs, `browser_image` and `pgvector_textsearch_image`, admit both jobs on non-draft runs except `two-builds-previous` and `formal-models-deep` dispatches.
-ci-ok maps the callers to those outputs in `selected_by`, not `always_run`, and accepts those dispatch skips.
-Both callers remain in ci-ok's `needs:`, and an admitted caller must succeed.
-A cancelled run or a merge-group re-run attempt does not start either caller; a failed `changes` job does not suppress them.
 ci-ok.sh reads each job's class rather than knowing its name, and every job of ci.yaml but those CI_OK_EXEMPT names is in exactly one of the four classes.
 
 ## The jobs outside ci-ok's accounting
@@ -1206,8 +1213,7 @@ that selects any of that job's harness steps.
 
 ## Why the browser image's build carries no label term
 
-The browser image's build has no label or graph-selection gate.
-Its policy-only `browser_image` output admits the whole native image workflow on every non-draft run except a `two-builds-previous` or `formal-models-deep` dispatch.
+The browser image's build has no label gate.
 The image is what the shard and alone jobs of .github/workflows/dispatch-browser.yaml pin,
 so gating its build behind a label would leave a pull request that edits the Dockerfile
 writing a row whose digest the package does not hold, which the ci-images job then refuses.
@@ -1217,13 +1223,11 @@ writing a row whose digest the package does not hold, which the ci-images job th
 Two outputs, one for each caller of `.github/workflows/dispatch-browser.yaml` that `ci-ok` needs.
 Each modelled lane's targets declare the inputs its Playwright projects read, and its shard
 targets name the same `:e2e_data`.
-`dispatch_browser_pr` admits `dispatch-browser-pr` independently of its own graph reach, because
-that call also owns the native ask-card job.
 Its modelled shard and embedder jobs still read their own unit selection.
 When the same pull-request run selects the full lane, its output is false: the full lane runs
 every one of those rows and the same embedder check, so a second invocation adds no coverage.
 The condition checks `steps.select.outputs.dispatch_browser == 'true'` as well as
-`lane:dispatch_browser`. With no full-lane selection, the pull-request lane still runs. `ci-ok`
+`lane:dispatch_browser`. `ci-ok`
 requires the selected full lane to succeed and explains the subset's skip as coverage on this head,
 not work deferred to the merge queue. If the selector runs every job whole, a labelled pull request
 selects the full lane alone.
@@ -2822,12 +2826,13 @@ The test reads their export data with the host `go list -deps -export`, and Baze
 none into the host Go build cache, so the test compiles what the restored go-envoy cache lacks
 itself.
 
-Two of the job's Bazel targets hold pmdoc's generator:
+Three of the job's Bazel targets hold pmdoc's generator:
 `//packages/envoy/internal/dispatch/pmdoc/gen:check` runs gen.ts --check over the fixtures it
-writes, `testdata/engine-answers.json` among them, and
+writes, `testdata/engine-answers.json` among them,
 `//packages/envoy/internal/dispatch/pmdoc/gen:typecheck` typechecks every script under
 `packages/envoy/internal/dispatch/pmdoc/gen` against the proof editor's committed upstream
-declarations.
+declarations, and `//packages/envoy/internal/dispatch/pmdoc/gen:differential_test` runs the
+checkout's gen/differential.sh to its refusals of the no-base fact.
 The job installs Bun and the workspace for the step "Compare pmdoc's reading with the browser
 editor's" (gen/differential.sh).
 The differential reads pmdoc's Markdown corpus at the base and the head with Go and the editor,
@@ -3786,20 +3791,20 @@ single refusal. The steps, and why those hosts, are in the called file.
 GitHub refuses a run whose calling job grants less than the called workflow's jobs declare,
 whatever their `if:`
 (.github/ci-notes/release.md#why-the-worker-image-call-declares-every-scope-worker-imageyaml-names
-says the same): its workflow-level block
-(the build's packages: write, and the actions: read and checks: write of its ci-ok-report
-step) and its `attest` job's id-token and attestations: write. A merge-group run skips `attest`,
+says the same): its workflow-level block, which applies to the build (packages: write, the
+actions: read and checks: write of its ci-ok-report step, and attestations: read for its kept
+step's read of the image's attestations), and the id-token and attestations: write of the block
+its `attest` job declares for itself. A merge-group run skips `attest`,
 whose `if:` requires `github.event_name != 'merge_group'`
 (.github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing), and,
 passing no `attest_digest`, leaves it empty, so the build job runs.
 
 ## Why the browser image's build runs on a merge group too
 
-The browser-image caller runs the complete native ci-image-build.yaml workflow on every admitted non-draft run, including every merge group, without a path filter or Bazel reached-target gate.
-The `browser_image` output reads only scope policy: it is false on specialized two-build-only and deep-model-only dispatches and true otherwise.
+The browser-image caller runs the complete native ci-image-build.yaml workflow on every admitted non-draft run.
 A cancelled run and a merge-group re-run attempt do not start it.
 A failed `changes` job does not suppress it.
-ci-ok reads the caller's policy output through the shared selected-job classification, so an admitted caller must succeed and an alone-dispatch skip is accepted.
+ci-ok reads the caller's output through the shared selected-job classification, so an admitted caller must succeed and an alone-dispatch skip is accepted.
 The shared workflow builds .github/docker/browser.Dockerfile and pushes it when the recorded
 digest does not carry this tree's recipe label.
 When the label matches, the native workflow skips the build and reports the existing row.
@@ -3818,13 +3823,12 @@ The `attest` job needs `id-token: write` and `attestations: write`.
 It runs after a successful publish even on a pull request, because a later push pins the digest
 from that run in .github/ci-images.yaml.
 
-## Why the pgvector-textsearch image build runs on every change
+## Why the pgvector-textsearch image build runs
 
-This caller, like browser-image, runs the complete native image workflow on every admitted non-draft run, including every merge group.
-Neither changed paths nor Bazel reach selects it, and it has no Bazel unit.
-Its policy-only `pgvector_textsearch_image` output excludes specialized two-build-only and deep-model-only dispatches.
+This caller, like browser-image, runs the complete native image workflow on every admitted non-draft run.
+Its `pgvector_textsearch_image` output excludes specialized two-build-only and deep-model-only dispatches.
 The caller still runs if `changes` fails.
-ci-ok reads that policy output through the shared selected-job classification, so a skipped, cancelled or absent admitted caller cannot pass the verdict, while an alone-dispatch skip can.
+ci-ok reads that output through the shared selected-job classification, so a skipped, cancelled or absent admitted caller cannot pass the verdict, while an alone-dispatch skip can.
 Its context is separate from .github/docker so its files do not change the browser image's recipe hash.
 `.github/scripts/ci_images.py` supplies the registered platforms and the recipe hash every build leg writes as a label.
 The `prepare` job reads the row once and compares the amd64 image config's label with that hash.
@@ -4342,9 +4346,7 @@ In a job that restores a cache entry (actions/cache/restore, or the restore half
 the restore runs before every step that can write a path the restore names. For the Go module
 cache, `~/go/pkg/mod`, that is every step that can run a go command: a `go` line of the step's own,
 a script that runs one, or a test that starts one. A lookup (`lookup-only: true`) extracts nothing
-and is not held to it. The step that broke this was a test: lint's "Check every NATS server a
-script starts or installs is one the floor takes" runs `bun test scripts/e2e/lib/nats-image.test.ts`,
-and that file runs `go build ./natsversion/cmd/natsfloor` when it loads.
+and is not held to it.
 
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
 ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml
