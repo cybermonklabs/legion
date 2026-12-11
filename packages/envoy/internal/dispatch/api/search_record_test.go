@@ -1148,7 +1148,7 @@ func TestTheFastTiersSearchRecordsTheAskingClient(t *testing.T) {
 			key, _ := seedGoingProject(t, handler, row.project)
 			before := time.Now()
 			askAs(t, handler, row.path, row.login, row.agent, map[string]any{"words": key, "project": row.project})
-			served.detached.wait()
+			served.detached.Wait()
 			after := time.Now()
 			record := oneSearchRecord(t, database, "words = $1", key)
 			if record.Source != searchorigin.AnswererSource || !record.KeywordsOnly || record.CallerKind != accesslog.KindUser ||

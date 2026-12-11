@@ -100,7 +100,7 @@ func TestTheDispatchSearchToolsSearchRecordsItsRunsClient(t *testing.T) {
 		if err != nil || answer.Status != http.StatusOK {
 			t.Fatalf("dispatch_search of %q answered %d %s, %v; want 200", words, answer.Status, answer.Body, err)
 		}
-		rig.served.detached.wait()
+		rig.served.detached.Wait()
 		return oneSearchRecord(t, rig.database, "words = $1", words)
 	}
 
