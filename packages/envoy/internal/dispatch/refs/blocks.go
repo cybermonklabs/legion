@@ -2249,7 +2249,7 @@ func owedVersionJoin(alias, document string) string {
 // block index as owed, which OwedBlockNode and OwedDocuments both read: the predicate that the
 // document of the artifacts row document owes its block index at version, the SQL of its newest
 // version holding markdown (owedVersionJoin). No document_block_versions row of it holds a
-// version, as a write of more than 2,000 blocks leaves the index (docs' deferBlockIndexBlocks) to
+// version, as a write of more than 1,600 blocks leaves the index (docs' deferBlockIndexBlocks) to
 // the block-index reconciliation, and the index holds no record of that version
 // (document_indexed_versions). A document whose newest version the index recorded owes nothing
 // here although its row holds no version, as rebuild-refs leaves every document (RebuildAll) and
@@ -2265,7 +2265,7 @@ func blockIndexOwedSQL(document, version string) string {
 // writeStatedBlock is the rule of which block of a document whose block index is owed resolves
 // while the index is owed, over the graph_nodes row alias names: a block whose node the store holds
 // under a decision's or a reading's supertag and not gone, whichever write stated it. A write of
-// more than 2,000 blocks runs the typed-node pass on its own (docs' indexDeferredVersion,
+// more than 1,600 blocks runs the typed-node pass on its own (docs' indexDeferredVersion,
 // PlanDecisionNodes), which states the node of each decision and each reading its version holds
 // and takes gone the node of each one that version no longer holds, so after such a write the rule
 // admits exactly the owed version's decisions and readings. A write that owes the index with no

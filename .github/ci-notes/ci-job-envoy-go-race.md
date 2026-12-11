@@ -11,7 +11,7 @@ The runner's `pg_wrapper` can still select an older client after `postgresql-cli
 
 Both workflows call `.github/scripts/install-pg18-client.sh`, which verifies the apt signing key against `PGDG_KEY_SHA256` in the worker Dockerfile before apt reads its index and checks that both installed clients report version 18.
 The store test belongs to `store_group1_test`, and the API test belongs to `api_group2_test`.
-Bazel assigns the reached targets to legs, so each installer runs only where the leg's target list holds its file-restore test.
+The `changes` job uses `bazel/bazel-select.sh` to assign the reached targets to legs, so each installer runs only where the leg's target list holds its file-restore test's target.
 The five-minute step limit includes the key fetch, apt update and client install.
 
 ## The forced-order execution and time budget
