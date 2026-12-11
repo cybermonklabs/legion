@@ -174,7 +174,7 @@ func TestStatementTimings(t *testing.T) {
 	// key beside the eight and eleven main binds (searchQueryArguments). Every one of them is
 	// empty here, so the before and after texts are measured on the same subject.
 	afterSearchArguments := searchQueryArguments(searchParameters{
-		text: word, project: subjects.Project, limit: searchDefaultLimit,
+		text: word, project: subjects.Project, limit: searchDefaultLimit, viewer: everyProjectViewer,
 	})
 	afterSearchMeaningArguments := slices.Concat(afterSearchArguments[:8], meaning, afterSearchArguments[8:])
 	relatedKeywordArguments := slices.Concat(relatedArguments, []any{lexemes, weights})
