@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
@@ -2067,10 +2068,23 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 			  from issues i
 			 where e.kind = 'issue' and e.id = i.key
 		`, []any{embedder.Identity()}, searchResultsItems},
-		{"the other kinds' windows", `
+	} {
+		written, err := database.Pool.Exec(ctx, step.statement, step.arguments...)
+		if err != nil {
+			t.Fatalf("write %s: %v", step.what, err)
+		}
+		if written.RowsAffected() != step.rows {
+			t.Fatalf("writing %s wrote %d rows, want %d", step.what, written.RowsAffected(), step.rows)
+		}
+	}
+	// This seed writes 6,000 synthetic vectors at once, before any search is measured.
+	// Lift only its transaction's bound; every measured statement keeps its own bound.
+	var windowRows int64
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		written, err := tx.Exec(ctx, `
 			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 			select w.kind, w.id, 'A window of ' || w.id, md5(w.id), md5(w.id), $1,
-			       ` + searchResultsVectorSQL("w.dimension", "w.n") + `, now(), array['b1']
+			       `+searchResultsVectorSQL("w.dimension", "w.n")+`, now(), array['b1']
 			from (
 			  select item.kind, item.dimension, item.id, (extract(epoch from item.at - $2::timestamptz) / 60)::int as n
 			  from (
@@ -2081,15 +2095,14 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 			    union all select 'message_block', 4, 'message/' || m.id || '#b1', m.created_at from messages m
 			  ) item
 			) w
-		`, []any{embedder.Identity(), searchResultsBase}, 4 * searchResultsItems},
-	} {
-		written, err := database.Pool.Exec(ctx, step.statement, step.arguments...)
-		if err != nil {
-			t.Fatalf("write %s: %v", step.what, err)
-		}
-		if written.RowsAffected() != step.rows {
-			t.Fatalf("writing %s wrote %d rows, want %d", step.what, written.RowsAffected(), step.rows)
-		}
+		`, embedder.Identity(), searchResultsBase)
+		windowRows = written.RowsAffected()
+		return err
+	}); err != nil {
+		t.Fatalf("write the other kinds' windows: %v", err)
+	}
+	if windowRows != 4*searchResultsItems {
+		t.Fatalf("writing the other kinds' windows wrote %d rows, want %d", windowRows, 4*searchResultsItems)
 	}
 	var issue, document, comment, ask, message string
 	if err := database.Pool.QueryRow(ctx, `
