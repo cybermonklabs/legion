@@ -67,8 +67,11 @@ func Start(t *testing.T, required bool) url.URL {
 	}
 	const port = "5432" // No TCP bind: every cluster has a socket directory of its own.
 	sockets := testtmp.Dir(t, ".s.PGSQL."+port)
+	// pg_textsearch.compress_segments is off on every test server, as production's Cloud SQL flag
+	// sets it (testpg.Server); without the extension loaded, PostgreSQL keeps it as a placeholder.
 	server := exec.Command(pristine.postgres, "-D", data, "-p", port,
-		"-c", "listen_addresses=", "-c", "unix_socket_directories="+sockets, "-c", "fsync=off")
+		"-c", "listen_addresses=", "-c", "unix_socket_directories="+sockets, "-c", "fsync=off",
+		"-c", "pg_textsearch.compress_segments=off")
 	var output bytes.Buffer
 	server.Stdout, server.Stderr = &output, &output
 	if err := startServer(server); err != nil {
