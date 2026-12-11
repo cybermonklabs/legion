@@ -39,10 +39,7 @@ body: |-
   `docs/rollbacks/20261210194455_fix_beside_steps.md` gives its way back.
   Contract entry `20261127102132` (`fix-beside-review`) serves an issue's
   `fix`, the hold reasons `fix` and `ci`, the held words `fix_running` and `ci_at_head`, and the
-  shim adoption's `fixFrom`, `moveTo` and `fixBranch`. The implementer's, the tester's, the
-  reviewer's and the architect's prompts say what each does beside a fix: a review beside a fix
-  decides at the head its step started at, and neither that approval nor the owner's acceptance
-  waits for the fix's check.
+  shim adoption's `fixFrom`, `moveTo` and `fixBranch`.
 time: 2026-11-29T00:48:38Z
 custom:
   Issue: fix-beside-steps
