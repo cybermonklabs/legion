@@ -69,13 +69,9 @@ while True:
 archive() {
   local dir=$1 out=$2
   shift 2
-  if [ "$out" = - ]; then
-    LC_ALL=C TAR_OPTIONS= tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
-      -cf - -C "$dir" -- "$@" | clear_directory_setgid
-  else
-    LC_ALL=C TAR_OPTIONS= tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
-      -cf - -C "$dir" -- "$@" | clear_directory_setgid > "$out"
-  fi
+  [ "$out" != - ] || out=/dev/stdout
+  LC_ALL=C TAR_OPTIONS= tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -cf - -C "$dir" -- "$@" | clear_directory_setgid > "$out"
 }
 
 refuse() {

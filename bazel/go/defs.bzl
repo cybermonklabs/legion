@@ -137,9 +137,6 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
         args = args,
         **kwargs
     )
-    # `of`'s data already holds all_files and bazel_pins; an explicit data list
-    # takes those as before. Tool activation (env) is per part; merge_data drops
-    # labels already present in part_data.
     part_data = base["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
     _go_test(data = merge_data(part_data, declared.data), **common)
 

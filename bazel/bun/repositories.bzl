@@ -5,7 +5,7 @@ bun_toolchain: the Bun binary for the host, of the version .bun-version pins, he
 bun_install: the node_modules of the whole workspace, from `bun install --frozen-lockfile
   --ignore-scripts` over bun.lock, the root package.json, every workspace manifest it lists, each
   file: tarball a manifest installs, and patches/. After installation, missing bins of resolved
-  peers in isolated-store dependency cycles are finalized without changing existing links.
+  dependencies in isolated-store dependency cycles are finalized without changing existing links.
 """
 
 load("//bazel:ci_tools.bzl", "ci_tools_row")
@@ -134,7 +134,7 @@ def _bun_install_impl(rctx):
 
     # Only this fresh private install may be finalized; readers and publishers never repair it.
     result = rctx.execute(
-        [rctx.path(rctx.attr.bun), rctx.path(rctx.attr._peer_bin_finalizer), str(rctx.path("."))],
+        [rctx.path(rctx.attr.bun), rctx.path(rctx.attr._cyclic_bin_finalizer), str(rctx.path("."))],
         timeout = 180,
         quiet = False,
         environment = {
@@ -144,7 +144,7 @@ def _bun_install_impl(rctx):
         },
     )
     if result.return_code != 0:
-        fail("bun peer-bin finalization failed:\n" + result.stdout + result.stderr)
+        fail("bun cyclic-bin finalization failed:\n" + result.stdout + result.stderr)
     rctx.delete(cache)
     rctx.delete(home)
 
@@ -168,7 +168,7 @@ bun_install = repository_rule(
     attrs = {
         "bun": attr.label(allow_single_file = True, mandatory = True, doc = "The Bun binary: @bun//:bun."),
         "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The root manifest: //:package.json."),
-        "_peer_bin_finalizer": attr.label(default = "//bazel/bun:finalize-peer-bins.mjs", allow_single_file = True),
+        "_cyclic_bin_finalizer": attr.label(default = "//bazel/bun:finalize-cyclic-bins.mjs", allow_single_file = True),
     },
-    doc = "The frozen, script-free workspace install, with missing cyclic peer bins finalized.",
+    doc = "The frozen, script-free workspace install, with missing cyclic dependency bins finalized.",
 )

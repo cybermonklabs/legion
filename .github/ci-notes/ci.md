@@ -492,6 +492,7 @@ Another suite uses the same three action inputs to register its own targets; no 
 
 `bazel-cache daily --cached-bep FILE --fresh-bep FILE --suite NAME --target LABEL --artifacts DIR` reads only those two BEP files, with `--target` repeatable.
 It reads no upload index, execution log, bucket or referenced test output.
+The files must identify different invocations by their `BuildStarted` UUIDs; replaying one invocation as both sides is refused.
 It compares target statuses and complete run/shard/attempt identities, fails on a mismatch naming the target, and refuses a fresh result reused locally or remotely.
 Missing, duplicate, incomplete or malformed evidence also fails the comparison.
 Each pair is retained as `DIR/NAME/<package>/<target>/{cached.json,fresh.json,comparison.json}`, including failures.

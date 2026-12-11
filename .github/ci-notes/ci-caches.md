@@ -959,9 +959,14 @@ Until both hold, the test stays `external`.
 
 The additional service-input contract uses three variables, each `v1:sha256:<64 lowercase hex>`.
 The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact separators and ASCII escaping, including a `schema: 1` field.
-`.github/actions/setup-bazel/runtime_inputs.py` is the encoder:
+`//tools/bazelci/inputidentity` exports the shared Go encoder (`Canonical` and `Identity`).
+`//tools/bazelci/cmd/runtime-inputs` projects the runner and service inputs using it:
+Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
 
-- `setup-bazel` calls `runner` once and writes `LEGION_RUNNER_TOOLS` plus empty service identities to `GITHUB_ENV`.
+- After restoring the caches and starting the remote cache, `setup-bazel` builds the program once with Bazel's pinned Go SDK and copies it to `$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs`.
+  It calls `runner` once and writes `LEGION_RUNNER_TOOLS` plus empty service identities to `GITHUB_ENV`.
+  Query-only and installation-check jobs skip this build.
+  Later `bazel-test` steps call the copied binary, so they need neither another build nor a host Go toolchain for encoding.
   The runner key holds executable bytes, their loader-resolved library bytes, Git's exec-path helpers and init templates, and GCC's explicitly resolved helper programs and support objects.
   It does not scan every system library or walk GCC's entire directory; Git's hard-linked helper aliases share one content read.
   The PostgreSQL repository separately resolves the declared clients with their bundled libpq, watches the exact host libraries and loader mapping, and declares `host-runtime.json` with their byte digests as a test input.
@@ -977,7 +982,7 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
 
-- The daily fresh invocation recomputes the two service keys with the same encoder.
+- The daily fresh invocation reads the service keys retained by the first invocation.
   `.bazelrc` passes all three keys under `--config=ci`; the API targets also declare that environment inheritance.
 
 These keys invalidate inputs but confer no cache eligibility.

@@ -63,7 +63,8 @@ jobs:
     # Each invocation keeps its 70-minute test bound and the 1 GiB Bazel JVM.
     # Scheduled main runs both invocations at this checkout: 140 minutes of tests,
     # plus setup, compilation, comparison and artifact retention within 180.
-    # Ordinary pull requests and merge groups keep their existing 90-minute bound.
+    # Pull requests and merge groups allow 70 minutes for tests plus 20 for setup,
+    # compilation and the connections report: 90 minutes.
     timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 180 || 90 }}
     services:
       postgres:

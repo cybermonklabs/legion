@@ -17,7 +17,8 @@
 # the test targets the real query listed at that commit (bazel/testdata/select/tests.txt, and the
 # two binaries this file names), and logs each query, so a row can say that no query ran.
 #
-# No case reaches the network, starts a server or runs Bazel.
+# No case reaches the network, starts a server or runs Bazel. Native invocation builds the
+# runtime-inputs helper once before the action cases; a Bazel test gets it from its data.
 #
 # Run from anywhere: bazel/bazel-select.test.sh
 set -euo pipefail
@@ -1300,6 +1301,21 @@ run_select "$root" merge_group "$MERGE_GROUP" go-leaf
 check "fallback runs after the two whole-graph queries for an unmatched pattern" \
   "$(is "$(grep -c 'no_such_target' "$root.run/queries.log")" 2)"
 
+# Bazel passes the helper's root-relative runfile path. A native run builds and resolves it
+# once, as setup-bazel does, before any action fixture replaces Bazel with the stand-in.
+if [ -n "${1:-}" ]; then
+  runtime_inputs="$script_dir/../$1"
+else
+  runtime_inputs=$(
+    cd "$script_dir/.."
+    unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+    bazel build --config=ci //tools/bazelci/cmd/runtime-inputs >&2
+    binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
+    execution_root=$(bazel info --config=ci execution_root)
+    printf '%s/%s\n' "$execution_root" "$binary"
+  )
+fi
+
 echo "case: the bazel-test action's step runs its unit whole when changes did not succeed or left the leg no file, and fails a leg whose download failed while changes succeeded"
 # .github/actions/bazel-test's run step, as the runner runs it (bash -eo pipefail), in a repository
 # the rows above build, with GITHUB_ACTION_PATH at the action itself, so it calls this
@@ -1341,6 +1357,10 @@ done
 # wrote, empty if none).
 run_action_step() {
   local run=$1 changes=$2 leg=$3 list_only=${4:-false} download=${5:-success}
+  if [ ! -d "$run/legion-runtime-inputs" ]; then
+    mkdir -p "$run/legion-runtime-inputs"
+    cp "$runtime_inputs" "$run/legion-runtime-inputs/runtime-inputs"
+  fi
   : > "$run/ran.log"
   : > "$run/ran.txt"
   : > "$run/output"
@@ -1351,6 +1371,7 @@ run_action_step() {
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
       GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test WORKFLOW_FILE=.github/workflows/ci.yaml \
       GO_CPU_EXEC= LIST_ONLY="$list_only" DOWNLOAD="$download" CHANGES="$changes" \
+      SERVICES_JSON='{}' SERVICE_IMAGES_JSON='{}' SERVICE_SETTINGS_JSON='{}' \
       bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
   ran=$(cat "$run/ran.txt")
   labels=$(sed -n 's/^labels=//p' "$run/output")
