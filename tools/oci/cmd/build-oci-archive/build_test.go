@@ -51,7 +51,7 @@ func TestTheMetadataNamesTheBuilderTheValuesTheInputsAndTheArchive(t *testing.T)
 				"docker_server_version": "28.0.4",
 				"SOURCE_DATE_EPOCH":     r.identity["SOURCE_DATE_EPOCH"],
 				"DISPATCH_BUILD":        r.identity["DISPATCH_BUILD"],
-				"inputs_sha256":         wantInputsSHA256(t, r.checkout, r.inputs),
+				"inputs_sha256":         wantInputsSHA256(t, r.path("execroot"), r.inputs),
 				"archive_sha256":        r.builtSHA256,
 				"manifest_digest":       image.ManifestDigest,
 				"config_digest":         image.ConfigDigest,
@@ -96,22 +96,96 @@ func TestInputsSHA256FollowsEachInputByteAndNotTheOrderOfTheList(t *testing.T) {
 	if changed == first {
 		t.Fatalf("inputs_sha256 %s did not change with a byte of packages/app/main.go", first)
 	}
-	if want := wantInputsSHA256(t, r.checkout, r.inputs); changed != want {
-		t.Fatalf("inputs_sha256 = %s; want %s, the SHA-256 of the sorted <path> <sha256> lines", changed, want)
+	if want := wantInputsSHA256(t, r.path("execroot"), r.inputs); changed != want {
+		t.Fatalf("inputs_sha256 = %s; want %s, the SHA-256 of the sorted <name> <file-sha256> lines", changed, want)
 	}
 }
 
-// An inputs list that names a path outside the checkout, a path twice or a directory is refused.
-func TestAnInputsListThatNamesNoCheckoutFileOnceIsRefused(t *testing.T) {
+// Generated identity, external data and executable tool bytes all enter inputs_sha256.
+func TestInputsSHA256FollowsGeneratedExternalAndExecutableInputBytes(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate func(r *rig)
+	}{
+		{"generated_identity", func(r *rig) { r.identity["SOURCE_DATE_EPOCH"] = "1765450001" }},
+		{"external_file", func(r *rig) {
+			writeFile(r.t, r.path("external", "library.txt"), "synthetic external Input\n", 0o644)
+		}},
+		{"executable_tool", func(r *rig) {
+			writeFile(r.t, r.path("external", "compiler"), "#!/bin/sh\nexit 1\n", 0o755)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := newRig(t)
+			first := r.requireBuilt(r.run(r.args()))["inputs_sha256"]
+			test.mutate(r)
+			changed := r.requireBuilt(r.run(r.args()))["inputs_sha256"]
+			if changed == first {
+				t.Fatalf("inputs_sha256 %s did not change with %s bytes outside the checkout", first, test.name)
+			}
+			if want := wantInputsSHA256(t, r.path("execroot"), r.inputs); changed != want {
+				t.Fatalf("inputs_sha256 = %s; want %s", changed, want)
+			}
+		})
+	}
+}
+
+// Relocating every input to another absolute prefix changes no logical name or file hash.
+func TestInputsSHA256IgnoresActualInputPrefixes(t *testing.T) {
+	r := newRig(t)
+	first := r.requireBuilt(r.run(r.args()))["inputs_sha256"]
+	for i, input := range r.inputs {
+		path := input.Path
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(r.path("execroot"), path)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		relocated := r.path("relocated", input.Name)
+		writeFile(t, relocated, string(data), 0o755)
+		r.inputs[i].Path = relocated
+	}
+	if relocated := r.requireBuilt(r.run(r.args()))["inputs_sha256"]; relocated != first {
+		t.Fatalf("inputs_sha256 changed with actual input prefixes: %s, then %s", first, relocated)
+	}
+}
+
+// A relative actual path resolves from the action directory, not the list's directory or checkout.
+func TestInputPathsResolveFromTheActionWorkingDirectory(t *testing.T) {
+	r := newRig(t)
+	data, err := json.Marshal(r.inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, r.path("execroot", "manifests", "inputs.json"), string(data), 0o644)
+	metadata := r.requireBuilt(r.run(withFlag(r.args(), "inputs", "manifests/inputs.json")))
+	if want := wantInputsSHA256(t, r.path("execroot"), r.inputs); metadata["inputs_sha256"] != want {
+		t.Fatalf("inputs_sha256 = %s; want %s", metadata["inputs_sha256"], want)
+	}
+}
+
+// Invalid logical names and missing, empty or non-regular actual paths fail before any command.
+func TestAnInputsListWithInvalidNamesOrFilesIsRefusedBeforeAnyCommandRuns(t *testing.T) {
+	const source = "packages/app/main.go"
 	for _, test := range []struct {
 		name, refusal string
-		inputs        []string
+		inputs        []declaredInput
 	}{
-		{"outside", "no clean path inside the checkout", []string{"packages/app/Dockerfile", "../outside"}},
-		{"unclean", "no clean path inside the checkout", []string{"packages/app/./Dockerfile"}},
-		{"twice", "name packages/app/main.go twice", []string{"packages/app/main.go", "packages/app/main.go"}},
-		{"directory", "the input packages/app/data", []string{"packages/app/data"}},
-		{"missing", "the input packages/app/gone.go", []string{"packages/app/gone.go"}},
+		{"empty_list", "name no file", []declaredInput{}},
+		{"empty_name", "no clean relative logical name", []declaredInput{{"", source}}},
+		{"absolute_name", "no clean relative logical name", []declaredInput{{"/absolute", source}}},
+		{"outside", "no clean relative logical name", []declaredInput{{"../outside", source}}},
+		{"unclean", "no clean relative logical name", []declaredInput{{"packages/app/./Dockerfile", source}}},
+		{"dot", "no clean relative logical name", []declaredInput{{".", source}}},
+		{"newline", "no clean relative logical name", []declaredInput{{"line\nbreak", source}}},
+		{"tab", "no clean relative logical name", []declaredInput{{"tab\tname", source}}},
+		{"nul", "no clean relative logical name", []declaredInput{{"nul\x00name", source}}},
+		{"twice", "name packages/app/main.go twice", []declaredInput{{source, source}, {source, "packages/app/Dockerfile"}}},
+		{"empty_path", "has an empty path", []declaredInput{{source, ""}}},
+		{"directory", "the input packages/app/data is no regular file", []declaredInput{{"packages/app/data", "packages/app/data"}}},
+		{"missing", "the input packages/app/gone.go", []declaredInput{{"packages/app/gone.go", "packages/app/gone.go"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r := newRig(t)
@@ -124,16 +198,38 @@ func TestAnInputsListThatNamesNoCheckoutFileOnceIsRefused(t *testing.T) {
 	}
 }
 
+// Linux exposes this regular file, but reading from address zero fails even as root.
+// This exercises a read failure rather than a missing file or a non-regular-file refusal.
+func TestAnUnreadableRegularInputIsRefusedBeforeAnyCommandRuns(t *testing.T) {
+	r := newRig(t)
+	const path = "/proc/self/mem"
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the unreadable fixture %s is no regular file: %v", path, err)
+	}
+	r.inputs = []declaredInput{{"unreadable", path}}
+	r.requireRefused(r.run(r.args()), "the input unreadable: read")
+	if calls := r.calls(); calls != nil {
+		t.Fatalf("an unreadable input ran %q", calls)
+	}
+}
+
 // A build on a base hands the build the base's layout, extracted whole, under the build context the
 // base is named by, and leaves the layout behind it in no directory.
 func TestABuildOnABaseTakesItFromTheExtractedLayout(t *testing.T) {
 	r := newRig(t)
 	r.buildBase()
+	r.inputs = append(r.inputs,
+		declaredInput{"base/archive.oci.tar", r.path("base", "base.oci.tar")},
+		declaredInput{"base/metadata.json", r.path("base", "base.metadata.json")},
+	)
 	image := ocitest.NewImage("app", ocitest.LayerDigest("base"), ocitest.LayerDigest("app"))
 	r.built = ocitest.Entries(image)
 	metadata := r.requireBuilt(r.run(r.baseArgs()))
 	if metadata["config_digest"] != image.ConfigDigest || metadata["archive_sha256"] != r.builtSHA256 {
 		t.Fatalf("the metadata = %v; want the config %s of the archive %s", metadata, image.ConfigDigest, r.builtSHA256)
+	}
+	if want := wantInputsSHA256(t, r.path("execroot"), r.inputs); metadata["inputs_sha256"] != want {
+		t.Fatalf("inputs_sha256 = %s; want %s, including the declared base archive and metadata", metadata["inputs_sha256"], want)
 	}
 	r.requireEmpty(r.path("tmp"))
 }
@@ -220,17 +316,20 @@ func (r *rig) editBaseMetadata(key, value string) {
 	writeFile(r.t, path, string(data), 0o644)
 }
 
-// wantInputsSHA256 is the SHA-256 of the sorted lines "<path> <sha256>\n" of paths, each read
-// from checkout.
-func wantInputsSHA256(t *testing.T, checkout string, paths []string) string {
+// wantInputsSHA256 independently hashes sorted "<name> <file-sha256>\n" lines.
+func wantInputsSHA256(t *testing.T, actionDirectory string, inputs []declaredInput) string {
 	t.Helper()
 	var lines []string
-	for _, path := range paths {
-		data, err := os.ReadFile(filepath.Join(checkout, path))
+	for _, input := range inputs {
+		path := input.Path
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(actionDirectory, path)
+		}
+		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		lines = append(lines, fmt.Sprintf("%s %x\n", path, sha256.Sum256(data)))
+		lines = append(lines, fmt.Sprintf("%s %x\n", input.Name, sha256.Sum256(data)))
 	}
 	slices.Sort(lines)
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(lines, ""))))

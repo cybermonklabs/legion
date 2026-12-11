@@ -43,7 +43,7 @@ func build(ctx context.Context, o options, log io.Writer) error {
 	if err != nil {
 		return err
 	}
-	inputs, err := inputsSHA256(checkout, o.inputs)
+	inputs, err := inputsSHA256(o.inputs)
 	if err != nil {
 		return err
 	}
@@ -169,33 +169,55 @@ func readBase(o options, id identity, layout string) (ocilayout.Image, error) {
 	return image, nil
 }
 
-// inputsSHA256 is the SHA-256 of the sorted lines "<path> <sha256>\n", one for each path the file
-// list names, one per line, each read from checkout. A path is a clean path inside the checkout to
-// a file, named once.
-func inputsSHA256(checkout, list string) (string, error) {
+// inputsSHA256 hashes sorted "<name> <file-sha256>\n" lines for the JSON array in list.
+// Actual paths resolve from the initial action working directory, which this process never changes.
+// Actual paths do not enter the hash, so source, generated, external and executable inputs can move.
+func inputsSHA256(list string) (string, error) {
 	data, err := os.ReadFile(list)
 	if err != nil {
 		return "", fmt.Errorf("read the inputs: %w", err)
 	}
-	text := strings.TrimSuffix(string(data), "\n")
-	if text == "" {
+	var inputs []json.RawMessage
+	if err := json.Unmarshal(data, &inputs); err != nil {
+		return "", fmt.Errorf("the inputs %s are no JSON array of name and path objects: %w", list, err)
+	}
+	if len(inputs) == 0 {
 		return "", fmt.Errorf("the inputs %s name no file", list)
 	}
-	seen := map[string]bool{}
-	var lines []string
-	for i, path := range strings.Split(text, "\n") {
-		if !filepath.IsLocal(path) || filepath.Clean(path) != path {
-			return "", fmt.Errorf("line %d of the inputs %s, %q, is no clean path inside the checkout", i+1, list, path)
-		}
-		if seen[path] {
-			return "", fmt.Errorf("the inputs %s name %s twice", list, path)
-		}
-		seen[path] = true
-		sum, err := fileSHA256(filepath.Join(checkout, path))
+	seen := make(map[string]bool, len(inputs))
+	lines := make([]string, 0, len(inputs))
+	for i, input := range inputs {
+		fields, err := stringObject(input)
 		if err != nil {
-			return "", fmt.Errorf("the input %s: %w", path, err)
+			return "", fmt.Errorf("entry %d of the inputs %s %w", i+1, list, err)
 		}
-		lines = append(lines, path+" "+sum+"\n")
+		name, path := fields["name"], fields["path"]
+		if len(fields) != 2 {
+			return "", fmt.Errorf("entry %d of the inputs %s must hold only name and path", i+1, list)
+		}
+		if name == "." || !filepath.IsLocal(name) || filepath.Clean(name) != name || strings.ContainsAny(name, "\n\t\x00") {
+			return "", fmt.Errorf("entry %d of the inputs %s, %q, is no clean relative logical name without newline, tab or NUL", i+1, list, name)
+		}
+		if seen[name] {
+			return "", fmt.Errorf("the inputs %s name %s twice", list, name)
+		}
+		seen[name] = true
+		if path == "" {
+			return "", fmt.Errorf("the input %s has an empty path", name)
+		}
+		// Refuse non-regular files before opening: opening a named pipe could otherwise block.
+		info, err := os.Stat(path)
+		if err != nil {
+			return "", fmt.Errorf("the input %s: %w", name, err)
+		}
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("the input %s is no regular file", name)
+		}
+		sum, err := fileSHA256(path)
+		if err != nil {
+			return "", fmt.Errorf("the input %s: %w", name, err)
+		}
+		lines = append(lines, name+" "+sum+"\n")
 	}
 	slices.Sort(lines)
 	sum := sha256.Sum256([]byte(strings.Join(lines, "")))

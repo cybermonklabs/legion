@@ -11,15 +11,22 @@
 //   - with --base-archive, the base's metadata must name this build's SOURCE_DATE_EPOCH and
 //     DISPATCH_BUILD and the SHA-256 of the base archive's bytes; the base is extracted into a fresh
 //     OCI layout directory, every blob verified, and given to the build as the build context
-//     --base-name, and the built image's layers must begin with the base's, which a registry image
-//     of that name would not give;
+//     --base-name, and the built image's layers must begin with the base's. This checks the layer
+//     relationship, not the transport. The local OCI context and real CI build evidence establish
+//     that the build uses the local base without registry resolution;
 //   - the built archive must hold one image (internal/ocilayout).
 //
 // The metadata is JSON with its keys sorted: builder_image (the BuildKit image's digest reference,
 // "" for the docker driver), buildkit_version, buildx_version, docker_server_version,
-// SOURCE_DATE_EPOCH, DISPATCH_BUILD, inputs_sha256 (the SHA-256 of the sorted lines
-// "<path> <sha256>", one for each path --inputs lists, each read from the real checkout),
-// archive_sha256, manifest_digest and config_digest. It holds no time, host name or absolute path.
+// SOURCE_DATE_EPOCH, DISPATCH_BUILD, inputs_sha256 (the SHA-256 of sorted "<name> <file-sha256>\n"
+// lines for every --inputs entry), archive_sha256, manifest_digest and config_digest.
+// It holds no time, host name or absolute path.
+//
+// --inputs is one JSON array of objects with string fields name and path. Each name is a unique,
+// clean relative logical name without newline, tab or NUL. Each path names a readable regular file:
+// source, generated, external or executable. Relative paths resolve from the program's initial
+// working directory, not the checkout. Absolute paths are accepted. Only names and file hashes
+// enter inputs_sha256, so relocating equal files does not change it. The array must not be empty.
 //
 // It writes --out and --metadata only once every check has passed, and leaves neither behind when
 // one fails. Exit codes: 0 built, 1 a check or a command failed, 2 a usage error.
@@ -44,7 +51,12 @@ const usage = `usage: build-oci-archive --checkout-marker <path> --dockerfile <p
     --inputs <file> --out <archive> --metadata <file>
     [--base-archive <archive> --base-metadata <file> --base-name <build context name>]
 --dockerfile and --context are paths from the root of the checkout, which is the directory of the
-file --checkout-marker links to; --inputs lists one such path per line.`
+file --checkout-marker links to.
+--inputs is a nonempty JSON array: [{"name":"source/main.go","path":"packages/app/main.go"}].
+Each name must be a unique, clean relative logical name without newline, tab or NUL.
+Each path must name a readable regular source, generated, external or executable file.
+Relative paths resolve from the initial working directory, not the checkout. Absolute paths are accepted.
+inputs_sha256 hashes sorted "<name> <file-sha256>\n" lines, never the actual paths.`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

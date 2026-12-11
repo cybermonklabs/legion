@@ -28,6 +28,12 @@ const (
 	syntheticCommit = "0123456789abcdef0123456789abcdef01234567"
 )
 
+// declaredInput separates a stable logical name from the file's location in the action.
+type declaredInput struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
 // rig is one test's world: a checkout and the link an execroot holds to its .bazelrc,
 // identity.json and the inputs list, stand-in docker and runtimeids programs, an empty output
 // directory and an empty TMPDIR. A test sets the fields, and run writes each file from them.
@@ -50,7 +56,8 @@ type rig struct {
 	built       []ocitest.Entry
 	builtSHA256 string
 	buildArgs   []string
-	inputs      []string
+	inputs      []declaredInput
+	inputsJSON  []byte
 	// baseManifest is the manifest digest of the base the build must be handed, "" for none.
 	baseManifest string
 }
@@ -92,7 +99,15 @@ func newRig(t *testing.T) *rig {
 		server:    nativeServerVersion(t),
 		built:     ocitest.Entries(ocitest.NewImage("app", ocitest.LayerDigest("app"))),
 		buildArgs: []string{"APP_VERSION=1.2.3"},
-		inputs:    []string{"packages/app/Dockerfile", "packages/app/main.go", "packages/app/data/notes.txt"},
+		inputs: []declaredInput{
+			{"packages/app/Dockerfile", "packages/app/Dockerfile"},
+			{"packages/app/main.go", "packages/app/main.go"},
+			{"packages/app/data/notes.txt", "packages/app/data/notes.txt"},
+			{"generated/identity.json", "identity.json"},
+			{"external/library.txt", filepath.Join(dir, "external", "library.txt")},
+			{"tools/compiler", "../external/compiler"},
+			{"tools/runtimeids", "../stubs/runtimeids"},
+		},
 	}
 	for _, name := range runtimeNames {
 		r.measured["LEGION_ID_"+name] = r.identity["LEGION_ID_"+name]
@@ -101,12 +116,17 @@ func newRig(t *testing.T) *rig {
 	writeFile(t, filepath.Join(r.checkout, "packages/app/Dockerfile"), "ARG BASE=scratch\nFROM ${BASE}\nCOPY main.go /\n", 0o644)
 	writeFile(t, filepath.Join(r.checkout, "packages/app/main.go"), "package main\n", 0o644)
 	writeFile(t, filepath.Join(r.checkout, "packages/app/data/notes.txt"), "synthetic input\n", 0o644)
+	writeFile(t, r.path("external", "library.txt"), "synthetic external input\n", 0o644)
+	writeFile(t, r.path("external", "compiler"), "#!/bin/sh\nexit 0\n", 0o755)
 	for _, sub := range []string{"execroot", "out", "tmp", "stubs", "responses"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := os.Symlink(filepath.Join(r.checkout, ".bazelrc"), r.marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(r.checkout, "packages"), r.path("execroot", "packages")); err != nil {
 		t.Fatal(err)
 	}
 	return r
@@ -125,7 +145,7 @@ func (r *rig) args(extra ...string) []string {
 		"--identity", r.path("execroot", "identity.json"),
 		"--runtimeids", r.path("stubs", "runtimeids"),
 		"--builder", builderUnderTest,
-		"--inputs", r.path("execroot", "inputs.txt"),
+		"--inputs", r.path("execroot", "inputs.json"),
 		"--out", r.out,
 		"--metadata", r.metadata,
 	}
@@ -144,11 +164,25 @@ func (r *rig) run(args []string) outcome {
 		identityJSON = r.identityJSONOf()
 	}
 	writeFile(r.t, r.path("execroot", "identity.json"), string(identityJSON), 0o644)
-	writeFile(r.t, r.path("execroot", "inputs.txt"), strings.Join(r.inputs, "\n")+"\n", 0o644)
+	inputsJSON := r.inputsJSON
+	if inputsJSON == nil {
+		var err error
+		inputsJSON, err = json.Marshal(r.inputs)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	writeFile(r.t, r.path("execroot", "inputs.json"), string(inputsJSON), 0o644)
 	r.builtSHA256 = ocitest.Write(r.t, r.path("responses", "built.oci.tar"), r.built)
 	r.writeStandIns()
 	r.t.Setenv("PATH", r.path("stubs"))
 	r.t.Setenv("TMPDIR", r.path("tmp"))
+	workingDirectory, err := os.Getwd()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Chdir(r.path("execroot"))
+	defer r.t.Chdir(workingDirectory)
 	var stdout, stderr bytes.Buffer
 	code := execute(context.Background(), args, &stdout, &stderr)
 	return outcome{code: code, stdout: stdout.String(), stderr: stderr.String()}

@@ -48,6 +48,36 @@ func TestACommandLineMissingOrMisgivingAValueIsAUsageError(t *testing.T) {
 	}
 }
 
+// The inputs file must be one JSON array of objects with exactly the string fields name and path.
+func TestAnInputsListWithMalformedJSONIsRefusedBeforeAnyCommandRuns(t *testing.T) {
+	for _, test := range []struct {
+		name, input, refusal string
+	}{
+		{"empty", "", "no JSON array"},
+		{"checkout_lines", "packages/app/main.go\n", "no JSON array"},
+		{"object", `{"name":"source","path":"packages/app/main.go"}`, "no JSON array"},
+		{"null", `null`, "name no file"},
+		{"null_entry", `[null]`, "no JSON object"},
+		{"string_entry", `["packages/app/main.go"]`, "no JSON object"},
+		{"number_name", `[{"name":1,"path":"packages/app/main.go"}]`, "name that is no string"},
+		{"number_path", `[{"name":"source","path":1}]`, "path that is no string"},
+		{"missing_name", `[{"path":"packages/app/main.go"}]`, "must hold only name and path"},
+		{"missing_path", `[{"name":"source"}]`, "must hold only name and path"},
+		{"unknown_field", `[{"name":"source","path":"packages/app/main.go","other":"ignored"}]`, "must hold only name and path"},
+		{"duplicate_field", `[{"name":"source","path":"packages/app/main.go","path":"packages/app/Dockerfile"}]`, "holds path twice"},
+		{"trailing_value", `[{"name":"source","path":"packages/app/main.go"}] []`, "no JSON array"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := newRig(t)
+			r.inputsJSON = []byte(test.input)
+			r.requireRefused(r.run(r.args()), test.refusal)
+			if calls := r.calls(); calls != nil {
+				t.Fatalf("a malformed inputs list ran %q", calls)
+			}
+		})
+	}
+}
+
 // Each identity.json value that is empty or not of its form is refused by its key, before any
 // command runs, and so is an identity.json that is not exactly the five string keys.
 func TestIdentityJSONRefusesAnEmptyOrMalformedValueByItsKey(t *testing.T) {
