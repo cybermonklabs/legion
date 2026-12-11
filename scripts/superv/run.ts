@@ -12,8 +12,8 @@ import { isPhaseTask } from './ledger/phase-task';
 import { classify, segments } from './ledger/toolclass';
 import { population, projects, type IssueRef, type SessionRow } from './population';
 import { changesFromEvents, readAsks, readEvents, readSteps, statusSpansFromEvents, type Step } from './read/dispatch';
-import { GithubBudgetError, GithubReader, readHeads, readPrsBatch, readLinkedPrsBatch, applyTranscriptPushes, type PullRequest, type HeadRecord } from './read/github';
-import { readSessionBatch, pushesFromTranscripts } from './read/transcripts';
+import { GithubBudgetError, GithubReader, HeadHistoryIncompleteError, readHeads, readPrsBatch, readLinkedPrsBatch, applyTranscriptPushes, type PullRequest, type HeadRecord } from './read/github';
+import { readSessionBatch, pushesFromTranscripts, pushEvidenceFromTranscripts } from './read/transcripts';
 import { readWithRetry } from './read/retry';
 import { resolveReturnCause } from './read/causes';
 import { dependencyKeys, waitsFromEvents, type DependencyWait } from './read/waits';
@@ -203,14 +203,33 @@ export async function pullRequests(db:Store,reader:Pick<GithubReader,'graphql'>,
   return {values,errors};
 }
 
-async function populateHeads(db:Store,reader:GithubReader,prepared:readonly Prepared[],prs:Map<string,CachedPr[] | null>):Promise<void> {
+export async function populateHeads(db:Store,reader:Pick<GithubReader,'graphql'>,prepared:readonly Prepared[],prs:Map<string,CachedPr[] | null>,readPushes?:(item:Prepared) => Promise<{pushes:{sha:string;at:string}[];unresolved:number}>):Promise<void> {
+  const evidence=new Map<string,Promise<{pushes:{sha:string;at:string}[];unresolved:number}>>();
+  const getPushes=readPushes ?? (async (item:Prepared) => {
+    const first=item.steps.filter(step => step.role === 'implementer' && typeof step.started_at === 'string').sort((a,b) => ms(String(a.started_at))-ms(String(b.started_at)))[0];
+    if (!first || typeof first.started_at !== 'string') throw new Error('implementer step missing for push recovery');
+    const firstAt=first.started_at;
+    const sessions=sessionsForSteps(item.issue.key,item.issue.sessions,item.steps);
+    if (!sessions.length) throw new Error('worker sessions missing for push recovery');
+    const batch=await readWithRetry(db,'push transcripts',() => readSessionBatch(sessions.map(session => session.session_id),new Date(firstAt)));
+    if (sessions.some(session => !batch.has(session.session_id))) throw new Error('transcript rows missing for push recovery');
+    const results=[...batch.values()].map(data => pushEvidenceFromTranscripts(item.issue.key,data.calls,data.messages));
+    return {pushes:results.flatMap(result => result.pushes),unresolved:results.reduce((sum,result) => sum+result.unresolved,0)};
+  });
   for (const item of prepared) {
     const entries=prs.get(item.issue.key);
     if (!entries) continue;
     for (const entry of entries) {
       if (entry.heads !== null) continue;
       try {
-        entry.heads=await readHeads(reader,entry.pr,[],db);
+        try { entry.heads=await readHeads(reader,entry.pr,[],db); }
+        catch (error) {
+          if (!(error instanceof HeadHistoryIncompleteError)) throw error;
+          let pending=evidence.get(item.issue.key);
+          if (!pending) { pending=getPushes(item); evidence.set(item.issue.key,pending); }
+          const recovered=await pending;
+          entry.heads=await readHeads(reader,entry.pr,recovered.pushes,db,recovered.unresolved);
+        }
         delete entry.headError;
         db.query('UPDATE pr_cache SET facts=? WHERE issue=? AND repo=? AND number=?').run(JSON.stringify(entry),item.issue.key,entry.pr.repo,entry.pr.number);
       } catch (error) {

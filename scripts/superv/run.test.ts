@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
-import { parseArguments, sessionsForSteps, orderBackfill, recordFailure, countBudgetUnknown, pullRequests, processBatches, batchCost, discardOutsidePopulation, recordAccountReceipt } from './run';
+import { parseArguments, sessionsForSteps, orderBackfill, recordFailure, countBudgetUnknown, pullRequests, processBatches, batchCost, discardOutsidePopulation, recordAccountReceipt, populateHeads } from './run';
 import { openStore } from './store';
+import type { HeadRecord, PullRequest } from './read/github';
 
 test('requires a real calendar day and recognises dry run', () => {
   expect(parseArguments(['--day','2026-12-10','--dry-run'])).toEqual({day:'2026-12-10',dryRun:true});
@@ -148,5 +149,23 @@ test('records the source revision and whether checks were actually read', () => 
   recordAccountReceipt(db,'2026-12-11','ACME-1','revision','run',false);
   const row=db.query<{revision:string;run_id:string;checks_complete:number},[]>("SELECT revision,run_id,checks_complete FROM account_receipts").get();
   expect(row).toEqual({revision:'revision',run_id:'run',checks_complete:0});
+  db.close();
+});
+
+test('a capped pull request is retried with transcript push evidence', async () => {
+  const db=openStore(':memory:');
+  const pageInfo={hasNextPage:false,endCursor:null};
+  const original='1'.repeat(40),recovered='2'.repeat(40);
+  const reader={graphql:async <T>(kind:string):Promise<T> => {
+    if (kind === 'pr-commits') return {repository:{pullRequest:{commits:{nodes:[{commit:{oid:original}}],totalCount:2,pageInfo}}}} as T;
+    if (kind === 'pr-force-pushes') return {repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}}} as T;
+    if (kind === 'check-suites') return {repository:{object:{checkSuites:{nodes:[],pageInfo}}}} as T;
+    throw Error(`unexpected ${kind}`);
+  }};
+  const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01',updatedAt:'2026-12-02',state:'OPEN',mergedAt:null,closedAt:null};
+  const issue={key:'ACME-1',project:'ACME',repo:'example/app',status:'in_progress',parent:null,root:null,sessions:[],linkedPrs:[],children:[],updatedAt:null,closedAt:null};
+  const values=new Map<string,{pr:PullRequest;heads:HeadRecord[] | null}[] | null>([['ACME-1',[{pr,heads:null}]]]);
+  await populateHeads(db,reader,[{issue,steps:[]}],values,async () => ({pushes:[{sha:recovered,at:'2026-12-01T00:00:00Z'}],unresolved:0}));
+  expect(values.get('ACME-1')?.[0].heads?.map(head => head.sha)).toContain(recovered);
   db.close();
 });

@@ -3,6 +3,7 @@ import { readWithRetry } from './retry';
 
 interface Suite { createdAt: string; completedAt: string | null; conclusion: string | null; status?:string }
 export interface HeadRecord { sha:string; pushed_at:string | null; push_kind:'force' | 'ordinary' | 'unknown'; checks_started_at:string | null; checks_settled_at:string | null; checks_state:'pending' | 'complete' | 'unknown' | 'none'; conclusion:string | null }
+export class HeadHistoryIncompleteError extends Error {}
 interface HeadResponse { commits: { sha: string; suites: Suite[] }[]; forcePushes: { sha: string; createdAt: string }[] }
 export interface PullRequest { repo: string; number: number; headRefName: string; body: string; openedAt: string; mergedAt: string | null; closedAt: string | null; updatedAt?: string; state?: string }
 interface Page<T> { nodes: T[]; pageInfo: {hasNextPage: boolean; endCursor: string | null} }
@@ -193,7 +194,7 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
     cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
     if (page.pageInfo.hasNextPage && !cursor) throw new Error('GitHub commits returned no next cursor');
   } while (cursor);
-  if (commitCount < totalCount && (unresolvedPushes > 0 || transcriptPushes.length === 0)) throw new Error(`GitHub commits truncated: ${unresolvedPushes} unresolved push(es)${transcriptPushes.length ? '' : ', no transcript push evidence'}; CI settlement unknown`);
+  if (commitCount < totalCount && (unresolvedPushes > 0 || transcriptPushes.length === 0)) throw new HeadHistoryIncompleteError(`GitHub commits truncated: ${unresolvedPushes} unresolved push(es)${transcriptPushes.length ? '' : ', no transcript push evidence'}; CI settlement unknown`);
   do {
     const data = await load<{repository:{pullRequest:{timelineItems:Page<TimelineEvent>}}}>('pr-force-pushes',2,
       `query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){timelineItems(first:100,after:$cursor,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{createdAt afterCommit{oid}}} pageInfo{hasNextPage endCursor}}}} rateLimit{cost}}`,
