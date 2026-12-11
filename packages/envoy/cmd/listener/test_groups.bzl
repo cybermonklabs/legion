@@ -305,6 +305,7 @@ GROUPS = [
         "TestAnOrphanedDeferralSlotIsReclaimedAtItsExpiry",
         "TestAnOutboxCopyWhoseHourEndsIsToldToDispatch",
         "TestAnUnansweredRegistrationLossKeepsTheUnansweredRepairOutcome",
+        "TestAnUncertifiedFirstRoleReadReportsNoFreshnessUntilACheckShowsTheCopyComplete",
         "TestAnUnknownRepositoryAnswerWithholdsOnlyGitHubFrames",
         "TestAnUnreadableInterestRecordIsAnsweredAsUnreadable",
         "TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed",

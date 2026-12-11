@@ -316,16 +316,16 @@ const notSentPrefix = contracts.MessageNotSentPrefix
 // grantGuardPrefix opens the error of the answer POST /v1/roles/set gives a soft claim the grant
 // guard refused (roleGrantGuarded): a role held under the claimant's own session id whose renewal
 // is older than the live window, while the role claim copy was last shown complete longer ago than
-// its repair bound or no whole read has completed, or while this listener's own renewal of that
+// its repair bound or no certified showing exists, or while this listener's own renewal of that
 // claim failed inside the window (roleOwnSessionVerdict). The error after it names which of the
 // two refused. One string, so it matches in a test and in a deployed log filter. It is
 // deliberately not busUnansweredPrefix: every read the guard rests on answered, so "the message
 // bus did not answer" would send an operator looking for an outage instead of at the repair's age
 // or at the renewal that failed. It rides the 409 that names the claimant's own session id as the
 // holder (writeGrantGuardRefusal), which the claimant waits out as it waits out a standing claim
-// of another process: the guard stops refusing once a whole read or a check that finds the copy
-// equal shows the copy complete inside the bound and the record of the failure is cleared or
-// older than the live window.
+// of another process: the guard stops refusing once a certified whole read or a check that finds
+// the copy equal shows the copy complete inside the bound and the record of the failure is
+// cleared or older than the live window.
 const grantGuardPrefix = "envoy: the role grant guard refused the claim because this listener cannot vouch that its holder stopped renewing it"
 
 // writeBusUnavailable answers a send, a publish, a role lookup or a session or interest read the
@@ -2572,7 +2572,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // the claim is refused, naming the state and with nothing claimed, in three states. While the
 // role claim view cannot be served (store.Registry.RoleViewErr) it is the bus-unavailable 503
 // with Retry-After: 1 (writeBusUnavailable). While the copy was last shown complete longer ago
-// than its repair bound or no whole read has completed (store.RoleClaimRepairReport.Err), and while
+// than its repair bound or no certified showing exists (store.RoleClaimRepairReport.Err), and while
 // this listener's own renewal of that role's claim for its holder failed inside the live window
 // (store.Registry.RenewalFailedWithin, which says how long that record stands), it is the grant
 // guard's own answer (writeGrantGuardRefusal), since the bus answered: the 409 a second process

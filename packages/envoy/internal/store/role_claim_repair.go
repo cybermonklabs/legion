@@ -54,8 +54,8 @@ const roleCopyDiffersCause = "the role copy differs from the bucket"
 const roleCopyCheckName = "role copy check"
 
 // RoleClaimRepairBound is the longest the role claim copy may go without being shown complete -
-// by a whole read of the bucket that completed, or by a check that found the copy equal to the
-// bucket - before its repair is reported late (RoleClaimRepairReport.Err): the live window
+// by a certified whole read of the bucket that completed, or by a check that found the copy equal to
+// the bucket - before its repair is reported late (RoleClaimRepairReport.Err): the live window
 // (contracts.SessionLiveWindow, 5 minutes) less two 90-second heartbeats
 // (contracts.SessionHeartbeat). A claim the copy lost is back within the bound, and its holder's
 // next heartbeat renews it within one heartbeat more, so the claim is renewed again before the live
@@ -88,10 +88,11 @@ type roleClaimRepair struct {
 	sweeping bool
 	// read is what the read under way has repaired so far.
 	read roleClaimRepairCounts
-	// completed is how many whole reads have completed, completedEpoch the epoch of the last of
-	// them (kvwatch.Read.Epoch), and last what it repaired. completedAt is when the copy was last
-	// shown complete, on the registry's clock: the latest stream-read send of a whole read that
-	// completed, or of a check that found the copy equal (checkRoleCopy).
+	// completed is how many whole reads have completed, certified or not, completedEpoch the epoch
+	// of the last of them (kvwatch.Read.Epoch), and last what it repaired. completedAt is when the
+	// copy was last shown complete, on the registry's clock: the latest stream-read send of a
+	// certified whole read that completed, or of a check that found the copy equal (checkRoleCopy),
+	// and zero until one of them has, however many uncertified whole reads completed.
 	completed      int
 	completedEpoch uint64
 	completedAt    time.Time
@@ -326,7 +327,11 @@ type roleRecord struct {
 // it has returned, as StartRoleClaimReaper's is; the listener starts it after the registry's cache
 // warm-up and stops it before draining NATS. A test hands it a clocktest fake, as the listener's
 // own sweeps take theirs (cmd/listener's startSweep). Its first wait is the interval less the age
-// of the copy's last showing, or zero when that showing is already an interval old.
+// of the copy's last showing, or zero when that showing is already an interval old. When whole
+// reads have completed but none was certified and no check has shown the copy complete, there is
+// no showing to age, and the first check runs at once as well: until a certified check finds the
+// copy equal, its repair is reported late (RoleClaimRepairReport.Err). With no whole read completed
+// the first wait is the interval.
 // It also runs a check at once when a resumed role read completes (roleReadCompleted), once the
 // copy follows the bucket again, rather than at the next interval: a resumed read shows the copy
 // complete only through its own replay, and the
@@ -346,8 +351,11 @@ func (r *Registry) StartRoleCopyCheck(ctx context.Context, clk clock.Clock) <-ch
 	go func() {
 		defer close(done)
 		firstWait := interval
-		if report := r.RoleClaimRepair(); report.Completed > 0 {
+		switch report := r.RoleClaimRepair(); {
+		case !report.CompletedAt.IsZero():
 			firstWait = max(interval-report.Age, 0)
+		case report.Completed > 0:
+			firstWait = 0
 		}
 		if firstWait == 0 {
 			r.runRoleCopyCheck(ctx, clk)
@@ -668,8 +676,10 @@ func (r *Registry) roleCopyDiffersLocked(scanned map[string]roleRecord, through,
 // that copy (RoleClaimRepair).
 type RoleClaimRepairReport struct {
 	// CompletedAt is when the copy was last shown complete, on the registry's clock (WithClock):
-	// the stream-read send of the last whole read that completed, or of a later check that found
-	// the copy equal to the bucket (checkRoleCopy), and zero when no read has completed.
+	// the stream-read send of the last certified whole read that completed (kvwatch.Read.Certified),
+	// or of a later check that found the copy equal to the bucket (checkRoleCopy). It is zero until
+	// one of them has shown the copy complete: before any whole read completes, and while every
+	// whole read that completed was uncertified, whose time no certificate vouches for.
 	CompletedAt time.Time
 	// PutBack is how many claims the last whole read stored where the copy held none or held
 	// another holder, and TookOut how many it removed while the copy held them: by a delete marker
@@ -680,23 +690,27 @@ type RoleClaimRepairReport struct {
 	// count does not tell that from drift.
 	PutBack int
 	TookOut int
-	// Completed is how many whole reads of the bucket have completed since Open.
+	// Completed is how many whole reads of the bucket have completed since Open, certified or not.
+	// PutBack and TookOut are reported from the first of them on, whether or not CompletedAt is.
 	Completed int
 	// Age is how long before the report the copy was last shown complete, on the registry's clock,
-	// and zero when no read has completed. It is the age Err judges against RoleClaimRepairBound,
-	// so a reader that reports it beside that error (/healthz) reports the very reading the error
-	// was judged on.
+	// and zero while CompletedAt is zero: a copy never shown complete has no age, and Err reports
+	// it as never shown rather than judge that zero. It is the age Err judges against
+	// RoleClaimRepairBound, so a reader that reports it beside that error (/healthz) reports the
+	// very reading the error was judged on.
 	Age time.Duration
 }
 
 // RoleClaimRepair reports when the role claim copy was last shown complete, how long ago, and what
-// the role claim watcher's last whole read of the bucket put back and took out of it. Every whole
-// read that completes shows the copy complete at its stream read's send - the start's, a rewatch's
-// that read in full, a re-read after a timed-out scan or a recreate, one a check that found a
-// difference asked for, and one a missed change started - and so does every check that found the
-// copy equal to the bucket. A rewatch that resumed read no whole bucket, and leaves the report as it
-// was until the check its completion runs. It makes no bucket call, so a report of the repair never
-// waits on the bus.
+// the role claim watcher's last whole read of the bucket put back and took out of it. Every
+// certified whole read that completes shows the copy complete at its stream read's send - the
+// start's, a rewatch's that read in full, a re-read after a timed-out scan or a recreate, one a
+// check that found a difference asked for, and one a missed change started - and so does every
+// check that found the copy equal to the bucket. An uncertified whole read that completes counts,
+// with what it repaired, and shows nothing: until a certified read or check shows the copy
+// complete, the report carries no time and no age. A rewatch that resumed read no whole bucket,
+// and leaves the report as it was until the check its completion runs. It makes no bucket call, so
+// a report of the repair never waits on the bus.
 func (r *Registry) RoleClaimRepair() RoleClaimRepairReport {
 	r.holdersMu.RLock()
 	defer r.holdersMu.RUnlock()
@@ -707,7 +721,7 @@ func (r *Registry) RoleClaimRepair() RoleClaimRepairReport {
 		TookOut:     repair.last.tookOut,
 		Completed:   repair.completed,
 	}
-	if report.Completed > 0 {
+	if !report.CompletedAt.IsZero() {
 		report.Age = r.now().Sub(report.CompletedAt)
 	}
 	return report
@@ -715,15 +729,20 @@ func (r *Registry) RoleClaimRepair() RoleClaimRepairReport {
 
 // Err is nil while the copy the report names was last shown complete no longer ago than
 // RoleClaimRepairBound, as of the report, and otherwise an error that says no whole read has
-// completed, or how long ago the copy was last shown complete - by a whole read that completed or
-// by a check that found it equal to the bucket. A copy past the bound may have lost a claim, or
-// kept one the bucket no longer holds, for longer than the live window leaves its holder to renew
-// it, so a caller that would decide on that copy reads this first. It is a report on the repair,
-// not on whether the view answers (RoleViewErr): a copy that goes on following its bucket while no
-// check compares - each check's setup failing, say - still answers RolesHeldBy past the bound.
+// completed, that no certified whole read or check has shown the copy complete yet, or how long
+// ago the copy was last shown complete - by a certified whole read that completed or by a check
+// that found it equal to the bucket. A copy past the bound may have lost a claim, or kept one the
+// bucket no longer holds, for longer than the live window leaves its holder to renew it, so a
+// caller that would decide on that copy reads this first; so may a copy never shown complete,
+// however many uncertified whole reads filled it. It is a report on the repair, not on whether the
+// view answers (RoleViewErr): a copy that goes on following its bucket while no check compares -
+// each check's setup failing, say - still answers RolesHeldBy past the bound.
 func (report RoleClaimRepairReport) Err() error {
 	if report.Completed == 0 {
 		return errors.New("no whole read of the role claims has completed")
+	}
+	if report.CompletedAt.IsZero() {
+		return errors.New("no certified whole read or check has shown the role claim copy complete")
 	}
 	if report.Age > RoleClaimRepairBound {
 		return fmt.Errorf("the role claim copy was last shown complete %s ago, past the %s bound",

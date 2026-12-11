@@ -15,6 +15,10 @@ body: |-
   bucket whole only where the two differ or the copy stays 30 seconds behind. `/healthz`'s
   `role_claim_repair` and its metrics keep their names and their 2-minute bound, and report when
   the copy was last shown complete, by a certified whole read or certified equal comparison.
+  Until one has shown it complete, a copy that uncertified whole reads filled reports no time, no
+  age and no timestamp sample, still reports what the last whole read put back and took out, and
+  answers `degraded`; the listener's first comparison then runs at once rather than 65 seconds
+  later.
 
   Each resumable snapshot has its own initial-create certificate, with leader placement and
   authoritative stream metadata bracketing it. An ordered reset cannot transfer that certificate.

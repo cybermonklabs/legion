@@ -184,12 +184,21 @@ func answerAge(t *testing.T, answer healthzAnswer) time.Duration {
 }
 
 // requireRepairSamples fails the test unless /metrics has each repair gauge's sample: completedAt
-// as a Unix time, and the two counts.
+// as a Unix time, and the two counts. A zero completedAt is a copy nothing has shown complete, a
+// whole read that completed uncertified included, whose timestamp gauge has no sample while its
+// counts have theirs.
 func (r listenerReports) requireRepairSamples(t *testing.T, completedAt time.Time, putBack, tookOut int) {
 	t.Helper()
 	want := []int64{completedAt.Unix(), int64(putBack), int64(tookOut)}
 	for i, gauge := range roleClaimRepairGauges {
 		got, ok := gaugeSample(t, r.metrics, gauge)
+		if i == 0 && completedAt.IsZero() {
+			if ok {
+				t.Fatalf("/metrics %s = %d, want no sample while nothing has shown the copy complete", gauge, got)
+			}
+			t.Logf("/metrics has no %s sample", gauge)
+			continue
+		}
 		if !ok || got != want[i] {
 			t.Fatalf("/metrics %s = %d (sample present: %v), want %d", gauge, got, ok, want[i])
 		}
@@ -370,10 +379,13 @@ func (a *probeArms) after(d time.Duration, f func()) kvwatch.Timer {
 // the watcher's setups, its probes, the copy's check and each /healthz ping of the watcher
 // (kvwatch.Watcher.Check) make, and its watches' creates, which the watcher's reads and the
 // check's scan make, and nothing else does. Each armed fault takes the next request of its kind,
-// so a row arms a stream read's hold only while no /healthz read is due. It records the budget
-// each stream read carries too (budgetedBounds): the bound the bus armed for it on the clock of
-// the client that owns the connection. probes is the AfterFunc the watcher arms its waits through
-// (probeArms), so a row also keeps the next probe's wait and starts that probe itself.
+// so a row arms a stream read's hold only while no /healthz read is due. While a row has it
+// disqualify watches (disqualifyWatches), each watch's snapshot loses its eligibility for a
+// certificate (bus.DisqualifySnapshot), so the watcher's whole reads and the check's scans
+// complete uncertified. It records the budget each stream read carries too (budgetedBounds): the
+// bound the bus armed for it on the clock of the client that owns the connection. probes is the
+// AfterFunc the watcher arms its waits through (probeArms), so a row also keeps the next probe's
+// wait and starts that probe itself.
 type roleHandleHolds struct {
 	mu sync.Mutex
 	// read is the next stream read, held before it reaches the server; answer the next, held once
@@ -387,6 +399,8 @@ type roleHandleHolds struct {
 	refuseReads   int
 	refusedReads  int
 	reads         int
+	// disqualify takes the eligibility for a certificate from each watch created while it is set.
+	disqualify bool
 	// budgets counts the stream reads by the budget each carried, and unbudgeted those that
 	// carried none, which only a read on a connection no budgetedBounds client owns does.
 	budgets    map[time.Duration]int
@@ -430,6 +444,14 @@ func (h *roleHandleHolds) refuse(reads, watches int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.refuseReads, h.refuseWatches = reads, watches
+}
+
+// disqualifyWatches has each watch created from now on lose its snapshot's eligibility for a
+// certificate while on is set, and none after it is cleared.
+func (h *roleHandleHolds) disqualifyWatches(on bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.disqualify = on
 }
 
 // counts is how many stream reads were made and how many of them were refused.
@@ -516,6 +538,7 @@ func (k heldRoleWatches) Watch(ctx context.Context, keys string, opts ...jetstre
 	h := k.holds
 	h.mu.Lock()
 	refuse := h.refuseWatches > 0
+	disqualify := h.disqualify
 	var hold *requestHold
 	if refuse {
 		h.refuseWatches--
@@ -530,6 +553,9 @@ func (k heldRoleWatches) Watch(ctx context.Context, keys string, opts ...jetstre
 		if err := hold.wait(ctx); err != nil {
 			return nil, err
 		}
+	}
+	if disqualify {
+		bus.DisqualifySnapshot(ctx)
 	}
 	return k.KeyValue.Watch(ctx, keys, opts...)
 }
@@ -861,6 +887,72 @@ func TestMetricsReportLastShownCompleteAndTheRolesRepairsRestoredAndRemoved(t *t
 		t.Fatalf("the equal check after the repair left the report %+v, want it shown complete at %s with no whole read", again, rig.clock.Now())
 	}
 	reports.requireRepairSamples(t, again.CompletedAt, 1, len(surplus))
+}
+
+// An uncertified first read, the listener's half. The start's whole read of a role bucket whose
+// every watch loses its snapshot's certificate completes: the copy it filled answers, and it counts
+// as a whole read that repaired nothing, yet nothing has shown the copy complete. /healthz answers
+// 200 "degraded" naming the repair, with role_claim_repair's time and age null and its counts 0;
+// /metrics has the two count samples and no timestamp sample; and the grant guard refuses to give
+// an own-session claim nobody renewed away. Once watches may be certified again, the check loop
+// started then compares at once rather than after an interval, and its certified comparison shows
+// the copy complete at its send with no further whole read: /healthz is healthy with that time and
+// an age counted from it, /metrics carries the time, and the route gives the role away.
+func TestAnUncertifiedFirstRoleReadReportsNoFreshnessUntilACheckShowsTheCopyComplete(t *testing.T) {
+	t.Parallel()
+	const (
+		consumer = "listener-uncertified-first-role-read"
+		holder   = "ses_uncertified_first_role_read"
+		role     = "uncertified-first-role-read"
+	)
+	holds := &roleHandleHolds{}
+	holds.disqualifyWatches(true)
+	rig := newHealthzRepairRig(t, consumer, holds.option())
+	reports := reportsOver(rig.deps)
+	rig.seed(t, holder, role)
+	rig.ageClaim(t, role, 2*rig.liveWindow())
+	rig.caughtUp(t)
+	started := rig.deps.registry.RoleClaimRepair()
+	if started.Completed == 0 || !started.CompletedAt.IsZero() || started.Age != 0 || started.Err() == nil {
+		t.Fatalf("after the uncertified start's read the report is %+v with the error %v, want a whole read completed, no time, no age and an error",
+			started, started.Err())
+	}
+	answer := reports.health(t, "after the uncertified start's read")
+	requireRepairLate(t, answer, started.Err())
+	requireRepairField(t, answer, repairField(time.Time{}, 0, 0, 0))
+	reports.requireRepairSamples(t, time.Time{}, 0, 0)
+	recorder := rig.claim(t, holder, role, secondProcess)
+	requireGuardRefusal(t, recorder, role, holder, "role claim repair: ")
+	rig.requireHeldBy(t, role, holdingProcess, "a claim refused writes nothing")
+
+	rig.caughtUp(t)
+	holds.disqualifyWatches(false)
+	hold := holds.holdWatch(t)
+	checks := rig.startChecks(t)
+	if armed := checks.AwaitArmed(t, "the check loop's first attempt deadline, or its first wait", 1); armed[0].Sub(checks.Now()) > 10*time.Second {
+		t.Fatalf("the check loop of a copy nothing has shown complete armed %v first at %s, want its first attempt at once, with its 10s deadline",
+			armed, checks.Now())
+	}
+	testwait.Receive(t, "the first check's metadata scan", hold.reached)
+	hold.let()
+	shown := rig.clock.Now()
+	recovered := rig.awaitShownAt(t, "the first check to show the copy complete", shown)
+	if recovered.Completed != started.Completed || recovered.PutBack != 0 || recovered.TookOut != 0 {
+		t.Fatalf("the first check left the report %+v, want the copy shown complete with no whole read since the start's %d", recovered, started.Completed)
+	}
+	answer = reports.health(t, "after the certified check")
+	requireHealthy(t, answer, "the check showed the copy complete just now")
+	requireRepairField(t, answer, repairField(shown, 0, 0, 0))
+	reports.requireRepairSamples(t, shown, 0, 0)
+
+	rig.clock.Advance(30 * time.Second)
+	answer = reports.health(t, "30 s after the certified check")
+	requireHealthy(t, answer, "the copy was shown complete less than the bound ago")
+	requireRepairField(t, answer, repairField(shown, 30*time.Second, 0, 0))
+	if recorder := rig.claim(t, holder, role, secondProcess); recorder.Code != http.StatusOK {
+		t.Fatalf("the second process's claim once a check showed the copy complete: status %d %s, want 200", recorder.Code, recorder.Body.String())
+	}
+	rig.requireHeldBy(t, role, secondProcess, "the role is given to the claimant once the copy is shown complete")
 }
 
 // newFreshnessRig is newHealthzRepairRig whose role claim watcher's handles and deliveries the row

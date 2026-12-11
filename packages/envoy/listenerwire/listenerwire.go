@@ -1180,18 +1180,19 @@ type SessionCache struct {
 }
 
 // RoleClaimRepair is the role_claim_repair field of a GET /healthz answer: when the copy every
-// claim view answers from was last shown complete - by the role claim watcher's last whole read of
-// the role bucket that completed, or by a later check that found the copy equal to the bucket -
-// beside the bound its age is held to, and what the last whole read repaired. The two fields that
-// name that time are null until a whole read has completed, so a reader never takes the zero time
-// for one; the counts are 0 then, as they are for the first read of an epoch, which fills the copy
-// rather than repairing it.
+// claim view answers from was last shown complete - by the role claim watcher's last certified
+// whole read of the role bucket that completed, or by a later check that found the copy equal to
+// the bucket - beside the bound its age is held to, and what the last whole read repaired. The two
+// fields that name that time are null until such a read or check has shown the copy complete,
+// which a whole read that completed uncertified has not, so a reader never takes the zero time for
+// one. The counts are the last completed whole read's, certified or not, and are 0 before the
+// first, as they are for the first read of an epoch, which fills the copy rather than repairing it.
 type RoleClaimRepair struct {
 	// CompletedAt is when the copy was last shown complete, the send of the stream read of the
-	// whole read or check that showed it, RFC 3339 in UTC.
+	// certified whole read or check that showed it, RFC 3339 in UTC.
 	CompletedAt *string `json:"completed_at"`
 	// AgeSeconds is how long before the answer the copy was last shown complete, on the
-	// listener's clock.
+	// listener's clock, null while CompletedAt is.
 	AgeSeconds *float64 `json:"age_seconds"`
 	// BoundSeconds is the age past which the answer is degraded.
 	BoundSeconds float64 `json:"bound_seconds"`

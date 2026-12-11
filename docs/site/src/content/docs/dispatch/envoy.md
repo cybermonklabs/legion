@@ -664,8 +664,8 @@ the listener can tell that the first process stopped, and not that the listener 
 renew the claim: the claim reads the same either way. So the listener refuses that one grant and
 claims nothing, rather than hand a live holder's role away, while it cannot read its own view of
 the role claims (a listener that has just restarted is still filling it), while that view was
-last shown complete more than 2 minutes ago (see
-[Health and readiness](#health-and-readiness)), and while the listener's own renewal of that role
+last shown complete more than 2 minutes ago or has not been shown complete since it was filled
+(see [Health and readiness](#health-and-readiness)), and while the listener's own renewal of that role
 for its holder failed inside the live window. In the first case the answer is the bus-unavailable
 `503` with `Retry-After: 1`. In the other two NATS did answer, and the answer is the `409` the
 second process gets while the first still answers for the claim: it names the claimant's own
@@ -1085,7 +1085,7 @@ install it, what each component deploys and which settings it sets.
 | `200` `starting` | The listener is still binding its durable consumer: with `ENVOY_CONSUMER_NAMES` `fixed`, the default, and with `fresh` once the `envoy_session_consumers` bucket admits consumer calls. |
 | `503` `not_ready` | With `ENVOY_CONSUMER_NAMES=fresh` only: the listener has not bound its durable consumer, and cannot, because the `envoy_session_consumers` bucket is missing, its sentinel `envoy.bucket` is absent, malformed or of another family, or the cutover is not done. The body names `bucket` and `reason`, and `key` for each but the missing bucket (the listener's `startingSelectionHealth`). |
 | `200` `healthy` | Everything answers. The body includes the consumer's lag; `session_max_age`, the `envoy_sessions` bucket's maximum age in use as a Go duration string such as `"2h0m0s"`; `session_gone_horizon`, the gone horizon the listener judges a session record by, in the same form; and `role_claim_repair`, how fresh the listener's copy of the role claims is (below). |
-| `200` `degraded` | A passing key-value failure the listener is retrying, or a role claim view that answers no read: its watcher's first scan has not delivered every claim, so `GET /v1/sessions` and `GET /v1/registry/<session_id>` answer the bus-unavailable `503` until it has. Both repair themselves, so the answer stays `200`. A key-value failure's body carries `status` and `error` alone, and the listener checks nothing after it, so it can stand in front of a lost durable consumer. The role claim view is checked last, after every check that can answer `unhealthy`, and its body keeps the `healthy` body's fields. Also `role claim repair unavailable` when the listener's copy of the role claims was last shown complete more than 2 minutes ago while the view answers: its body keeps the `healthy` body's fields too, and `GET /v1/sessions` still answers `200` from the copy. Before the first full read completes the view answers no read, so the answer is then `role claim view unavailable`. Also `KV watch rebuild unavailable` when the listener has not rebuilt its key-value watches for a minute after a NATS reconnect: its caches serve what they last held, and the answer stays a `200` because the container health check and the readiness probe both read `/healthz`, so refusing would take out the one listener still serving those caches and replace it with one that rebuilds into the same failure with empty caches. |
+| `200` `degraded` | A passing key-value failure the listener is retrying, or a role claim view that answers no read: its watcher's first scan has not delivered every claim, so `GET /v1/sessions` and `GET /v1/registry/<session_id>` answer the bus-unavailable `503` until it has. Both repair themselves, so the answer stays `200`. A key-value failure's body carries `status` and `error` alone, and the listener checks nothing after it, so it can stand in front of a lost durable consumer. The role claim view is checked last, after every check that can answer `unhealthy`, and its body keeps the `healthy` body's fields. Also `role claim repair unavailable` when the listener's copy of the role claims was last shown complete more than 2 minutes ago, or has not been shown complete since its first full read filled it, while the view answers: its body keeps the `healthy` body's fields too, and `GET /v1/sessions` still answers `200` from the copy. Before the first full read completes the view answers no read, so the answer is then `role claim view unavailable`. Also `KV watch rebuild unavailable` when the listener has not rebuilt its key-value watches for a minute after a NATS reconnect: its caches serve what they last held, and the answer stays a `200` because the container health check and the readiness probe both read `/healthz`, so refusing would take out the one listener still serving those caches and replace it with one that rebuilds into the same failure with empty caches. |
 | `503` `unhealthy` | NATS is unreachable, the subscription or a cache watcher stopped, the durable consumer is gone, or the durable consumer is `not bound to this listener's subscription`, which a durable deleted and created again under the listener leaves. `role lane subscription inactive` when the role lane's own connection is down or holds no valid subscription, since no role message is forwarded then. While that lasts, the listener's self-health check logs `self-health probe failed` every 30 seconds, and logs `self-health recovered` once the lane is back; it never restarts the listener for it. An alert should match the line's `msg`: its `error` reads `role lane subscription inactive` alone only while nothing else fails. When the NATS server refused the lane's subscription on a connection that stays up, as a configuration reload that takes the grant away does, each check sends the subscription again, in the shared queue group and then in the machine's, as the lane's start does. So a reload that gives the grant back brings the lane back with no restart, and one that takes away only the shared group's grant leaves the lane in the machine's group. While the grant stays missing, each check costs one subscription, one refusal from the server and one `envoy nats async error` line in each of the two groups, every 30 seconds. `nats credential refused: …`, naming the refusal, while the listener's start waits for NATS to admit its credential (below). |
 
 `role_claim_repair` says how fresh the listener's copy of the role claims is. Every 65 seconds,
@@ -1095,25 +1095,31 @@ reconnect or the listener's self-health check rebuilding its watchers started th
 comparison reads each record's metadata and no values. Where the two differ, the listener reads
 every role claim from NATS again. It also reads them all again when the copy stays 30 seconds
 behind the newest record a read of the stream found. Such a full read puts back a claim the copy
-lost and takes out one NATS no longer holds. Each full read that completes shows the copy
-complete, and so does each comparison that finds the copy equal to the role claims in NATS:
+lost and takes out one NATS no longer holds. A full read or a comparison is certified when the
+listener can prove from NATS that it saw every role claim the stream held when it was sent. Each
+certified full read that completes shows the copy complete, and so does each certified comparison
+that finds the copy equal to the role claims in NATS. A full read that completes uncertified still
+fills or repairs the copy and counts what it put back and took out, but shows nothing. When
+nothing has shown the copy complete by the time its comparisons start, the first comparison runs
+at once rather than 65 seconds later; until a certified comparison or full read shows the copy
+complete, it has no freshness:
 
 | Field | Meaning |
 | --- | --- |
-| `completed_at` | When the copy was last shown complete, by a full read or by an equal comparison, RFC 3339 in UTC; `null` until a full read has completed. |
-| `age_seconds` | How long before the answer the copy was last shown complete; `null` until a full read has completed. |
-| `bound_seconds` | `120`. A copy last shown complete longer ago than this makes the answer `200` `degraded` with `role claim repair unavailable`. Before the first full read completes, the answer is `200` `degraded` with `role claim view unavailable` instead. |
-| `put_back` | How many claims the last full read put back into the copy. |
-| `took_out` | How many claims the last full read took out of the copy. |
+| `completed_at` | When the copy was last shown complete, by a certified full read or by a certified equal comparison, RFC 3339 in UTC; `null` until one has shown it complete. |
+| `age_seconds` | How long before the answer the copy was last shown complete; `null` while `completed_at` is. |
+| `bound_seconds` | `120`. A copy last shown complete longer ago than this, or not shown complete since its first full read filled it, makes the answer `200` `degraded` with `role claim repair unavailable`. Before the first full read completes, the answer is `200` `degraded` with `role claim view unavailable` instead. |
+| `put_back` | How many claims the last full read put back into the copy, certified or not. |
+| `took_out` | How many claims the last full read took out of the copy, certified or not. |
 
 That `degraded` answer is never a `503`, so a readiness probe keeps the listener in service.
 Meanwhile `GET /v1/sessions` still answers `200` from the copy, and a claim of a role held under
 the claimant's own session id is refused with a `409` naming that session rather than granted (see
 [Live, unresponsive, gone](#live-unresponsive-gone)). `/metrics` reports the same as
 `envoy_role_claim_repair_completed_timestamp_seconds`, `envoy_role_claim_repair_put_back` and
-`envoy_role_claim_repair_took_out`, with no sample before the first full read completes, so an
-alert can watch the timestamp's age. No setting changes the 65-second comparison or the 2-minute
-bound.
+`envoy_role_claim_repair_took_out`, with no sample before the first full read completes and no
+timestamp sample until the copy is first shown complete, so an alert can watch the timestamp's
+age. No setting changes the 65-second comparison or the 2-minute bound.
 
 `GET /livez` needs no credential either. It answers `204` and reads nothing: no flush to NATS, no
 cache ping and no read of the durable consumer. A liveness or startup probe reads it, so a bus

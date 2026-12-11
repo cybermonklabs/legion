@@ -1,7 +1,7 @@
 // The grant guard: POST /v1/roles/set does not hand a role held under the claimant's own session id
 // to a second process while this listener cannot vouch that the holder stopped renewing it - its
 // own renewal of that claim failed inside the live window, its role claim copy was last shown
-// complete longer ago than the repair bound or no whole read has completed, or the copy cannot be
+// complete longer ago than the repair bound or no certified showing exists, or the copy cannot be
 // served (roleOwnSessionVerdict). Every case drives the real routes over a registry whose clock the
 // test moves, whose role claim watcher keeps its long waits for the test, and whose copy's check
 // runs only when a case asks for it, so the copy is shown complete only where a case asked.
@@ -150,9 +150,14 @@ func (r *grantGuardRig) caughtUp(t *testing.T) {
 // the registry clock's present, which the case leaves where it is until the check has sent it.
 func (r *grantGuardRig) fireCheck(t *testing.T) {
 	t.Helper()
-	// Starting a loop whose copy is already an interval old runs the first check without a
-	// wait. Moving that attempt's deadline would cancel the very check the caller awaits.
-	immediate := r.checks == nil && r.deps.registry.RoleClaimRepair().Age >= 65*time.Second
+	// The rig has completed a whole read. Starting its loop with no certified showing, or one
+	// already an interval old, runs the first check without a wait. Moving that attempt's
+	// deadline would cancel the very check the caller awaits.
+	immediate := false
+	if r.checks == nil {
+		report := r.deps.registry.RoleClaimRepair()
+		immediate = report.CompletedAt.IsZero() || report.Age >= 65*time.Second
+	}
 	checks := r.startChecks(t)
 	if immediate {
 		return
