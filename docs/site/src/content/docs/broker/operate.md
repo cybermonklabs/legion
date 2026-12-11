@@ -1942,15 +1942,31 @@ The move takes three steps:
 `GET /v1/pending` answers explicit pages of at most 100 rows when the query contains `limit`.
 Zero and larger positive limits mean 100.
 Send each nonempty `next_after` as `after`, keeping the same approver and states, until the string is empty.
+A short or empty page can still carry a nonempty `next_after`; follow it too.
 An older broker's answer without `next_after` replaces the accumulated prefix with its complete answer.
 The [approval guide](/legion/broker/guides/approve-a-request/) has a complete paging procedure.
 
-Without `limit`, at most 100 visible matches is a complete `200` answer with no `next_after`.
-More than 100 is `409 PENDING_PAGING_REQUIRED`, with no `pending` member, never a successful first page.
-The overflow probe stops after 101 visible matches; it does not count or materialize the complete list.
-Each page call and the unmarked overflow-probe call must read fewer than 50 shared hit plus read blocks in total across all executed statements, including batches past hidden candidates.
+Without `limit`, the complete visible list is a `200` answer with no `next_after` only when the single batch selects fewer than 101 candidates.
+A batch of 101 candidates is `409 PENDING_PAGING_REQUIRED`, with no `pending` member, even when at most 100 candidates are visible.
+The probe never counts or materializes the complete list.
+Each explicit-page or unmarked call runs one selection batch of at most 101 candidates and at most one set-oriented load.
+The selection budget is fewer than 370 shared hit plus read blocks; the loading budget is at most 21 blocks per distinct selected candidate, including hidden candidates.
+The complete call's budget is at most 2,490 shared blocks, including execution work reported outside the plan root and output serialization.
+An empty selection runs no load.
 The broker approval page still reads the complete in-process list: 251 eligible records means 100 decision forms and exactly 151 unshown.
 Dispatch still relays the complete list.
+
+The reader checks the committed-ready marker for the membership generation its build reads, not the newest generation the database defines.
+Later derivation migrations must keep that generation's rows and maintenance available while serving or rollback-floor builds still read it.
+Normal rollouts wait for the migrate Job to finish initialization before a capped pod starts.
+If the build's generation has no ready marker, both explicit and unmarked reads answer `503 PENDING_GENERATION_NOT_READY` with `Retry-After: 60`.
+They run no complete-list fallback and read no partly initialized membership.
+Dispatch relays the refusal and `Retry-After` on both API versions instead of returning a shorter list.
+Each refused broker read writes one WARN line, `broker: pending membership generation is not ready; refusing the pending list`, with `generation`, and increments `broker_pending_generation_unready_total` with that generation label.
+Check the marker in `pending_membership_generations` for the serving build's `store.PendingMembershipGeneration`.
+The migrate Job reports it in the lines that start with `migrate: pending membership generation=`, `migrate: pending membership completion ready=` and `migrate: pending membership failing_stage=`.
+Do not mark an incomplete generation ready to suppress the refusal.
+Once its initialization commits ready, the next call uses the bounded page without a restart.
 
 **While the cap serves, do not roll Dispatch back below the release whose broker client sends `limit` and follows every `next_after`.**
 Read Dispatch's `/healthz` and require both `commit` and a non-null `fleet_commit` to descend from that reader release before deploying the cap.

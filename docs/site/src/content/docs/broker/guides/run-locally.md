@@ -175,9 +175,11 @@ knows, so a typo never becomes a caller that reaches nothing.
 The authorized `dispatch` caller can read all pending and expired requests in explicit pages.
 Each page has at most 100 rows; keep the approver and states unchanged while sending a nonempty `next_after` back as `after`.
 An empty string ends traversal, including a full final page.
+A short or empty page can still have a nonempty `next_after`; follow it until the string is empty.
 An older broker sends no `next_after` and answers the complete list, replacing any accumulated prefix.
-Without `limit`, `GET /v1/pending` answers the complete list only at 100 visible matches or fewer.
-More than 100 is `409 PENDING_PAGING_REQUIRED`, with no `pending` member; send `limit` and follow every `next_after`.
+Without `limit`, `GET /v1/pending` answers the complete visible list only when its single batch selects fewer than 101 candidates.
+A batch of 101 candidates is `409 PENDING_PAGING_REQUIRED`, with no `pending` member, even when at most 100 candidates are visible; send `limit` and follow every `next_after`.
+If the membership generation this broker build reads is not ready, explicit and unmarked requests answer `503 PENDING_GENERATION_NOT_READY` with `Retry-After`, not a list.
 Before changing serving versions, follow [the pending-list rollback rule](/legion/broker/operate/#pending-list-paging-and-rollback).
 The approval page independently reads the complete list and prints at most 100 decisions with an exact count of the requests left unshown.
 Run this procedure in Bash with the stack's exports:

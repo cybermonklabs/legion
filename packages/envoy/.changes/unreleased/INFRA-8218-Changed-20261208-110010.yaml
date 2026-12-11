@@ -1,18 +1,19 @@
 kind: Changed
 body: |-
-  The broker's unmarked pending list, a read that sends no limit, answers at most 100 requests:
-  at most 100 matches stay one complete answer, now in page order and with no next_after, and
-  more than 100 are refused 409 PENDING_PAGING_REQUIRED, naming none of them, rather than
-  answered in part. Its read stops after the 101st visible request and keeps
-  `PendingForApprover`'s member-kind and per-row visibility rules. One member-kind verdict
-  and set of visibility clocks cover the unmarked call across candidate batches, starting
-  after the first SQL batch closes and continuing through later SQL batches, so a project
-  Dispatch cannot answer for costs one question and leaves out only its unanswered rows.
-  A completed bounded read logs the total rows its fallback clock left unread.
-  This includes a read that detects more than 100 visible matches.
-  A failed read emits no aggregate warning and leaves the reader's next warning available.
-  A failed visibility read still fails an explicit page. Dispatch, which sends limit and
-  follows every next_after, declares the new refusal and still relays its complete list.
+  The broker's unmarked pending list reads one batch of at most 101 candidates,
+  including hidden records. Fewer than 101 candidates gives the complete visible
+  answer, in page order and without next_after. A batch of 101 is refused with
+  409 PENDING_PAGING_REQUIRED and no list, even when at most 100 records are visible.
+  Explicit pages remain at most 100 rows; short or empty nonterminal pages keep
+  their next_after. Each read checks the ready marker for its build's membership
+  generation, not the newest generation the schema defines. An unready generation
+  is refused with 503 PENDING_GENERATION_NOT_READY and Retry-After, one WARN line
+  and one broker_pending_generation_unready_total increment naming the generation.
+  No complete-list fallback runs. The next call after initialization commits ready
+  uses the bounded page without a restart. Unmarked reads keep PendingForApprover's
+  member-kind and per-row visibility rules; a failed visibility read still fails an
+  explicit page. The approval page keeps its complete in-process list and exact
+  unshown count. Dispatch follows every continuation and declares both refusals.
 time: 2026-12-08T11:00:10Z
 custom:
     Issue: INFRA-8218

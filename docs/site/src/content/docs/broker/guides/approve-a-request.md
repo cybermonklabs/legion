@@ -193,9 +193,11 @@ Dispatch and its clients keep a complete-list interface.
 An authorized service reads the broker explicitly in pages of at most 100, keeping the same approver and states on every call.
 Zero means 100, and larger positive limits clamp to 100; a negative or nonnumeric limit is `400 PAGE_INVALID`.
 Send each nonempty `next_after` as `after`; an empty string ends the list, even after 100 rows.
+A page can be short or empty and still have a nonempty `next_after`; follow that continuation too.
 A response without `next_after` is an older broker's complete answer, replacing any prefix already read.
-Without `limit`, `GET /v1/pending` returns the complete list only when at most 100 visible requests match, with no `next_after`.
-More than 100 is `409 PENDING_PAGING_REQUIRED`, with no `pending` member; send `limit` and follow `next_after` instead.
+Without `limit`, `GET /v1/pending` returns the complete visible list only when its single batch selects fewer than 101 candidates, with no `next_after`.
+A batch of 101 candidates is `409 PENDING_PAGING_REQUIRED`, with no `pending` member, even when at most 100 candidates are visible; send `limit` and follow `next_after` instead.
+If the membership generation this broker build reads is not ready, both kinds of request answer `503 PENDING_GENERATION_NOT_READY` with `Retry-After`, not a list.
 `after` without `limit`, or a malformed or differently scoped cursor, is `400 PAGE_INVALID`.
 Before changing serving versions, follow [the pending-list rollback rule](/legion/broker/operate/#pending-list-paging-and-rollback).
 A visibility-read failure fails an explicit page, rather than claiming that unseen records end the list.

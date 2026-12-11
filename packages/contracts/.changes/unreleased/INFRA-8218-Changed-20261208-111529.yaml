@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-  Dispatch's v2 credential-request list declares 409 PENDING_PAGING_REQUIRED, the broker's
-  refusal of an unmarked pending list of more than 100 requests, among its refusal codes and in
-  the API's code table.
+  Dispatch's v2 credential-request list declares the broker's 409 PENDING_PAGING_REQUIRED
+  and 503 PENDING_GENERATION_NOT_READY among its refusal codes and in the API's code table.
+  The 503 preserves the broker's Retry-After instead of becoming an undeclared-refusal error.
 time: 2026-12-08T11:15:29Z
 custom:
     Issue: INFRA-8218
