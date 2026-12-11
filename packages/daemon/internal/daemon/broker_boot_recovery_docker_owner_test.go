@@ -597,8 +597,9 @@ func TestBootDockerOwnerMarksEachEntryUnverifiedWhenDockerDoesNotAnswer(t *testi
 // The inspect of a network counts as absent only on Docker 28.0.4's whole answer for a network
 // missing by the ID its create printed: status 1, "[]" on standard output and "Error response
 // from daemon: network <ID> not found" on standard error, each byte for byte with at most one
-// newline after it. Any other failed inspect leaves the entry unverified, with the first line of
-// its answer, and an inspect that exits 0 found the network.
+// newline after it. Any other failed inspect, one that answers "No such" included, leaves the
+// entry unverified, with the first line of its answer, and an inspect that exits 0 found the
+// network.
 func TestBootDockerOwnerCountsANetworkAbsentOnlyOnDockersWholeMissingAnswer(t *testing.T) {
 	t.Parallel()
 	const missing = "Error response from daemon: network <ref> not found"
@@ -610,6 +611,7 @@ func TestBootDockerOwnerCountsANetworkAbsentOnlyOnDockersWholeMissingAnswer(t *t
 		{name: "another ID", says: "Error response from daemon: network " + other + " not found\n", verdict: "unverified"},
 		{name: "an empty ID", says: "Error response from daemon: network  not found\n", verdict: "unverified"},
 		{name: "no ID", says: "Error response from daemon: network not found\n", verdict: "unverified"},
+		{name: "No such for a network", says: "Error: No such network: <ref>\n", verdict: "unverified"},
 		{name: "a second line on standard error", says: missing + "\nError response from daemon: the fake says more\n", verdict: "unverified"},
 		{name: "two newlines after standard error", says: missing + "\n\n", verdict: "unverified"},
 		{name: "null on standard output", says: missing + "\n", prints: "null\n", verdict: "unverified"},

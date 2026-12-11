@@ -329,8 +329,8 @@ The owner's fallback removes Docker objects in reverse creation order, samplers 
 It removes and verifies each object by recorded ID.
 A create that prints no ID is unknown, even if it failed before creating anything.
 The reaper removes its exact preselected random name and records Docker's answer, but an unknown create never counts as clean.
-An object already removed by normal cleanup counts as absent: its inspect answers `No such`, or, for a network whose create printed its ID, the inspect gives Docker 28.0.4's whole answer for a missing network: status 1, standard output `[]` and standard error `Error response from daemon: network <ID> not found`, each matched byte for byte with at most one newline after it.
-Any other failed inspect is `unverified`, that answer for a network whose create printed no ID included.
+An object already removed by normal cleanup counts as absent: a container's inspect answers `No such`, or, for a network whose create printed its ID, the inspect gives Docker 28.0.4's whole answer for a missing network: status 1, standard output `[]` and standard error `Error response from daemon: network <ID> not found`, each matched byte for byte with at most one newline after it.
+Any other failed inspect is `unverified`: a network's answer that holds `No such`, and that answer for a network whose create printed no ID, included.
 There is no prefix, label or name scan, retry or sleep.
 The script's EXIT trap removes work/scratch and keeps evidence; it touches no Docker objects.
 

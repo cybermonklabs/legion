@@ -75,13 +75,14 @@ import (
 //	                                    the create was unknown
 //	version <status> <said>             docker version, once, after the removals
 //	verify <seq> present|absent|unverified <status> <said>  docker inspect of that object, absent
-//	                                    being an inspect that answered "No such", or Docker
-//	                                    28.0.4's whole answer for a network missing by the ID its
-//	                                    create printed: status 1, standard output "[]" and
-//	                                    standard error "Error response from daemon: network <ID>
-//	                                    not found", each compared byte for byte (cmp) with at most
-//	                                    one newline after it; unverified when docker version or
-//	                                    the inspect failed otherwise
+//	                                    being the inspect of a container that answered "No such",
+//	                                    or Docker 28.0.4's whole answer for a network missing by
+//	                                    the ID its create printed: status 1, standard output "[]"
+//	                                    and standard error "Error response from daemon: network
+//	                                    <ID> not found", each compared byte for byte (cmp) with at
+//	                                    most one newline after it; "No such" proves no network
+//	                                    absent; unverified when docker version or the inspect
+//	                                    failed otherwise
 //
 // The summary follows, a line for each fact a reader reports, in this order:
 //
@@ -219,7 +220,7 @@ while read -r s kind state ref name removed removed_said; do
 		if [ "$status" -eq 0 ]; then
 			verdict=present
 		else
-			case $said in *'No such'*) verdict=absent ;; *) verdict=unverified ;; esac
+			case $kind:$said in container:*'No such'*) verdict=absent ;; *) verdict=unverified ;; esac
 			if [ "$kind" = network ] && [ "$state" != unknown ] && [ "$status" -eq 1 ] &&
 				holds "$err" "Error response from daemon: network $ref not found" && holds "$outf" '[]'; then
 				verdict=absent
