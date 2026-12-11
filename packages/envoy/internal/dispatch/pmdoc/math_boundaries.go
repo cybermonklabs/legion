@@ -10,16 +10,18 @@ import (
 // balances it anywhere later on its line (heldTextGroups, closingDollar), so a `}` written after
 // the formula on that line would close the group around the closing dollar and merge the formula
 // with what follows it. formulaBoundaries reads a textblock's lines as that scan reads them and
-// keeps each such group open. A prose or image-alt `}` that would close one is written `\}`,
-// which preserves its value. A `}` in bytes the writer cannot escape without changing their
-// node (another formula's source, a code span, raw HTML, a link or image destination or title, or
-// text written as its own link) writes the group's `\text{` as `\text {`, which neither scan holds
-// and KaTeX reads as the same command, and the later node keeps its bytes. That source is the one
-// Go's read of a room, its tree write and the read-back of its rendering all give the formula: no
-// other source changes, and none changes on a line that needs neither.
+// keeps each such group open. A `}` that would close one is written `\}` where the writer can
+// escape it without changing its value: in prose, in an image's alt text, and in a link's or an
+// image's destination or title (its resource), where both readers decode `\}` as `}`, in a
+// destination between angle brackets and in each title form too. A `}` in bytes the writer cannot
+// escape without changing their node (another formula's source, a code span, raw HTML, or text
+// written as its own link) writes the group's `\text{` as `\text {`, which neither scan holds and
+// KaTeX reads as the same command, and the later node keeps its bytes. That source is the one Go's
+// read of a room, its tree write and the read-back of its rendering all give the formula: no other
+// source changes, and none changes on a line that needs neither.
 //
-// A text brace kept from closing a group that a later brace then writes apart is written as it
-// is, since it closes that group as written, and the braces after it are read on against the
+// An escapable brace kept from closing a group that a later brace then writes apart is written as
+// it is, since it closes that group as written, and the braces after it are read on against the
 // groups below. That is what a scan of the line written so decides again, so the decision is its
 // own fixed point. A line feed or a hard break written as one ends the scan's line; a soft break,
 // and any break in a table cell or in a heading that writes its breaks as spaces, does not. Each
@@ -47,10 +49,13 @@ func textblockBoundaries(textblock *Node, children []*Node, cell bool) boundaryB
 	return boundaryBlock{cell: cell, heading: spaces || !holdsHardBreak(children), lineBreaks: !cell && !spaces}
 }
 
-// textBrace is the `}` at offset in a text node's text or an image node's written alt text.
+// textBrace is a `}` the writer can escape: the one at offset in a text node's text or an image
+// node's written alt text, or, where resource holds, in the resource written after node, a link's
+// last node or an image (linkResource, imageResource).
 type textBrace struct {
-	node   *Node
-	offset int
+	node     *Node
+	offset   int
+	resource bool
 }
 
 // formulaWriting is what formulaBoundaries decides for a textblock's inline nodes: spaced holds,
@@ -171,7 +176,7 @@ func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*
 				}
 				s.verbatim(node.Text)
 			} else {
-				escaped = s.text(node, node.Text, after)
+				escaped = s.text(node, node.Text, false, after)
 			}
 		case "math_inline":
 			s.formula(index, node)
@@ -181,10 +186,9 @@ func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*
 		case "image":
 			if s.reading {
 				image := attrsOf[ImageAttrs](node.Attrs.Core)
-				src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
 				context := inlineContext{math: true, boundaries: block}
-				s.text(node, imageAlt(alt, context), false)
-				s.verbatim("](" + escapeImageSource(src, block.cell) + titleSuffix(title, block.cell) + ")")
+				s.text(node, imageAlt(image.Alt.Value(), context), false, false)
+				s.text(node, imageResource(image, block.cell), true, false)
 			}
 		case "footnote_reference":
 			if s.reading {
@@ -197,9 +201,7 @@ func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*
 			}
 		}
 		if link, ok := writtenDestination(node, block.cell, explicitWWW[node]); ok && s.reading && (index+1 == len(nodes) || !containsSameMark(nodes[index+1].Marks, link)) {
-			linked := attrsOf[LinkAttrs](link.Attrs.Core)
-			href, title := linked.Href.Value(), linked.Title.Value()
-			s.verbatim(escapeLinkDestination(href, block.cell) + titleSuffix(title, block.cell))
+			s.text(node, linkResource(link, block.cell), true, false)
 		}
 	}
 	s.endLine()
@@ -291,9 +293,10 @@ func writtenMarksEqual(left, right *Node) bool {
 	return marksEqual(leftMarks, rightMarks)
 }
 
-// text reads prose or an image's written alt text, which the writer can escape without changing
-// its value. escaped says whether the bytes before it take its first code point.
-func (s *boundaryScan) text(node *Node, value string, escaped bool) bool {
+// text reads bytes the writer can escape without changing their value: prose or an image's written
+// alt text, or, where resource holds, the resource written after node. escaped says whether the
+// bytes before it take its first code point.
+func (s *boundaryScan) text(node *Node, value string, resource, escaped bool) bool {
 	for start := 0; ; {
 		end := len(value)
 		if s.block.lineBreaks {
@@ -306,7 +309,7 @@ func (s *boundaryScan) text(node *Node, value string, escaped bool) bool {
 				if char == '{' {
 					s.open()
 				} else {
-					s.close(textBrace{node, start + at})
+					s.close(textBrace{node, start + at, resource})
 				}
 			})
 		}
@@ -379,8 +382,8 @@ func (s *boundaryScan) open() {
 	s.stack = append(s.stack, boundaryOpener{formula: -1, first: -1, last: -1})
 }
 
-// close reads a `}`: brace where it is a text's, which the writer can escape, and the zero
-// textBrace where it is not.
+// close reads a `}`: brace where the writer can escape it (textBrace), and the zero textBrace where
+// it cannot.
 func (s *boundaryScan) close(brace textBrace) {
 	top := len(s.stack) - 1
 	if top >= 0 && s.stack[top].held {

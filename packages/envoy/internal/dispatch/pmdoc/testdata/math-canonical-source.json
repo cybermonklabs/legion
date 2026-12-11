@@ -3782,7 +3782,7 @@
                 "content": [
                   {
                     "type": "text",
-                    "text": "\\text {a"
+                    "text": "\\text{a"
                   }
                 ]
               },
@@ -3807,7 +3807,7 @@
           }
         ]
       },
-      "written": "$\\text {a$ [link](u})\n"
+      "written": "$\\text{a$ [link](u\\})\n"
     },
     {
       "name": "later image destination",
@@ -3853,7 +3853,7 @@
                 "content": [
                   {
                     "type": "text",
-                    "text": "\\text {a"
+                    "text": "\\text{a"
                   }
                 ]
               },
@@ -3873,7 +3873,7 @@
           }
         ]
       },
-      "written": "$\\text {a$ ![a](u})\n"
+      "written": "$\\text{a$ ![a](u\\})\n"
     },
     {
       "name": "cascade through prose",
@@ -4005,7 +4005,7 @@
                 "content": [
                   {
                     "type": "text",
-                    "text": "\\text {a"
+                    "text": "\\text{a"
                   }
                 ]
               },
@@ -4018,7 +4018,7 @@
                 "content": [
                   {
                     "type": "text",
-                    "text": "\\text {b"
+                    "text": "\\text{b"
                   }
                 ]
               },
@@ -4043,7 +4043,7 @@
           }
         ]
       },
-      "written": "$\\text {a$ $\\text {b$ [www.a.b/}](http://www.a.b/})\n"
+      "written": "$\\text{a$ $\\text{b$ [www.a.b/\\}](http://www.a.b/\\})\n"
     },
     {
       "name": "separate table cells",
@@ -8241,6 +8241,56 @@
         "y"
       ],
       "written": "a $x$$y$ b\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$ [link](u \"t\\}\") after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$ [link](u \"t\\}\") after.\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$ ![i](u\\}) after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$ ![i](u\\}) after.\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$ ![i](u \"t\\}\") after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$ ![i](u \"t\\}\") after.\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$ [link](u&#125;) after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$ [link](u\\}) after.\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$ <https://x/`%7D> after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$ <https://x/`%7D> after.\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$ `\\}` after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$ `\\}` after.\n"
+    }
+  ],
+  "kept_formula_sources": [
+    {
+      "markdown": "Before $\\verb|\\text{a|$ <https://x/`\\}> after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ]
     }
   ]
 }

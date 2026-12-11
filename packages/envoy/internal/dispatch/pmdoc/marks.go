@@ -915,13 +915,6 @@ func openMark(mark Mark) string {
 	}
 }
 
-func closeMark(mark Mark, escapePipes bool) string {
-	if mark.Type == "link" {
-		link := attrsOf[LinkAttrs](mark.Attrs.Core)
-		return "](" + escapeLinkDestination(link.Href.Value(), escapePipes) + titleSuffix(link.Title.Value(), escapePipes) + ")"
-	}
-	return openMark(mark)
-}
 func withoutSameMark(marks []Mark, mark Mark) []Mark {
 	out := make([]Mark, 0, len(marks))
 	for _, other := range marks {

@@ -81,23 +81,25 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 		{"later formula", formula("}"), "$}$"},
 		{"later code span", text("}", code), "`}`"},
 		{"later raw HTML", &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(`<i data-x="}">`)}}}, `<i data-x="}">`},
-		{"later link destination", text("link", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("u}"), Title: Null[string]()}}}), "[link](u})"},
-		{"later image destination", image("u}", "a"), "![a](u})"},
 	} {
 		rows = append(rows, mathBoundaryRow{name: row.name,
 			tree:      doc(para(formula(`\text{a`), text(" "), row.later)),
 			canonical: doc(para(formula(`\text {a`), text(" "), row.later)),
 			written:   "$\\text {a$ " + row.written + "\n"})
 	}
+	// A `}` in a link's or an image's destination is written `\}`, which both readers decode as
+	// `}`, so the formula keeps its source.
+	keep("later link destination", doc(para(formula(`\text{a`), text(" "), text("link", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("u}"), Title: Null[string]()}}}))), "$\\text{a$ [link](u\\})\n")
+	keep("later image destination", doc(para(formula(`\text{a`), text(" "), image("u}", "a"))), "$\\text{a$ ![a](u\\})\n")
 	rows = append(rows, mathBoundaryRow{name: "cascade through prose",
 		tree:      doc(para(formula(`\text{a\text{b`), text("}"), formula("}"))),
 		canonical: doc(para(formula(`\text {a\text {b`), text("}"), formula("}"))),
 		written:   "$\\text {a\\text {b$}$}$\n"})
 	www := text("www.a.b/}", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("http://www.a.b/}"), Title: Null[string]()}}})
-	rows = append(rows, mathBoundaryRow{name: "two incomplete formulas before a www link",
-		tree:      doc(para(formula(`\text{a`), text(" "), formula(`\text{b`), text(" "), www)),
-		canonical: doc(para(formula(`\text {a`), text(" "), formula(`\text {b`), text(" "), www)),
-		written:   "$\\text {a$ $\\text {b$ [www.a.b/}](http://www.a.b/})\n"})
+	// The www link is written as an explicit link, whose text and destination braces are both
+	// written `\}`.
+	keep("two incomplete formulas before a www link", doc(para(formula(`\text{a`), text(" "), formula(`\text{b`), text(" "), www)),
+		"$\\text{a$ $\\text{b$ [www.a.b/\\}](http://www.a.b/\\})\n")
 	for _, row := range []struct{ name, template, written string }{
 		{"separate table cells", "| h | i |\n| --- | --- |\n| $X$ | } |\n", "| h | i |\n| --- | --- |\n| $\\text{a$ | } |\n"},
 		{"same table cell prose", "| h |\n| --- |\n| $X$ } |\n", "| h |\n| --- |\n| $\\text{a$ \\} |\n"},

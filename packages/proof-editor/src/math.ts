@@ -6,7 +6,7 @@ import { $nodeSchema, $prose } from "@milkdown/kit/utils";
 import type { Literal, Root } from "mdast";
 import type { Extension as FromMarkdownExtension } from "mdast-util-from-markdown";
 import { mathFromMarkdown } from "mdast-util-math";
-import type { Handle } from "mdast-util-to-markdown";
+import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
 import { math } from "micromark-extension-math";
 import type {
   Code,
@@ -1454,17 +1454,23 @@ interface BoundaryOpen {
   last: number;
 }
 
+/** A string of a link or an image node that its writer writes through `safe`. */
+type SafePart = "alt" | "url" | "title";
+
 interface BoundaryBrace {
   node: MathWriteNode;
+  /** The string of `node` the brace stands in: a text node's value, or a `SafePart`. */
+  part: "value" | SafePart;
   at: number;
   next: number;
   escaped: boolean;
 }
 
-// Only serializer-owned image nodes enter this map. The default image writer keeps its own
-// escaping; its label's safe() call adds these context-dependent escapes without changing alt
-// (`withMathBoundaries`).
-const escapedImageAltBraces = new WeakMap<object, Set<number>>();
+// Only serializer-owned link and image nodes enter this map: by node, the offsets in its alt, url
+// and title of each `}` written `\}`. The default link and image writers keep their own escaping;
+// their safe() call for that string adds these context-dependent escapes without changing its
+// value (`withEscapedSafeBraces`).
+const escapedSafeBraces = new WeakMap<object, Partial<Record<SafePart, Set<number>>>>();
 
 function hasTextGroupCandidate(node: MathWriteNode): boolean {
   if (node.type === "math_inline") return node.value?.includes("\\text") === true;
@@ -1477,9 +1483,10 @@ function hasTextGroupCandidate(node: MathWriteNode): boolean {
 /**
  * A markdown writer's `root` handler: `root`, after the tree's formula boundaries are written
  * (`writeMathBoundaries`) and each digit that opens a text right after a formula is given its
- * reference (`writeDigitsAfterFormulas`), with an image handler that adds the alt escapes the
- * boundaries need (`escapedImageAltBraces`). A writer's options replace an extension's handler of
- * the same type, and both entry points give their writer a `root` handler (`hardBreakHandlers` in
+ * reference (`writeDigitsAfterFormulas`), with link and image handlers that add the alt, url and
+ * title escapes the boundaries need (`withEscapedSafeBraces`). A writer's options replace an
+ * extension's handler of the same type, and both entry points give their writer a `root` handler
+ * (`hardBreakHandlers` in
  * ./hard-break-before-html.ts), which therefore composes this one around its own.
  */
 export function withMathBoundaries(root: Handle): Handle {
@@ -1519,38 +1526,8 @@ export function withMathBoundaries(root: Handle): Handle {
         footnoteState.indentLines = indentLines;
       }
     };
-    const writeImage = state.handlers.image;
-    state.handlers.image = Object.assign(
-      (...args: Parameters<typeof writeImage>) => {
-        const [image, imageParent, imageState, imageInfo] = args;
-        const offsets = escapedImageAltBraces.get(image);
-        if (offsets === undefined) return writeImage(image, imageParent, imageState, imageInfo);
-        const safe = imageState.safe;
-        imageState.safe = (value, config) => {
-          const written = safe.call(imageState, value, config);
-          if (imageState.stack[imageState.stack.length - 1] !== "label") return written;
-          const parts: string[] = [];
-          let sourceAt = -1;
-          let from = 0;
-          for (let at = 0; at < written.length; at++) {
-            if (written.charAt(at) !== "}") continue;
-            sourceAt = (value ?? "").indexOf("}", sourceAt + 1);
-            if (!offsets.has(sourceAt)) continue;
-            parts.push(written.slice(from, at), "\\");
-            from = at;
-          }
-          if (parts.length === 0) return written;
-          parts.push(written.slice(from));
-          return parts.join("");
-        };
-        try {
-          return writeImage(image, imageParent, imageState, imageInfo);
-        } finally {
-          imageState.safe = safe;
-        }
-      },
-      { peek: () => "!" }
-    );
+    state.handlers.image = withEscapedSafeBraces(state.handlers.image, defaultHandlers.image.peek);
+    state.handlers.link = withEscapedSafeBraces(state.handlers.link, defaultHandlers.link.peek);
     writeMathBoundaries(node as MathWriteNode);
     writeDigitsAfterFormulas(node as MathWriteNode);
     return root(node, parent, state, info);
@@ -1558,10 +1535,69 @@ export function withMathBoundaries(root: Handle): Handle {
 }
 
 /**
+ * Wraps a link or image writer with a `safe` that writes `\}` for each brace of the node's alt,
+ * url or title that the boundary scan keeps (`escapedSafeBraces`). The wrapper preserves the
+ * writer's own `peek`, using `fallbackPeek` only when it has none.
+ * mdast-util-to-markdown 2.1.2's writers call `safe` two constructs above their starting stack:
+ * `label` for an image's alt, `destinationLiteral` or `destinationRaw` for the url, `titleQuote`
+ * or `titleApostrophe` for the title. A link's children are written in its `label` by their own
+ * handlers, and a link or an image among them deeper; those calls are left as they are.
+ */
+function withEscapedSafeBraces(write: Handle & { peek?: Handle }, fallbackPeek: Handle): Handle {
+  return Object.assign(
+    (...args: Parameters<Handle>) => {
+      const [node, parent, state, info] = args;
+      const kept = escapedSafeBraces.get(node);
+      if (kept === undefined) return write(node, parent, state, info);
+      const safe = state.safe;
+      const depth = state.stack.length + 2;
+      state.safe = (value, config) => {
+        const written = safe.call(state, value, config);
+        if (state.stack.length !== depth) return written;
+        const construct = state.stack[depth - 1];
+        let offsets: Set<number> | undefined;
+        if (construct === "label") offsets = kept.alt;
+        else if (construct.startsWith("destination")) offsets = kept.url;
+        else if (construct.startsWith("title")) offsets = kept.title;
+        return offsets === undefined ? written : escapeKeptBraces(written, value ?? "", offsets);
+      };
+      try {
+        return write(node, parent, state, info);
+      } finally {
+        state.safe = safe;
+      }
+    },
+    { peek: write.peek ?? fallbackPeek }
+  );
+}
+
+/**
+ * `written`, which `safe` wrote of `value`, with a backslash before each `}` that stands for a `}`
+ * of `value` at one of `offsets`: `safe` adds and drops no `}`, so the nth of each is the same.
+ */
+function escapeKeptBraces(written: string, value: string, offsets: Set<number>): string {
+  const parts: string[] = [];
+  let sourceAt = -1;
+  let from = 0;
+  for (let at = 0; at < written.length; at++) {
+    if (written.charAt(at) !== "}") continue;
+    sourceAt = value.indexOf("}", sourceAt + 1);
+    if (!offsets.has(sourceAt)) continue;
+    parts.push(written.slice(from, at), "\\");
+    from = at;
+  }
+  if (parts.length === 0) return written;
+  parts.push(written.slice(from));
+  return parts.join("");
+}
+
+/**
  * Writes only the serializer's mdast, never the live document. Each textblock gets one scan,
- * through its marks, and each table cell a separate scan. This is pmdoc's formulaBoundaries:
- * prose braces can be escaped; a brace in another node's bytes instead spaces the earlier
- * incomplete `\text{`. Complete groups use exactly heldTextGroups' brace rule.
+ * through its marks, and each table cell a separate scan. This is pmdoc's formulaBoundaries: a
+ * brace in prose, in an image's alt, or in a link's or an image's url or title can be escaped,
+ * which both readers decode; a brace in another node's bytes (another formula's source, a code
+ * span, raw HTML, an autolink) instead spaces the earlier incomplete `\text{`. Complete groups use
+ * exactly heldTextGroups' brace rule.
  */
 function writeMathBoundaries(root: MathWriteNode): void {
   function walk(node: MathWriteNode, cell: boolean): void {
@@ -1627,7 +1663,7 @@ class MathBoundaryScan {
         this.formula(node);
         return;
       case "text":
-        this.bytes(node.value ?? "", node, next?.type === "html");
+        this.bytes(node.value ?? "", node, "value", next?.type === "html");
         return;
       case "inlineCode":
       case "html":
@@ -1641,8 +1677,8 @@ class MathBoundaryScan {
         if (this.lineBreaks && (this.paragraph || next?.type !== "html")) this.endLine();
         return;
       case "image":
-        this.bytes(node.alt ?? "", node);
-        this.bytes(`](${node.url ?? ""} "${node.title ?? ""}")`);
+        this.bytes(node.alt ?? "", node, "alt");
+        this.resource(node);
         return;
       case "footnoteReference":
         this.bytes(`[^${node.identifier ?? ""}]`);
@@ -1665,7 +1701,7 @@ class MathBoundaryScan {
           return;
         }
         this.children(node);
-        this.bytes(`](${url} "${node.title ?? ""}")`);
+        this.resource(node);
         return;
       }
       default:
@@ -1679,11 +1715,28 @@ class MathBoundaryScan {
   }
 
   /**
-   * Reads the bytes of `value`. `beforeHtml` is whether raw HTML follows it: a line ending that
-   * ends `value` is then written as a space, so that the HTML stays inline
-   * (mdast-util-to-markdown's containerPhrasing), in a paragraph as in a heading.
+   * Reads the url and title written after a link's text or an image's alt, between `](` and `)`,
+   * whose braces the writer escapes as it escapes text's (`withEscapedSafeBraces`): both readers
+   * decode `\}` as `}` in a destination, between angle brackets too, and in each title form. The
+   * bytes the writer writes around them take no code point of them.
    */
-  private bytes(value: string, text?: MathWriteNode, beforeHtml = false): void {
+  private resource(node: MathWriteNode): void {
+    this.bytes(node.url ?? "", node, "url");
+    this.bytes(node.title ?? "", node, "title");
+  }
+
+  /**
+   * Reads the bytes of `value`, which the writer escapes where `node` is given: `part` of `node`.
+   * `beforeHtml` is whether raw HTML follows it: a line ending that ends `value` is then written as
+   * a space, so that the HTML stays inline (mdast-util-to-markdown's containerPhrasing), in a
+   * paragraph as in a heading.
+   */
+  private bytes(
+    value: string,
+    node?: MathWriteNode,
+    part: BoundaryBrace["part"] = "value",
+    beforeHtml = false
+  ): void {
     let start = 0;
     for (;;) {
       let newline = this.lineBreaks ? value.indexOf("\n", start) : -1;
@@ -1692,7 +1745,7 @@ class MathBoundaryScan {
       if (this.reading) {
         textGroupBraces(value.slice(start, end), false, (at, code) => {
           if (code === 123) this.stack.push({ at: -1, held: false, first: -1, last: -1 });
-          else this.close(text, start + at);
+          else this.close(node, part, start + at);
         });
       }
       if (newline < 0) return;
@@ -1725,7 +1778,7 @@ class MathBoundaryScan {
     }
   }
 
-  private close(node?: MathWriteNode, at = 0): void {
+  private close(node?: MathWriteNode, part: BoundaryBrace["part"] = "value", at = 0): void {
     const opener = this.stack[this.stack.length - 1];
     if (opener === undefined) return;
     if (!opener.held) {
@@ -1734,7 +1787,7 @@ class MathBoundaryScan {
     }
     if (node !== undefined) {
       const index = this.braces.length;
-      this.braces.push({ node, at, next: -1, escaped: false });
+      this.braces.push({ node, part, at, next: -1, escaped: false });
       if (opener.first < 0) opener.first = index;
       else this.braces[opener.last].next = index;
       opener.last = index;
@@ -1788,11 +1841,16 @@ class MathBoundaryScan {
     const escapes = new Map<MathWriteNode, number[]>();
     for (const brace of this.braces) {
       if (!brace.escaped) continue;
-      if (brace.node.type === "image") {
-        let offsets = escapedImageAltBraces.get(brace.node);
+      if (brace.part !== "value") {
+        let kept = escapedSafeBraces.get(brace.node);
+        if (kept === undefined) {
+          kept = {};
+          escapedSafeBraces.set(brace.node, kept);
+        }
+        let offsets = kept[brace.part];
         if (offsets === undefined) {
           offsets = new Set();
-          escapedImageAltBraces.set(brace.node, offsets);
+          kept[brace.part] = offsets;
         }
         offsets.add(brace.at);
         continue;

@@ -1073,6 +1073,7 @@ type mathCanonicalSourceFile struct {
 	CellVerbArguments     []mathCellVerbArgumentRow `json:"cell_verb_arguments"`
 	FenceEndings          []mathFenceEndingRow      `json:"fence_endings"`
 	KeptFormulaTexts      []mathKeptFormulaText     `json:"kept_formula_texts"`
+	KeptFormulaSources    []mathFormulaReading      `json:"kept_formula_sources"`
 }
 
 // mathLargeCanonicalRow is a mathLargeCanonicalRows row as the shared file holds it: its source and
@@ -1093,6 +1094,7 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 		TakenDelimiters: mathTakenDelimiterRows(), LineEndings: mathLineEndingRows(),
 		NamedTexts: mathNamedTextRows(), CellVerbArguments: mathCellVerbArgumentRows(),
 		FenceEndings: mathFenceEndingRows(), KeptFormulaTexts: mathKeptFormulaTexts(),
+		KeptFormulaSources: mathKeptFormulaSources(),
 	}
 	file.NulFormulas = sharedWrittenTrees(mathNulFormulaRows())
 	file.TrailingBackslashes = sharedWrittenTrees(mathTrailingBackslashRows())
@@ -1598,7 +1600,13 @@ type mathKeptFormulaText struct {
 // dollar scan, though the destination reads as `u}`: a space written into that `\text{` would
 // change both the formula's bytes and its drawing. In the next two, a formula opens right after
 // the closing dollar of the formula before it, alone and between words: both readers read the two
-// formulas there, as Pandoc does, and both writers write them with nothing between.
+// formulas there, as Pandoc does, and both writers write them with nothing between. Each later
+// text puts the first text's formula before another kind of `}` the dollar scan reads as closing
+// no group: in a link's title and in an image's destination and title, which both writers write
+// `\}` as the text spells it; in a destination spelled `&#125;`, which they write `\}`; and in a
+// code span, which they write as it stands. One more puts it before an autolink whose address
+// holds a backtick and a brace spelled `%7D`, which both writers keep as it stands, between angle
+// brackets. An autolink whose address holds `\}` is a kept source instead (mathKeptFormulaSources).
 func mathKeptFormulaTexts() []mathKeptFormulaText {
 	return []mathKeptFormulaText{
 		{
@@ -1615,6 +1623,38 @@ func mathKeptFormulaTexts() []mathKeptFormulaText {
 			Markdown: "a $x$$y$ b\n",
 			Formulas: []string{"x", "y"},
 			Written:  "a $x$$y$ b\n",
+		},
+		{
+			Markdown: "Before $\\verb|\\text{a|$ [link](u \"t\\}\") after.\n",
+			Formulas: []string{"\\verb|\\text{a|"},
+			Written:  "Before $\\verb|\\text{a|$ [link](u \"t\\}\") after.\n",
+		},
+		{
+			Markdown: "Before $\\verb|\\text{a|$ ![i](u\\}) after.\n",
+			Formulas: []string{"\\verb|\\text{a|"},
+			Written:  "Before $\\verb|\\text{a|$ ![i](u\\}) after.\n",
+		},
+		{
+			Markdown: "Before $\\verb|\\text{a|$ ![i](u \"t\\}\") after.\n",
+			Formulas: []string{"\\verb|\\text{a|"},
+			Written:  "Before $\\verb|\\text{a|$ ![i](u \"t\\}\") after.\n",
+		},
+		// The reference reads as the `}` the first text's escape does, and is written back as that
+		// escape, so this text's writing differs from its markdown.
+		{
+			Markdown: "Before $\\verb|\\text{a|$ [link](u&#125;) after.\n",
+			Formulas: []string{"\\verb|\\text{a|"},
+			Written:  "Before $\\verb|\\text{a|$ [link](u\\}) after.\n",
+		},
+		{
+			Markdown: "Before $\\verb|\\text{a|$ <https://x/`%7D> after.\n",
+			Formulas: []string{"\\verb|\\text{a|"},
+			Written:  "Before $\\verb|\\text{a|$ <https://x/`%7D> after.\n",
+		},
+		{
+			Markdown: "Before $\\verb|\\text{a|$ `\\}` after.\n",
+			Formulas: []string{"\\verb|\\text{a|"},
+			Written:  "Before $\\verb|\\text{a|$ `\\}` after.\n",
 		},
 	}
 }
@@ -1641,6 +1681,44 @@ func TestMathKeptFormulaTextsReadTheirFormulasAndWriteBackExactly(t *testing.T) 
 			if written, err = Render(tree); err != nil || written != row.Written {
 				t.Errorf("save %d of %q writes %q, want %q: %v", save, row.Markdown, written, row.Written, err)
 				break
+			}
+		}
+	}
+}
+
+// mathKeptFormulaSources are whole texts whose formulas keep their bytes through each writer's
+// output and the next read, even where the rest of the text does not read back as itself. In the
+// first, an autolink's address holds `\}` after the formula of the first kept text, a brace the
+// dollar scan reads as closing no group. Both readers read an autolink's address as it is written,
+// and the browser's writer doubles a backslash before punctuation in it, so there the address gains
+// backslashes with each save. These rows hold only the formulas.
+func mathKeptFormulaSources() []mathFormulaReading {
+	return []mathFormulaReading{
+		{"Before $\\verb|\\text{a|$ <https://x/`\\}> after.\n", []string{"\\verb|\\text{a|"}},
+	}
+}
+
+// Go reads each kept source's formulas from its text, and the read of each of two writings of
+// that tree, each from the read before it, gives the same formulas.
+func TestMathKeptFormulaSourcesSurviveEachWriteAndTheNextRead(t *testing.T) {
+	for _, row := range mathKeptFormulaSources() {
+		tree, err := ParseRendered(row.Markdown, true)
+		if err != nil {
+			t.Fatalf("read %q: %v", row.Markdown, err)
+		}
+		if got := formulaSources(tree, "math_inline"); !slices.Equal(got, row.Formulas) {
+			t.Errorf("%q reads the formulas %q, want %q", row.Markdown, got, row.Formulas)
+		}
+		for save := 1; save <= 2; save++ {
+			written, err := Render(tree)
+			if err != nil {
+				t.Fatalf("save %d of %q: %v", save, row.Markdown, err)
+			}
+			if tree, err = ParseRendered(written, true); err != nil {
+				t.Fatalf("read save %d of %q, %q: %v", save, row.Markdown, written, err)
+			}
+			if got := formulaSources(tree, "math_inline"); !slices.Equal(got, row.Formulas) {
+				t.Errorf("save %d of %q writes %q, which reads the formulas %q, want %q", save, row.Markdown, written, got, row.Formulas)
 			}
 		}
 	}

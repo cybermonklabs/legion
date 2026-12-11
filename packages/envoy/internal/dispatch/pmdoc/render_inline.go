@@ -469,23 +469,28 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 // escapesBrace reports whether the text `}` at offset in node is the next of the braces the run
 // writes `\}` (escapedBraces), which the writing reaches in order.
 func (r *renderer) escapesBrace(node *Node, offset int) bool {
-	if len(r.escapedBraces) == 0 || r.escapedBraces[0].node != node || r.escapedBraces[0].offset != offset {
+	if len(r.escapedBraces) == 0 || r.escapedBraces[0] != (textBrace{node: node, offset: offset}) {
 		return false
 	}
 	r.escapedBraces = r.escapedBraces[1:]
 	return true
 }
 
-// imageAltWithBoundaries retains imageAlt's spelling and adds only the protective escapes the
-// line scan requires. Those escapes preserve the alt value, as they preserve prose text.
-func (r *renderer) imageAltWithBoundaries(node *Node, alt string, context inlineContext) string {
-	written := imageAlt(alt, context)
-	if len(r.escapedBraces) == 0 || r.escapedBraces[0].node != node {
+// withEscapedBraces is written, the image node's written alt text or, where resource holds, the
+// resource written after node, with a backslash before each of the run's next braces in it
+// (escapedBraces). It keeps the writer's spelling and adds only the protective escapes the line
+// scan requires, which preserve the value, as they preserve prose text.
+func (r *renderer) withEscapedBraces(node *Node, resource bool, written string) string {
+	next := func() bool {
+		return len(r.escapedBraces) > 0 && r.escapedBraces[0].node == node && r.escapedBraces[0].resource == resource
+	}
+	if !next() {
 		return written
 	}
 	var out strings.Builder
+	out.Grow(len(written) + 1)
 	from := 0
-	for len(r.escapedBraces) > 0 && r.escapedBraces[0].node == node {
+	for next() {
 		at := r.escapedBraces[0].offset
 		out.WriteString(written[from:at])
 		out.WriteByte('\\')
@@ -535,7 +540,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				common = sharedMarks(active, next)
 				marksFrom := r.b.Len()
 				for i := len(active) - 1; i >= common; i-- {
-					r.closeInlineMark(active[i], escapePipes)
+					r.closeInlineMark(active[i], nodes[index-1], escapePipes)
 				}
 				closed := r.b.Len()
 				if fusesRuns(active, next, common) {
@@ -624,7 +629,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			text.spell(first, hasLink, bareURL)
 			r.writeInlineText(n, &position, prefix, text)
 		case "hardbreak":
-			r.closeMarks(active, escapePipes)
+			r.closeMarks(active, nodes[:index], escapePipes)
 			active = nil
 			// A hard break is a backslash or two spaces before the newline. After text that
 			// already ends in a backslash the first form reads as one escaped backslash and a
@@ -657,20 +662,20 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
-			r.closeMarks(active, escapePipes)
+			r.closeMarks(active, nodes[:index], escapePipes)
 			active = nil
 			image := attrsOf[ImageAttrs](n.Attrs.Core)
-			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
-			r.writeSyntax("![" + r.imageAltWithBoundaries(n, alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
+			alt := r.withEscapedBraces(n, false, imageAlt(image.Alt.Value(), context))
+			r.writeSyntax("![" + alt + "](" + r.withEscapedBraces(n, true, imageResource(image, escapePipes)) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
-			r.closeMarks(active, escapePipes)
+			r.closeMarks(active, nodes[:index], escapePipes)
 			active = nil
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
 			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
-			r.closeMarks(active, escapePipes)
+			r.closeMarks(active, nodes[:index], escapePipes)
 			active = nil
 			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]")
@@ -679,7 +684,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.err = fmt.Errorf("%w: cannot render inline %q", ErrSchema, n.Type)
 		}
 	}
-	r.closeMarks(active, escapePipes)
+	r.closeMarks(active, nodes, escapePipes)
 	r.endLine(false)
 	return fused
 }
@@ -785,13 +790,15 @@ func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, cand
 	return refused
 }
 
-func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
+// closeMarks closes marks, which the last of written was written under.
+func (r *renderer) closeMarks(marks []Mark, written []*Node, escapePipes bool) {
 	if len(marks) == 0 {
 		return
 	}
 	from := r.b.Len()
+	last := written[len(written)-1]
 	for i := len(marks) - 1; i >= 0; i-- {
-		r.closeInlineMark(marks[i], escapePipes)
+		r.closeInlineMark(marks[i], last, escapePipes)
 	}
 	r.recordMarkRuns(from, r.b.Len())
 }
@@ -814,17 +821,23 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 	}
 }
 
-func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
-	if mark.Type != "inlineCode" {
-		r.writeSyntax(closeMark(mark, escapePipes))
-		return
+// closeInlineMark writes what closes mark after last, the node written under it: a link's resource
+// (linkResource), with a backslash before each brace in it the line scan keeps from closing a
+// held group (formulaBoundaries), a code span's fence, or the delimiter that opened another mark.
+func (r *renderer) closeInlineMark(mark Mark, last *Node, escapePipes bool) {
+	switch mark.Type {
+	case "link":
+		r.writeSyntax("](" + r.withEscapedBraces(last, true, linkResource(mark, escapePipes)) + ")")
+	case "inlineCode":
+		if r.inlineCodePadded {
+			r.writeSyntax(" ")
+		}
+		r.writeSyntax(r.inlineCodeFence)
+		r.inlineCodeFence = ""
+		r.inlineCodePadded = false
+	default:
+		r.writeSyntax(openMark(mark))
 	}
-	if r.inlineCodePadded {
-		r.writeSyntax(" ")
-	}
-	r.writeSyntax(r.inlineCodeFence)
-	r.inlineCodeFence = ""
-	r.inlineCodePadded = false
 }
 
 func inlineCodeFence(nodes []*Node, index int) (string, bool) {

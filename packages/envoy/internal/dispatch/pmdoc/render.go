@@ -101,8 +101,9 @@ type renderer struct {
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
-	// escapedBraces is each text `}` of the inline run being written that is written `\}`, so no
-	// `\text{` group a formula on its line leaves open closes around the formula's closing dollar
+	// escapedBraces is each `}` of the inline run being written, in its text, an image's alt text
+	// or a link's or an image's resource (textBrace), that is written `\}`, so no `\text{` group a
+	// formula on its line leaves open closes around the formula's closing dollar
 	// (formulaBoundaries), in writing order.
 	escapedBraces []textBrace
 	// explicitWWW is each brace-bearing www link of the inline run being written that is written as
@@ -1058,6 +1059,20 @@ func escapeLinkDestination(href string, escapePipes bool) string {
 
 func escapeImageSource(src string, escapePipes bool) string {
 	return escapeDestination(src, escapePipes, `\&`)
+}
+
+// linkResource is the destination and title the writer writes between a link's `](` and `)`.
+// Where a `}` in them would close a `\text{` group a formula before it on its line leaves open,
+// the inline writer adds a backslash before it (formulaBoundaries), which both readers decode.
+func linkResource(link Mark, escapePipes bool) string {
+	attrs := attrsOf[LinkAttrs](link.Attrs.Core)
+	return escapeLinkDestination(attrs.Href.Value(), escapePipes) + titleSuffix(attrs.Title.Value(), escapePipes)
+}
+
+// imageResource is the source and title the writer writes between an image's `](` and `)`, which
+// take a backslash before a `}` as a link's resource does (linkResource).
+func imageResource(image ImageAttrs, escapePipes bool) string {
+	return escapeImageSource(image.Src.Value(), escapePipes) + titleSuffix(image.Title.Value(), escapePipes)
 }
 
 // escapeDestination writes href as a destination that both readers, which decode a destination's

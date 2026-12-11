@@ -68,6 +68,7 @@ export interface MathCanonicalData {
     written: string;
     browser_written?: string;
   }[];
+  kept_formula_sources: { markdown: string; formulas: string[] }[];
 }
 
 // Go writes these rows from pmdoc's canonical-source and property tests and holds the files to them.

@@ -545,6 +545,28 @@ test("a kept text's formulas read as Go reads them and the text writes back exac
   }
 });
 
+// These shared texts check only formula sources: the browser's autolink writer can change an
+// address without changing the formula before it. Check the initial read and the read of each
+// of two saves, without accepting a particular spelling or link value.
+test("kept formula sources survive each write and the next read", async () => {
+  const engine = await creatingEngine();
+  expect(mathCanonicalData.kept_formula_sources.length).toBeGreaterThan(0);
+  for (const { markdown, formulas } of mathCanonicalData.kept_formula_sources) {
+    let doc = engine.parseMarkdown(markdown);
+    expect([markdown, formulaSources(doc, "math_inline")]).toEqual([markdown, formulas]);
+    for (const save of [1, 2]) {
+      const written = engine.serializeMarkdown(doc);
+      doc = engine.parseMarkdown(written);
+      expect([markdown, save, written, formulaSources(doc, "math_inline")]).toEqual([
+        markdown,
+        save,
+        written,
+        formulas,
+      ]);
+    }
+  }
+});
+
 // The shared boundary rows compare complete trees, including surrounding marks and later nodes.
 // Two writes retain every protective prose escape and every contextual source spelling. Go's
 // spelling, where Go writes the tree, reads here as Go reads it.

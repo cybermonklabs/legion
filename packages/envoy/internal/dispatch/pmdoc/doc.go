@@ -49,11 +49,12 @@
 // paragraphs, list items, quotes and table cells; math-canonical-source.json holds the shared
 // Go and browser reading and writing rows.
 //
-// A held group must not cross a written formula boundary. A prose or image-alt brace that would
-// complete a formula's incomplete \text{ group is written \}; both values and source stay unchanged.
-// A completing brace in another formula, code, raw HTML, or a link or image destination cannot
-// be escaped there, so only the earlier incomplete opener becomes \text {, with one space.
-// Read and the position walk use that contextual source; Update preserves the live typed source.
+// A held group must not cross a written formula boundary. A brace that would complete a formula's
+// incomplete \text{ group is written \} in prose, an image's alt text, or a link's or an image's
+// destination or title; both values and source stay unchanged. A completing brace in another
+// formula, code, raw HTML, or text written as its own link cannot be escaped there, so only the
+// earlier incomplete opener becomes \text {, with one space. Read and the position walk use that
+// contextual source; Update preserves the live typed source.
 // Real line endings and paragraphs end this context; a soft break written as a space does not.
 // Each table cell has its own context. The shared full-tree boundary rows in
 // math-canonical-source.json hold both writers to two stable writes and reads.
