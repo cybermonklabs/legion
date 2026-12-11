@@ -3,10 +3,10 @@ import { existsSync } from "node:fs"
 import { cp, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import ts from "typescript"
 import { assertPinnedBun, BUNDLE_ENTRYPOINTS, buildBundles } from "../scripts/build"
-import { bunModuleDirectory } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -89,7 +89,9 @@ async function findExternalDependencySpecifiers(source: string): Promise<string[
 }
 
 test("the fresh bundle starts without node_modules and, with no envoy.json, says Envoy is off and exits 0 once stdin ends", async () => {
-  const scratch = await bunModuleDirectory("claude-envoy-dist-", { outsideRepository: true })
+  const scratch = await mkdtemp(
+    join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-dist-"),
+  )
   try {
     await cp(distDirectory, join(scratch, "dist"), { recursive: true })
     // `--no-install`: with no node_modules to resolve from, Bun's auto-install would otherwise
@@ -119,7 +121,7 @@ test("the fresh bundle starts without node_modules and, with no envoy.json, says
 })
 
 test("with Envoy off the bundle still writes the session title the dispatch command stamps", async () => {
-  const scratch = await bunModuleDirectory("claude-envoy-dist-")
+  const scratch = await mkdtemp(join(bunModuleRoot(), "claude-envoy-dist-"))
   try {
     await cp(distDirectory, join(scratch, "dist"), { recursive: true })
     const run = Bun.spawn(["bun", join(scratch, "dist", "envoy-channel.js")], {
@@ -149,7 +151,7 @@ test("with Envoy off the bundle still writes the session title the dispatch comm
 })
 
 test("the bundle stamps nothing with Dispatch off, or under the QA override ENVOY_SESSION_ID", async () => {
-  const scratch = await bunModuleDirectory("claude-envoy-dist-")
+  const scratch = await mkdtemp(join(bunModuleRoot(), "claude-envoy-dist-"))
   try {
     await cp(distDirectory, join(scratch, "dist"), { recursive: true })
     const start = (env: Record<string, string>) =>
@@ -184,7 +186,7 @@ test("the bundle stamps nothing with Dispatch off, or under the QA override ENVO
 })
 
 test("with Envoy off and no session id the bundle still serves the Envoy-off server and exits 0", async () => {
-  const scratch = await bunModuleDirectory("claude-envoy-dist-")
+  const scratch = await mkdtemp(join(bunModuleRoot(), "claude-envoy-dist-"))
   try {
     await cp(distDirectory, join(scratch, "dist"), { recursive: true })
     const run = Bun.spawn(["bun", join(scratch, "dist", "envoy-channel.js")], {
@@ -311,7 +313,9 @@ test("the fresh bundles contain only runtime builtin module specifiers", async (
 // tree with no node_modules, so bin/dispatch has to run the built bundle as it stands.
 test("bin/dispatch is executable and runs a fresh dist/dispatch.js without node_modules", async () => {
   expect(BUNDLE_ENTRYPOINTS).toHaveProperty("dispatch", "../envoy-client/bin/dispatch.ts")
-  const scratch = await bunModuleDirectory("claude-envoy-bin-", { outsideRepository: true })
+  const scratch = await mkdtemp(
+    join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-bin-"),
+  )
   try {
     await cp(join(packageRoot, "bin"), join(scratch, "bin"), { recursive: true })
     await cp(distDirectory, join(scratch, "dist"), { recursive: true })

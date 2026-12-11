@@ -13,10 +13,11 @@ import {
   type SessionAnswersCache,
   sessionAnswersFailureLine,
 } from "@legion/envoy-client/session-answers"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import type { Subprocess } from "bun"
 import { buildBundles } from "../scripts/build"
-import { bunModuleDirectory, shellQuote } from "./channel-session-harness"
+import { shellQuote } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // The answers hook as Claude Code runs it: the bundle `hooks.json` names
@@ -32,7 +33,7 @@ let bundleDirectory = ""
 let timingDirectory = ""
 
 beforeAll(async () => {
-  bundleDirectory = await bunModuleDirectory("claude-envoy-answers-bundle-")
+  bundleDirectory = await mkdtemp(join(bunModuleRoot(), "claude-envoy-answers-bundle-"))
   timingDirectory = await mkdtemp(join(tmpdir(), "claude-envoy-answers-timing-"))
   await buildBundles(bundleDirectory)
   bundle = join(bundleDirectory, "session-hook.js")
@@ -438,12 +439,12 @@ async function leftBehindStarted(file: string): Promise<StartedProcess> {
  *  gone), with no bound of its own: when the case times out, bun ends the hook. The hook then
  *  finds that outcome at its first look, and starts a refresher of its own, so where a
  *  refresher's race with the hook's deadline would decide the case, this decides it. Bun loads it
- *  as a module, so it is written where Bun can load one from (`bunModuleDirectory`). */
+ *  as a module, so it is written where Bun can load one from (`bunModuleRoot`). */
 async function preloadAfterRefresher(state: string, signal: string): Promise<string> {
   const directory = join(state, "sessions", SESSION)
   const outcome = JSON.stringify(join(directory, "answers-refresh.json"))
   const lock = JSON.stringify(join(directory, "answers-refresh.lock"))
-  const preloadDirectory = await bunModuleDirectory("claude-envoy-answers-preload-")
+  const preloadDirectory = await mkdtemp(join(bunModuleRoot(), "claude-envoy-answers-preload-"))
   cleanup.push(() => rm(preloadDirectory, { recursive: true, force: true }))
   const preload = join(preloadDirectory, "after-refresher.ts")
   await writeFile(
@@ -1450,7 +1451,7 @@ test("a hook whose start-up took past 800 ms still gives Dispatch its least wait
   const items = [answer("ask-slow", "SLOW-START-ANSWER: written before this resume.", 1)]
   dispatch.route = { kind: "list", items }
   const { home, state } = await scratch()
-  const preloadDirectory = await bunModuleDirectory("claude-envoy-answers-slow-start-")
+  const preloadDirectory = await mkdtemp(join(bunModuleRoot(), "claude-envoy-answers-slow-start-"))
   cleanup.push(() => rm(preloadDirectory, { recursive: true, force: true }))
   const preload = join(preloadDirectory, "slow-start.ts")
   await writeFile(preload, "while (performance.now() < 820) {}\n")

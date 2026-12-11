@@ -26,6 +26,9 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   The fixture's own module body registers no hook, and cannot:
   Bun evaluates an imported module once per process, so a hook there would take the scope of whichever test file imported the fixture first, and every other file's directories would outlive their tests.
 
+- Put temporary bundles, preloads and child scripts under `bunModuleRoot()` (`@legion/test-fixtures/bun-module-root`), passed as the temporary-directory fixture's `root` or to an `mkdtemp` whose cleanup the caller already owns.
+  It selects a writable ancestor of the real `tmpdir()` whose path holds neither `?` nor `\`, then `/tmp`, and `{ outsideRepository: true }` keeps standalone bundles and plugin build output outside the repository.
+
 - `temporaryTmpdir(prefix)` (`@legion/test-fixtures/temporary-tmpdir`) is the same shape for a whole file's `TMPDIR`:
   it reserves one root, and makes it and points `TMPDIR` at it in a `beforeAll` whose `afterAll` puts the name back and removes the root.
   Anything staged under that root is staged in a hook too, since the name holds the caller's value until that `beforeAll` has run.

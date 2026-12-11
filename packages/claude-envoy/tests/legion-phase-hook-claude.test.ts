@@ -4,11 +4,12 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { phaseStallFile } from "../src/legion-phase-hook"
-import { bunModuleDirectory, shellQuote } from "./channel-session-harness"
+import { shellQuote } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 
 /** One scripted reply's blocks: the shape `Block` has in `@legion/pi-shared/test/omp-harness`. */
@@ -191,7 +192,7 @@ let pluginBuild: Promise<string> | undefined
  * this tree, whose `legion/` is the generated plugin tree and whose `dist/` holds the built MCP
  * server. A pull request's tree carries main's last build of these, never its own, and a
  * hand-written copy of either would prove nothing. Bun runs its dist/, and `--out` refuses a
- * directory inside the repository, where `bunModuleDirectory` may make one: the build is made in
+ * directory inside the repository, where `bunModuleRoot` may name one: the build is made in
  * the temporary directory and copied to where Bun can load a module from. */
 function builtPlugin(): Promise<string> {
   pluginBuild ??= (async () => {
@@ -205,7 +206,7 @@ function builtPlugin(): Promise<string> {
     })
     const [exitCode, stderr] = await Promise.all([build.exited, new Response(build.stderr).text()])
     if (exitCode !== 0) throw new Error(`scripts/build.ts --out exited ${exitCode}: ${stderr}`)
-    pluginCopy = await bunModuleDirectory("claude-envoy-phase-hook-plugin-")
+    pluginCopy = await mkdtemp(join(bunModuleRoot(), "claude-envoy-phase-hook-plugin-"))
     const plugin = join(pluginCopy, "plugin")
     await cp(out, plugin, { recursive: true })
     return plugin
