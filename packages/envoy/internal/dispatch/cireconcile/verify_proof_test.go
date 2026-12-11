@@ -30,6 +30,9 @@ type proofWriter struct {
 	deleteRequest func(context.Context, contracts.CIHead, uint64) error
 	afterCarriage func(cistore.Carriage)
 	afterClear    func(bool)
+	// startReadEnded reports whether the process's start read (readStart) has ended, which it
+	// does with its summary line before the pass takes up any head.
+	startReadEnded func() bool
 }
 
 func (w *proofWriter) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
@@ -55,12 +58,16 @@ func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, 
 	return w.Writer.DoneVerifying(ctx, head, revision)
 }
 
-func (w *proofWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
-	carriage, err := w.Writer.CarriesHead(owner, repo, number, sha)
-	if err == nil && w.afterCarriage != nil {
-		w.afterCarriage(carriage)
+// ReadHead interposes at a take-up's read of a head's record (carriesHead), whose stop and stream
+// the take-up's clear is guarded on, and answers the record that real read answered. A process's
+// first pass reads each head's record for its start order (readStart) before it takes any up, and
+// no take-up keeps that read, so afterCarriage waits for the start read to end.
+func (w *proofWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error) {
+	record, err := w.Writer.ReadHead(owner, repo, number, sha)
+	if err == nil && w.afterCarriage != nil && w.startReadEnded() {
+		w.afterCarriage(record.Carriage)
 	}
-	return carriage, err
+	return record, err
 }
 
 func (w *proofWriter) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {
@@ -77,7 +84,7 @@ func (h *harness) interposeProofWriter() *proofWriter {
 	if err != nil {
 		h.t.Fatalf("bind the real proof writer: %v", err)
 	}
-	interposed := &proofWriter{Writer: writer}
+	interposed := &proofWriter{Writer: writer, startReadEnded: func() bool { return h.logged(startSummaryLine) }}
 	h.reconciler.Open = func() (Writer, error) { return interposed, nil }
 	return interposed
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"log/slog"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/id"
 )
 
 // The coverage view's bounds (R11 of the hand-over): a replica under DISPATCH_CI_LOOPS=intake
@@ -50,11 +50,12 @@ type coverageAsk struct {
 // answer.
 //
 // Each ask is a core NATS publish on askSubject, which no stream captures, whose reply subject is
-// replyPrefix.<nonce>, a nonce of 128 random bits for each ask. The view subscribes replyPrefix.>
-// once and collects every answer each ask's window brings, never nats.go's single-response
-// request: two processes that each think they hold the reconcile lease both answer, and an answer
-// that names a repository covered counts whatever the other says. An answer on a nonce the view
-// did not send, or to an ask older than coverageLasts, counts nothing.
+// replyPrefix.<nonce>, a nonce of at least 128 random bits for each ask (crypto/rand.Text, one
+// subject token). The view subscribes replyPrefix.> once and collects every answer each ask's
+// window brings, never nats.go's single-response request: two processes that each think they hold
+// the reconcile lease both answer, and an answer that names a repository covered counts whatever
+// the other says. An answer on a nonce the view did not send, or to an ask older than
+// coverageLasts, counts nothing.
 //
 // A repository is covered while the newest ask whose answers name it covered is younger than
 // coverageLasts, unless the answers to a later ask name it ended and none of that ask's answers
@@ -141,7 +142,7 @@ func (v *coverageView) Ask() {
 		v.logger.Warn("dispatch: the coverage view could not subscribe its reply subjects; it takes no repository as covered until it can", "subject", v.replyPrefix+".>", "error", err)
 		return
 	}
-	nonce := id.New()
+	nonce := rand.Text()
 	v.mu.Lock()
 	now := v.clock.Now()
 	for key, ask := range v.asks {

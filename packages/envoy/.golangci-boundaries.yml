@@ -2413,6 +2413,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
             - pkg: github.com/sjawhar/envoy/ciphertest$
             - pkg: github.com/sjawhar/envoy/clitest$
+            - pkg: github.com/sjawhar/envoy/cmd/intake-hooks/internal/hookstest$
             - pkg: github.com/sjawhar/envoy/internal/alonetest$
             - pkg: github.com/sjawhar/envoy/internal/bus/bustest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest$
@@ -2438,6 +2439,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/githubtest$
             - pkg: github.com/sjawhar/envoy/internal/goroutinetest$
             - pkg: github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest$
+            - pkg: github.com/sjawhar/envoy/internal/intake/importtest$
+            - pkg: github.com/sjawhar/envoy/internal/intake/intaketest$
+            - pkg: github.com/sjawhar/envoy/internal/intake/proctest$
             - pkg: github.com/sjawhar/envoy/internal/kvchunk/kvchunktest$
             - pkg: github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest$
             - pkg: github.com/sjawhar/envoy/internal/logtest$
@@ -2501,9 +2505,9 @@ linters:
       - path: ^cmd/dispatch/redeliver\.go$ # bus: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
-      - path: ^cmd/dispatch/redeliver\.go$ # bus.Client's JS() and Conn: dispatch://INFRA-7179
+      - path: ^cmd/dispatch/redeliver\.go$ # bus.Client's JS() and Connection(): dispatch://INFRA-7179
         linters: [forbidigo]
-        text: ^use of `[^`]*\.(JS|Conn)`
+        text: ^use of `[^`]*\.(JS|Connection)`
       - path: ^internal/dispatch/cireconcile/cireconcile\.go$ # cistore: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'

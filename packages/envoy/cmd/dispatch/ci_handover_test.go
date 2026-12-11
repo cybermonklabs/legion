@@ -549,6 +549,7 @@ func coverageGrants(t *testing.T) map[string]natsgrant.Permissions {
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
+		"Topology()":          natsgrant.Topology(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
 		"IntakeProcessor()":   natsgrant.IntakeProcessor(),
