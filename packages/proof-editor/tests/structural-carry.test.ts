@@ -3156,12 +3156,24 @@ describe("an element above the alignment's size bound: the band, or the fallback
     );
   });
 
+  /** The page of a mixed transaction once Alice's frame merged, its two items and its watch. */
+  interface MixedTransaction {
+    readonly page: Writer;
+    readonly u: string;
+    readonly v: string;
+    readonly watch: Watch;
+  }
+
   /**
    * The page types x into a small item U, then y into an item V of `text`, at `offset` (its end
    * by default); Alice saw both, deletes x, rewrites V as `edit` says, and Tabs V, then U, all
    * in one merged frame.
    */
-  function mixedTransaction(text: string, offset: number | undefined, edit: (v: string) => Change) {
+  function mixedTransaction(
+    text: string,
+    offset: number | undefined,
+    edit: (v: string) => Change
+  ): MixedTransaction {
     const list = seed(`- A\n- ${text}\n- C\n- small\n`);
     const v = textblockId(list.doc, text);
     const u = textblockId(list.doc, "small");
@@ -3213,12 +3225,17 @@ describe("an element above the alignment's size bound: the band, or the fallback
     expect(resultText(page, watch, v)).toBe(`y${"a".repeat(999)}`);
   });
 
-  test("the same, and the writer typed 1,000 b's at V's end: V takes the fallback, nothing shows the writer held x or y, so x comes back in U and y reads twice in V", () => {
-    const { page, u, v, watch } = mixedTransaction(
-      `P${"a".repeat(999)}Q`,
-      1,
-      dropsTheEnds("b".repeat(1_000))
-    );
+  test("the same, and the writer typed 1,000 b's at V's end: U aligns by its whole table and V alone takes the fallback, nothing shows the writer held x or y, so x comes back in U and y reads twice in V", () => {
+    let mixed: MixedTransaction | undefined;
+    const calls = alignmentsOf(() => {
+      mixed = mixedTransaction(`P${"a".repeat(999)}Q`, 1, dropsTheEnds("b".repeat(1_000)));
+    });
+    if (mixed === undefined) throw new Error("the mixed transaction did not run");
+    const { page, u, v, watch } = mixed;
+    // U, "smallx" against Alice's "small", by its whole table; V only through the band, which
+    // reaches the cell limit, so the fallback is V's alone.
+    expect(calls.whole).toEqual([[6, 5]]);
+    expect(calls.band).toEqual([[1_002, 2_000]]);
     expect(watch.fallbacks).toEqual([[1_002, 2_000]]);
     expect(resultText(page, watch, u)).toBe("smallx");
     expect(resultText(page, watch, v)).toBe(`yy${"a".repeat(999)}${"b".repeat(1_000)}`);
