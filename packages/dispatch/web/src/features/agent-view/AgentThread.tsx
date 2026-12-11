@@ -775,11 +775,11 @@ type ComposerBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Input>
   inputRef: RefObject<HTMLTextAreaElement | null>;
 };
 
-/** The composer's message box. Its autosize measures the draft's height when the box renders or
- *  its text changes, not when only its width does, and the keyboard-up layout widens it with a
- *  DOM write that renders nothing (`use-keyboard-overlay.ts`): a draft that wrapped in the
- *  narrower box would keep the taller height and take the thread's room. A width change renders
- *  this box again, and only it, which measures it. */
+/** The composer's message box. Its autosize measures the draft's height when the box renders, its
+ *  text changes or the window resizes, but not when a DOM write alone changes its width. The
+ *  keyboard-up layout widens it that way (`use-keyboard-overlay.ts`), so a draft that wrapped in
+ *  the narrower box would keep the taller height and take the thread's room. A width change
+ *  renders this box again, and only it, which measures it. */
 function ComposerBox({ inputRef, ...props }: ComposerBoxProps): ReactNode {
   const [, setWidth] = useState(0);
   useEffect(() => {
