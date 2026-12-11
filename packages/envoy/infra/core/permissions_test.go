@@ -653,7 +653,6 @@ func TestTheTaskBucketMatcherAdmitsWhatNATSAdmits(t *testing.T) {
 	}
 }
 
-// The listener's own sets hold no subject of the task bucket.
 func TestListenerPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	for name, p := range map[string]core.Permissions{
@@ -687,7 +686,6 @@ func TestSessionPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	requireNoTaskBucketGrant(t, core.SessionPermissions())
 }
 
-// An edge listener's user holds no subject of the task bucket, as the listener's grant holds none.
 func TestEdgePermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {

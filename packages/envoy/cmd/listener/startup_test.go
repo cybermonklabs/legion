@@ -830,9 +830,6 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	listener.WaitForOutput(t, "the known-session bucket is open")
 }
 
-// The listener runs on the grant a hub renders for its user, which holds no Legion task bucket reads.
-// It starts healthy, accepts a session's registration for consumer delivery and relays its message.
-// The server refuses no subject.
 func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	t.Parallel()
 	const machineID, sessionID = "no-task-reads", "ses_no_task_reads"

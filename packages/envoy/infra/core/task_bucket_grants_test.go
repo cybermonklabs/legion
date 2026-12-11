@@ -30,9 +30,6 @@ var taskBucketConfig = jetstream.KeyValueConfig{
 	Bucket: legiontasks.Bucket, History: 1, Storage: jetstream.FileStorage, Replicas: 1,
 }
 
-// On one server enforcing the rendered users, the test writer creates, updates and reads the task
-// bucket's stream. It writes, reads, watches and deletes a claim's value through natsgrant.KVWrite.
-// The listener and session cannot open the existing bucket or publish any of its call subjects.
 // Each refusal is the server's permissions violation naming the subject, not a timeout alone.
 //
 // The writer is a test-only user. DaemonPermissions names no task-bucket subject.
@@ -61,9 +58,6 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	writerJS, err := jetstream.New(writer)
 	require.NoError(t, err)
 
-	// The writer creates the bucket (the account's info, then the stream's create), and updates
-	// its stream with the configuration it holds, as nats.go does when another writer created it
-	// first.
 	kv, err := writerJS.CreateKeyValue(taskContext(t), taskBucketConfig)
 	require.NoError(t, err, "the writer's grant could not create the task bucket")
 	_, err = writerJS.UpdateKeyValue(taskContext(t), taskBucketConfig)
@@ -86,7 +80,6 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, value, second)
 
-	// The listener cannot open the existing bucket or publish any task-bucket call subject.
 	refused := func(call func(ctx context.Context) error) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -105,8 +98,6 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, kv.Delete(taskContext(t), taskKey), "the writer's grant could not delete a claim's value")
 	requireTaskUpdate(t, writerWatch, jetstream.KeyValueDelete, nil, 0)
 
-	// The session is refused the bucket's open, every subject a call on the bucket publishes, and
-	// the subscribe a watch's delivery needs.
 	session, _, sessionErrs := connectGranted(t, uri, sessionSeed, time.Second)
 	sessionJS, err := jetstream.New(session)
 	require.NoError(t, err)

@@ -26,9 +26,7 @@ var taskBucketCalls = []string{
 	"$JS.FC.KV_legion_tasks.>",
 }
 
-// The listener family, host, Dispatch and session grants hold no subject of the task bucket.
 // Topology keeps its declared store's provisioning calls and is not a serving grant.
-// The daemon's grant is checked separately.
 func TestListenerGrantsHoldNoTaskBucketSubjects(t *testing.T) {
 	const id = "example-host-a"
 	session, err := natsgrant.Session("ses_a")
