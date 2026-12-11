@@ -107,6 +107,16 @@ function plainNodes(text: string): DocumentJSON[] {
     ]);
 }
 
+/** A text node of `text` with no mark. */
+const plain = (text: string): DocumentJSON => ({ type: "text", text });
+
+/** A text node of `text` under strong or emphasis held with `marker`. */
+const marked = (text: string, type: "strong" | "emphasis", marker: string): DocumentJSON => ({
+  type: "text",
+  text,
+  marks: [{ type, attrs: { marker } }],
+});
+
 /** Each code point of `text` as its hexadecimal numeric character reference, and each line feed,
  *  a hard break, as a backslash before a line feed. */
 function references(text: string): string {
@@ -118,20 +128,20 @@ function references(text: string): string {
 }
 
 /** The inventory: every mark, character, edge and context, in that order. */
-function prescribed(): Fixture[] {
+function inventory(): Fixture[] {
   const out: Fixture[] = [];
   for (const mark of Object.keys(MARKS) as MarkName[]) {
     const { mark: schemaMark, leftWord, delimiter } = MARKS[mark];
     for (const point of CHARACTERS) {
       const space = String.fromCodePoint(point);
-      const character = `U+${point.toString(16).toUpperCase().padStart(4, "0")}`;
+      const character = codePointName(point);
       for (const edge of Object.keys(MARKED) as Edge[]) {
         for (const context of Object.keys(CONTEXTS) as Context[]) {
-          const marked = MARKED[edge](space, leftWord);
+          const words = MARKED[edge](space, leftWord);
           const [before, after] = CONTEXTS[context];
           const content: DocumentJSON[] = [
             ...plainNodes(before),
-            { type: "text", text: marked, marks: [schemaMark] },
+            { type: "text", text: words, marks: [schemaMark] },
             ...plainNodes(after),
           ];
           const start = [...before].length;
@@ -142,10 +152,10 @@ function prescribed(): Fixture[] {
             edge,
             context,
             input: { type: "doc", content: [{ type: "paragraph", content }] },
-            text: before + marked + after,
-            range: [start, start + [...marked].length],
+            text: before + words + after,
+            range: [start, start + [...words].length],
             seed:
-              references(before) + delimiter + references(marked) + delimiter + references(after),
+              references(before) + delimiter + references(words) + delimiter + references(after),
           });
         }
       }
@@ -190,9 +200,7 @@ beforeAll(async () => {
 });
 
 test("headless Unicode boundary fixtures retain text and marks", () => {
-  expect(fixtures, "the inventory of every mark, character, edge and context").toEqual(
-    prescribed()
-  );
+  expect(fixtures, "the inventory of every mark, character, edge and context").toEqual(inventory());
 
   // Each seed first reads as its fixture, so a writer is held only to a paragraph the engine can
   // read back at all.
@@ -237,12 +245,6 @@ function holdsReplacedReference(markdown: string): boolean {
 }
 
 test("characters that decode as U+FFFD are written raw", () => {
-  const plain = (text: string): DocumentJSON => ({ type: "text", text });
-  const strong = (text: string): DocumentJSON => ({
-    type: "text",
-    text,
-    marks: [MARKS.strong.mark],
-  });
   // Plain `Alpha`, the mark over the character and `text` (leading) or over the mark's word and
   // the character (trailing), and plain `Omega`, built as the document: no Markdown spelling of
   // such a run reads as this tree in both readers.
@@ -250,18 +252,18 @@ test("characters that decode as U+FFFD are written raw", () => {
     REPLACED.flatMap((point) =>
       (["leading", "trailing"] as const).map((edge) => {
         const char = String.fromCodePoint(point);
-        const marked = MARKED[edge](char, MARKS[mark].leftWord);
+        const words = MARKED[edge](char, MARKS[mark].leftWord);
         return {
           name: `${mark} ${codePointName(point)} ${edge}`,
           char,
           content: [
             plain("Alpha"),
-            { type: "text", text: marked, marks: [MARKS[mark].mark] },
+            { type: "text", text: words, marks: [MARKS[mark].mark] },
             plain("Omega"),
           ],
           declared: {
-            text: `Alpha${marked}Omega`,
-            marks: [[MARKS[mark].mark.type, 5, 5 + [...marked].length]],
+            text: `Alpha${words}Omega`,
+            marks: [[MARKS[mark].mark.type, 5, 5 + [...words].length]],
           } satisfies Reading,
         };
       })
@@ -278,13 +280,13 @@ test("characters that decode as U+FFFD are written raw", () => {
         {
           name: `${codePointName(point)} before strong`,
           char,
-          content: [plain(`x${char}`), strong("!Zed"), plain(" y")],
+          content: [plain(`x${char}`), marked("!Zed", "strong", "*"), plain(" y")],
           declared: { text: `x${char}!Zed y`, marks: [["strong", 2, 6]] } satisfies Reading,
         },
         {
           name: `${codePointName(point)} after strong`,
           char,
-          content: [plain("y "), strong("Zed!"), plain(`${char}x`)],
+          content: [plain("y "), marked("Zed!", "strong", "*"), plain(`${char}x`)],
           declared: { text: `y Zed!${char}x`, marks: [["strong", 2, 6]] } satisfies Reading,
         },
       ];
@@ -292,19 +294,19 @@ test("characters that decode as U+FFFD are written raw", () => {
     {
       name: "U+1FFFE before strong",
       char: "\u{1FFFE}",
-      content: [plain("a\u{1FFFE}"), strong("!x"), plain("b")],
+      content: [plain("a\u{1FFFE}"), marked("!x", "strong", "*"), plain("b")],
       declared: { text: "a\u{1FFFE}!xb", marks: [["strong", 2, 4]] } satisfies Reading,
     },
     {
       name: "U+1FFFE after strong",
       char: "\u{1FFFE}",
-      content: [plain("a"), strong("x!"), plain("\u{1FFFE}b")],
+      content: [plain("a"), marked("x!", "strong", "*"), plain("\u{1FFFE}b")],
       declared: { text: "ax!\u{1FFFE}b", marks: [["strong", 1, 3]] } satisfies Reading,
     },
     {
       name: "U+10FFFF before strong U+00A0 leading",
       char: "\u{10FFFF}",
-      content: [plain("Alpha\u{10FFFF}"), strong("\u00A0text"), plain("Omega")],
+      content: [plain("Alpha\u{10FFFF}"), marked("\u00A0text", "strong", "*"), plain("Omega")],
       declared: {
         text: "Alpha\u{10FFFF}\u00A0textOmega",
         marks: [["strong", 6, 11]],
@@ -359,12 +361,6 @@ test("touching underscore marks keep both marks", () => {
   // marker it holds, and with `*` where a run of `_` could not open or close where it stands,
   // save beside a mark of its own kind whose marker is `*`.
   type Kind = "strong" | "emphasis";
-  const marked = (text: string, type: Kind, marker: string): DocumentJSON => ({
-    type: "text",
-    text,
-    marks: [{ type, attrs: { marker } }],
-  });
-  const plain = (text: string): DocumentJSON => ({ type: "text", text });
   const touching: [Kind, string, Kind, string][] = [
     ["strong", "_", "emphasis", "_"],
     ["emphasis", "_", "strong", "_"],

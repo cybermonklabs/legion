@@ -64,7 +64,7 @@
 // the browser row of each markdown parity family whose shapes the corpus holds
 // (seven of the eight) read the same file through
 // packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts, and none of the three
-// keeps a copy of a shape but for four, each of which the table cannot hold:
+// keeps a copy of a shape but for five, each of which the table cannot hold:
 //
 //   - writer_spelling_test.go spells its rows itself - corpus blocks among
 //     them, and the bodies two deleted browser rows wrote - because what
@@ -95,6 +95,15 @@
 //     puts under a mark from whitespace written as it is - and its seed is that
 //     tree's spelling as references: the tree comes first and the seed from it,
 //     where a corpus file's tree is the engine's parse of its markdown.
+//   - the paragraphs of `characters that decode as U+FFFD are written raw` and
+//     TestRenderWritesNoReplacementReference - a control character or a
+//     noncharacter inside or right beside a strong, emphasis or strikethrough
+//     run - which TestRenderWritesNoReplacementReference,
+//     packages/proof-editor/tests/inline-unicode-boundaries.test.ts and the
+//     browser row of the same name in
+//     packages/dispatch/e2e/inline-writer-boundaries.e2e.ts each build as a
+//     tree, because no Markdown spelling of such a run reads as its tree in both
+//     readers.
 //
 // testdata/fixtures.json and testdata/splices.json are generated, not
 // hand-written. To add a document fixture, drop a markdown file in

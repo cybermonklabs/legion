@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -1009,7 +1007,11 @@ func TestRenderAstralSymbolRunEdges(t *testing.T) {
 			}
 		}
 	}
-	seeds := strings.Split(strings.TrimSuffix(fixtureNamed(t, "astral-symbol-run-edges").Markdown, "\n"), "\n\n")
+	corpus, err := os.ReadFile("testdata/corpus/astral-symbol-run-edges.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeds := strings.Split(strings.TrimSuffix(string(corpus), "\n"), "\n\n")
 	if len(seeds) != len(trees) {
 		t.Fatalf("the corpus entry astral-symbol-run-edges holds %d paragraphs, want one for each of the %d rows", len(seeds), len(trees))
 	}
@@ -1126,14 +1128,14 @@ func TestRenderWritesNoReplacementReference(t *testing.T) {
 	for _, character := range []rune{0x0B, 0x85} {
 		for _, mark := range marks {
 			rows = append(rows,
-				row{fmt.Sprintf("U+%04X leading inside %s", character, mark.name), character, "Alpha", string(character) + "text", "Omega", mark.mark},
-				row{fmt.Sprintf("U+%04X trailing inside %s", character, mark.name), character, "Alpha", mark.word + string(character), "Omega", mark.mark})
+				row{fmt.Sprintf("%s %U leading", mark.name, character), character, "Alpha", string(character) + "text", "Omega", mark.mark},
+				row{fmt.Sprintf("%s %U trailing", mark.name, character), character, "Alpha", mark.word + string(character), "Omega", mark.mark})
 		}
 	}
 	for _, character := range []rune{0x0B, 0x85} {
 		rows = append(rows,
-			row{fmt.Sprintf("U+%04X before strong", character), character, "x" + string(character), "!Zed", " y", strong},
-			row{fmt.Sprintf("U+%04X after strong", character), character, "y ", "Zed!", string(character) + "x", strong})
+			row{fmt.Sprintf("%U before strong", character), character, "x" + string(character), "!Zed", " y", strong},
+			row{fmt.Sprintf("%U after strong", character), character, "y ", "Zed!", string(character) + "x", strong})
 	}
 	rows = append(rows,
 		row{"U+1FFFE before strong", 0x1FFFE, "a\U0001FFFE", "!x", "b", strong},
@@ -1169,26 +1171,17 @@ func TestRenderWritesNoReplacementReference(t *testing.T) {
 	}
 }
 
-// numericReference is a numeric character reference, decimal or hexadecimal, with any number of
-// leading zeros.
-var numericReference = regexp.MustCompile(`&#(?:[0-9]+|[xX][0-9a-fA-F]+);`)
-
-// replacementReferences is each numeric character reference in markdown whose code point both
-// readers decode as U+FFFD (numericReferenceCharacter).
+// replacementReferences is each numeric character reference in markdown that both readers decode
+// as U+FFFD (characterReferenceAt).
 func replacementReferences(markdown string) []string {
 	var found []string
-	for _, reference := range numericReference.FindAllString(markdown, -1) {
-		digits, base := reference[2:len(reference)-1], 10
-		if digits[0] == 'x' || digits[0] == 'X' {
-			digits, base = digits[1:], 16
+	for at := range len(markdown) {
+		if markdown[at] != '&' {
+			continue
 		}
-		code, err := strconv.ParseInt(digits, base, 32)
-		if err != nil {
-			// Too many digits for 32 bits: a code past U+10FFFF.
-			code = 0x110000
-		}
-		if numericReferenceCharacter(int(code)) == utf8.RuneError {
-			found = append(found, reference)
+		length, characters, ok := characterReferenceAt(markdown, at)
+		if ok && markdown[at+1] == '#' && characters == string(utf8.RuneError) {
+			found = append(found, markdown[at:at+length])
 		}
 	}
 	return found
@@ -1207,7 +1200,7 @@ func keptCharacterText(doc *Node, character rune) (text, fault string) {
 	}
 	var faults []string
 	if count := strings.Count(text, string(character)); count != 1 {
-		faults = append(faults, fmt.Sprintf("U+%04X %d times", character, count))
+		faults = append(faults, fmt.Sprintf("%U %d times", character, count))
 	}
 	if strings.ContainsRune(text, utf8.RuneError) {
 		faults = append(faults, "U+FFFD")
@@ -1219,7 +1212,7 @@ func keptCharacterText(doc *Node, character rune) (text, fault string) {
 func codePoints(text string) string {
 	points := make([]string, 0, utf8.RuneCountInString(text))
 	for _, char := range text {
-		points = append(points, fmt.Sprintf("U+%04X", char))
+		points = append(points, fmt.Sprintf("%U", char))
 	}
 	return strings.Join(points, " ")
 }

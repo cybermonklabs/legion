@@ -237,23 +237,26 @@ interface Pasted {
   readonly html: string;
 }
 
-/** The paragraph `name` of plain `before`, `marked` under `marks` and plain `after`, pasted as
- *  `html`, or else as its own tree in HTML with the first of `marks` outermost. */
+/** The paragraph `name` of plain `before`, `lead` under the first of `marks` alone where it is
+ *  given, `marked` under each of `marks` and plain `after`, pasted as its own tree in HTML with the
+ *  first of `marks` outermost. */
 function pasted(
   name: string,
   before: string,
   marks: Pasted["marks"],
   marked: string,
   after: string,
-  html?: string
+  lead?: string
 ): Pasted {
   const tags = marks.map((mark) => MARK_FORMS[mark].tag);
   const open = tags.map((tag) => `<${tag}>`).join("");
   const close = [...tags].reverse().map((tag) => `</${tag}>`);
+  const leading = lead === undefined ? "" : `<${tags[0]}>${lead}</${tags[0]}>`;
   return {
     after,
     before,
-    html: html ?? `${before}${open}${marked}${close.join("")}${after}`,
+    html: `${before}${leading}${open}${marked}${close.join("")}${after}`,
+    ...(lead === undefined ? {} : { lead }),
     marked,
     marks,
     name,
@@ -287,7 +290,7 @@ function pastedDocument(rows: readonly Pasted[]): DocumentJSON {
       return {
         content: [
           { text: before, type: "text" },
-          ...(lead === undefined || first === undefined
+          ...(lead === undefined
             ? []
             : [{ marks: [MARK_FORMS[first].json], text: lead, type: "text" }]),
           { marks: marks.map((mark) => MARK_FORMS[mark].json), text: marked, type: "text" },
@@ -298,14 +301,6 @@ function pastedDocument(rows: readonly Pasted[]): DocumentJSON {
     }),
     type: "doc",
   };
-}
-
-/** Each of `rows` as the editor draws it once pasted: the reading of `pastedDocument`. */
-function pastedDrawn(rows: readonly Pasted[]): Expected[] {
-  return documentReadings(pastedDocument(rows)).map((reading, at) => ({
-    name: rows[at]?.name ?? `paragraph ${at + 1}`,
-    reading,
-  }));
 }
 
 /** The paragraphs of `characters that decode as U+FFFD are written raw`, each with `char`, the
@@ -333,15 +328,21 @@ const REPLACED_EDGES: readonly (Pasted & { readonly char: string })[] = [
     const char = String.fromCodePoint(point);
     const named = codePoints(char).join("");
     return [
-      { char, ...pasted(`strong after ${named}`, `x${char}`, ["strong"], "!Zed", " y") },
-      { char, ...pasted(`strong before ${named}`, "y ", ["strong"], "Zed!", `${char}x`) },
+      { char, ...pasted(`${named} before strong`, `x${char}`, ["strong"], "!Zed", " y") },
+      { char, ...pasted(`${named} after strong`, "y ", ["strong"], "Zed!", `${char}x`) },
     ];
   }),
-  { char: "\u{1FFFE}", ...pasted("strong after U+1FFFE", "a\u{1FFFE}", ["strong"], "!x", "b") },
-  { char: "\u{1FFFE}", ...pasted("strong before U+1FFFE", "a", ["strong"], "x!", "\u{1FFFE}b") },
+  { char: "\u{1FFFE}", ...pasted("U+1FFFE before strong", "a\u{1FFFE}", ["strong"], "!x", "b") },
+  { char: "\u{1FFFE}", ...pasted("U+1FFFE after strong", "a", ["strong"], "x!", "\u{1FFFE}b") },
   {
     char: "\u{10FFFF}",
-    ...pasted("strong U+00A0 after U+10FFFF", "Alpha\u{10FFFF}", ["strong"], "\u00A0text", "Omega"),
+    ...pasted(
+      "U+10FFFF before strong U+00A0 leading",
+      "Alpha\u{10FFFF}",
+      ["strong"],
+      "\u00A0text",
+      "Omega"
+    ),
   },
 ];
 
@@ -390,24 +391,28 @@ const ASTRAL_PASTED = ASTRAL_SYMBOLS.flatMap((symbol) => {
     ...(["strong", "emphasis", "strikethrough"] as const).map((mark) =>
       pasted(`${mark} ${named} alone`, "A", [mark], symbol, "x")
     ),
-    {
-      ...pasted(
-        `strong and emphasis Mid ${named} after a strong space`,
-        "A",
-        both,
-        `Mid${symbol}`,
-        "x",
-        `A<strong> </strong><strong><em>Mid${symbol}</em></strong>x`
-      ),
-      lead: " ",
-    },
+    pasted(
+      `strong and emphasis Mid ${named} after a strong space`,
+      "A",
+      both,
+      `Mid${symbol}`,
+      "x",
+      " "
+    ),
     pasted(`strong and emphasis ${named} alone after a space`, "A ", both, symbol, "x"),
   ];
 });
 
-/** Each paragraph of `ASTRAL_PASTED` as a reader must read it back, and as the editor draws it. */
+/** `ASTRAL_PASTED` as a document's JSON: the tree the editor holds once they are pasted, which the
+ *  headless writer writes too. */
+const ASTRAL_DOCUMENT = pastedDocument(ASTRAL_PASTED);
+
+/** Each paragraph of `ASTRAL_PASTED` as a reader must read it back, and as the editor draws it:
+ *  the reading of `ASTRAL_DOCUMENT`. */
 const ASTRAL_DECLARED = pastedDeclared(ASTRAL_PASTED);
-const ASTRAL_DRAWN = pastedDrawn(ASTRAL_PASTED);
+const ASTRAL_DRAWN = documentReadings(ASTRAL_DOCUMENT).map(
+  (reading, at): Expected => ({ name: ASTRAL_PASTED[at].name, reading })
+);
 
 /** Two touching marks of `touching underscore marks keep both marks`: the word `Zed` under a first
  *  mark, by kind and marker, directly followed by `More` under a second. */
@@ -508,41 +513,41 @@ const TOUCHING: readonly MarkRow[] = [
     3,
   ]),
   typedRow(
-    "emphasis _ alone then strong *",
+    "emphasis _ before strong *",
     ["a", ["b", "emphasis", "_"], ["c", "strong", "*"]],
     "abc",
     ["emphasis", 1, 2],
     ["strong", 2, 3]
   ),
   typedRow(
-    "strong * then emphasis _ before a letter",
+    "emphasis _ after strong * before a letter",
     [["Zed", "strong", "*"], ["More", "emphasis", "_"], "x"],
     "ZedMorex",
     ["strong", 0, 3],
     ["emphasis", 3, 7]
   ),
   typedRow(
-    "emphasis _ then strong * after a letter",
+    "emphasis _ after a letter before strong *",
     ["x", ["Zed", "emphasis", "_"], ["More", "strong", "*"]],
     "xZedMore",
     ["emphasis", 1, 4],
     ["strong", 4, 8]
   ),
   typedRow(
-    "emphasis _ then strong _ before a letter",
+    "strong _ after emphasis _ before a letter",
     [["Zed", "emphasis", "_"], ["More", "strong", "_"], "x"],
     "ZedMorex",
     ["emphasis", 0, 3],
     ["strong", 3, 7]
   ),
   typedRow(
-    "emphasis * then emphasis _ before a letter",
+    "emphasis _ after emphasis * before a letter",
     [["Zed", "emphasis", "*"], ["More", "emphasis", "_"], "x"],
     "ZedMorex",
     ["emphasis", 0, 7]
   ),
   typedRow(
-    "strong _ after a literal *",
+    "strong _ after a literal * before a letter",
     ["see a*", ["Zed", "strong", "_"], "b here"],
     "see a*Zedb here",
     ["strong", 6, 9]
@@ -1011,7 +1016,6 @@ test("strikethrough opening on punctuation after a letter keeps its mark in both
 // copies, four Go renderings and ten bun runs.
 test("astral symbol run edges keep their marks", async ({ browser }) => {
   const entry = corpusEntry("astral-symbol-run-edges", ASTRAL_EDGES);
-  const document = pastedDocument(ASTRAL_PASTED);
   await withPriority(
     browser,
     "Astral symbol run edges written",
@@ -1026,7 +1030,7 @@ test("astral symbol run edges keep their marks", async ({ browser }) => {
       const pastedLive = await liveWriting(page, editor);
       await attach(
         "each writer's Markdown and readings of the pasted paragraphs",
-        await expectBothWriters(engineDocumentWriting(document), pastedLive, ASTRAL_DECLARED)
+        await expectBothWriters(engineDocumentWriting(ASTRAL_DOCUMENT), pastedLive, ASTRAL_DECLARED)
       );
     }
   );
