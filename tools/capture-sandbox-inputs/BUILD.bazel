@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "capture-sandbox-inputs_lib",
+    srcs = [
+        "capture.go",
+        "main.go",
+        "requests.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/capture-sandbox-inputs",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "capture-sandbox-inputs",
+    embed = [":capture-sandbox-inputs_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "capture-sandbox-inputs_test",
+    srcs = ["main_test.go"],
+    # The behavioral graph tests execute the image helpers' real metadata parser.
+    data = ["//scripts:apt-lock-lib.sh"],  # keep
+    embed = [":capture-sandbox-inputs_lib"],
+)

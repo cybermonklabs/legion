@@ -298,6 +298,7 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
+        "//tools/capture-sandbox-inputs:__pkg__",
     ],
 )
 

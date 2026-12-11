@@ -2,6 +2,7 @@ kind: Changed
 body: >-
   Build the Go notices tool from its own locked module graph.
   Image and release inputs include both module files, and restored tools distinguish the graph, Go toolchain and host platform.
+  Record architecture-specific APT package closures with a Go CI runner and retain the native capture evidence.
 time: 2026-12-11T13:11:31Z
 custom:
   Issue: locked-notices-tool

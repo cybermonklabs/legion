@@ -2401,6 +2401,11 @@ The checksum boundary maps captured package hashes to hashes of small captured-t
 Source restoration controls compare bytes, absent entries, regular files/directories, symlink targets (including dangling links), modes, ownership and timestamps on both exits; installer controls also check pre-existing or absent logs and auxiliary cache.
 Every stand-in refuses unrecorded arguments.
 These fixture replays do not prove signed-index resolution, native cross-execution or a built image; the native capture and later image proofs supply those observations.
+For a native capture in CI, set up the repository's pinned Docker builder, then run `go run ./tools/capture-sandbox-inputs "$GITHUB_WORKSPACE" <amd64|arm64> "$RUNNER_TEMP/<empty capture directory>"` from the checkout root.
+The command records the host observations and resolves both packages' APT requests recursively in platform-pinned containers with 2 CPU/2 GiB bounds, read-only source mounts and container/anonymous-volume cleanup.
+It retains canonical metadata, actual commands, raw stdout/stderr, command-prefixed fixtures and exit statuses, continues independent requests after a failure, and inspects the image actually loaded by a successful generation.
+`host/statuses` records capability observations, including absent optional tools; `capture.status` is nonzero when a request or evidence write fails, not merely when a host observation fails.
+This command is for native CI runners, not issue pods, and adds no permanent workflow.
 
 ## Shared source packages
 
