@@ -539,7 +539,7 @@ for (const action of [
     const changed = Promise.withResolvers<Comment>();
     const read = Promise.withResolvers<IssueDecisions>();
     const keep = spyOn(api, "keepDecision").mockReturnValue(answer.promise);
-    const create = spyOn(api, "createComment").mockReturnValue(changed.promise);
+    const create = answerIssueComments().mockReturnValue(changed.promise);
     const reread = spyOn(api, "getIssueDecisions").mockReturnValue(read.promise);
     const text = spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: words,
@@ -1171,18 +1171,22 @@ test("a kept Change discarded from Pending changes while the card's Send reads t
       const reads = documentText.mock.calls.length;
       await user.click(send);
       await waitFor(() => expect(documentText.mock.calls.length).toBeGreaterThan(reads));
-      // The form the Send opened, written in while the read is out, holds its own Send with it.
-      await user.type(screen.getByLabelText("Your change", { exact: false }), "Keep two tables.");
       const corner = screen.getByTestId("pending-writes");
       await user.click(within(corner).getByRole("button", { name: "Discard" }));
       expect(keptChanges()).toHaveLength(0);
-      const formSend = screen.getByRole("button", { name: "Send change" });
-      expect(formSend).toBeDisabled();
+      // The form the Send opened holds its own Send, and its field, while the read is out, so the
+      // reader cannot write in it then.
+      const heldSend = () =>
+        screen
+          .queryByLabelText("Your change", { exact: false })
+          ?.closest("form")
+          ?.querySelector('button[type="submit"][aria-disabled="true"]') ?? null;
+      expect(heldSend()).not.toBeNull();
 
       await act(async () => reread.resolve(answerText()));
       // The read answered: the form's Send is let go, unless the card's Send posted the Change.
       await waitFor(() => {
-        if (posted.mock.calls[1] === undefined) expect(formSend).toBeEnabled();
+        if (posted.mock.calls[1] === undefined) expect(heldSend()).toBeNull();
       });
       expect(
         posted.mock.calls[1],

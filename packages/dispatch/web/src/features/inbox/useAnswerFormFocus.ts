@@ -2,7 +2,6 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef } from "r
 
 import type { ApiError } from "../../api/client";
 import { pressMadeIn } from "../../components/focus-place";
-import { focusIsFreeFor } from "../doc/form-refusals";
 import { useSendFormRef } from "./own-send-landing";
 
 export const InboxItemFocusContext = createContext(false);
