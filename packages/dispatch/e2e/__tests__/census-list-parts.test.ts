@@ -3494,6 +3494,58 @@ for (const [name, barrel] of [
     rowLimit("short")
   );
 
+// A barrel that exports a declaration holding the words function hands the function on as an
+// `export {name}` of that declaration does; an exported function that reads no words is no source.
+for (const [name, barrel, refused] of [
+  [
+    "status words through a barrel's exported const alias fail",
+    'import {statusLabel} from "../project/board-model"; export const words = statusLabel;',
+    true,
+  ],
+  [
+    "status words through a barrel's exported const of a namespace field fail",
+    'import * as model from "../project/board-model"; export const words = model.statusLabel;',
+    true,
+  ],
+  [
+    "status words through a barrel's exported const destructured from a namespace fail",
+    'import * as model from "../project/board-model"; export const {statusLabel: words} = model;',
+    true,
+  ],
+  [
+    "status words through a barrel's exported let alias fail",
+    'import {statusLabel} from "../project/board-model"; export let words = statusLabel;',
+    true,
+  ],
+  [
+    "plain words through a barrel's exported const of an unrelated function pass",
+    'export const words = (_status: string) => "plain";',
+    false,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      built.files["features/consumer/words.ts"] = barrel;
+      built.files["features/consumer/Consumer.tsx"] +=
+        'import {words as label} from "./words"; export const Head = () => <span>{label("todo")}</span>;\n';
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/consumer\/Consumer\.tsx:\d+: outside-the-set status: status words drawn in <span>$/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 // A view takes a part through `require(...)` only where `require` is the runtime's; a function of
 // the file named `require` loads nothing, so the view still misses the part.
 for (const [name, declaration, refused] of [
