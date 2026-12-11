@@ -227,8 +227,7 @@ export function GitHubLink({
   const [readOnMount] = useState(() => !openingReads?.has(hashKey(referenceRead.queryKey)));
   const githubReference = useQuery({
     ...referenceRead,
-    refetchOnMount: readOnMount,
-    retryOnMount: readOnMount,
+    ...(readOnMount ? {} : { refetchOnMount: false, retryOnMount: false }),
   });
   const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
   useEffect(() => {
@@ -369,8 +368,7 @@ function GitHubChecks({
   const [readOnMount] = useState(() => !openingReads?.has(hashKey(checksRead.queryKey)));
   const checks = useQuery({
     ...checksRead,
-    refetchOnMount: readOnMount,
-    retryOnMount: readOnMount,
+    ...(readOnMount ? {} : { refetchOnMount: false, retryOnMount: false }),
   });
   useEffect(() => {
     openingReads?.delete(hashKey(checksRead.queryKey));

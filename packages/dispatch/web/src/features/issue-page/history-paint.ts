@@ -25,7 +25,6 @@ function firstEntries(days: readonly HistoryDay[], count: number): readonly Hist
       entries.push(entry);
       if (entry.kind !== "unread") left -= 1;
     }
-    if (entries.at(-1)?.kind === "unread") entries.pop();
     if (entries.length > 0) kept.push({ ...day, entries });
   }
   return kept;

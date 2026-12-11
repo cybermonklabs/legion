@@ -2,7 +2,6 @@
  *  reads Details' opening sends to the real server and the rows their answers draw, on an
  *  explicitly selected single-worker Chromium project with no retries. */
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
 import { seedWholeIssue } from "./issue-layout-seed";
 import { gotoIssue, marginShell } from "./issue-page";
 import {
@@ -76,7 +75,7 @@ async function pressDetails(
       // Every read of the page's load: a request to one of these paths after the press is a
       // refetch or a timer's, not a read the opening sends.
       const before = new Set(traffic.requests.map((request) => request.path));
-      const probe = await watchDetailsOpening(page, ANSWER_LINES.loading_history);
+      const probe = await watchDetailsOpening(page);
       const run = `${variant.size.width}-cpu${variant.rate}-run${testInfo.repeatEachIndex + 1}`;
       let reading: DetailsReading | undefined;
       try {

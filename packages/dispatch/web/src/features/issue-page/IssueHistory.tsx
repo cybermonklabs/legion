@@ -1,14 +1,17 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  replaceEqualDeep,
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+  memo,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { api } from "../../api/client";
-import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
+import { issueResultsQuery } from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -19,7 +22,6 @@ import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
-import { useCatchUp } from "../steps/StepsTab";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead } from "./details-error";
 import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
@@ -32,11 +34,9 @@ import {
   useHistoryLanding,
   useHistoryLandings,
 } from "./history-landing";
-import { historyLogKey, issueUnreadBoundaryQuery } from "./history-log";
 import {
   addressedPlace,
   buildHistory,
-  HISTORY_EXCLUDED_TYPES,
   HISTORY_PAGE,
   type HistoryDay,
   historyBlocks,
@@ -46,6 +46,7 @@ import {
 } from "./history-model";
 import { useHistoryPaint } from "./history-paint";
 import { comparePlaces, type HistoryPlace } from "./history-place";
+import type { HistoryReadOwner, HistoryReads } from "./history-reads";
 import { HistoryTasks } from "./history-tasks";
 import { useDetailsPaintFrame } from "./margin-slot";
 import { useOutlineWriter } from "./outline-writer";
@@ -53,9 +54,6 @@ import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { abortOnReaderAct } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
-
-/** How many events a page of the log holds, as the server answers it. */
-const PAGE = 200;
 
 /** A day's line, the prototype's `.hdl`: 12 px on 18 px at weight 600 in the muted grey, 5 px
  *  above and below, its words as written. */
@@ -125,10 +123,13 @@ const EMPTY_DAYS: readonly HistoryDay[] = [];
  * outline, as a person's reply to an agents' comment tied to no text does (decision 573), leaves
  * Details shut.
  */
-export function IssueHistory(props: IssueHistoryProps): ReactNode {
-  const reads = useHistoryReads(props.issue, props.open, props.visitMark);
+export const IssueHistory = memo(function IssueHistory({
+  reads: owner,
+  ...props
+}: IssueHistoryProps & { reads: HistoryReadOwner }): ReactNode {
+  const reads = useSyncExternalStore(owner.subscribe, owner.getSnapshot);
   return props.waiting ? <HistoryWaiting /> : <HistoryEntries {...props} reads={reads} />;
-}
+});
 
 interface IssueHistoryProps {
   /** The following of `/activity` the reader is on (`useFollowing`), or undefined at any other
@@ -162,46 +163,6 @@ interface IssueHistoryProps {
   waiting?: boolean;
 }
 
-/** The reads owned by one open history, including while a press still draws its busy place.
- *  Keeping their observers here lets the entries mount later without starting another read,
- *  even when the first read failed before those entries mounted. */
-function useHistoryReads(issue: IssueDetails, open: boolean, visitMark: number) {
-  const issueKey = issue.key;
-  const log = useInfiniteQuery({
-    initialPageParam: null as number | null,
-    queryKey: historyLogKey(issueKey),
-    queryFn: ({ pageParam }) =>
-      api.getIssueEvents(
-        issueKey,
-        pageParam === null
-          ? { exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE, order: "desc" }
-          : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
-      ),
-    // A page can hold more than the server's 200 once a read of this key's own log sits above a
-    // full response (mergeEventPages); it is still a full page with older events beneath it.
-    getNextPageParam: (page) => (page.length >= PAGE ? page.at(-1)?.seq : undefined),
-    // A refetch whose read predates an event held in page 0 must not take that event back.
-    structuralSharing: (current, incoming) =>
-      replaceEqualDeep(
-        current,
-        mergeEventPages(current as EventPages | undefined, incoming as EventPages)
-      ),
-  });
-  // Threads carry seq 0; the first event past the visit's mark dates the new-thread boundary.
-  // Conversation shares this key, but not the filtered history log.
-  const unreadBoundary = useQuery({
-    ...issueUnreadBoundaryQuery(issueKey, visitMark),
-    enabled: visitMark > 0 && issue.last_seq > visitMark,
-  });
-  // Runs are read only through catch-up and Retry. The disabled query keeps those reads in
-  // the cache, with no independent mount read or retry after Details shuts. Catch-up retains its
-  // own timers and event-refresh ownership for this whole opening.
-  const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
-  useCatchUp(issueKey, open);
-  const handoffs = useQuery(handoffsQuery(issueKey));
-  return { handoffs, log, runs, unreadFrom: unreadBoundary.data?.[0]?.created_at };
-}
-
 function HistoryEntries({
   activityFollowing,
   addressed,
@@ -213,7 +174,7 @@ function HistoryEntries({
   sliced = false,
   state,
   visitMark,
-}: IssueHistoryProps & { reads: ReturnType<typeof useHistoryReads> }): ReactNode {
+}: IssueHistoryProps & { reads: HistoryReads }): ReactNode {
   const issueKey = issue.key;
   const queryClient = useQueryClient();
   const { handoffs, log, runs, unreadFrom } = reads;

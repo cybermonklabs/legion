@@ -6,7 +6,6 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -326,21 +325,12 @@ function heldSource(hold: DetailsHold, issue: string): DrawerSource {
   };
 }
 
-/** `drawer`, which its caller draws from its own state: it draws every one of `DETAILS_STAGES` as
- *  it opens, whoever opened it. */
-function givenSource(drawer: MarginDrawer, controls: MarginDrawerControls): DrawerSource {
-  return {
-    controls,
-    drawer: () => drawer,
-    drawn: () => (drawer.open ? DETAILS_STAGES.length : -1),
-    subscribe: noChanges,
-  };
-}
-
-const DrawerSourceContext = createContext<DrawerSource | undefined>(undefined);
+export const DrawerSourceContext = createContext<DrawerSource | undefined>(undefined);
 
 /** The drawer's stable part (`MarginDrawerControls`), which an open or a close leaves as it was. */
-const MarginDrawerControlsContext = createContext<MarginDrawerControls | undefined>(undefined);
+export const MarginDrawerControlsContext = createContext<MarginDrawerControls | undefined>(
+  undefined
+);
 
 /** The attribute the Details drawer and the control that opens it carry, so the outline can tell
  *  the focus moving to Details - where the facts of the node it leaves are read - from the focus
@@ -348,21 +338,16 @@ const MarginDrawerControlsContext = createContext<MarginDrawerControls | undefin
 export const DETAILS_ATTRIBUTE = "data-details";
 
 /**
- * The margin's slot and Details, for everything under it. Details is `held` where the shell holds
- * it (`DetailsHold`): the provider never reads it, so an open or a shut draws neither the provider
- * nor what it is handed again, only the readers of the drawer. A `drawer` a caller draws from its
- * own state is read whole, and draws every reader of it again as it changes.
+ * The margin's slot and Details, held by the shell (`DetailsHold`): the provider never reads the
+ * drawer, so an open or a shut draws neither the provider nor what it is handed again, only the
+ * readers of the drawer.
  */
 export function MarginSlotProvider({
   children,
-  drawer,
   drawsSlot = false,
   held,
 }: {
   children: ReactNode;
-  /** The drawer the margin is on this page, where it is one and its caller draws it from its own
-   *  state; unread where `held` is handed. */
-  drawer?: MarginDrawer;
   /** Whether the margin is keeping a column for the page's panel right now. The shell answers
    *  it, because the shell holds the reader's collapse preference and the width. */
   drawsSlot?: boolean;
@@ -373,17 +358,12 @@ export function MarginSlotProvider({
   // A fill is a function, and React reads a function handed to a setter as an updater, so a
   // registration always wraps it in one.
   const register = useCallback((next: MarginFill | undefined) => setFill(() => next), []);
-  const givenControls = useDrawerControls(drawer);
   const hold = held?.hold;
   const heldIssue = held?.issue;
-  const source = useMemo(() => {
-    if (hold !== undefined) {
-      return heldIssue === undefined ? undefined : heldSource(hold, heldIssue);
-    }
-    return drawer === undefined || givenControls === undefined
-      ? undefined
-      : givenSource(drawer, givenControls);
-  }, [drawer, givenControls, heldIssue, hold]);
+  const source = useMemo(
+    () => (hold === undefined || heldIssue === undefined ? undefined : heldSource(hold, heldIssue)),
+    [heldIssue, hold]
+  );
   // Leaving the issue forgets Details held open for it, in the commit that leaves: every reader
   // drew it shut for the issue the shell is at already, as it is held for another.
   useLayoutEffect(() => {
@@ -399,24 +379,6 @@ export function MarginSlotProvider({
         </MarginDrawerControlsContext.Provider>
       </DrawerSourceContext.Provider>
     </MarginFillRegistry.Provider>
-  );
-}
-
-/** The stable part of `drawer` (`MarginDrawerControls`), made anew only as one of its setters
- *  changes, so an open or a close draws none of its readers again. */
-function useDrawerControls(drawer: MarginDrawer | undefined): MarginDrawerControls | undefined {
-  // What `isOpen` answers: each render of the provider writes it, so a reader's callback, which
-  // runs after the render that drew the drawer, reads the drawer as that render drew it.
-  const openNow = useRef(false);
-  openNow.current = drawer?.open === true;
-  const setOpen = drawer?.setOpen;
-  const setPage = drawer?.setPage;
-  return useMemo(
-    () =>
-      setOpen === undefined || setPage === undefined
-        ? undefined
-        : { isOpen: () => openNow.current, setOpen, setPage },
-    [setOpen, setPage]
   );
 }
 
@@ -438,6 +400,23 @@ export function useMarginDrawerControls(): MarginDrawerControls | undefined {
 }
 
 /**
+ * Runs with committed inputs on the drawer's synchronous notifications, before React lays out
+ * an opening. Subscribing before checking also covers an opening during callback registration.
+ * The callback decides which reads belong to that opening; stage advances keep the same owners.
+ */
+export function useDetailsReadEffect(
+  changed: (drawer: MarginDrawer | undefined, drawn: number) => void
+): void {
+  const source = useContext(DrawerSourceContext);
+  useLayoutEffect(() => {
+    const update = () => changed(source?.drawer(), source?.drawn() ?? -1);
+    const stop = source?.subscribe(update);
+    update();
+    return stop;
+  }, [changed, source]);
+}
+
+/**
  * Whether Details is open with `stage` drawn (`DETAILS_STAGES`): false while Details is shut and
  * where the margin is no drawer; from its opening where no press opened it; and from the task that
  * draws the stage where a press did. A reader is drawn again only as this answer changes, so the
@@ -448,19 +427,6 @@ export function useDetailsDrawn(stage: DetailsStage): boolean {
   const source = useContext(DrawerSourceContext);
   const at = DETAILS_STAGES.indexOf(stage);
   return useSyncExternalStore(source?.subscribe ?? noChanges, () => (source?.drawn() ?? -1) > at);
-}
-
-/** Whether a press's opening of Details is under way with `stage` not drawn yet
- *  (`useDetailsDrawn`): from the press's own commit until the task that draws the stage.
- *  `PanelOpeningReads` sends the rows' reads in the press's commit, while the history's entries
- *  wait. */
-export function useDetailsWaiting(stage: DetailsStage): boolean {
-  const source = useContext(DrawerSourceContext);
-  const at = DETAILS_STAGES.indexOf(stage);
-  return useSyncExternalStore(source?.subscribe ?? noChanges, () => {
-    const drawn = source?.drawn() ?? -1;
-    return drawn >= 0 && drawn <= at;
-  });
 }
 
 /** Whether Details stands drawn whole: open with every one of `DETAILS_STAGES` drawn, or no

@@ -11,7 +11,8 @@ import { specArtifact } from "../margin/margin-fixture";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "../margin/useMarginItems";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference } from "../refs/routes";
-import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import { TestMarginSlotProvider as MarginSlotProvider } from "./details-drawer-fixture";
+import type { MarginDrawer } from "./margin-slot";
 import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
 
 const OWNER: MarginOwner = { key: "CORE-1", kind: "issue" };

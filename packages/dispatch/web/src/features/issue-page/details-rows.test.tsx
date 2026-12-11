@@ -1,9 +1,10 @@
 import { expect, mock, test } from "bun:test";
 import { render, waitFor } from "@testing-library/react";
 
+import { TestMarginSlotProvider as MarginSlotProvider } from "./details-drawer-fixture";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { Opener } from "./details-rows-fixture";
-import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import { DETAILS_ATTRIBUTE, type MarginDrawer } from "./margin-slot";
 
 // A row inside a closed section of Details is hidden, and takes no focus, until its section
 // opens, so the opener asks Details for the row - an event on the drawer's aside, with the row as

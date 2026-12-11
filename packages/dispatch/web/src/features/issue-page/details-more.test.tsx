@@ -63,18 +63,18 @@ import { useKeymapScope } from "../shell/keymap";
 import { stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
+import {
+  historyEntries,
+  TestMarginSlotProvider as MarginSlotProvider,
+} from "./details-drawer-fixture";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
 import { DETAILS_ROW_ATTRIBUTE } from "./details-rows";
 import { type FocusedNode, FocusedNodeProvider, useSetFocusedNode } from "./focused-node";
+import { historyLogKey } from "./history-log";
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { IssueIdentityRow } from "./IssueIdentityRow";
 import { presetPath } from "./issue-address";
-import {
-  DETAILS_ATTRIBUTE,
-  type MarginDrawer,
-  MarginSlotProvider,
-  useDetailsHold,
-} from "./margin-slot";
+import { DETAILS_ATTRIBUTE, type MarginDrawer, useDetailsHold } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { framesByHand, type HeldFrames } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
@@ -4477,12 +4477,97 @@ test("a press's failed history read stays failed until the reader presses Retry"
   }
 });
 
-/** The entries of the history as it draws them, newest first. */
-function historyEntries(): HTMLElement[] {
-  return [
-    ...document.querySelectorAll<HTMLElement>("[data-history-day] > ol > [data-history-entry]"),
-  ];
-}
+test("a press shares its pending runs read through entry mount without moving the catch-up deadlines", async () => {
+  await onFakeClock(async () => {
+    const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([claim(1)]);
+    const pending = Promise.withResolvers<IssueSteps>();
+    const readsAt: number[] = [];
+    let openedAt = Date.now();
+    stepsReads().mockImplementation(() => {
+      readsAt.push(Date.now() - openedAt);
+      return readsAt.length === 1 ? pending.promise : Promise.resolve(stepsOf());
+    });
+    const client = readsHeld();
+    const view = render(
+      <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+        <QueryClientProvider client={client}>
+          <HistoryBesideControl hold={{}} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const control = screen.getByTestId("issue-details-control");
+      openedAt = Date.now();
+      act(() => control.click());
+      await tick(1_500, 100);
+      expect(readsAt, "mounting the entries started a second catch-up").toEqual([0]);
+      await act(async () => pending.resolve(stepsOf()));
+      await tick(0);
+      expect(readsAt, "entry mount left a second read owed after the opening's answer").toEqual([
+        0,
+      ]);
+      expect(
+        screen.getByTestId("issue-history").querySelector('[data-event-seq="1"]')
+      ).not.toBeNull();
+      await tick(400, 100);
+      expect(readsAt).toEqual([0]);
+      await tick(100, 1);
+      expect(readsAt).toEqual([0, 2_000]);
+      act(() => control.click());
+      await tick(5_000, 100);
+      expect(readsAt, "closing Details left the opening's catch-up running").toEqual([0, 2_000]);
+    } finally {
+      view.unmount();
+      client.clear();
+      getIssueEvents.mockRestore();
+    }
+  });
+});
+
+test("a press reads the current log after it expires while Details is closed, including before the first opening", async () => {
+  await onFakeClock(async () => {
+    const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([claim(1)]);
+    const client = readsHeld();
+    client.setQueryDefaults(historyLogKey(KEY), { gcTime: 100 });
+    const view = render(
+      <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+        <QueryClientProvider client={client}>
+          <HistoryBesideControl hold={{}} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await tick(101, 1);
+      expect(
+        getIssueEvents,
+        "preparing a closed history sent its first read"
+      ).not.toHaveBeenCalled();
+      const control = screen.getByTestId("issue-details-control");
+      act(() => control.click());
+      await tick(1_000, 20);
+      expect(
+        screen.getByTestId("issue-history").querySelector('[data-event-seq="1"]')
+      ).not.toBeNull();
+      expect(getIssueEvents).toHaveBeenCalledTimes(1);
+
+      act(() => control.click());
+      await tick(101, 1);
+      getIssueEvents.mockResolvedValue([claim(2)]);
+      act(() => control.click());
+      await tick(1_000, 20);
+      const history = screen.getByTestId("issue-history");
+      expect(history.querySelector('[data-event-seq="2"]')).not.toBeNull();
+      expect(history.querySelector('[data-event-seq="1"]')).toBeNull();
+      expect(getIssueEvents, "the reopened history reused its expired query").toHaveBeenCalledTimes(
+        2
+      );
+    } finally {
+      view.unmount();
+      client.clear();
+      getIssueEvents.mockRestore();
+    }
+  });
+});
 
 // After a press's opening the history draws its first page across tasks, from its top
 // (`history-paint.ts`), rather than every entry of it in the task that draws the history, and

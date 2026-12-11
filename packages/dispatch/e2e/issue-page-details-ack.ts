@@ -13,7 +13,7 @@ export interface DetailsFrame {
   /** The history in it (`[data-testid="issue-history"]`) reads busy: the place a press's opening
    *  draws until the history mounts. */
   readonly busy: boolean;
-  /** The history has drawn past its loading line, in this frame or an earlier one. */
+  /** The history has drawn an entry, in this frame or an earlier one. */
   readonly historyDrawn: boolean;
 }
 
@@ -92,8 +92,8 @@ export interface DetailsRecord {
  * page while the press is timed. `read` takes the record; `stop` ends every observer and the
  * frame sampling.
  */
-export function watchDetailsOpening(page: Page, loading: string) {
-  return page.evaluateHandle((loadingLine) => {
+export function watchDetailsOpening(page: Page) {
+  return page.evaluateHandle(() => {
     for (const type of ["event", "resource"]) {
       if (!PerformanceObserver.supportedEntryTypes.includes(type)) {
         throw new Error(`This reading needs the browser's ${type} timing.`);
@@ -177,16 +177,15 @@ export function watchDetailsOpening(page: Page, loading: string) {
         })
       : undefined;
     longFrameObserver?.observe({ buffered: true, type: "long-animation-frame" });
-    // One sample per frame reads whether Details is shown and whether its history reads busy, and
-    // the text of the history's own children only until the history has drawn, so the sampling
-    // adds next to nothing to the frames it times.
+    // One sample per frame reads whether Details is shown and whether its history reads busy.
+    // This seeded issue is nonempty: a failure, an empty section or a loading line is no entry.
     const sample = () => {
       if (stopped) return;
       const open = !drawer.hidden;
       const history = drawer.querySelector<HTMLElement>(historySelector);
       const busy = history?.getAttribute("aria-busy") === "true";
-      if (!historyDrawn && history !== null && !busy) {
-        historyDrawn = [...history.children].every((child) => child.textContent !== loadingLine);
+      if (!historyDrawn && history !== null) {
+        historyDrawn = history.querySelector("[data-history-entry]") !== null;
       }
       frames.push({ at: performance.now(), busy, historyDrawn, open });
       answerWaiters();
@@ -273,7 +272,7 @@ export function watchDetailsOpening(page: Page, loading: string) {
         cancelAnimationFrame(frame);
       },
     };
-  }, loading);
+  });
 }
 
 /** One request the press's opening sent, as `judgeDetailsOpening` reads it. */
@@ -386,6 +385,12 @@ export function judgeDetailsOpening(
   if (acknowledgmentFrame === null) {
     errors.push("no frame after the click shows Details open");
   } else {
+    const openingDelay = acknowledgmentFrame.at - pressed;
+    if (openingDelay > DETAILS_ACK_LIMIT_MS) {
+      errors.push(
+        `the first frame that shows Details open began ${openingDelay} ms after the click`
+      );
+    }
     if (!acknowledgmentFrame.busy) {
       errors.push("the first frame that shows Details open shows no busy mark on its history");
     }

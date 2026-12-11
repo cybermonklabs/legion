@@ -100,9 +100,8 @@ import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import {
   useDetailsDrawn,
-  useDetailsWaiting,
+  useDetailsReadEffect,
   useDetailsWhole,
-  useMarginDrawer,
   useMarginDrawsSlot,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
@@ -207,9 +206,9 @@ function waitingKeys(answer: GraphReferences | undefined): string[] {
 }
 
 /**
- * Sends the reads for Development and References in the commit that answers a press, in the
- * press's own task, as the history's reads are sent there (`DetailsHistory`), without waiting for
- * the later stages. Their rows draw in a later stage, with each read answered or in flight.
+ * Sends the reads for Development and References from Details' synchronous opening notification,
+ * before the opening commit's layout, as the history's reads are sent (`DetailsHistory`).
+ * Their rows draw in a later stage, with each read answered or in flight.
  * Each read uses its row's key and options and is
  * sent only where the row would read it: in an open Development, the blocker titles, what waits
  * on the issue and GitHub for each drawn link; in an open References, Referenced by's list if it
@@ -242,13 +241,15 @@ function PanelOpeningReads({
   referencedBy: boolean;
 }): null {
   const queryClient = useQueryClient();
-  const reading = useDetailsWaiting("history");
-  const open = useMarginDrawer()?.open === true;
-  useEffect(() => {
-    openingReads.clear();
-  }, [issueReference, open, openingReads]);
-  useEffect(() => {
-    if (!reading) return;
+  const lifetime = useRef({ issueReference, open: false });
+  useDetailsReadEffect((drawer, drawn) => {
+    const open = drawer?.open === true;
+    if (!open || !lifetime.current.open || lifetime.current.issueReference !== issueReference) {
+      openingReads.clear();
+    }
+    lifetime.current.issueReference = issueReference;
+    lifetime.current.open = open;
+    if (!open || drawer.pressed !== true || drawn !== 0) return;
     const claim = (key: QueryKey): boolean => {
       const hash = hashKey(key);
       if (openingReads.has(hash)) return false;
@@ -275,16 +276,7 @@ function PanelOpeningReads({
     if (referencedBy && claim(references.queryKey)) {
       void queryClient.prefetchQuery(references);
     }
-  }, [
-    blockers,
-    development,
-    issueReference,
-    links,
-    openingReads,
-    queryClient,
-    reading,
-    referencedBy,
-  ]);
+  });
   return null;
 }
 
@@ -307,8 +299,7 @@ function AdoptedRead<TQueryFnData, TError, TData, TQueryKey extends QueryKey>({
   useQuery({
     ...query,
     notifyOnChangeProps: [],
-    refetchOnMount: readOnMount,
-    retryOnMount: readOnMount,
+    ...(readOnMount ? {} : { refetchOnMount: false, retryOnMount: false }),
   });
   useEffect(() => {
     openingReads.delete(hashKey(query.queryKey));
@@ -538,8 +529,8 @@ export function IssueMarginPanel({
   // waits on it and the titles of those, its links on GitHub, and what references it - are made
   // only while the drawer and their section are open. A closed section keeps its rows hidden
   // (`PropertySection`), but unmounts those readers. `PanelRows` reads the deferred rows stage
-  // without drawing this panel again; `PanelOpeningReads` sends the opening's reads in the
-  // press's own commit, before that stage.
+  // without drawing this panel again; `PanelOpeningReads` sends the opening's reads from the
+  // synchronous store notification, before layout and that stage.
   const developmentOpen = sections.isOpen("development");
   const referencesSectionOpen = sections.isOpen("references");
   const blockers = issue.blocked_by ?? [];

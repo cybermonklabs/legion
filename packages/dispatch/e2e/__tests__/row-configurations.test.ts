@@ -49,13 +49,11 @@ const ambientProcessCount: Record<string, string> =
 // uses 300 to 500 MiB (e2e/__tests__/shard-split.test.ts).
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
-// these listings and two-process mode declares one project, the multiprocess one: measured at
-// this head, `--project=chromium-alone --project=firefox-alone --project=webkit-alone
-// --project=chromium-bus --list` under DISPATCH_E2E_PROCESSES=2 exits 1 with `Error: Project(s)
-// "chromium-alone", "firefox-alone", "webkit-alone", "chromium-bus" not found. Available
-// projects: "chromium"`. Each test that reads it holds in that mode without it: the one project
-// that mode declares owns rows of the real listing, it declares no wall-clock or bus project to
-// hold to its settings, and the real listing holds no row of a bus file.
+// these listings and two-process mode declares one project, the multiprocess one. Naming any
+// `outOfDefaultProjectNames` there is refused as an unknown project; only "chromium" is available.
+// Each test that reads it holds in that mode without it: the one project that mode declares owns
+// rows of the real listing, it declares no wall-clock, Details timing or bus project to hold to
+// its settings, and the real listing holds no row of a bus file.
 const realListing = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", ambientProcessCount)
 );

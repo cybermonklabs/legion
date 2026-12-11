@@ -13,9 +13,9 @@ import {
 import { api } from "../../api/client";
 import type { DisplayTree, HandoffSummary, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { StandaloneHistory as IssueHistory } from "./details-drawer-fixture";
 import capturedBodies from "./fixtures/handoff-bodies.json";
 import { useHandoffFold } from "./HistoryHandoff";
-import { IssueHistory } from "./IssueHistory";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
 /**

@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test";
+import { runInNewContext } from "node:vm";
+import type { Page } from "@playwright/test";
+import { Window } from "happy-dom";
 
 import {
   type DetailsRecord,
   type DetailsResource,
   judgeDetailsOpening,
+  watchDetailsOpening,
 } from "../issue-page-details-ack";
 
 const CLICK = 1_000;
@@ -95,3 +99,109 @@ test("load-time paths and repeated catch-up reads remain outside the opening's r
   ]);
   expect(reading.errors).toEqual([]);
 });
+
+test.each([200, 201])(
+  "without an Event Timing entry, the opening frame still has its 200 ms bound: %s ms",
+  (delay) => {
+    const sample = record([resource(LOG, 10, 250)]);
+    const reading = judgeDetailsOpening(
+      {
+        ...sample,
+        events: [],
+        frames: [
+          { at: CLICK + delay, busy: true, historyDrawn: false, open: true },
+          { at: CLICK + 251, busy: false, historyDrawn: true, open: true },
+        ],
+      },
+      new Set()
+    );
+    expect(reading.acknowledgment).toBe("below 16 ms");
+    expect(reading.errors).toEqual(
+      delay === 200 ? [] : ["the first frame that shows Details open began 201 ms after the click"]
+    );
+  }
+);
+
+test.each(["failed", "loading", "empty"] as const)(
+  "the native sampler does not call a %s history entries drawn",
+  async (state) => {
+    const window = new Window();
+    const history = window.document.createElement("section");
+    history.dataset.testid = "issue-history";
+    history.setAttribute("aria-busy", "true");
+    const drawer = window.document.createElement("aside");
+    drawer.dataset.testid = "desktop-margin-shell";
+    drawer.append(history);
+    window.document.body.append(drawer);
+    const driver: {
+      frame?: () => void;
+      click?: (event: { isTrusted: boolean; timeStamp: number }) => void;
+    } = {};
+    // Execute the callback Playwright serializes, with a real isolated DOM and a controlled
+    // frame driver. No browser clock, presentation or resource rule is replaced in production.
+    class Observer {
+      static supportedEntryTypes = ["event", "resource"];
+      observe() {}
+      disconnect() {}
+      takeRecords(): PerformanceEntry[] {
+        return [];
+      }
+    }
+    const page = {
+      async evaluateHandle(callback: (argument: unknown) => unknown, argument: unknown) {
+        const watch: unknown = runInNewContext(`(${callback.toString()})(argument)`, {
+          AbortController,
+          argument,
+          cancelAnimationFrame: () => {
+            driver.frame = undefined;
+          },
+          document: window.document,
+          MutationObserver: window.MutationObserver,
+          performance: { now: () => CLICK + 16, setResourceTimingBufferSize: () => undefined },
+          PerformanceObserver: Observer,
+          requestAnimationFrame: (next: () => void) => {
+            driver.frame = next;
+            return 1;
+          },
+          window: {
+            addEventListener: (_type: string, listener: typeof driver.click) => {
+              driver.click = listener;
+            },
+            clearTimeout,
+            setTimeout,
+          },
+        });
+        return { evaluate: (read: (value: unknown) => unknown) => read(watch) };
+      },
+    } as unknown as Page;
+    const probe = await watchDetailsOpening(page);
+    try {
+      driver.click?.({ isTrusted: true, timeStamp: CLICK });
+      driver.frame?.();
+      history.removeAttribute("aria-busy");
+      history.innerHTML =
+        state === "failed"
+          ? '<p role="alert">The history could not be read.</p>'
+          : state === "loading"
+            ? "<p>Loading history…</p>"
+            : "";
+      driver.frame?.();
+      const sampled = await probe.evaluate((watch) => watch.read());
+      expect(sampled.frames.map((sample) => sample.historyDrawn)).toEqual([false, false]);
+      expect(judgeDetailsOpening(sampled, new Set()).errors).toEqual([
+        "Details never drew its history's entries",
+      ]);
+      if (state === "failed") expect(history.textContent).toBe("The history could not be read.");
+      const entry = window.document.createElement("li");
+      entry.setAttribute("data-history-entry", "event:1");
+      history.replaceChildren(entry);
+      driver.frame?.();
+      expect(await probe.evaluate((watch) => watch.drawn(0))).toBe(true);
+      const drawn = await probe.evaluate((watch) => watch.read());
+      expect(drawn.frames.at(-1)?.historyDrawn).toBe(true);
+    } finally {
+      await probe.evaluate((watch) => watch.stop());
+      await window.happyDOM.close();
+    }
+  }
+);

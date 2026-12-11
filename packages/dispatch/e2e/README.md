@@ -411,9 +411,9 @@ reaches through it; any value other than `oidc` or unset is refused.
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
-the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
-takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
-last two projects of the list run.
+the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the Details press timing spec
+(`chromium-details-ack`), the one `chromium-bus` takes (below) and the stubbed layer's own
+(packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the last two projects of the list run.
 
 `e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
@@ -430,10 +430,11 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
 13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
-same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
-`iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
-names no project, and the three wall-clock projects are out of the default selection. A deployed
-run holds every row of its projects but the wall-clock ones, which are a run of their own, under
+same projects but the two stubbed ones, the three `-alone` ones, `chromium-details-ack` and
+`chromium-bus`, so its `iphone` project also runs only the `@phone` tests, and it holds no
+wall-clock or Details press timing row: that command names no project, and those projects are
+out of the default selection. A deployed run holds every row of its projects but the wall-clock
+ones, which are a run of their own, under
 the same base URL:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
 which is `bun run e2e:clock` less the SPA build that script runs first and a deployed run has
@@ -1268,9 +1269,9 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the two
-stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
-paragraph gives.
+none of its own: the three `-alone` projects, `chromium-bus`, `chromium-details-ack`, the two
+`visual` ones, the two stubbed ones and the multiprocess one each set `retries: 0`, each for a
+reason its own paragraph gives.
 
 `reporter`:
 `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`

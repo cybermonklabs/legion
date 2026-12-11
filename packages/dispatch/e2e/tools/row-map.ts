@@ -36,6 +36,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listing, projectArguments } from "../__tests__/playwright-listing";
 import {
+  detailsAckProjectNames,
   multiprocessSpecs,
   outOfDefaultProjectNames,
   rowsOfListing,
@@ -203,7 +204,16 @@ if (unused.length > 0) {
       `Check each file's rows and project configuration:\n  ${unused.join("\n  ")}`
   );
 }
-const realLines = realFiles.map((file) => [`\`e2e/${file}\``, declarations[file].text]);
+const handRunFiles = new Set(realFiles);
+for (const row of real) {
+  if (!detailsAckProjectNames.includes(row.project)) handRunFiles.delete(row.file);
+}
+const realLines = realFiles.map((file) => [
+  `\`e2e/${file}\``,
+  handRunFiles.has(file)
+    ? `Hand-run measurement; not run in CI. ${declarations[file].text}`
+    : declarations[file].text,
+]);
 
 const document = `# The row map of dispatch://INFRA-1407
 
@@ -239,8 +249,9 @@ ${table(["file", "row", "assertion before and after", "why a recording can answe
 
 ## The rows that stayed, and the server behaviour they depend on
 
-One line per file, with the text of its \`@stack real\` declaration. Every row of these files that
-the last table does not name runs on the full lane alone: at the merge queue, which gates
+One line per file, with the text of its \`@stack real\` declaration. The Details press timing
+measurement is marked hand-run in its line and does not run in CI. Every other row of these files
+that the last table does not name runs on the full lane alone: at the merge queue, which gates
 \`main\`, and on the nightly. What such a row loses is feedback on the pull request itself.
 
 ${table(["file", "the server behaviour its rows depend on"], realLines)}

@@ -15,7 +15,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
-import { nextFrame } from "../../__tests__/frames";
+import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -75,6 +75,7 @@ import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
+import { TestMarginSlotProvider as MarginSlotProvider } from "./details-drawer-fixture";
 import { DETAILS_STAGING_ATTRIBUTE } from "./details-leaves";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
@@ -102,7 +103,6 @@ import {
   DETAILS_ATTRIBUTE,
   FilledMarginSlot,
   type MarginDrawer,
-  MarginSlotProvider,
   useDetailsDrawn,
   useDetailsHold,
   useMarginSlotFill,
@@ -960,6 +960,61 @@ test("Details open with Development closed reads no GitHub link, title or Blocks
   }
 });
 
+test.each(["stale answer", "failed read"] as const)(
+  "ordinary Development respects the client's no-refetch/no-retry mount policy for a %s",
+  async (held) => {
+    const { getIssue, restore } = stubIssueApi();
+    getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { refetchOnMount: false, retry: false, retryOnMount: false },
+      },
+    });
+    const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
+    const reading = referenceTargetsQuery([blocker]);
+    const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
+      issueNames(refs, { "CORE-3": "Changed title" })
+    );
+    const references = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+    if (held === "failed read") {
+      titles.mockRejectedValueOnce(readFailure());
+    } else {
+      titles.mockImplementationOnce(async (refs) => issueNames(refs, { "CORE-3": "Kept title" }));
+    }
+    // The names query's own read fills the cache, so it holds the answer its read normalizes.
+    await client.fetchQuery(reading).catch(() => undefined);
+    if (held === "stale answer") {
+      await client.invalidateQueries({ exact: true, queryKey: reading.queryKey });
+    }
+    titles.mockClear();
+    const view = renderDetails(undefined, OPEN_DRAWER, client);
+    try {
+      await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
+      const row = within(detailsRow(PROPERTY_LABELS.blocked_by));
+      if (held === "failed read") {
+        expect(row.getByRole("alert")).toHaveTextContent(TITLES_READ_FAILED);
+      } else {
+        expect(row.getByRole("link", { name: "CORE-3" })).toBeVisible();
+        expect(row.getByText("Kept title")).toBeVisible();
+      }
+      // The live Legion query waits on /ws/live, which this setup never opens: reads alone settle.
+      await waitFor(() =>
+        expect(client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0)
+      );
+      expect(
+        titleReads(titles, blocker),
+        "mounting an unclaimed names read overrode the client's policy"
+      ).toBe(0);
+    } finally {
+      view.unmount();
+      client.clear();
+      titles.mockRestore();
+      references.mockRestore();
+      restore();
+    }
+  }
+);
+
 /** Details as the shell holds it (`useDetailsHold`), at CORE-1, shut until a case opens it. */
 function ShellDetails({ children }: { children: ReactNode }): ReactNode {
   const hold = useDetailsHold();
@@ -1119,11 +1174,7 @@ test("a press opens Details with a busy history, then its first deferred task mo
     );
     await waitFor(() => expect(pullRequests()).toHaveLength(1));
     // What the parts drawn since then would send has gone by now.
-    await act(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 20);
-      return promise;
-    });
+    await afterFrameAndTasks();
     expect(sent(from), "a part drawn after the press sent a read of the opening again").toEqual(
       once
     );

@@ -35,9 +35,8 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // DISPATCH_E2E_WEB_DIST_B and never the ambient ones, so this file reads the same suite wherever it
 // runs. That is also what lets the fourth be taken unconditionally: it names no process count, so
 // it is a one-process run, and two-process mode - whose project list declares the multiprocess
-// project alone - would refuse it. Measured at this head, that listing under
-// DISPATCH_E2E_PROCESSES=2 exits 1 with `Error: Project(s) "chromium-alone", "firefox-alone",
-// "webkit-alone", "chromium-bus" not found. Available projects: "chromium"`.
+// project alone - would refuse every `outOfDefaultProjectNames` name as an unknown project;
+// only "chromium" is available.
 //
 // The B the two-process listing names is A's own dist, as a path from packages/envoy, which is how
 // e2e/harness-processes.ts's `webDistOf` reads it. A listing reads no dist, so any path would list

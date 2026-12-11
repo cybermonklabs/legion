@@ -12,6 +12,7 @@ import type { GraphEdge, GraphReferences } from "../../api/types";
 import type { BlockItemKind } from "./block-reference";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
+import { referencesQuery } from "./reference-target";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -760,3 +761,63 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
     expect(within(panel).queryByText("Referenced by unavailable.")).not.toBeInTheDocument()
   );
 });
+
+for (const mount of ["ordinary", "unclaimed"] as const) {
+  test.each(["stale answer", "failed read"] as const)(
+    `an ${mount} references panel respects the client's no-refetch/no-retry mount policy for a %s`,
+    async (held) => {
+      const reference = "dispatch://CORE-1";
+      const reading = referencesQuery(reference);
+      const client = new QueryClient({
+        defaultOptions: {
+          queries: { refetchOnMount: false, retry: false, retryOnMount: false },
+        },
+      });
+      const getReferences = spyOn(api, "getReferences").mockRejectedValue(new Error("Unavailable"));
+      if (held === "failed read") {
+        await client.fetchQuery(reading).catch(() => undefined);
+      } else {
+        client.setQueryData(
+          reading.queryKey,
+          {
+            edges: [],
+            node: {
+              ...graphNodeFields(),
+              id: "CORE-1",
+              issue_key: "CORE-1",
+              kind: "issue",
+              ref: reference,
+            },
+          },
+          { updatedAt: 1 }
+        );
+      }
+      getReferences.mockClear();
+      const view = render(
+        <MemoryRouter>
+          <QueryClientProvider client={client}>
+            <ReferencedBy
+              openingReads={mount === "unclaimed" ? new Set<string>() : undefined}
+              reference={reference}
+            />
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      try {
+        const panel = screen.getByRole("region", { name: "Referenced by" });
+        expect(panel).toHaveTextContent(
+          held === "failed read" ? "Referenced by unavailable." : "Nothing references this yet."
+        );
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        expect(
+          getReferences,
+          "mounting an unclaimed panel overrode the client's policy"
+        ).not.toHaveBeenCalled();
+      } finally {
+        view.unmount();
+        client.clear();
+        getReferences.mockRestore();
+      }
+    }
+  );
+}

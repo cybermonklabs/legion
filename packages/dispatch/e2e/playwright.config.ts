@@ -158,6 +158,17 @@ const visualSpecs = /visual\.e2e\.ts$/;
 // `visualSpecs` gives above.
 const picturesSpecs = /ask-card-pictures\.e2e\.ts$/;
 
+const defaultSpecIgnores = [
+  plainHttpSpecs,
+  multiprocessSpecs,
+  clockSpecPattern,
+  detailsAckSpecPattern,
+  busSpecPattern,
+  visualSpecs,
+  picturesSpecs,
+  stubSpecs,
+];
+
 // Groups projects that scale across all `--workers` without conflicting with single-worker
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
 const parallelProjects = [
@@ -165,31 +176,13 @@ const parallelProjects = [
   // visual, multiprocess and stub rows (e2e/README.md, "The Playwright configuration").
   {
     name: "chromium",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      detailsAckSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      picturesSpecs,
-      stubSpecs,
-    ],
+    testIgnore: defaultSpecIgnores,
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
   },
   {
     name: "iphone",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      detailsAckSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      picturesSpecs,
-      stubSpecs,
-    ],
+    testIgnore: defaultSpecIgnores,
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
   },
@@ -197,16 +190,7 @@ const parallelProjects = [
   // spec groups so clock rows stay in `-alone` (e2e/README.md, "The Playwright configuration").
   {
     name: "webkit",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      detailsAckSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      picturesSpecs,
-      stubSpecs,
-    ],
+    testIgnore: defaultSpecIgnores,
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
   },
@@ -243,16 +227,7 @@ const parallelProjects = [
   // `testIgnore` so special specs stay out (e2e/README.md, "The Playwright configuration").
   {
     name: "firefox",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      detailsAckSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      picturesSpecs,
-      stubSpecs,
-    ],
+    testIgnore: defaultSpecIgnores,
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
   },

@@ -11,12 +11,12 @@ import { MemoryRouter } from "react-router-dom";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { Ask, Comment } from "../../api/types";
+import { TestMarginSlotProvider as MarginSlotProvider } from "../issue-page/details-drawer-fixture";
 import { useDrawerPage } from "../issue-page/drawer-page";
 import {
   type MarginDrawer,
   type MarginDrawerPage,
   type MarginFill,
-  MarginSlotProvider,
   useFillMarginSlot,
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

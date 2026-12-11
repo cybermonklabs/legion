@@ -480,8 +480,7 @@ export function ReferencedBy({
   const query = useQuery({
     ...reading,
     ...freshness,
-    refetchOnMount: readOnMount,
-    retryOnMount: readOnMount,
+    ...(readOnMount ? {} : { refetchOnMount: false, retryOnMount: false }),
   });
   useEffect(() => {
     openingReads?.delete(hashKey(reading.queryKey));

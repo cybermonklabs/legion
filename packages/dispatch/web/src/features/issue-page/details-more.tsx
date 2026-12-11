@@ -32,6 +32,7 @@ import {
   type AddressedTurn,
   HISTORY_HEADING_LANDED_EVENT,
 } from "./history-landing";
+import { useHistoryReads } from "./history-reads";
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
 import { IssueHistory } from "./IssueHistory";
 import { type IssueAddress, issueAddress } from "./issue-address";
@@ -39,7 +40,7 @@ import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import {
   DETAILS_ATTRIBUTE,
   useDetailsDrawn,
-  useDetailsWhole,
+  useDetailsReadEffect,
   useMarginDrawer,
 } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
@@ -386,11 +387,10 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   }, [following, holdLandedPlace, openDetails, openDetailsAt, opensCollaborators, opensPanel]);
   const historyDrawn = useDetailsDrawn("history");
   const rowsDrawn = useDetailsDrawn("rows");
-  const whole = useDetailsWhole();
   // An address can arrive before its opening effect promotes an in-progress press. Keep its
   // landing requests out of the entries until that promotion has removed the panel's intrinsic
   // placeholders in the mutation commit; no landing may settle against the staging geometry.
-  const landingReady = drawer?.pressed !== true || whole;
+  const landingReady = drawer?.pressed !== true || rowsDrawn;
   const drawsHistory = historyDrawn || opensHistory;
   // Details is open: where it is a column of the page rather than a drawer, wherever it is drawn.
   const open = drawer === undefined || drawer.open;
@@ -411,6 +411,10 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     visitMark.current = { issue: issue.key, seq: lastReadSeq };
   }
   const mark = visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq;
+  const reads = useHistoryReads(issue, mark);
+  useDetailsReadEffect((current) => {
+    reads.setActive(current?.open === true || opensHistory, current === undefined || current.open);
+  });
   // The handoffs the reader folded on this issue's page, held beside the visit's read mark for
   // the same reason: the history is not drawn while Details is shut, so a fold held there would
   // not outlive a close and an open (the plan's D12). A handoff's page address opens its handoff
@@ -463,6 +467,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
           issue={issue}
           item={landingReady ? item : undefined}
           open={open}
+          reads={reads}
           sliced={drawer?.pressed === true}
           state={state}
           visitMark={mark}

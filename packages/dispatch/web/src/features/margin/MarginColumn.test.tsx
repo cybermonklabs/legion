@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
+import { TestMarginSlotProvider as MarginSlotProvider } from "../issue-page/details-drawer-fixture";
+import type { MarginDrawer } from "../issue-page/margin-slot";
 import { buildIssuePath } from "../refs/page-routes";
 import type { MarginProps } from "./Margin";
 import { MarginColumnFallback } from "./MarginColumn";

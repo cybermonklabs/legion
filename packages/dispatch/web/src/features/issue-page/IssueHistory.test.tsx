@@ -57,16 +57,20 @@ import { buildDispatchReference } from "../refs/routes";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { measureNearWords } from "./clamp-fixtures";
+import {
+  historyEntries as drawnEntries,
+  StandaloneHistory as IssueHistory,
+  TestMarginSlotProvider as MarginSlotProvider,
+} from "./details-drawer-fixture";
 import { DetailsHistory } from "./details-more";
 import { useHandoffFold } from "./HistoryHandoff";
 import { type AddressedTurn, HISTORY_HEADING_LANDED_EVENT } from "./history-landing";
 import { historyLogKey } from "./history-log";
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { HISTORY_EXCLUDED_TYPES } from "./history-model";
-import { IssueHistory } from "./IssueHistory";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import { presetPath } from "./issue-address";
-import { type MarginDrawer, MarginSlotProvider, useMarginDrawer } from "./margin-slot";
+import { type MarginDrawer, useMarginDrawer } from "./margin-slot";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -120,14 +124,6 @@ function HeldHistory(
   return (
     <IssueHistory {...props} addressed={undefined} fold={useHandoffFold(props.issue.key)} open />
   );
-}
-
-/** The entries of the history as it draws them, newest first: a line of an event, a run of
- *  uploads or a thread, and never the line that says what is new. */
-function drawnEntries(): HTMLElement[] {
-  return [
-    ...document.querySelectorAll<HTMLElement>("[data-history-day] > ol > [data-history-entry]"),
-  ];
 }
 
 /** A claim of the issue, which the history draws as one line (`history-model.ts`), made
@@ -369,6 +365,73 @@ test("a history drawn across tasks lands on its heading once with its first entr
     restoreReads();
   }
 });
+
+test.each([4, 6, 12])(
+  "a sliced history keeps a day-ending unread divider exactly when the entry under it is drawn: %s newer entries",
+  async (newer) => {
+    const events = Array.from({ length: PAGE_SIZE + 5 }, (_, index) => ({
+      ...claim(PAGE_SIZE + 5 - index),
+      created_at: new Date(
+        NOON.getTime() - (index < newer ? index * 1000 : 86_400_000 + index * 1000)
+      ).toISOString(),
+    }));
+    const visitMark = PAGE_SIZE + 5 - newer;
+    const { restore: restoreReads } = stubHistoryReads(events);
+    const box = document.body.appendChild(document.createElement("div"));
+    const slices: { entries: number; order: (string | null)[]; divider: Element | null }[] = [];
+    const changes = new MutationObserver(() => {
+      const entries = drawnEntries().length;
+      if (entries === 0) return;
+      slices.push({
+        divider: box.querySelector(`[aria-label="${CONTROL_LABELS.history_unread}"]`),
+        entries,
+        order: [...box.querySelectorAll("[data-history-day] > ol > li")].map(
+          (entry) => entry.getAttribute("data-history-entry") ?? entry.getAttribute("aria-label")
+        ),
+      });
+    });
+    changes.observe(box, { childList: true, subtree: true });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <SlicedHistory
+            activityFollowing={undefined}
+            issue={{ artifacts: [], key: KEY, last_seq: PAGE_SIZE + 5 } as unknown as IssueDetails}
+            item={undefined}
+            state={undefined}
+            visitMark={visitMark}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container: box }
+    );
+    try {
+      await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE));
+      expect(slices[0]?.entries).toBe(6);
+      expect(new Set(slices.map((slice) => slice.entries)).size).toBeGreaterThan(1);
+      const divider = slices.find((slice) => slice.entries > newer)?.divider ?? null;
+      expect(divider).not.toBeNull();
+      for (const slice of slices) {
+        const order: string[] = events.slice(0, slice.entries).map((event) => `event:${event.id}`);
+        if (slice.entries > newer) order.splice(newer, 0, CONTROL_LABELS.history_unread);
+        expect(
+          slice.order,
+          `the unread divider stood in the wrong place at ${slice.entries} entries`
+        ).toEqual(order);
+        expect(slice.divider).toBe(slice.entries > newer ? divider : null);
+      }
+    } finally {
+      changes.disconnect();
+      view.unmount();
+      box.remove();
+      queryClient.clear();
+      restoreReads();
+    }
+  }
+);
 
 // A reader reading today's entries as midnight passes is still on them: an event that arrives
 // after midnight heads a new day at the head of the history, and the entry the reader reads
