@@ -9,17 +9,46 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
 )
 
 // cacheInvocation projects only cache options from Bazel's canonical command
-// line. Other options can contain credentials and are not recorded.
+// line. Cache URLs retain only scheme and host. Credential options are not recorded.
 type cacheInvocation struct {
 	ID      string            `json:"id"`
 	Command string            `json:"command"`
 	Options map[string]string `json:"options"`
+}
+
+func recordedCacheEndpoint(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	endpoint, err := url.Parse(raw)
+	if err != nil || endpoint.Scheme == "" || endpoint.Host == "" {
+		return "", errors.New("cache endpoint is unreadable")
+	}
+	return (&url.URL{Scheme: endpoint.Scheme, Host: endpoint.Host}).String(), nil
+}
+
+func (invocation *cacheInvocation) UnmarshalJSON(data []byte) error {
+	type record cacheInvocation
+	var decoded record
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if raw, present := decoded.Options["remote_cache"]; present {
+		endpoint, err := recordedCacheEndpoint(raw)
+		if err != nil {
+			return err
+		}
+		decoded.Options["remote_cache"] = endpoint
+	}
+	*invocation = cacheInvocation(decoded)
+	return nil
 }
 
 func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
@@ -76,7 +105,14 @@ func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
 					if _, exists := result.Options[option.Name]; exists {
 						return result, fmt.Errorf("canonical invocation repeats %s", option.Name)
 					}
-					result.Options[option.Name] = option.Value
+					value := option.Value
+					if option.Name == "remote_cache" {
+						value, err = recordedCacheEndpoint(value)
+						if err != nil {
+							return result, err
+						}
+					}
+					result.Options[option.Name] = value
 				}
 			}
 		}
