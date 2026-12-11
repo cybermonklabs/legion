@@ -16,7 +16,7 @@
 -- The default is false. A constant default is a catalog change that rewrites no row, `not null`
 -- included, so the ACCESS EXCLUSIVE the ALTER takes on definitions, held through commit, covers
 -- the catalog write and the index build, which reads each row once and finds none to hold; the
--- runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for that lock. Every
+-- runner's lock_timeout (pgmigrate.LockTimeout) bounds the wait for that lock. Every
 -- definition stored before it reads false: its side question was its own process's to send. The
 -- release before this one inserts without naming the column, so its rows read false too and are
 -- never owed: such a release sends its side questions as it always has, and this rolls beside it

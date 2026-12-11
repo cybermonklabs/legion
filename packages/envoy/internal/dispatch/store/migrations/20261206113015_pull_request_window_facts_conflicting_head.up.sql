@@ -23,7 +23,7 @@
 --
 -- The columns are nullable with no default and no check, so the ALTER writes only the catalog.
 -- It reads and rewrites no rows. The migration holds the table lock through commit.
--- The runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for the lock.
+-- The runner's lock_timeout (pgmigrate.LockTimeout) bounds the wait for the lock.
 -- Every row holds null, which is what the release before this one leaves: it names its own
 -- columns of the table in every write, so it serves on this schema, and a rollback finds the
 -- columns unread. A pull request such a release reads leaves the record as this release last

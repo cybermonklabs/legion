@@ -50,7 +50,7 @@
 -- replaces: 20261107203841_item_block_state_windows_owed_backfill.up.sql sha256:54ad9f94d96bc0788f44b6ea446c52778324510a2cf3123982f84de9dc79fe65
 -- it does mark carry null and are new work owed rather than a rewrite. Its
 -- own lock waits are bounded as every migration's are (pgmigrate.LockTimeout): a writer holding
--- a state row it wants for five seconds fails that attempt, which the runner then makes again.
+-- a state row it wants for longer than that fails that attempt, which the runner then makes again.
 --
 -- This file was edited after it had been applied, which a runner never re-reads (it records a
 -- migration by its version, store.Migrate), so an edit reaches only databases that have not

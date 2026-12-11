@@ -13,7 +13,7 @@
 --
 -- The column is nullable and added with no default and no check, so the ALTER writes only the
 -- catalog: it reads no row and rewrites none, and holds artifact_reviews' ACCESS EXCLUSIVE lock
--- for the catalog write alone; the runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the
+-- for the catalog write alone; the runner's lock_timeout (pgmigrate.LockTimeout) bounds the
 -- wait for the lock. The default 0 is a second statement: set once the column exists, it changes
 -- only what a later insert that leaves the column out writes, so every earlier row still reads
 -- null.

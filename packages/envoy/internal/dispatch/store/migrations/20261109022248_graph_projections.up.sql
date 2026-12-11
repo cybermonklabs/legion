@@ -42,7 +42,7 @@
 -- waits for block_refs and holds both while it waits for comments. A live writer that takes two
 -- of these tables in the other order closes a cycle with it: acceptComment reads comments first
 -- (api/comment_actions.go's lockedComment) and then writes document_blocks through
--- AcceptSuggestion's version. Under the runner's five-second bound (pgmigrate.LockTimeout)
+-- AcceptSuggestion's version. Under the runner's lock bound (pgmigrate.LockTimeout)
 -- either side can lose that race, and the runner retries only 55P03 (store/store.go
 -- RetryLockTimeouts), so a 40P01 deadlock either answers a request 500 or fails the boot. Half a
 -- second, shorter than deadlock_timeout (1 s by default), makes this migration give up first
