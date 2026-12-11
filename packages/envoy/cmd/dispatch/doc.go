@@ -453,7 +453,7 @@
 // (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
 // store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait). The holder may
 // rightly hold the lock past the default: a block-index pass over a large document holds its
-// owner's lock for tens of seconds. A wait spends no database time.
+// owner's lock for tens of seconds.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares

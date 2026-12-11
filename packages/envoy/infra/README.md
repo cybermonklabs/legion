@@ -1694,7 +1694,7 @@ It refuses a `preStopSeconds` below 1, or one whose sum with 30 overflows, namin
 The listener's and the front door's pods keep their own, and `clusterOnly` refuses both inputs, as it refuses every input that configures Dispatch.
 With both unset the app pod renders as it did before they existed.
 
-`connectionBudget`, unset by default, renders the server's connection budget, `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on the app's `envoy-dispatch` container ("Running more than one process" in `packages/envoy/cmd/dispatch/README.md`), and checks at preview that every Dispatch process fits the database instance.
+`connectionBudget`, unset by default, renders the server's connection budget, `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on the app's `envoy-dispatch` container ("Connection budget" in `packages/envoy/cmd/dispatch/doc.go`), and checks at preview that every Dispatch process fits the database instance.
 Its fields:
 
 - `maxConnections`, at least 1: the instance's `max_connections`.

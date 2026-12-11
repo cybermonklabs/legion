@@ -156,7 +156,7 @@ type LockWaiter interface {
 // (QueueLiftDefaultStatementTimeout), the three in one round trip. The lock's holder may rightly
 // hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
 // document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
-// write that succeeds once the holder lets go. A wait spends no database time, and the holder's
+// write that succeeds once the holder lets go. The holder's
 // own statements keep their bounds. A transaction that set a bound of its own keeps it for the
 // wait, which that bound ends with SQLSTATE 57014 as it ends any of the transaction's statements.
 // The wait still ends with ctx, whose end cancels the statement, and under any lock_timeout in
