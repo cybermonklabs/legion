@@ -12,6 +12,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The steps of the forced-order rows that name the consumer naming mode: everything else in the
@@ -21,17 +24,12 @@ import (
 
 // forcedSessionConsumers is SessionConsumers in the fresh mode on urls, over a selection bucket at
 // replicas copies conn makes as the operator's create-bucket does, its sentinel saying the cutover
-// is done. The create is bounded by forcedLed, not by a request's default 5 s: the server picks a
-// new stream's preferred leader at random among the online members, and a preferred member that
-// has not applied the stream's assignment never campaigns, so the stream is led, and its create
-// answered, only after an election timeout (nats-server v2.15.1 jetstream_cluster.go:11096-11097,
-// setPreferredMember :3945-3985); TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt
-// parks the meta leader so, and failed its create with "context deadline exceeded" when that member
-// was picked.
+// is done. The create is bounded by the test's give-up: the server picks a new stream's preferred
+// leader at random among the online members, and a member that has not applied its assignment
+// never campaigns. The create must wait for the election, not fail on a request's default timeout.
 func forcedSessionConsumers(t *testing.T, urls []string, conn *natsgo.Conn, replicas int) *SessionConsumers {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), forcedLed)
-	defer cancel()
+	ctx := testnats.Context(t)
 	if _, err := consumernames.CreateSessionBucket(ctx, conn, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
@@ -42,40 +40,29 @@ func forcedSessionConsumers(t *testing.T, urls []string, conn *natsgo.Conn, repl
 // the rig made.
 func forcedProcess(t *testing.T, urls []string) *SessionConsumers {
 	t.Helper()
-	consumers, err := ConnectSessionConsumers(urls, 0, nil, WithConsumerNames(consumernames.ModeFresh))
+	// Server progress, not a wall-clock heartbeat gap on a loaded runner, ends a read.
+	consumers, err := ConnectSessionConsumers(urls, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh), WithPullClock(clocktest.New(time.Now())))...)
 	if err != nil {
 		t.Fatalf("connect session consumers in the fresh mode: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
 	return consumers
 }
 
 // forcedName is the name of the consumer a call answered as start, for sessionID.
 func forcedName(start SessionConsumerStart, _ string) string { return start.Name }
 
-// forcedPull pulls the consumer a call answered as start, for sessionID, once the server answers
-// that the consumer has a leader (consumerLed), or answers ctx's end, or forcedLed's when ctx has
-// no deadline. A registration whose create the server answered late settles it with an info,
-// which finds the candidate before its servers have applied its assignment, so the call can answer
-// a consumer that delivers nothing until it is led
-// (TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs).
-func forcedPull(ctx context.Context, consumers *SessionConsumers, start SessionConsumerStart, sessionID string) (*SessionPull, error) {
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, forcedLed)
-		defer cancel()
-	}
-	for {
+// forcedPull pulls the consumer a call answered as start, for sessionID, once its info shows a
+// leader. A registration can answer a candidate before its members apply the assignment, so a
+// read starts on that fact, not on the registration's answer.
+func forcedPull(t *testing.T, ctx context.Context, consumers *SessionConsumers, start SessionConsumerStart, sessionID string) (*SessionPull, error) {
+	t.Helper()
+	testwait.Until(t, "consumer "+start.Name+" to have a leader", func() (string, bool) {
 		info, err := consumers.info(ctx, start.Name)
-		if err == nil && consumerLed(consumers, info) {
-			return consumers.Pull(ctx, sessionID, start.Name)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("consumer %s has no leader: %w (last read: %+v, %v)", start.Name, ctx.Err(), info, err)
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
+		return fmt.Sprintf("info %+v, error %v", info, err), err == nil && consumerLed(consumers, info)
+	})
+	return consumers.Pull(ctx, sessionID, start.Name)
 }
 
 // forcedLostState reports whether err refuses a call for lost selection state.
@@ -90,10 +77,10 @@ func forcedCleanup(t *testing.T, consumers *SessionConsumers, sessionID string) 
 }
 
 // forcedSelection is sessionID's selection record as the bucket holds it, read on conn: its
-// current, its open operation's candidate ("" with none open) and its retired names.
-func forcedSelection(t *testing.T, conn *natsgo.Conn, sessionID string) (current, candidate string, retired []string) {
+// current, its open operation's candidate ("" with none open) and its retired names, within ctx.
+func forcedSelection(t *testing.T, ctx context.Context, conn *natsgo.Conn, sessionID string) (current, candidate string, retired []string) {
 	t.Helper()
-	record, _, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn}).Read(context.Background(), sessionID)
+	record, _, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn}).Read(ctx, sessionID)
 	if err != nil {
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/forcedorder"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -41,13 +42,6 @@ const (
 	// forcedAcked is how many of them the predecessor has acked when its write is held; the held
 	// write carries the ack of the one after them.
 	forcedAcked = 20
-	// forcedWindow is how long, at most, a row reads what a consumer delivers: well inside the
-	// consumers' 60 s ack wait, so a message the late state marked pending is not delivered again
-	// within it. A read that has every message it waits for ends before it (delivered).
-	forcedWindow = 8 * time.Second
-	// forcedLed bounds how long a read waits for its first pull to start, which waits for the
-	// consumer to be led (forcedPull), before the read's window begins (delivered).
-	forcedLed = 60 * time.Second
 )
 
 // forcedTopology is where a row's stream lives (forcedorder.Topology).
@@ -73,7 +67,7 @@ func skipOnARefusedServer(t *testing.T) {
 		return
 	}
 	_, uri := testnats.Start(t)
-	_, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	_, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err == nil || !strings.Contains(err.Error(), refusal.Error()) {
 		t.Fatalf("nats-server %s is refused by natsversion (%v), but the session consumers connected: %v", natsserver.VERSION, refusal, err)
 	}
@@ -89,6 +83,7 @@ type forcedRig struct {
 	owner     *Client
 	consumers *SessionConsumers
 	conn      *natsgo.Conn
+	markers   map[uint64]bool
 }
 
 func newForcedRig(t *testing.T, topo forcedTopology, ownerOptions ...ConnectOption) *forcedRig {
@@ -106,7 +101,7 @@ func startForcedRig(t *testing.T, topo forcedTopology, ownerOptions ...ConnectOp
 	for _, srv := range r.Servers.Servers {
 		r.urls = append(r.urls, srv.URL())
 	}
-	owner, err := ConnectOwningStream(r.urls, append([]ConnectOption{WithReplicas(topo.Replicas)}, ownerOptions...)...)
+	owner, err := ConnectOwningStream(r.urls, answered(t, append([]ConnectOption{WithReplicas(topo.Replicas)}, ownerOptions...)...)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -158,10 +153,20 @@ func (r *forcedRig) awaitNewerWrites(t *testing.T, mark int, stores []forcedorde
 func (r *forcedRig) restart(t *testing.T) {
 	t.Helper()
 	r.conn = r.Restart(t, Stream)
+	// Restart proves readiness on its own connection, not the owner's, which has no
+	// reconnect publish buffer. Wait for the connection the next publish actually uses.
+	if err := r.owner.ensureConnWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("the stream's owner to reconnect after the restart: %v", err)
+	}
+	// Restart waits for the notification stream, not the selection bucket. Restore
+	// makeSelection's applied-and-led precondition before the next session call reads it.
+	if r.Cluster != nil {
+		r.Cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, forcedSelectionStream)
+	}
 }
 
 // publish stores n messages on subject and answers their stream sequences. A publish no server
-// answers is sent again until one does, within forcedLed: after a restart (forcedorder's Restart
+// answers is sent again until one does, within the owner's request wait: after a restart (forcedorder's Restart
 // waits until the stream and its consumers answer on a connection of its own) the owner's
 // connection can still reach a member that holds no interest in the stream's subjects yet, which
 // answers no responders, and on a loaded machine past nats.go's two retries at 250 ms ("nats: no
@@ -173,7 +178,7 @@ func (r *forcedRig) publish(t *testing.T, subject string, n int) []uint64 {
 	seqs := make([]uint64, n)
 	for i := range seqs {
 		ack, err := r.owner.JS().Publish(subject, fmt.Appendf(nil, "m%d", i+1),
-			natsgo.AckWait(forcedLed), natsgo.RetryAttempts(-1), natsgo.RetryWait(100*time.Millisecond))
+			natsgo.RetryAttempts(-1), natsgo.RetryWait(100*time.Millisecond))
 		if err != nil {
 			t.Fatalf("publish message %d: %v", i+1, err)
 		}
@@ -182,52 +187,57 @@ func (r *forcedRig) publish(t *testing.T, subject string, n int) []uint64 {
 	return seqs
 }
 
-// delivered reads what a pull of the consumer delivers, acking each, until it has every one of
-// until or forcedWindow passes, and answers the stream sequences, sorted and once each. pull starts
-// a pull; a pull that ends early (a connection the restart replaced) is started again. The window
-// begins once the first pull has started, within forcedLed: a pull starts only on a consumer that
-// is led (forcedPull), which a registration can answer before it is.
-func delivered(t *testing.T, until []uint64, pull func(context.Context) (*SessionPull, error)) []uint64 {
+// deliveryMarker stores a later message on the session's own subject. Keep every marker's
+// sequence: a later registration may start before an earlier marker, which is still no fixture
+// message and must not enter either an exact delivery set or a subset comparison.
+func (r *forcedRig) deliveryMarker(t *testing.T, subject string) uint64 {
 	t.Helper()
-	ledCtx, cancelLed := context.WithTimeout(context.Background(), forcedLed)
-	p, err := pull(ledCtx)
-	cancelLed()
-	if err != nil {
-		p = nil
+	marker := r.publish(t, subject, 1)[0]
+	if r.markers == nil {
+		r.markers = make(map[uint64]bool)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), forcedWindow)
-	defer cancel()
+	r.markers[marker] = true
+	return marker
+}
+
+// delivered reads through a later stored marker on subject, acknowledging each delivery and
+// returning the non-marker sequences sorted and deduplicated. NATS consumes matching stored
+// messages in sequence order (consumer.getNextMsg); a message the held state marked pending
+// cannot return ahead of the marker on the ack timer, which forcedProcess puts past the binary's
+// deadline. Seeing the marker therefore closes the set without a delivery window. A pull that
+// ends early, for example on a connection the restart replaced, is started again.
+func delivered(t *testing.T, r *forcedRig, subject string, pull func(context.Context) (*SessionPull, error)) []uint64 {
+	t.Helper()
+	marker := r.deliveryMarker(t, subject)
+	ctx := testwait.Context(t)
+	var p *SessionPull
+	defer func() {
+		if p != nil {
+			p.Stop()
+		}
+	}()
 	var seqs []uint64
-	complete := func() bool {
-		for _, seq := range until {
-			if !slices.Contains(seqs, seq) {
-				return false
-			}
-		}
-		return true
-	}
-	for ctx.Err() == nil && !complete() {
+	testwait.Until(t, fmt.Sprintf("the delivery marker at %d on %s", marker, subject), func() (string, bool) {
+		var err error
 		if p == nil {
-			if p, err = pull(ctx); err != nil {
-				p = nil
-				time.Sleep(100 * time.Millisecond)
-				continue
-			}
-		}
-		for !complete() {
-			msg, err := p.Next(ctx)
+			p, err = pull(ctx)
 			if err != nil {
-				break
+				p = nil
+				return fmt.Sprintf("start pull: %v; delivered %v", err, seqs), false
 			}
-			seqs = append(seqs, msg.StreamSeq)
-			_ = msg.Ack()
 		}
-		p.Stop()
-		p = nil
-	}
-	if p != nil {
-		p.Stop()
-	}
+		msg, err := p.Next(ctx)
+		if err != nil {
+			p.Stop()
+			p = nil
+			return fmt.Sprintf("read pull: %v; delivered %v", err, seqs), false
+		}
+		_ = msg.Ack()
+		if !r.markers[msg.StreamSeq] {
+			seqs = append(seqs, msg.StreamSeq)
+		}
+		return fmt.Sprintf("sequence %d; delivered %v", msg.StreamSeq, seqs), msg.StreamSeq == marker
+	})
 	slices.Sort(seqs)
 	return slices.Compact(seqs)
 }
@@ -254,11 +264,11 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	name := "s-" + session
 	subject := contracts.LegacyAgentSubject(session)
 	seqs := r.publish(t, subject, forcedMessages)
-	js, err := r.conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := &natsgo.ConsumerConfig{Durable: name, FilterSubject: subject, AckPolicy: natsgo.AckExplicitPolicy, AckWait: time.Minute,
+	config := &natsgo.ConsumerConfig{Durable: name, FilterSubject: subject, AckPolicy: natsgo.AckExplicitPolicy, AckWait: pastTheDeadline(t),
 		DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: seqs[0]}
 	if _, err := js.AddConsumer(Stream, config); err != nil {
 		t.Fatalf("control: create %s: %v", name, err)
@@ -269,12 +279,12 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 			t.Fatalf("control: bind %s: %v", name, err)
 		}
 		defer func() { _ = sub.Unsubscribe() }()
-		msgs, err := sub.Fetch(n, natsgo.MaxWait(10*time.Second))
+		msgs, err := sub.Fetch(n, natsgo.Context(testnats.Context(t)))
 		if err != nil || len(msgs) != n {
 			t.Fatalf("control: fetch %d of %s: %d, %v", n, name, len(msgs), err)
 		}
 		for _, msg := range msgs {
-			if err := msg.AckSync(); err != nil {
+			if err := msg.AckSync(natsgo.Context(testnats.Context(t))); err != nil {
 				t.Fatalf("control: ack: %v", err)
 			}
 		}
@@ -294,7 +304,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	r.awaitNewerWrites(t, mark, held.Stores)
 	r.ReleaseAndLand(t, held)
 	r.restart(t)
-	if js, err = r.conn.JetStream(natsgo.MaxWait(30 * time.Second)); err != nil {
+	if js, err = r.conn.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatal(err)
 	}
 	sub, err := js.PullSubscribe(subject, name, natsgo.Bind(Stream, name))
@@ -302,17 +312,26 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 		t.Fatalf("control: bind %s after the restart: %v", name, err)
 	}
 	defer func() { _ = sub.Unsubscribe() }()
+	marker := r.deliveryMarker(t, subject)
+	ctx := testnats.Context(t)
 	var got []uint64
-	deadline := time.Now().Add(forcedWindow)
-	for time.Now().Before(deadline) {
-		msgs, _ := sub.Fetch(forcedMessages, natsgo.MaxWait(time.Second))
-		for _, msg := range msgs {
-			if meta, err := msg.Metadata(); err == nil {
-				got = append(got, meta.Sequence.Stream)
-			}
-			_ = msg.Ack()
+	testwait.Until(t, fmt.Sprintf("the same-name control's delivery marker at %d", marker), func() (string, bool) {
+		msgs, err := sub.Fetch(1, natsgo.Context(ctx))
+		if err != nil {
+			return fmt.Sprintf("fetch: %v; delivered %v", err, got), false
 		}
-	}
+		msg := msgs[0]
+		meta, err := msg.Metadata()
+		if err != nil {
+			t.Fatalf("control: delivery metadata: %v", err)
+		}
+		_ = msg.Ack()
+		seq := meta.Sequence.Stream
+		if !r.markers[seq] {
+			got = append(got, seq)
+		}
+		return fmt.Sprintf("sequence %d; delivered %v", seq, got), seq == marker
+	})
 	slices.Sort(got)
 	got = slices.Compact(got)
 	if slices.Contains(got, seqs[0]) {
@@ -333,7 +352,7 @@ type heldSession struct {
 
 func (r *forcedRig) heldSession(t *testing.T, id string) *heldSession {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	s := &heldSession{id: id, agent: contracts.LegacyAgentSubject(id)}
 	s.seqs = r.publish(t, s.agent, forcedMessages)
 	start, err := r.consumers.Ensure(ctx, id, []string{s.agent}, s.seqs[0])
@@ -341,7 +360,7 @@ func (r *forcedRig) heldSession(t *testing.T, id string) *heldSession {
 		t.Fatalf("register %s: %v", id, err)
 	}
 	s.start, s.name = start, forcedName(start, id)
-	pull, err := forcedPull(ctx, r.consumers, start, id)
+	pull, err := forcedPull(t, ctx, r.consumers, start, id)
 	if err != nil {
 		t.Fatalf("pull %s: %v", s.name, err)
 	}
@@ -386,21 +405,16 @@ func (r *forcedRig) restartUnder(t *testing.T, point testnats.Point, s *heldSess
 	for _, hold := range held {
 		hold.Release()
 	}
-	select {
-	case a := <-done:
-		if a.err == nil {
-			return a.start
-		}
-		t.Logf("the restart answered %v; the relay retries it", a.err)
-		restarted, err := r.consumers.RestartAtFloor(context.Background(), s.id, []string{s.agent})
-		if err != nil {
-			t.Fatalf("the retried restart: %v", err)
-		}
-		return restarted
-	case <-time.After(30 * time.Second):
-		t.Fatal("the restart did not answer within 30 s of the replacement's release")
+	a := testwait.Receive(t, "the restart's answer after the replacement's release", done)
+	if a.err == nil {
+		return a.start
 	}
-	return SessionConsumerStart{}
+	t.Logf("the restart answered %v; the relay retries it", a.err)
+	restarted, err := r.consumers.RestartAtFloor(context.Background(), s.id, []string{s.agent})
+	if err != nil {
+		t.Fatalf("the retried restart: %v", err)
+	}
+	return restarted
 }
 
 // The create-error order (10012): the predecessor's write is held before its I/O, the
@@ -427,7 +441,9 @@ func TestForcedOrderARelayRestartInTheCreateErrorOrderDeliversEveryRequestedMess
 		restarted := r.restartUnder(t, testnats.WritePreRename, s)
 		r.restart(t)
 		want := s.seqs[forcedAcked+1:]
-		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(ctx, r.consumers, restarted, s.id) })
+		got := delivered(t, r, s.agent, func(ctx context.Context) (*SessionPull, error) {
+			return forcedPull(t, ctx, r.consumers, restarted, s.id)
+		})
 		requireDelivered(t, got, want, "the restarted consumer")
 	})
 }
@@ -455,7 +471,9 @@ func TestForcedOrderARelayRestartUnderAHeldWriteDeliversEveryRequestedMessage(t 
 		r.ReleaseAndLand(t, s.held)
 		r.restart(t)
 		want := s.seqs[forcedAcked+1:]
-		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(ctx, r.consumers, restarted, s.id) })
+		got := delivered(t, r, s.agent, func(ctx context.Context) (*SessionPull, error) {
+			return forcedPull(t, ctx, r.consumers, restarted, s.id)
+		})
 		requireDelivered(t, got, want, "the restarted consumer")
 	})
 }
@@ -474,7 +492,9 @@ func TestForcedOrderARelayRestartWhoseReplacementLoadsAfterTheHeldWriteDeliversE
 		restarted := r.restartUnder(t, testnats.StoreCreate, s)
 		r.restart(t)
 		want := s.seqs[forcedAcked+1:]
-		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(ctx, r.consumers, restarted, s.id) })
+		got := delivered(t, r, s.agent, func(ctx context.Context) (*SessionPull, error) {
+			return forcedPull(t, ctx, r.consumers, restarted, s.id)
+		})
 		requireDelivered(t, got, want, "the restarted consumer")
 	})
 }
@@ -507,7 +527,7 @@ func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequest
 		r.ReleaseAndLand(t, s.held)
 		r.restart(t)
 		want := s.seqs[forcedAcked+1:]
-		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(ctx, r.consumers, again, s.id) })
+		got := delivered(t, r, s.agent, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, again, s.id) })
 		requireDelivered(t, got, want, "the consumer registered after the delete")
 	})
 }
@@ -523,7 +543,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_removed")
-		js, err := r.conn.JetStream()
+		js, err := r.conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -544,7 +564,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 				want = append(want, seq)
 			}
 		}
-		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(ctx, r.consumers, again, s.id) })
+		got := delivered(t, r, s.agent, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, again, s.id) })
 		requireDelivered(t, got, want, "the consumer registered after the removal")
 	})
 }
@@ -559,12 +579,12 @@ func TestForcedOrderAReplacementOfAReplacementUnderAHeldWriteDeliversEveryReques
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_abc")
-		ctx := context.Background()
+		ctx := testwait.Context(t)
 		b, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
 		if err != nil {
 			t.Fatalf("the first restart: %v", err)
 		}
-		pull, err := forcedPull(ctx, r.consumers, b, s.id)
+		pull, err := forcedPull(t, ctx, r.consumers, b, s.id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -583,7 +603,7 @@ func TestForcedOrderAReplacementOfAReplacementUnderAHeldWriteDeliversEveryReques
 		r.ReleaseAndLand(t, s.held)
 		r.restart(t)
 		want := s.seqs[forcedAcked+1:]
-		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(ctx, r.consumers, c, s.id) })
+		got := delivered(t, r, s.agent, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, c, s.id) })
 		requireDelivered(t, got, want, "the third consumer")
 	})
 }
