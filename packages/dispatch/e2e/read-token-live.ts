@@ -104,6 +104,8 @@ const accessTokenType = "urn:ietf:params:oauth:token-type:access_token";
 /** How far the introspection answer's `exp` may be from the expiry the trade's answer gave: the
  *  client counts `expires_in` from its own clock, once the answer is read. */
 const expirySlackS = 5;
+/** How far a machine login's credential creation time may be from the script's clock, in seconds. */
+const credentialTimeSlackS = 60;
 
 /** `name`'s value, trimmed, or a refusal that says where it comes from. */
 function required(name: string, from: string): string {
@@ -406,7 +408,10 @@ async function machineReadToken(
 
 /** Introspects `token` at the broker as the caller "dispatch" does, and reports the answer against
  *  the golden answer `kind`, its placeholders filled in with the holder key's thumbprint, this
- *  run's session and the expiry the trade answered. */
+ *  run's session and the expiry the trade answered. Also reports `valid_for` against the earliest
+ *  of eight seconds, the expiry less a second and any not-held deadline, rounded down on the
+ *  script's clock. For a machine login, `credential_created_at` must be a whole number within a
+ *  minute of now before it is put into the wanted answer. */
 async function introspects(
   what: string,
   brokerUrl: string,
@@ -470,12 +475,12 @@ async function introspects(
     const madeMatches =
       typeof made === "number" &&
       Number.isInteger(made) &&
-      Math.abs(made - Date.now() / 1000) <= 60;
+      Math.abs(made - Date.now() / 1000) <= credentialTimeSlackS;
     report(
       `POST /v1/oauth/introspect [${what}] credential time`,
       madeMatches,
       `credential_created_at=${String(made)}`,
-      "an integer within 60 seconds of now"
+      `an integer within ${credentialTimeSlackS} seconds of now`
     );
     if (madeMatches) want.credential_created_at = made;
   }

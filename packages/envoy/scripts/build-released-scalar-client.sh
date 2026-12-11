@@ -62,12 +62,12 @@ fi
 for command in tar go; do
   command -v "$command" >/dev/null || fail "the command $command is required."
 done
-mkdir -p -- "$out"
-out=$(cd -- "$out" && pwd -P)
+out=$(realpath -m -- "$out")
 scratch=$(cd -- "$TMPDIR" && pwd -P)
 export GOCACHE=${GOCACHE:-$scratch/go-build}
 export GOMODCACHE=${GOMODCACHE:-$scratch/go-mod}
 [[ "$out" == "$scratch/"* ]] || fail "the output directory must be under TMPDIR."
+mkdir -p -- "$out"
 shopt -s nullglob dotglob
 parts=("$out"/*)
 ((${#parts[@]} == 0)) || fail "$out is not empty. Give an empty build directory."

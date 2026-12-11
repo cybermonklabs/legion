@@ -1931,7 +1931,8 @@ deployment, not a tag name:
 
 ```sh
 root=$PWD
-release=<release tag>
+release=${DEPLOYED_RELEASE:?Set the measured deployed release tag}
+export GOCACHE=${GOCACHE:-$TMPDIR/go-build} GOMODCACHE=${GOMODCACHE:-$TMPDIR/go-mod}
 git fetch --no-tags origin "refs/tags/$release:refs/tags/$release"
 released=$(mktemp -d "$TMPDIR/released-scalar-client.XXXXXX")
 captures=$(mktemp -d "$TMPDIR/scalar-captures.XXXXXX")
