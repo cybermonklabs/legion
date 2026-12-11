@@ -14,5 +14,12 @@ test('ignores failed calls, dry runs, quoted text and skipped shell branches', (
 
 test('does not confuse a job id with the run id', () => {
   expect(rerunsFromCalls([call('gh run rerun --job 99 123 --repo example/app')])).toEqual([{runId:'123',at,callId:'c'}]);
-  expect(rerunsFromCalls([call('gh run rerun --job 99')])).toEqual([]);
+  expect(rerunsFromCalls([call('gh run rerun --job 99')])).toEqual([{jobId:'99',at,callId:'c'}]);
+});
+
+test('reads direct REST workflow and job rerun requests', () => {
+  expect(rerunsFromCalls([call('gh api -X POST repos/example/app/actions/runs/123/rerun-failed-jobs'),call('gh api -X POST repos/example/app/actions/jobs/99/rerun')])).toEqual([
+    {runId:'123',at,callId:'c'},
+    {jobId:'99',at,callId:'c'},
+  ]);
 });
