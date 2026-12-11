@@ -62,7 +62,9 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 	requireLockServer(t)
 	module := filepath.Join(in.source, "packages/envoy")
 	if selected["advisory-try-hold-bounded"] {
-		status, observed := runtimeTargetTests(t, module, "./internal/cipher/store/advisory", []string{"TestTryHoldNeverWaitsAndReleasesWhatItTook"}, map[string][]string{"TestTryHoldNeverWaitsAndReleasesWhatItTook": {"contended TryHold =", "contended TryHold took"}}, nil)
+		// Each cause starts with the ": " that testing writes after an assertion's file:line, so
+		// it matches only the contended assertions; "uncontended TryHold = ..." cannot match.
+		status, observed := runtimeTargetTests(t, module, "./internal/cipher/store/advisory", []string{"TestTryHoldNeverWaitsAndReleasesWhatItTook"}, map[string][]string{"TestTryHoldNeverWaitsAndReleasesWhatItTook": {": contended TryHold = release:", ": contended TryHold took "}}, nil)
 		if status == auditUnknown {
 			e.unknown("advisory-try-hold-bounded", "real-postgres-target", "nonblocking contention returns nil,false,nil", fieldsOf(observed))
 		} else {
