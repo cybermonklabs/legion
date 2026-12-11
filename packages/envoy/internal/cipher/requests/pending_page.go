@@ -240,7 +240,8 @@ func (c pendingCandidate) key() pendingKey {
 // at most size candidates in one statement. A missing marker is unready, not an
 // empty terminal page.
 func pendingCandidates(ctx context.Context, tx pgx.Tx, identities []string, states PendingStates, key pendingKey, size int) ([]pendingCandidate, bool, error) {
-	args := []any{identities, size}
+	args := make([]any, 0, 5)
+	args = append(args, identities, size)
 	if key.ID != "" {
 		args = append(args, key.CreatedAt, key.ID)
 	}

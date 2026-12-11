@@ -70,7 +70,7 @@ func pendingPrimaryLess(a, b PendingSummary, byState bool) bool {
 
 // requirePendingEquality checks complete answers by membership, primary order and tie sets.
 // Explicit pages must match the baseline sorted by the full unique key, exactly in order.
-func requirePendingEquality(t testing.TB, m *Machine, baseline map[string]string, login string) {
+func requirePendingEquality(t testing.TB, m *Machine, baseline baselineQueries, login string) {
 	t.Helper()
 	ids := func(rows []PendingSummary) []string {
 		out := make([]string, len(rows))
@@ -86,7 +86,7 @@ func requirePendingEquality(t testing.TB, m *Machine, baseline map[string]string
 			name = "pendingOrExpiredForApproverQuery"
 		}
 		primary := func(a, b PendingSummary) int { return pendingPrimaryCompare(a, b, byState) }
-		want := frozenPendingRows(t, m, baseline[name], login, states)
+		want := frozenPendingRows(t, m, baseline.statements[name], login, states)
 		// Timestamp ties had no order in the previous statement. Keep its primary
 		// order, then impose the unique tie-breaker for the exact page comparison.
 		if !slices.IsSortedFunc(want, primary) {
@@ -144,7 +144,7 @@ func TestTheNewQueriesAnswerWhatTodaysAnswer(t *testing.T) {
 		seedReuseGroup(t, t.Context(), m.Store.Pool, id, origin, frozenReuseMatrix())
 	}
 	statement := captureReuseLookupQuery(t, m.Store, "00000000-0000-4000-8000-000000000000")
-	diffs, count := reuseLookupDifferences(t, context.Background(), m.Store.Pool, baseline["reuseLookupQuery"], statement, []namedEnrollment{{"holder", holder}, {"other", other}}, []*int{nil, new(900), new(43200), new(600)})
+	diffs, count := reuseLookupDifferences(t, context.Background(), m.Store.Pool, baseline.statements["reuseLookupQuery"], statement, []namedEnrollment{{"holder", holder}, {"other", other}}, []*int{nil, new(900), new(43200), new(600)})
 	if count == 0 || len(diffs) > 0 {
 		t.Fatalf("reuse oracle rows=%d differences=%v", count, diffs)
 	}

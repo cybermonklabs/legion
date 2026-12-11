@@ -9,8 +9,8 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
-	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"testing"
@@ -18,34 +18,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
-// baselineReadQueries reads SQL from the exact source selected by the existing
-// baseline helper. The deliberately small evaluator accepts string composition
-// and single-return string helpers, refusing an unsupported expression instead
-// of substituting an obsolete SQL oracle. Head definitions are checked against
-// their runtime values before trusting the same extraction at the baseline.
-// The head's three shared statements are all in machine_read.go; its page
-// selections are generated, and pendingPlanCases reads them directly.
-// A baseline with pending_page.go must supply its own four page statements.
-// Only a baseline without a page API uses complete-list counterparts for pages.
-func baselineReadQueries(t testing.TB) map[string]string {
+// baselineReadQueries reads SQL and page bindings from the exact selected source.
+// Complete and historical page statements use the small string evaluator below;
+// generated selections execute only their source declarations in a Go probe.
+// Both extractors are checked against head's runtime statements before the
+// selected baseline is trusted. Only a baseline without a page API may use its
+// complete-list counterparts for pages.
+func baselineReadQueries(t testing.TB) baselineQueries {
 	t.Helper()
 	commit := testbaseline.Commit(t)
-	head, err := os.ReadFile("machine_read.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	current := evaluateReadQueries(t, map[string][]byte{"machine_read.go": head})
+	current := evaluateReadQueries(t, currentReadQuerySources(t))
 	for name, query := range map[string]string{
 		"reuseLookupQuery":                 reuseLookupQuery,
 		"pendingForApproverQuery":          pendingForApproverQuery,
 		"pendingOrExpiredForApproverQuery": pendingOrExpiredForApproverQuery,
 	} {
-		if current[name] != query {
+		if current.statements[name] != query {
 			t.Fatalf("SQL source extraction differs from executed %s", name)
 		}
 	}
+	requireRuntimeSelections(t, current)
 	read := func(name string) []byte {
-		cmd := exec.Command("git", "show", commit+":packages/envoy/internal/cipher/requests/"+name)
+		cmd := exec.Command("git", "show", commit+":"+filepath.ToSlash(filepath.Join("packages/envoy/internal/cipher/requests", name)))
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("read %s query definitions from %s: %v: %s", name, commit, err, out)
@@ -62,17 +56,32 @@ func baselineReadQueries(t testing.TB) map[string]string {
 	}
 	if len(pageFile) != 0 {
 		sources["pending_page.go"] = read("pending_page.go")
+		page, err := parser.ParseFile(token.NewFileSet(), "pending_page.go", sources["pending_page.go"], parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range page.Imports {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if path == "github.com/sjawhar/envoy/internal/cipher/store" {
+				sources["pending_membership.go"] = read("../store/pending_membership.go")
+				break
+			}
+		}
 	}
 	queries := evaluateReadQueries(t, sources)
-	_, pages := queries["pendingPageFirstQuery"]
-	t.Logf("SQL oracle source=%s explicit_pages=%t; this is the selected merge base, not the older frozen SQL", commit, pages)
+	_, historical := queries.statements["pendingPageFirstQuery"]
+	t.Logf("SQL oracle source=%s historical_pages=%t generated_shapes=%d; this is the selected comparison base, not frozen SQL", commit, historical, len(queries.selections))
 	return queries
 }
 
-func evaluateReadQueries(t testing.TB, sources map[string][]byte) map[string]string {
+func evaluateReadQueries(t testing.TB, sources map[string][]byte) baselineQueries {
 	t.Helper()
 	values := map[string]ast.Expr{}
 	functions := map[string]*ast.FuncDecl{}
+	generated := false
 	for name, source := range sources {
 		file, err := parser.ParseFile(token.NewFileSet(), name, source, 0)
 		if err != nil {
@@ -84,6 +93,9 @@ func evaluateReadQueries(t testing.TB, sources map[string][]byte) map[string]str
 				for _, spec := range decl.Specs {
 					if spec, ok := spec.(*ast.ValueSpec); ok {
 						for i, name := range spec.Names {
+							if name.Name == "pendingSelections" {
+								generated = true
+							}
 							if i < len(spec.Values) {
 								values[name.Name] = spec.Values[i]
 							}
@@ -158,16 +170,25 @@ func evaluateReadQueries(t testing.TB, sources map[string][]byte) map[string]str
 			pages = true
 		}
 	}
-	if pages {
+	if generated {
+		for _, name := range pageNames {
+			if values[name] != nil {
+				t.Fatal("baseline mixes generated selections and historical page constants")
+			}
+		}
+	} else if pages {
 		names = append(names, pageNames...)
 	}
-	out := map[string]string{}
+	out := baselineQueries{statements: map[string]string{}, pageAPI: pages || generated}
 	for _, name := range names {
 		value, ok := values[name]
 		if !ok {
 			t.Fatalf("baseline has no %s; a present page API must supply all four page statements", name)
 		}
-		out[name] = eval(value, nil)
+		out.statements[name] = eval(value, nil)
+	}
+	if generated {
+		out.selections, out.generation = extractGeneratedSelections(t, sources)
 	}
 	return out
 }
@@ -188,11 +209,9 @@ func (r *fatalRecorder) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-// A baseline without pending_page.go has no page statements, so the comparison
-// uses its complete-list statements, and one whose pending_page.go defines the
-// four page constants supplies them. A present pending_page.go that defines none
-// of them, as one whose page statements are generated, is refused rather than
-// read as a baseline without a page API.
+// A truly absent page API uses complete-list statements. Four historical page
+// constants retain their strings. An unsupported or partial present API refuses
+// extraction rather than silently substituting complete-list statements.
 func TestBaselinePageStatementsComeFromThePageAPIOrItsAbsence(t *testing.T) {
 	t.Parallel()
 	const machineRead = `package requests
@@ -221,16 +240,10 @@ func pendingSelectionSQL(after bool) string {
 	return pendingListFrom + "stored first"
 }
 `
-	evaluate := func(sources map[string][]byte) (map[string]string, string) {
-		recorder := &fatalRecorder{TB: t}
-		var queries map[string]string
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			queries = evaluateReadQueries(recorder, sources)
-		}()
-		<-done
-		return queries, recorder.message
+	evaluate := func(sources map[string][]byte) (baselineQueries, string) {
+		return recordBaselineQueries(t, func(tb testing.TB) baselineQueries {
+			return evaluateReadQueries(tb, sources)
+		})
 	}
 	legacy := map[string]string{
 		"reuseLookupQuery":                 "select reuse",
@@ -238,7 +251,7 @@ func pendingSelectionSQL(after bool) string {
 		"pendingOrExpiredForApproverQuery": "select pending where states order by created_at desc",
 	}
 	got, refusal := evaluate(map[string][]byte{"machine_read.go": []byte(machineRead)})
-	if refusal != "" || !maps.Equal(got, legacy) {
+	if refusal != "" || !maps.Equal(got.statements, legacy) || got.selections != nil {
 		t.Fatalf("baseline without pending_page.go: queries=%v refusal=%q, want %v", got, refusal, legacy)
 	}
 	paged := maps.Clone(legacy)
@@ -247,11 +260,20 @@ func pendingSelectionSQL(after bool) string {
 	paged["pendingStatesPageFirstQuery"] = "select pending where states first"
 	paged["pendingStatesPageAfterQuery"] = "select pending where states after"
 	got, refusal = evaluate(map[string][]byte{"machine_read.go": []byte(machineRead), "pending_page.go": []byte(fourConstants)})
-	if refusal != "" || !maps.Equal(got, paged) {
+	if refusal != "" || !maps.Equal(got.statements, paged) || got.selections != nil {
 		t.Fatalf("baseline with the four page constants: queries=%v refusal=%q, want %v", got, refusal, paged)
 	}
 	got, refusal = evaluate(map[string][]byte{"machine_read.go": []byte(machineRead), "pending_page.go": []byte(generatedPages)})
-	if got != nil || refusal == "" {
+	if got.statements != nil || refusal == "" {
 		t.Fatalf("baseline whose pending_page.go defines no page constant: queries=%v refusal=%q, want refusal, never complete-list substitutes", got, refusal)
+	}
+	for _, pageSource := range []string{
+		"package requests\nconst pendingPageFirstQuery = \"partial\"",
+		fourConstants + "\nvar pendingSelections = unknownGenerator()",
+	} {
+		got, refusal := evaluate(map[string][]byte{"machine_read.go": []byte(machineRead), "pending_page.go": []byte(pageSource)})
+		if got.statements != nil || refusal == "" {
+			t.Fatalf("partial or ambiguous page API: queries=%v refusal=%q, want refusal", got, refusal)
+		}
 	}
 }

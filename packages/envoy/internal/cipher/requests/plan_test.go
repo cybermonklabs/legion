@@ -203,8 +203,10 @@ func TestReuseReadsFewerThanFiftyBlocks(t *testing.T) {
 }
 
 type pendingPlanCase struct {
-	name, query, baseName string
-	args, baseArgs        []any
+	name, query string
+	args        []any
+	states      PendingStates
+	key         pendingKey
 }
 
 func pendingPlanCases(t *testing.T, m *Machine, login string) []pendingPlanCase {
@@ -231,26 +233,12 @@ func pendingPlanCases(t *testing.T, m *Machine, login string) []pendingPlanCase 
 				continue
 			}
 			args := []any{pendingIdentities(login, groups), MaxPendingPage + 1}
-			baseArgs := []any{login, "anyone", groups}
-			baseName := "pendingPage"
-			if shape.states != (PendingStates{}) {
-				baseName = "pendingStatesPage"
-				baseArgs = append(baseArgs, shape.states.Pending, shape.states.Expired)
-			}
 			if position.key.ID != "" {
-				baseName += "AfterQuery"
-				if shape.states != (PendingStates{}) {
-					baseArgs = append(baseArgs, position.key.Expired)
-				}
-				baseArgs = append(baseArgs, position.key.CreatedAt, position.key.ID)
 				args = append(args, position.key.CreatedAt, position.key.ID)
-			} else {
-				baseName += "FirstQuery"
 			}
-			baseArgs = append(baseArgs, MaxPendingPage+1)
 			args = append(args, store.PendingMembershipGeneration)
 			query := pendingSelections[pendingSelectionShape{states: shape.states, after: position.key.ID != "", expired: position.key.Expired}]
-			cases = append(cases, pendingPlanCase{name: shape.name + "_" + position.name, query: query, args: args, baseName: baseName, baseArgs: baseArgs})
+			cases = append(cases, pendingPlanCase{name: shape.name + "_" + position.name, query: query, args: args, states: shape.states, key: position.key})
 		}
 	}
 	return cases
@@ -478,24 +466,12 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 		name, base, head   string
 		baseArgs, headArgs []any
 	}{
-		{"reuse", baseline["reuseLookupQuery"], reuseLookupQuery, []any{holder, 900}, []any{holder, 900}},
-		{"complete_legacy", baseline["pendingForApproverQuery"], pendingForApproverQuery, []any{login, "anyone", []string{}}, []any{login, "anyone", []string{}}},
-		{"complete_states", baseline["pendingOrExpiredForApproverQuery"], pendingOrExpiredForApproverQuery, []any{login, "anyone", []string{}, true, true}, []any{login, "anyone", []string{}, true, true}},
+		{"reuse", baseline.statements["reuseLookupQuery"], reuseLookupQuery, []any{holder, 900}, []any{holder, 900}},
+		{"complete_legacy", baseline.statements["pendingForApproverQuery"], pendingForApproverQuery, []any{login, "anyone", []string{}}, []any{login, "anyone", []string{}}},
+		{"complete_states", baseline.statements["pendingOrExpiredForApproverQuery"], pendingOrExpiredForApproverQuery, []any{login, "anyone", []string{}, true, true}, []any{login, "anyone", []string{}, true, true}},
 	}
 	for _, page := range pendingPlanCases(t, m, login) {
-		name := page.baseName
-		query, paged := baseline[name]
-		args := page.baseArgs
-		if !paged {
-			// Only a baseline without a page API uses its actual complete statement.
-			name = "pendingForApproverQuery"
-			args = slices.Clone(page.baseArgs[:3])
-			if strings.HasPrefix(page.baseName, "pendingStates") {
-				name = "pendingOrExpiredForApproverQuery"
-				args = append(args, page.baseArgs[3:5]...)
-			}
-			query = baseline[name]
-		}
+		query, args := baseline.pendingPage(t, login, m.groupApprovers(login, true), page.states, page.key)
 		cases = append(cases, struct {
 			name, base, head   string
 			baseArgs, headArgs []any
@@ -537,7 +513,7 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 		},
 	} {
 		t.Run(control.name, func(t *testing.T) {
-			base := newWarmedStatement(t, control.name, "base", baseline["reuseLookupQuery"], []any{holder, 900})
+			base := newWarmedStatement(t, control.name, "base", baseline.statements["reuseLookupQuery"], []any{holder, 900})
 			head := newWarmedStatement(t, control.name, "head", control.sql, []any{holder, 900})
 			for _, mode := range warmedModes {
 				w, stable := measureWarmed(t, m, control.name, mode, base, head)
