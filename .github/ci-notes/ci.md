@@ -1985,10 +1985,13 @@ the default build tags, so the report first asks go list which packages of the c
 load (`tools/quality/internal/tools/golangci.go#golangciInventory`), and runs go list and the
 linter alike with the caller's `GOFLAGS` cleared. The linter exits 7 on a package whose every Go
 file a build constraint leaves out, so the report leaves such a package out of the linter's
-packages and names its changed files with the rest, also where a changed go.mod, go.sum, go.work
-or go.work.sum selects the whole module. A side left with no package to lint while it holds
-changed files is FAILED, and so is one with a package or a dependency that go list cannot load, or
-one the linter cannot type-check. GitHub and the daemon count neutral as passed. Otherwise it is
+packages and names its changed files with the rest, also where a changed `go-module` file
+(go.mod, go.sum, go.work or go.work.sum) selects the whole module.
+The exact go.mod and go.sum paths classified as `go-tool-module` select no linter: those modules hold no Go package and exist only to lock pinned tool dependency graphs.
+The report prints their class's reason; checksum-verifying acquisition and tool-graph mismatch checks verify the manifests' binding.
+A .go file added there keeps class `go` and must still belong to a package golangci-lint can read; the metadata exclusion never covers Go source.
+For the files golangci-lint selects, a side left with no package to lint while it holds changed files is FAILED, and so is one with a package or a dependency that go list cannot load, or one the linter cannot type-check.
+GitHub and the daemon count neutral as passed. Otherwise it is
 success. A new finding never fails it. The report writes the
 conclusion into `conclusion` beside check-summary.md, and the post step (after the quality pool's
 wait) posts failure when the file is missing, as it is when the 15-minute bound ended the report.
