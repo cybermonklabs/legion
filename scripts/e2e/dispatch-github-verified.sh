@@ -21,7 +21,8 @@
 # for its shard job (PostgreSQL 18 in /usr/lib/postgresql/18/bin, Playwright's Chromium, weed, jq
 # and wget), as a user other than root, with go and the Bun that .bun-version pins on PATH and the
 # network to reach GitHub and the Go and npm registries. Ports 18333, 9333, 8888 and 8080 must be
-# free: the file store binds them, as CI starts it.
+# free, and so must their gRPC ports 28333, 19333, 18888 and 18080: the file store binds them, as
+# CI starts it.
 #
 # Before anything is built, the run prints the driver's own commit (this checkout's HEAD) and
 # whether the driver is at a merged commit of main: origin is https://github.com/cybermonklabs/legion,
@@ -30,15 +31,18 @@
 # makes every step, then says it is no evidence and exits 3.
 #
 # Each step runs in the run's own environment: every variable the shell inherited is dropped but
-# PATH, the locale, TMPDIR, the shell's own, Go's toolchain and module proxy settings and the HTTP
-# proxies; the Go, Bun and Playwright caches are named by path, and HOME is a directory of the
-# run's own, so no step reads a credential of the caller's. A step's output goes to its log, and
-# the run prints the log's last lines, the step's exit and its seconds. A step that fails does not
-# keep the next one from running, except the fetch and the worktrees, which every later step
-# needs. Every step is bounded at 30 minutes. In order:
+# PATH, the locale (LANG, LANGUAGE and LC_*), TMPDIR, TZ, TERM, the shell's own USER, LOGNAME,
+# SHELL, HOSTNAME, PWD, OLDPWD and SHLVL, GOROOT, GOTOOLCHAIN, the Go module proxy settings
+# (GOPROXY, GOSUMDB, GONOSUMDB, GOPRIVATE, GONOPROXY and GOINSECURE), the HTTP proxies (http_proxy,
+# https_proxy and no_proxy, in either case) and SSL_CERT_FILE and SSL_CERT_DIR; the Go, Bun and
+# Playwright caches are named by path, and HOME is a directory of the run's own, so no step reads
+# a credential of the caller's. A step's output goes to its log, and the run prints the log's last
+# lines, the step's exit and its seconds. A step that fails does not keep the next one from
+# running, except the fetch and the Dispatch commit's worktree, which every later step needs.
+# Every step is bounded at 30 minutes. In order:
 #
-#   fetch, dispatch-tree,  the commits, and a worktree of each
-#   listener-tree
+#   fetch, dispatch-tree   the commits, and the Dispatch commit's worktree
+#   listener-tree          the listener commit's worktree, when it is another commit
 #   toolchain              go, bun (failed unless it is the version the Dispatch commit's
 #                          .bun-version pins), PostgreSQL, weed and Playwright's browsers
 #   install, contracts,    bun install --frozen-lockfile --ignore-scripts, build:dispatch in
@@ -57,17 +61,23 @@
 #   <spec>-list, <spec>    each spec alone, listed and then run, under its check's profile
 #
 # Then the run prints a table of every step (its name, its checks, its exit, the exit it wanted and
-# its seconds), also kept as summary.md, and exits 0 when every step met its wanted exit and the
-# driver is at a merged commit of main. It exits 3 when the driver is not, whatever its steps did;
-# 1 when a step missed its wanted exit; 2 when it refused to start (an argument, a tool, root, a
-# port, the checkout, the evidence directory), before it fetched or built anything. A run with
-# commits from before the change as its inputs is c-production's negative control: its steps for
-# the specs and the Go packages the change added fail, and it exits 1.
+# its seconds) and a line for each check, `<check>: PASS, all <n> of its steps met their wanted
+# exit` or `<check>: FAIL, <k> of its <n> steps missed: <step> (exit <e>): <reason>; ...`, both
+# kept as summary.md. A step's reason is the last line its judge printed (judge, below), or its
+# log's last non-empty line where it printed none. The run exits 0 when every step met its wanted
+# exit and the driver is at a merged commit of main. It exits 3 when the driver is not, whatever
+# its steps did; 1 when a step missed its wanted exit; 2 when it refused to start (an argument, a
+# tool, root, a port, the checkout, the evidence directory), before it fetched or built anything;
+# 130, 143 or 129 when an INT, a TERM or a HUP ended it, once it has stopped the step it was
+# running and torn down. A run with commits from before the change as its inputs is c-production's
+# negative control: its steps for the specs and the Go packages the change added fail, and it
+# exits 1.
 # scripts/e2e/docs/dispatch-github-verified.md says what each step runs and why.
 set -euo pipefail
 
+# A variable that a step's function reads is named dgv_*; the export further down says why.
 self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
-root=$(cd "$(dirname "$self")/../.." && pwd -P)
+dgv_root=$(cd "$(dirname "$self")/../.." && pwd -P)
 started=$SECONDS
 label='dispatch github verified e2e'
 usage='bash scripts/e2e/dispatch-github-verified.sh --dispatch-commit <commit> --listener-commit <commit>'
@@ -78,7 +88,7 @@ refuse() {
 }
 
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
-. "$root/scripts/e2e/lib/run-verdict.sh"
+. "$dgv_root/scripts/e2e/lib/run-verdict.sh"
 
 dispatch_commit=''
 listener_commit=''
@@ -106,10 +116,10 @@ done
   refuse "--listener-commit must name the commit production's GitHub webhook listener serves by its 40 lowercase hex characters: $usage"
 
 # The run's own inputs, read before the environment below is dropped.
-evidence=${DISPATCH_GITHUB_VERIFIED_EVIDENCE_DIR:-}
-pg_port=${DISPATCH_GITHUB_VERIFIED_PG_PORT:-19091}
-caller_home=$HOME
-pg_bin=/usr/lib/postgresql/18/bin
+dgv_evidence=${DISPATCH_GITHUB_VERIFIED_EVIDENCE_DIR:-}
+dgv_pg_port=${DISPATCH_GITHUB_VERIFIED_PG_PORT:-19091}
+dgv_caller_home=$HOME
+dgv_pg_bin=/usr/lib/postgresql/18/bin
 
 port_answers() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
@@ -119,7 +129,7 @@ for tool in git go bun curl wget weed jq timeout localedef sha256sum; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
 for tool in initdb pg_ctl postgres psql; do
-  [ -x "$pg_bin/$tool" ] || refuse "$pg_bin/$tool is missing: the run needs PostgreSQL 18 there, as the CI browser image installs it"
+  [ -x "$dgv_pg_bin/$tool" ] || refuse "$dgv_pg_bin/$tool is missing: the run needs PostgreSQL 18 there, as the CI browser image installs it"
 done
 # Every step runs with a HOME of the run's own, where a shim that reads its versions from the
 # caller's HOME (mise's, say) finds none.
@@ -127,66 +137,78 @@ done
   refuse "go does not run without the caller's HOME: put the go binary itself on PATH, not a shim"
 (cd / && HOME=/nonexistent bun --version) >/dev/null 2>&1 ||
   refuse "bun does not run without the caller's HOME: put the bun binary itself on PATH, not a shim"
-if ! [[ "$pg_port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$pg_port" -gt 65535 ]; then
-  refuse "DISPATCH_GITHUB_VERIFIED_PG_PORT='$pg_port' is not a port"
+if ! [[ "$dgv_pg_port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$dgv_pg_port" -gt 65535 ]; then
+  refuse "DISPATCH_GITHUB_VERIFIED_PG_PORT='$dgv_pg_port' is not a port"
 fi
 # 18333 is the S3 port the ordinary profile's DISPATCH_E2E_FILE_STORE_ENDPOINT names; 9333, 8888
 # and 8080 are the master, filer and volume ports `weed server` binds by default, which
-# packages/envoy/internal/tests3/one-collection.sh drives.
-for port in "$pg_port" 18333 9333 8888 8080; do
+# packages/envoy/internal/tests3/one-collection.sh drives. With no -*.port.grpc given, as CI
+# starts it, `weed server` also binds each of those four's gRPC port at its HTTP port + 10000:
+# 28333, 19333, 18888 and 18080.
+for port in "$dgv_pg_port" 18333 9333 8888 8080 28333 19333 18888 18080; do
   if port_answers "$port"; then
     refuse "something already answers on 127.0.0.1:$port, which this run binds"
   fi
 done
-git -C "$root" rev-parse --git-dir >/dev/null 2>&1 ||
-  refuse "$root is no git checkout: run the driver from a clone of this repository"
-git -C "$root" remote get-url origin >/dev/null 2>&1 ||
+git -C "$dgv_root" rev-parse --git-dir >/dev/null 2>&1 ||
+  refuse "$dgv_root is no git checkout: run the driver from a clone of this repository"
+git -C "$dgv_root" remote get-url origin >/dev/null 2>&1 ||
   refuse "the checkout has no remote origin to fetch the commits from"
 # The caches each step keeps using under the run's own HOME, read while HOME is still the caller's.
 # They hold builds, modules, packages and browsers, never a credential.
 go_cache=${GOCACHE:-$(cd / && go env GOCACHE)}
 go_module_cache=${GOMODCACHE:-$(cd / && go env GOMODCACHE)}
-bun_cache=${BUN_INSTALL_CACHE_DIR:-$caller_home/.bun/install/cache}
-browsers=${PLAYWRIGHT_BROWSERS_PATH:-$caller_home/.cache/ms-playwright}
+bun_cache=${BUN_INSTALL_CACHE_DIR:-$dgv_caller_home/.bun/install/cache}
+browsers=${PLAYWRIGHT_BROWSERS_PATH:-$dgv_caller_home/.cache/ms-playwright}
 
-if [ -n "$evidence" ]; then
-  mkdir -p "$evidence" || refuse "DISPATCH_GITHUB_VERIFIED_EVIDENCE_DIR=$evidence cannot be made"
-  [ -z "$(ls -A "$evidence")" ] ||
-    refuse "DISPATCH_GITHUB_VERIFIED_EVIDENCE_DIR=$evidence holds files already: name an empty directory, so the summary is this run's alone"
+if [ -n "$dgv_evidence" ]; then
+  mkdir -p "$dgv_evidence" || refuse "DISPATCH_GITHUB_VERIFIED_EVIDENCE_DIR=$dgv_evidence cannot be made"
+  [ -z "$(ls -A "$dgv_evidence")" ] ||
+    refuse "DISPATCH_GITHUB_VERIFIED_EVIDENCE_DIR=$dgv_evidence holds files already: name an empty directory, so the summary is this run's alone"
 else
-  evidence=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-github-verified-evidence.XXXXXXXX")
+  dgv_evidence=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-github-verified-evidence.XXXXXXXX")
 fi
-evidence=$(cd "$evidence" && pwd -P)
-mkdir -p "$evidence/logs" "$evidence/playwright"
-: >"$evidence/steps.tsv"
+dgv_evidence=$(cd "$dgv_evidence" && pwd -P)
+mkdir -p "$dgv_evidence/logs" "$dgv_evidence/playwright"
+: >"$dgv_evidence/steps.tsv"
 
 # The work directory holds the worktrees, the builds, the Go tests' PostgreSQL and the file
 # store's data; the teardown removes it whatever the run did, and the evidence directory stays.
-work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-github-verified.XXXXXXXX")
-dispatch_tree=$work/dispatch-tree
-listener_tree=$work/listener-tree
+dgv_work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-github-verified.XXXXXXXX")
+dispatch_tree=$dgv_work/dispatch-tree
+listener_tree=$dgv_work/listener-tree
 [ "$listener_commit" != "$dispatch_commit" ] || listener_tree=$dispatch_tree
-verified_dir=$dispatch_tree/packages/envoy/out/dispatch-verified-github
-static_dir=$dispatch_tree/packages/envoy/out/dispatch-e2e-broker
-listener_bin=$work/listener-bin/listener
-store_dir=$evidence/file-store
+dgv_verified_dir=$dispatch_tree/packages/envoy/out/dispatch-verified-github
+dgv_static_dir=$dispatch_tree/packages/envoy/out/dispatch-e2e-broker
+dgv_listener_bin=$dgv_work/listener-bin/listener
+dgv_store_dir=$dgv_evidence/file-store
 trees=()
 step_seconds=1800
-step_log=''
+dgv_step_log=''
+step_pid=''
 last_rc=0
 final_status=1
 merged='not read'
 
 # repo_git runs git on the checkout the driver runs from, with the caller's HOME (whose git
 # configuration says, say, that the checkout is a safe directory) and no prompt for a credential.
-repo_git() { HOME=$caller_home GIT_TERMINAL_PROMPT=0 git -C "$root" "$@"; }
+repo_git() { HOME=$dgv_caller_home GIT_TERMINAL_PROMPT=0 git -C "$dgv_root" "$@"; }
 
-# teardown stops the file store and the Go tests' PostgreSQL, removes each worktree from this
-# repository and the work directory with it. The browser harness stops its own stacks.
+# teardown stops a step that is still running, the file store and the Go tests' PostgreSQL, and
+# removes each worktree from this repository and the work directory with it. The browser harness
+# stops its own stacks. A step still runs only when a signal ended the run: timeout leads the
+# step's process group, so the whole group gets a TERM (or the step's process alone, before
+# timeout has made its group), timeout sends what is left of it a KILL 30 seconds later, and the
+# teardown waits for it, so no process of the step still writes in the work directory it removes.
 teardown() {
   local pid tree
-  if [ -s "$work/weed.pid" ]; then
-    pid=$(cat "$work/weed.pid")
+  if [ -n "$step_pid" ]; then
+    kill -TERM -- "-$step_pid" 2>/dev/null || kill -TERM "$step_pid" 2>/dev/null
+    wait "$step_pid" 2>/dev/null
+    step_pid=''
+  fi
+  if [ -s "$dgv_work/weed.pid" ]; then
+    pid=$(cat "$dgv_work/weed.pid")
     kill "$pid" 2>/dev/null
     for _ in 1 2 3 4 5 6 7 8 9 10; do
       kill -0 "$pid" 2>/dev/null || break
@@ -194,28 +216,33 @@ teardown() {
     done
     kill -9 "$pid" 2>/dev/null
   fi
-  if [ -f "$work/pg/postmaster.pid" ]; then
-    "$pg_bin/pg_ctl" -D "$work/pg" -m fast -w -t 60 stop >/dev/null 2>&1
+  if [ -f "$dgv_work/pg/postmaster.pid" ]; then
+    "$dgv_pg_bin/pg_ctl" -D "$dgv_work/pg" -m fast -w -t 60 stop >/dev/null 2>&1
   fi
   for tree in "${trees[@]}"; do
     [ ! -d "$tree" ] || repo_git worktree remove --force "$tree" >/dev/null 2>&1
   done
   repo_git worktree prune >/dev/null 2>&1
-  rm -rf "$work"
+  rm -rf "$dgv_work"
 }
 
-# cleanup is the EXIT trap: the teardown, then the run's last line through lib/run-verdict.sh,
-# which exits with the run's status.
+# cleanup is the trap of EXIT, INT, TERM and HUP: the teardown, then the run's last line through
+# lib/run-verdict.sh, which exits with rc: the script's own status for EXIT, 128 plus the signal's
+# number for INT, TERM and HUP. The run waits on each step in the background (step), so a signal's
+# trap runs at once rather than once the step is over, and the run never goes on to its next step.
 cleanup() {
   local rc=$1
-  trap - EXIT
+  trap - EXIT INT TERM HUP
   set +e
   teardown
   run_verdict "$rc" \
-    "$label: PASS in $((SECONDS - started))s (evidence: $evidence)" \
-    "$label: FAIL after $((SECONDS - started))s (evidence: $evidence)"
+    "$label: PASS in $((SECONDS - started))s (evidence: $dgv_evidence)" \
+    "$label: FAIL after $((SECONDS - started))s (evidence: $dgv_evidence)"
 }
 trap 'cleanup "$?"' EXIT
+trap 'cleanup 130' INT
+trap 'cleanup 143' TERM
+trap 'cleanup 129' HUP
 
 # The run's own environment, which every step inherits.
 mapfile -t inherited < <(compgen -e)
@@ -227,48 +254,87 @@ for name in "${inherited[@]}"; do
     *) unset "$name" 2>/dev/null || true ;;
   esac
 done
-export HOME=$work/home GOCACHE=$go_cache GOMODCACHE=$go_module_cache
+export HOME=$dgv_work/home GOCACHE=$go_cache GOMODCACHE=$go_module_cache
 export BUN_INSTALL_CACHE_DIR=$bun_cache PLAYWRIGHT_BROWSERS_PATH=$browsers
 mkdir -p "$HOME"
 
-# step NAME CHECKS DIR CMD... runs CMD in DIR, a command or a function of this file, under
-# `timeout`, which ends the step's whole process group at step_seconds. Its output goes to
-# $evidence/logs/NAME.log, which the step's own judge reads as step_log. step prints the log's last
-# lines, the exit and the seconds, appends the summary's row with the wanted exit 0, and sets
-# last_rc; it returns 0, so the run goes on to its next step.
+# step NAME CHECKS DIR CMD... runs CMD in DIR, a command or a function of this file, in a shell of
+# its own (unexported, below) under `timeout`, which ends the step's whole process group at
+# step_seconds. Its output goes to $dgv_evidence/logs/NAME.log, which the step's own judge reads as
+# dgv_step_log. The step runs in the background and step waits for it: timeout leads a process
+# group of its own, which a Ctrl-C at the run's terminal never reaches, and a trapped signal
+# interrupts that wait at once, where it would wait for a step in the foreground to end. step
+# prints the log's last lines, the exit and the seconds, appends the summary's row with the wanted
+# exit 0 and the step's reason (the last line its judge printed, else its log's last non-empty
+# line, else that its log holds no line), and sets last_rc; it returns 0, so the run goes on to
+# its next step.
 step() {
   local name=$1 checks=$2 dir=$3
   shift 3
-  local from=$SECONDS seconds
-  step_log=$evidence/logs/$name.log
+  local from=$SECONDS seconds reason=''
+  dgv_step_log=$dgv_evidence/logs/$name.log
   last_rc=0
+  rm -f "$dgv_work/judge"
   echo "== $name ($checks)"
   echo "   in $dir: $*"
-  (cd "$dir" && exec timeout -k 30 "$step_seconds" bash -c '"$@"' "$name" "$@") \
-    >"$step_log" 2>&1 </dev/null || last_rc=$?
-  tail -n 15 "$step_log" | cut -c1-400 | sed 's/^/   | /'
+  (cd "$dir" && exec timeout -k 30 "$step_seconds" bash -c 'unexported "$@"' "$name" "$@") \
+    >"$dgv_step_log" 2>&1 </dev/null &
+  step_pid=$!
+  wait "$step_pid" || last_rc=$?
+  step_pid=''
+  tail -n 15 "$dgv_step_log" | cut -c1-400 | sed 's/^/   | /'
   seconds=$((SECONDS - from))
-  printf '%s\t%s\t%s\t0\t%s\n' "$name" "$checks" "$last_rc" "$seconds" >>"$evidence/steps.tsv"
+  [ ! -s "$dgv_work/judge" ] || reason=$(tail -n 1 "$dgv_work/judge")
+  [ -n "$reason" ] || reason=$(awk 'NF { line = $0 } END { print line }' "$dgv_step_log")
+  [ -n "$reason" ] || reason='its log holds no line'
+  reason=${reason//[$'\t\r']/ }
+  printf '%s\t%s\t%s\t0\t%s\t%s\n' "$name" "$checks" "$last_rc" "$seconds" "${reason:0:400}" \
+    >>"$dgv_evidence/steps.tsv"
   if [ "$last_rc" -eq 0 ]; then
     echo "ok $name (${seconds}s)"
   else
-    echo "FAIL $name: exit $last_rc, wanted 0 (${seconds}s); its log is $step_log"
+    echo "FAIL $name: exit $last_rc, wanted 0 (${seconds}s); its log is $dgv_step_log"
   fi
 }
 
-# report prints the summary table, keeps it as summary.md, and sets final_status: 3 when the
-# driver is not at a merged commit of main, else 1 when a step missed its wanted exit, else 0.
+# report prints the summary table and a line for each check, keeps both as summary.md, and sets
+# final_status: 3 when the driver is not at a merged commit of main, else 1 when a step missed its
+# wanted exit, else 0. A check's steps are the rows of steps.tsv whose checks name it, and each
+# that missed its wanted exit is named with its exit and its reason, the row's sixth column.
 report() {
   local missed
   {
     echo "| Step | Checks | Exit | Wanted exit | Seconds |"
     echo "| --- | --- | ---: | ---: | ---: |"
-    awk -F'\t' '{ printf "| %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5 }' "$evidence/steps.tsv"
-  } >"$evidence/summary.md"
+    awk -F'\t' '{ printf "| %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5 }' "$dgv_evidence/steps.tsv"
+    echo
+    awk -F'\t' -v every="$every" '
+      BEGIN { n = split(every, order, /, */) }
+      {
+        k = split($2, own, /, */)
+        for (i = 1; i <= k; i++) {
+          steps[own[i]]++
+          if ($3 != $4) {
+            if (missed[own[i]]++) why[own[i]] = why[own[i]] "; "
+            why[own[i]] = why[own[i]] $1 " (exit " $3 "): " $6
+          }
+        }
+      }
+      END {
+        for (i = 1; i <= n; i++) {
+          check = order[i]
+          if (missed[check]) {
+            printf "%s: FAIL, %d of its %d steps missed: %s\n", check, missed[check], steps[check], why[check]
+          } else {
+            printf "%s: PASS, all %d of its steps met their wanted exit\n", check, steps[check]
+          }
+        }
+      }' "$dgv_evidence/steps.tsv"
+  } >"$dgv_evidence/summary.md"
   echo "== summary"
-  cat "$evidence/summary.md"
-  missed=$(awk -F'\t' '$3 != $4 { n++ } END { print n + 0 }' "$evidence/steps.tsv")
-  echo "steps that missed their wanted exit: $missed of $(wc -l <"$evidence/steps.tsv")"
+  cat "$dgv_evidence/summary.md"
+  missed=$(awk -F'\t' '$3 != $4 { n++ } END { print n + 0 }' "$dgv_evidence/steps.tsv")
+  echo "steps that missed their wanted exit: $missed of $(wc -l <"$dgv_evidence/steps.tsv")"
   echo "Dispatch commit $dispatch_commit, listener commit $listener_commit"
   if [ "$merged" != yes ]; then
     echo "this run is no evidence: the driver is not at a merged commit of main ($merged)"
@@ -280,11 +346,12 @@ report() {
   fi
 }
 
-# need runs a step that every later step needs: when it misses, the run reports and ends there.
+# need runs a step that every later step needs, the fetch or the Dispatch commit's worktree, the
+# only two steps that end the run: when it misses, the run reports and ends there.
 need() {
   step "$@"
   [ "$last_rc" -ne 0 ] || return 0
-  echo "every later step needs what $1 makes, so none of them ran"
+  echo "every later step needs what $1 makes, so none of them ran: only fetch and dispatch-tree end the run when they fail"
   report
   exit "$final_status"
 }
@@ -295,7 +362,7 @@ read_provenance() {
   local head main pair path file blob own
   merged=yes
   head=$(repo_git rev-parse --verify -q 'HEAD^{commit}') || head=''
-  echo "driver commit: ${head:-none} (HEAD of $root)"
+  echo "driver commit: ${head:-none} (HEAD of $dgv_root)"
   [ -n "$head" ] || merged="the checkout's HEAD names no commit"
   # The URL is not printed: a clone's URL can carry a token.
   case "$(repo_git remote get-url origin)" in
@@ -320,7 +387,7 @@ read_provenance() {
     echo "the driver commit is an ancestor of origin/main: no"
     [ "$merged" != yes ] || merged="the driver commit is not an ancestor of origin/main"
   fi
-  for pair in "scripts/e2e/dispatch-github-verified.sh=$self" "scripts/e2e/lib/run-verdict.sh=$root/scripts/e2e/lib/run-verdict.sh"; do
+  for pair in "scripts/e2e/dispatch-github-verified.sh=$self" "scripts/e2e/lib/run-verdict.sh=$dgv_root/scripts/e2e/lib/run-verdict.sh"; do
     path=${pair%%=*}
     file=${pair#*=}
     blob=$(repo_git rev-parse --verify -q "${head:-HEAD}:$path") || blob=''
@@ -340,7 +407,31 @@ read_provenance() {
 }
 
 # The functions below are what the steps run, each in a shell of its own (step's `bash -c`), so
-# each sets its own options and reads only the variables exported further down.
+# each sets its own options and reads only the dgv_ variables exported further down.
+
+# unexported CMD... is each step's shell: it stops exporting the dgv_ variables and every function
+# the shell took from its environment, then runs CMD. A function of this file still reads them in
+# this shell, and no process the step starts inherits any of them: the scripts the browser harness
+# starts assign names of their own and then unset every exported variable
+# (packages/dispatch/e2e/run-github-listener.sh assigns listener_bin and sweeps `compgen -e`), so
+# a variable of the run's under a name such a script assigns would leave that script's own
+# variable exported, and its sweep would unset it under it.
+unexported() {
+  local -a names
+  mapfile -t names < <(compgen -e dgv_)
+  [ "${#names[@]}" -eq 0 ] || export -n "${names[@]}"
+  mapfile -t names < <(compgen -A function)
+  export -fn "${names[@]}"
+  "$@"
+}
+
+# judge LINE prints LINE, a step's verdict on what it ran, and keeps it in the work directory's
+# judge file, whose last line step gives as the step's reason. A step whose function prints no
+# such line is given its log's last non-empty line instead.
+judge() {
+  echo "$1"
+  echo "$1" >>"$dgv_work/judge"
+}
 
 fetch_commits() {
   set -euo pipefail
@@ -358,7 +449,7 @@ add_tree() {
   repo_git worktree add --detach "$1" "$2"
   checked_out=$(git -C "$1" rev-parse HEAD)
   if [ "$checked_out" != "$2" ]; then
-    echo "$1 holds $checked_out, not $2"
+    judge "$1 holds $checked_out, not $2"
     return 1
   fi
   git -C "$1" log -1 --format='%H tree %T parents %P'
@@ -367,19 +458,31 @@ add_tree() {
 toolchain() {
   set -uo pipefail
   local status=0 go_version bun_version pin weed_version
-  go_version=$(cd packages/envoy && go version) || status=1
+  go_version=$(cd packages/envoy && go version) || {
+    judge "go version failed in packages/envoy"
+    status=1
+  }
   echo "go in packages/envoy: $go_version"
-  bun_version=$(bun --version) || status=1
+  bun_version=$(bun --version) || {
+    judge "bun --version failed"
+    status=1
+  }
   echo "bun: $bun_version"
   if [ -f .bun-version ]; then
     pin=$(tr -d '[:space:]' <.bun-version)
     if [ "$bun_version" != "$pin" ]; then
-      echo "bun $bun_version is not the $pin this commit's .bun-version pins, which CI installs and runs"
+      judge "bun $bun_version is not the $pin this commit's .bun-version pins, which CI installs and runs"
       status=1
     fi
   fi
-  "$pg_bin/postgres" --version || status=1
-  weed_version=$(weed version 2>&1) || status=1
+  "$dgv_pg_bin/postgres" --version || {
+    judge "$dgv_pg_bin/postgres --version failed"
+    status=1
+  }
+  weed_version=$(weed version 2>&1) || {
+    judge "weed version failed"
+    status=1
+  }
   echo "weed: ${weed_version%%$'\n'*}"
   echo "Playwright's browsers: $PLAYWRIGHT_BROWSERS_PATH"
   return "$status"
@@ -398,35 +501,35 @@ dashboard() {
 verified_binaries() {
   set -euo pipefail
   local script=../../.github/scripts/dispatch-browser-verified-github-binaries.sh
-  mkdir -p "$verified_dir"
+  mkdir -p "$dgv_verified_dir"
   if [ -f "$script" ]; then
     echo "built by ${script#../../}"
-    DISPATCH_E2E_BROKER_BIN_DIR=$verified_dir DISPATCH_E2E_IAP_SERVER_BIN=$verified_dir/dispatch-iap-e2e bash "$script"
+    DISPATCH_E2E_BROKER_BIN_DIR=$dgv_verified_dir DISPATCH_E2E_IAP_SERVER_BIN=$dgv_verified_dir/dispatch-iap-e2e bash "$script"
   else
     echo "this commit holds no ${script#../../}: built by its lines"
-    go build -o "$verified_dir/" ./cmd/dispatch ./cmd/listener ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
-    go test -c -o "$verified_dir/dispatch-iap-e2e" ./cmd/dispatch
+    go build -o "$dgv_verified_dir/" ./cmd/dispatch ./cmd/listener ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
+    go test -c -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
   fi
-  (cd "$verified_dir" && sha256sum ./*)
+  (cd "$dgv_verified_dir" && sha256sum ./*)
 }
 
 # listener_build builds, from the listener commit's packages/envoy, the listener the cache profile
 # runs (DISPATCH_E2E_LISTENER_BIN), with the plain go build the verified binaries' script uses.
 listener_build() {
   set -euo pipefail
-  mkdir -p "${listener_bin%/*}"
-  go build -o "$listener_bin" ./cmd/listener
-  sha256sum "$listener_bin"
+  mkdir -p "${dgv_listener_bin%/*}"
+  go build -o "$dgv_listener_bin" ./cmd/listener
+  sha256sum "$dgv_listener_bin"
 }
 
 # static_binaries makes the binaries job's two builds into packages/envoy/out/dispatch-e2e-broker,
 # where the shard job places them: e2e/run-broker.sh serves its broker from that one directory.
 static_binaries() {
   set -euo pipefail
-  mkdir -p "$static_dir"
-  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$static_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
-  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$static_dir/broker" ./cmd/cipherd
-  (cd "$static_dir" && sha256sum ./*)
+  mkdir -p "$dgv_static_dir"
+  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$dgv_static_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$dgv_static_dir/broker" ./cmd/cipherd
+  (cd "$dgv_static_dir" && sha256sum ./*)
 }
 
 # read_connections is the binaries job's step that reads the connections each stack's PostgreSQL
@@ -436,43 +539,61 @@ read_connections() {
   local connections
   connections=$(go run ./internal/dispatch/store/cmd/connections)
   [[ "$connections" =~ ^[1-9][0-9]*$ ]] || {
-    echo "go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"
+    judge "go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"
     return 1
   }
-  echo "$connections" >"$work/connections"
+  echo "$connections" >"$dgv_work/connections"
   echo "connections=$connections"
 }
 
-# postgres_start starts the Go tests' PostgreSQL 18 on the run's own directory and port. The image
-# holds no en_US.utf8 locale, and TestTheMigrationRefusesADatabaseItCannotRead creates databases in
-# it, as production's database uses it; so the run compiles that locale with localedef into its
-# own directory, which LOCPATH names to the server beside the image's own C.utf8, and then creates
-# and drops a database in it. The settings are the ones the runs this driver repeats used.
+# postgres_start starts the Go tests' PostgreSQL 18 on the run's own directory and port, from the
+# Dispatch commit's worktree. The image holds no en_US.utf8 locale, and
+# TestTheMigrationRefusesADatabaseItCannotRead creates databases in it, as production's database
+# uses it; so the run compiles that locale with localedef into its own directory, which LOCPATH
+# names to the server beside the image's own C.utf8, and then creates and drops a database in it.
+# The server's settings are the words after `postgres` in what the commit's
+# .github/scripts/postgres-service-settings.sh --command prints, the file every CI PostgreSQL
+# service's command line is held to; a commit without that file gets the five settings it holds at
+# main 8d2eb382.
 postgres_start() {
   set -euo pipefail
-  mkdir -p "$work/locale" "$work/pg-socket"
-  localedef -i en_US -f UTF-8 "$work/locale/en_US.utf8" || [ -f "$work/locale/en_US.utf8/LC_COLLATE" ]
-  export LOCPATH="$work/locale:/usr/lib/locale"
-  "$pg_bin/initdb" -D "$work/pg" -U postgres --auth=trust -E UTF8
-  "$pg_bin/pg_ctl" -D "$work/pg" -l "$evidence/logs/postgres-server.log" -w -t 60 start \
-    -o "-c listen_addresses=127.0.0.1 -c port=$pg_port -c unix_socket_directories='$work/pg-socket' -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10"
-  "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$pg_port" -U postgres -d postgres -At \
+  local script=.github/scripts/postgres-service-settings.sh settings
+  local shape='^postgres( -c [A-Za-z_][A-Za-z0-9_.]*=[^[:space:]]+)+$'
+  if [ -f "$script" ]; then
+    settings=$(bash "$script" --command)
+    if ! [[ "$settings" =~ $shape ]]; then
+      judge "$script --command printed '$settings', not postgres and its -c <name>=<value> settings"
+      return 1
+    fi
+    settings=${settings#postgres }
+    echo "the server's settings, from this commit's $script --command: $settings"
+  else
+    settings='-c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10'
+    echo "this commit holds no $script: the server's settings are the five that file holds at main 8d2eb382: $settings"
+  fi
+  mkdir -p "$dgv_work/locale" "$dgv_work/pg-socket"
+  localedef -i en_US -f UTF-8 "$dgv_work/locale/en_US.utf8" || [ -f "$dgv_work/locale/en_US.utf8/LC_COLLATE" ]
+  export LOCPATH="$dgv_work/locale:/usr/lib/locale"
+  "$dgv_pg_bin/initdb" -D "$dgv_work/pg" -U postgres --auth=trust -E UTF8
+  "$dgv_pg_bin/pg_ctl" -D "$dgv_work/pg" -l "$dgv_evidence/logs/postgres-server.log" -w -t 60 start \
+    -o "-c listen_addresses=127.0.0.1 -c port=$dgv_pg_port -c unix_socket_directories='$dgv_work/pg-socket' $settings"
+  "$dgv_pg_bin/psql" -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$dgv_pg_port" -U postgres -d postgres -At \
     -c 'select version()' \
     -c "create database locale_probe encoding 'UTF8' locale 'en_US.utf8' template template0" \
     -c 'drop database locale_probe'
-  echo "the Go tests' DISPATCH_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:$pg_port/postgres?sslmode=disable"
+  echo "the Go tests' DISPATCH_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable"
 }
 
 # file_store_start starts the S3 file store with the shard job's command, its log where
 # .github/scripts/dispatch-browser-wait-for-store.sh reads it ($RUNNER_TEMP/weed.log).
 file_store_start() {
   set -euo pipefail
-  mkdir -p "$work/weed" "$store_dir"
-  nohup weed server -s3 -dir="$work/weed" -ip=127.0.0.1 -s3.port=18333 \
+  mkdir -p "$dgv_work/weed" "$dgv_store_dir"
+  nohup weed server -s3 -dir="$dgv_work/weed" -ip=127.0.0.1 -s3.port=18333 \
     -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-    -master.raftHashicorp -master.raftBootstrap >"$store_dir/weed.log" 2>&1 </dev/null &
-  echo "$!" >"$work/weed.pid"
-  echo "weed server pid $!, its log $store_dir/weed.log"
+    -master.raftHashicorp -master.raftBootstrap >"$dgv_store_dir/weed.log" 2>&1 </dev/null &
+  echo "$!" >"$dgv_work/weed.pid"
+  echo "weed server pid $!, its log $dgv_store_dir/weed.log"
 }
 
 chromium_launch() {
@@ -481,27 +602,34 @@ chromium_launch() {
 
 # go_tests GO-TEST-ARGUMENT... runs go test on the run's PostgreSQL, then reads its own log:
 # go test exits 0 for a -run that matches no test, so the step also needs a top-level PASS line,
-# no FAIL line and no package that ran no test. A skipped test is printed and allowed: a package
-# run whole has the opt-in tests that skip without their own setting.
+# no FAIL line and no package that ran no test, whether it had no test to run or no test file. A
+# skipped test is printed and allowed: a package run whole has the opt-in tests that skip without
+# their own setting. Its judge lines, which awk keeps in the judge file as judge does, are the
+# counts and the packages that ran no test.
 go_tests() {
   set -uo pipefail
   local status=0
-  DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$pg_port/postgres?sslmode=disable" go test "$@" || status=$?
-  awk '
+  DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable" go test "$@" || status=$?
+  awk -v judge="$dgv_work/judge" '
     /^--- PASS: / { passed++ }
     /^--- FAIL: / { failed++ }
     /^--- SKIP: / { skipped++; names = names " " $3 }
     /^[ \t]+--- PASS: / { sub_passed++ }
     /^[ \t]+--- FAIL: / { sub_failed++ }
     /^[ \t]+--- SKIP: / { sub_skipped++ }
-    /\[no tests to run\]/ { empty = empty " " $2 }
+    /\[no tests to run\]|\[no test files\]/ { empty = empty " " $2 }
     END {
-      printf "go tests: top level %d passed, %d failed, %d skipped; subtests %d passed, %d failed, %d skipped\n", passed, failed, skipped, sub_passed, sub_failed, sub_skipped
+      counts = sprintf("go tests: top level %d passed, %d failed, %d skipped; subtests %d passed, %d failed, %d skipped", passed, failed, skipped, sub_passed, sub_failed, sub_skipped)
+      print counts
+      print counts >>judge
       if (skipped) print "skipped:" names
-      if (empty != "") print "no test ran in" empty
+      if (empty != "") {
+        print "no test ran in" empty
+        print "no test ran in" empty >>judge
+      }
       exit !(passed > 0 && failed == 0 && sub_failed == 0 && empty == "")
     }
-  ' "$step_log" || [ "$status" -ne 0 ] || status=1
+  ' "$dgv_step_log" || [ "$status" -ne 0 ] || status=1
   return "$status"
 }
 
@@ -510,25 +638,25 @@ go_tests() {
 # with DISPATCH_E2E_GITHUB_EVENTS=1, whose stack starts the listener; ordinary, the shard job's
 # profile with the static binaries and the file store.
 profile_env() {
-  echo "DISPATCH_E2E_PG_BIN=$pg_bin"
-  if [ -s "$work/connections" ]; then
-    echo "DISPATCH_E2E_PG_CONNECTIONS=$(cat "$work/connections")"
+  echo "DISPATCH_E2E_PG_BIN=$dgv_pg_bin"
+  if [ -s "$dgv_work/connections" ]; then
+    echo "DISPATCH_E2E_PG_CONNECTIONS=$(cat "$dgv_work/connections")"
   fi
   case "$1" in
     verified | cache)
       echo DISPATCH_E2E_PROCESSES=2
       echo DISPATCH_E2E_SIGNIN=oidc
-      echo "DISPATCH_E2E_BROKER_BIN_DIR=$verified_dir"
-      echo "DISPATCH_E2E_SERVER_BIN=$verified_dir/dispatch"
-      echo "DISPATCH_E2E_IAP_SERVER_BIN=$verified_dir/dispatch-iap-e2e"
-      echo "DISPATCH_E2E_ISSUER_BIN=$verified_dir/dev-oidc-issuer"
-      echo "DISPATCH_E2E_LISTENER_BIN=$listener_bin"
+      echo "DISPATCH_E2E_BROKER_BIN_DIR=$dgv_verified_dir"
+      echo "DISPATCH_E2E_SERVER_BIN=$dgv_verified_dir/dispatch"
+      echo "DISPATCH_E2E_IAP_SERVER_BIN=$dgv_verified_dir/dispatch-iap-e2e"
+      echo "DISPATCH_E2E_ISSUER_BIN=$dgv_verified_dir/dev-oidc-issuer"
+      echo "DISPATCH_E2E_LISTENER_BIN=$dgv_listener_bin"
       if [ "$1" = cache ]; then echo DISPATCH_E2E_GITHUB_EVENTS=1; fi
       ;;
     ordinary)
-      echo "DISPATCH_E2E_SERVER_BIN=$static_dir/dispatch"
-      echo "DISPATCH_E2E_ISSUER_BIN=$static_dir/dev-oidc-issuer"
-      echo "DISPATCH_E2E_BROKER_BIN_DIR=$static_dir"
+      echo "DISPATCH_E2E_SERVER_BIN=$dgv_static_dir/dispatch"
+      echo "DISPATCH_E2E_ISSUER_BIN=$dgv_static_dir/dev-oidc-issuer"
+      echo "DISPATCH_E2E_BROKER_BIN_DIR=$dgv_static_dir"
       echo DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333
       echo DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
       ;;
@@ -545,14 +673,14 @@ pw_list() {
   printf 'environment: %s\n' "${assignments[@]}"
   env "${assignments[@]}" bunx playwright test --config e2e/playwright.config.ts --project=chromium \
     --workers=1 --retries=0 --list "$3" || status=$?
-  listed=$(sed -nE 's/^Total: ([0-9]+) tests? in .*/\1/p' "$step_log" | tail -n 1)
-  echo "${listed:-0}" >"$evidence/playwright/$1.listed"
+  listed=$(sed -nE 's/^Total: ([0-9]+) tests? in .*/\1/p' "$dgv_step_log" | tail -n 1)
+  echo "${listed:-0}" >"$dgv_evidence/playwright/$1.listed"
   [ "$status" -eq 0 ] || return "$status"
   if [ "${listed:-0}" -eq 0 ]; then
-    echo "the list selects no row of $3 under the $2 profile"
+    judge "the list selects no row of $3 under the $2 profile"
     return 1
   fi
-  echo "listed $listed rows"
+  judge "listed $listed rows"
 }
 
 # pw_run NAME PROFILE SPEC runs SPEC's rows under PROFILE, with its JSON report and its traces in
@@ -560,38 +688,44 @@ pw_list() {
 # count that differs from the list's, fails the step.
 pw_run() {
   set -uo pipefail
-  local status=0 listed report="$evidence/playwright/$1.json"
+  local status=0 listed rows report="$dgv_evidence/playwright/$1.json"
   local -a assignments
-  listed=$(cat "$evidence/playwright/$1.listed" 2>/dev/null) || listed=0
+  listed=$(cat "$dgv_evidence/playwright/$1.listed" 2>/dev/null) || listed=0
   mapfile -t assignments < <(profile_env "$2")
   printf 'environment: %s\n' "${assignments[@]}"
-  env "${assignments[@]}" PLAYWRIGHT_JSON_OUTPUT_FILE="$report" PLAYWRIGHT_JSON_OUTPUT_NAME="$report" \
+  env "${assignments[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$report" \
     bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
-    --retries=0 --reporter=list,json --output "$evidence/playwright/$1" "$3" || status=$?
+    --retries=0 --reporter=list,json --output "$dgv_evidence/playwright/$1" "$3" || status=$?
   if [ ! -s "$report" ]; then
-    echo "Playwright wrote no JSON report to $report"
+    judge "Playwright wrote no JSON report to $report"
     return 1
   fi
   jq -r '.suites[]? | recurse(.suites[]?) | .specs[]? | .title as $title | .tests[]? |
     "row \(.status) (\(.results[-1].status // "not run")): \($title)"' "$report"
-  jq -r --argjson listed "${listed:-0}" '.stats |
-    "rows: \(.expected) expected, \(.unexpected) unexpected, \(.flaky) flaky, \(.skipped) skipped; \($listed) listed"' "$report"
+  rows=$(jq -r --argjson listed "${listed:-0}" '.stats |
+    "rows: \(.expected) expected, \(.unexpected) unexpected, \(.flaky) flaky, \(.skipped) skipped; \($listed) listed"' "$report")
+  judge "$rows"
   jq -e --argjson listed "${listed:-0}" '.stats |
     $listed > 0 and .expected == $listed and .unexpected == 0 and .flaky == 0 and .skipped == 0' \
     "$report" >/dev/null || [ "$status" -ne 0 ] || status=1
   return "$status"
 }
 
-export root caller_home evidence work pg_bin pg_port dispatch_tree listener_tree verified_dir
-export static_dir listener_bin store_dir step_log
-export -f repo_git fetch_commits add_tree toolchain dashboard verified_binaries listener_build
-export -f static_binaries read_connections postgres_start file_store_start chromium_launch
-export -f go_tests profile_env pw_list pw_run
+# A step's function reads these from the environment of its own shell (step's `bash -c`), so they
+# are exported, and only they: each is named dgv_ (dispatch-github-verified), a prefix no script
+# under packages/dispatch/e2e or packages/envoy uses, and unexported keeps all of them, and these
+# functions, from every process a step starts. The worktrees' paths reach a step as its directory
+# or its arguments.
+export dgv_root dgv_caller_home dgv_evidence dgv_work dgv_pg_bin dgv_pg_port dgv_verified_dir
+export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_step_log
+export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard verified_binaries
+export -f listener_build static_binaries read_connections postgres_start file_store_start
+export -f chromium_launch go_tests profile_env pw_list pw_run
 
 echo "== driver"
-read_provenance >"$evidence/provenance.txt"
-sed 's/^/   /' "$evidence/provenance.txt"
-echo "   evidence: $evidence"
+read_provenance >"$dgv_evidence/provenance.txt"
+sed 's/^/   /' "$dgv_evidence/provenance.txt"
+echo "   evidence: $dgv_evidence"
 
 every='c-snippet, c-github-account, c-snippet-events, c-snippet-lifetimes, c-sublist-editor'
 verified='c-snippet, c-github-account, c-snippet-events, c-snippet-lifetimes'
@@ -607,15 +741,17 @@ spec() {
 }
 
 if [ "$listener_tree" = "$dispatch_tree" ]; then
-  need fetch "$every" "$root" fetch_commits "$dispatch_commit"
+  need fetch "$every" "$dgv_root" fetch_commits "$dispatch_commit"
 else
-  need fetch "$every" "$root" fetch_commits "$dispatch_commit" "$listener_commit"
+  need fetch "$every" "$dgv_root" fetch_commits "$dispatch_commit" "$listener_commit"
 fi
 trees+=("$dispatch_tree")
-need dispatch-tree "$every" "$work" add_tree "$dispatch_tree" "$dispatch_commit"
+need dispatch-tree "$every" "$dgv_work" add_tree "$dispatch_tree" "$dispatch_commit"
+# Only the listener's build needs the listener commit's worktree, and the steps that run the
+# listener fail on their own without it, so it is a step and not a need.
 if [ "$listener_tree" != "$dispatch_tree" ]; then
   trees+=("$listener_tree")
-  need listener-tree "$cache" "$work" add_tree "$listener_tree" "$listener_commit"
+  step listener-tree "$cache" "$dgv_work" add_tree "$listener_tree" "$listener_commit"
 fi
 
 step toolchain "$every" "$dispatch_tree" toolchain
@@ -626,16 +762,18 @@ step verified-binaries "$verified" "$envoy" verified_binaries
 step listener "$cache" "$listener_tree/packages/envoy" listener_build
 step static-binaries "$ordinary" "$envoy" static_binaries
 step connections "$every" "$envoy" read_connections
-step postgres 'c-snippet, c-github-account, c-snippet-lifetimes' "$work" postgres_start
-step file-store "$ordinary" "$work" file_store_start
+step postgres 'c-snippet, c-github-account, c-snippet-lifetimes' "$dispatch_tree" postgres_start
+step file-store "$ordinary" "$dgv_work" file_store_start
 step file-store-ready "$ordinary" "$dispatch_tree" \
-  env RUNNER_TEMP="$store_dir" sh .github/scripts/dispatch-browser-wait-for-store.sh
+  env RUNNER_TEMP="$dgv_store_dir" sh .github/scripts/dispatch-browser-wait-for-store.sh
 step chromium "$every" "$web" chromium_launch
 
-# Each check's Go test selection, in the check's own words.
+# Each check's Go test selection, in the check's own words. go-store's Migration also matches
+# TestTheMigrationRefusesADatabaseItCannotRead, which go-store-locale runs on the same server, so
+# go-store skips it.
 step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeout 300s \
   -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
-  ./internal/dispatch/store/
+  -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/
 step go-store-locale 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v \
   -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/
 step go-api-github c-snippet "$envoy" go_tests -count=1 -v -run GitHub ./internal/dispatch/api/

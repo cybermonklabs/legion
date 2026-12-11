@@ -27,11 +27,12 @@ Needs:
 
 - the network to GitHub and to the Go and npm registries
 
-- ports 18333, 9333, 8888 and 8080 of `127.0.0.1` free, which the file store binds as CI starts it, and the Go tests' PostgreSQL port
+- ports 18333, 9333, 8888 and 8080 of `127.0.0.1` free, which the file store binds as CI starts it, and their gRPC ports 28333, 19333, 18888 and 18080, which `weed server` binds at each HTTP port + 10000 when no `-*.port.grpc` is given, and the Go tests' PostgreSQL port
 
-- what the runs these checks' results came from had: 8 CPUs, 24 GiB of memory, 45 GiB of disk under `TMPDIR` and a 2 GiB `/dev/shm` (or `--ipc=host`, as CI's container jobs run).
+- 8 CPUs, 24 GiB of memory, 45 GiB of disk under `TMPDIR` and a 2 GiB `/dev/shm` (or `--ipc=host`, as CI's container jobs run).
   CI makes these builds and runs its browser suite on GitHub-hosted `ubuntu-24.04` runners of 4 CPUs and 16 GB, split over several jobs.
-  Bound the run at an hour: each step is bounded at 30 minutes, and those runs, which also made every check's negative controls, took 34 minutes.
+  Bound the run at an hour; each step is bounded at 30 minutes.
+  A run of this driver at a commit carrying the change, in a container limited to 8 CPUs and 24 GiB, took 447 s with its cache spec stopped at the harness's start; that spec takes about 60 s more when it runs, so a whole run takes about 9 minutes.
   Keep `TMPDIR` short: the browser harness puts each stack's PostgreSQL socket under it
 
 Each item below names an input and its default, then what it means.
@@ -50,7 +51,7 @@ Each item below names an input and its default, then what it means.
 - `DISPATCH_GITHUB_VERIFIED_EVIDENCE_DIR` — a fresh directory under `TMPDIR`
 
   where the run keeps its evidence, printed at its start and kept whatever the run did:
-  `provenance.txt` (the merged-commit rule's reads), `logs/<step>.log` (each step's whole output, and `postgres-server.log`), `playwright/<name>.json` and `playwright/<name>/` (the JSON report and the traces of the spec `ui`, `account`, `cache`, `places` or `sublist` runs), `file-store/weed.log`, `steps.tsv` and `summary.md`.
+  `provenance.txt` (the merged-commit rule's reads), `logs/<step>.log` (each step's whole output, and `postgres-server.log`), `playwright/<name>.json` and `playwright/<name>/` (the JSON report and the traces of the spec `ui`, `account`, `cache`, `places` or `sublist` runs), `file-store/weed.log`, `steps.tsv` (a row a step: its name, its checks, its exit, the exit it wanted, its seconds and its reason) and `summary.md`.
   A directory given here must be empty, so the summary is the run's alone.
 
 - `DISPATCH_GITHUB_VERIFIED_PG_PORT` — `19091`
@@ -86,6 +87,8 @@ The run reaches no production database, bus, listener or secret, and uses no cre
 - the worktrees, the builds, the Go tests' PostgreSQL and the file store's data are under a work directory of the run's own in `TMPDIR`, which the teardown removes with the worktrees, whatever the run did
 
 - the Go tests run on a PostgreSQL 18 the run starts with the image's `initdb` in its work directory, on `127.0.0.1` at `DISPATCH_GITHUB_VERIFIED_PG_PORT`, as `DISPATCH_TEST_DATABASE_URL`.
+  Its settings are the words after `postgres` in what `.github/scripts/postgres-service-settings.sh --command` prints at the Dispatch commit, the file every CI PostgreSQL service's command line is held to; at `main` 8d2eb382 it prints `postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10`.
+  At a commit without that file the run uses those five settings, and its `postgres` step's log says so.
   The image holds no `en_US.utf8` locale, and `TestTheMigrationRefusesADatabaseItCannotRead` creates databases in it, as production's database uses it.
   So the run compiles that locale with `localedef` into its work directory, names it to the server with `LOCPATH` beside the image's own `C.utf8`, and creates and drops a database in it before any test runs
 
@@ -93,13 +96,17 @@ The run reaches no production database, bus, listener or secret, and uses no cre
 
 - the file store is `weed server` with the `shard` job's command on `127.0.0.1:18333`, waited for with `.github/scripts/dispatch-browser-wait-for-store.sh` from the Dispatch commit
 
-- every step runs in the run's own environment: every variable the shell inherited is dropped but `PATH`, the locale, `TMPDIR`, `GOROOT`, `GOTOOLCHAIN`, the Go module proxy's settings and the HTTP proxies, and `HOME` is a directory of the run's own.
+- every step runs in the run's own environment: every variable the shell inherited is dropped but `PATH`, the locale (`LANG`, `LANGUAGE` and `LC_*`), `TMPDIR`, `TZ`, `TERM`, the shell's own `USER`, `LOGNAME`, `SHELL`, `HOSTNAME`, `PWD`, `OLDPWD` and `SHLVL`, `GOROOT`, `GOTOOLCHAIN`, the Go module proxy settings (`GOPROXY`, `GOSUMDB`, `GONOSUMDB`, `GOPRIVATE`, `GONOPROXY` and `GOINSECURE`), the HTTP proxies (`http_proxy`, `https_proxy` and `no_proxy`, in either case) and `SSL_CERT_FILE` and `SSL_CERT_DIR`, and `HOME` is a directory of the run's own.
   The Go build and module caches, Bun's package cache and Playwright's browsers are the caller's, named by path, so no step reads a configuration file or a credential under the caller's `HOME` (an `.npmrc`, a `.netrc`, a `.config`).
   Only `git`, on the checkout the run starts from, keeps the caller's `HOME`, for its own configuration of that checkout, and it never prompts for a credential
 
+- the driver's own variables reach no process a step starts.
+  Its step functions read the ones they need from their own shell's environment, each named `dgv_*`, a prefix no script under `packages/dispatch/e2e` or `packages/envoy` uses, and each step's shell stops exporting them and the driver's functions before it runs its command.
+  So Playwright, the harness and each script the harness starts inherit none of them: such a script, as `e2e/run-github-listener.sh` does, may assign a name of its own and then unset every exported variable, and a driver variable of the same name would have left the script's own exported, to be unset with the rest
+
 ## What each check runs
 
-Every Go test runs in `packages/envoy` with the selection its check names, and its step fails unless `go test` exits 0, prints at least one top-level `--- PASS` line and no `--- FAIL` line, and runs a test in every package it names:
+Every Go test runs in `packages/envoy` with the selection its check names, and its step fails unless `go test` exits 0, prints at least one top-level `--- PASS` line and no `--- FAIL` line, and runs a test in every package it names, where a package printed with `[no tests to run]` or `[no test files]` ran none:
 `go test` exits 0 for a `-run` that matches nothing.
 A skipped Go test is printed and allowed, since a package run whole holds the opt-in tests that skip without their own setting.
 
@@ -119,7 +126,7 @@ The steps, by check:
 
 - `c-snippet`
 
-  `go-store`, `go test -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' ./internal/dispatch/store/`;
+  `go-store`, `go test -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`, which skips the one test its `Migration` also matches that `go-store-locale` runs on the same server;
   `go-store-locale`, `go test -count=1 -v -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`;
   `go-api-github`, `go test -count=1 -v -run GitHub ./internal/dispatch/api/`;
   `go-api-read-class`, `go test -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/`;
@@ -148,11 +155,23 @@ The steps, by check:
 
   `sublist-list` and `sublist`, `e2e/sublist-kept.e2e.ts` under the ordinary profile
 
-Before them the steps `fetch`, `dispatch-tree` and `listener-tree` (when the listener commit is another commit), `toolchain`, `install`, `contracts`, `dashboard`, `verified-binaries`, `listener`, `static-binaries`, `connections`, `postgres`, `file-store`, `file-store-ready` and `chromium` (a launch of Playwright's Chromium) make what the checks run on.
-A step that fails does not keep the next one from running, except `fetch` and the worktrees, which every later step needs: when one of them fails, the run reports and ends there.
+Before them the steps `fetch`, `dispatch-tree`, `listener-tree` (when the listener commit is another commit), `toolchain`, `install`, `contracts`, `dashboard`, `verified-binaries`, `listener`, `static-binaries`, `connections`, `postgres`, `file-store`, `file-store-ready` and `chromium` (a launch of Playwright's Chromium) make what the checks run on.
+A step that fails does not keep the next one from running, except `fetch` and `dispatch-tree`, the Dispatch commit's worktree, which every later step needs: when one of them fails, the run reports and ends there.
+`listener-tree` does not end the run: only the `listener` build needs it, and the steps that run the listener fail on their own without it.
 
-The run ends with a table of every step, also kept as `summary.md`:
-its name, the checks it serves, its exit, the exit it wanted, which is 0 for every step, and its seconds.
+The run ends with a table of every step and a line for each check, both kept as `summary.md`.
+The table gives each step's name, the checks it serves, its exit, the exit it wanted, which is 0 for every step, and its seconds.
+A check's line counts the steps whose checks name it:
+
+```text
+<check>: PASS, all <n> of its steps met their wanted exit
+<check>: FAIL, <k> of its <n> steps missed: <step> (exit <e>): <reason>; <step> (exit <e>): <reason>
+```
+
+A step's reason is the last line its own judge printed, else its log's last non-empty line, else `its log holds no line`.
+The judges' lines are a Go step's `no test ran in <packages>`, else its counts (`go tests: top level <n> passed, ...`); a list's `the list selects no row of <spec> under the <profile> profile` or `listed <n> rows`; a run's `rows: <n> expected, <n> unexpected, <n> flaky, <n> skipped; <n> listed` or `Playwright wrote no JSON report to <file>`; and the line `toolchain`, a worktree's step, `connections` or `postgres` prints for the check of its own that failed.
+A step that printed no judge line, such as a build, or one whose command failed before its judge ran, gives its log's last non-empty line, as a rule the failed command's own error.
+So a run shows, check by check, what passed, what failed and why, even when the merged-commit rule makes its exit 3.
 
 ## The merged-commit rule
 
@@ -181,8 +200,10 @@ It then prints `this run is no evidence: the driver is not at a merged commit of
 
 - exit 3: the driver is not at a merged commit of `main`, so the run is no evidence, whatever its steps did
 
-A run a signal ends exits with that signal's status, and its last line says FAIL.
-The `EXIT` trap stops the file store and the Go tests' PostgreSQL, removes the worktrees from the repository and the work directory, and prints the last line through [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh), so a run that did not reach its end never reads as a pass.
+A run that an INT, a TERM or a HUP ends (a Ctrl-C at its terminal, a `kill`, a closed terminal) exits 130, 143 or 129, and its last line says FAIL.
+Each step runs under `timeout`, which leads a process group of its own that a Ctrl-C at the run's terminal never reaches, so the run starts each step in the background and waits for it, and the trap of those three signals runs at once.
+It first sends the running step's whole process group a TERM and waits for it to end (`timeout` sends what is left of it a KILL 30 seconds later), so the run goes on to no later step and nothing of the step still writes in the work directory.
+Then that trap, as the `EXIT` trap of a run that ends otherwise, stops the file store and the Go tests' PostgreSQL, removes the worktrees from the repository and the work directory, and prints the last line through [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh), so a run that did not reach its end never reads as a pass.
 
 ## The negative control
 
