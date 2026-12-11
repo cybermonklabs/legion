@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  `aws:SecretsBroker`'s scripts are tested as the component renders them: the database bootstrap's verified connection and its SQL against PostgreSQL 17, the nightly backup's token mint, dump and upload (its empty-token, empty-dump and missing-audit-table refusals, timestamped key and size metric), and the broker's start command, which moves the sign-in secret into its file and unsets it. Its tests also hold that a preview of the broker's own cluster leaves the master secret's ARN unknown, and that a cluster answering no master secret fails the program.
+custom:
+  Issue: LEGION-836

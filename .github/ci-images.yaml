@@ -129,6 +129,14 @@ images:
     tag: aws-cli-bdb0dd07
     digest: sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4
 
+  # postgres:17.11-alpine, the image aws:SecretsBroker's database bootstrap and nightly dump run in
+  # (the component's brokerPostgresDumpImage, at its digest), in which the envoy-infra-go job's
+  # natslive tests of packages/envoy/infra/aws run those scripts (secretsbroker_scripts_live_test.go),
+  # and the PostgreSQL 17 server they talk to: 17 is the major of the broker's Aurora engine.
+  - upstream: docker.io/library/postgres:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+    tag: postgres-17.11-alpine-266d3c25
+    digest: sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+
   # NATS 2.10: the envoy-client and claude-envoy jobs' pre-pulls, packages/envoy-client/test/nats-server.ts,
   # packages/daemon's testnats.SkippingImage and packages/envoy's testnats.LegacyImage, the older
   # server the daemon's and the listener's refusal tests and internal/bus's natslive rows of the

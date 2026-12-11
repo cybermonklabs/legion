@@ -88,6 +88,8 @@ go_test(
         "rdsbundle_test.go",
         "secretsbroker_defaults_test.go",
         "secretsbroker_oracle_test.go",
+        "secretsbroker_scripts_live_test.go",
+        "secretsbroker_scripts_test.go",
         "seeds_test.go",
         "taskparts_test.go",
         "webhooklistener_defaults_test.go",
@@ -136,12 +138,13 @@ go_test(
     ],
 )
 
-# The image pins of the Dispatch script tests, which the envoy-infra-go job's pull-test-images step
-# reads (its consts input), for its step target (//.github/ci/jobs).
+# The image pins of the Dispatch and broker script tests, which the envoy-infra-go job's
+# pull-test-images step reads (its consts input), for its step target (//.github/ci/jobs).
 # keep
 exports_files(
     [
         "dispatch_scripts_live_test.go",
+        "secretsbroker_scripts_live_test.go",
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",

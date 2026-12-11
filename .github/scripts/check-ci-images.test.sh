@@ -238,6 +238,7 @@ YAML
     packages/daemon/internal/ompsessions/searchpath_test.go \
     packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
     packages/envoy/internal/tests3/seaweedfs.go packages/envoy/infra/aws/dispatch_scripts_live_test.go \
+    packages/envoy/infra/aws/secretsbroker_scripts_live_test.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
     cat > "$root/$go_file" <<YAML
 package testimage
