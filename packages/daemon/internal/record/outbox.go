@@ -1446,8 +1446,8 @@ func NoticePerClaim(kind NoticeKind) bool {
 // claim; "suspend" stops its process and keeps its session; "release" stops its process and keeps
 // its session too, as one role stop of an idle pod's release, and is its own op rather than a
 // second "suspend" because the open-issue invariant reads the op to say which act it is reading —
-// a suspend stops a role of an issue the workflow is taking out, a release stops a role of an
-// issue that stays in the workflow and comes back at the next wake; "step_stop" stops the process
+// a suspend stops a role of an issue the workflow is taking out, a release stops a role whose
+// claim and session wait for its next wake; "step_stop" stops the process
 // of the step a stopped task ran and keeps its session, as a suspend does and from the same source
 // (the daemon), and is its own op for the same reason a release is: the stopped task's issue stays
 // in the workflow, held, until a later version of its plan starts the task again (workflow's

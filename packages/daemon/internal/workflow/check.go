@@ -823,10 +823,7 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // that starts the look after this one — nothing else reads production any more. Ending a look
 // retires its task, not its session. The checking role remains live and messageable until the
 // ordinary idle release frees otherwise-unused compute, including after the issue's close.
-// That release keeps its workspace checks and every other role's activity fence. An issue whose
-// work runs again keeps the wake and suspends nobody. Its check closes when the new run's merge
-// enters verifying (closeEarlierCheck), when the run leaves without a replacement check
-// (closeCheckOfARunThatLeft), or at its bound (checkBound).
+// That release keeps its workspace checks and every other role's activity fence.
 func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
 	if check.Last {
 		return e.closeCheck(ctx, tx, check, record.CheckNotRun)
