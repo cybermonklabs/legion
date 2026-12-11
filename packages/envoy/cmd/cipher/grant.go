@@ -4,9 +4,10 @@
 // login (the broker's operator routes, signed by the helper's sign-launcher op), as Dispatch's Live
 // grants page lists and ends them. grant list prints each live grant whose recorded approver is the
 // operator or a group that lists the operator, and each live grant of a session that acts for the
-// operator now. grant revoke ends a grant by its id, as Revoke on that page does, whether or not
-// the list shows it. Inside a session, grant revoke is the session's own revoke instead
-// (cmdGrantRevoke). groupForms (main.go) dispatches them.
+// operator now, and each per-key grant on their own or their groups' keys. grant revoke ends a
+// grant by its id, as Revoke on that page does, whether or not the list shows it. Inside a session,
+// grant revoke is the session's own revoke instead (cmdGrantRevoke). groupForms (main.go)
+// dispatches them.
 package main
 
 import (
@@ -26,9 +27,10 @@ import (
 // cmdGrantList implements "grant list": newest first, each live grant on any session whose recorded
 // approver is the operator (the model judge's approvals in the operator's stead included) or a group
 // that lists the operator, and each live grant of a session that acts for the operator now,
-// automatic or approved. Any other grant, such as one whose recorded approver is "anyone" or one
-// that records no approver, is listed only through that last relationship. --json prints the
-// broker's answer verbatim, the body Dispatch's Live grants page reads.
+// automatic or approved. A per-key grant also appears through the operator's own or their groups'
+// keys. A per-key grant through a shared key whose approver is "anyone", and a grant that records
+// no approver, are listed only through a current-session relationship. --json prints the broker's
+// answer verbatim, the body Dispatch's Live grants page reads.
 func cmdGrantList(args []string, stdout, stderr io.Writer) int {
 	const form = "grant list"
 	flagArgs, positional := splitArgs(args, nil)
@@ -94,14 +96,27 @@ var grantColumns = []string{"GRANT_ID", "SECRETS", "GRANTED", "APPROVER", "DECID
 // For a human group approval, APPROVER names the group and DECIDED_BY names the deciding member.
 // For a judged grant, APPROVER keeps the record's approver (the secret's owner, or anyone
 // for a shared secret), while DECIDED_BY names the judge as "judge:<model id>".
-// An automatic grant nobody decided prints "-" under both.
+// An automatic grant nobody decided prints "-" under both. A per-key grant's own approver and
+// decider name no person (record.AggregateApprover, and an actor of its keys or
+// record.AggregateActor), so its two cells hold each key the broker's answer lists, joined with
+// ";": APPROVER each key's approver as NAME=approver, and DECIDED_BY each key's actor, result and
+// controller as NAME=actor(result,controller).
 func grantRow(base cipheraddr.Address, g OperatorGrant) []string {
 	session := g.Enrollment.Kind + "/" + g.Enrollment.RuntimeID
 	if g.Enrollment.Slot != nil {
 		session += "/" + *g.Enrollment.Slot
 	}
+	approver, decidedBy := orDashPtr(g.Approver), orDashPtr(g.DecidedBy)
+	if g.DecisionMode == "per-key" {
+		var approvers, actors []string
+		for _, k := range g.Keys {
+			approvers = append(approvers, k.Name+"="+orDash(k.Approver))
+			actors = append(actors, k.Name+"="+orDash(k.Actor)+"("+orDash(k.Result)+","+orDash(k.Controller)+")")
+		}
+		approver, decidedBy = strings.Join(approvers, ";"), strings.Join(actors, ";")
+	}
 	cells := []string{
-		g.GrantID, strings.Join(g.Names, ","), g.Granted, orDashPtr(g.Approver), orDashPtr(g.DecidedBy),
+		g.GrantID, strings.Join(g.Names, ","), g.Granted, approver, decidedBy,
 		session, orDash(g.Enrollment.Operator), grantExpiry(g.ExpiresAt),
 	}
 	for i, cell := range cells {

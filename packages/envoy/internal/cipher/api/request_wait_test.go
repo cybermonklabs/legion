@@ -91,11 +91,11 @@ func (ts *testServer) decideOnThePage(t *testing.T, machine *requests.Machine, r
 	t.Helper()
 	secret := "decides " + t.Name()
 	ts.pageSession(t, testApprover, secret, &store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "sub-" + testApprover})
-	_, digest, err := machine.RecordScope(t.Context(), recordID)
+	shown, err := machine.ReadRecord(t.Context(), recordID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = machine.ApplyPageDecision(context.Background(), recordID, approve, store.BrowserSessionRef{Hash: sha256.Sum256([]byte(secret)), Login: testApprover}, digest)
+	_, err = machine.ApplyPageDecision(context.Background(), recordID, approve, store.BrowserSessionRef{Hash: sha256.Sum256([]byte(secret)), Login: testApprover}, shown.ScopeDigest)
 	return err
 }
 
@@ -387,6 +387,120 @@ func TestReadRequestWaitAnswersAFailedStoreUnavailable(t *testing.T) {
 	got = answerAtStep(t, fake, read, "GET /v1/requests/{id}?wait=10 to answer the approval once the store is back")
 	if got.status != http.StatusOK || decode[wireRequestStatus](t, got.body).State != "granted" {
 		t.Fatalf("GET /v1/requests/{id}?wait=10 once the store is back = %d %s, want 200 granted", got.status, got.body)
+	}
+}
+
+// failedKeySummaryCreate is a new session's per-key request for DEEL_API_KEY, judge tier, that
+// Create committed and answered while the read of its key summary (nativeRequestView) failed:
+// ts is its server, enrollmentID and key its session's, status, created and body the create's
+// answer, and requestID the id of the request Create committed.
+type failedKeySummaryCreate struct {
+	ts           *testServer
+	enrollmentID string
+	key          *ecdsa.PrivateKey
+	status       int
+	created      wireCreateRequestResponse
+	body         []byte
+	requestID    string
+}
+
+// createWithFailedKeySummary is a failedKeySummaryCreate. The fault is the
+// credential_request_events table, which the record's read reads and the request's own reads do
+// not, renamed away in the test's own schema (storetest) from the judge's hook: after Create has
+// committed the request and before its answer is written. It stays away until the test renames it
+// back.
+func createWithFailedKeySummary(t *testing.T) failedKeySummaryCreate {
+	t.Helper()
+	var away atomic.Bool
+	var c failedKeySummaryCreate
+	c.ts = newTestServerWith(t, func(d *api.Deps) {
+		tagJudge(t, d, "DEEL_API_KEY", 900, "grant for the payroll export job")
+		pool := d.Machine.Store.Pool
+		// The hook runs on the create's handler goroutine, so it reports with t.Errorf.
+		d.Machine.Judge = func(requests.PendingRequest) {
+			if !away.Load() {
+				return
+			}
+			if _, err := pool.Exec(context.Background(), `alter table credential_request_events rename to credential_request_events_away`); err != nil {
+				t.Errorf("rename the events table away: %v", err)
+			}
+		}
+	})
+	c.enrollmentID, c.key = c.ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
+	away.Store(true)
+	c.status, c.created, c.body = c.ts.createFor(t, c.key, c.enrollmentID, "export the payroll", 600, "DEEL_API_KEY")
+	if err := c.ts.Store.Pool.QueryRow(t.Context(), `select id from requests where enrollment_id=$1 and state='pending' and decision_mode='per-key'`, c.enrollmentID).Scan(&c.requestID); err != nil {
+		t.Fatalf("read the request Create committed: %v", err)
+	}
+	return c
+}
+
+// TestAFailedKeySummaryReadIsUnavailableAndTheRequestStands: the status answer of a per-key
+// request reads its key summary from the store once the request itself is read
+// (nativeRequestView). A store that fails that read is answered 503 DATABASE_UNAVAILABLE, which
+// agent-secrets reads as a failed read and waits through (retryable), and not 500 INTERNAL, which
+// ends its wait while the request stays pending; the session reads again with the request's id,
+// which the create answered without its keys
+// (TestACreateWhoseKeySummaryReadFailsAnswersTheCommittedRequest). The fault is the
+// credential_request_events table, which the record's read reads and the request's own reads do
+// not, renamed away in this test's own schema (storetest) from the judge's hook: after Create has
+// committed the request and before its answer is written. It stays away for one status read of
+// the request. Once it is back, a read of the same request answers it whole: pending, held for the
+// judge, with its one key.
+func TestAFailedKeySummaryReadIsUnavailableAndTheRequestStands(t *testing.T) {
+	t.Parallel()
+	c := createWithFailedKeySummary(t)
+	if c.status != http.StatusOK || c.created.RequestID != c.requestID {
+		t.Fatalf("POST /v1/requests whose key summary read fails = %d %s, want 200 answering the committed request %s", c.status, c.body, c.requestID)
+	}
+	path := "/v1/requests/" + c.requestID
+	status, body := c.ts.session(t, c.key, c.enrollmentID, http.MethodGet, path, nil)
+	if status != http.StatusServiceUnavailable || decode[wireError](t, body).Code != "DATABASE_UNAVAILABLE" {
+		t.Fatalf("GET /v1/requests/{id} whose key summary read fails = %d %s, want 503 DATABASE_UNAVAILABLE", status, body)
+	}
+
+	if _, err := c.ts.Store.Pool.Exec(t.Context(), `alter table credential_request_events_away rename to credential_request_events`); err != nil {
+		t.Fatalf("rename the events table back: %v", err)
+	}
+	status, body = c.ts.session(t, c.key, c.enrollmentID, http.MethodGet, path, nil)
+	got := decode[struct {
+		State         string `json:"state"`
+		JudgeDeciding *bool  `json:"judge_deciding"`
+		DecisionMode  string `json:"decision_mode"`
+		Keys          []struct {
+			Name string `json:"name"`
+		} `json:"keys"`
+	}](t, body)
+	if status != http.StatusOK || got.State != "pending" || got.JudgeDeciding == nil || !*got.JudgeDeciding || got.DecisionMode != "per-key" || len(got.Keys) != 1 || got.Keys[0].Name != "DEEL_API_KEY" {
+		t.Fatalf("GET /v1/requests/{id} once the store is back = %d %s, want 200, pending and held, with its one key DEEL_API_KEY", status, body)
+	}
+}
+
+// TestACreateWhoseKeySummaryReadFailsAnswersTheCommittedRequest: a per-key request Create has
+// committed is answered though the read of its key summary (nativeRequestView) fails: 200 with its
+// request id, pending, decision_mode per-key, no keys and a null approver, and one WARN line
+// naming its record and the error. The fault is the credential_request_events table, which the
+// record's read reads and the request's own reads do not, renamed away in this test's own schema
+// (storetest) from the judge's hook: after Create has committed the request and before its answer
+// is written.
+func TestACreateWhoseKeySummaryReadFailsAnswersTheCommittedRequest(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	c := createWithFailedKeySummary(t)
+	members := decode[map[string]any](t, c.body)
+	approver, namesApprover := members["approver"]
+	_, listsKeys := members["keys"]
+	if c.status != http.StatusOK || c.created.RequestID != c.requestID || c.created.State != "pending" || c.created.RecordID == nil || members["decision_mode"] != "per-key" || listsKeys || !namesApprover || approver != nil {
+		t.Fatalf("POST /v1/requests whose key summary read fails = %d %s, want 200 answering the committed request %s: pending, per-key, its record, no keys and a null approver", c.status, c.body, c.requestID)
+	}
+	lines := loggedAs(capture, "broker: a created per-key request's keys could not be read, so its answer leaves out its keys")
+	if len(lines) != 1 {
+		t.Fatalf("the create wrote %d lines of its failed key read, %v; want one", len(lines), lines)
+	}
+	logged, _ := lines[0]["error"].(error)
+	if lines[0]["level"] != slog.LevelWarn || lines[0]["record_id"] != *c.created.RecordID || logged == nil || !strings.Contains(logged.Error(), "credential_request_events") {
+		t.Fatalf("the line of the failed key read is %v; want a WARN naming the record %s and the error reading credential_request_events", lines[0], *c.created.RecordID)
 	}
 }
 

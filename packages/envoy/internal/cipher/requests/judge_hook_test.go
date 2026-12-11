@@ -39,7 +39,7 @@ const judgedSession = "legion-1353"
 func TestCreateHandsAPendingRequestToTheJudgeOnce(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
-	approver := fixtureOperator
+	approver := record.AggregateApprover
 	nameTheSession(t, m, enr, judgedSession, fixtureOperator)
 	watched := watchJudge(m)
 
@@ -74,9 +74,9 @@ func TestCreateHandsAPendingRequestToTheJudgeOnce(t *testing.T) {
 	}
 }
 
-// TestTheJudgeIsHandedAnAnyoneApproverRecord: a shared human-tier secret's record waits on
-// anyone, and that sentinel is what the hook carries, since it is who the judge decides in the
-// place of.
+// TestTheJudgeIsHandedAnAnyoneApproverRecord: a shared key's request the judge decides is a
+// per-key one, so the hook carries the aggregate approver of its record, and the shared key's own
+// row names anyone, the approver the judge decides that key in the place of.
 func TestTheJudgeIsHandedAnAnyoneApproverRecord(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
@@ -84,8 +84,12 @@ func TestTheJudgeIsHandedAnAnyoneApproverRecord(t *testing.T) {
 	if req, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, "Reading the shared key for INFRA-1353", 900, "SHARED_KEY"), ""); err != nil || req.State != "pending" {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want a pending request", req, err)
 	}
-	if len(watched.handed) != 1 || watched.handed[0].Approver != record.AnyoneApprover {
-		t.Fatalf("the judge was handed %+v; want one request whose approver is %s", watched.handed, record.AnyoneApprover)
+	if len(watched.handed) != 1 || watched.handed[0].Approver != record.AggregateApprover {
+		t.Fatalf("the judge was handed %+v; want one per-key request", watched.handed)
+	}
+	s, err := m.ReadKeyRequest(t.Context(), watched.handed[0].RecordID)
+	if err != nil || len(s.Keys) != 1 || s.Keys[0].Approver != record.AnyoneApprover {
+		t.Fatalf("the shared key's scoped approver = %+v, %v", s.Keys, err)
 	}
 }
 

@@ -270,14 +270,14 @@ func (s *scene) revoked(template map[string]any, id, enr string, at time.Time) {
 	s.add(template, at, set)
 }
 
-// judged is the request.judged line the judge's verdict on request id writes (derived: no capture
-// holds a judge's line, so the line is the captured request.granted shape with the members
-// logGrantRow writes for the verdict's row and no others): the judge's actor and its verdict.
+// judged is a request.judged line for the judge's verdict on request id, as a broker before the
+// per-key decisions logged one (derived: no capture holds a judge's line, so the line is the
+// captured request.granted shape with the judge's actor and its verdict and no other members).
 func (s *scene) judged(id, enr string, at time.Time, verdict string) {
 	s.t.Helper()
 	s.add(s.f.granted, at, map[string]any{
 		"kind": "request.judged", "request_id": id, "enrollment_id": enr, "actor": record.JudgeActor("claude-opus-5"),
-		"raw":        rawText(s.t, map[string]any{"verdict": verdict, "applied": verdict == requests.JudgedGranted}),
+		"raw":        rawText(s.t, map[string]any{"verdict": verdict, "applied": verdict == "granted"}),
 		"decided_by": nil, "state": nil, "approver": nil, "lifetime_seconds": nil, "reason": nil, "grant_id": nil,
 	})
 }
@@ -502,7 +502,7 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 			name: "a_judge_held_wait_whose_judge_verdict_is_no_person_decision",
 			scene: func(s *scene) {
 				s.wait(w, enrollment, t0, 600, key)
-				s.judged(w, enrollment, after(time.Minute), requests.JudgedGranted)
+				s.judged(w, enrollment, after(time.Minute), "granted")
 				s.granted(w, enrollment, after(time.Minute), record.JudgeActor("claude-opus-5"), 600)
 			},
 			classes: tallies{FirstAsk: {1, 0}}, total: Tally{1, 0},
@@ -511,7 +511,7 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 			name: "a_judge_held_wait_with_a_person_decision",
 			scene: func(s *scene) {
 				s.wait(w, enrollment, t0, 600, key)
-				s.judged(w, enrollment, after(time.Minute), requests.JudgedHandedOver)
+				s.judged(w, enrollment, after(time.Minute), "handed to the person")
 				s.granted(w, enrollment, after(2*time.Minute), ada, 600)
 			},
 			classes: tallies{FirstAsk: {1, 1}}, total: Tally{1, 1},
@@ -713,5 +713,65 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 				t.Errorf("unclassified %+v; want %+v", got.Unclassified, want.Unclassified)
 			}
 		})
+	}
+}
+
+// keyDecided is a request.key-decided line for key name of per-key request id, which actor
+// decided result (derived: no capture holds one, so the line is the captured request.granted
+// shape with the key's actor and its row's raw and no request-wide member).
+func (s *scene) keyDecided(id, enr string, at time.Time, actor, name, result string) {
+	s.t.Helper()
+	s.add(s.f.granted, at, map[string]any{
+		"kind": "request.key-decided", "request_id": id, "enrollment_id": enr, "actor": actor,
+		"raw":        rawText(s.t, map[string]any{"key": name, "result": result}),
+		"decided_by": nil, "state": nil, "approver": nil, "lifetime_seconds": nil, "reason": nil, "grant_id": nil,
+	})
+}
+
+// perKeyDecision is the request.granted or request.denied line, of template, of per-key request
+// id, decided by decidedBy, its actor too: its approver is broker:per-key.
+func (s *scene) perKeyDecision(template map[string]any, id, enr string, at time.Time, decidedBy string) {
+	s.t.Helper()
+	s.add(template, at, map[string]any{"request_id": id, "enrollment_id": enr, "decided_by": decidedBy, "actor": decidedBy, "approver": record.AggregateApprover})
+}
+
+// TestAPerKeyRequestCountsEachPersonsKeyDecisionOnce: a per-key request's person decisions are
+// its request.key-decided lines a person wrote (actor human:<login>), one for each key that person
+// approved or denied. Its request.granted line, the aggregate's (broker:aggregate), counts none,
+// nor does its request.denied line (approver broker:per-key), so a person's denial, which writes
+// the key's decision and the request's denial, counts once; the judge's verdict on a key
+// (request.judged) and the policy's denial count none. Three per-key waits: one whose first key a
+// person approves and whose second the judge grants, which the aggregate then grants; one a
+// person denies; one the policy denies. A count that read no key decision counted the person's
+// approval nowhere.
+func TestAPerKeyRequestCountsEachPersonsKeyDecisionOnce(t *testing.T) {
+	t.Parallel()
+	f := loadFixtures(t)
+	s := &scene{t: t, f: f}
+	const second = "EXAMPLE_KEY_C"
+	s.newWait(l, enrollment, t0, 600, none(t0), key, second)
+	s.judged(l, enrollment, after(time.Minute), "granted")
+	s.keyDecided(l, enrollment, after(2*time.Minute), record.HumanActor(ada), key, "granted")
+	s.perKeyDecision(f.granted, l, enrollment, after(2*time.Minute), record.AggregateActor)
+	s.newWait(w, otherEnrollment, after(3*time.Minute), 600, none(after(3*time.Minute)), key)
+	s.keyDecided(w, otherEnrollment, after(4*time.Minute), record.HumanActor(ada), key, "denied")
+	s.perKeyDecision(f.denied, w, otherEnrollment, after(4*time.Minute), record.HumanActor(ada))
+	s.newWait(x, enrollment, after(5*time.Minute), 600, none(after(5*time.Minute)), second)
+	s.perKeyDecision(f.denied, x, enrollment, after(6*time.Minute), "broker:policy")
+	input, err := json.Marshal(s.entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, until, err := Period("2026-11-24", "2026-11-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Count(bytes.NewReader(input), from, until)
+	if err != nil {
+		t.Fatalf("Count: %v", err)
+	}
+	wantNames := map[string]Tally{key: {Waits: 2, PersonDecisions: 2}, second: {Waits: 2, PersonDecisions: 1}}
+	if got.Total != (Tally{Waits: 3, PersonDecisions: 2}) || got.OutsideWaits != 0 || !maps.Equal(got.Names, wantNames) {
+		t.Fatalf("total %+v, %d outside the waits, by name %v; want %+v, 0 and %v", got.Total, got.OutsideWaits, got.Names, Tally{Waits: 3, PersonDecisions: 2}, wantNames)
 	}
 }

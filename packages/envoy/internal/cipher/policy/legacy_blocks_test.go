@@ -130,7 +130,7 @@ func TestAFileOfNoKindsServesItsProxyBlocksAsBefore(t *testing.T) {
 // its block, as the broker before the kinds fingerprinted it, so each change of what a grant of it
 // may do ends its live grants: its kind, which is the way its credential goes into a call (none
 // swaps a stored value in, aws signs with it); a host added or taken away; a header added or taken
-// away; a row of its allow added, or its allow taken away; and its source's judge tag. The control
+// away; a row of its allow added or taken away; and its source's effective judge authority. The control
 // is the same block written in another order and spacing, which moves nothing.
 func TestAProxyBlockOfAFileOfNoKindsIsFingerprintedWhole(t *testing.T) {
 	const (
@@ -158,7 +158,7 @@ func TestAProxyBlockOfAFileOfNoKindsIsFingerprintedWhole(t *testing.T) {
 		{"its headers taken away", hosts + `, "headers": [], ` + allow, token()},
 		{"a row added to its allow", hosts + ", " + headers + `, "allow": [{"method": "GET", "pathPrefix": "/v1/"}, {"method": "POST", "pathPrefix": "/v1/"}]`, token()},
 		{"its allow taken away", hosts + ", " + headers, token()},
-		{"its source's judge tag", hosts + ", " + headers + ", " + allow, policytest.Judged(token(), 300, "")},
+		{"its source's judge tier and cap", hosts + ", " + headers + ", " + allow, policytest.Judged(token(), 300, "")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if is := served(t, c.block, c.source); is == was {
@@ -204,9 +204,9 @@ func TestAProxyBlocksDigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 // kinds is held to what the broker before the kinds held it to, each refusal naming the profile
 // by its index and name and the field: at least one host, each in a rules host's grammar; a kind
 // of "", aws or azure, or dpop; and an allow row that names no host, a field such a block never
-// had. A judge or guidance in the block is refused, naming the source's tags: a key's judge
-// seconds and guidance are its own tags now, and a block's would decide nothing. The control is
-// the rows' profiles as their constants write them, one file, served.
+// had. A judge or guidance in the block is refused, naming the source's tags: a key's judge tier,
+// max-grant and guidance are its source's tags now, and a block's would decide nothing. The
+// control is the rows' profiles as their constants write them, one file, served.
 func TestAFileOfNoKindsHoldsItsProxyBlocksToTheirRules(t *testing.T) {
 	for _, c := range []struct {
 		name, profile, field string
@@ -216,7 +216,7 @@ func TestAFileOfNoKindsHoldsItsProxyBlocksToTheirRules(t *testing.T) {
 		{"a host with a scheme", `{"name": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["https://api.github.com"]}}`, "proxy.hosts[0]", []string{"holds a scheme"}},
 		{"a kind a block never took", `{"name": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com"], "kind": "gcp"}}`, "proxy.kind", []string{`"gcp"`, `"", aws, azure or dpop`}},
 		{"an allow row that names a host", `{"name": "OTHER_ROWS", "proxy": {"hosts": ["api.example.com"], "allow": [{"method": "GET", "pathPrefix": "/", "host": "api.example.com"}]}}`, "proxy", []string{"names the host"}},
-		{"a judge", `{"name": "GITHUB_ADMIN_READ", "source": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com"], "judge": 300}}`, "proxy.judge", []string{"GITHUB_ADMIN_PAT", policy.TagJudge + " tag"}},
+		{"a judge", `{"name": "GITHUB_ADMIN_READ", "source": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com"], "judge": 300}}`, "proxy.judge", []string{"GITHUB_ADMIN_PAT", "tier=judge", "max-grant"}},
 		{"guidance", `{"name": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com"], "guidance": "grant it for the release job"}}`, "proxy.guidance", []string{"GITHUB_ADMIN_PAT", policy.TagGuidance + " tag"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

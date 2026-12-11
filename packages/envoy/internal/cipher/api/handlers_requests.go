@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // writeGitHubAppRefusal answers a github_app field the broker does not answer
@@ -165,7 +166,10 @@ type createRequestResponse struct {
 	// approve_url; for "anyone", in the Inbox of the person responsible for the agent that asked
 	// (the session's operator, a fleet machine's person, or a Legion pod's issue assignee), or in
 	// everyone's when no such person is found. Null when the policy decided it at once, so no
-	// record names one.
+	// record names one, and for a per-key request (decision_mode), whose keys each name their own
+	// approver in keys: an agent-secrets of an earlier release, which reads no decision_mode, then
+	// says the broker does not say whose, rather than naming the broker's per-key placeholder as a
+	// person.
 	Approver *string `json:"approver"`
 	// How many seconds its grant lasts, as the signed request asked; or, when it asked for none, 12
 	// hours; null when every name is tagged default-grant=session and the grant lasts until the
@@ -189,6 +193,14 @@ type createRequestResponse struct {
 	// person is asked unless the judge cannot decide it, when the request comes back with its
 	// approve_url. Absent for every other request.
 	JudgeDeciding bool `json:"judge_deciding,omitempty"`
+	// "per-key" for a request the broker decides key by key, one the model judge was chosen for,
+	// where each key keeps its own decision; absent for every other request, which is decided
+	// whole.
+	DecisionMode string `json:"decision_mode,omitempty"`
+	// Each key of the request, with its own decision: the session made the request, so it sees
+	// every key. Absent for a request decided whole, and for a per-key request whose keys the broker
+	// could not read.
+	Keys []wire.KeyDecisionResp `json:"keys,omitempty"`
 }
 
 // createRequest requests secrets for the proof-verified caller, never for an enrollment named in
@@ -270,6 +282,15 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeInternal(w, "create request", err)
 		return
 	}
+	// The request is committed, so a failed read of its key summary still answers it: its id, its
+	// state and its decision mode, with no keys and no approver, and a WARN line naming the record
+	// and the error, as nativeRequestView answers a record whose chain does not verify. The session
+	// holds the id, and its GET /v1/requests/{id} reads the keys again.
+	mode, keys, err := s.nativeRequestView(r.Context(), &req)
+	if err != nil {
+		slog.Warn("broker: a created per-key request's keys could not be read, so its answer leaves out its keys", "record_id", *req.RecordID, "error", err)
+		mode = "per-key"
+	}
 	writeJSON(w, http.StatusOK, createRequestResponse{
 		RequestID:       req.ID,
 		State:           req.State,
@@ -282,6 +303,7 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		Detail:          req.Detail,
 		ApproveURL:      s.pendingApproveURL(req),
 		JudgeDeciding:   req.JudgeDeciding,
+		DecisionMode:    mode, Keys: keys,
 	})
 }
 
@@ -310,7 +332,8 @@ type requestStatusResponse struct {
 	// "anyone" for a shared secret, which anyone signed in to the broker's approval page may
 	// decide. The record fixes it when the request is made, so a later change to the secret's
 	// owner does not move it, and it stays once the request is decided. Null when the policy
-	// decided it at once, so no record names one.
+	// decided it at once, so no record names one, and for a per-key request, as POST /v1/requests
+	// answers it.
 	Approver *string `json:"approver"`
 	// How many seconds its grant lasts: as the signed request asked, else 15 minutes when any name
 	// is human tier and 12 hours otherwise; null for a
@@ -333,6 +356,12 @@ type requestStatusResponse struct {
 	// True while the model judge holds the request, as POST /v1/requests answers it; absent for
 	// every other request.
 	JudgeDeciding bool `json:"judge_deciding,omitempty"`
+	// "per-key" for a request the broker decides key by key, as POST /v1/requests answers it;
+	// absent for every other request.
+	DecisionMode string `json:"decision_mode,omitempty"`
+	// Each key of the request, with its own decision, as POST /v1/requests answers it. Absent for
+	// a request decided whole, and for a per-key request whose record no longer verifies.
+	Keys []wire.KeyDecisionResp `json:"keys,omitempty"`
 }
 
 // grantValuesBody is POST /v1/grants/{id}/values's optional body: no body at all releases every
@@ -459,9 +488,17 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read request", err)
 		return
 	}
+	// A failed read of the key summary answers 503: the session holds the request's id and reads
+	// it again, and a read that succeeds answers the request whole.
+	mode, keys, err := s.nativeRequestView(r.Context(), &req)
+	if err != nil {
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the request's keys", err)
+		return
+	}
 	resp := requestStatusResponse{
 		State: req.State, GrantID: req.GrantID, RecordID: req.RecordID, Approver: req.Approver, LifetimeSeconds: req.LifetimeSeconds,
 		DecidedAt: req.DecidedAt, Detail: req.Detail, ApproveURL: s.pendingApproveURL(req), JudgeDeciding: req.JudgeDeciding,
+		DecisionMode: mode, Keys: keys,
 	}
 	if req.DecidedBy != nil && req.DecidedAt != nil {
 		resp.Decision = &requestDecision{By: *req.DecidedBy, At: *req.DecidedAt}
@@ -701,4 +738,35 @@ func airlockReleaseOf(release *requests.AirlockRelease) *oauthwire.AirlockReleas
 		names[name] = oauthwire.AirlockName(held)
 	}
 	return &oauthwire.AirlockRelease{ProxyURL: release.ProxyURL, CACertificate: release.CACertificate, ProxyPassword: release.ProxyPassword, Names: names}
+}
+
+// nativeRequestView is a per-key request's decision mode and key summary for the session that made
+// it, which already knows every requested name, so the summary is complete; owner-facing reads are
+// narrowed separately by login. It clears req.JudgeDeciding once a key is a person's to decide, and
+// clears req.Approver: the record's approver, record.AggregateApprover, names no person, and each
+// key's own approver is in the summary. A record whose chain no longer verifies answers its mode
+// with no keys, and a WARN line naming the record: the request's own state still holds and its
+// release is refused GRANT_CHAIN_INVALID, so it is no failure for the session to retry. Any other
+// failed read answers its error.
+func (s *server) nativeRequestView(ctx context.Context, req *requests.Request) (string, []wire.KeyDecisionResp, error) {
+	if req.Approver == nil || *req.Approver != record.AggregateApprover || req.RecordID == nil {
+		return "", nil, nil
+	}
+	req.Approver = nil
+	detail, err := s.deps.Machine.ReadRecord(ctx, *req.RecordID)
+	if err != nil {
+		if errors.Is(err, requests.ErrGrantChainInvalid) {
+			slog.Warn("broker: a per-key request's record chain does not verify, so its answer leaves out its keys", "record_id", *req.RecordID, "error", err)
+			return "per-key", nil, nil
+		}
+		return "", nil, err
+	}
+	req.JudgeDeciding = detail.JudgeDeciding
+	for _, k := range detail.Keys {
+		if k.Actionable {
+			req.JudgeDeciding = false
+			break
+		}
+	}
+	return detail.DecisionMode, detail.Keys, nil
 }

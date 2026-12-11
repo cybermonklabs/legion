@@ -53,6 +53,16 @@ Current secret names:
 
 - `ENVOY_GITHUB_WEBHOOK_SECRET`
 
+Cipher accepts `agent`, `judge` and `human` tiers.
+Create or retag a judge key with `--tier judge`, nonblank `--guidance` and an explicit `--max-grant` from `1s` through `15m`.
+The CLI checks the whole final metadata before writing, including removals.
+Each judge key is decided under its own guidance, and only unresolved keys go to their authorized people.
+`agent-secrets secret show` reports stored and effective caps with their source or profile origins.
+It sorts profile rows, escapes control characters in text guidance, and preserves the guidance string in JSON.
+`GET /v1/settings` lists only served effective judge-tier keys while a judge runner is configured.
+The settings retain derived whole seconds for deployed clients.
+The command guide is `cmd/cipher/README.md`.
+
 The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secret create --type` and `secret retag --type`:
 
 - `github-app`: stores an App id and private key; releases installation tokens for its listed GitHub owners.
@@ -64,6 +74,8 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
   Set `BROKER_AZURE_LOGIN_SECRET` to the one agent-secret name allowed to release that token; unset, every Azure release is refused.
   It names the stored secret, and a profile of that secret releases the token under its own name too; a profile of another secret never does.
   The configured secret must be human tier in the policy snapshot checked for each release, and its grant decision must record a person's approval, never an automatic grant.
+  A judge-tier `azure-login` source or profile is refused at policy load as `azure-login-judge-tier`.
+  An agent-tier `azure-login` source loads, its direct release is refused by the Azure minter, and its human-tier profile releases through the proxy.
   Retagging another secret to `azure-login`, or retagging the configured secret to agent tier, releases no Azure token.
   Each release reads the broker pod's projected ServiceAccount token from `BROKER_AZURE_TOKEN_FILE`, default `/var/run/secrets/azure/tokens/azure-identity-token`.
   Unreadable, malformed or expired tokens refuse the release; token bytes never enter an error or log.

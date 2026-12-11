@@ -72,9 +72,10 @@ func agedRows() []agedRow {
 		{"judge_approval", false, func(t *testing.T) (*Machine, *clocktest.Fake, *policytest.StaleStore, func(context.Context) error) {
 			m, enr, key := newJudgeFixture(t)
 			fake, view := onAFakeClock(t, m, "")
-			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+			req := keyedPendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+			claim := keyClaim(t, m, req, "DEEL_API_KEY")
 			return m, fake, view, func(ctx context.Context) error {
-				_, err := m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(ctx, *req.RecordID))
+				_, err := m.ApplyJudgeKeyResult(ctx, claim, JudgeKeyResult{Model: judgeModel, Verdict: "grant", Purpose: "ordinary"})
 				return err
 			}
 		}},
@@ -108,9 +109,10 @@ func agedRows() []agedRow {
 		{"judge_denial", true, func(t *testing.T) (*Machine, *clocktest.Fake, *policytest.StaleStore, func(context.Context) error) {
 			m, enr, key := newJudgeFixture(t)
 			fake, view := onAFakeClock(t, m, "")
-			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+			req := keyedPendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+			claim := keyClaim(t, m, req, "DEEL_API_KEY")
 			return m, fake, view, func(ctx context.Context) error {
-				_, err := m.DenyJudged(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the reason names no approved post", m.scopeForDecision(ctx, *req.RecordID), DeniedByVerdict)
+				_, err := m.ApplyJudgeKeyResult(ctx, claim, JudgeKeyResult{Model: judgeModel, Verdict: "deny", Purpose: "ordinary", Reason: "the reason names no approved post"})
 				return err
 			}
 		}},

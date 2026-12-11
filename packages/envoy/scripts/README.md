@@ -162,7 +162,19 @@ Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container f
 It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
 
-`lib/rig-banner.sh` reads this script's banner, and `dev-stack.sh`'s and `dev-airlock.sh`'s, from the banner's own block of the log alone, once its last line is written, and refuses a log that holds the banner's first line twice.
+`DEV_BROKER_BINARIES=/absolute/path/to/binaries` supplies the six prebuilt executables `broker`, `dev-oidc-issuer`, `dev-airlock-stands`, `agent-secrets`, `agent-secrets-helper` and `agent-secrets-devrelay`.
+The script checks every file before creating anything, copies the bundle into this run's own directory, and calls no `go`.
+A missing or non-executable binary is an input error (exit 2), not permission to compile a replacement.
+With no bundle, the existing six builds run.
+`DEV_BROKER_BROKER_BIN` still overrides the broker, whether the other binaries are built or supplied.
+The bundle still contains all six names when that control override is set.
+`dev-airlock.sh` passes this environment input to `dev-broker.sh`, so its judge-enabled stack can run without compilation:
+
+```bash
+DEV_BROKER_BINARIES=/absolute/path/to/binaries DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" bash packages/envoy/scripts/dev-airlock.sh --one-broker
+```
+
+`lib/rig-banner.sh` reads `dev-broker.sh`'s, `dev-stack.sh`'s and `dev-airlock.sh`'s banners from the banner's own block of the log alone, once its last line is written, and refuses a log that holds the banner's first line twice.
 `approve-check.sh` reads its `dev-stack.sh` banner through that reader but leaves `PATH` unchanged.
 A refused banner stops that check with an `UNKNOWN` step: exit 3, or exit 1 if an earlier step failed.
 
@@ -215,6 +227,11 @@ a check can mount as a broker's self-signed pair.
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/dev-airlock.sh
 ```
 
+`dev-airlock.sh` refuses, with exit 2 and a line naming `OMP_SESSION_SQL_DSN_FILE` and neither URL, to start when that setting is in the environment and its file names the Postgres server and database the run would use: `DEV_BROKER_POSTGRES_URL`, or without it the `dispatch-pg` container's `postgres` database.
+That file holds the URL of the store every agent's session is written to, and a stack on it would create and drop databases beside the sessions.
+The two are compared by server and database, not as text (`pg_identity`): `localhost` and `127.0.0.1`, a `port=`, `host=` or `dbname=` in the query string, another user and another password all read as the same server and database, and a file that cannot be read as one `postgres://` URL is refused too.
+Nothing is created before it refuses.
+
 Everything it makes lives under `${TMPDIR:-/tmp}`, as `dev-broker.sh`'s work
 directory now does. Each bound host (`s.airlock.test` and the rest) listens on port
 443 of a loopback address of its own, because the airlock refuses a request whose
@@ -229,11 +246,17 @@ resolves to the Admin API stand on 127.0.0.6 (`BROKER_AIRLOCK_TEST_RESOLVE`), an
 broker mints at the IAM and token exchange stands (`BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL`,
 `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL`); a POST of `{"expires_in": <seconds>}` to
 `AIRLOCK_ANTHROPIC_ANSWER_URL` changes the lifetime the exchange answers.
+The recording server also exposes mutable control routes and named in-flight barriers for proof
+checks: `AIRLOCK_MODEL_ANSWER_URL` (supporting per-key replies, HTTP error statuses, delays and
+barriers), `AIRLOCK_MODEL_BARRIERS_URL`, `AIRLOCK_DISPATCH_ANSWER_URL` (issues, asks, failure
+status and project/person access), `AIRLOCK_DIRECTORY_URL` / `AIRLOCK_DIRECTORY_ANSWER_URL`
+(Directory API group membership stand-in beside IAM `:generateAccessToken`), and
+`AIRLOCK_GOOGLE_ANSWER_URL` / `AIRLOCK_GOOGLE_BARRIERS_URL` (Google token mint barriers).
 
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
 `--idle-seconds N` (`BROKER_AIRLOCK_IDLE_SECONDS`; check k9's control sets 60),
-`--one-broker`, and `--help`. A usage error exits 2.
+`--one-broker`, `--judge-skip-checks`, and `--help`. A usage error exits 2.
 
 `dev-airlock.test.sh` proves the driver's own decisions behind fake binaries — the
 work directories under `TMPDIR`, two brokers with the whole airlock block on one
@@ -245,6 +268,7 @@ options reaching the brokers, the enrolment written beside the session key, the 
 the usage error, and the cleanup stopping everything it started — with no real Postgres, no network
 and no Go build; CI runs it in the `envoy-go-checks` job
 (`.github/workflows/ci-job-envoy-go-checks.yaml`).
+It also checks that a caller's readonly `log` does not prevent valid banner decoding or unsafe-export refusal.
 
 `dev-airlock-lease.test.sh` proves the renewer works on the real stack: it starts
 the stack with one broker and `BROKER_LEASE_SECONDS=91`, the shortest lease the
@@ -349,10 +373,22 @@ named-fields slice builds them), a new row of a kind's `allow`, a new row of a p
 JSON. The removed kind is run twice: against the store as it is, where a secret still
 tagged with that kind is refused and the copy with it, and against the store with that
 kind's secrets untagged, where the copy passes and lists the kind removed. It starts a
-local broker on each failing copy and reads its refusal, then gives a test key a judge
-tag of 1800 seconds and reads the policy load's refusal; the head's file against itself
-and the same key at 900 seconds are its control. The pull request half of k8 is the
-deployment's.
+local broker on each failing copy and reads its refusal; the head's file against itself,
+which lists no change, is the copies' control. Then it stores one judge-tier key with
+guidance and a `max-grant` of `15m` and gives it six refusals in turn: guidance absent,
+empty or blank (`guidance-required`), no cap or a cap of `15m1s`
+(`judge-max-grant-required`), and a cap of `later` (`max-grant-malformed`). After each it
+rereads the key on every broker: each broker's answer must name that reason, its log must
+hold that refusal and no other since the retag, and its `GET /v1/settings` must leave the
+key out of `judge_keys`. Each refusal's control is its reversal, the valid tags put back
+and reread, which every broker must serve and list in `judge_keys` with tier `judge`,
+`max_grant` `15m0s` and the guidance. Each reread is `lib/broker-reread.sh`'s, which
+`judge-check.sh` uses too: a broker refuses a reread past its rate limit `429` with a
+`Retry-After`, and the reread is signed and sent again after that many seconds (1 to 5),
+at most five times. A reread still refused after that, any other answer and one the
+session could not sign fail the property. The `fields` copy stays an `UNKNOWN:` line, so a
+run whose every judged property passes ends `not every property judged` and exits 3. The
+pull request half of k8 is the deployment's.
 
 `k47` is the `anthropic` kind's check: it prints the kind, and for each anthropic
 secret approves its grant as the stack's person and sends, with the placeholder as a
@@ -1089,18 +1125,65 @@ The `go-*` mutants compare against the model this checkout built, at
 `internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model` (`lake build` in
 `internal/cipher/proxyrules/lean`); the script reads no `AIRLOCK_MODEL` of its caller's.
 With no name it runs every mutant; a name is a patch's file name with or without
-`.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
-exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
-tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
-`policy-*` and `requests-*` mutants, and `lake` for the model mutants) or
-`AIRLOCK_MUTANT_RUN_TIMEOUT` is not a deadline it takes. `airlock-check.sh k15` runs it on its ten
-`go-*` and `lean-*` mutants, which need no database. No patch ever touches this repository.
+`.patch`. Before applying any patch to a disposable copy, the runner checks it with both
+`patch --dry-run --fuzz=0 -p1 -s --batch --forward` and `git apply --check -p1`, then applies it
+with GNU `patch --fuzz=0`. Both GNU `patch` and `git` must be on `PATH`; if either is missing, the
+runner prints `UNKNOWN:` and exits 3 with no single-tool fallback. A patch whose context drifted or
+lacks context is reported as `FAIL: ... the patch does not apply` rather than applied with fuzz.
+It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It exits 1 when any was
+not caught or did not apply, else 3 when any was not run, none ran, or GNU `patch`/`git` is
+missing, else 0, and 2 when `go`, coreutils `timeout` or `lake` is missing or
+`AIRLOCK_MUTANT_RUN_TIMEOUT` is invalid. `airlock-check.sh k15` runs it on its ten `go-*` and
+`lean-*` mutants, which need no database. No patch ever touches this repository.
 
-`bash packages/envoy/scripts/airlock-mutants-apply.test.sh` checks that every mutant patch of
-those four directories still applies to the tree (`git apply --check -p1`, which writes
-nothing), so a change to the code a patch mutates cannot leave the patch stale unseen. It needs
-no database, model or Lean, and envoy-go-checks runs it. It exits 0 when every patch applies, 1
-naming each one that does not, and 3 when it found no patch.
+`bash packages/envoy/scripts/airlock-mutants-apply.test.sh` checks every mutant patch in those four
+directories against both `patch --dry-run --fuzz=0 -p1 -s --batch --forward` and
+`git apply --check -p1` (writing nothing), so stale context or context-free mid-file hunks cannot
+pass unseen. It needs no database, model or Lean, and `envoy-go-checks` runs it. It exits 0 when
+every patch passes both tools, 1 naming each patch that fails either tool, and 3 (`UNKNOWN`) when
+GNU `patch` or `git` is missing or no patch is found.
+
+## judge-check.sh
+
+Runs one end-to-end model-judge or judge-tier verification check on the local airlock stack
+(`dev-airlock.sh`) and prints a result block plus one `PASS:` or `FAIL:` line per property and
+negative control. Selectors: `a1`–`a6` (tier validation, Azure shapes and classified source audit,
+profile narrowing and source preservation, routing and live holds, deterministic vetoes across
+create/result/use, lifetimes, CLI and settings), `b1`–`b5` (migration `0060` backfill, framework
+calls and reserved purposes, failure/handover/two-owner pending lists, commit-barrier and
+terminal-state races, the sweep's retry of a failed final grant check, audit persistence and
+owner-scoped revoke), plus the existing `k10`, `k10b`,
+`k10c`, `k10d`, `k10e`, `k10f`, `k10g`, `k43` (using the native keyed model barrier) and `k8j`
+checks. Passing `--keep-stack` to `b3` retains an actionable two-owner partial-handover request and
+prints its approval URL for browser inspection.
+
+`a4` drives each of its six vetoes (an excluded requester, a denied project, unread or stale group
+state, a withheld source, a revoked enrollment and an invalid chain) at three moments, at creation,
+between creation and the result (the model's call held at a barrier while the one fact changes) and
+between the result and use, and prints a `PASS:` or `FAIL:` line for each; the table is above
+`check_a4` in `lib/judge-check-tier.sh`. A step a case rests on (a reread, a set of tags, a request,
+a release) runs through `step`, so a step that did not happen is a `FAIL:` line naming it, never a
+silent pass.
+
+A negative control that runs a Go test names the failure text it requires, the test's own
+`t.Fatalf` words (`go_test_failed_assertion` refuses a control with none), so a control that fails
+for another reason is a `FAIL:` line. A control that runs a broker reads the broker's own refusal
+or log line.
+
+`DEV_BROKER_BINARIES` is taken only when this tree built every binary of the bundle
+(`stack_binaries_from_this_tree`): the build ID Go writes into each binary, `go tool buildid`, must
+be the one `go list -export` answers for that command's main package in this tree. A binary that
+is not is refused, with exit 2 and a line naming the binary and both IDs, before anything starts.
+Unset it to have `dev-broker.sh` build the six from the tree.
+
+`judge-check.sh` writes the tables of the credential requests' records for the checks that need a
+forged or pre-migration row (`forge_judged_approval`, `forge_premigration_fixture`,
+`forge_event_actor`) and no other script does (`TestOnlyTheRequestsPackageWritesTheRecordTables`).
+
+`judge-check.test.sh` tests the stack and control helpers, the help's list of checks and the
+refusal of an unknown one, the classified source audit, the Go test classification, the readers a
+property rests on (`listed_for`, `b5_scan_value`, b2's request-shape reader), and the refusal of a
+stale binary bundle, with no stack, no broker build and no Postgres.
 
 ## listener-deploy-probe.sh
 

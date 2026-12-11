@@ -15,7 +15,7 @@ import (
 // secret's proxy and proxy-narrowed tags beside its owner and tier and the kinds' rollback guard,
 // which a requesters tag of the guard alone carries, and nothing else, on each store. Retag writes
 // each beside every tag the secret already holds, a type, its GitHub owners and rollback guard,
-// requesters, an admin mark, a max grant, a default grant, a judge and a guidance among them, and
+// requesters, an admin mark, a max grant, a default grant and guidance among them, and
 // changes none of those but the requesters tag, which holds the kinds' guard after its list while
 // either proxy tag remains; --proxy none and --proxy-narrowed none each remove their own tag and
 // leave the rest, the last of them the guard too, and a removal beside another change is refused
@@ -41,6 +41,27 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 			t.Fatalf("NARROWED_KEY's tags = %v, want exactly %v", got, want)
 		}
 
+		useStdin(t, "probe-value")
+		if _, stderr, code := runSecretOn(t, store.stores(), "create", "JUDGED_PROXY_KEY", "--owner", "ada@example.com", "--tier", "judge", "--guidance", "grant the release job", "--max-grant", "15m", "--proxy", "github"); code != 0 {
+			t.Fatalf("create judge behind proxy: exit %d stderr %q", code, stderr)
+		}
+		judgeTags := map[string]string{
+			policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierJudge,
+			policy.TagGuidance: "grant the release job", policy.TagMaxGrant: "15m",
+			policy.TagProxy: "github", policy.TagRequesters: policy.KindsRollbackGuard,
+		}
+		if got := store.tags(t, "JUDGED_PROXY_KEY"); !maps.Equal(got, judgeTags) {
+			t.Fatalf("judge proxy tags = %v; want %v", got, judgeTags)
+		}
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "JUDGED_PROXY_KEY", "--proxy", "none"); code != 0 {
+			t.Fatalf("remove judge proxy: exit %d stderr %q", code, stderr)
+		}
+		delete(judgeTags, policy.TagProxy)
+		delete(judgeTags, policy.TagRequesters)
+		if got := store.tags(t, "JUDGED_PROXY_KEY"); !maps.Equal(got, judgeTags) {
+			t.Fatalf("proxy removal changed judge metadata: %v; want %v", got, judgeTags)
+		}
+
 		// API_KEY holds a tag of nearly every kind a retag can write, and a set the broker loads.
 		held := policytest.TypeSecret("API_KEY", "ada@example.com", policy.TierHuman, policy.TypeGitHubApp, "").Tags
 		held[policy.TagRollbackGuard] = policy.RollbackGuardValue
@@ -48,7 +69,6 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 		held[policy.TagAdmin] = policy.AdminTrue
 		held[policy.TagMaxGrant] = "1h"
 		held[policy.TagDefaultGrant] = policy.DefaultGrantSession
-		held[policy.TagJudge] = "600"
 		held[policy.TagGuidance] = "grant for the release job"
 		store.put(t, "API_KEY", held, policytest.TypeValue(policy.TypeGitHubApp))
 		// with is the tags held, with tags written over them and the kinds' guard after the
@@ -83,7 +103,7 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 		before := store.tags(t, "API_KEY")
 		for _, args := range [][]string{
 			{"retag", "API_KEY", "--proxy", "none", "--tier", "agent"},
-			{"retag", "API_KEY", "--proxy-narrowed", "none", "--judge", "300"},
+			{"retag", "API_KEY", "--proxy-narrowed", "none", "--guidance", "grant the release"},
 			{"retag", "API_KEY", "--proxy", "none", "--proxy-narrowed", "true"},
 			{"retag", "API_KEY", "--proxy-narrowed", "none", "--proxy", "anthropic"},
 		} {

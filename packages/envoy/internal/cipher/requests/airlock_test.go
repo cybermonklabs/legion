@@ -254,3 +254,62 @@ func TestAGrantDecidedUnderAnotherEntryEndsWhenTheVersionReturnsToTheRequests(t 
 		t.Fatalf("grant revoked_by = %q with %d grant.revoked rows by it; want %s and 1", by, audits, GrantEndedActor)
 	}
 }
+
+// TestAPersonsGrantOfAHumanProfileOutlivesItsSourceBecomingJudgeTier: a person approved a grant
+// of HUMAN_PROFILE, a human-tier profile of DEEL_API_KEY. The key's owner then moves the key to
+// judge tier, keeping its 15m cap and its guidance, so that the judge decides requests for the
+// key's other names. HUMAN_PROFILE's own tier (human), cap (15m), owner and requesters do not
+// change, and the judge never decides it, so the change does not affect its live grant, which
+// goes on releasing.
+func TestAPersonsGrantOfAHumanProfileOutlivesItsSourceBecomingJudgeTier(t *testing.T) {
+	t.Parallel()
+	m, enr, key := newAirlockFixture(t, policytest.KindsFile(`{"name":"HUMAN_PROFILE","source":"DEEL_API_KEY","tier":"human","proxy":"example"}`))
+	source := func(tier string) {
+		s := policytest.Secret("DEEL_API_KEY", fixtureOperator, tier, "deel-v1")
+		s.Tags[policy.TagMaxGrant], s.Tags[policy.TagGuidance] = "15m", "grant the release job named in the reason"
+		retag(t, m, s)
+	}
+	source(policy.TierHuman)
+	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the key for the release job", "HUMAN_PROFILE"), "")
+	if err != nil || pending.State != "pending" || pending.RecordID == nil {
+		t.Fatalf("Create(HUMAN_PROFILE) = %+v, %v; want pending on its person", pending, err)
+	}
+	approved, err := m.ApplyDecision(t.Context(), *pending.RecordID, true, fixtureOperator)
+	if err != nil || approved.GrantID == "" {
+		t.Fatalf("ApplyDecision = %+v, %v; want a grant", approved, err)
+	}
+	if release, err := m.Values(t.Context(), approved.GrantID, enr, ReleaseCall{}); err != nil || releasedValue(release, "HUMAN_PROFILE") == "" {
+		t.Fatalf("Values before the tier change = %+v, %v; want HUMAN_PROFILE released", release, err)
+	}
+
+	source(policy.TierJudge)
+	served, ok := m.Policy.Get().Secrets["HUMAN_PROFILE"]
+	if !ok || served.Tier != policy.TierHuman || served.MaxGrant.String() != "15m0s" {
+		t.Fatalf("fixture: HUMAN_PROFILE after the source's tier change = %+v (served %t); want human tier, cap 15m; refused %+v", served, ok, m.Policy.Get().Refused)
+	}
+	if release, err := m.Values(t.Context(), approved.GrantID, enr, ReleaseCall{}); err != nil || releasedValue(release, "HUMAN_PROFILE") == "" {
+		t.Fatalf("Values after only the source's tier moved to judge = %+v, %v; want HUMAN_PROFILE still released", release, err)
+	}
+	if by, _ := endedForGood(t, m, approved.GrantID); by != "" {
+		t.Fatalf("the person's grant of HUMAN_PROFILE was revoked by %q; want it live", by)
+	}
+}
+
+// TestAChangedJudgeProfileNamesItsSourcesTierAndMaxGrant: a profile served at judge tier folds its
+// effective tier and max-grant into its fingerprint, behind the proxy or not, so the refusal that
+// ends a grant of it for a changed fingerprint (profileChanged) names the tier and max-grant tags
+// of its source key beside its entry in the profiles file, whether or not the profile puts the name
+// behind a kind. A refusal that named them only behind the proxy left a non-proxied judge profile's
+// operator no tag to look at.
+func TestAChangedJudgeProfileNamesItsSourcesTierAndMaxGrant(t *testing.T) {
+	t.Parallel()
+	for _, proxy := range []string{"", "example"} {
+		served := policy.Secret{Tier: policy.TierJudge, MaxGrant: 15 * time.Minute, Proxy: proxy, Profile: &policy.Profile{Source: "DEEL_API_KEY", ProxyKind: proxy}}
+		set := &policy.Set{Secrets: map[string]policy.Secret{"JUDGED_PROFILE": served}}
+		want := ErrGrantNotLive.Error() + ": JUDGED_PROFILE's profile changed since this grant was decided: its entry in the profiles file, or the " +
+			policy.TagTier + " or " + policy.TagMaxGrant + " tag of its source key DEEL_API_KEY"
+		if err := profileChanged(set, "JUDGED_PROFILE", ""); err == nil || err.Error() != want || !errors.Is(err, ErrGrantNotLive) {
+			t.Errorf("profileChanged of a judge profile behind proxy %q = %v; want %q", proxy, err, want)
+		}
+	}
+}

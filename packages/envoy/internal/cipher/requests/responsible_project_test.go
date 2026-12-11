@@ -481,7 +481,7 @@ func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 		m, enr, key, _ := newProjectFixture(t, rules, publicTeam)
 		policytest.JudgeTags(t, fixtureStore(m), m.Policy, "SHARED_KEY", 900, "")
 		m.Judge = func(PendingRequest) {}
-		req := pendingJudgeable(t, m, enr, key, reason, 600, "SHARED_KEY")
+		req := keyedPendingJudgeable(t, m, enr, key, reason, 600, "SHARED_KEY")
 		if _, ok := judgeHold(t, m, req.ID); !ok {
 			t.Fatalf("request %s is not held for the judge", req.ID)
 		}
@@ -498,9 +498,9 @@ func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 			m, req := held(t, c.reason)
 			dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 			dispatch.SetDown(c.down)
-			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, why, m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict)
+			dec, err := m.ApplyJudgeKeyResult(t.Context(), keyClaim(t, m, req, "SHARED_KEY"), JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "deny", Reason: why})
 			if err != nil || dec.State != "denied" {
-				t.Fatalf("DenyJudged = %+v, %v; want the request denied", dec, err)
+				t.Fatalf("ApplyJudgeKeyResult(deny) = %+v, %v; want the request denied", dec, err)
 			}
 			if calls := dispatch.Calls(); calls != 0 {
 				t.Errorf("the judge's refusal asked Dispatch %d times; want none", calls)
@@ -510,9 +510,12 @@ func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 	t.Run("the judge's grant of a private project's request (control)", func(t *testing.T) {
 		m, req := held(t, "PRIV-12: rotate the deploy key")
 		answerFrom(t, m, dispatchRows(publicTeam))
-		dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
-		if !errors.Is(err, record.ErrNotApprover) {
-			t.Fatalf("ApplyJudgeDecision = %+v, %v; want record.ErrNotApprover", dec, err)
+		claim := keyClaim(t, m, req, "SHARED_KEY")
+		result := JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"}
+		dec, err := m.ApplyJudgeKeyResult(t.Context(), claim, result)
+		if !errors.Is(err, record.ErrNotApprover) || dec.GrantID != "" {
+			t.Fatalf("ApplyJudgeKeyResult = %+v, %v; want record.ErrNotApprover", dec, err)
 		}
+		saveRejectedKeyAnswer(t, m, claim, result, err)
 	})
 }

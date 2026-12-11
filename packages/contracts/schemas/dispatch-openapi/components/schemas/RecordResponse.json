@@ -13,6 +13,9 @@
         }
       ]
     },
+    "decision_mode": {
+      "type": "string"
+    },
     "dispatch_scopes": {
       "items": {
         "type": "string"
@@ -44,6 +47,12 @@
         "array",
         "null"
       ]
+    },
+    "keys": {
+      "items": {
+        "$ref": "#/components/schemas/KeyDecisionResp"
+      },
+      "type": "array"
     },
     "kind": {
       "type": "string"

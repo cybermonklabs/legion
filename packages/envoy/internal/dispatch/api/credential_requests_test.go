@@ -837,3 +837,72 @@ func TestCredentialCapabilitiesFollowTheBrokersMetadata(t *testing.T) {
 		}
 	})
 }
+
+func TestCredentialRelaysRetainNativeKeyFacts(t *testing.T) {
+	t.Parallel()
+	// Real broker rows never combine pending/actionable with revoked_at/revoked_by:
+	// actionable applies only to unresolved pending person-controlled keys, whereas
+	// revocation facts appear only on granted keys (covered by judge-tier-revoked-status.json).
+	rig := newFakeBrokerRig(t)
+	handler := newCredentialTestHandler(t, rig.server.URL)
+	for _, test := range []struct{ name, file, path, route, member string }{
+		{"partial-owner-pending", "judge-tier-partial-pending-bob.json", "/api/v2/credential-requests", "GET /v1/pending", "pending"},
+		{"operator-whole-grant", "judge-tier-mixed-operator-grants.json", "/api/v2/credential-grants", "GET /v1/grants", "grants"},
+		{"owner-scoped-grant", "judge-tier-mixed-owner-ada-grants.json", "/api/v2/credential-grants", "GET /v1/grants", "grants"},
+		{"expired-owner-pending", "judge-tier-expired-pending-bob.json", "/api/v2/credential-requests", "GET /v1/pending", "pending"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Read the canonical CLI capture directly, not a copied fixture or a rebuilt row.
+			raw, err := os.ReadFile(filepath.Join("..", "..", "..", "cmd", "cipher", "testdata", "broker-answers", test.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.bodyByRoute[test.route] = string(raw)
+			var envelope map[string][]json.RawMessage
+			if err := json.Unmarshal(raw, &envelope); err != nil {
+				t.Fatal(err)
+			}
+			native := envelope[test.member]
+			if len(native) != 1 {
+				t.Fatalf("capture %s has no single native row: %s", test.file, raw)
+			}
+			response := dispatchRequest(t, handler, http.MethodGet, test.path, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("list = %d %s", response.Code, response.Body.String())
+			}
+			// v2 includes scalar pagination fields beside items.
+			var object map[string]json.RawMessage
+			if err := json.Unmarshal(response.Body.Bytes(), &object); err != nil {
+				t.Fatal(err)
+			}
+			var rows []json.RawMessage
+			if err := json.Unmarshal(object["items"], &rows); err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 {
+				t.Fatalf("native relay rows = %s", response.Body.String())
+			}
+			var got, want map[string]any
+			if err := json.Unmarshal(rows[0], &got); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(native[0], &want); err != nil {
+				t.Fatal(err)
+			}
+			for _, field := range []string{"decision_mode", "keys", "revoke_names", "revoke_whole"} {
+				gotValue, gotPresent := got[field]
+				wantValue, wantPresent := want[field]
+				gotJSON, _ := json.Marshal(gotValue)
+				wantJSON, _ := json.Marshal(wantValue)
+				if gotPresent != wantPresent || !bytes.Equal(gotJSON, wantJSON) {
+					t.Errorf("%s lost %s: got %s (present %t), want %s (present %t)", test.path, field, gotJSON, gotPresent, wantJSON, wantPresent)
+				}
+			}
+			gotJSON, _ := json.Marshal(got)
+			wantJSON, _ := json.Marshal(want)
+			if !bytes.Equal(gotJSON, wantJSON) {
+				t.Errorf("%s changed native fields, types, omissions or nulls: got %s, want %s", test.path, gotJSON, wantJSON)
+			}
+		})
+	}
+}

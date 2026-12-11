@@ -121,7 +121,7 @@ broker writes set on it, and the test says so where it builds it:
   observation;
 - the judge's lines (`request.judged`, and a `request.granted` decided by `judge:<model>`) are the
   captured `request.granted` shape with the judge's actor (`record.JudgeActor`) and verdict
-  (`requests.JudgedGranted`, `requests.JudgedHandedOver`), since neither capture holds a judge's
+  (`granted`, `handed to the person` in these historical fixtures), since neither capture holds a judge's
   line;
 - the `broker:policy` and `broker:signin-off` denials are the captured `request.denied` shape with
   that decider (`requests.PolicyDeniedActor`, `requests.SignInOffActor`);

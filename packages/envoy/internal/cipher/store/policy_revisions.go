@@ -173,8 +173,22 @@ type policyFieldChange struct {
 	New any `json:"new"`
 }
 
+// storedFields is policyrev.Fields as the previous revision's snapshot holds it. A snapshot an
+// older binary committed holds a judge member and no guidance, so Guidance is nil there; one this
+// binary committed always holds guidance, "" for a name with none.
+type storedFields struct {
+	Owner      string  `json:"owner"`
+	Tier       string  `json:"tier"`
+	Requesters string  `json:"requesters"`
+	MaxGrant   string  `json:"max-grant"`
+	Guidance   *string `json:"guidance"`
+}
+
 func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage, head policyrev.Head) error {
-	var before, after struct {
+	var before struct {
+		Audited map[string]storedFields `json:"audited"`
+	}
+	var after struct {
 		Audited map[string]policyrev.Fields `json:"audited"`
 	}
 	if err := json.Unmarshal(previous, &before); err != nil {
@@ -193,10 +207,7 @@ func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		old, had := before.Audited[name]
 		now, has := after.Audited[name]
-		if had == has && old == now {
-			continue
-		}
-		changes := make(map[string]policyFieldChange, 5)
+		var changes map[string]policyFieldChange
 		add := func(field string, was, is any) {
 			if had && has && was == is {
 				return
@@ -207,13 +218,25 @@ func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage
 			if !has {
 				is = nil
 			}
+			if changes == nil {
+				changes = make(map[string]policyFieldChange, 5)
+			}
 			changes[field] = policyFieldChange{Old: was, New: is}
 		}
 		add("owner", old.Owner, now.Owner)
 		add("tier", old.Tier, now.Tier)
 		add("requesters", old.Requesters, now.Requesters)
 		add("max-grant", old.MaxGrant, now.MaxGrant)
-		add("judge", old.Judge, now.Judge)
+		// A previous snapshot that holds no guidance says nothing of what it was, so no change of
+		// guidance is recorded against it.
+		if old.Guidance != nil {
+			add("guidance", *old.Guidance, now.Guidance)
+		} else if !had {
+			add("guidance", nil, now.Guidance)
+		}
+		if len(changes) == 0 {
+			continue
+		}
 		detail, err := json.Marshal(struct {
 			Revision string                       `json:"policy_revision"`
 			Name     string                       `json:"name"`

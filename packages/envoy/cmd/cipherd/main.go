@@ -426,7 +426,8 @@ func main() {
 	// its chain check and the approval page. A full policy load names its groups to it; it reads
 	// each once an hour (Start, below, at the first load) with the reader account's token
 	// (BROKER_DIRECTORY_ACCOUNT), minted with this pod's own credential.
-	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
+	groupReader, err := newGroupReader(cfg, cfg.AirlockTestIAMCredentialsURL, &secrets.OwnGoogleCredential{})
+	fatal(err)
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader)
 	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
 	fatal(err)
@@ -1229,15 +1230,15 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
 // the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
-// access's one, the proxy chain's three and the judge's one, unless the store is a development
-// store and so this is a local run, as the port-0 refusal above does and for the same reason: each
-// points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
-// a grant, time unit or failure cache below what production gives it, moves its clock, or turns
-// off a check the proxy or the judge is made of. One reaching a real deployment must fail loudly
-// at boot rather than quietly serve a broker that is not the one the operator configured. The
-// refusal names the variable it found, since an operator reads which of its settings it has to
-// take out. Extracted from main so a test can drive it directly instead of through fatal, which
-// calls os.Exit.
+// access's one, the proxy chain's three, the Directory group reader's clock's one and the judge's
+// one, unless the store is a development store and so this is a local run, as the port-0 refusal
+// above does and for the same reason: each points the broker at a stand-in, lets it dial an
+// address no production proxy may dial, shortens a grant, time unit or failure cache below what
+// production gives it, moves its clock, or turns off a check the proxy or the judge is made of.
+// One reaching a real deployment must fail loudly at boot rather than quietly serve a broker that
+// is not the one the operator configured. The refusal names the variable it found, since an
+// operator reads which of its settings it has to take out. Extracted from main so a test can drive
+// it directly instead of through fatal, which calls os.Exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -1262,6 +1263,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", cfg.ProjectAccessTestFailureTTL != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
+		{"BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE", cfg.DirectoryTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", cfg.JudgeTestSkipChecks},
 	} {
@@ -1704,16 +1706,33 @@ var _ record.Directory = (*groups.Reader)(nil)
 
 // newGroupReader is the broker's one reader of Google group members: it reads the Directory API
 // at BROKER_DIRECTORY_URL (Google's when unset) with the token of the reader account
-// BROKER_DIRECTORY_ACCOUNT names, which it mints at IAM's generateAccessToken (iamURL, Google's
-// when empty, where a test names its stand-in) with own, this pod's own Google credential. With no
-// reader account it reads no group, and every group admits nobody. The first policy load starts it
-// on the serving context (loadFirstPolicy).
-func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *groups.Reader {
-	return &groups.Reader{
+// BROKER_DIRECTORY_ACCOUNT names, which it mints at IAM's generateAccessToken with own, this pod's
+// own Google credential. iamURL is that IAM's address, Google's when empty: main passes
+// BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL, which only the local stack sets, to its stand-in. With
+// no reader account it reads no group, and every group admits nobody. The first policy load starts
+// it on the serving context (loadFirstPolicy).
+//
+// BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE, set on the local stack alone, moves the clock that dates
+// each group read and judges it stale (groups.Reader.Now) by the Go duration that file holds,
+// read again at each reading of that clock (proxy.OffsetFileClock), so a check ages group
+// membership without moving any other clock. config.Load refuses the setting in a cluster, and
+// refuseAirlockTestSettingsInProduction on a production store. The one error is that file's: one
+// that cannot be read or holds no duration when the broker starts, named with the setting, which
+// main ends the start with.
+func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) (*groups.Reader, error) {
+	reader := &groups.Reader{
 		BaseURL: cfg.DirectoryURL,
 		Source:  groups.NewTokenSource(groups.TokenOptions{Account: cfg.DirectoryAccount, IAMCredentialsURL: iamURL, Default: own}),
 		Log:     slog.Default(),
 	}
+	if cfg.DirectoryTestClockOffsetFile != "" {
+		clock, err := proxy.NewOffsetFileClock(cfg.DirectoryTestClockOffsetFile)
+		if err != nil {
+			return nil, fmt.Errorf("BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE: %w", err)
+		}
+		reader.Now = clock.Now
+	}
+	return reader, nil
 }
 
 // policyLoader is the loader of the broker's policy, built from cfg.PolicyConfiguration, which it
@@ -1779,12 +1798,12 @@ func judgeDispatch(cfg config.Config) *judge.Dispatch {
 
 // The request machine answers every question the model judge asks of the broker. The assertion
 // lives here, where the two already meet, and never in internal/cipher/requests: that package
-// must not import the judge, since the judge imports it. Breaking any method of judge.Requests
+// must not import the judge, since the judge imports it. Changing the durable per-key seam
 // fails this build rather than a deployment's first judged request.
 var _ judge.Requests = (*requests.Machine)(nil)
 
 // judgeDispatchTimeout bounds each of the judge's Dispatch GETs (the issue, its spec document and
-// the ask the reason cites). A run's own 30-second
+// the ask the reason cites and the approved spec version). A run's own 35-second
 // budget already ends a read whose server never answers, but that budget is shared with the
 // 20-second model call, so a client with no timeout of its own would let one stalled read eat
 // the whole run. Ten seconds is wake.Envoy's own bound for the same kind of call, an authorized
@@ -1803,14 +1822,10 @@ const judgeDispatchTimeout = 10 * time.Second
 //
 // ctx is main's own signal.NotifyContext, which the first SIGTERM cancels, and not boot's
 // `serving`, which outlives the drain: every run hangs off it, so one in flight when the broker
-// is asked to stop ends there, before the drain, and leaves its request pending for the person who
-// decides it today. A run still before its verdict writes nothing at all; one whose approval the
-// stop cuts writes its request.judged row on a context of its own, which lasts until the run's own
-// deadline, and at least a second (judge's rowContext), so the write may go on into the drain,
-// saying the approval was not applied, unless the approval's own row shows it applied. That is
-// the right way round for a judge where it is not for the policy reload — a half-finished reload
-// costs a pod stale tags for its drain, while a half-finished run would approve a credential as
-// the pod goes away.
+// is asked to stop ends there, before the drain. Each finished key result is saved independently.
+// An interrupted write is read back on its own bounded context, never submitted to the model
+// again. Durable claims with no completed result remain spent; the deadline sweep hands only
+// unresolved keys to their people at the original two-minute hold.
 func wireJudge(ctx context.Context, cfg config.Config, m *requests.Machine, dispatch *judge.Dispatch) {
 	if cfg.JudgeModelURL == "" {
 		// config.Load refuses a judge beside BROKER_SIGNIN=off, so an off broker always lands here,

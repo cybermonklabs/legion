@@ -1,6 +1,7 @@
 package requests
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -349,6 +351,46 @@ func TestAGrantTheProjectRuleEndsIsLeftOutBesideAHealthyGrant(t *testing.T) {
 	read("once TEAM is private and the session names no project", []string{healthy})
 	if by, _ := endedForGood(t, m, ended); by != GrantEndedActor {
 		t.Fatalf("grant %s of %s, which the project rule refused, revoked by %q; want it ended for good by %q", ended, nameOf[ended], by, GrantEndedActor)
+	}
+	requireGrantLive(t, m, healthy)
+}
+
+// TestAPerKeyGrantWhoseChainFailsIsLeftOutBesideAHealthyGrant: the read of a session's other
+// grants runs each per-key grant's release preflight (proxyNamesOf), which ends a grant whose
+// chain fails (chainVerdict) before it answers the chain's refusal. A grant so ended is no longer
+// live, so it is left out of the answer as any ended grant is, and the healthy per-key grant of
+// the same session beside it is still answered. Two judged grants hold a placeholder each, and
+// one of them has its key's own decision revoked after its release. A read that failed for the
+// broken grant's refusal answered the proxy 403 GRANT_CHAIN_INVALID on the healthy grant's
+// connection.
+func TestAPerKeyGrantWhoseChainFailsIsLeftOutBesideAHealthyGrant(t *testing.T) {
+	t.Parallel()
+	names := []string{"LOGIN_KEY", "SECOND_LOGIN"}
+	m, enr, key, _ := newPlaceholderFixture(t, bound(rule(names[0], "example"), rule(names[1], "example")))
+	for _, name := range names {
+		retag(t, m, policytest.Proxied(policytest.Judged(policytest.TypeSecret(name, fixtureOperator, policy.TierJudge, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), 900, "ordinary"), "example"))
+	}
+	m.Judge = func(PendingRequest) {}
+	m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		return secrets.Minted{Value: "minted-access-token"}, nil
+	}}
+	_, healthy := scopedGrant(t, m, enr, key, names[0])
+	brokenRequest, broken := scopedGrant(t, m, enr, key, names[1])
+	for _, grantID := range []string{healthy, broken} {
+		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); err != nil {
+			t.Fatalf("Values(%s): %v", grantID, err)
+		}
+	}
+	s := keyState(t, m, brokenRequest)
+	if _, err := m.Store.Pool.Exec(t.Context(), `insert into credential_request_events (record_id,event,actor) values ($1,'revoked','human:owner@example.com')`, s.Keys[0].RecordID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.ProxyGrantsOfEnrollment(t.Context(), enr, "", names)
+	if err != nil || !reflect.DeepEqual(grantIDs(got), []string{healthy}) {
+		t.Fatalf("the enrollment's grants beside %s, whose chain fails = %v, %v; want %s alone", broken, grantIDs(got), err, healthy)
+	}
+	if by, _ := endedForGood(t, m, broken); by != GrantEndedActor {
+		t.Fatalf("grant %s, whose chain fails, revoked by %q; want it ended for good by %q", broken, by, GrantEndedActor)
 	}
 	requireGrantLive(t, m, healthy)
 }

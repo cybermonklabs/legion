@@ -1,0 +1,14 @@
+{
+  "approver_fields": true,
+  "judge": false,
+  "kinds": [
+    {
+      "name": "example",
+      "variables": []
+    }
+  ],
+  "memory_secrets_file": "/example/memory-secrets.json",
+  "secret_type_tag": true,
+  "secrets_prefix": "projects/000000000000/secrets/agent-secrets-",
+  "store": "memory"
+}

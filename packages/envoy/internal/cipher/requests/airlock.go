@@ -596,19 +596,24 @@ type AirlockGrantName struct {
 // client's cache (at most one call to Dispatch per project per projectaccess.CacheTTL), so an
 // untagged grant's connection asks Dispatch nothing.
 //
-// Besides those two questions it is indexed reads alone: the row by its primary key with its
-// grant, its enrollment and its request, which says who decided it, joined in, the grant's other
-// placeholders by grant_id, and the enrollment's withheld names by enrollment_id. Each name's type
-// comes from the policy snapshot already in memory, which costs no query. The checks a release
-// makes besides — the approval chain, the policy re-evaluation, the max-grant and the profile
-// fingerprint — are AirlockValues's, once per grant per pod.
+// Besides those two questions, a grant of a whole-request decision costs indexed reads alone: the
+// row by its primary key with its grant, its enrollment and its request, which says who decided
+// it and how, joined in, the grant's other placeholders by grant_id, and the enrollment's
+// withheld names by enrollment_id. Each name's type comes from the policy snapshot already in
+// memory, which costs no query. The checks a release makes besides — the approval chain, the
+// policy re-evaluation, the max-grant and the profile fingerprint — are AirlockValues's, once per
+// grant per pod. A grant of a per-key decision makes them on every connection as well
+// (proxyNamesOf's preflight): a value the proxy read once does not outlive any key's current
+// authority, so each connection of such a grant reads the grant's chain and every key's policy
+// again in a fenced transaction of its own.
 //
 // Its two ends, the restricted member's and the project rule's, are written only under the policy
 // set the connection captured at its start, in a fenced transaction of their own (endFenced),
 // which reads the head for share and compares it with that set before it writes: a process behind
 // the committed head takes its one catch-up load and checks the connection again under the set
 // that publishes (fenced), and still behind refuses policy.ErrPolicyStale, ending nothing. A
-// connection that ends nothing reads no head: a cache hit's admission costs what it did.
+// connection of a whole-request grant that ends nothing reads no head: a cache hit's admission
+// costs what it did.
 func (m *Machine) AirlockConnection(ctx context.Context, presented string) (AirlockConnection, error) {
 	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
 		return m.mintedConnection(ctx, kind, presented)
@@ -622,12 +627,12 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presented string) (AirlockConnection, error) {
 	var conn AirlockConnection
 	var reason, decidedBy string
-	var live bool
+	var live, keyed bool
 	var enr enrollmentRow
 	err := m.Store.Pool.QueryRow(ctx, `select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''),
 		`+grantAndEnrollmentLive("g", "e")+`,
-		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service
+		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service, r.decision_mode='per-key'
 		from airlock_placeholders p
 		join grants g on g.id = p.grant_id
 		join enrollments e on e.id = g.enrollment_id
@@ -635,7 +640,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
 		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
-			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service)
+			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service, &keyed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AirlockConnection{}, ErrGrantNotLive
 	}
@@ -662,7 +667,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if err != nil {
 		return AirlockConnection{}, err
 	}
-	if conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr); err != nil {
+	if conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, keyed, held, withheld, enr); err != nil {
 		return AirlockConnection{}, err
 	}
 	if len(conn.Names) == 0 {
@@ -681,11 +686,27 @@ func (m *Machine) withheldOf(ctx context.Context, enrollmentID string) ([]string
 }
 
 // proxyNamesOf is the names a connection of grant grantID may carry under set, from held, its
-// placeholders by name and slot: each of them, less the names the enrollment's operator withheld
-// when nobody decided the grant (decidedBy empty), read as policy.Set.Withholds reads them, and
-// each with the type set gives it. It applies the project rule to what is left
-// (airlockProjectRule), which ends the grant for good when a name breaks it.
-func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, decidedBy string, held map[string]map[string]string, withheld []string, enr enrollmentRow) (map[string]AirlockGrantName, error) {
+// placeholders by name and slot. A grant of a per-key decision (keyed, its request's
+// decision_mode as the caller's read of the grant joined it, which no write changes) answers the
+// names its release preflight still grants. Any other grant answers each of held, less the names
+// the enrollment's operator withheld when nobody decided the grant (decidedBy empty), read as
+// policy.Set.Withholds reads them, and each with the type set gives it. It applies the project
+// rule to what is left (airlockProjectRule), which ends the grant for good when a name breaks it.
+func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, decidedBy string, keyed bool, held map[string]map[string]string, withheld []string, enr enrollmentRow) (map[string]AirlockGrantName, error) {
+	if keyed {
+		// Cached values do not bypass a constituent's current authority.
+		checked, err := m.preflight(ctx, set, grantID, enr.ID, "airlock")
+		if err != nil {
+			return nil, err
+		}
+		names := make(map[string]AirlockGrantName, len(held))
+		for _, g := range checked.granted {
+			if slots, ok := held[g.name]; ok {
+				names[g.name] = AirlockGrantName{Slots: slots, Type: checked.set.Secrets[g.name].Type()}
+			}
+		}
+		return names, nil
+	}
 	requester := policy.Requester{Withheld: withheld}
 	names := map[string]AirlockGrantName{}
 	for name, slots := range held {
@@ -703,10 +724,11 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 // proxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement: enrollment $1's live grants
 // (grantAndEnrollmentLive) but $2 that hold a placeholder of one of $3, one row per placeholder,
 // in grant id, name and slot order: a grant holds one placeholder per name and slot, so no two
-// rows tie, and the statement answers its rows in one order on every plan.
+// rows tie, and the statement answers its rows in one order on every plan. Its last column is
+// whether the grant's request is a per-key decision (proxyNamesOf).
 var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service, r.decision_mode='per-key'
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
@@ -737,13 +759,15 @@ var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.r
 // It makes the checks AirlockConnection makes for each grant it reads, so a grant it answers is one
 // a connection of its own would be opened for: the grant and its enrollment live, the enrollment's
 // person no restricted member, the names the operator withheld dropped from a grant nobody
-// decided, and the project rule over every name of the grant. A grant with no name left, or one
-// the project rule ends, is left out rather than refused, since no connection names it; a
-// restricted member's person ends every grant listed, as a connection of each would, and is
-// refused with ErrGrantNotLive. An enrollment that is not live has no live grant. Besides those
-// two questions it is two indexed reads: the enrollment's live grants by enrollment_id and expiry
-// (proxyGrantsOfEnrollmentQuery), joined to their enrollment, their requests and their
-// placeholders, and the enrollment's withheld names.
+// decided, and the project rule over every name of the grant. A grant with no name left, one the
+// project rule ends, and a per-key grant its preflight ends because its chain fails are each left
+// out rather than refused, since no connection names them; a restricted member's person ends
+// every grant listed, as a connection of each would, and is refused with ErrGrantNotLive. An
+// enrollment that is not live has no live grant. Besides those two questions it is two indexed
+// reads: the enrollment's live grants by enrollment_id and expiry (proxyGrantsOfEnrollmentQuery),
+// joined to their enrollment, their requests and their placeholders, and the enrollment's withheld
+// names. Each grant of a per-key decision also runs its release preflight, as a connection of its
+// own does (proxyNamesOf).
 func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exceptGrantID string, names []string) ([]AirlockConnection, error) {
 	if len(names) == 0 {
 		return nil, nil
@@ -765,6 +789,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 	type liveGrant struct {
 		conn              AirlockConnection
 		reason, decidedBy string
+		keyed             bool
 		held              map[string]map[string]string
 	}
 	var grants []*liveGrant
@@ -774,7 +799,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		var name, slot, placeholder string
 		if err := rows.Scan(&row.conn.GrantID, &row.conn.RequestID, &row.conn.Expires, &row.reason, &row.decidedBy,
 			&name, &slot, &placeholder,
-			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service); err != nil {
+			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service, &row.keyed); err != nil {
 			return nil, err
 		}
 		if len(grants) == 0 || grants[len(grants)-1].conn.GrantID != row.conn.GrantID {
@@ -815,8 +840,10 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 	var answered []AirlockConnection
 	for _, g := range grants {
 		g.conn.Issue = record.IssueKeyInReason(g.reason)
-		g.conn.Names, err = m.proxyNamesOf(ctx, set, g.conn.GrantID, g.decidedBy, g.held, withheld, enr)
-		if errors.Is(err, ErrGrantNotLive) {
+		g.conn.Names, err = m.proxyNamesOf(ctx, set, g.conn.GrantID, g.decidedBy, g.keyed, g.held, withheld, enr)
+		// A per-key grant's preflight ends the grant before it answers its chain's refusal
+		// (chainVerdict, checkGrantedAuthority), so that refusal is of a grant no longer live.
+		if errors.Is(err, ErrGrantNotLive) || g.keyed && errors.Is(err, ErrGrantChainInvalid) {
 			continue
 		}
 		if err != nil {

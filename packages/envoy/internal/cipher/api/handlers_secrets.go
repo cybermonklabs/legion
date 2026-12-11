@@ -27,16 +27,15 @@ type settingsResponse struct {
 	// name prefix ending in "/", with gcp-secret-manager projects/<project number>/secrets/<secret-id
 	// prefix>-. The secret a session asks for as DEEL_API_KEY is <prefix>deel-api-key.
 	SecretsPrefix string `json:"secrets_prefix"`
-	// JudgeKeys is each key the broker serves whose judge tag gives the model judge seconds of it
-	// (policy.TagJudge), by name, with those seconds and the guidance the judge decides it on — the
-	// key's own guidance tag, never a value — and absent where no key carries one. It is what
-	// `agent-secrets secret show` reads to say who decides a request for a key and what the judge
-	// will look for, so an agent can meet the guidance on its first request. It is the live
-	// policy's answer; a broker that runs no judge sends such a request to its person. An
-	// administrator's key or an Anthropic federation key is named here when its judge tag gives
-	// it seconds, and its person decides it all the same (policy.Secret.PersonApprovesEveryRelease);
-	// `secret show` reads its tags.
+	// JudgeKeys indexes served effective judge-tier keys, with their caps and guidance.
+	// It is absent when this broker has no configured judge runner.
 	JudgeKeys map[string]judgeKey `json:"judge_keys,omitempty"`
+	// Judge is true where this broker runs the model judge (a configured judge runner) and false
+	// where it runs none. A broker that runs none sends a request for a judge-tier key to the key's
+	// person on the broker page, with the lifetime selection of a human-tier key, and lists no
+	// judge_keys. Always written: a broker from before this field writes none, so `agent-secrets
+	// secret show` reads its absence as a broker that says nothing of its judge.
+	Judge bool `json:"judge"`
 	// Always true: this broker reads a secret's type from the type tag (policy.TagType), and the
 	// old kind tag only where type is absent. A broker from before the type tag sends no such
 	// field and reads no type tag, so it serves a secret that carries type alone as a stored
@@ -92,13 +91,19 @@ func (r settingsResponse) MarshalJSON() ([]byte, error) {
 
 // judgeKey is one key in settingsResponse.JudgeKeys.
 type judgeKey struct {
-	// Seconds is the longest grant the judge makes of the key, its default lifetime too.
+	// Tier is the served effective tier, always judge.
+	Tier string `json:"tier"`
+	// MaxGrant is the exact effective cap, including any fractional second.
+	MaxGrant string `json:"max_grant"`
+	// MaxGrantSource names the source or profile that set the cap.
+	MaxGrantSource string `json:"max_grant_source"`
+	// MaxGrantFrom is source for an inherited cap, or profile for an explicit profile cap.
+	MaxGrantFrom string `json:"max_grant_from"`
+	// Seconds is floor(MaxGrant / 1s), retained for deployed clients.
 	Seconds int64 `json:"seconds"`
-	// Guidance is the key owner's instruction to the judge, "" for a key that carries none.
-	Guidance string `json:"guidance,omitempty"`
-	// Source is the stored secret a profile is made from, whose judge and guidance tags these
-	// are, and absent for a name served as itself. A source that profiles of other names use is
-	// served only through them, so `secret show` of it finds its judged profiles by this field.
+	// Guidance is the effective instruction the judge reads for this key.
+	Guidance string `json:"guidance"`
+	// Source is the stored secret a profile is made from, absent for a name served as itself.
 	Source string `json:"source,omitempty"`
 }
 
@@ -120,7 +125,8 @@ type settingsKind struct {
 // the cloud credential alone, with no identity at the broker at all.
 func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 	resp := settingsResponse{Store: s.deps.SecretsStore, SecretsPrefix: s.deps.SecretsPrefix,
-		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields}
+		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields,
+		Judge: s.deps.Machine != nil && s.deps.Machine.Judge != nil}
 	if m := s.deps.Machine; m != nil && m.Policy != nil {
 		set := m.Policy.Get()
 		for _, kind := range set.Kinds() {
@@ -131,16 +137,25 @@ func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 			resp.Kinds = append(resp.Kinds, settingsKind{Name: kind.Name, Variables: variables})
 		}
 		for name, secret := range set.Secrets {
-			seconds, judged := set.JudgeSeconds(name)
-			if !judged {
+			if m.Judge == nil || secret.Tier != policy.TierJudge {
 				continue
 			}
 			if resp.JudgeKeys == nil {
 				resp.JudgeKeys = map[string]judgeKey{}
 			}
-			key := judgeKey{Seconds: int64(seconds), Guidance: secret.Guidance}
-			if secret.Profile != nil && secret.Profile.Source != "" && secret.Profile.Source != name {
-				key.Source = secret.Profile.Source
+			key := judgeKey{
+				Tier: secret.Tier, MaxGrant: secret.MaxGrant.String(),
+				MaxGrantSource: name, MaxGrantFrom: "source",
+				Seconds: int64(secret.MaxGrant / time.Second), Guidance: secret.Guidance,
+			}
+			if profile := secret.Profile; profile != nil {
+				key.MaxGrantSource = profile.Source
+				if profile.MaxGrant != 0 {
+					key.MaxGrantSource, key.MaxGrantFrom = profile.Name, "profile"
+				}
+				if profile.Source != name {
+					key.Source = profile.Source
+				}
 			}
 			resp.JudgeKeys[name] = key
 		}

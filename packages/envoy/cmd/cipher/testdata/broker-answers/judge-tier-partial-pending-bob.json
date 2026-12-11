@@ -1,0 +1,37 @@
+{
+  "pending": [
+    {
+      "approve_url": "http://127.0.0.1:9/approve/67e3ba7dcef1573aca9dbac40b587f3c5e4762d139f03ac127288c96c16e94ab",
+      "decision_mode": "per-key",
+      "dispatch_scopes": null,
+      "expires_at": "2026-12-09T18:09:04Z",
+      "identifiers": [
+        "EXAMPLE_OWNER_B"
+      ],
+      "keys": [
+        {
+          "actionable": true,
+          "approver": "bob@example.com",
+          "controller": "person",
+          "error": "the model run ended in malformed: aisdk: no object generated: aisdk: invalid output text: schema: unmarshaling data for validation: invalid character 'm' looking for beginning of value: \"malformed model text for the example handover\"",
+          "handed_over_at": "2026-12-09T06:09:05.084539Z",
+          "lifetime_seconds": 900,
+          "model": "claude-opus-4-6",
+          "name": "EXAMPLE_OWNER_B",
+          "result": "pending",
+          "scope_digest": "4135a97eb1f8461ff88983f51443c5c7a2b7407706c6136e1853d45fe6c498ab",
+          "verdict": "none"
+        }
+      ],
+      "kind": "agent_secret",
+      "reason": "Run the example release job for capture",
+      "record_id": "67e3ba7dcef1573aca9dbac40b587f3c5e4762d139f03ac127288c96c16e94ab",
+      "requested_at": "2026-12-09T06:09:04.985485Z",
+      "session": {
+        "enrollment": null,
+        "request": null
+      },
+      "state": "pending"
+    }
+  ]
+}

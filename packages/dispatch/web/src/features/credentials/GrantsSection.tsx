@@ -20,10 +20,24 @@ import { type RevocableColumn, RevocableList } from "./RevocableList";
  * `approver` here named a person who never saw the request. A broker older than `decided_by`
  * sends none, and such a broker runs no judge, so its grants read as they did: by their
  * approver.
+ *
+ * A per-key grant (`decision_mode` "per-key") is decided key by key: its `approver` is
+ * `broker:per-key`, which names nobody, and its `decided_by` is the one actor of every key this
+ * viewer sees, or `broker:aggregate` where they differ. So its row lists each key the broker shows
+ * this viewer (`keys`) with its result and, where the key has one, its actor; a key whose result
+ * the broker leaves out reads "automatic".
  */
 function grantedBy(grant: ApproverGrantResp): string {
   if (grant.granted === "automatic") {
     return "Automatically";
+  }
+  if (grant.decision_mode === "per-key") {
+    return (grant.keys ?? [])
+      .map((key) => {
+        const actor = key.actor ? ` by ${key.actor}` : "";
+        return `${key.name}: ${key.result ?? "automatic"}${actor}`;
+      })
+      .join("; ");
   }
   return `Approved by ${grant.decided_by ?? grant.approver}`;
 }
@@ -50,8 +64,18 @@ function grantedBy(grant: ApproverGrantResp): string {
  * (`recordEnrollmentResp.Operator` is a Go `string`, so it is never null), which Dispatch relays
  * unchanged. `mayRevoke` reads both as nobody, since a login that canonicalizes to the empty
  * string matches no person, so this reads both as nobody too.
+ *
+ * A per-key grant is read from the two fields the broker works out for this viewer instead:
+ * `revoke_whole`, true where the viewer is the operator of the grant's session, who may revoke
+ * all of it, and `revoke_names`, the keys this viewer may revoke as their approver. A per-key
+ * grant with neither has no key this viewer may revoke.
  */
 function unrevocable(grant: ApproverGrantResp): string | null {
+  if (grant.decision_mode === "per-key") {
+    return grant.revoke_whole === true || (grant.revoke_names ?? []).length > 0
+      ? null
+      : "No admitted key to revoke";
+  }
   const approver = (grant.approver ?? "").trim();
   const operator = (grant.enrollment.operator ?? "").trim();
   return approver === "" && operator === "" ? "Ends with its machine login" : null;

@@ -55,7 +55,8 @@ func buildRecordResponse(detail requests.RecordDetail) recordResponse {
 		RecordID: detail.RecordID, Kind: detail.Kind, State: detail.State, Approver: detail.Approver,
 		Identifiers: detail.Identifiers, Reason: detail.Reason, LifetimeSeconds: detail.LifetimeSeconds,
 		RulesVersion: detail.RulesVersion, ExpiresAt: detail.ExpiresAt, RequestedAt: detail.RequestedAt,
-		Session: sessionResp(detail.Session),
+		Session:      sessionResp(detail.Session),
+		DecisionMode: detail.DecisionMode, Keys: detail.Keys,
 	}
 	if detail.Enrollment != nil {
 		enr := enrollmentResp(*detail.Enrollment)
@@ -373,7 +374,9 @@ type dismissResponse = wire.DismissResponse
 
 // dismissRecord takes an expired credential-request record off every approver's list for good,
 // as the person the caller names (requests.Machine.Dismiss): a secret request or a machine login
-// whose deadline passed before anybody decided it, which every decision refuses. It is an
+// whose deadline passed before anybody decided it, which every decision refuses. A request the
+// model judge decides key by key leaves only the lists its dismissed keys were on, the keys that
+// person may decide, so a co-owner whose keys nobody dismissed still lists it. It is an
 // accountAuth row, as the decide routes are, so authenticate has spent the source address's
 // bucket and checked the caller's token and its power before it runs; unlike the decide routes
 // it does not refuse a secret request: a dismissal decides nothing and releases nothing, so a

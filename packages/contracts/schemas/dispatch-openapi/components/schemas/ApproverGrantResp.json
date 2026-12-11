@@ -16,6 +16,9 @@
         "string"
       ]
     },
+    "decision_mode": {
+      "type": "string"
+    },
     "enrollment": {
       "$ref": "#/components/schemas/RecordEnrollmentResp"
     },
@@ -36,6 +39,12 @@
       ],
       "type": "string"
     },
+    "keys": {
+      "items": {
+        "$ref": "#/components/schemas/KeyDecisionResp"
+      },
+      "type": "array"
+    },
     "names": {
       "items": {
         "type": "string"
@@ -50,6 +59,15 @@
         "null",
         "string"
       ]
+    },
+    "revoke_names": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "revoke_whole": {
+      "type": "boolean"
     }
   },
   "required": [

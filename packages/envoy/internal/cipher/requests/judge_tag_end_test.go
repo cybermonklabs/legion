@@ -1,5 +1,5 @@
 // packages/envoy/internal/cipher/requests/judge_tag_end_test.go
-// What a later change of a key's judge tag does to a grant the model judge already made of it.
+// What later tier and max-grant changes do to a grant the judge already made.
 package requests
 
 import (
@@ -15,38 +15,37 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood: the broker's docs say that
-// `agent-secrets secret retag --judge none` "ends each live grant the judge made of the secret at
-// its next release", and a change of the seconds ends the grants it no longer admits. A max-grant
-// tag lowered below a live grant does exactly that (TestAMaxGrantLoweredBelowAGrantAndRaisedBackLeavesItEnded):
-// the release that finds the tag no longer admits the grant ends it in the store, so putting the
-// tag back does not bring the grant back. A judge tag taken off the key, or lowered below the
-// grant's lifetime, is held to the same rule here. The control row lowers the tag to exactly the
-// grant's lifetime, which still admits it: that grant keeps releasing, before and after.
-//
-// A key the policy stops serving for a reason that is not its judge tag pauses the grant instead,
-// as it pauses a person's (noLongerServed): the paused row writes a judge tag of 1800, which the
-// load refuses (judge-out-of-range), so the key is served nowhere. The release is refused as a key
-// no longer served, with no broken-chain line and no end, and once the key is served again with a
-// tag that admits the grant, the same grant releases.
+// A lost judge tier, a cap below the accepted lifetime, or a tag refusal at load (here an
+// 1800-second judge cap, refused as judge-max-grant-required) ends a judged grant for good.
+// Lowering a cap to exactly the accepted lifetime is the positive control. A non-tag load refusal
+// (here a key off the agent-secrets key) leaves the key unserved and pauses the grant without a
+// broken-chain line; a valid source returning resumes that pause.
 func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) {
 	t.Parallel()
-	deel := func(judge int) memory.Secret {
+	deel := func(judge int, offKey bool) memory.Secret {
 		s := policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1")
-		if judge == 0 {
-			return s
+		if judge != 0 {
+			s = policytest.Judged(s, judge, "")
 		}
-		return policytest.Judged(s, judge, "")
+		s.OffKey = offKey
+		return s
 	}
 	for name, c := range map[string]struct {
-		judge  int
-		ends   bool
-		pauses bool
+		judge   int
+		offKey  bool
+		ends    bool
+		wantErr string
+		pauses  bool
 	}{
 		"control: the tag lowered to exactly the grant's lifetime": {judge: 600},
 		"the tag lowered below the grant's lifetime":               {judge: 599, ends: true},
 		"the tag taken off the key":                                {judge: 0, ends: true},
-		"a judge tag the load refuses, so the key is not served":   {judge: 1800, pauses: true},
+		"a judge tag the load refuses, so the key is not served": {
+			judge:   1800,
+			ends:    true,
+			wantErr: "grant is expired, revoked, or its session ended: the policy load refuses DEEL_API_KEY's tags (judge-max-grant-required)",
+		},
+		"a key off the agent-secrets key, so the key is not served": {judge: 900, offKey: true, pauses: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, session, key := newJudgeFixture(t)
@@ -55,7 +54,7 @@ func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) 
 				t.Fatalf("Values before the retag = %+v, %v; want DEEL_API_KEY released", release, err)
 			}
 			capture := captureRecords(m)
-			retag(t, m, deel(c.judge))
+			retag(t, m, deel(c.judge, c.offKey))
 			release, err := m.Values(t.Context(), judged, session, ReleaseCall{})
 			if c.pauses {
 				if _, served := m.Policy.Get().Secrets["DEEL_API_KEY"]; served {
@@ -70,7 +69,7 @@ func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) 
 				if by, audits := endedForGood(t, m, judged); by != "" || audits != 0 {
 					t.Fatalf("grant revoked_by = %q with %d grant.revoked rows; want neither: a key the policy stops serving pauses its grants", by, audits)
 				}
-				retag(t, m, deel(900))
+				retag(t, m, deel(900, false))
 				if release, err := m.Values(t.Context(), judged, session, ReleaseCall{}); err != nil || releasedValue(release, "DEEL_API_KEY") == "" {
 					t.Fatalf("Values once DEEL_API_KEY is served again under judge 900 = %+v, %v; want the paused grant released", release, err)
 				}
@@ -85,7 +84,15 @@ func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) 
 			if err == nil {
 				t.Fatalf("Values under judge %d = %+v; want the grant refused", c.judge, release)
 			}
-			retag(t, m, deel(900))
+			if c.wantErr != "" {
+				if !errors.Is(err, ErrGrantNotLive) || err.Error() != c.wantErr {
+					t.Fatalf("Values under judge %d = %+v, %v; want ErrGrantNotLive with exact text %q", c.judge, release, err, c.wantErr)
+				}
+				if lines := loggedLines(t, capture, GrantChainInvalidMessage); len(lines) != 0 {
+					t.Fatalf("a tag-refused key wrote %d %q lines: %v; want none, since its chain is not what failed", len(lines), GrantChainInvalidMessage, lines)
+				}
+			}
+			retag(t, m, deel(900, false))
 			if release, err := m.Values(t.Context(), judged, session, ReleaseCall{}); err == nil || releasedValue(release, "DEEL_API_KEY") != "" {
 				t.Fatalf("Values once the tag is back at 900 = %+v, %v; want the grant to stay ended, as the docs say the change ended it", release, err)
 			}
@@ -97,16 +104,16 @@ func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) 
 }
 
 // TestAValueRefusedBetweenTheCaptureAndTheChainCheckPausesAJudgedGrant: the judge granted
-// LOGIN_KEY, a google-login type secret whose judge tag gives the judge 900 seconds, for 600. A
-// release captures its set, which serves LOGIN_KEY, and while its chain check reads the grant's
-// record (armedFetch) a mint elsewhere on the pod refuses LOGIN_KEY's stored value
+// LOGIN_KEY, a google-login type secret served at judge tier with a max-grant of 900 seconds, for
+// 600. A release captures its set, which serves LOGIN_KEY, and while its chain check reads the
+// grant's record (armedFetch) a mint elsewhere on the pod refuses LOGIN_KEY's stored value
 // (Current.RefuseValue), which publishes a set of the same revision that serves LOGIN_KEY no
-// longer. The chain is held to the judge tags of the set the release captured, as every other
-// check of the release is, so the refusal ends nothing: the release goes on under that set, and its
-// own mint is refused as the other was (ErrMintFailed). The next release captures the set that
-// withholds LOGIN_KEY and is refused as a key no longer served. Neither writes a broken-chain line
-// or a grant.revoked row, and the grant stays live: a value the policy cannot read pauses a judged
-// grant, as it pauses a person's.
+// longer. The chain is held to the judge tiers and caps of the set the release captured, as every
+// other check of the release is, so the refusal ends nothing: the release goes on under that set,
+// and its own mint is refused as the other was (ErrMintFailed). The next release captures the set
+// that withholds LOGIN_KEY and is refused as a key no longer served. Neither writes a
+// broken-chain line or a grant.revoked row, and the grant stays live: a value the policy cannot
+// read pauses a judged grant, as it pauses a person's.
 func TestAValueRefusedBetweenTheCaptureAndTheChainCheckPausesAJudgedGrant(t *testing.T) {
 	t.Parallel()
 	m, session, key := newJudgeFixture(t)

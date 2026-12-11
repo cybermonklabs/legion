@@ -39,17 +39,22 @@ var policyGrantEnds = map[string]int{
 	"airlock.go:airlockProjectRule": 1,
 	// Every live grant of a restricted member's enrollment the proxy asks for.
 	"airlock.go:proxyGrantsOfEnrollment": 1,
-	// The release's re-checks: the restricted member; a source moved, a requester not listed, a
-	// judged admin secret and a project not named (one call); over max-grant; profile changed;
-	// kind narrowed.
-	"machine_read.go:checkRelease": 5,
-	// The judge tag that no longer admits a judged grant, through the chain's verdict.
+	// The release's own end: the restricted member.
+	"machine_read.go:checkRelease": 1,
+	// The release's and the reuse's re-check of every granted name, whole-record and per-key
+	// alike, under the captured set: a source moved, a requester not listed, a judged admin
+	// secret, a project not named, a scoped judge key's tier, max-grant or withholding, over
+	// max-grant, a profile changed, a kind narrowed or a target refused (one call).
+	"keyed_authority.go:checkGrantedAuthority": 1,
+	// The chain's verdict: a judge-tag refusal of a key the set now has a person approve every
+	// release of (judgedAdminSecret), and a per-key grant whose aggregate chain the set refuses.
+	"machine_read.go:chainVerdict": 2,
+	// The judge tag that no longer admits a whole-record judged grant, through the chain's verdict.
 	"machine_read.go:endJudgedGrant": 1,
 	// The source rule's end once the stored values are read, in the transaction of grant.used.
 	"machine_read.go:recheckStoredSources": 1,
-	// The reuse's: the restricted member; a failed re-check; over max-grant; profile changed or
-	// kind narrowed (one call).
-	"machine_read.go:reuseUnder": 4,
+	// The reuse's own end: the restricted member.
+	"machine_read.go:reuseUnder": 1,
 	// endFenced's own end.
 	"policy_fence.go:endFenced": 1,
 }
@@ -188,7 +193,7 @@ func staleEndRows() []staleEndRow {
 			asRestricted(t, m)
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_source_moved", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_source_moved", "keyed_authority.go:checkGrantedAuthority", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newFixture(t)
 			young := twoGenerations(t, m, plain, false, func() {
 				fixtureStore(m).Put(policytest.TypeSecret("AUTO_TOKEN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
@@ -196,7 +201,7 @@ func staleEndRows() []staleEndRow {
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_old_requesters_list", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_old_requesters_list", "keyed_authority.go:checkGrantedAuthority", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newFixture(t)
 			local := fixtureStore(m)
 			retag(t, m, retagged(t, local, "AUTO_TOKEN", policy.TagRequesters, "bob@example.com"))
@@ -206,29 +211,34 @@ func staleEndRows() []staleEndRow {
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_judged_admin_secret", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_judged_admin_secret", "machine_read.go:chainVerdict", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newJudgeFixture(t)
 			local := fixtureStore(m)
 			// The old process serves DEEL_API_KEY as an administrator's secret, listed for its
 			// owner as such a secret must be (deelAsAdmin), whose every release a person approves;
-			// the new one serves it listed and judged, without the admin tag.
+			// the new one serves it listed and judged, without the admin tag. The old process's
+			// chain check refuses the judge's approval of a key that is no judge key there, and
+			// its verdict calls for the grant's end as a judged admin secret (chainVerdict).
 			retag(t, m, deelAsAdmin())
-			young := twoGenerations(t, m, plain, false, func() { local.Put(withoutTag(t, local, "DEEL_API_KEY", policy.TagAdmin)) })
+			young := twoGenerations(t, m, plain, false, func() {
+				s := withoutTag(t, local, "DEEL_API_KEY", policy.TagAdmin)
+				local.Put(policytest.Judged(s, 900, "ordinary"))
+			})
 			req := pendingJudgeable(t, young, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-			dec, err := young.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, young.scopeForDecision(t.Context(), *req.RecordID))
-			if err != nil || dec.GrantID == "" {
-				t.Fatalf("the new process's judge approval = %+v, %v; want a grant", dec, err)
+			dec := oldWriterGrant(t, young, req)
+			if dec.GrantID == "" {
+				t.Fatalf("the old-writer fixture produced no grant: %+v", dec)
 			}
 			return m, dec.GrantID, releasing(m, dec.GrantID, enr)
 		}},
-		{"release_project_not_named", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_project_not_named", "keyed_authority.go:checkGrantedAuthority", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newProjectFixture(t, bound(), privateTeam(otherPerson))
 			local := fixtureStore(m)
 			young := twoGenerations(t, m, rulesProfiles(t, bound()), true, func() { local.Put(withoutTag(t, local, "TEAM_TOKEN", policy.TagProject)) })
 			_, grantID := grantOf(t, young, enr, key, "read it", "TEAM_TOKEN")
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_lower_max_grant", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_lower_max_grant", "keyed_authority.go:checkGrantedAuthority", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newFixture(t)
 			local := fixtureStore(m)
 			retag(t, m, retagged(t, local, "AUTO_TOKEN", policy.TagMaxGrant, "1h"))
@@ -236,13 +246,13 @@ func staleEndRows() []staleEndRow {
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_profile_changed", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_profile_changed", "keyed_authority.go:checkGrantedAuthority", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newAirlockFixture(t, proxied("example", "AUTO_TOKEN"))
 			young := twoGenerations(t, m, proxied("slack", "AUTO_TOKEN"), false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_kind_narrowed", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_kind_narrowed", "keyed_authority.go:checkGrantedAuthority", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newAirlockFixture(t, kindFile(exampleKinds(`"api.example.com"`, ""), "AUTO_TOKEN"))
 			young := twoGenerations(t, m, kindFile(exampleKinds(`"api.example.com", "uploads.example.com"`, ""), "AUTO_TOKEN"), false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
@@ -251,17 +261,42 @@ func staleEndRows() []staleEndRow {
 		{"release_old_judge_tag", "machine_read.go:endJudgedGrant", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newJudgeFixture(t)
 			local := fixtureStore(m)
-			// The old process's judge tag gives the judge 300 seconds; the new one's 900, under
-			// which the judge granted 600. The old process's chain check refuses that grant and
-			// calls for its end (endJudgedGrant).
+			// The old process serves DEEL_API_KEY at judge tier with a max-grant of 300 seconds;
+			// the new one with 15 minutes, under which the judge granted 600. The old process's
+			// chain check refuses that grant and calls for its end (endJudgedGrant).
 			policytest.JudgeTags(t, local, m.Policy, "DEEL_API_KEY", 300, "")
-			young := twoGenerations(t, m, plain, false, func() { local.Put(retagged(t, local, "DEEL_API_KEY", policy.TagJudge, "900")) })
+			young := twoGenerations(t, m, plain, false, func() { local.Put(retagged(t, local, "DEEL_API_KEY", policy.TagMaxGrant, "15m")) })
 			req := pendingJudgeable(t, young, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-			dec, err := young.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, young.scopeForDecision(t.Context(), *req.RecordID))
-			if err != nil || dec.GrantID == "" {
-				t.Fatalf("the new process's judge approval = %+v, %v; want a grant", dec, err)
+			dec := oldWriterGrant(t, young, req)
+			if dec.GrantID == "" {
+				t.Fatalf("the old-writer fixture produced no grant: %+v", dec)
 			}
 			return m, dec.GrantID, releasing(m, dec.GrantID, enr)
+		}},
+		{"release_keyed_judge_tag", "machine_read.go:chainVerdict", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+			// The per-key grant's twin of release_old_judge_tag: the old process's judge-tier cap
+			// is 300 seconds, the new one's 15 minutes, under which the judge granted 600 through
+			// a durable key result. The old process's aggregate chain check refuses the scoped
+			// judge, and its verdict calls for the per-key grant's end (chainVerdict).
+			m, enr, key := newJudgeFixture(t)
+			local := fixtureStore(m)
+			policytest.JudgeTags(t, local, m.Policy, "DEEL_API_KEY", 300, "")
+			young := twoGenerations(t, m, plain, false, func() { local.Put(retagged(t, local, "DEEL_API_KEY", policy.TagMaxGrant, "15m")) })
+			_, grantID := scopedGrant(t, young, enr, key, "DEEL_API_KEY")
+			return m, grantID, releasing(m, grantID, enr)
+		}},
+		{"release_keyed_old_requesters_list", "keyed_authority.go:checkGrantedAuthority", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+			// A per-key grant the new process's requesters list admits and the old one's does not:
+			// its aggregate chain verifies under both, and the old process's re-check of the
+			// scoped key calls for its end (checkGrantedAuthority).
+			m, enr, key := newJudgeFixture(t)
+			local := fixtureStore(m)
+			retag(t, m, retagged(t, local, "DEEL_API_KEY", policy.TagRequesters, "bob@example.com"))
+			young := twoGenerations(t, m, plain, false, func() {
+				local.Put(retagged(t, local, "DEEL_API_KEY", policy.TagRequesters, fixtureOperator))
+			})
+			_, grantID := scopedGrant(t, young, enr, key, "DEEL_API_KEY")
+			return m, grantID, releasing(m, grantID, enr)
 		}},
 		{"release_head_moves_during_the_read", "machine_read.go:recheckStoredSources", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			// The old process is at the head when its release starts, and its preflight passes;
@@ -302,7 +337,7 @@ func staleEndRows() []staleEndRow {
 			asRestricted(t, m)
 			return m, grantID, asking(m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
 		}},
-		{"reuse_old_requesters_list", "machine_read.go:reuseUnder", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"reuse_old_requesters_list", "keyed_authority.go:checkGrantedAuthority", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newFixture(t)
 			local := fixtureStore(m)
 			retag(t, m, retagged(t, local, "AUTO_TOKEN", policy.TagRequesters, "bob@example.com"))
@@ -312,7 +347,7 @@ func staleEndRows() []staleEndRow {
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			return m, grantID, asking(m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
 		}},
-		{"reuse_lower_max_grant", "machine_read.go:reuseUnder", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"reuse_lower_max_grant", "keyed_authority.go:checkGrantedAuthority", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			// The operator approved DEEL_API_KEY for nine hours under the new process's policy,
 			// which sets no max-grant; the old one's max-grant of an hour is over the grant's
 			// lifetime, while the covering ask's fifteen-minute default is within it.
@@ -323,7 +358,7 @@ func staleEndRows() []staleEndRow {
 			s := personGrant(t, young, enr, key, approver, new(nineHours), nil, "DEEL_API_KEY")
 			return m, s.grant, asking(m, enr, signAsk(t, m, key, nil, nil, "DEEL_API_KEY"))
 		}},
-		{"reuse_profile_changed", "machine_read.go:reuseUnder", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"reuse_profile_changed", "keyed_authority.go:checkGrantedAuthority", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newAirlockFixture(t, proxied("example", "AUTO_TOKEN"))
 			young := twoGenerations(t, m, proxied("slack", "AUTO_TOKEN"), false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
@@ -398,13 +433,15 @@ func (h readHook) Read(ctx context.Context, source string, options secretstore.R
 // or one that makes another number of them, so a new end cannot be added without a row here. Then
 // each row drives one end of the table through the old process of a profiles roll, at a
 // generation below the head, for a grant the new process's policy approved: the release
-// (checkRelease's ends: a restricted member, a source moved, an old requesters list, a judged admin
-// secret, a project not named, a lower max-grant, a changed profile and a narrowed kind; an old
-// judge tag that refuses the judge's approval, whose end the old process's chain check calls for
-// (endJudgedGrant); and the head moving past it while it reads, before recheckStoredSources), the
-// reuse (reuseUnder's ends) and the proxy's connection and grant reads (AirlockConnection's two
-// ends, ProxyGrantsOfEnrollment's). Each answers policy.ErrPolicyStale, writes no grant.revoked row
-// and leaves the grant live: the fence comes before every end.
+// (checkRelease's own end, a restricted member; checkGrantedAuthority's re-check of a source
+// moved, an old requesters list, a project not named, a lower max-grant, a changed profile and a
+// narrowed kind, for a whole-record grant and a per-key one; the chain's verdict on a judged admin
+// secret and on a per-key grant whose judge tag the old process's chain refuses (chainVerdict); an
+// old judge tag that refuses a whole-record judge's approval (endJudgedGrant); and the head moving
+// past it while it reads, before recheckStoredSources), the reuse (reuseUnder's own end and
+// checkGrantedAuthority's) and the proxy's connection and grant reads (AirlockConnection's two
+// ends, ProxyGrantsOfEnrollment's). Each answers policy.ErrPolicyStale, writes no grant.revoked
+// row and leaves the grant live: the fence comes before every end.
 //
 // current_invalid_candidate is the current process: its grant's requesters list no longer lists
 // the session, and its release, held at its fenced transaction's first read by a transaction of

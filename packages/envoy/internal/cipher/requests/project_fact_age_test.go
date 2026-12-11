@@ -17,10 +17,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
@@ -136,6 +138,57 @@ func TestAProjectFactCannotAgePastTheBoundBeforeTheRelease(t *testing.T) {
 				t.Fatalf("Values = %v; want the release refused for TEAM's sake (errProjectNotNamed) or for an answer that aged again (ErrProjectAccessUnavailable)", err)
 			}
 			t.Logf("after %s on the fake clock the release was refused: %v", moved, err)
+		})
+	}
+}
+
+// TestAReleaseAsksDispatchAgainForPreflightAnswersThatAgedBeforeItsAudit: a session holds a grant
+// of TEAM_TOKEN, tagged TEAM, public, so every release re-checks it on Dispatch's answers
+// (anyProjectTagged), and the release's audit (auditGrantUsed) checks it once more after the value
+// is read. The client reads a fake clock, which the read of TEAM_TOKEN's stored value moves
+// forward, between the preflight that asked Dispatch and the audit. Moved by
+// projectaccess.CacheTTL, the preflight's answers are at the bound when the audit decides on them:
+// the audit asks Dispatch afresh, and the release answers TEAM_TOKEN rather than refuse it
+// (ErrProjectAccessUnavailable) on an age the session did not cause. Moved by a second, they are
+// fresh: the audit asks Dispatch nothing, and the release answers TEAM_TOKEN.
+func TestAReleaseAsksDispatchAgainForPreflightAnswersThatAgedBeforeItsAudit(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		moved time.Duration
+		asks  bool
+	}{
+		{"answers at the bound are asked again", projectaccess.CacheTTL, true},
+		{"fresh answers are asked nothing", time.Second, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m, enr, key, dispatch := newProjectFixture(t, bound(), publicTeam)
+			_, grantID := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
+			fake := clocktest.New(time.Now())
+			// A fresh client, so no answer the grant's own request cached stands in for the
+			// preflight's, on the fake clock before its first question.
+			client := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+			client.UseClock(fake.Now)
+			m.Projects = client
+			var once sync.Once
+			preflight := -1
+			m.Secrets = readHook{Reader: m.Secrets, source: memory.Source(policytest.ID("TEAM_TOKEN")), during: func(context.Context) {
+				once.Do(func() {
+					preflight = dispatch.ProjectCalls()
+					fake.Advance(c.moved)
+				})
+			}}
+			values, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
+			if err != nil || values.Values["TEAM_TOKEN"] != "team-v1" {
+				t.Fatalf("Values with the preflight's answers %s old at the audit = %+v, %v; want TEAM_TOKEN released", c.moved, values, err)
+			}
+			if preflight <= 0 {
+				t.Fatalf("the preflight asked Dispatch %d questions before the value was read; want some: the test is blind", preflight)
+			}
+			if again := dispatch.ProjectCalls() - preflight; (again > 0) != c.asks {
+				t.Fatalf("the audit asked Dispatch %d questions with the preflight's answers %s old; want any: %v", again, c.moved, c.asks)
+			}
 		})
 	}
 }

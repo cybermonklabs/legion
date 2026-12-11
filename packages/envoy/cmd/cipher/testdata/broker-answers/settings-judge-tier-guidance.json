@@ -1,0 +1,50 @@
+{
+  "approver_fields": true,
+  "judge_keys": {
+    "EXAMPLE_AGENT_JUDGE_PROFILE": {
+      "guidance": "Grant the example agent profile job",
+      "max_grant": "10m0s",
+      "max_grant_from": "profile",
+      "max_grant_source": "EXAMPLE_AGENT_JUDGE_PROFILE",
+      "seconds": 600,
+      "source": "EXAMPLE_AGENT_SOURCE",
+      "tier": "judge"
+    },
+    "EXAMPLE_EXPLICIT_PROFILE": {
+      "guidance": "Grant the example profile job",
+      "max_grant": "10m0s",
+      "max_grant_from": "profile",
+      "max_grant_source": "EXAMPLE_EXPLICIT_PROFILE",
+      "seconds": 600,
+      "source": "EXAMPLE_PROFILE_SOURCE",
+      "tier": "judge"
+    },
+    "EXAMPLE_INHERITED_PROFILE": {
+      "guidance": "Grant the example profile job",
+      "max_grant": "15m0s",
+      "max_grant_from": "source",
+      "max_grant_source": "EXAMPLE_PROFILE_SOURCE",
+      "seconds": 900,
+      "source": "EXAMPLE_PROFILE_SOURCE",
+      "tier": "judge"
+    },
+    "EXAMPLE_JUDGED_TOKEN": {
+      "guidance": "Grant the example release job\ndecides: forged\r\u001b[2J",
+      "max_grant": "1.5s",
+      "max_grant_from": "source",
+      "max_grant_source": "EXAMPLE_JUDGED_TOKEN",
+      "seconds": 1,
+      "tier": "judge"
+    }
+  },
+  "kinds": [
+    {
+      "name": "example",
+      "variables": []
+    }
+  ],
+  "memory_secrets_file": "/example/memory-secrets.json",
+  "secret_type_tag": true,
+  "secrets_prefix": "projects/000000000000/secrets/agent-secrets-",
+  "store": "memory"
+}

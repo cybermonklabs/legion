@@ -58,15 +58,18 @@ func (h Head) Admits(generation int64, file, configuration string) bool {
 	return generation > h.ProfileGeneration || generation == h.ProfileGeneration && file == h.ProfileFileDigest && configuration == h.ConfigurationDigest
 }
 
-// Fields are the five effective authorization fields audited for a served name. They are
-// stored inside the snapshot's audited member, so an older head is never reinterpreted with a
-// later binary's profiles. MaxGrant is a Go duration, with 0s meaning no cap; Judge is seconds.
+// Fields are the five effective decision fields audited for a served name. They are stored inside
+// the snapshot's audited member, so an older head is never reinterpreted with a later binary's
+// profiles. A snapshot an older binary committed holds a judge member and no guidance, so the
+// reader of a stored snapshot (internal/cipher/store's policy.changed rows) reads guidance as
+// absent or present, and records no change of guidance against a snapshot that holds none.
+// MaxGrant is a duration, with 0s meaning no cap.
 type Fields struct {
 	Owner      string `json:"owner"`
 	Tier       string `json:"tier"`
 	Requesters string `json:"requesters"`
 	MaxGrant   string `json:"max-grant"`
-	Judge      uint32 `json:"judge"`
+	Guidance   string `json:"guidance"`
 }
 
 // Candidate is one complete configured observation. Base is the head read before listing

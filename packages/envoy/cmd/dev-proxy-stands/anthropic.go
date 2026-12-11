@@ -8,7 +8,9 @@
 // (BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL); and the metadata server's access-token path, which
 // the broker spends at generateIdToken as a pod spends its own. The Admin API the minted token is
 // spent at is the anthropic stand, a recording service like S whose certificate names
-// api.anthropic.com, so it is no code of this file's.
+// api.anthropic.com, so it is no code of this file's. The IAM stand answers generateAccessToken
+// too, at the same address and under the same bearer: there the broker's group reader mints the
+// access token of its Directory reader account (BROKER_DIRECTORY_ACCOUNT).
 //
 // The broker's minter reaches the two plain stands with a client that trusts the host's own roots
 // alone (secrets.AnthropicFederation, ciphertoken.GoogleAccount), which is why both are served
@@ -30,14 +32,19 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 )
 
-// The paths these stands answer: generateIdToken under one account's name, the metadata server's
-// access token of the machine's own account, and Anthropic's token exchange.
+// The paths these stands answer: generateIdToken and generateAccessToken under one account's name,
+// the metadata server's access token of the machine's own account, and Anthropic's token exchange.
 const (
-	iamAccountPrefix  = "/v1/projects/-/serviceAccounts/"
-	iamAccountSuffix  = ":generateIdToken"
-	metadataTokenPath = "/computeMetadata/v1/instance/service-accounts/default/token"
-	anthropicExchange = "/v1/oauth/token"
+	iamAccountPrefix     = "/v1/projects/-/serviceAccounts/"
+	iamAccountSuffix     = ":generateIdToken"
+	iamAccessTokenSuffix = ":generateAccessToken"
+	metadataTokenPath    = "/computeMetadata/v1/instance/service-accounts/default/token"
+	anthropicExchange    = "/v1/oauth/token"
 )
+
+// iamStandInAccess opens every access value the IAM stand's generateAccessToken answers: no
+// reader checks its form, and the Directory stand takes whatever value the IAM stand answered.
+const iamStandInAccess = "standin-access-"
 
 // anthropicJWTBearer is the one grant type Anthropic's exchange takes (RFC 7523), and
 // anthropicTokenPrefix what every token it answers opens with: secrets.AnthropicFederation refuses
@@ -89,13 +96,15 @@ type identityToken struct {
 	Token    string `json:"token"`
 }
 
-// iamStand is IAM Service Account Credentials' generateIdToken: POST
-// /v1/projects/-/serviceAccounts/{account}:generateIdToken, whose JSON body names the audience.
-// It answers an identity token of its own for that account and audience, a JWT whose aud and
-// email claims say both, and keeps each one it minted. A call that does not carry this run's
-// metadata access token as its bearer is refused 401, as Google refuses a caller it cannot
-// authenticate: the broker spends the pod's own access token there, and a stand that took any
-// bearer would hide a broker that sent none.
+// iamStand is IAM Service Account Credentials' generateIdToken and generateAccessToken: POST
+// /v1/projects/-/serviceAccounts/{account}:generateIdToken, whose JSON body names the audience,
+// and POST /v1/projects/-/serviceAccounts/{account}:generateAccessToken, whose JSON body names the
+// scopes. For the first it answers an identity token of its own for that account and audience, a
+// JWT whose aud and email claims say both, and keeps each one it minted. For the second it answers
+// an access token of its own (iamStandInAccess) that expires in an hour, and keeps none. A call of
+// either that does not carry this run's metadata access token as its bearer is refused 401, as
+// Google refuses a caller it cannot authenticate: the broker spends the pod's own access token
+// there, and a stand that took any bearer would hide a broker that sent none.
 type iamStand struct {
 	access string
 
@@ -103,11 +112,36 @@ type iamStand struct {
 	minted []identityToken
 }
 
-// Answer is generateIdToken's answer, and false for every other request.
+// Answer handles generateIdToken and generateAccessToken, and returns false for every other request.
 func (s *iamStand) Answer(w http.ResponseWriter, _ *http.Request, seen proxyrulestest.Request) bool {
 	rest, ok := strings.CutPrefix(seen.Path, iamAccountPrefix)
 	if !ok {
 		return false
+	}
+	if account, isAccess := strings.CutSuffix(rest, iamAccessTokenSuffix); isAccess && account != "" && !strings.Contains(account, "/") {
+		if seen.Method != http.MethodPost {
+			googleError(w, http.StatusMethodNotAllowed, "generateAccessToken takes POST, not "+seen.Method)
+			return true
+		}
+		if seen.Header.Get("Authorization") != "Bearer "+s.access {
+			googleError(w, http.StatusUnauthorized, "Request had invalid authentication credentials: the bearer is not this machine's access token")
+			return true
+		}
+		var body struct {
+			Scope    []string `json:"scope"`
+			Lifetime string   `json:"lifetime"`
+		}
+		if err := json.Unmarshal([]byte(seen.Body), &body); err != nil || len(body.Scope) == 0 {
+			googleError(w, http.StatusBadRequest, "the body names no scope")
+			return true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		access := iamStandInAccess + randomText(24)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"accessToken": access,
+			"expireTime":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		})
+		return true
 	}
 	account, ok := strings.CutSuffix(rest, iamAccountSuffix)
 	if !ok || account == "" || strings.Contains(account, "/") {

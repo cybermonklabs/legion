@@ -232,11 +232,11 @@ func (k *anthropicRig) grant(t *testing.T, name string) (grantID string, release
 	}); err != nil {
 		t.Fatalf("sign %s in to the approval page: %v", profileOperator, err)
 	}
-	_, digest, err := k.machine.RecordScope(t.Context(), *request.RecordID)
+	shown, err := k.machine.ReadRecord(t.Context(), *request.RecordID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	decision, err := k.machine.ApplyPageDecision(t.Context(), *request.RecordID, true, page, digest)
+	decision, err := k.machine.ApplyPageDecision(t.Context(), *request.RecordID, true, page, shown.ScopeDigest)
 	if err != nil || decision.GrantID == "" {
 		t.Fatalf("ApplyPageDecision(%s) = %+v, %v; want a grant", name, decision, err)
 	}

@@ -158,7 +158,7 @@ var commands = []command{
 	{"machine revoke", "agent-secrets machine revoke <credential_id>",
 		"End one of your own machines' logins, or a login of one of your pods, under this machine's\nlogin, as Dispatch's machine-login page does: it enrolls nothing more, and every session it\nenrolled ends. Revoking this machine's own login ends this machine's broker access too."},
 	{"grant list", "agent-secrets grant list [--json]",
-		"List your live grants under this machine's login: each grant, on any session, whose\nrecorded approver is you or a group that lists you, and each grant of a session that acts\nfor you now. No other grant is listed, so a grant that records \"anyone\" or no approver is\nlisted only while a session that acts for you holds it. Each row gives the grant's id,\nsecrets, how it was granted, who approved it, who decided it (the model judge for a grant\nit approved), its session and operator, and when it expires. Dispatch's Live grants page\nlists the same. grant revoke takes a grant's id, whether or not this list shows it."},
+		"List your live grants under this machine's login: each grant, on any session, whose\nrecorded approver is you or a group that lists you; each per-key grant with a granted key\nwhose approver is you or one of your groups; and each grant of a session that acts for you\nnow. No other grant is listed, so a grant that records \"anyone\" or no approver is listed\nonly while a session that acts for you holds it, and so is a per-key grant through a shared\nkey, whose approver is \"anyone\". Each row gives the grant's id, secrets, how it was granted,\nwho approved it, who decided it (the model judge for a grant it approved), its session and\noperator, and when it expires. Dispatch's Live grants page lists the same. grant revoke\ntakes a grant's id, whether or not this list shows it."},
 	{"grant revoke", "agent-secrets grant revoke <grant_id>",
 		"End a grant. From your own shell, end it as its operator or approver, under this\nmachine's login, as Dispatch's Live grants page does; ending an automatic grant also\nmakes its session ask before it gets those secrets again. Inside a session, end a grant\ngiven to the broker identity this session signs as, as `revoke` does; any other grant is\nrefused NOT_YOURS, or answered as an unknown grant (NOT_FOUND) when it is a private\nproject's grant this session does not name."},
 	{"login", "agent-secrets login [--approve]",
@@ -1120,8 +1120,9 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 		// came, since it is asked for by name.
 		fmt.Fprintf(stdout, "request_id: %s\nstate: %s\nsource: %s\n", idWords(c.baseURL, result.RequestID), c.baseURL.Words(result.State), c.source(ctx))
 		printDetail(stdout, c.baseURL, result.Detail)
+		printKeyDecisions(stdout, c.baseURL, result.Keys)
 		if result.State == "pending" {
-			fmt.Fprintln(stdout, waitingOn(c.baseURL, result.Approver, result.ApproveURL, result.JudgeDeciding))
+			fmt.Fprintln(stdout, waitingOn(c.baseURL, result.DecisionMode, result.Approver, result.ApproveURL, result.JudgeDeciding))
 		}
 	}
 	switch result.State {
@@ -1168,7 +1169,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "state: %s\nsource: %s\n", c.baseURL.Words(result.State), c.source(ctx))
 	if result.State == "pending" {
-		fmt.Fprintln(stdout, waitingOn(c.baseURL, result.Approver, result.ApproveURL, result.JudgeDeciding))
+		fmt.Fprintln(stdout, waitingOn(c.baseURL, result.DecisionMode, result.Approver, result.ApproveURL, result.JudgeDeciding))
 	}
 	if result.GrantID != nil {
 		fmt.Fprintf(stdout, "grant_id: %s\n", idWords(c.baseURL, *result.GrantID))
@@ -1177,6 +1178,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "decided_by: %s\n", c.baseURL.Words(result.Decision.By))
 	}
 	printDetail(stdout, c.baseURL, result.Detail)
+	printKeyDecisions(stdout, c.baseURL, result.Keys)
 	return 0
 }
 
@@ -1419,7 +1421,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	// waiting for is one nothing collects.
 	var pollErr error
 	if state == "pending" {
-		reportPending(stderr, c.baseURL, shownID, result.Approver, result.ApproveURL, result.JudgeDeciding, *wait, src())
+		reportPending(stderr, c.baseURL, shownID, result.DecisionMode, result.Approver, result.ApproveURL, result.JudgeDeciding, *wait, src())
 		keepPending(signer, requestID, stderr)
 		// A renewer killed while the command waits is started again within a second: the
 		// request waits on the enrollment, which nothing else renews while no other command runs.
@@ -1451,7 +1453,8 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 				// The judge held the request and has given it up: it is its person's now, and the
 				// agent is told who that is and where they decide it, once.
 				if judging && !status.JudgeDeciding && state == "pending" {
-					fmt.Fprintf(stderr, "agent-secrets: the model judge could not decide it; %s\n", waitingOn(c.baseURL, status.Approver, status.ApproveURL, false))
+					fmt.Fprintf(stderr, "agent-secrets: the model judge could not decide it; %s\n", waitingOn(c.baseURL, status.DecisionMode, status.Approver, status.ApproveURL, false))
+					printKeyDecisions(stderr, c.baseURL, status.Keys)
 					judging = false
 				}
 			case retryable(err):

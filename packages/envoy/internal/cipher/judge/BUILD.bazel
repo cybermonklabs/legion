@@ -24,12 +24,15 @@ go_library(
 go_test(
     name = "judge_test",
     srcs = [
+        "approved_spec_test.go",
         "dispatch_test.go",
         "judge_bound_test.go",
         "judge_per_key_test.go",
         "judge_test.go",
         "judge_write_test.go",
+        "model_duplicate_member_test.go",
         "model_order_test.go",
+        "model_repeated_member_test.go",
         "model_token_test.go",
         "private_project_test.go",
         "reviewed_scope_test.go",

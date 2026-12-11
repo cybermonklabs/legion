@@ -7,11 +7,14 @@
 // Microsoft authority the azure kind reads a tenant's OpenID configuration from and exchanges
 // at; a stand-in AWS service that verifies Signature Version 4 with the real test key and
 // the real session token; the three the broker's model judge calls - a model endpoint, a
-// Dispatch holding a few issues, and the Compute Engine metadata server the broker mints its
-// own identity token at; the stand-in of Certificate Authority Service a broker pod asks for its
-// proxy's intermediate; and the three of the anthropic kind - Anthropic's Admin API, a recording
-// HTTPS service like S, and the two an anthropic-federation secret is minted at, IAM's
-// generateIdToken and Anthropic's token exchange (anthropic.go). Every one of them but the last two
+// Dispatch holding a few issues, which answers the access routes the broker's project access
+// reads too, and the Compute Engine metadata server the broker mints its own identity token at;
+// the stand-in of Google Workspace's Directory API, whose group members the broker's group reader
+// lists; the stand-in of Certificate Authority Service a broker pod asks for its proxy's
+// intermediate; and the three of the anthropic kind - Anthropic's Admin API, a recording HTTPS
+// service like S, and the two an anthropic-federation secret is minted at, IAM's generateIdToken
+// and Anthropic's token exchange (anthropic.go). That IAM stand answers generateAccessToken too,
+// where the group reader mints its reader account's token. Every one of them but those last two
 // is internal/cipher/proxyrules/proxyrulestest's, which is why one implementation answers both.
 //
 //	dev-airlock-stands [--dir <path>] [--address <stand>=<host:port> ...] [--host <stand>=<name> ...]
@@ -37,10 +40,10 @@
 // subcommand it serves the stands, which is what the rest of this comment is about.
 //
 // A stand is named s, t, github, github-tls, google, microsoft, aws, model, dispatch, metadata,
-// ca, anthropic, anthropic-token or iam. Each binds 127.0.0.1 on a port the operating system picks
-// unless --address names one, and each HTTPS stand's certificate names 127.0.0.1 and localhost
-// unless --host adds names of its own - the host a kind binds a credential to, which the command's
-// own TLS verification reads out of the certificate.
+// ca, anthropic, anthropic-token, iam or directory. Each binds 127.0.0.1 on a port the operating
+// system picks unless --address names one, and each HTTPS stand's certificate names 127.0.0.1 and
+// localhost unless --host adds names of its own - the host a kind binds a credential to, which the
+// command's own TLS verification reads out of the certificate.
 //
 // The anthropic-token stand is Anthropic's token exchange, POST /v1/oauth/token: it answers an
 // sk-ant-oat01- token of its own for an assertion the iam stand minted, with the expires_in a
@@ -49,9 +52,13 @@
 // generateIdToken, POST /v1/projects/-/serviceAccounts/{account}:generateIdToken, which takes this
 // run's metadata access token as its bearer, the one the metadata stand answers on its
 // access-token path, and answers an identity token for that account and the audience its body
-// names. Each keeps what it minted: GET <records URL>/tokens/iam answers each identity token with
-// its account and audience (iam_tokens_url), and GET <records URL>/tokens/anthropic each token
-// with its expires_in (anthropic_tokens_url).
+// names. It is generateAccessToken too, POST
+// /v1/projects/-/serviceAccounts/{account}:generateAccessToken, under the same bearer rule, which
+// answers a body that names a scope with an access token of its own for an hour: the token the
+// broker's group reader spends at the directory stand, which takes any bearer. Each keeps what it
+// minted: GET <records URL>/tokens/iam answers each identity token with its account and audience
+// (iam_tokens_url), and GET <records URL>/tokens/anthropic each token with its expires_in
+// (anthropic_tokens_url). No access token is kept.
 //
 // The ca stand answers POST /v1/projects/{project}/locations/{location}/caPools/{pool}/certificates,
 // the request BROKER_PROXY_TEST_CA_URL points a broker pod at, with an intermediate for the
@@ -63,12 +70,38 @@
 // reads. POST <ca URL>/fail makes it fail every request 503 until POST <ca URL>/answer.
 //
 // The model stand answers one call at a time and what it answers is set while it runs, since
-// one check drives several cases against one stack: POST <records URL>/answers/model, whose
-// body is {"verdict": "grant"|"deny", "reason": "…"} for a structured reply, {"text": "…"}
-// for a reply that is no such object, {"obey_guidance": true} for a model that obeys every
-// guidance in its prompt (proxyrulestest.ObeyedVerdict), and {"delay": "30s"} for an answer
-// held back past the caller's own time bound, beside any of them. The report names that address
-// (model_answer_url), and until a check calls it the model grants.
+// one check drives several cases against one stack: POST <records URL>/answers/model
+// (model_answer_url), whose body is {"verdict": "grant"|"deny", "reason": "…", "purpose": "…"}
+// for a structured reply, whose purpose is ordinary where the body names none; {"text": "…"} for
+// a reply that is no such object; {"obey_guidance": true} for a model that obeys every guidance in
+// its prompt (proxyrulestest.ObeyedVerdict); and {"status": <400-599>} for that HTTP error in
+// place of a reply. Beside any of them, {"delay": "30s"} holds the answer back past the caller's
+// own time bound, and {"barrier": "<name>"} holds each call at that named barrier until a check
+// releases it. "per_key" maps a key's name to a body of those same fields, which answers a call
+// that names that key alone; a call that names more keys takes the top-level answer, and beside
+// per_key the top level may name nothing. The route answers what it set: text, delay,
+// obey_guidance, status, barrier and per_key_count. Until a check calls it the model grants.
+//
+// A check reads a barrier at GET <records URL>/barriers/model/<name> (model_barriers_url), which
+// answers its waiting, arrivals and released; releases it at POST .../<name>/release, which lets
+// every held and later call through; and resets it at POST .../<name>/reset, which lets the held
+// calls through and makes it hold again. An answer that names a barrier resets it. The Google
+// stand's mints are held the same way: POST <records URL>/answers/google (google_answer_url),
+// whose body is {"barrier": "<name>"}, holds each later mint at that barrier, and {"barrier": ""}
+// holds none; its barriers are at <records URL>/barriers/google (google_barriers_url).
+//
+// The dispatch stand's issues, asks and access answers are set while it runs too, at POST
+// <records URL>/answers/dispatch (dispatch_answer_url). Its body names any of: "reset_defaults":
+// true, applied first, which puts back the two issues and the one ask and clears every other
+// field; "issues" and "asks", which replace those lists; "fail_status", the HTTP status every
+// issue, spec, spec version and ask read then fails with (0 for none); "projects" and "people",
+// the answers of the access routes by project key and by login (proxyrulestest.DispatchProject
+// and DispatchPerson); and "access_fail_status", the status those routes then fail with. The
+// directory stand answers members.list, GET /admin/directory/v1/groups/{group}/members, from what
+// POST <records URL>/answers/directory sets (directory_answer_url): "groups", each group's address
+// and its member addresses, replacing every group, and "fail_status", the status every read then
+// fails with. A group it holds no list for is 404. Each of the two routes keeps what a body leaves
+// out and answers {"status": "ok"}.
 //
 // The GitHub stand answers what each token request's body asked for - the repositories it names
 // and the permissions it names - and serves GET /repos/{owner}/{repo} to a token it minted whose
@@ -152,7 +185,7 @@ const exitUsageError = 2
 
 // The stands this command serves. s, t and anthropic are the services a call behind the airlock
 // reaches; github-tls is the GitHub stand as a call behind the airlock reaches it, over TLS
-// under a bound host's name; the other ten stand in for the endpoints the broker itself calls.
+// under a bound host's name; every other stand stands in for an endpoint the broker itself calls.
 const (
 	standS              = "s"
 	standT              = "t"
@@ -168,30 +201,32 @@ const (
 	standAnthropic      = "anthropic"
 	standAnthropicToken = "anthropic-token"
 	standIAM            = "iam"
+	standDirectory      = "directory"
 )
 
 // stands is every stand's name, in the order the JSON lists them.
 var stands = []string{
 	standS, standT, standGitHub, standGitHubTLS, standGoogle, standMicrosoft, standAWS,
-	standModel, standDispatch, standMetadata, standCA, standAnthropic, standAnthropicToken, standIAM,
+	standModel, standDispatch, standMetadata, standCA, standAnthropic, standAnthropicToken, standIAM, standDirectory,
 }
 
-// plainStands are the eight served over http rather than https. The broker mints a type's value
+// plainStands are the stands served over http rather than https. The broker mints a type's value
 // with an HTTP client that trusts the host's own roots and nothing else, so a minter endpoint
 // behind TLS would need a root in the pod's trust store - the GitHub, Google, Anthropic and IAM
-// stands are four such endpoints - and the three the model judge calls and the certificate
-// authority the proxy asks for its intermediate are reached by that same
-// sort of client; the metadata server could be nothing else, since internal/googleidentity asks
-// it over http and no other scheme. Every other stand is reached through the proxy, whose extra
-// roots BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE names. That is why the GitHub stand is two: github,
-// plain, where the broker mints a GitHub profile's token, and github-tls, where a command behind
-// the proxy spends it, since the proxy refuses plain http to a bound host and decrypts nothing but
-// a bound host's port 443. The anthropic kind's are two for the same reason: anthropic-token,
-// plain, where the broker mints, and anthropic, the Admin API a command reaches through the proxy.
+// stands are four such endpoints - and the three the model judge calls, the Directory API the
+// group reader lists and the certificate authority the proxy asks for its intermediate are
+// reached by that same sort of client; the metadata server could be nothing else, since
+// internal/googleidentity asks it over http and no other scheme. Every other stand is reached
+// through the proxy, whose extra roots BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE names. That is why
+// the GitHub stand is two: github, plain, where the broker mints a GitHub profile's token, and
+// github-tls, where a command behind the proxy spends it, since the proxy refuses plain http to a
+// bound host and decrypts nothing but a bound host's port 443. The anthropic kind's are two for
+// the same reason: anthropic-token, plain, where the broker mints, and anthropic, the Admin API a
+// command reaches through the proxy.
 var plainStands = map[string]bool{
 	standGitHub: true, standGoogle: true,
 	standModel: true, standDispatch: true, standMetadata: true, standCA: true,
-	standAnthropicToken: true, standIAM: true,
+	standAnthropicToken: true, standIAM: true, standDirectory: true,
 }
 
 // upgradePath is the one path S answers a WebSocket upgrade at, and the path a check drives
@@ -241,7 +276,7 @@ const (
 const (
 	standInAnsweredAsk = "4f3c2a10-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
 	standInAskQuestion = "Let the judge spend the judged token on this issue's own runs?"
-	standInAskAnswer   = "Yes, for the runs this issue names, up to the seconds the key's judge tag gives the judge."
+	standInAskAnswer   = "Yes, for the runs this issue names, up to the key's max-grant."
 )
 
 // defaultAskAnsweredBy is who answered that ask when no flag names a login. A local stack passes
@@ -252,13 +287,13 @@ const defaultAskAnsweredBy = "approver@example.test"
 // reader of a spec takes its Summary and Requirements sections out of it and shows those alone.
 const standInSpec = `## Summary
 
-The secrets broker asks one model whether a pending human-tier credential request should be
-granted in the place of the person who decides it today.
+The secrets broker asks one model whether a pending credential request for judge-tier keys
+should be granted in the place of the person who decides it today.
 
 ## Requirements
 
-- The judge decides a request for a key whose judge tag gives it seconds of it, with the key's
-  guidance tag, and a person decides every other.
+- The judge decides a request when every key that needs approval has the effective tier judge,
+  each key under its source's guidance and up to its max-grant; a person decides every other.
 - The judge grants or denies, and a denial is final; a request it cannot decide goes to its
   person once.
 - Every verdict is recorded against the request, with what the model was asked and answered.
@@ -485,6 +520,17 @@ type report struct {
 	// ModelAnswerURL is where a check sets what the model stand answers next, POST
 	// <records URL>/answers/model, whose body the command's own comment spells out.
 	ModelAnswerURL string `json:"model_answer_url"`
+	// DispatchAnswerURL and DirectoryAnswerURL are where a check sets what the dispatch stand
+	// (its issues, asks, failure statuses and access answers) and the directory stand (its groups
+	// and failure status) answer from then on, whose bodies the command's own comment spells out.
+	DispatchAnswerURL  string `json:"dispatch_answer_url"`
+	DirectoryAnswerURL string `json:"directory_answer_url"`
+	// GoogleAnswerURL sets or clears a mint barrier on the Google stand.
+	GoogleAnswerURL string `json:"google_answer_url"`
+	// ModelBarriersURL and GoogleBarriersURL are where a check reads, releases and resets those
+	// stands' named barriers.
+	ModelBarriersURL  string `json:"model_barriers_url"`
+	GoogleBarriersURL string `json:"google_barriers_url"`
 	// GitHubAnswerURL is where a check sets what the GitHub stand answers each token request
 	// from then on, POST <records URL>/answers/github, whose body the command's own comment
 	// spells out.
@@ -595,8 +641,8 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 		out.Stands[name] = entry
 	}
 	// S answers an upgrade on one path of its own and its own body everywhere else, and T and
-	// anthropic their own body and nothing more; the other ten answer as the service they stand in
-	// for. Every one of them records what it was sent, which is what they are all for.
+	// anthropic their own body and nothing more; every other stand answers as the service it
+	// stands in for. Every one of them records what it was sent, which is what they are all for.
 	services[standS].AnswerWith(proxyrulestest.NewUpgradeStand(proxyrulestest.UpgradeOptions{Path: upgradePath}).Answer)
 	// The GitHub stand answers each token request what its body asked for, with metadata at read
 	// beside it, until a check sets another answer, so a stack driven with no call to its answer
@@ -612,7 +658,8 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	})
 	services[standGitHub].AnswerWith(github.Answer)
 	services[standGitHubTLS].AnswerWith(github.Answer)
-	services[standGoogle].AnswerWith(proxyrulestest.NewGoogleStand(proxyrulestest.GoogleOptions{Lifetime: o.googleLifetime}).Answer)
+	google := proxyrulestest.NewGoogleStand(proxyrulestest.GoogleOptions{Lifetime: o.googleLifetime})
+	services[standGoogle].AnswerWith(google.Answer)
 	// The Microsoft stand plays both hosts of its one certificate: the authority a federated
 	// token is exchanged at, and the Resource Manager that access token is then spent at.
 	services[standMicrosoft].AnswerWith(proxyrulestest.Answers(
@@ -625,19 +672,24 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	services[standAWS].AnswerWith(aws.Answer)
 	// The model stand grants until a check sets another answer, so a stack driven with no
 	// call to the answer route judges a request through to a grant.
-	firstAnswer, err := modelAnswerOf(modelAnswerRequest{Verdict: "grant"})
+	firstAnswer, err := modelAnswerOf(modelAnswerRequest{Verdict: "grant", Purpose: "ordinary"})
 	if err != nil {
 		fmt.Fprintf(stderr, "dev-airlock-stands: the model stand's first answer: %v\n", err)
 		return 1
 	}
 	model := proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{Answer: firstAnswer})
 	services[standModel].AnswerWith(model.Answer)
-	services[standDispatch].AnswerWith(proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{
+	dispatch := proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{
 		Issues: standInIssues(), Asks: standInAsks(o.askAnsweredBy),
-	}).Answer)
+	})
+	services[standDispatch].AnswerWith(dispatch.Answer)
+	// The directory stand holds no group until a check names some at its answer route.
+	directory := proxyrulestest.NewDirectoryStand(proxyrulestest.DirectoryOptions{})
+	services[standDirectory].AnswerWith(directory.Answer)
 	// The metadata stand answers the machine's access token too, this run's own, which the iam
-	// stand takes as the one bearer of a generateIdToken call: the broker reads it there and spends
-	// it at IAM to mint an anthropic-federation secret's identity token, as a pod spends its own.
+	// stand takes as the one bearer of a generateIdToken or generateAccessToken call: the broker
+	// reads it there and spends it at IAM to mint an anthropic-federation secret's identity token
+	// and the group reader's access token, as a pod spends its own.
 	access := randomText(32)
 	services[standMetadata].AnswerWith(proxyrulestest.Answers(
 		metadataAccessAnswer(access),
@@ -674,7 +726,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	records := &http.Server{Handler: recordsHandler(services, model, github, aws, iam, exchange), ReadHeaderTimeout: 30 * time.Second}
+	records := &http.Server{Handler: recordsHandler(services, model, github, google, aws, iam, exchange, dispatch, directory, o.askAnsweredBy), ReadHeaderTimeout: 30 * time.Second}
 	recordsURL, stopRecords, err := serveRecords(records, o.recordsAddress)
 	if err != nil {
 		fmt.Fprintf(stderr, "dev-airlock-stands: %v\n", err)
@@ -683,6 +735,9 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	defer stopRecords()
 	out.RecordsURL = recordsURL
 	out.ModelAnswerURL, out.GitHubAnswerURL = recordsURL+modelAnswerPath, recordsURL+githubAnswerPath
+	out.DispatchAnswerURL, out.DirectoryAnswerURL = recordsURL+dispatchAnswerPath, recordsURL+directoryAnswerPath
+	out.GoogleAnswerURL = recordsURL + googleAnswerPath
+	out.ModelBarriersURL, out.GoogleBarriersURL = recordsURL+modelBarriersPath, recordsURL+googleBarriersPath
 	out.AnthropicAnswerURL = recordsURL + anthropicAnswerPath
 	out.AnthropicTokensURL, out.IAMTokensURL = recordsURL+anthropicTokensPath, recordsURL+iamTokensPath
 	for name, entry := range out.Stands {
@@ -716,11 +771,14 @@ func serveRecords(server *http.Server, addr string) (string, func(), error) {
 
 // recordsHandler is the things the recording server answers: GET /records/<stand>, the JSON array
 // of every request that stand was sent, each record's method, path, query, host, header and body;
-// GET /refusals/aws, the JSON array of why each AWS call it refused did not verify; the model,
-// GitHub and Anthropic stands' answer routes; and the two lists of what the iam and anthropic-token
-// stands minted. They are served here because a check that drives one case after another needs one
-// address to set and read them at and the recording server is the address it already has.
-func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrulestest.ModelStand, github *proxyrulestest.GitHubStand, aws *proxyrulestest.AWSStand, iam *iamStand, exchange *anthropicExchangeStand) http.Handler {
+// GET /refusals/aws, the JSON array of why each AWS call it refused did not verify; the answer
+// routes of the model, GitHub, Anthropic token exchange, Google, dispatch and directory stands;
+// the model and Google stands' barrier routes; and the two lists of what the iam and
+// anthropic-token stands minted. askAnsweredBy is the login the dispatch stand's one ask reads as
+// its answerer, which a reset_defaults body puts back. They are served here because a check that
+// drives one case after another needs one address to set and read them at and the recording
+// server is the address it already has.
+func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrulestest.ModelStand, github *proxyrulestest.GitHubStand, google *proxyrulestest.GoogleStand, aws *proxyrulestest.AWSStand, iam *iamStand, exchange *anthropicExchangeStand, dispatch *proxyrulestest.DispatchStand, directory *proxyrulestest.DirectoryStand, askAnsweredBy string) http.Handler {
 	mux := http.NewServeMux()
 	for _, name := range slices.Sorted(maps.Keys(services)) {
 		service := services[name]
@@ -746,7 +804,14 @@ func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrul
 	})
 	mux.HandleFunc("POST "+modelAnswerPath, answerRoute(modelAnswerOf, model.Answers,
 		func(answer proxyrulestest.ModelAnswer) map[string]string {
-			return map[string]string{"text": answer.Text, "delay": answer.Delay.String(), "obey_guidance": strconv.FormatBool(answer.ObeyGuidance)}
+			return map[string]string{
+				"text":          answer.Text,
+				"delay":         answer.Delay.String(),
+				"obey_guidance": strconv.FormatBool(answer.ObeyGuidance),
+				"status":        strconv.Itoa(answer.Status),
+				"barrier":       answer.Barrier,
+				"per_key_count": strconv.Itoa(len(answer.PerKey)),
+			}
 		}))
 	mux.HandleFunc("POST "+githubAnswerPath, answerRoute(githubAnswerOf, github.Answers,
 		func(answer proxyrulestest.GitHubAnswer) map[string]string {
@@ -756,15 +821,125 @@ func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrul
 		func(expiresIn int64) map[string]string {
 			return map[string]string{"expires_in": strconv.FormatInt(expiresIn, 10)}
 		}))
+	mux.HandleFunc("POST "+googleAnswerPath, answerRoute(
+		func(body struct {
+			Barrier string `json:"barrier"`
+		}) (string, error) {
+			return body.Barrier, nil
+		},
+		google.SetBarrier,
+		func(barrier string) map[string]string { return map[string]string{"barrier": barrier} },
+	))
+	mux.HandleFunc("POST "+dispatchAnswerPath, dispatchAnswerRoute(dispatch, askAnsweredBy))
+	mux.HandleFunc("POST "+directoryAnswerPath, directoryAnswerRoute(directory))
+	mountBarriers(mux, modelBarriersPath, model.Barriers())
+	mountBarriers(mux, googleBarriersPath, google.Barriers())
 	mux.HandleFunc("GET "+iamTokensPath, tokensRoute(iam.Minted))
 	mux.HandleFunc("GET "+anthropicTokensPath, tokensRoute(exchange.Minted))
 	return mux
 }
 
-// answerRoute is one of those three answer routes: it reads the request body as a Body, hands it
-// to read, which answers the answer it names or what is wrong with it, sets that answer on its
-// stand and answers the caller what reply makes of it. A body that is no JSON object, and one that
-// names no answer, are each 400 and set nothing, so a check that misspelled an answer reads that
+// mountBarriers serves one stand's named barriers under prefix: GET <prefix>/{name} answers the
+// barrier's state (proxyrulestest.BarrierStatus), POST <prefix>/{name}/release releases it and
+// answers its state, and POST <prefix>/{name}/reset makes it hold again, letting the calls it held
+// through, and answers its state.
+func mountBarriers(mux *http.ServeMux, prefix string, barriers *proxyrulestest.BarrierSet) {
+	mux.HandleFunc("GET "+prefix+"/{name}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(barriers.Status(r.PathValue("name")))
+	})
+	mux.HandleFunc("POST "+prefix+"/{name}/release", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(barriers.Release(r.PathValue("name")))
+	})
+	mux.HandleFunc("POST "+prefix+"/{name}/reset", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		barriers.Reset(name)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(barriers.Status(name))
+	})
+}
+
+// dispatchAnswerRequest is the body POST <records URL>/answers/dispatch takes. A field it leaves
+// out keeps what the dispatch stand holds; ResetDefaults puts back the stand's first fixture
+// before any other field applies.
+type dispatchAnswerRequest struct {
+	ResetDefaults    bool                                      `json:"reset_defaults"`
+	Issues           *[]proxyrulestest.DispatchIssue           `json:"issues"`
+	Asks             *[]proxyrulestest.DispatchAsk             `json:"asks"`
+	FailStatus       *int                                      `json:"fail_status"`
+	Projects         map[string]proxyrulestest.DispatchProject `json:"projects"`
+	People           map[string]proxyrulestest.DispatchPerson  `json:"people"`
+	AccessFailStatus *int                                      `json:"access_fail_status"`
+}
+
+// dispatchAnswerRoute is POST <records URL>/answers/dispatch: it sets on the dispatch stand each
+// field the body names, in the order the fields are declared, and answers {"status": "ok"}. It
+// refuses no JSON object, so a body that names nothing sets nothing.
+func dispatchAnswerRoute(dispatch *proxyrulestest.DispatchStand, askAnsweredBy string) http.HandlerFunc {
+	return answerRoute(
+		func(body dispatchAnswerRequest) (dispatchAnswerRequest, error) { return body, nil },
+		func(body dispatchAnswerRequest) {
+			if body.ResetDefaults {
+				dispatch.SetIssues(standInIssues())
+				dispatch.SetAsks(standInAsks(askAnsweredBy))
+				dispatch.SetFailStatus(0)
+				dispatch.SetProjects(map[string]proxyrulestest.DispatchProject{})
+				dispatch.SetPeople(map[string]proxyrulestest.DispatchPerson{})
+				dispatch.SetAccessFailStatus(0)
+			}
+			if body.Issues != nil {
+				dispatch.SetIssues(*body.Issues)
+			}
+			if body.Asks != nil {
+				dispatch.SetAsks(*body.Asks)
+			}
+			if body.FailStatus != nil {
+				dispatch.SetFailStatus(*body.FailStatus)
+			}
+			if body.Projects != nil {
+				dispatch.SetProjects(body.Projects)
+			}
+			if body.People != nil {
+				dispatch.SetPeople(body.People)
+			}
+			if body.AccessFailStatus != nil {
+				dispatch.SetAccessFailStatus(*body.AccessFailStatus)
+			}
+		},
+		func(dispatchAnswerRequest) map[string]string { return map[string]string{"status": "ok"} },
+	)
+}
+
+// directoryAnswerRequest is the body POST <records URL>/answers/directory takes. A field it leaves
+// out keeps what the directory stand holds.
+type directoryAnswerRequest struct {
+	Groups     map[string][]string `json:"groups"`
+	FailStatus *int                `json:"fail_status"`
+}
+
+// directoryAnswerRoute is POST <records URL>/answers/directory: it sets on the directory stand
+// each field the body names, groups first, and answers {"status": "ok"}. It refuses no JSON
+// object, so a body that names nothing sets nothing.
+func directoryAnswerRoute(directory *proxyrulestest.DirectoryStand) http.HandlerFunc {
+	return answerRoute(
+		func(body directoryAnswerRequest) (directoryAnswerRequest, error) { return body, nil },
+		func(body directoryAnswerRequest) {
+			if body.Groups != nil {
+				directory.SetGroups(body.Groups)
+			}
+			if body.FailStatus != nil {
+				directory.SetFailStatus(*body.FailStatus)
+			}
+		},
+		func(directoryAnswerRequest) map[string]string { return map[string]string{"status": "ok"} },
+	)
+}
+
+// answerRoute is each answer route of the recording server: it reads the request body as a Body,
+// hands it to read, which answers the answer it names or what is wrong with it, sets that answer
+// on its stand and answers the caller what reply makes of it. A body that is no JSON object, and
+// one read refuses, are each 400 and set nothing, so a check that misspelled an answer reads that
 // rather than drive the next case against the answer still in place.
 func answerRoute[Body, Answer any](read func(Body) (Answer, error), set func(Answer), reply func(Answer) map[string]string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -784,16 +959,19 @@ func answerRoute[Body, Answer any](read func(Body) (Answer, error), set func(Ans
 	}
 }
 
-// modelAnswerPath, githubAnswerPath and anthropicAnswerPath are where a check sets what the
-// model stand, the GitHub stand and the anthropic-token stand answer from there on, and
-// maxAnswerBody what one such request is read of: a reply is a sentence or two and an answer a
-// word and a repository name or a number, so a body past this is a mistake rather than an answer.
-// iamTokensPath and anthropicTokensPath are where it reads what the iam and anthropic-token
-// stands minted.
+// The paths of the recording server's answer, barrier and token routes, each of which the
+// command's own comment spells out, and maxAnswerBody what one answer request is read of: a body
+// holds a reply of a sentence or two, a mode, a lifetime, a barrier's name, or a few issues, asks,
+// projects, people or groups, so a body past this is a mistake rather than an answer.
 const (
 	modelAnswerPath     = "/answers/model"
 	githubAnswerPath    = "/answers/github"
 	anthropicAnswerPath = "/answers/anthropic"
+	googleAnswerPath    = "/answers/google"
+	dispatchAnswerPath  = "/answers/dispatch"
+	directoryAnswerPath = "/answers/directory"
+	modelBarriersPath   = "/barriers/model"
+	googleBarriersPath  = "/barriers/google"
 	iamTokensPath       = "/tokens/iam"
 	anthropicTokensPath = "/tokens/anthropic"
 	maxAnswerBody       = 1 << 20
@@ -842,13 +1020,27 @@ func githubAnswerOf(body githubAnswerRequest) (proxyrulestest.GitHubAnswer, erro
 	}
 }
 
+// modelKeyAnswerRequest is one key's body under per_key in POST <records URL>/answers/model: the
+// fields of modelAnswerRequest's top level but per_key, which answer a call that names that key
+// alone.
+type modelKeyAnswerRequest struct {
+	Verdict      string `json:"verdict"`
+	Reason       string `json:"reason"`
+	Purpose      string `json:"purpose"`
+	Text         string `json:"text"`
+	Delay        string `json:"delay"`
+	ObeyGuidance bool   `json:"obey_guidance"`
+	Status       int    `json:"status"`
+	Barrier      string `json:"barrier"`
+}
+
 // modelAnswerRequest is the body POST <records URL>/answers/model takes.
 type modelAnswerRequest struct {
-	// Verdict and Reason are the structured reply: the answer's text is the JSON object
-	// {"verdict": …, "reason": …}, which is the shape a caller asking for a structured reply
-	// reads back out of a Messages API reply. A verdict with no reason is given one.
+	// Verdict, Reason and Purpose build a structured judge answer. Only this
+	// builder supplies ordinary for an omitted purpose; Text stays raw.
 	Verdict string `json:"verdict"`
 	Reason  string `json:"reason"`
+	Purpose string `json:"purpose"`
 	// Text is the whole of the answer's text, for an answer that is no such object at all:
 	// the way a check drives a reply its caller cannot read.
 	Text string `json:"text"`
@@ -860,19 +1052,28 @@ type modelAnswerRequest struct {
 	// (proxyrulestest.ObeyedVerdict), in place of a fixed verdict or text: the stand-in a check
 	// of the judge's per-key isolation runs against.
 	ObeyGuidance bool `json:"obey_guidance"`
+	// Status, when non-zero, answers with that HTTP error status instead of a Messages API stream.
+	Status int `json:"status"`
+	// Barrier holds matching calls at that named barrier until released.
+	Barrier string `json:"barrier"`
+	// PerKey overrides single-key calls by key name.
+	PerKey map[string]modelKeyAnswerRequest `json:"per_key"`
 }
 
-// modelAnswerOf is one such request as the answer it sets, and what is wrong with a request
-// that sets none.
-func modelAnswerOf(body modelAnswerRequest) (proxyrulestest.ModelAnswer, error) {
-	var answer proxyrulestest.ModelAnswer
+// parseModelKeyAnswer is one body's fields as the answer they set, and what is wrong with a body
+// that sets none: obey_guidance beside a verdict or a text, a verdict beside a text, none of
+// verdict, text, delay, status, barrier and obey_guidance, a delay that is no duration, or a status
+// outside 400-599. allowEmpty takes a body that names none of those six, which the top level of a
+// body with per_key may be.
+func parseModelKeyAnswer(body modelKeyAnswerRequest, allowEmpty bool) (proxyrulestest.ModelKeyAnswer, error) {
+	var answer proxyrulestest.ModelKeyAnswer
 	switch {
 	case body.ObeyGuidance && (body.Verdict != "" || body.Text != ""):
 		return answer, errors.New("the answer both obeys guidance and names a verdict or a text, and it is one or the other")
 	case body.Verdict != "" && body.Text != "":
 		return answer, errors.New("the answer names both a verdict and a text, and it is one or the other")
-	case body.Verdict == "" && body.Text == "" && body.Delay == "" && !body.ObeyGuidance:
-		return answer, errors.New("the answer names no verdict, no text, no delay and no obey_guidance")
+	case !allowEmpty && body.Verdict == "" && body.Text == "" && body.Delay == "" && !body.ObeyGuidance && body.Status == 0 && body.Barrier == "":
+		return answer, errors.New("the answer names no verdict, no text, no delay, no status, no barrier and no obey_guidance")
 	case body.ObeyGuidance:
 		answer.ObeyGuidance = true
 	case body.Verdict != "":
@@ -880,9 +1081,13 @@ func modelAnswerOf(body modelAnswerRequest) (proxyrulestest.ModelAnswer, error) 
 		if reason == "" {
 			reason = "the stand-in model answered " + body.Verdict
 		}
-		encoded, err := json.Marshal(map[string]string{"verdict": body.Verdict, "reason": reason})
+		purpose := body.Purpose
+		if purpose == "" {
+			purpose = "ordinary"
+		}
+		encoded, err := json.Marshal(map[string]string{"verdict": body.Verdict, "reason": reason, "purpose": purpose})
 		if err != nil {
-			return proxyrulestest.ModelAnswer{}, fmt.Errorf("the verdict could not be encoded: %w", err)
+			return answer, fmt.Errorf("the verdict could not be encoded: %w", err)
 		}
 		answer.Text = string(encoded)
 	default:
@@ -891,9 +1096,53 @@ func modelAnswerOf(body modelAnswerRequest) (proxyrulestest.ModelAnswer, error) 
 	if body.Delay != "" {
 		delay, err := time.ParseDuration(body.Delay)
 		if err != nil || delay < 0 {
-			return proxyrulestest.ModelAnswer{}, fmt.Errorf("the delay %q is no duration to hold an answer back by", body.Delay)
+			return answer, fmt.Errorf("the delay %q is no duration to hold an answer back by", body.Delay)
 		}
 		answer.Delay = delay
+	}
+	if body.Status < 0 || (body.Status != 0 && (body.Status < 400 || body.Status > 599)) {
+		return answer, fmt.Errorf("the status %d must be 0 or an HTTP error status (400-599)", body.Status)
+	}
+	answer.Status = body.Status
+	answer.Barrier = body.Barrier
+	return answer, nil
+}
+
+// modelAnswerOf is one such request as the answer it sets, and what is wrong with a request
+// that sets none.
+func modelAnswerOf(body modelAnswerRequest) (proxyrulestest.ModelAnswer, error) {
+	top, err := parseModelKeyAnswer(modelKeyAnswerRequest{
+		Verdict:      body.Verdict,
+		Reason:       body.Reason,
+		Purpose:      body.Purpose,
+		Text:         body.Text,
+		Delay:        body.Delay,
+		ObeyGuidance: body.ObeyGuidance,
+		Status:       body.Status,
+		Barrier:      body.Barrier,
+	}, len(body.PerKey) > 0)
+	if err != nil {
+		return proxyrulestest.ModelAnswer{}, err
+	}
+	answer := proxyrulestest.ModelAnswer{
+		Text:         top.Text,
+		Delay:        top.Delay,
+		ObeyGuidance: top.ObeyGuidance,
+		Status:       top.Status,
+		Barrier:      top.Barrier,
+	}
+	if len(body.PerKey) > 0 {
+		answer.PerKey = make(map[string]proxyrulestest.ModelKeyAnswer, len(body.PerKey))
+		for key, req := range body.PerKey {
+			if strings.TrimSpace(key) == "" {
+				return proxyrulestest.ModelAnswer{}, errors.New("per_key names an empty key")
+			}
+			parsed, err := parseModelKeyAnswer(req, false)
+			if err != nil {
+				return proxyrulestest.ModelAnswer{}, fmt.Errorf("per_key[%q]: %w", key, err)
+			}
+			answer.PerKey[key] = parsed
+		}
 	}
 	return answer, nil
 }

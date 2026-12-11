@@ -1,10 +1,12 @@
 // reuse_lookup_test.go holds the two checks for reuseLiveGrant's candidate lookup
-// (reuseLookupQuery): that it answers the same rows in the same order as the pre-index statement
-// mainReuseLookupQuery freezes, under the lifetime test that covers the asked lifetime, on every
-// state a broker writer produces, with the one named difference when a grant's own enrollment_id
-// is edited away from its request's, and that its generic, custom and planner-default plans read
-// only the caller's live grants through grants_enrollment_live_expiry, their requests and those
-// requests' names.
+// (reuseLookupQuery): that the grants it marks as covering the asked lifetime, the ones a reuse
+// may hand back, are the rows in the order the pre-index statement mainReuseLookupQuery freezes,
+// under the lifetime test that covers the asked lifetime, on every state a broker writer produces,
+// with the one named difference when a grant's own enrollment_id is edited away from its
+// request's; that every row it answers, the candidates Create re-checks whatever their lifetime,
+// is every live grant of the enrollment in that order (mainReuseCandidatesQuery); and that its generic,
+// custom and planner-default plans read only the caller's live grants through
+// grants_enrollment_live_expiry, their requests and those requests' names.
 package requests
 
 import (
@@ -39,6 +41,17 @@ const mainReuseLookupQuery = `select r.id, g.id::text, array_agg(s.name) from re
 		where r.enrollment_id=$1 and (
 			r.lifetime_seconds is not distinct from $2 or (not $3 and (g.expires_at is null or ($2::int is not null and g.expires_at >= now() + make_interval(secs => $2))))
 		) and r.state='granted' and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
+		group by r.id, g.id order by g.created_at desc`
+
+// mainReuseCandidatesQuery is mainReuseLookupQuery with its lifetime test taken out: every live grant
+// of the enrollment, newest first, whatever lifetime is asked, which is the set of candidates
+// reuseLookupQuery answers for Create to re-check. $2 and $3 are read and decide nothing, so the
+// statement takes the same three parameters.
+const mainReuseCandidatesQuery = `select r.id, g.id::text, array_agg(s.name) from requests r
+		join request_secrets s on s.request_id=r.id
+		join grants g on g.request_id=r.id
+		where r.enrollment_id=$1 and ($2::int is null or true) and ($3::boolean is null or true)
+			and r.state='granted' and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
 		group by r.id, g.id order by g.created_at desc`
 
 // coveringLifetimes is the term of the lifetime test of both statements that lets a grant cover
@@ -99,11 +112,25 @@ func captureReuseLookupQuery(t *testing.T, st *store.Store, emptyEnrollmentID st
 }
 
 // reuseCandidateRow is one row a reuse lookup answers, with its secret names sorted because
-// array_agg without ORDER BY fixes no element order and matchingRequests sorts before comparing.
+// array_agg without ORDER BY fixes no element order and matchingRequests sorts before comparing,
+// and whether its grant covers the asked lifetime: reuseLookupQuery's covers_lifetime column, and
+// true for a statement without it, which answers only the grants that cover it.
 type reuseCandidateRow struct {
 	requestID string
 	grantID   string
 	names     []string
+	covers    bool
+}
+
+// coveringRows are the rows of rows whose grant covers the asked lifetime, in their order.
+func coveringRows(rows []reuseCandidateRow) []reuseCandidateRow {
+	var covering []reuseCandidateRow
+	for _, row := range rows {
+		if row.covers {
+			covering = append(covering, row)
+		}
+	}
+	return covering
 }
 
 func (r reuseCandidateRow) equal(other reuseCandidateRow) bool {
@@ -137,9 +164,10 @@ func (a askedLifetime) String() string {
 	return fmt.Sprintf("%d by default", *a.seconds)
 }
 
-// runReuseLookup answers query's rows for one ask: each row's request, grant and sorted names. A
-// column past those three, reuseLookupQuery's names' target and GitHub-field columns, which
-// mainReuseLookupQuery does not read, is scanned and not compared.
+// runReuseLookup answers query's rows for one ask: each row's request, grant, sorted names and
+// covers_lifetime, where the statement has that column. Another column past those three,
+// reuseLookupQuery's names' target and GitHub-field columns, which mainReuseLookupQuery does not
+// read, is scanned and not compared.
 func runReuseLookup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query, enrollmentID string, ask askedLifetime) []reuseCandidateRow {
 	t.Helper()
 	rows, err := pool.Query(ctx, query, enrollmentID, ask.seconds, ask.named)
@@ -149,9 +177,13 @@ func runReuseLookup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query
 	defer rows.Close()
 	var out []reuseCandidateRow
 	for rows.Next() {
-		var row reuseCandidateRow
+		row := reuseCandidateRow{covers: true}
 		dest := []any{&row.requestID, &row.grantID, &row.names}
-		for range len(rows.FieldDescriptions()) - len(dest) {
+		for _, column := range rows.FieldDescriptions()[len(dest):] {
+			if column.Name == "covers_lifetime" {
+				dest = append(dest, &row.covers)
+				continue
+			}
 			dest = append(dest, new(any))
 		}
 		if err := rows.Scan(dest...); err != nil {
@@ -173,13 +205,15 @@ type namedEnrollment struct {
 }
 
 // reuseLookupDifferences runs oracle and candidate for every (enrollment, ask) pair and returns
-// one line for each pair whose answers differ in length, row content or row order. It also
-// returns the total rows oracle answered so a caller can hold the fixture to being non-empty.
+// one line for each pair whose answers differ in length, row content or row order, comparing only
+// candidate's covering rows (coveringRows) where coveringOnly is set. It also returns the total
+// rows oracle answered so a caller can hold the fixture to being non-empty.
 func reuseLookupDifferences(
 	t *testing.T,
 	ctx context.Context,
 	pool *pgxpool.Pool,
 	oracle, candidate string,
+	coveringOnly bool,
 	enrollments []namedEnrollment,
 	asks []askedLifetime,
 ) (diffs []string, oracleRows int) {
@@ -188,6 +222,9 @@ func reuseLookupDifferences(
 		for _, ask := range asks {
 			want := runReuseLookup(t, ctx, pool, oracle, enr.id, ask)
 			got := runReuseLookup(t, ctx, pool, candidate, enr.id, ask)
+			if coveringOnly {
+				got = coveringRows(got)
+			}
 			oracleRows += len(want)
 			if len(want) != len(got) {
 				diffs = append(diffs, fmt.Sprintf("%s lifetime=%s: got %d rows, want %d (first got=%v, first want=%v)",
@@ -300,12 +337,15 @@ func replaceOnce(t *testing.T, label, sql, old, replacement string) string {
 // fixture covering every request state, lifetime (session-long grants with null expiry among
 // them), grant state, secret name set (including requests with no request_secrets row), another
 // enrollment and a moved session, and asked lifetimes each grant equals, covers or does not cover,
-// each asked by default and named, reuseLiveGrant's statement answers the same rows in the same
-// order as the frozen mainReuseLookupQuery under reuseLookupQuery's lifetime test. Its second
-// subtest pins the one named difference (a grant whose enrollment_id was updated away from its
-// request's), and its third holds the comparison itself to failing when a statement drops, adds or
-// reorders candidates: the covering grants the equality alone drops, and those covering applied
-// to a named lifetime adds, among them.
+// each asked by default and named, the rows reuseLiveGrant's statement marks as covering the asked
+// lifetime, the only ones a reuse may hand back, are the rows in the order of the frozen
+// mainReuseLookupQuery under reuseLookupQuery's lifetime test, and all its rows, which Create
+// re-checks whatever their lifetime, are mainReuseCandidatesQuery's. Its second subtest pins the one
+// named difference (a grant whose enrollment_id was updated away from its request's), and its
+// third holds each comparison itself to failing when a statement drops, adds or reorders
+// candidates: the covering grants the equality alone drops, those covering applied to a named
+// lifetime adds, and the grants a lifetime filter of the rows would keep from the re-check, among
+// them.
 func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -373,12 +413,19 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	asks := []askedLifetime{{}, defaultAsk(900), namedAsk(900), defaultAsk(43200), namedAsk(43200), defaultAsk(600), namedAsk(600)}
 
 	t.Run("matches_main_on_every_enrollment_and_lifetime", func(t *testing.T) {
-		diffs, oracleRows := reuseLookupDifferences(t, ctx, m.Store.Pool, mainReuseLookupQuery, statement, enrollments, asks)
+		diffs, oracleRows := reuseLookupDifferences(t, ctx, m.Store.Pool, mainReuseLookupQuery, statement, true, enrollments, asks)
 		if oracleRows == 0 {
 			t.Fatalf("oracle answered 0 rows across every enrollment and lifetime; the fixture must exercise live candidates")
 		}
 		if len(diffs) > 0 {
-			t.Fatalf("reuseLiveGrant lookup disagrees with main's statement:\n  %s", strings.Join(diffs, "\n  "))
+			t.Fatalf("the grants reuseLiveGrant's lookup marks as covering the asked lifetime disagree with main's statement:\n  %s", strings.Join(diffs, "\n  "))
+		}
+		diffs, liveRows := reuseLookupDifferences(t, ctx, m.Store.Pool, mainReuseCandidatesQuery, statement, false, enrollments, asks)
+		if liveRows <= oracleRows {
+			t.Fatalf("every live grant answered %d rows and the covering ones %d; the fixture must hold live grants that do not cover an ask", liveRows, oracleRows)
+		}
+		if len(diffs) > 0 {
+			t.Fatalf("reuseLiveGrant's lookup does not answer every live grant for Create to re-check:\n  %s", strings.Join(diffs, "\n  "))
 		}
 		// Spot-check that the moved session carries its live grants onto movedTo and leaves none on movedFrom.
 		if got := runReuseLookup(t, ctx, m.Store.Pool, statement, movedFrom, namedAsk(900)); len(got) != 0 {
@@ -422,17 +469,22 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	t.Run("oracle_control_fails_on_added_dropped_and_reordered_candidates", func(t *testing.T) {
 		controls := []struct {
 			name, old, replacement string
+			// oracle is the statement the variant is compared with, over the variant's covering
+			// rows alone where coveringOnly is set.
+			oracle       string
+			coveringOnly bool
 		}{
-			{"without_expiry_predicate_adds_expired_grants", " and " + grantUnexpiredIndexed("g"), ""},
-			{"without_null_expiry_coalesce_drops_session_grants", grantUnexpiredIndexed("g"), "g.expires_at > now()"},
-			{"ascending_order_reorders_candidates", "order by g.created_at desc", "order by g.created_at asc"},
-			{"without_names_not_null_adds_secretless_request", " and n.names is not null", ""},
-			{"equality_alone_drops_covering_grants", coveringLifetimes, "false"},
-			{"covering_a_named_lifetime_adds_grants", coveringOnlyUnnamed, "$3::boolean is not null and "},
+			{"without_expiry_predicate_adds_expired_grants", " and " + grantUnexpiredIndexed("g"), "", mainReuseLookupQuery, true},
+			{"without_null_expiry_coalesce_drops_session_grants", grantUnexpiredIndexed("g"), "g.expires_at > now()", mainReuseLookupQuery, true},
+			{"ascending_order_reorders_candidates", "order by g.created_at desc", "order by g.created_at asc", mainReuseLookupQuery, true},
+			{"without_names_not_null_adds_secretless_request", " and n.names is not null", "", mainReuseLookupQuery, true},
+			{"equality_alone_drops_covering_grants", coveringLifetimes, "false", mainReuseLookupQuery, true},
+			{"covering_a_named_lifetime_adds_grants", coveringOnlyUnnamed, "$3::boolean is not null and ", mainReuseLookupQuery, true},
+			{"a_lifetime_filter_keeps_grants_from_the_recheck", " and n.names is not null", " and n.names is not null and r.covers_lifetime", mainReuseCandidatesQuery, false},
 		}
 		for _, c := range controls {
 			variant := replaceOnce(t, c.name, statement, c.old, c.replacement)
-			diffs, _ := reuseLookupDifferences(t, ctx, m.Store.Pool, mainReuseLookupQuery, variant, enrollments, asks)
+			diffs, _ := reuseLookupDifferences(t, ctx, m.Store.Pool, c.oracle, variant, c.coveringOnly, enrollments, asks)
 			if len(diffs) == 0 {
 				t.Errorf("control %s passed the oracle comparison with 0 differences; the oracle must catch it", c.name)
 			}

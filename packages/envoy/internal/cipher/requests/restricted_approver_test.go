@@ -153,21 +153,38 @@ func groupApproverRows(t *testing.T) approverRows {
 	return rows
 }
 
-// ownerApproverRows is the owner arm: DEEL_API_KEY handed to owner, human tier, asked for by
-// fixtureOperator's sessions, and a grant of it the model judge approved in owner's stead, which
-// records owner as its approver as one owner approved would. The judge's hold of each request a
-// person is to decide has ended (endHold), so it is on the person's list.
+// heldLegacyRequest is a request for name that an earlier release's model judge held and whose
+// hold has ended, as that release wrote it: the signed v1 record with its real approver and the
+// whole-record judge hold (pendingJudgeable, the explicit legacy-writer fixture), the hold then
+// moved into the past (endHold), so it waits on its person's list. These rows test the
+// whole-record approver routes, which no per-key request reaches: a per-key record's approver is
+// record.AggregateApprover and each key names its own.
+func heldLegacyRequest(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey, reason, name string) Request {
+	t.Helper()
+	req := pendingJudgeable(t, m, enr, key, reason, 900, name)
+	endHold(t, m, req.ID)
+	return req
+}
+
+// ownerApproverRows is the owner arm: DEEL_API_KEY handed to owner at judge tier, asked for by
+// fixtureOperator's sessions as whole-record requests (pendingJudgeable writes each with no judge
+// running), and a grant of it the model judge approved in owner's stead, which records owner as
+// its approver as one owner approved would. Every row is one an earlier release wrote,
+// whole-record: the judge's hold of each request a person is to decide has ended
+// (heldLegacyRequest), so it is on the person's list.
 func ownerApproverRows(t *testing.T, owner string) approverRows {
 	t.Helper()
 	m, enr, key := newJudgeFixture(t)
 	retag(t, m, policytest.Judged(policytest.Secret("DEEL_API_KEY", owner, policy.TierHuman, "deel-v1"), 900, ""))
 	rows := approverRows{m: m, dispatch: projectaccesstest.NewServer(t, nil, approverKinds())}
-	pending := newSecretRequest(t, m, "box-pending")
-	rows.pending = *pending.RecordID
-	endHold(t, m, pending.ID)
-	expired := newSecretRequest(t, m, "box-expired")
+	ask := func(box string) Request {
+		t.Helper()
+		session, sessionKey := newEnrollment(t, m.Store, "session", box+"-"+t.Name(), new(fixtureOperator), nil)
+		return heldLegacyRequest(t, m, session, sessionKey, "need it on "+box, "DEEL_API_KEY")
+	}
+	rows.pending = *ask("box-pending").RecordID
+	expired := ask("box-expired")
 	rows.expired = *expired.RecordID
-	endHold(t, m, expired.ID)
 	pastDeadline(t, m, expired.ID)
 	rows.grant = judgedGrant(t, m, enr, key, 600, "DEEL_API_KEY")
 	requireRecordApprover(t, m, rows.pending, owner)
@@ -177,22 +194,18 @@ func ownerApproverRows(t *testing.T, owner string) approverRows {
 	return rows
 }
 
-// anyoneApproverRows is the anyone arm: requests for SHARED_KEY, shared and human tier, from
-// service pods, which name no person responsible for them, so they wait on everyone's list once
-// the judge's hold has ended (endHold); and a grant of it the model judge approved on another such
-// pod in anyone's stead.
+// anyoneApproverRows is the anyone arm: whole-record requests for SHARED_KEY, shared and judge
+// tier, from service pods, which name no person responsible for them, so they wait on everyone's
+// list once the judge's hold has ended (heldLegacyRequest); and a grant of it the model judge
+// approved on another such pod in anyone's stead. Every row is one an earlier release wrote,
+// whole-record.
 func anyoneApproverRows(t *testing.T) approverRows {
 	t.Helper()
 	m, _, _ := newJudgeFixture(t)
 	ask := func(runtimeID string) Request {
 		t.Helper()
 		pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, runtimeID+"-"+t.Name())
-		req, err := m.Create(t.Context(), pod, signRequest(t, m, key, "needs the shared key", "SHARED_KEY"), "")
-		if err != nil {
-			t.Fatalf("Create(SHARED_KEY) on %s: %v", runtimeID, err)
-		}
-		endHold(t, m, req.ID)
-		return req
+		return heldLegacyRequest(t, m, pod, key, "needs the shared key", "SHARED_KEY")
 	}
 	rows := approverRows{m: m, dispatch: projectaccesstest.NewServer(t, nil, approverKinds())}
 	rows.pending = pendingRecord(t, "SHARED_KEY asked for", ask("pod-pending"))
@@ -213,11 +226,13 @@ func anyoneApproverRows(t *testing.T) approverRows {
 	return rows
 }
 
-// dismissals counts the dismissal rows of record recordID.
+// dismissals counts the dismissals of record recordID: its credential_request_dismissals row, and
+// each key of a per-key request a dismissal took (Dismiss).
 func dismissals(t *testing.T, m *Machine, recordID string) int {
 	t.Helper()
 	var n int
-	if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from credential_request_dismissals where record_id=$1`, recordID).Scan(&n); err != nil {
+	if err := m.Store.Pool.QueryRow(t.Context(), `select (select count(*) from credential_request_dismissals where record_id=$1)
+		+ (select count(*) from request_secrets k join requests r on r.id=k.request_id where r.record_id=$1 and k.key_dismissed_at is not null)`, recordID).Scan(&n); err != nil {
 		t.Fatalf("count the dismissals of %s: %v", recordID, err)
 	}
 	return n

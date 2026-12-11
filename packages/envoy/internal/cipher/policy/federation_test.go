@@ -31,6 +31,11 @@ func TestTheFederationTypeTakesTheServiceAccountTypesPolicyFields(t *testing.T) 
 		{"its group owner once", federation(func(s *policy.TagSet) { s.Owner, s.Requesters = approversOwner, approversOwner }), ""},
 		{"its owner and a service", federation(func(s *policy.TagSet) { s.Requesters = "ada@example.com legion-daemon" }), ""},
 		{"agent tier", federation(func(s *policy.TagSet) { s.Tier = policy.TierAgent }), policy.ReasonTypeHumanTier},
+		{"judge", federation(func(s *policy.TagSet) {
+			s.Tier = policy.TierJudge
+			s.Guidance = "grant the work"
+			s.MaxGrant = 15 * time.Minute
+		}), policy.ReasonTypeHumanTier},
 		{"a grant over an hour", federation(func(s *policy.TagSet) { s.MaxGrant = 2 * time.Hour }), policy.ReasonMaxGrantRequired},
 		{"no max-grant", federation(func(s *policy.TagSet) { s.MaxGrant = 0 }), policy.ReasonMaxGrantRequired},
 		{"a requester not its owner", federation(func(s *policy.TagSet) { s.Requesters = "bob@example.com" }), policy.ReasonRequestersNotOwner},
@@ -39,9 +44,11 @@ func TestTheFederationTypeTakesTheServiceAccountTypesPolicyFields(t *testing.T) 
 		{"a group owner listing a person", federation(func(s *policy.TagSet) { s.Owner, s.Requesters = approversOwner, "ada@example.com" }), policy.ReasonRequestersNotOwner},
 		{"scopes", federation(func(s *policy.TagSet) { s.Scopes = "cloud-platform" }), policy.ReasonScopesType},
 	} {
-		if got := policy.TagRules(c.set); got != c.want {
-			t.Errorf("%s: TagRules = %q, want %q", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if got := policy.TagRules(c.set); got != c.want {
+				t.Errorf("%s: TagRules = %q, want %q", c.name, got, c.want)
+			}
+		})
 	}
 	if !policy.ValidType(policy.TypeAnthropicFederation) {
 		t.Fatalf("ValidType(%q) = false", policy.TypeAnthropicFederation)

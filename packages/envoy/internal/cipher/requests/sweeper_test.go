@@ -178,7 +178,7 @@ func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
 // TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain drives and fails under, held apart from
 // the table in sweeper.go, so a sweep dropped from that table fails the test rather than
 // shrinking it.
-const sweepsOfATick = 7
+const sweepsOfATick = 9
 
 // sweepLines renders the sweeps' own lines among records, each sweep's failure line and
 // SweepRecoveredMessage, as "LEVEL message sweep=<name>", leaving out a failure's error, whose
@@ -483,5 +483,42 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	}
 	if gone, pending, liveGrants := endedState(t, m, enr); !gone || pending != 0 || liveGrants != 0 {
 		t.Fatalf("enrollment ended=%v with %d pending requests and %d live grants; want ended with none", gone, pending, liveGrants)
+	}
+}
+
+func TestTheSweeperHandsOverOnlyDueUnresolvedJudgeKeys(t *testing.T) {
+	t.Parallel()
+	m, enr, key := newScopedFixture(t)
+	r := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey)
+	keyResult(t, m, keyClaim(t, m, r, "DEEL_API_KEY"), "grant")
+	claim := keyClaim(t, m, r, secondJudgeKey)
+	before := keyState(t, m, r)
+	other, otherKey := newEnrollment(t, m.Store, "session", "held-"+t.Name(), new(fixtureOperator), nil)
+	held := scopedPending(t, m, other, otherKey, "DEEL_API_KEY")
+	heldBefore := keyState(t, m, held)
+	endHold(t, m, r.ID)
+	dueBefore := keyState(t, m, r)
+	s := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m,
+		MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
+	s.Tick(t.Context())
+	s.Tick(t.Context())
+	after := keyState(t, m, r)
+	completed := after.Keys[keyIndex(after, "DEEL_API_KEY")]
+	unresolved := after.Keys[keyIndex(after, secondJudgeKey)]
+	if completed.RecordID != before.Keys[keyIndex(before, "DEEL_API_KEY")].RecordID || completed.Result != "granted" ||
+		unresolved.Controller != "person" || unresolved.HandoverReason != "hold-expired" || unresolved.AttemptID != claim.AttemptID {
+		t.Fatalf("deadline sweep lost partial decisions: %+v", after)
+	}
+	if !after.JudgeUntil.Equal(*dueBefore.JudgeUntil) || !after.ExpiresAt.Equal(before.ExpiresAt) ||
+		after.Parent.LifetimeSeconds != before.Parent.LifetimeSeconds {
+		t.Fatal("deadline sweep extended a hold, pending deadline or accepted lifetime")
+	}
+	heldAfter := keyState(t, m, held)
+	if heldAfter.Keys[0].Controller != "judge" || !heldAfter.JudgeUntil.Equal(*heldBefore.JudgeUntil) {
+		t.Fatal("deadline sweep handed over a live hold")
+	}
+	var moves int
+	if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from audit where request_id=$1 and kind='request.key-handed-over'`, r.ID).Scan(&moves); err != nil || moves != 1 {
+		t.Fatalf("deadline sweep moved a key more than once: %d,%v", moves, err)
 	}
 }

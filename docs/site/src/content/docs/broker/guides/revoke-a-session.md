@@ -31,12 +31,18 @@ It lists each live grant for which one of these is true:
 - Its recorded approver is you: a grant you approved, or one the model judge approved in your stead, on anyone's session.
 - Its recorded approver is a Google group that the broker's last read lists you in, however old that read is, whichever member approved it ([A group's secret](/legion/broker/concepts/#a-groups-secret)).
 - A session that acts for you now holds it, whether it was granted automatically or approved by someone.
+- A key decided on its own, in a per-key grant, records you or one of your groups as its approver.
 
 It lists no other grant.
-A grant the judge approved in anyone's stead, for a shared secret, records the sentinel `anyone` as its approver, which names no person, so it is on your list only when a session that acts for you holds it.
+A grant decided whole that the judge approved in anyone's stead, for a shared secret, records the sentinel `anyone` as its approver, which names no person, so it is on your list only when a session that acts for you holds it.
+A per-key grant records `broker:per-key` as its approver; each key keeps its own approver.
+A shared key whose approver is `anyone` is likewise listed only to the person whose session holds the grant.
 A grant that a pod or a VM got without asking, under a machine login that is a service's rather than a person's, has no approver, and its session acts for no person, so it is on no person's list.
 A pod whose account the broker's `BROKER_POD_OPERATORS` maps to a person is that person's session here: its grants are listed to that person, as their own sessions' are ([Concepts](/legion/broker/concepts/#a-persons-pod)).
-Each row names its enrollment, its secrets, how it was **Granted** (**Automatically**, or **Approved by** whoever decided it: an email, or `judge:<model id>` where the model judge decided it in an approver's stead), and when it was created and expires.
+Each row names its enrollment, its secrets, how it was **Granted**, and when it was created and expires.
+**Granted** reads **Automatically**, or **Approved by** whoever decided it for a grant decided whole.
+For a grant whose keys were decided one by one, such as one the model judge decided, it holds instead one entry for each of its keys the broker shows you, joined by `;`: `<NAME>: granted by <actor>`, the actor `judge:<model id>` or `human:<login>`, and `<NAME>: automatic` for a key the policy gave without asking.
+You see every key of it when you operate its session, and otherwise only its granted keys you may revoke that name you or one of your groups as their approver.
 
 Click **Revoke** to end one at once.
 The session's next read of it is refused `GRANT_NOT_LIVE`.
@@ -81,7 +87,8 @@ the session signs as. The check covers that process tree only. A process a sessi
 it, with `( cmd & )`, `setsid -f` or a tmux server the session started, passes it, and any
 process running as your user can stop the helper anyway.
 Through these commands such a process can list and revoke your own machine logins, never a service's machine login.
-It can list your grants: every grant whose approver is you or a group the broker lists you in, on any session, a service's pod among them, the ones the model judge approved in your or the group's stead included, and every grant of a session that acts for you.
+It can list your grants: every grant whose approver is you or a group the broker lists you in, on any session, a service's pod among them, the ones the model judge approved in your or the group's stead included; every per-key grant with a granted, unrevoked key whose approver is you or one of your groups; and every grant of a session that acts for you.
+A shared key, whose approver is `anyone`, lists its per-key grant only when a session that acts for you holds it.
 It can also revoke each grant you may revoke by its id, a grant the judge approved in anyone's stead included, which your list shows only when a session that acts for you holds it.
 `agent-secrets enroll --helper` is open to any process of your user, so such a process can also
 enroll a box and read your agent secrets.
@@ -104,7 +111,10 @@ as `group:<address>`, any member of which may end it. `DECIDED_BY` is who
 decided the request it rests on: that same person for a person's own approval, the member who
 approved it for a group's, and
 `judge:<model id>` where [the model judge](/legion/broker/concepts/#the-model-judge) approved it
-in that person's stead. Both are `-` for an automatic grant, which nobody decided. `EXPIRES` is
+in that person's stead. Both are `-` for an automatic grant, which nobody decided. For a grant
+whose keys were decided one by one, such as a grant the judge decided, both name each key:
+`APPROVER` as `<NAME>=<approver>` and `DECIDED_BY` as `<NAME>=<actor>(<result>,<controller>)`,
+joined by `;`. `EXPIRES` is
 `session-end` for a grant that lasts until its session ends, and a time for one its request gave a
 `--ttl`. `--json` prints the broker's answer, the same body the **Live grants** page reads, whose
 `expires_at` is null for a grant that lasts until its session ends.

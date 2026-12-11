@@ -268,14 +268,14 @@ func narrowedFixture(t *testing.T) (*behindScene, string, *GitHubAppNarrowing, f
 
 // behindRows are the paths that decide or release, each written as a replica behind the head
 // drives it: a person's approval and denial on the approval page (ApplyPageDecision), the model
-// judge's (ApplyJudgeDecision, DenyJudged), Create's automatic grant and its reuse of a live grant,
-// Values and AirlockValues of a secret grant, and the github_app-narrowed request, its reuse and
-// its release (CreateNarrowed, ValuesNarrowed). AirlockValues' branch of the minted kinds hands
-// over a capability of oauthstore's tokens and no policy grant, which is no part of the fence, and
-// no row drives it. Beside the model judge's approval and denial, two rows hold the judge to the
-// checks under the set its decision is fenced under: a refusal that a final check of the judge's
-// run made under the old requesters list (judge_check_denial), and an approval the judge read
-// before the other replica committed (judge_read_before_the_revision).
+// judge's per-key grant and refusal (ApplyJudgeKeyResult), Create's automatic grant and its reuse
+// of a live grant, Values and AirlockValues of a secret grant, and the github_app-narrowed
+// request, its reuse and its release (CreateNarrowed, ValuesNarrowed). AirlockValues' branch of
+// the minted kinds hands over a capability of oauthstore's tokens and no policy grant, which is no
+// part of the fence, and no row drives it. Beside the model judge's approval and denial, two rows
+// hold the judge to the checks under the set its decision is fenced under: a refusal that a final
+// check of the judge's run made under the old requesters list (judge_check_denial), and an
+// approval the judge read before the other replica committed (judge_read_before_the_revision).
 // TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson holds a final check's refusal of
 // a name the head's set withholds from the session, and gives its owner to approve, to writing
 // nothing; TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet holds one the set denies, at the
@@ -342,12 +342,12 @@ func behindRows() []behindRow {
 		{"judge_approval", func(t *testing.T) *behindScene {
 			m, enr, key := newJudgeFixture(t)
 			s := newBehindScene(t, m, "")
-			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-			// The new revision's judge tag gives the judge 300 seconds, short of the 600 asked.
-			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300")) }
-			var dec Decision
+			req := keyedPendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+			claim := keyClaim(t, m, req, "DEEL_API_KEY")
+			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagMaxGrant, "5m")) }
+			var dec KeyDecision
 			s.act = func(t *testing.T) (err error) {
-				dec, err = m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
+				dec, err = m.ApplyJudgeKeyResult(t.Context(), claim, JudgeKeyResult{Model: judgeModel, Verdict: "grant", Purpose: "ordinary"})
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -357,8 +357,8 @@ func behindRows() []behindRow {
 				requireRevision(t, m, req.ID, head.Revision)
 			}
 			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
-				if !errors.As(err, new(record.JudgeTagRefusal)) {
-					t.Fatalf("the judge's approval = %+v, %v; want the new judge tag's refusal, record.JudgeTagRefusal", dec, err)
+				if !errors.Is(err, ErrGrantRequiresLifetime) {
+					t.Fatalf("the judge's approval = %+v, %v; want the new max-grant's refusal", dec, err)
 				}
 				requireUndecided(t, m, req.ID)
 			}
@@ -367,11 +367,12 @@ func behindRows() []behindRow {
 		{"judge_denial", func(t *testing.T) *behindScene {
 			m, enr, key := newJudgeFixture(t)
 			s := newBehindScene(t, m, "")
-			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+			req := keyedPendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+			claim := keyClaim(t, m, req, "DEEL_API_KEY")
 			s.narrow = func(t *testing.T) { s.local.Delete(policytest.ID("DEEL_API_KEY")) }
-			var dec Decision
+			var dec KeyDecision
 			s.act = func(t *testing.T) (err error) {
-				dec, err = m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the reason names no approved post", m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict)
+				dec, err = m.ApplyJudgeKeyResult(t.Context(), claim, JudgeKeyResult{Model: judgeModel, Verdict: "deny", Purpose: "ordinary", Reason: "the reason names no approved post"})
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -393,7 +394,7 @@ func behindRows() []behindRow {
 			local := fixtureStore(m)
 			retag(t, m, retagged(t, local, "DEEL_API_KEY", policy.TagRequesters, fixtureOperator))
 			s := newBehindScene(t, m, "")
-			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+			req := keyedPendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 			// The replica behind then loads a requesters list that names another person, under
 			// which its run's policy check denies the key to the session for good, and the run
 			// reads the scope it refuses. The revision that refuses the run's refusal lists the
@@ -403,13 +404,13 @@ func behindRows() []behindRow {
 			if decision, _, _, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY"); err != nil || decision.Outcome != policy.Deny {
 				t.Fatalf("the judge's policy check under the list naming another person = %+v, %v; want a denial", decision, err)
 			}
-			shown := m.scopeForDecision(t.Context(), *req.RecordID)
+			claim := keyClaim(t, m, req, "DEEL_API_KEY")
 			s.narrow = func(t *testing.T) {
 				s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagRequesters, fixtureOperator))
 			}
-			var dec Decision
+			var dec KeyDecision
 			s.act = func(t *testing.T) (err error) {
-				dec, err = m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the policy denies DEEL_API_KEY to this session now", shown, DeniedByCheck)
+				dec, err = m.ApplyJudgeKeyResult(t.Context(), claim, JudgeKeyResult{Model: judgeModel, Verdict: "deny", Purpose: "ordinary", Reason: "the policy denies DEEL_API_KEY to this session now", Denial: DeniedByCheck})
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -437,14 +438,13 @@ func behindRows() []behindRow {
 		{"judge_read_before_the_revision", func(t *testing.T) *behindScene {
 			m, enr, key := newJudgeFixture(t)
 			s := newBehindScene(t, m, "")
-			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-			// The judge's run reads the request's scope before the other replica commits, as a
-			// run reads it before its model call, and its approval lands after that commit.
-			shown := m.scopeForDecision(t.Context(), *req.RecordID)
-			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300")) }
-			var dec Decision
+			req := keyedPendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+			// The model's shown scope and revision stay frozen across catch-up.
+			claim := keyClaim(t, m, req, "DEEL_API_KEY")
+			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagMaxGrant, "5m")) }
+			var dec KeyDecision
 			s.act = func(t *testing.T) (err error) {
-				dec, err = m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, shown)
+				dec, err = m.ApplyJudgeKeyResult(t.Context(), claim, JudgeKeyResult{Model: judgeModel, Verdict: "grant", Purpose: "ordinary"})
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -454,8 +454,8 @@ func behindRows() []behindRow {
 				requireRevision(t, m, req.ID, head.Revision)
 			}
 			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
-				if !errors.As(err, new(record.JudgeTagRefusal)) {
-					t.Fatalf("the judge's approval = %+v, %v; want the new judge tag's refusal, record.JudgeTagRefusal", dec, err)
+				if !errors.Is(err, ErrGrantRequiresLifetime) {
+					t.Fatalf("the judge's approval = %+v, %v; want the new max-grant's refusal", dec, err)
 				}
 				requireUndecided(t, m, req.ID)
 			}
@@ -712,18 +712,18 @@ func TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson(t *testing.
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
 	s := newBehindScene(t, m, "")
-	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+	req := keyedPendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 	if _, err := m.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1,'DEEL_API_KEY')`, enr); err != nil {
 		t.Fatalf("withhold the name: %v", err)
 	}
 	if _, withheld, _, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY"); err != nil || !withheld {
 		t.Fatalf("the judge's withheld check = %t, %v; want DEEL_API_KEY withheld from the session", withheld, err)
 	}
-	shown := m.scopeForDecision(t.Context(), *req.RecordID)
+	claim := keyClaim(t, m, req, "DEEL_API_KEY")
 	head := moveHead(t, m, s.ahead, func() { unrelated(s.local, "ANOTHER_KEY") })
 	before := committedOf(t, m)
 	lists := s.view.ListCount.Load()
-	dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "DEEL_API_KEY is withheld from this session", shown, DeniedByCheck)
+	dec, err := m.ApplyJudgeKeyResult(t.Context(), claim, JudgeKeyResult{Model: judgeModel, Verdict: "deny", Purpose: "ordinary", Reason: "DEEL_API_KEY is withheld from this session", Denial: DeniedByCheck})
 	if errors.Is(err, policy.ErrPolicyStale) || !errors.Is(err, record.ErrNotApprover) || dec.State != "" {
 		t.Fatalf("the judge's refusal of a withheld name = %+v, %v; want record.ErrNotApprover, no POLICY_STALE and nothing written", dec, err)
 	}
@@ -737,10 +737,14 @@ func TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson(t *testing.
 	if got := m.Policy.Get().Head.Revision; got != head.Revision {
 		t.Fatalf("the replica publishes revision %d after its catch-up; want the head's %d", got, head.Revision)
 	}
-	if _, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny", "not_applied": "withheld"}); err != nil {
+	if _, err := m.HandOverJudgeKeys(t.Context(), *req.RecordID, []string{"DEEL_API_KEY"}, "withheld", false); err != nil {
 		t.Fatalf("the run's hand-over to the request's person: %v", err)
 	}
-	if person, err := m.ApplyDecision(t.Context(), *req.RecordID, true, fixtureOperator); err != nil || person.State != "granted" || person.GrantID == "" {
+	session, err := m.signInToThePage(t.Context(), fixtureOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if person, err := m.ApplyPersonKeyDecision(t.Context(), *req.RecordID, personScopes(t, m, req, "DEEL_API_KEY"), true, session); err != nil || person.State != "granted" || person.GrantID == "" {
 		t.Fatalf("the owner's approval of the withheld name = %+v, %v; want it granted", person, err)
 	}
 }
@@ -778,7 +782,7 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 		m, _, _ := newJudgeFixture(t)
 		m.ServicesByAccount[askingSubject] = askingService
 		pod, key := newServiceEnrollment(t, m.Store, askingService, askingSubject, "pod-asking-"+t.Name())
-		return m, pod, pendingJudgeable(t, m, pod, key, "post the release notes", 600, "DEEL_API_KEY")
+		return m, pod, keyedPendingJudgeable(t, m, pod, key, "post the release notes", 600, "DEEL_API_KEY")
 	}
 	// servicesOwn retags DEEL_API_KEY as fixtureService's own agent-tier secret, its judge tag
 	// kept: the policy denies it every session but the service's own, naming no reason.
@@ -818,7 +822,7 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 			policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 900, "")
 			m.Judge = func(PendingRequest) {}
 			nameProjects(t, m, enr, privProject)
-			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+			req := keyedPendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 			// Its owner limits the key to the channels a private project's owner names, and
 			// nothing serves it behind the proxy.
 			retag(t, m, retagged(t, fixtureStore(m), "DEEL_API_KEY", policy.TagProjectChannels, policy.ProjectChannelsSlack))
@@ -828,14 +832,14 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 			f := newGroupFixture(t)
 			policytest.JudgeTags(t, f.local, f.m.Policy, "OWNER_KEY", 900, "")
 			f.m.Judge = func(PendingRequest) {}
-			req := pendingJudgeable(t, f.m, f.member, f.memberKey, "post the release notes", 600, "OWNER_KEY")
+			req := keyedPendingJudgeable(t, f.m, f.member, f.memberKey, "post the release notes", 600, "OWNER_KEY")
 			f.staleUnderTheSamePolicy(t)
 			return f.m, f.member, req
 		}, ""},
 		{"person_approves_every_release_beside_denied_name", "Z_DENIED_KEY", func(t *testing.T) (*Machine, string, Request) {
 			m, enr, key := newJudgeFixture(t)
 			retag(t, m, policytest.Judged(policytest.Secret("Z_DENIED_KEY", fixtureOperator, policy.TierHuman, "denied-v1"), 900, ""))
-			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "Z_DENIED_KEY")
+			req := keyedPendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "Z_DENIED_KEY")
 			retag(t, m, deelAsAdmin(), retagged(t, fixtureStore(m), "Z_DENIED_KEY", policy.TagRequesters, otherPerson))
 			if d, _, person, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY"); err != nil || d.Outcome != policy.Approval || !person {
 				t.Fatalf("the judge's check of DEEL_API_KEY = %+v, person approves every release %t, %v; want an approval only a person makes", d, person, err)
@@ -845,7 +849,7 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 		{"withheld_approvable_name_beside_denied_name", "Z_DENIED_KEY", func(t *testing.T) (*Machine, string, Request) {
 			m, enr, key := newJudgeFixture(t)
 			retag(t, m, policytest.Judged(policytest.Secret("Z_DENIED_KEY", fixtureOperator, policy.TierHuman, "denied-v1"), 900, ""))
-			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "Z_DENIED_KEY")
+			req := keyedPendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "Z_DENIED_KEY")
 			if _, err := m.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1,'DEEL_API_KEY')`, enr); err != nil {
 				t.Fatalf("withhold the name: %v", err)
 			}
@@ -860,7 +864,7 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 			retag(t, f.m, policytest.Judged(policytest.Secret("Z_DENIED_KEY", groupOwner, policy.TierHuman, "denied-v1"), 900, ""))
 			policytest.JudgeTags(t, f.local, f.m.Policy, "OWNER_KEY", 900, "")
 			f.m.Judge = func(PendingRequest) {}
-			req := pendingJudgeable(t, f.m, f.member, f.memberKey, "post the release notes", 600, "OWNER_KEY", "Z_DENIED_KEY")
+			req := keyedPendingJudgeable(t, f.m, f.member, f.memberKey, "post the release notes", 600, "OWNER_KEY", "Z_DENIED_KEY")
 			retag(t, f.m, retagged(t, f.local, "Z_DENIED_KEY", policy.TagRequesters, secondMember))
 			f.staleUnderTheSamePolicy(t)
 			if d, _, _, err := f.m.JudgePolicy(t.Context(), f.member, "OWNER_KEY"); err != nil || d.Outcome != policy.Deny || d.Reason != policy.ReasonRequesterGroupUnread {
@@ -871,17 +875,20 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 		{"judge_tag_removed_beside_denied_name", "Z_DENIED_KEY", func(t *testing.T) (*Machine, string, Request) {
 			m, enr, key := newJudgeFixture(t)
 			retag(t, m, policytest.Judged(policytest.Secret("Z_DENIED_KEY", fixtureOperator, policy.TierHuman, "denied-v1"), 900, ""))
-			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "Z_DENIED_KEY")
-			shown := m.scopeForDecision(t.Context(), *req.RecordID)
+			req := keyedPendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "Z_DENIED_KEY")
+			_, shown, err := m.KeyScope(t.Context(), *req.RecordID, "DEEL_API_KEY")
+			if err != nil {
+				t.Fatal(err)
+			}
 			// DEEL_API_KEY's owner takes its judge tag off: the judge may decide nothing of it
 			// now, and the scope the run read is the same, since an unproxied key's scope holds
 			// no judge seconds.
-			retag(t, m, withoutTag(t, fixtureStore(m), "DEEL_API_KEY", policy.TagJudge))
+			retag(t, m, retagged(t, fixtureStore(m), "DEEL_API_KEY", policy.TagTier, policy.TierHuman))
 			if _, judged := m.Policy.Get().JudgeSeconds("DEEL_API_KEY"); judged {
 				t.Fatalf("DEEL_API_KEY still carries a judge tag; want it taken off")
 			}
-			if got := m.scopeForDecision(t.Context(), *req.RecordID); got != shown {
-				t.Fatalf("the scope digest moved from %s to %s with the judge tag; want it unchanged", shown, got)
+			if _, got, err := m.KeyScope(t.Context(), *req.RecordID, "DEEL_API_KEY"); err != nil || got.Digest != shown.Digest {
+				t.Fatalf("the scope digest moved from %s to %s with the tier; want it unchanged: %v", shown.Digest, got.Digest, err)
 			}
 			retag(t, m, retagged(t, fixtureStore(m), "Z_DENIED_KEY", policy.TagRequesters, otherPerson))
 			return m, enr, req
@@ -893,13 +900,13 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 			if decision, _, _, err := m.JudgePolicy(t.Context(), enr, row.secret); err != nil || decision.Outcome != policy.Deny {
 				t.Fatalf("the judge's policy check of %s = %+v, %v; want a denial, which ends the run with its refusal", row.secret, decision, err)
 			}
-			shown := m.scopeForDecision(t.Context(), *req.RecordID)
+			claim := keyClaim(t, m, req, row.secret)
 			head := headOf(t, m)
 			if got := m.Policy.Get().Head.Revision; got != head.Revision {
 				t.Fatalf("the broker publishes revision %d; want the head's %d, the one its run's check read", got, head.Revision)
 			}
 			before := committedOf(t, m)
-			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the policy denies "+row.secret+" to this session now", shown, DeniedByCheck)
+			dec, err := m.ApplyJudgeKeyResult(t.Context(), claim, JudgeKeyResult{Model: judgeModel, Verdict: "deny", Purpose: "ordinary", Reason: "the policy denies " + row.secret + " to this session now", Denial: DeniedByCheck})
 			if row.want == "" {
 				// The group may list the session's person, which a fresh read would say: the
 				// refusal writes nothing, and the request waits for its person.
@@ -1046,11 +1053,11 @@ func armedFetch(m *Machine, during func(ctx context.Context)) (arm func()) {
 // release of it (Values) each check its chain first, on the pool, under the set they captured; the
 // other replica commits a judge tag of 300 after that chain check has read the record and before
 // the operation's fenced transaction (armedFetch). The fence finds the head ahead of the set the
-// chain check read, so the operation runs once more under the new set: the reuse's ask, for 600
-// seconds, is then more than the new judge tag lets the judge grant, which Create refuses before it
-// looks for a live grant, and the release's chain check refuses the grant and ends it
-// (endJudgedGrant, under the new revision's fence). Neither decides under the set its first chain
-// check read: the reuse hands the grant back to nobody, and the release reads no value.
+// chain check read, so the operation runs once more under the new set. Both paths recheck and end
+// the old 600-second grant under the new revision's fence (endJudgedGrant). Create then refuses
+// the new 600-second request, which exceeds the new judge tag's 300 seconds. Neither decides under
+// the set its first chain check read: the reuse hands the grant back to nobody, and neither path
+// reads a value.
 func TestThePolicyMovesBetweenTheChainCheckAndTheFence(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"reuse", "values"} {
@@ -1059,15 +1066,15 @@ func TestThePolicyMovesBetweenTheChainCheckAndTheFence(t *testing.T) {
 			m, enr, key := newJudgeFixture(t)
 			s := newBehindScene(t, m, "")
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
-			if err != nil || dec.GrantID == "" {
-				t.Fatalf("the judge's approval = %+v, %v; want a grant", dec, err)
+			dec := oldWriterGrant(t, m, req)
+			if dec.GrantID == "" {
+				t.Fatalf("the old-writer fixture produced no grant: %+v", dec)
 			}
 			var reads atomic.Int64
 			m.Secrets = countedReads{Reader: m.Secrets, source: memory.Source(policytest.ID("DEEL_API_KEY")), reads: &reads}
 			var moved error
 			arm := armedFetch(m, func(ctx context.Context) {
-				_, moved = policytest.CommitThrough(ctx, m.Store, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300")) })
+				_, moved = policytest.CommitThrough(ctx, m.Store, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagMaxGrant, "5m")) })
 			})
 			compact := signJudgeable(t, m, key, "post the release notes", 600, "DEEL_API_KEY")
 			arm()
@@ -1076,13 +1083,16 @@ func TestThePolicyMovesBetweenTheChainCheckAndTheFence(t *testing.T) {
 				if moved != nil {
 					t.Fatalf("the commit after the chain check: %v", moved)
 				}
-				// The new set's judge tag lets the judge grant 300 seconds, and the ask runs once
-				// more under it: Create refuses the 600 it asks before any live grant is looked
-				// for, so the grant is handed back to nobody and stays as it was.
+				// Under the new set's 300-second judge tag, Create rechecks and ends the old
+				// 600-second grant under the head's fence before refusing the new 600-second
+				// request. No grant is handed back and no value is read.
 				if !errors.Is(err, ErrGrantRequiresLifetime) || got.ID != "" {
 					t.Fatalf("the reuse = %+v, %v; want no grant handed back and the new judge tag's refusal, ErrGrantRequiresLifetime", got, err)
 				}
-				requireGrantLive(t, m, dec.GrantID)
+				if got := reads.Load(); got != 0 {
+					t.Fatalf("the reuse read DEEL_API_KEY's value %d times; want none, since no set but the new one decided it", got)
+				}
+				requireEndedByTheHead(t, m, dec.GrantID)
 			} else {
 				release, err := m.Values(t.Context(), dec.GrantID, enr, ReleaseCall{})
 				if moved != nil {
@@ -1114,15 +1124,15 @@ func TestAStaleJudgeTagTakesItsCatchUpBeforeItRefusesTheJudge(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
 	s := newBehindScene(t, m, "")
-	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-	retag(t, m, retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300"))
-	head := moveHead(t, m, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "900")) })
+	req := keyedPendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+	retag(t, m, retagged(t, s.local, "DEEL_API_KEY", policy.TagMaxGrant, "5m"))
+	head := moveHead(t, m, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagMaxGrant, "15m")) })
 	if seconds, _ := m.Policy.Get().JudgeSeconds("DEEL_API_KEY"); seconds != 300 || m.Policy.Get().Head.Revision == head.Revision {
 		t.Fatalf("the replica behind publishes judge %d at revision %d; want 300, behind the head's %d", seconds, m.Policy.Get().Head.Revision, head.Revision)
 	}
-	shown := m.scopeForDecision(t.Context(), *req.RecordID)
+	claim := keyClaim(t, m, req, "DEEL_API_KEY")
 	lists := s.view.ListCount.Load()
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, shown)
+	dec, err := m.ApplyJudgeKeyResult(t.Context(), claim, JudgeKeyResult{Model: judgeModel, Verdict: "grant", Purpose: "ordinary"})
 	if err != nil || dec.State != "granted" || dec.GrantID == "" {
 		t.Fatalf("the judge's approval on the replica behind = %+v, %v; want one catch-up load and then the head's grant", dec, err)
 	}

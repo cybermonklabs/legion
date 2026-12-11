@@ -82,6 +82,10 @@ source "$SCRIPT_DIR/lib/pg-url.sh"
 # never through a process's arguments (exec_with_env, broker_env_of, with_broker_env).
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 source "$SCRIPT_DIR/lib/exec-env.sh"
+# k8's reread of one name on each broker is reread_addr, the one judge-check.sh's checks make,
+# which asks a reread the broker refused 429 again, a bounded number of times.
+# shellcheck source-path=SCRIPTDIR source=lib/broker-reread.sh
+source "$SCRIPT_DIR/lib/broker-reread.sh"
 
 usage() {
 	cat <<'EOF'
@@ -593,8 +597,8 @@ set_fake_value() { # <store name> <value>
 	rm -f "$tmp"
 }
 
-# set_fake_tags replaces one stored secret's tags, which is how a check moves a key's judge tag
-# at run time; every broker reads it at its next reread of the name.
+# set_fake_tags replaces one stored secret's policy metadata; every broker reads it at the
+# next reread of the name.
 set_fake_tags() { # <store name> <tags json>
 	local tmp="$WORK_DIR/memory-secrets.json"
 	jq --arg name "$1" --argjson tags "$2" \
@@ -1530,8 +1534,8 @@ EOF
 }
 
 # k6_azure_login_steps prints the script each k6 run hands `sh -c` under its grant of
-# AIRLOCK_AZURE_LOGIN, an azure-login value ({"tenant_id","client_id","federated_token",
-# "expires_at"}): the steps an admin az command runs under its grant. The federated token goes
+# AIRLOCK_AZURE_LOGIN, the human-tier profile of AIRLOCK_AZURE_LOGIN_SOURCE, releasing the
+# azure-login JSON value: the steps an admin az command runs under its grant. The federated token goes
 # into a 0600 file in a throwaway directory, beside the AZURE_CONFIG_DIR made in it, and az logs in
 # as the service principal with `--federated-token @FILE`, so the token is in no command line;
 # then the script runs its arguments. The EXIT trap removes the directory and keeps the command's
@@ -2180,7 +2184,7 @@ check_k7() {
 # deployment's pull-request check runs it (`envoy-broker profiles check <copy> --against <head's
 # file> --config <descriptor> --against-config <descriptor>`, each copy at the generation after the
 # head's and each descriptor the stack broker's own, from its settings), the local broker on each
-# failing copy, and the policy load's refusal of a judge tag of 1800 seconds. The pull request half
+# failing copy, and the policy load's field-specific judge-tier guidance/cap refusals. The pull request half
 # of k8 (a draft pull request whose required check goes red) is the deployment's and is not run
 # here.
 
@@ -2304,17 +2308,33 @@ k8_untagged() { # <store list> <kind>
 
 # k8_reread makes every broker of the stack read one name again, as reread_all does, and answers
 # in K8_ANSWERS what each said, "<code> served=<served> reason=<reason>" per broker joined by
-# "; ", so a refused name is read off the broker's own answer and not off a reread that ended.
-# judge-check.sh's k8j_reread is the same call.
+# "; ", so a refused name is read off the broker's own answer and not off a reread that ended. A
+# broker whose reread the session could not sign answers "unsigned". Each reread is
+# lib/broker-reread.sh's reread_addr, as judge-check.sh's k8j_reread's is: a 429 is asked again
+# after the broker's Retry-After, at most five times, and the answer read is the last call's alone.
 k8_reread() { # <name>
-	local addr proof body code
+	local addr body
 	K8_ANSWERS=""
 	for addr in "${BROKER_API_ADDRS[@]}"; do
-		proof="$(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/$1/reread")" || { K8_ANSWERS="$K8_ANSWERS; unsigned"; continue; }
-		code="$(curl -sS -o "$WORK_DIR/k8-reread.json" -w '%{http_code}' -X POST -H "Proof: $proof" "http://$addr/v1/secrets/$1/reread" 2>/dev/null)"
-		body="$(jq -r '"served=\(.served) reason=\(.reason // "")"' "$WORK_DIR/k8-reread.json" 2>/dev/null)"
-		K8_ANSWERS="${K8_ANSWERS:+$K8_ANSWERS; }$code $body"
+		reread_addr "$addr" "$1" || :
+		if [ -z "$REREAD_CODE" ]; then
+			K8_ANSWERS="$K8_ANSWERS; unsigned"
+			continue
+		fi
+		body="$(jq -r '"served=\(.served) reason=\(.reason // "")"' <<<"$REREAD_BODY" 2>/dev/null)"
+		K8_ANSWERS="${K8_ANSWERS:+$K8_ANSWERS; }$REREAD_CODE $body"
 	done
+}
+
+# k8_judged is one name's entry in a broker's GET /v1/settings judge_keys: null where the list
+# holds none (a broker that runs no judge omits the list), and "unread" where the route did not
+# answer 200 with a settings object, so that neither an entry nor its absence is read off a failed
+# read. judge-check.sh's k8j_judged is the same read.
+k8_judged() { # <name> <broker URL>
+	local body
+	body="$(curl -fsS "$2/v1/settings")" &&
+		jq -c --arg n "$1" 'if type == "object" then .judge_keys[$n] // null else error("no settings object") end' <<<"$body" 2>/dev/null ||
+		echo unread
 }
 
 check_k8() {
@@ -2323,8 +2343,8 @@ check_k8() {
 	expect "the local broker refuses to start on each failing copy"
 	expect "the copies with a new host, a new header, a new variable, changed fields and new allow rows pass and list what they add, of the kind or of the profile (changed fields: the named-fields slice's, not judged here)"
 	expect "the copy without a kind passes and lists the kind leaving the airlock, once no secret carries that kind's proxy tag; while one does, the rules test refuses the copy and names that secret, which would otherwise leave the proxy"
-	expect "the policy load refuses the judge tag of 1800 seconds and names the key"
-	expect "the negative control: on the head's file the test passes and lists no change, and the same policy load with a judge tag of 900 seconds refuses nothing"
+	expect "every broker refuses judge-tier keys with absent/blank guidance or absent/malformed/above-15m caps, names the field and key in its log, and omits them from judge_keys"
+	expect "the negative controls: the head's profiles file lists no change, and each judge-key reversal with guidance and max-grant 15m is served with its effective metadata in settings"
 
 	start_stack
 	stack_facts
@@ -2411,28 +2431,62 @@ check_k8() {
 		"negative control: on the head's file the test passes and lists no change" \
 		"it exited $status and said '$(printf '%s' "$out" | tail -n 1)'"
 
-	# The judge tag: a key of the approver's with a judge tag of 1800 seconds and no proxy tag, a
-	# stored value the broker serves by its own name, read at the next policy load.
-	local name="AIRLOCK_K8_TOKEN" suffix="airlock-k8-token" over_answers over_line ok=0
-	add_fake_secret "${STACK_SECRETS_PREFIX}$suffix" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner: $o, tier: "human", judge: "1800"}')" "the-k8-test-value"
-	k8_reread "$name"
-	over_answers="$K8_ANSWERS"
-	over_line="$(jq -Rc --arg s "$suffix" 'fromjson? | select(.message == "agent secret policy refused" and ((.name // "") | endswith($s)))' "$AIRLOCK_DIR"/broker*.log 2>/dev/null | tail -n 1)"
-	observe "a key with a judge tag of 1800 seconds, after a reread: the brokers answered [$over_answers]; the broker's log: ${over_line:-no refusal line for it}"
-	case "$over_answers" in "" | *unsigned* | *served=true*) ok=1 ;; esac
-	printf '%s' "$over_answers" | tr ';' '\n' | grep -qv 'reason=judge-out-of-range' && ok=1
-	judge "$([ "$ok" = 0 ] && contains '"reason":"judge-out-of-range"' "$over_line" && contains "$suffix" "$over_line" && echo 0 || echo 1)" \
-		"the policy load refuses the judge tag of 1800 seconds and names the key" \
-		"rereads [$over_answers]; log line ${over_line:-none}"
+	# Judge-tier guidance and cap validation uses the same otherwise-valid key for each
+	# refusal and its valid reversal. The unrelated profile-copy checks above stay independent.
+	local name="AIRLOCK_K8_TOKEN" suffix="airlock-k8-token" guidance="grant for the k8 stack check"
+	local base variant tags reason expected addr log entry line ok
+	local -A k8_marks
+	base="$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg g "$guidance" '{owner:$o,tier:"judge",guidance:$g,"max-grant":"15m",proxy:"judged"}')"
+	add_fake_secret "${STACK_SECRETS_PREFIX}$suffix" "$base" "the-k8-test-value"
+	for variant in guidance-absent guidance-empty guidance-blank cap-absent cap-malformed cap-over; do
+		case "$variant" in
+		guidance-absent) tags="$(jq -c 'del(.guidance)' <<<"$base")"; reason="guidance-required" ;;
+		guidance-empty) tags="$(jq -c '.guidance=""' <<<"$base")"; reason="guidance-required" ;;
+		guidance-blank) tags="$(jq -c '.guidance=" \t "' <<<"$base")"; reason="guidance-required" ;;
+		cap-absent) tags="$(jq -c 'del(.["max-grant"])' <<<"$base")"; reason="judge-max-grant-required" ;;
+		cap-malformed) tags="$(jq -c '.["max-grant"]="later"' <<<"$base")"; reason="max-grant-malformed" ;;
+		cap-over) tags="$(jq -c '.["max-grant"]="15m1s"' <<<"$base")"; reason="judge-max-grant-required" ;;
+		esac
+		# Each broker log's size before the retag: the variant's refusal is read off the lines
+		# written past it alone. A broker writes a refusal line when a secret becomes refused or is
+		# refused for another reason, and each variant follows a served reversal, so every variant
+		# writes one of its own, and an earlier variant's line is before the mark.
+		k8_marks=()
+		for log in "$AIRLOCK_DIR"/broker*.log; do k8_marks[$log]="$(wc -c <"$log" | tr -d ' ')"; done
+		set_fake_tags "${STACK_SECRETS_PREFIX}$suffix" "$tags"
+		k8_reread "$name"
+		expected=""
+		for addr in "${BROKER_API_ADDRS[@]}"; do expected="${expected:+$expected; }200 served=false reason=$reason"; done
+		ok=0
+		[ "$K8_ANSWERS" = "$expected" ] || ok=1
+		for log in "${!k8_marks[@]}"; do
+			line=""
+			[[ "${k8_marks[$log]}" =~ ^[0-9]+$ ]] && line="$(tail -c "+$((${k8_marks[$log]} + 1))" "$log" | jq -Rsc --arg s "$suffix" '[split("\n")[] | fromjson? |
+				select(.message=="agent secret policy refused" and ((.name // "")|endswith($s))) | .reason // ""]')"
+			jq -e --arg r "$reason" 'length > 0 and all(.[]; . == $r)' <<<"$line" >/dev/null 2>&1 || ok=1
+			observe "$variant: ${log##*/}: the refusals its log holds since the retag, $line"
+		done
+		for addr in "${BROKER_API_ADDRS[@]}"; do
+			entry="$(k8_judged "$name" "http://$addr")"
+			[ "$entry" = null ] || ok=1
+			observe "$variant on $addr: judge_keys $entry"
+		done
+		judge "$ok" "$variant is refused as $reason, each broker's log holding that refusal and no other since the retag, and absent from each judge_keys index" "$K8_ANSWERS"
 
-	set_fake_tags "${STACK_SECRETS_PREFIX}$suffix" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner: $o, tier: "human", judge: "900"}')"
-	k8_reread "$name"
-	ok=0
-	case "$K8_ANSWERS" in "" | *unsigned* | *served=false*) ok=1 ;; esac
-	printf '%s' "$K8_ANSWERS" | tr ';' '\n' | grep -qv 'served=true' && ok=1
-	control "the same key retagged with a judge of 900 seconds, after a reread: the brokers answered [$K8_ANSWERS]"
-	judge "$ok" "negative control: the same policy load with a judge tag of 900 seconds refuses nothing" \
-		"rereads [$K8_ANSWERS], where at 1800 they answered [$over_answers]"
+		set_fake_tags "${STACK_SECRETS_PREFIX}$suffix" "$base"
+		k8_reread "$name"
+		expected=""
+		for addr in "${BROKER_API_ADDRS[@]}"; do expected="${expected:+$expected; }200 served=true reason="; done
+		ok=0
+		[ "$K8_ANSWERS" = "$expected" ] || ok=1
+		for addr in "${BROKER_API_ADDRS[@]}"; do
+			entry="$(k8_judged "$name" "http://$addr")"
+			# Settings use time.Duration.String: the 15m cap is 15m0s on the wire.
+			jq -e --arg g "$guidance" '.tier=="judge" and .max_grant=="15m0s" and .guidance==$g' <<<"$entry" >/dev/null || ok=1
+			control "$variant reversal on $addr: $entry"
+		done
+		judge "$ok" "negative control: the same key with guidance and a 15m cap serves after $variant" "$K8_ANSWERS"
+	done
 
 	stop_stack
 }

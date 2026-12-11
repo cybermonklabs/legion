@@ -182,7 +182,7 @@ func TestALoadThatFindsNoChangeWritesNoRow(t *testing.T) {
 
 func TestEachOfTheFiveFieldsIsRecorded(t *testing.T) {
 	t.Parallel()
-	for _, row := range []string{"owner", "tier", "requesters", "max-grant", "judge", "profile_tier", "profile_requesters", "profile_max-grant", "added", "removed", "newly_refused", "scopes_only", "generation_only", "configuration_only"} {
+	for _, row := range []string{"owner", "tier", "requesters", "max-grant", "guidance", "profile_tier", "profile_requesters", "profile_max-grant", "added", "removed", "newly_refused", "scopes_only", "generation_only", "configuration_only"} {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
 			r := newRevisionRig(t)
@@ -200,8 +200,8 @@ func TestEachOfTheFiveFieldsIsRecorded(t *testing.T) {
 				r.retag("KEY", policy.TagRequesters, "ada@example.com")
 			case "max-grant":
 				r.retag("KEY", policy.TagMaxGrant, "1h")
-			case "judge":
-				r.retag("KEY", policy.TagJudge, "60")
+			case "guidance":
+				r.retag("KEY", policy.TagGuidance, "Grant for the deployment run.")
 			case "added":
 				r.secrets.Put(policytest.Secret("ADDED", "ada@example.com", policy.TierAgent, "v"))
 			case "removed":
@@ -256,7 +256,7 @@ func TestEachOfTheFiveFieldsIsRecorded(t *testing.T) {
 			absent := row == "added" || row == "removed" || row == "newly_refused"
 			want := []string{strings.TrimPrefix(row, "profile_")}
 			if absent {
-				want = []string{"judge", "max-grant", "owner", "requesters", "tier"}
+				want = []string{"guidance", "max-grant", "owner", "requesters", "tier"}
 			}
 			if got := slices.Sorted(maps.Keys(changes)); !slices.Equal(got, want) {
 				t.Fatalf("changed fields = %v, want %v", got, want)
@@ -861,7 +861,7 @@ func (r *revisionRig) recorded(m *requests.Machine, request requests.Request) {
 }
 
 // machineOf is the request machine of one broker process deciding under c, on r's database, store
-// and clock, as cmd/cipherd wires one: a chain verifier of its own reads c's judge tags.
+// and clock, as cmd/cipherd wires one: a chain verifier of its own reads c's judge tiers and caps.
 func (r *revisionRig) machineOf(c *policy.Current) *requests.Machine {
 	m := &requests.Machine{
 		Store: r.st, Policy: c, Secrets: r.secrets, Clock: r.clock, PendingTTL: 24 * time.Hour,
@@ -883,11 +883,11 @@ func (r *revisionRig) approve(ctx context.Context, m *requests.Machine, recordID
 	}); err != nil {
 		return requests.Decision{}, err
 	}
-	_, digest, err := m.RecordScope(ctx, recordID)
+	shown, err := m.ReadRecord(ctx, recordID)
 	if err != nil {
 		return requests.Decision{}, err
 	}
-	return m.ApplyPageDecision(ctx, recordID, true, session, digest)
+	return m.ApplyPageDecision(ctx, recordID, true, session, shown.ScopeDigest)
 }
 
 // created is the state of enrollment's request for name, or unknown where the policy serves no
@@ -1428,7 +1428,9 @@ func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 				}
 			}
 			if row == "catchup_head_moves" {
-				view.FirstList = func() { r.retag("OTHER", policy.TagGuidance, "another observed revision"); mustRefresh(t, peer) }
+				// A tag no policy field reads moves the head by one revision and writes no
+				// policy.changed row, so the counts below see the peer's revision alone.
+				view.FirstList = func() { r.retag("OTHER", "unrelated", "another observed revision"); mustRefresh(t, peer) }
 			}
 			// The clock moves before the reread, so a validation it stamped would read later than
 			// the head's. The catch-up's listing records its start and then moves the clock again,

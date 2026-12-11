@@ -20,11 +20,7 @@ import (
 func judgedGrant(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.PrivateKey, lifetime int, names ...string) string {
 	t.Helper()
 	req := pendingJudgeable(t, m, enrollmentID, key, "INFRA-1353 wants it", lifetime, names...)
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant", "issue": "ACME-1353"}, m.scopeForDecision(t.Context(), *req.RecordID))
-	if err != nil || dec.GrantID == "" {
-		t.Fatalf("ApplyJudgeDecision(%v) = %+v, %v; want a grant", names, dec, err)
-	}
-	return dec.GrantID
+	return oldWriterGrant(t, m, req).GrantID
 }
 
 // releasedValue is what one release handed the session for name: the value itself, or, for a
@@ -58,15 +54,16 @@ func TestAJudgedGrantLivesByItsJudgeTagAndNotByAnOwner(t *testing.T) {
 		return policytest.Judged(s, judge, "")
 	}
 	for name, c := range map[string]struct {
-		retag func(t *testing.T, m *Machine)
-		live  bool
+		retag      func(t *testing.T, m *Machine)
+		live       bool
+		personLive bool
 	}{
 		"the tag is the one the grant was decided under": {retag: func(t *testing.T, m *Machine) {
 			retag(t, m, policytest.Secret("UNRELATED_KEY", otherPerson, policy.TierAgent, "unrelated-v1"))
-		}, live: true},
-		"the tag's judge is exactly the grant's lifetime": {retag: func(t *testing.T, m *Machine) { retag(t, m, deel(600)) }, live: true},
-		"the tag's judge is below the grant's lifetime":   {retag: func(t *testing.T, m *Machine) { retag(t, m, deel(599)) }},
-		"the key carries no judge tag":                    {retag: func(t *testing.T, m *Machine) { retag(t, m, deel(0)) }},
+		}, live: true, personLive: true},
+		"the cap equals the grant's lifetime":   {retag: func(t *testing.T, m *Machine) { retag(t, m, deel(600)) }, live: true, personLive: true},
+		"the cap is below the grant's lifetime": {retag: func(t *testing.T, m *Machine) { retag(t, m, deel(599)) }},
+		"the key is no longer judge tier":       {retag: func(t *testing.T, m *Machine) { retag(t, m, deel(0)) }, personLive: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, session, key := newJudgeFixture(t)
@@ -97,8 +94,12 @@ func TestAJudgedGrantLivesByItsJudgeTagAndNotByAnOwner(t *testing.T) {
 			case !c.live && !errors.Is(err, ErrGrantChainInvalid):
 				t.Fatalf("Values(the judge's grant) = %+v, %v; want ErrGrantChainInvalid, the judge tag no longer admitting the approval", release, err)
 			}
-			if release, err := m.Values(t.Context(), byOwner.GrantID, own, ReleaseCall{}); err != nil || releasedValue(release, "DEEL_API_KEY") == "" {
-				t.Fatalf("Values(the owner's own grant) = %+v, %v; want DEEL_API_KEY released whatever the judge tag now says", release, err)
+			release, err = m.Values(t.Context(), byOwner.GrantID, own, ReleaseCall{})
+			if c.personLive && (err != nil || releasedValue(release, "DEEL_API_KEY") == "") {
+				t.Fatalf("the owner's grant within the ordinary cap = %+v, %v", release, err)
+			}
+			if !c.personLive && (!errors.Is(err, ErrGrantNotLive) || releasedValue(release, "DEEL_API_KEY") != "") {
+				t.Fatalf("the owner's grant above the ordinary cap = %+v, %v", release, err)
 			}
 		})
 	}
@@ -133,27 +134,27 @@ func TestJudgeStillDecidesReadsTheJudgeTag(t *testing.T) {
 }
 
 // deelAsAdmin is the fixture's own DEEL_API_KEY tagged as an administrator's secret: the same
-// owner, tier, value and judge tag, now carrying admin: "true" and, beside it, the two things
-// policy.TagRules demands of such a secret — a requesters list naming the person every session
-// below is signed in as, and a max-grant, an hour here (policytest.FixtureMaxGrant), which is
-// longer than any grant this file makes. Nothing else about the secret moves, so what answers
-// below is the admin tag and not a secret that changed hands, shrank its cap or lost its judge.
+// owner and value, now human tier, since the loader refuses judge tier on an admin source, and
+// carrying admin: "true" and, beside it, the two things policy.TagRules demands of such a secret
+// — a requesters list naming the person every session below is signed in as, and a max-grant, an
+// hour here (policytest.FixtureMaxGrant), which is longer than any grant this file makes. Nothing
+// else about the secret moves, so what answers below is the admin tag and the human tier it needs,
+// and not a secret that changed hands or shrank its cap.
 func deelAsAdmin() memory.Secret {
 	admin := policytest.ListedSecret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, fixtureOperator, "deel-v1")
 	admin.Tags[policy.TagAdmin] = policy.AdminTrue
-	return policytest.Judged(admin, 900, "")
+	return admin
 }
 
 // TestAnAdministratorsTagEndsAJudgedGrantAndLeavesAPersonsAlone: a person approves every release
 // of a secret its owner tags as an administrator's (policy.TagAdmin). The model judge may have
-// decided a grant of it before the tag was written — its judge tag gave the judge seconds of it,
-// and the judge read a secret that was not yet an administrator's — and the tag moves the policy
-// version, so every release of that grant and every reuse of it re-reads what it was granted.
-// Both refuse it and end the grant for good, rather than let a model's approval go on releasing
-// an administrator's credential for the rest of the seconds its judge tag gave it. Taking the tag
-// off again leaves the grant ended: the session asks afresh, as a new request. A grant of the
-// same secret that its owner approved releases throughout, a person's approval being all the
-// tag asks.
+// decided a grant of it before the tag was written — the key was judge tier then, and the judge
+// read a secret that was not yet an administrator's — and the tag moves the policy version, so
+// every release of that grant and every reuse of it re-reads what it was granted. Both refuse it
+// and end the grant for good, rather than let a model's approval go on releasing an
+// administrator's credential for the rest of the time the judge granted. Taking the tag off again
+// leaves the grant ended: the session asks afresh, as a new request. A grant of the same secret
+// that its owner approved releases throughout, a person's approval being all the tag asks.
 func TestAnAdministratorsTagEndsAJudgedGrantAndLeavesAPersonsAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("a release refuses it and ends it for good", func(t *testing.T) {

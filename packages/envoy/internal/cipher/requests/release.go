@@ -262,11 +262,12 @@ func (r releasedName) behindAirlock() bool { return r.split.values != nil }
 // holds back. It runs with no transaction open: no Secrets Manager read, no mint and no wait on
 // Current's writer lock (RefuseValue) holds the head's share lock. A read that fails after it
 // minted a value for an earlier name, or for this one, hands that value to nobody, so it starts
-// each such value's give-back (giveBack) before it answers the failure; the give-back runs in the
-// background, and a broker that stops first cuts it short and leaves the token to lapse. Each
-// stored value it read is checked against the policy as it stands once the reads are done in the
-// transaction that records the release (auditGrantUsed, recheckStoredSources), so a retag that
-// lands during the reads never releases what the secret stores once it is a type.
+// each such value's give-back (giveBack) before it answers the failure, and returns no values; the
+// give-back runs in the background, only for a type that has one, and a broker that stops first
+// cuts it short and leaves the token to lapse. The transaction that records the release then
+// repeats the grant's whole authority check under the committed policy fence and the grant's row
+// lock (auditGrantUsed: checkRelease and recheckStoredSources), so a change that lands during the
+// reads, a retag that makes a stored secret a type among them, never releases what was read.
 func (m *Machine) readRelease(ctx context.Context, grantID string, checked grantRelease, want releaseRead) (_ []releasedName, err error) {
 	read := make([]releasedName, 0, len(checked.granted))
 	defer func() {
@@ -427,21 +428,35 @@ func releasedNames(read []releasedName) []string {
 //
 // checkRelease found the grant live before the reads, which can take seconds and may not hold a
 // database transaction, so the grant can end while they run. The row is written in a short READ
-// COMMITTED transaction that first takes the grant's row for share, which every writer that ends
-// or moves the grant waits on before it commits: a revoke and an adoption update the row, and
-// every end of the enrollment holding it takes the row (enroll's endEnrollment). Only then does a
-// statement of its own read that the grant is unrevoked, unexpired and still held by the
-// enrollment checkRelease read, and that the enrollment is unrevoked and its lease live
-// (enrollment_lease_live). So a revoke, an end of the enrollment or an adoption that committed
-// during the reads, or that commits while the lock is waited on, and a lease that lapsed during the
-// reads, answers ErrGrantNotLive and writes no row, and the caller gives back what it minted; a
-// writer that comes after the lock waits for this commit. enrollment_lease_live measures the lease
-// from now(), the transaction's start, so a lease that lapses only during the lock wait is not
-// caught. The grant's expiry is compared with clock_timestamp(), the statement's own moment, so a
-// grant that expires while the lock is waited on is not released. It locks no enrollment row: an
-// end of a claim's pod hands what it held to a live pod of the claim that no other transaction
-// holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
-// The line follows the commit, so a release whose row or commit failed logs nothing.
+// COMMITTED transaction that first takes the grant's row for no key update, which every writer
+// that ends or moves the grant waits on before it commits: a revoke and an adoption update the
+// row, and every end of the enrollment holding it takes the row (enroll's endEnrollment). A second
+// release's audit of the same grant waits on it too, so of two audits that each end the grant
+// (checkRelease, recheckStoredSources: endGrant updates the row it holds) one runs after the other
+// has committed and finds the grant ended; two that held the row for share and then each updated
+// it would wait on each other until Postgres aborted one. Only then does a statement of its own
+// read that the grant is unrevoked, unexpired and still held by the enrollment checkRelease read,
+// and that the enrollment is unrevoked and its lease live (enrollment_lease_live). So a revoke, an
+// end of the enrollment or an adoption that committed during the reads, or that commits while the
+// lock is waited on, and a lease that lapsed during the reads, answers ErrGrantNotLive and writes
+// no row, and the caller gives back what it minted; a writer that comes after the lock waits for
+// this commit. enrollment_lease_live measures the lease from now(), the transaction's start, so a
+// lease that lapses only during the lock wait is not caught. The grant's expiry is compared with
+// clock_timestamp(), the statement's own moment, so a grant that expires while the lock is waited
+// on is not released. It locks no enrollment row: an end of a claim's pod hands what it held to a
+// live pod of the claim that no other transaction holds (enroll's handOver), and a pod in the
+// middle of a release must stay one it can hand to. The line follows the commit, so a release
+// whose row or commit failed logs nothing.
+//
+// The grant's reads before the transaction (releaseFacts) hold it to the enrollment the release's
+// preflight found holding it, the one the caller proved where it proved one (Values; the proxy
+// proves its grant by a placeholder and names none), and read a grant another enrollment holds now
+// first. Such a grant was moved by an adoption during the reads, which the release answers
+// ErrGrantNotLive, as the transaction's own read does, and never ErrNotYours (403 at the proxy,
+// where ErrGrantNotLive is 407). They read the rows again and ask Dispatch nothing while the
+// preflight's answers (checked) are younger than projectaccess.CacheTTL, so a Dispatch that hangs
+// after answering the preflight leaves this transaction its time; answers that aged past it during
+// the reads or the mints are asked afresh, within the release's deadline.
 //
 // The transaction's first read takes the policy head for share and compares it with the set the
 // release captured, needing its shared full validation too (fence): a head that moved while the
@@ -450,6 +465,25 @@ func releasedNames(read []releasedName) []string {
 // runs again or refuses. Then the stored values are checked against the live policy
 // (recheckStoredSources), whose end of the grant commits in this transaction.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
+	at := "values"
+	if use.airlock {
+		at = "airlock"
+	}
+	read, err := m.releaseFacts(ctx, checked.set, grantID, checked.enrollmentID, &checked)
+	if errors.Is(err, ErrNotYours) {
+		return ErrGrantNotLive
+	}
+	if err != nil {
+		return err
+	}
+	if len(read.granted) != len(checked.granted) {
+		return ErrGrantNotLive
+	}
+	for i, g := range checked.granted {
+		if g.name != read.granted[i].name || g.profileDigest != read.granted[i].profileDigest {
+			return ErrGrantNotLive
+		}
+	}
 	fields := use.recorded(checked.reason)
 	if revision := revisionText(checked.set.Head.Revision); revision != "" {
 		fields = append(fields, recordedField{"policy_revision", revision})
@@ -469,10 +503,10 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
-		return tx.finish(ctx, err)
+	if m.testReleaseTxStarted != nil {
+		m.testReleaseTxStarted(tx.Conn().PgConn().PID())
 	}
-	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
+	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for no key update`, grantID); err != nil {
 		return err
 	}
 	var live bool
@@ -484,6 +518,20 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 	if err != nil {
 		return err
+	}
+	// Group standing and withholding can change while the grant lock waits.
+	if read.recheck {
+		own, err := m.requester(ctx, tx, read.enr, read.facts)
+		if err != nil {
+			return err
+		}
+		read.requester = read.facts.requester(own)
+	}
+	if _, err := m.checkRelease(ctx, tx, checked.set, read, grantID, "", at); err != nil {
+		return tx.finish(ctx, err)
+	}
+	if err := m.recheckStoredSources(ctx, tx, grantID, read.granted); err != nil {
+		return tx.finish(ctx, err)
 	}
 	if err := audit(ctx, tx.Tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
 		return err

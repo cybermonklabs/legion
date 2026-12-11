@@ -503,7 +503,7 @@ type freshKey struct{}
 // MemberKind under it ask Dispatch even while the cache holds a young answer, and keep what it
 // answers as any other answer is kept. It is for a check that must see a change younger than
 // CacheTTL, as the model judge's approval does when it checks the project rule again before it
-// is written (requests.Machine.ApplyJudgeDecision): the run's own reads filled the cache well
+// is written (requests.Machine.ApplyJudgeKeyResult): the run's own reads filled the cache well
 // inside CacheTTL, so a check that read them back could not see a project that turned private
 // while the model was asked.
 func Fresh(ctx context.Context) context.Context {

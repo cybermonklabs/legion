@@ -15,13 +15,14 @@
 # branch, the one a Legion pod takes). `jq` is real: the stack reads the stands' JSON report
 # with it, and a fake would prove nothing about that reading.
 #
-# It asserts, one PASS line each: that the run's work directory, and dev-broker.sh's own, are
+# It asserts, one PASS line each: that a caller's readonly log preserves valid banner decoding
+# and unsafe-export refusal; that the run's work directory, and dev-broker.sh's own, are
 # under TMPDIR; that it builds no binary of its own, running the dev-airlock-stands that
 # dev-broker.sh built instead; that two broker processes are started, each with the
 # whole BROKER_AIRLOCK_* block and both on one database; that every broker is given the model
 # judge - the six BROKER_JUDGE_* settings and the metadata host its own credential is minted at;
-# that the judge's five human-tier secrets are in the store, tagged as they must be for it to
-# decide three of them, leave the fourth and refuse the administrator's fifth; that the profiles
+# that the profiles file holds no forbidden judge or guidance fields; that Azure's configured
+# source is the source of its public human profile; that the profiles
 # file is in the kinds form - every kind with a host, no profile with a proxy object, every
 # secret but the plain github-app source behind a kind of the file by its proxy tag - and holds
 # every github-app secret's profile with a github block on each; that the anthropic kind is the
@@ -38,10 +39,17 @@
 # one; that the pod session's enrolment id is written beside its key where
 # AGENT_SECRETS_KEY_DIR names it; that the session's renewer runs against the API front with that
 # key directory and the pod's token file; that a usage error exits 2; that the cleanup stops
-# every process the run started, the renewer among them, and drops the database it created; and
+# every process the run started, the renewer among them, and drops the database it created;
 # that the password DEV_BROKER_POSTGRES_URL carries reaches every psql call in PGPASSWORD alone,
-# in no argument, and no banner line.
+# in no argument, and no banner line; and that a run whose OMP_SESSION_SQL_DSN_FILE names another
+# database of the same server starts, while one whose file names DEV_BROKER_POSTGRES_URL's server
+# and database in another spelling (another user and password, localhost for 127.0.0.1, the port
+# in the query string) is refused with 2, naming the setting and neither URL, before it makes
+# anything.
 set -euo pipefail
+# No run of this test reads the session store's URL file of the shell that started it: each run
+# names a file of the test's own.
+unset OMP_SESSION_SQL_DSN_FILE
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly project_root
@@ -70,6 +78,36 @@ cleanup() {
   rm -rf "$temporary_dir"
 }
 trap cleanup EXIT
+
+# --- A reader's caller may keep a readonly log of its own. ---
+(
+  readonly log="${temporary_dir}/unrelated-caller.log"
+  banner_log="${temporary_dir}/readonly-banner.log"
+  unsafe_name=RIG_BANNER_READONLY_UNSAFE
+  unsafe_word='$(printf unsafe-banner-value)'
+  unset RIG_BANNER_READONLY_VALID RIG_BANNER_READONLY_UNSAFE
+  printf '%s\n' "${DEV_AIRLOCK_BANNER[0]}" \
+    "  export RIG_BANNER_READONLY_VALID='a decoded value'" \
+    "  export $unsafe_name=$unsafe_word" \
+    "${DEV_AIRLOCK_BANNER[1]}" >"$banner_log"
+  decoded="$(rig_banner_value "$banner_log" "${DEV_AIRLOCK_BANNER[@]}" RIG_BANNER_READONLY_VALID 2>"${temporary_dir}/readonly-value.err")"
+  rig_banner_read "$banner_log" "${DEV_AIRLOCK_BANNER[@]}" 2>"${temporary_dir}/readonly-read.err"
+  diagnostic="$(cat "${temporary_dir}/readonly-read.err")"
+  if [[ -n "${RIG_BANNER_READONLY_UNSAFE+x}" || "$diagnostic" != *"$banner_log"* || "$diagnostic" != *"$unsafe_name"* \
+    || "$diagnostic" == *"$log"* || "$diagnostic" == *"$unsafe_word"* ]]; then
+    printf 'FAIL: the banner reader must refuse %s and name %s, not the caller log %s or the unsafe value: %s\n' \
+      "$unsafe_name" "$banner_log" "$log" "$diagnostic" >&2
+    exit 1
+  fi
+  if [[ "$decoded" != 'a decoded value' || "${RIG_BANNER_READONLY_VALID:-}" != 'a decoded value' \
+    || -s "${temporary_dir}/readonly-value.err" ]]; then
+    printf 'FAIL: a readonly caller log must not interfere with valid banner decoding (value=%s, read=%s)\n' \
+      "$decoded" "${RIG_BANNER_READONLY_VALID:-unset}" >&2
+    cat "${temporary_dir}/readonly-value.err" >&2
+    exit 1
+  fi
+)
+printf 'PASS: a readonly caller log leaves valid banner decoding intact and unsafe exports are refused with the argument log and field, never the caller log or unsafe value\n'
 
 # --- Fake psql: records every call to DEV_AIRLOCK_TEST_PSQL_CALLS, which both dev-broker.sh's
 # and dev-airlock.sh's admin calls land in, and the PGPASSWORD each call was given, one line per
@@ -268,6 +306,11 @@ cat <<REPORT
   "github_app_key_file": "$dir/github-app.pem",
   "github_commit_sha": "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9",
   "model_answer_url": "http://127.0.0.1:$$/answers/model",
+  "dispatch_answer_url": "http://127.0.0.1:$$/answers/dispatch",
+  "directory_answer_url": "http://127.0.0.1:$$/answers/directory",
+  "google_answer_url": "http://127.0.0.1:$$/answers/google",
+  "model_barriers_url": "http://127.0.0.1:$$/barriers/model",
+  "google_barriers_url": "http://127.0.0.1:$$/barriers/google",
   "anthropic_answer_url": "http://127.0.0.1:$$/answers/anthropic",
   "anthropic_tokens_url": "http://127.0.0.1:$$/tokens/anthropic",
   "iam_tokens_url": "http://127.0.0.1:$$/tokens/iam",
@@ -289,7 +332,8 @@ cat <<REPORT
     "ca": {"address": "127.0.0.1:1013", "url": "http://127.0.0.1:1013", "records_url": "http://127.0.0.1:$$/records/ca"},
     "anthropic": {"address": "127.0.0.6:443", "url": "https://127.0.0.6:443", "records_url": "http://127.0.0.1:$$/records/anthropic"},
     "anthropic-token": {"address": "127.0.0.1:1011", "url": "http://127.0.0.1:1011", "records_url": "http://127.0.0.1:$$/records/anthropic-token"},
-    "iam": {"address": "127.0.0.1:1012", "url": "http://127.0.0.1:1012", "records_url": "http://127.0.0.1:$$/records/iam"}
+    "iam": {"address": "127.0.0.1:1012", "url": "http://127.0.0.1:1012", "records_url": "http://127.0.0.1:$$/records/iam"},
+    "directory": {"address": "127.0.0.1:1014", "url": "http://127.0.0.1:1014", "records_url": "http://127.0.0.1:$$/records/directory"}
   }
 }
 REPORT
@@ -310,6 +354,13 @@ chmod +x "${fake_bin_dir}/go"
 # name the server without it and carry it in PGPASSWORD, and no banner line may print it.
 readonly admin_url='postgres://tester@127.0.0.1:5999/postgres?sslmode=disable&password=s3cret%40canary'
 readonly log="${temporary_dir}/run.log"
+# The URL files OMP_SESSION_SQL_DSN_FILE names. other-database is another database of the run's
+# own server, which every run below but the refused one is given; same-database is admin_url's
+# server and database spelled otherwise, with a password of its own.
+readonly other_session_file="${temporary_dir}/session-other-database"
+readonly same_session_file="${temporary_dir}/session-same-database"
+printf 'postgres://omp:session-canary-not-a-secret@127.0.0.1:5999/omp_sessions?sslmode=disable\n' >"$other_session_file"
+printf 'postgresql://omp:session-canary-not-a-secret@LOCALHOST/postgres?port=5999\n' >"$same_session_file"
 readonly psql_calls="${temporary_dir}/psql-calls"
 readonly psql_passwords="${temporary_dir}/psql-passwords"
 readonly curl_calls="${temporary_dir}/curl-calls"
@@ -330,6 +381,7 @@ run_stack() {
   : >"$renew_calls"
   : >"$pids_file"
   PATH="${fake_bin_dir}:${PATH}" TMPDIR="$run_tmpdir" DEV_BROKER_POSTGRES_URL="$admin_url" \
+    OMP_SESSION_SQL_DSN_FILE="$other_session_file" DEV_BROKER_BINARIES='' DEV_BROKER_BROKER_BIN='' \
     DEV_AIRLOCK_TEST_PSQL_CALLS="$psql_calls" DEV_AIRLOCK_TEST_PSQL_PASSWORDS="$psql_passwords" \
     DEV_AIRLOCK_TEST_CURL_CALLS="$curl_calls" \
     DEV_AIRLOCK_TEST_STANDS_CALLS="$stands_calls" DEV_AIRLOCK_TEST_PIDS="$pids_file" \
@@ -373,6 +425,7 @@ exported() {
 # --- The default run: two brokers. ---
 run_stack
 wait_for_ready
+printf 'PASS: a run whose OMP_SESSION_SQL_DSN_FILE names another database of its own server starts\n'
 
 airlock_dir="$(exported AIRLOCK_DIR)"
 dev_broker_dir="$(exported DEV_BROKER_DIR)"
@@ -543,73 +596,38 @@ fi
 printf 'PASS: every broker is given the model judge (model %s at %s, Dispatch %s, its token file, and the metadata server its own credential is minted at)\n' \
   "$judge_model" "$model_url" "$dispatch_url"
 
-# The judged secrets: their judge tags give the judge seconds of four of them and nothing of the
-# fifth, no proxy block names a judge any more, and the memory store holds all five at human tier -
-# four the approver's and one owned by nobody - so each waits for a person unless the judge
-# decides it first. One of the approver's four is an administrator's secret, which the judge must
-# refuse although its judge tag gives it the same seconds: the stack writes that tag on purpose,
-# so a check can see the refusal come from the broker and not from a key that left the judge out.
-judged_secret="$(exported AIRLOCK_JUDGED_SECRET)"
-unjudged_secret="$(exported AIRLOCK_UNJUDGED_SECRET)"
-shared_secret="$(exported AIRLOCK_SHARED_SECRET)"
-admin_secret="$(exported AIRLOCK_ADMIN_SECRET)"
-second_judged_secret="$(exported AIRLOCK_SECOND_JUDGED_SECRET)"
-admin_max_grant="$(exported AIRLOCK_ADMIN_MAX_GRANT)"
-judge_seconds="$(exported AIRLOCK_JUDGE_SECONDS)"
-second_judge_seconds="$(exported AIRLOCK_SECOND_JUDGE_SECONDS)"
-fake_secrets="$(exported AIRLOCK_MEMORY_SECRETS_FILE)"
-approver="$(exported AIRLOCK_APPROVER)"
-for want in "airlock-judged-token=$judge_seconds" "airlock-second-judged-token=$second_judge_seconds" \
-  "airlock-shared-token=$judge_seconds" "airlock-admin-token=$judge_seconds" "airlock-unjudged-token=null"; do
-  name="${want%=*}"
-  seconds="${want#*=}"
-  got="$(jq -r --arg name "$name" '.secrets[] | select(.name | endswith($name)) | .tags.judge // "null"' "$fake_secrets")"
-  if [[ -z "$seconds" || "$got" != "$seconds" ]]; then
-    echo "FAIL: the store's judge tag of $name is ${got:-nothing}; want ${seconds:-a value the banner exported}" >&2
-    exit 1
-  fi
-done
+# Decision metadata is checked through real broker settings and requests, not copied fixture JSON.
+# The shell driver checks only that profiles cannot supply judge or guidance fields.
 proxy_judges="$(jq -r '[((.kinds // []) + (.profiles // []))[] | select(has("judge") or has("guidance") or ((.proxy | type) == "object" and (.proxy | has("judge") or has("guidance")))) | .name] | join(" ")' "$profiles_file" 2>/dev/null || echo unread)"
 if [[ -n "$proxy_judges" ]]; then
   echo "FAIL: the profiles file still sets judge or guidance on [$proxy_judges], which is the key's own tag and which the broker refuses in the file" >&2
   exit 1
 fi
-guidances="$(jq -r '[.secrets[] | select(.tags.guidance != null) | .name | sub("^.*/"; "")] | join(" ")' "$fake_secrets")"
-if [[ "$guidances" != "airlock-judged-token airlock-second-judged-token" ]]; then
-  echo "FAIL: the store's guidance tags are on [$guidances]; want the two judge keys of the approver's alone" >&2
+printf 'PASS: no kind or profile sets forbidden judge or guidance fields\n'
+
+# Azure minting is configured with the profile's source, never its public environment name.
+azure_source="$(exported AIRLOCK_AZURE_LOGIN_SOURCE)"
+azure_profile_source="$(jq -r '.profiles[] | select(.name == "AIRLOCK_AZURE_LOGIN") | .source' "$profiles_file")"
+mapfile -t azure_lines < <(grep -o 'fake broker: .*' "$log" | grep -F "fake_secrets=$store_file ")
+if [[ -z "$azure_source" || "$azure_profile_source" != "$azure_source" || "${#azure_lines[@]}" -ne 2 ]]; then
+  echo "FAIL: Azure's profile and configured source do not agree" >&2
   exit 1
 fi
-for want in "airlock-judged-token=$approver" "airlock-second-judged-token=$approver" "airlock-unjudged-token=$approver" \
-  "airlock-shared-token=shared" "airlock-admin-token=$approver"; do
-  name="${want%=*}"
-  owner="${want#*=}"
-  got="$(jq -r --arg name "$name" '.secrets[] | select(.name | endswith($name)) | "\(.tags.owner) \(.tags.tier) \(.tags.type // "none") \(.tags.proxy // "untagged") \(.value | length > 0)"' "$fake_secrets")"
-  if [[ "$got" != "$owner human none judged true" ]]; then
-    echo "FAIL: the store holds $name as [$got]; want it owned by $owner at human tier, with no type, behind the judged kind and with a value" >&2
+for line in "${azure_lines[@]}"; do
+  if [[ "$line" != *"azure_secret=$azure_profile_source "* ]]; then
+    echo "FAIL: a broker did not configure Azure minting with the profile's source" >&2
     exit 1
   fi
 done
-# The admin secret's own three tags. The policy refuses an administrator's secret that is not
-# human tier, names no requesters or caps no grant (policy.TagRules), so a stack that wrote any
-# of them wrong would not serve the name at all and the check that reads the judge's refusal
-# would be reading a missing secret instead. The list has to name the service the brokers
-# themselves register (BROKER_SERVICES), since that is who the enrolled pod acts for, so the
-# name is read off a broker's own line rather than spelled again here.
-service="$(grep -o 'fake broker: .*' "$log" | grep -o 'services=[^= ]*' | head -n 1 | cut -d= -f2)"
-admin_tags="$(jq -r --arg name "airlock-admin-token" '.secrets[] | select(.name | endswith($name)) | "\(.tags.admin) \(.tags.requesters) \(.tags["max-grant"])"' "$fake_secrets")"
-if [[ "$admin_tags" != "true $approver $service $admin_max_grant" ]]; then
-  echo "FAIL: the store holds the admin secret's tags as [$admin_tags]; want admin true, requesters naming $approver and the stack's service, and a max-grant of $admin_max_grant" >&2
-  exit 1
-fi
-printf 'PASS: the judge has %s, %s and %s to decide (%s seconds each) and %s (%s seconds), each by its own judge tag, and %s to leave alone, all five human tier, one of them owned by nobody and one of them an administrator'"'"'s secret the judge must refuse (admin true, requesters %s %s, max-grant %s)\n' \
-  "$judged_secret" "$shared_secret" "$admin_secret" "$judge_seconds" "$second_judged_secret" "$second_judge_seconds" "$unjudged_secret" \
-  "$approver" "$service" "$admin_max_grant"
+printf 'PASS: both brokers configure Azure minting with the public profile'"'"'s source\n'
 
 # The anthropic kind's check (k47) reads this stack: the kind exactly as the spec writes it, the
 # two anthropic-federation secrets of an administrator behind it, each bound to its own account,
 # the narrowed one with proxy-narrowed=true and one profile of the kind's three rows and the other
 # with neither, the minter pointed at the iam and token exchange stands, the Admin API stand on
 # its own loopback address under api.anthropic.com's name, and every route a check reads exported.
+approver="$(exported AIRLOCK_APPROVER)"
+service="$(grep -o 'fake broker: .*' "$log" | grep -o 'services=[^= ]*' | head -n 1 | cut -d= -f2)"
 records_url="$(exported AIRLOCK_RECORDS_URL)"
 anthropic_kind="$(jq -c '.kinds[] | select(.name == "anthropic") | {hosts, headers, variables, ways, max_grant, allow}' "$profiles_file" 2>/dev/null || true)"
 anthropic_allow='[{"method":"GET","pathPrefix":"/v1/organizations/"},{"method":"POST","pathPrefix":"/v1/organizations/"},{"method":"DELETE","pathPrefix":"/v1/organizations/"}]'
@@ -622,7 +640,7 @@ narrowed_profiles="$(jq -c --arg n "$narrowed" '[.profiles[] | select(.name == $
 kind_profiles="$(jq -c --arg n "$kind_secret" '[.profiles[] | select(.name == $n or .source == $n)] | length' "$profiles_file" 2>/dev/null || true)"
 anthropic_tags() { # <store slug>
   jq -r --arg name "$1" '.secrets[] | select(.name | endswith("/" + $name))
-    | "\(.tags.owner) \(.tags.tier) \(.tags.type) \(.tags.admin) \(.tags["max-grant"]) \(.tags.proxy) \(.tags["proxy-narrowed"] // "none") \(.tags.requesters) \(.value | fromjson | .service_account)"' "$fake_secrets"
+    | "\(.tags.owner) \(.tags.tier) \(.tags.type) \(.tags.admin) \(.tags["max-grant"]) \(.tags.proxy) \(.tags["proxy-narrowed"] // "none") \(.tags.requesters) \(.value | fromjson | .service_account)"' "$store_file"
 }
 narrowed_tags="$(anthropic_tags airlock-anthropic-narrowed)"
 kind_tags="$(anthropic_tags airlock-anthropic-kind)"
@@ -903,6 +921,28 @@ for args in "--nope" "--idle-seconds" "--idle-seconds five" "--idle-seconds 5"; 
   fi
 done
 printf 'PASS: a usage error exits 2 and creates nothing (--nope, --idle-seconds with no number, with a word, and below the broker'"'"'s own bound)\n'
+
+# --- A run whose OMP_SESSION_SQL_DSN_FILE names DEV_BROKER_POSTGRES_URL's server and database is
+# refused with 2 before it makes anything, naming the setting and printing neither URL. ---
+: >"$psql_calls"
+: >"$curl_calls"
+: >"$stands_calls"
+before_tmp="$(find "$run_tmpdir" -mindepth 1 -maxdepth 1 | sort)"
+session_status=0
+PATH="${fake_bin_dir}:${PATH}" TMPDIR="$run_tmpdir" DEV_BROKER_POSTGRES_URL="$admin_url" \
+  OMP_SESSION_SQL_DSN_FILE="$same_session_file" \
+  DEV_AIRLOCK_TEST_PSQL_CALLS="$psql_calls" DEV_AIRLOCK_TEST_CURL_CALLS="$curl_calls" \
+  DEV_AIRLOCK_TEST_STANDS_CALLS="$stands_calls" DEV_AIRLOCK_TEST_PIDS="$pids_file" \
+  bash "$driver" --one-broker >"$log" 2>&1 || session_status=$?
+after_tmp="$(find "$run_tmpdir" -mindepth 1 -maxdepth 1 | sort)"
+if [[ "$session_status" -ne 2 ]] || ! grep -q '^dev-airlock: refused: OMP_SESSION_SQL_DSN_FILE names' "$log" ||
+  grep -qiE 'canary|5999|localhost|127\.0\.0\.1|omp_sessions|postgres(ql)?://' "$log" ||
+  [[ -s "$psql_calls" || -s "$curl_calls" || -s "$stands_calls" || "$before_tmp" != "$after_tmp" ]]; then
+  cat "$log" >&2
+  echo "FAIL: a run whose OMP_SESSION_SQL_DSN_FILE names its Postgres server and database exited $session_status; want 2, one refusal naming the setting and neither URL, and no psql, curl or stands call and no directory made" >&2
+  exit 1
+fi
+printf 'PASS: a run whose OMP_SESSION_SQL_DSN_FILE names its own Postgres server and database, spelled otherwise, is refused with 2, naming the setting and neither URL, before it makes anything\n'
 
 # --- --help prints the usage and exits 0. ---
 help_status=0

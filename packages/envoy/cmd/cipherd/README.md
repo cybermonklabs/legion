@@ -31,8 +31,12 @@ secret id after it and the same type, goes on releasing, and the release reads t
 secret under `BROKER_SECRETS_PREFIX` alone. Nothing else of the broker reads the second prefix, and
 the broker refuses it under AWS Secrets Manager and when it equals or nests with
 `BROKER_SECRETS_PREFIX`. The deployment sets it before the move, swaps the two at the move, rewrites
-its live grants' frozen sources once no pod of the earlier setting serves, and removes it once none
-is left under the old prefix (the operate page's "Moving the store to another prefix"). The memory
+the frozen sources of its live and pending whole-record (`legacy`) requests once no pod of the
+earlier setting serves, and removes it once no live grant and no pending request of either kind is
+left under the old prefix: a request the model judge decides key by key (`per-key`) holds its
+sources in its signed record, which no rewrite moves, so the second prefix stays until each such
+grant has ended and each such pending request is decided or has expired (the operate page's
+"Moving the store to another prefix"). The memory
 store reads it too, so that a local run or a test can rehearse a move. It also needs its own OpenID
 Connect client, through which a person signs in to the approval page: `BROKER_SIGNIN_ISSUER`,
 `BROKER_SIGNIN_CLIENT_ID`, `BROKER_SIGNIN_CLIENT_SECRET_FILE` and `BROKER_SIGNIN_DOMAIN` are all
@@ -45,6 +49,34 @@ The docs site's "Operating the broker" page
 (`docs/site/src/content/docs/broker/operate.md`) gives a minimal production configuration and
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
+
+**Durable model decisions**
+
+The judge selects keys by `tier=judge`, a nonblank `guidance` tag and an explicit
+effective `max-grant` of at most 15 minutes. Numeric `judge` tags select nothing.
+Each key gets one model call, with only its own guidance, inside a 20-second
+call bound and the runner's 35-second budget. A durable claim precedes the call;
+restart and an uncertain write never authorize another call.
+
+Each completed answer is saved independently. Only an `ordinary` grant or deny
+can decide a key. `seed-approval` and `root-pr-approval` go to a person, regardless
+of guidance or verdict. A failed required read or a model failure produces no
+verdict. After the calls settle, only unresolved keys are handed over; the
+deadline sweep uses the same guarded transition at the original hold's expiry.
+A final parent decision rejects later results, evidence writes and handovers.
+
+The shown per-key scope and the policy revision at commit are separate facts.
+Every decision compares the shown digest under the committed policy-head fence;
+an unchanged digest can commit at a newer revision after one catch-up load.
+The accepted lifetime does not follow later defaults. A paid answer whose
+authority transaction rolls back can be saved as evidence only, with no grant
+or invented successful fence. Model evidence remains unchanged when a person
+later decides that key. Final assembly rechecks every prior actor, frozen
+profile/source, reach, target, lifetime bound and automatic companion.
+
+An issue's recorded spec approval is evidence under the key's guidance, not
+permission by itself. The judge reads its approved immutable artifact version,
+even when a newer draft exists, and rejects a mismatched version response.
 
 `envoy-broker` with no argument serves.
 It takes seven subcommands in place of serving; one of them, `envoy-broker versions`, is in the
@@ -68,10 +100,11 @@ In a file that declares a kind, a `proxy` block of any kind but `dpop` is refuse
 which replaced it. A file that declares no kind is read as the broker before the kinds read it,
 until every deployment's file declares kinds: each block of no kind, `aws` or `azure` serves its
 profile's name behind the block's hosts, headers and `allow`, under a kind of its own that no
-`proxy` tag names, and a block's `judge` or `guidance` is refused, naming the source's tag that
-holds it now. The results profile `DISPATCH_RESULTS_TOKEN` is outside that older reading: its
-block is held to kind `dpop` in every file, since the broker mints and holds that credential and
-releases it to nobody.
+`proxy` tag names. A block's `judge` is refused, naming the `tier=judge`, `max-grant` and
+`guidance` tags to set on the source instead, and a block's `guidance` is refused, naming the
+source's `guidance` tag. The results profile `DISPATCH_RESULTS_TOKEN` is outside that older
+reading: its block is held to kind `dpop` in every file, since the broker mints and holds that
+credential and releases it to nobody.
 `--private-upstream` takes the value `BROKER_PROXY_PRIVATE_UPSTREAM` gives the broker, and holds
 each destination's address to the start's rule: an address no broker takes as a destination
 (loopback, link-local, a metadata server, an IPv6 form that carries an IPv4 address and the rest of
@@ -99,8 +132,8 @@ declares namespaces gets, after the line that says it is valid, one line naming 
 run, `profiles check: <file> declares the namespaces <a>, <b>`, whether or not they changed.
 A namespace the file declares is the deployment's own, whose secrets keep any owner; every other
 namespace is a person's, the local part of the owner's email.
-Who decides a request is no field of the file: it is the source key's `judge` and `guidance` tags;
-an old file's proxy block may still set `judge` and guidance, which `--against` reads and drops.
+Who decides a request follows its effective tier, max-grant and guidance. A proxy
+block's removed `judge` member is not an alternative selector.
 So a pull request changing the deployment's `profiles.json` leaves a reviewer only the question of
 whether each of those is right.
 It also refuses each fault for which the policy load would refuse a name behind the proxy, with
@@ -123,6 +156,17 @@ tag names (`name-kind-mismatch`), and a profile in a namespace its source's owne
 For that profile it reports no fault of its blocks or its proxy, since the load reaches none; a
 profile the narrowed rule refuses too is reported with the narrowed rule's fault first and the
 namespace fault after it, where the load names the narrowed rule alone.
+It holds each listed secret to the load's tag rules too, at every tier and in the load's words
+(`secret "<name>": <reason>`): its `tier` tag (`tier-tag-malformed`, and
+`service-owner-human-tier` for a service's secret above agent tier), its `max-grant`,
+`default-grant` and type tags, its `requesters`, `admin` and `scopes` tags as written, and every
+rule `policy.TagRules` holds them to, such as `admin-requesters`, `admin-tier`,
+`max-grant-required`, `judge-max-grant-required` and `guidance-required`; each profile made from a
+secret it refuses is refused `profile-source-missing`, naming the source's reason. So a store that
+holds one secret the load refuses for a tag makes every run with `--secrets-json` exit 1, whatever
+the file changes, until that secret is retagged or deleted. It knows no registered service and no
+account binding, so it holds a `requesters` list to its shape alone and applies no bound account's
+rule, and it holds a secret with no `tier` tag, which the load refuses, to no rule of `TagRules`.
 It reads a secret's owner from its `owner` tag, reads an owner that is neither a person, `shared`
 nor a group as a service, which it cannot list, and takes no namespace rule for a secret with no
 `owner` tag; so a change that removes a namespace, while a secret of a non-person owner still
@@ -191,6 +235,10 @@ A wait is a `request.created` line that gives one of its names decision `approva
 request among them; a person decision is a `request.granted` or `request.denied` line whose
 `decided_by` is a person's login, the email address the approval page signed them in with, and
 never the judge's, the broker's own (`broker:policy`, `broker:signin-off`) or a session's.
+A per-key request's person decisions are its `request.key-decided` lines whose actor is a
+person's (`human:<login>`), one for each key that person approved or denied; its own
+`request.granted` and `request.denied` lines (approver `broker:per-key`) count none, so its
+aggregate's grant (`broker:aggregate`) is no second decision and a person's denial counts once.
 It prints the waits and the person decisions in total, the number of waits whose
 `request.created` line records no target or GitHub narrowing, the person decisions of requests
 that are no wait of the period (`person decisions on no wait of the period`, which the total
@@ -243,7 +291,7 @@ Each adoption writes `broker: policy revision` with one `identity` field holding
 nine-member identity string; a later validation of that same revision writes no new adoption line.
 `broker_policy_revision` is the exact integer revision this process adopted.
 The committing transaction writes one `policy.changed` audit row per served name whose effective
-owner, tier, requesters, max-grant or judge changed; the first revision writes none.
+owner, tier, requesters, max-grant or guidance changed; the first revision writes none.
 Creation, terminal policy decisions and releases record their captured revision as a decimal string;
 existing request rows stay null, and successful reuse keeps the original decision revision.
 The head orders observed snapshots, not provider writes, so an older store observation can commit.
@@ -356,7 +404,10 @@ account that `BROKER_SERVICE_ACCOUNT_SECRETS` binds to a secret, since a grant o
 would release the token the group read uses. `BROKER_DIRECTORY_URL` is the Directory API's base
 URL, Google's `https://admin.googleapis.com` when unset; a test names its stand-in there. It is an
 https URL, or http to a loopback host for a run on one machine, since the reader account's token
-goes to it.
+goes to it. `BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE` is a development-only file holding a Go
+duration added to the group reader's clock so local checks exercise stale membership freshness
+without moving grant or hold clocks; the broker refuses it when `KUBERNETES_SERVICE_HOST` is set
+or on any non-development secret store.
 
 A grant a member approved records the group as its approver and the member as the person who
 decided it, and it releases only while the group admits that member. When the group does not, the
@@ -394,9 +445,9 @@ broker refuses a token that lives longer, `class=refused`, naming that setting. 
 expires at the token's own end, which the airlock's proxy reads to mint again five minutes before
 it, as it does for every minted value; the release's `expires_at` is the grant's end. A rule that
 sets five minutes or less works, but every proxied call then mints again. The secret is human tier
-alone (the broker refuses one at agent tier as `type-human-tier`), and a person approves every
-release of it: the model judge decides none, whatever seconds its `judge` tag gives the judge, as
-for a secret tagged `admin`. It takes a `max-grant` of an hour or less, names its owner in
+alone (the broker refuses other tiers as `type-human-tier`), and a person approves every
+release of it: the model judge decides none, as for a secret tagged `admin`.
+It takes a `max-grant` of an hour or less, names its owner in
 `requesters` as a `google-service-account` secret does (one person, or one group, beside
 registered services), may carry `admin: true`, and carries no `scopes`.
 

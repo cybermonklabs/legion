@@ -6,7 +6,9 @@ package api_test
 
 import (
 	"crypto/ecdsa"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,9 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// tagJudge gives the judge seconds of name, and guidance unless it is "", on the server d builds:
-// the judge and guidance tags on its stored secret, as its owner's retag writes them, and the
-// policy read again (policytest.JudgeTags).
+// tagJudge writes validated judge-tier metadata on the server d builds and refreshes policy.
 func tagJudge(t *testing.T, d *api.Deps, name string, seconds int, guidance string) {
 	t.Helper()
 	local, isMemory := d.Machine.Secrets.(*memory.Store)
@@ -29,8 +29,7 @@ func tagJudge(t *testing.T, d *api.Deps, name string, seconds int, guidance stri
 	policytest.JudgeTags(t, local, d.Policy, name, seconds, guidance)
 }
 
-// judgeTags tags DEEL_API_KEY, testApprover's own human-tier secret, with a judge of 900 seconds
-// and guidance, and SHARED_KEY, which nobody owns, with a judge of 300.
+// judgeTags gives the owned and shared keys judge tier, guidance and explicit caps.
 func judgeTags(t *testing.T, d *api.Deps) {
 	t.Helper()
 	tagJudge(t, d, "DEEL_API_KEY", 900, "grant for the payroll export job")
@@ -59,6 +58,39 @@ func (ts *testServer) createFor(t *testing.T, sessionKey *ecdsa.PrivateKey, enro
 	return status, decode[wireCreateRequestResponse](t, body), body
 }
 
+// ownCard is a request testApprover decides on ts: one for REVIEW_KEY, a human-tier key
+// testApprover owns and no judge decides, from a session of its own. It answers the request's
+// record id.
+func (ts *testServer) ownCard(t *testing.T) string {
+	t.Helper()
+	ts.Secrets.Put(policytest.Secret("REVIEW_KEY", testApprover, policy.TierHuman, "review-v1"))
+	if err := ts.machine.Policy.Refresh(t.Context()); err != nil {
+		t.Fatalf("policy refresh after REVIEW_KEY: %v", err)
+	}
+	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "own-card-"+t.Name(), testApprover)
+	status, card, body := ts.createFor(t, sessionKey, enrollmentID, "review the payroll export", 600, "REVIEW_KEY")
+	if status != http.StatusOK || card.State != "pending" || card.RecordID == nil || card.JudgeDeciding != nil {
+		t.Fatalf("the person's own request = %d %s; want a pending card its person decides", status, body)
+	}
+	return *card.RecordID
+}
+
+// requireListedWithout reads GET /v1/pending for testApprover, which must answer 200 and list own,
+// a record of testApprover's, so the list read is that person's list; held must not be on it.
+func (ts *testServer) requireListedWithout(t *testing.T, own, held string) {
+	t.Helper()
+	var ids []string
+	for _, row := range ts.pendingOf(t, "") {
+		ids = append(ids, row.RecordID)
+	}
+	if !slices.Contains(ids, own) {
+		t.Fatalf("GET /v1/pending lists %v; want the person's own record %s, so the read is that person's list", ids, own)
+	}
+	if slices.Contains(ids, held) {
+		t.Fatalf("GET /v1/pending lists %v; want the held record %s on nobody's list", ids, held)
+	}
+}
+
 // TestARequestTheJudgeHoldsLinksNoPage: the create answer and the status answer of a request for a
 // key the judge decides say the judge is deciding it and carry no approval page — there is nothing
 // for a person to approve — and the person's pending list does not show it. No reason cites
@@ -76,10 +108,7 @@ func TestARequestTheJudgeHoldsLinksNoPage(t *testing.T) {
 	if code != http.StatusOK || got.ApproveURL != nil || got.JudgeDeciding == nil || !*got.JudgeDeciding {
 		t.Fatalf("the status = %d %s; want judge_deciding true and no approve_url", code, body)
 	}
-	_, body = ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover, nil)
-	if strings.Contains(string(body), *held.RecordID) {
-		t.Fatalf("GET /v1/pending = %s; want the held request on nobody's list", body)
-	}
+	ts.requireListedWithout(t, ts.ownCard(t), *held.RecordID)
 
 	plain := newTestServerWith(t, withTagsAndNoJudge(t))
 	enrollmentID, sessionKey = plain.newSessionEnrollment(t, "session-"+t.Name()+"-plain", testApprover)
@@ -174,66 +203,153 @@ func TestTheDecisionRoutesRefuseARecordOfAnotherAudienceAsBefore(t *testing.T) {
 	}
 }
 
-// TestTheSettingsNameEachJudgeKeyAndItsGuidance: GET /v1/settings names each key whose judge tag
-// gives the judge seconds of it, with those seconds and its guidance tag, so an agent reads before
-// it asks who decides a request for it and what the judge will want. It is the policy's answer: a
-// broker with the same tags and no judge names the same keys, and one whose keys carry no judge
-// tag names none.
+// GET /v1/settings reports effective judge policy only while a judge runner is configured, and
+// says whether one is (judge).
 func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
 	t.Parallel()
-	type judgeKey struct {
-		Seconds  int    `json:"seconds"`
-		Guidance string `json:"guidance"`
-	}
-	type settings struct {
-		JudgeKeys map[string]judgeKey `json:"judge_keys"`
-	}
-	for name, adjust := range map[string]func(*api.Deps){
-		"a broker with a judge":                    withJudge(t),
-		"a broker with the same tags and no judge": withTagsAndNoJudge(t),
-	} {
-		ts := newTestServerWith(t, adjust)
-		code, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
-		got := decode[settings](t, body).JudgeKeys
-		if code != http.StatusOK || len(got) != 2 || got["DEEL_API_KEY"] != (judgeKey{900, "grant for the payroll export job"}) || got["SHARED_KEY"] != (judgeKey{Seconds: 300}) {
-			t.Errorf("GET /v1/settings on %s = %d %s; want judge_keys DEEL_API_KEY at 900 with its guidance and SHARED_KEY at 300", name, code, body)
-		}
+	for _, runner := range []bool{true, false} {
+		t.Run(map[bool]string{true: "runner", false: "no-runner"}[runner], func(t *testing.T) {
+			adjust := withTagsAndNoJudge(t)
+			if runner {
+				adjust = withJudge(t)
+			}
+			ts := newTestServerWith(t, adjust)
+			code, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
+			answer := decode[struct {
+				JudgeKeys map[string]settingsJudgeKey `json:"judge_keys"`
+				Judge     *bool                       `json:"judge"`
+			}](t, body)
+			got := answer.JudgeKeys
+			if code != http.StatusOK {
+				t.Fatalf("settings = %d %s", code, body)
+			}
+			if answer.Judge == nil || *answer.Judge != runner {
+				t.Fatalf("settings judge = %v; want %v: %s", answer.Judge, runner, body)
+			}
+			if !runner {
+				if len(got) != 0 || strings.Contains(string(body), "judge_keys") {
+					t.Fatalf("a broker with no runner lists judge keys: %s", body)
+				}
+				return
+			}
+			want := map[string]settingsJudgeKey{
+				"DEEL_API_KEY": {Tier: policy.TierJudge, MaxGrant: "15m0s", MaxGrantSource: "DEEL_API_KEY", MaxGrantFrom: "source", Seconds: 900, Guidance: "grant for the payroll export job"},
+				"SHARED_KEY":   {Tier: policy.TierJudge, MaxGrant: "5m0s", MaxGrantSource: "SHARED_KEY", MaxGrantFrom: "source", Seconds: 300, Guidance: "grant the work described in the reason"},
+			}
+			if !maps.Equal(got, want) {
+				t.Fatalf("judge_keys = %+v; want %+v", got, want)
+			}
+		})
 	}
 	unjudged := newTestServer(t)
-	if _, body := unjudged.req(t, http.MethodGet, "/v1/settings", nil, nil); strings.Contains(string(body), "judge_keys") {
-		t.Fatalf("GET /v1/settings with no key carrying a judge tag = %s; want no judge_keys", body)
+	code, body := unjudged.req(t, http.MethodGet, "/v1/settings", nil, nil)
+	if code != http.StatusOK || strings.Contains(string(body), "judge_keys") {
+		t.Fatalf("settings with no judge-tier key = %d %s; want 200 with no judge_keys", code, body)
 	}
 }
 
-// TestTheSettingsNameTheSourceOfAJudgedProfile: a profile made from a stored secret of another
-// name is served under the profile's name, and the source is served only through it, so judge_keys
-// names the profile, at its source's seconds and guidance, and says which source those are
-// (source), for `secret show` of that source to name its judged profiles. A name served as itself
-// carries no source.
+type settingsJudgeKey struct {
+	Tier           string `json:"tier"`
+	MaxGrant       string `json:"max_grant"`
+	MaxGrantSource string `json:"max_grant_source"`
+	MaxGrantFrom   string `json:"max_grant_from"`
+	Guidance       string `json:"guidance"`
+	Source         string `json:"source"`
+	Seconds        int64  `json:"seconds"`
+}
+
 func TestTheSettingsNameTheSourceOfAJudgedProfile(t *testing.T) {
 	t.Parallel()
-	type judgeKey struct {
-		Seconds  int    `json:"seconds"`
-		Guidance string `json:"guidance"`
-		Source   string `json:"source"`
-	}
-	type settings struct {
-		JudgeKeys map[string]judgeKey `json:"judge_keys"`
-	}
 	ts := newProfiledTestServer(t, policytest.KindsFile(
 		`{"name": "DEEL_READ", "source": "DEEL_API_KEY", "proxy": "example"}`,
 	), func(d *api.Deps) {
-		store := d.Machine.Secrets.(*memory.Store)
-		judged := policytest.Judged(policytest.Secret("DEEL_API_KEY", testApprover, policy.TierHuman, "deel-v1"), 900, "grant for the payroll export job")
-		store.Put(judged)
-		store.Put(policytest.Judged(policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1"), 300, ""))
+		local := d.Machine.Secrets.(*memory.Store)
+		judged := policytest.Judged(policytest.Secret("DEEL_API_KEY", testApprover, policy.TierJudge, "deel-v1"), 900, "grant for the payroll export job")
+		judged.Tags[policy.TagProxy] = "example"
+		local.Put(judged)
+		local.Put(policytest.Judged(policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierJudge, "shared-v1"), 300, "shared guidance"))
 		if err := d.Policy.Refresh(t.Context()); err != nil {
 			t.Fatalf("policy refresh: %v", err)
 		}
+		d.Machine.Judge = func(requests.PendingRequest) {}
 	})
 	code, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
-	got := decode[settings](t, body).JudgeKeys
-	if code != http.StatusOK || got["DEEL_READ"] != (judgeKey{900, "grant for the payroll export job", "DEEL_API_KEY"}) || got["SHARED_KEY"] != (judgeKey{Seconds: 300}) {
-		t.Errorf("GET /v1/settings = %d %s; want DEEL_READ at its source DEEL_API_KEY's 900 seconds and guidance, naming that source, and SHARED_KEY at 300 with none", code, body)
+	got := decode[struct {
+		JudgeKeys map[string]settingsJudgeKey `json:"judge_keys"`
+	}](t, body).JudgeKeys
+	want := map[string]settingsJudgeKey{
+		"DEEL_READ":  {Tier: policy.TierJudge, MaxGrant: "15m0s", MaxGrantSource: "DEEL_API_KEY", MaxGrantFrom: "source", Seconds: 900, Guidance: "grant for the payroll export job", Source: "DEEL_API_KEY"},
+		"SHARED_KEY": {Tier: policy.TierJudge, MaxGrant: "5m0s", MaxGrantSource: "SHARED_KEY", MaxGrantFrom: "source", Seconds: 300, Guidance: "shared guidance"},
+	}
+	if code != http.StatusOK || !maps.Equal(got, want) {
+		t.Fatalf("settings = %d %s; want %+v", code, body, want)
+	}
+}
+
+func TestSettingsJudgeKeysComeFromTier(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, tier, cap, profile string
+		runner                   bool
+		want                     map[string]settingsJudgeKey
+	}{
+		{name: "source", tier: policy.TierJudge, cap: "1.5s", runner: true,
+			want: map[string]settingsJudgeKey{"SOURCE_KEY": {Tier: policy.TierJudge, MaxGrant: "1.5s", MaxGrantSource: "SOURCE_KEY", MaxGrantFrom: "source", Guidance: "source guidance", Seconds: 1}}},
+		{name: "inherited-profile", tier: policy.TierJudge, cap: "15m", runner: true,
+			profile: `{"name":"JUDGED_PROFILE","source":"SOURCE_KEY","proxy":"example"}`,
+			want:    map[string]settingsJudgeKey{"JUDGED_PROFILE": {Tier: policy.TierJudge, MaxGrant: "15m0s", MaxGrantSource: "SOURCE_KEY", MaxGrantFrom: "source", Guidance: "source guidance", Source: "SOURCE_KEY", Seconds: 900}}},
+		{name: "explicit-profile", tier: policy.TierJudge, cap: "15m", runner: true,
+			profile: `{"name":"JUDGED_PROFILE","source":"SOURCE_KEY","proxy":"example","maxGrant":"10m"}`,
+			want:    map[string]settingsJudgeKey{"JUDGED_PROFILE": {Tier: policy.TierJudge, MaxGrant: "10m0s", MaxGrantSource: "JUDGED_PROFILE", MaxGrantFrom: "profile", Guidance: "source guidance", Source: "SOURCE_KEY", Seconds: 600}}},
+		{name: "agent-source", tier: policy.TierAgent, cap: "15m", runner: true,
+			profile: `{"name":"JUDGED_PROFILE","source":"SOURCE_KEY","proxy":"example","tier":"judge","maxGrant":"10m"}`,
+			want:    map[string]settingsJudgeKey{"JUDGED_PROFILE": {Tier: policy.TierJudge, MaxGrant: "10m0s", MaxGrantSource: "JUDGED_PROFILE", MaxGrantFrom: "profile", Guidance: "source guidance", Source: "SOURCE_KEY", Seconds: 600}}},
+		{name: "own-name-profile", tier: policy.TierJudge, cap: "15m", runner: true,
+			profile: `{"name":"SOURCE_KEY","source":"SOURCE_KEY","proxy":"example","maxGrant":"1.5s"}`,
+			want:    map[string]settingsJudgeKey{"SOURCE_KEY": {Tier: policy.TierJudge, MaxGrant: "1.5s", MaxGrantSource: "SOURCE_KEY", MaxGrantFrom: "profile", Guidance: "source guidance", Seconds: 1}}},
+		{name: "stale-tag", tier: policy.TierHuman, cap: "15m", runner: true},
+		{name: "no-runner", tier: policy.TierJudge, cap: "15m"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var file string
+			if c.profile != "" {
+				file = policytest.KindsFile(c.profile)
+			}
+			ts := newProfiledTestServer(t, file, func(d *api.Deps) {
+				local := d.Machine.Secrets.(*memory.Store)
+				source := policytest.Secret("SOURCE_KEY", testApprover, c.tier, "never-in-settings")
+				source.Tags[policy.TagMaxGrant], source.Tags[policy.TagGuidance] = c.cap, "source guidance"
+				// A stale numeric tag, including malformed data, selects nothing.
+				source.Tags["judge"] = "not-a-number"
+				if file != "" {
+					source.Tags[policy.TagProxy] = "example"
+				}
+				local.Put(source)
+				if err := d.Policy.Refresh(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				served := "SOURCE_KEY"
+				if c.profile != "" && c.name != "own-name-profile" {
+					served = "JUDGED_PROFILE"
+				}
+				if _, ok := d.Policy.Get().Secrets[served]; !ok {
+					t.Fatalf("fixture %s is not served: %+v", served, d.Policy.Get().Refused)
+				}
+				if c.runner {
+					d.Machine.Judge = func(requests.PendingRequest) {}
+				}
+			})
+			code, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
+			answer := decode[struct {
+				JudgeKeys map[string]settingsJudgeKey `json:"judge_keys"`
+				Judge     *bool                       `json:"judge"`
+			}](t, body)
+			if code != http.StatusOK || !maps.Equal(answer.JudgeKeys, c.want) || strings.Contains(string(body), "never-in-settings") {
+				t.Fatalf("settings = %d %s; want %+v", code, body, c.want)
+			}
+			if answer.Judge == nil || *answer.Judge != c.runner {
+				t.Fatalf("settings judge = %v; want %v: %s", answer.Judge, c.runner, body)
+			}
+		})
 	}
 }

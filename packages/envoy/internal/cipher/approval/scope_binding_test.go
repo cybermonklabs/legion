@@ -36,11 +36,11 @@ const readTokenProfile = `{"name":"READ_TOKEN","source":"TEST_SECRET","proxy":"e
 
 func shownScope(t *testing.T, m *requests.Machine, id string) string {
 	t.Helper()
-	_, digest, err := m.RecordScope(t.Context(), id)
+	shown, err := m.ReadRecord(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return digest
+	return shown.ScopeDigest
 }
 
 func scopeRig(t *testing.T) *rig {

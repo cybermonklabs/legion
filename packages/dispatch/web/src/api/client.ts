@@ -2619,7 +2619,10 @@ export class DispatchApiClient {
   }
 
   /** `GET /api/v1/credential-grants?approver=me`: the live grants whose recorded approver is the
-   *  viewer or a group that lists them, and those of the sessions that act for the viewer now. */
+   *  viewer or a group that lists them, each per-key grant with a granted, unrevoked key whose
+   *  approver is the viewer or one of their groups, and those of the sessions that act for the
+   *  viewer now. A shared key, whose approver is anyone, lists its per-key grant only to the
+   *  viewer whose session holds it. */
   getCredentialGrants() {
     return this.read("/api/v1/credential-grants", {}, { approver: "me" });
   }

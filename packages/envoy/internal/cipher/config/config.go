@@ -307,6 +307,13 @@ type Config struct {
 	// start refuses the start. For the broker's local stack alone: refused with
 	// KUBERNETES_SERVICE_HOST set, and on a production start.
 	ProxyTestClockOffsetFile string
+	// BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE: a file holding a Go duration ("0s", "3h") the
+	// Directory group reader adds to the system's clock (groups.Reader.Now), read again at every
+	// reading of that clock, so a local check ages group membership freshness without moving grant
+	// or hold clocks. A file that cannot be read or holds no duration at start refuses the start.
+	// For the broker's local stack alone: refused with KUBERNETES_SERVICE_HOST set, and on a
+	// production start.
+	DirectoryTestClockOffsetFile string
 	// BROKER_PROXY_TEST_RENEWAL_MARGIN: how long before its intermediate's end a broker asks
 	// for the next one, a Go duration of 0 or more, in place of 2 days; check k27's negative
 	// control sets 0, where the pod asks only once its intermediate has ended. Needs
@@ -2006,7 +2013,7 @@ func (c Config) TimeUnit() time.Duration {
 // the stand-in's URL to an absolute http or https URL, and the renewal margin (margin, which it
 // parses into cfg) to a duration of 0 or more. The stand-in and the margin need the pool, since
 // without one nothing asks a stand-in or renews. A broker in a cluster refuses each of the
-// local stack's three settings: KUBERNETES_SERVICE_HOST set to a non-empty value says it runs in
+// local stack's four settings: KUBERNETES_SERVICE_HOST set to a non-empty value says it runs in
 // one (requireClusterRanges reads it the same way), and a cluster's broker that dialled a
 // stand-in, moved its own clock or kept an intermediate to its end would be a deployment no
 // operator configured.
@@ -2020,6 +2027,7 @@ func loadProxyChain(cfg *Config, margin string) error {
 	}{
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile},
+		{"BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE", cfg.DirectoryTestClockOffsetFile},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", margin},
 	} {
 		if setting.value != "" && cfg.kubernetesServiceHost != "" {
@@ -2767,7 +2775,10 @@ func Load(getenv func(string) string) (Config, error) {
 	// does not read: RequireAirlock is that check, which the boot makes once it has read the file.
 	// The address that says whether the broker runs in a cluster is read here with the rest.
 	cfg.kubernetesServiceHost = getenv("KUBERNETES_SERVICE_HOST")
-	// The proxy chain's settings, held to their forms and the local stack's three refused in a
+	// The Directory group reader's clock offset is the local stack's alone too, so loadProxyChain
+	// refuses it in a cluster beside the proxy chain's own.
+	cfg.DirectoryTestClockOffsetFile = strings.TrimSpace(getenv("BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE"))
+	// The proxy chain's settings, held to their forms and the local stack's four refused in a
 	// cluster (loadProxyChain), once the address that says whether this is one has been read.
 	if err := loadProxyChain(&cfg, getenv("BROKER_PROXY_TEST_RENEWAL_MARGIN")); err != nil {
 		return Config{}, err

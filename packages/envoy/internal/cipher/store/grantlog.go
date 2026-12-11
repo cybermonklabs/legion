@@ -223,8 +223,10 @@ func ReadGrantLog(ctx context.Context, pool *pgxpool.Pool, q GrantLogQuery) ([]G
 	return events, rows.Err()
 }
 
-// GrantLogMessage opens the one line the broker logs, at INFO, for each request decision and each
-// grant end (LogGrantEvent). A deployment's log pipeline can collect it and keep it, so that the
+// GrantLogMessage opens the one line the broker logs, at INFO, for each request decision, each
+// row of a per-key request's own decisions (request.judged for each key the model judge answered,
+// request.key-handed-over, request.key-decided and request.key-revoked) and each grant end
+// (LogGrantEvent). A deployment's log pipeline can collect it and keep it, so that the
 // decisions of a period can be read without the database. The operate guide documents its text,
 // so the text changes only with that guide, as policy.RefusedMessage's and
 // requests.MintFailedMessage's do. No broker metric counts the line, and no alert this repository
@@ -240,9 +242,10 @@ const GrantLogMessage = "broker: grant log"
 //
 // The line holds no secret value and no token: a GrantLogEvent holds none, because every field it
 // carries is a name, a login, an id, a state or a decision, and Raw is the detail of a decision,
-// a judge's verdict or a grant's end, which the broker writes with no value in it. A grant.used
-// row, which writes no such line, is the one row whose detail holds a session's own words, its
-// command and its call's reason, which ReadGrantLog answers as stored.
+// a judge's verdict, a key's hand-over, decision or revoke (request.key-handed-over,
+// request.key-decided, request.key-revoked) or a grant's end, which the broker writes with no
+// value in it. A grant.used row, which writes no such line, is the one row whose detail holds a
+// session's own words, its command and its call's reason, which ReadGrantLog answers as stored.
 //
 // A line is lost if the process dies between the transaction's commit and this call. That is the
 // right way round: the audit row is the record the review reads, and the line is the copy the log

@@ -40,12 +40,13 @@ func noRetry(t *testing.T, sentence string) {
 
 // TestTheChecksBeforeTheModel is each check in turn: the model is never asked, and the run ends
 // one of two ways. A key the policy now denies, and a key withheld from the session, end it with a
-// refusal through DenyJudged: one refusal, naming the check, ending in the final words. Whether
-// that refusal commits is the request machine's to say under the policy it fences the decision
-// under, and for a withheld key it never does, so that request goes to its person (requests'
-// TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson); the fake machine here takes
-// every refusal. Every other failure hands it to its person: one row, naming the check, and no
-// refusal. The checks before the Dispatch reads stop the run before Dispatch is called at all.
+// refusal through ApplyJudgeKeyResult (requests.DeniedByCheck): one refusal, naming the check,
+// ending in the final words. Whether that refusal commits is the request machine's to say under
+// the policy it fences the decision under, and for a withheld key it never does, so that request
+// goes to its person (requests' TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson);
+// the fake machine here takes every refusal. Every other failure hands it to its person: one row,
+// naming the check, and no refusal. The checks before the Dispatch reads stop the run before
+// Dispatch is called at all.
 func TestTheChecksBeforeTheModel(t *testing.T) {
 	for _, c := range []struct {
 		name          string
@@ -59,7 +60,7 @@ func TestTheChecksBeforeTheModel(t *testing.T) {
 	}{
 		{
 			name: "a key whose tags give the judge nothing of it", want: checkJudgeTag,
-			wantDetail: "NO_JUDGE_KEY carries no judge tag",
+			wantDetail: "NO_JUDGE_KEY is not a judge-tier key",
 			request: func(p *requests.PendingRequest) {
 				p.Secrets, p.Decided = []string{"NO_JUDGE_KEY"}, []string{"NO_JUDGE_KEY"}
 			},
@@ -193,7 +194,7 @@ func TestTheChecksBeforeTheModel(t *testing.T) {
 			if c.dispatch != nil {
 				c.dispatch(dispatch)
 			}
-			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), request)
+			New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), request)
 
 			var row map[string]any
 			if c.final {
@@ -226,9 +227,9 @@ func TestTheChecksBeforeTheModel(t *testing.T) {
 }
 
 // TestTheModelsTwoVerdicts: grant is written with the approval, in the one transaction
-// ApplyJudgeDecision makes, and deny is the request's final refusal, carrying the model's own
-// reason in the sentence its agent reads, which tells it nothing to try again. The row's verdict
-// is the outcome, granted or refused, and its one call says what the model answered.
+// ApplyJudgeKeyResult makes, and deny is the request's final refusal, carrying the model's own
+// reason in the sentence its agent reads, which tells it nothing to try again. The request's
+// outcome is granted or refused, and the row's one call says what the model answered.
 func TestTheModelsTwoVerdicts(t *testing.T) {
 	t.Run(Grant, func(t *testing.T) {
 		machine := runAgainstTheModel(t, verdictReply(Grant, "The reason meets the guidance."))
@@ -236,19 +237,19 @@ func TestTheModelsTwoVerdicts(t *testing.T) {
 		if denied, _ := machine.refused(); len(applied) != 1 || len(logged) != 0 || len(denied) != 0 {
 			t.Fatalf("the run applied %d, logged %d and refused %d; want the one grant", len(applied), len(logged), len(denied))
 		}
-		if applied[0]["verdict"] != requests.JudgedGranted || applied[0]["reason"] != "The reason meets the guidance." || applied[0]["asked"] != true || onlyCall(t, applied[0])["verdict"] != callGranted {
-			t.Errorf("the row reads %v; want verdict granted, the reason, the model asked, and its one call granted", applied[0])
+		if applied[0]["reason"] != "The reason meets the guidance." || applied[0]["asked"] != true || onlyCall(t, applied[0])["verdict"] != callGranted {
+			t.Errorf("the row reads %v; want the reason, the model asked, and its one call granted", applied[0])
 		}
 	})
 	t.Run(Deny, func(t *testing.T) {
 		machine := runAgainstTheModel(t, verdictReply(Deny, "The reason cites no approved post"))
 		row, why := theOneRefusal(t, machine)
-		if want := "the model judge refused this request: The reason cites no approved post" + finalWords; why != want {
+		if want := "the model judge refused this request: " + testSecret + ": The reason cites no approved post" + finalWords; why != want {
 			t.Errorf("the refusal reads %q; want %q", why, want)
 		}
 		noRetry(t, why)
-		if row["verdict"] != requests.JudgedRefused || row["asked"] != true || onlyCall(t, row)["verdict"] != callDenied {
-			t.Errorf("the row reads verdict %v, asked %v, calls %v; want refused, the model asked, and its one call denied", row["verdict"], row["asked"], row["calls"])
+		if row["asked"] != true || onlyCall(t, row)["verdict"] != callDenied {
+			t.Errorf("the row reads asked %v, calls %v; want the model asked, and its one call denied", row["asked"], row["calls"])
 		}
 	})
 }
@@ -264,8 +265,9 @@ func onlyCall(t *testing.T, row map[string]any) map[string]any {
 }
 
 // TestAModelThatGivesNoVerdictHandsTheRequestOver: a model endpoint that fails, an answer that is
-// no JSON object, and an answer outside the two words are no verdict at all. Each hands the
-// request to its person, once — one row carrying the error, and no refusal — and never grants.
+// no JSON object, an answer outside the two words, and an answer that names a member twice, as
+// written or in an escaped spelling, are no verdict at all. Each hands the request to its person,
+// once — one row carrying the error, and no refusal — and never grants.
 // The row says so: its verdict is handed to the person, and its one call failed, with the error;
 // nothing in it reads deny, since nobody refused the request. The failing endpoint answers 503, an
 // outage, naming a 3 s Retry-After, which agentloop's transport waits on the judge's clock before
@@ -285,6 +287,10 @@ func TestAModelThatGivesNoVerdictHandsTheRequestOver(t *testing.T) {
 		}, pause: 3 * time.Second},
 		{name: "an answer that is no JSON", reply: "I think this is fine, but not in JSON."},
 		{name: "an answer outside the two words", reply: verdictReply("refer", "for a person")},
+		{name: "a missing purpose", reply: `{"reason":"yes","verdict":"grant"}`},
+		{name: "an unknown purpose", reply: purposeReply(Grant, "yes", "unknown")},
+		{name: "a member named twice", reply: `{"reason":"no","purpose":"ordinary","verdict":"deny","verdict":"grant"}`},
+		{name: "a member named twice in an escaped spelling", reply: `{"reason":"no","purpose":"ordinary","verdict":"deny","verd\u0069ct":"grant"}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, c.reply), newRequests()
@@ -292,13 +298,13 @@ func TestAModelThatGivesNoVerdictHandsTheRequestOver(t *testing.T) {
 				c.setUp(model)
 			}
 			if c.pause == 0 {
-				New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
+				New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), pending())
 			} else {
 				fake, opts := onFake(t, dispatch, model, machine)
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					New(t.Context(), opts).consider(t.Context(), pending())
+					New(t.Context(), opts).run(t.Context(), pending())
 				}()
 				pause := fake.Now().Add(c.pause)
 				fake.AwaitArmedAt(t, "the model call's retry pause, the wait its 503's Retry-After names", pause)
@@ -310,7 +316,7 @@ func TestAModelThatGivesNoVerdictHandsTheRequestOver(t *testing.T) {
 				t.Errorf("the row carries error %v; want what the model call failed with", row["error"])
 			}
 			call := onlyCall(t, row)
-			if errText, _ := call["error"].(string); row["verdict"] != requests.JudgedHandedOver || call["verdict"] != callFailed || errText == "" {
+			if errText, _ := call["error"].(string); row["verdict"] != judgedHandedOver || call["verdict"] != callFailed || errText == "" {
 				t.Errorf("the row reads verdict %v with call %v; want handed to the person, and the call failed with its error", row["verdict"], call)
 			}
 		})
@@ -327,7 +333,7 @@ func TestTheModelReadsEachKeysGuidanceAndWhatTheReasonPointsAt(t *testing.T) {
 		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 		request := citedPending()
 		request.Secrets, request.Decided, request.LifetimeSeconds = []string{testSecret, shortJudgeSecret}, []string{testSecret, shortJudgeSecret}, new(300)
-		New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), request)
+		New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), request)
 
 		var keys []KeyData
 		for _, data := range model.everyData(t) {
@@ -361,7 +367,7 @@ func TestTheModelReadsEachKeysGuidanceAndWhatTheReasonPointsAt(t *testing.T) {
 		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 		request := pending()
 		request.Reason = "export the payroll for the month"
-		New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), request)
+		New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), request)
 
 		data := model.data(t)
 		if data.Issue != nil || data.Ask != nil {
@@ -386,7 +392,7 @@ func TestAKeyGrantedAtOnceBesideAJudgeKeyIsNoKeyTheJudgeDecides(t *testing.T) {
 	machine.automaticName = agentKey
 	request := pending()
 	request.Secrets, request.Decided = []string{testSecret, agentKey}, []string{testSecret}
-	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), request)
+	New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), request)
 
 	applied, logged := machine.rows()
 	if len(applied) != 1 || len(logged) != 0 || model.asked() != 1 {
@@ -406,7 +412,7 @@ func TestAKeyGrantedAtOnceBesideAJudgeKeyIsNoKeyTheJudgeDecides(t *testing.T) {
 func TestWhatDispatchDoesNotHoldIsShownAsNotFound(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Deny, "no such ask")), newRequests()
 	dispatch.issueStatus, dispatch.askStatus = http.StatusNotFound, http.StatusNotFound
-	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), citedPending())
+	New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), citedPending())
 
 	data := model.data(t)
 	if data.Issue == nil || data.Issue.Found || data.Issue.Status != notFound {
@@ -428,7 +434,7 @@ func TestTheSystemPromptIsBuiltOnGuidance(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	request := pending()
 	request.Secrets, request.Decided, request.LifetimeSeconds = []string{testSecret, shortJudgeSecret}, []string{testSecret, shortJudgeSecret}, new(300)
-	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), request)
+	New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), request)
 
 	bodies := model.callBodies()
 	if len(bodies) != 2 {
@@ -498,42 +504,26 @@ func TestTheModelsWordsAreClampedAndFiltered(t *testing.T) {
 	})
 }
 
-// TestAGrantTheRequestMachineRefusedStillRecordsItsVerdict: the request was decided, expired or
-// handed over while the judge was reading, or the policy moved under it, so ApplyJudgeDecision
-// answers a refusal and writes nothing. The verdict is still worth keeping, so it is written on its
-// own, saying the grant did not land (D10, D11), and that row hands a request still pending to its
-// person. The model's grant stays in the row's one call; the row's verdict is what the row's own
-// transaction read the request to be: not pending where it was decided or expired first, handed to
-// the person where only the judge's hold had ended.
+// A completed answer whose current authority cannot be read stays durable but
+// unapplied; a result refused by a terminal parent writes no later audit row.
 func TestAGrantTheRequestMachineRefusedStillRecordsItsVerdict(t *testing.T) {
-	for _, c := range []struct {
-		refusal        error
-		state, outcome string
-	}{
-		{requests.ErrTerminal, "denied", requests.JudgedNotPending},
-		{requests.ErrExpired, "expired", requests.JudgedNotPending},
-		{requests.ErrJudgeHoldEnded, "pending", requests.JudgedHandedOver},
-	} {
-		refusal, outcome := c.refusal, c.outcome
-		t.Run(refusal.Error(), func(t *testing.T) {
+	for _, terminal := range []bool{false, true} {
+		t.Run(fmt.Sprint(terminal), func(t *testing.T) {
 			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-			machine.applyErr = refusal
-			machine.onApply = func() { machine.state = c.state }
-			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
-
-			applied, logged := machine.rows()
-			if len(applied) != 1 || len(logged) != 1 {
-				t.Fatalf("the run applied %d decisions and logged %d rows; want one attempt and one row", len(applied), len(logged))
+			if terminal {
+				machine.applyErr = requests.ErrTerminal
+				machine.onApply = func() { machine.state = "denied" }
+			} else {
+				machine.admissionErr = fmt.Errorf("%w: required project read failed", requests.ErrProjectAccessUnavailable)
 			}
-			if _, carries := applied[0]["applied"]; carries {
-				t.Errorf("the attempt's row reads applied %v; want the key left to the transaction, which is the only thing that knows what it did", applied[0]["applied"])
-			}
-			row := logged[0]
-			if row["verdict"] != outcome || row["applied"] != false || onlyCall(t, row)["verdict"] != callGranted {
-				t.Errorf("the row reads verdict %v, applied %v, calls %v; want %q, the grant recorded as one that did not land, and the model's grant in its call", row["verdict"], row["applied"], row["calls"], outcome)
-			}
-			if notApplied, _ := row["not_applied"].(string); !strings.Contains(notApplied, refusal.Error()) {
-				t.Errorf("the row reads not_applied %q; want the machine's own refusal", row["not_applied"])
+			New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), pending())
+			key := machine.keys[testSecret]
+			if terminal {
+				if len(machine.results) != 0 || machine.handovers != 0 || machine.readBacks != 1 {
+					t.Fatalf("terminal parent accepted later work: %+v", machine)
+				}
+			} else if key.Result != "pending" || key.Verdict != Grant || key.Error == "" || key.Controller != "person" || len(machine.results) != 1 || onlyCall(t, machine.results[testSecret])["verdict"] != callGranted {
+				t.Fatalf("unapplied answer was lost or denied: %+v", key)
 			}
 		})
 	}
@@ -575,7 +565,7 @@ func TestALostRaceRaisesNoErrorLineAndEveryOtherRefusalDoes(t *testing.T) {
 			logtest.SetDefault(t, &records)
 			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 			machine.applyErr = c.refusal
-			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
+			New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), pending())
 
 			var errorLines []string
 			lostRace := false
@@ -593,12 +583,14 @@ func TestALostRaceRaisesNoErrorLineAndEveryOtherRefusalDoes(t *testing.T) {
 			if !c.wantError && !lostRace {
 				t.Errorf("the run wrote no INFO line saying the judge's grant lost the race; want one")
 			}
-			_, logged := machine.rows()
-			if len(logged) != 1 {
-				t.Fatalf("the run logged %d rows; want the verdict kept once", len(logged))
+			if machine.readBacks != 1 || len(machine.results) != 0 || machine.keys[testSecret].Attempt != "claimed" {
+				t.Fatalf("failed result was not read back or invented a committed row: %+v", machine)
 			}
-			if _, carries := logged[0]["error"]; carries {
-				t.Errorf("the row carries error %v; want none: the model answered, and it was the apply that was refused", logged[0]["error"])
+			// The paid answer is saved as unapplied evidence wherever the key can still take it;
+			// a decided or expired parent, an ended hold or an answered key takes none.
+			settled := errors.Is(c.refusal, requests.ErrTerminal) || errors.Is(c.refusal, requests.ErrExpired) || errors.Is(c.refusal, requests.ErrJudgeHoldEnded)
+			if saved := len(machine.evidence) == 1; saved == settled || machine.keys[testSecret].Result != "pending" {
+				t.Fatalf("evidence after %v = %v, key %+v; want it saved unapplied unless the key was settled", c.refusal, machine.evidence, machine.keys[testSecret])
 			}
 		})
 	}
@@ -611,7 +603,7 @@ func TestARunWhoseContextEndsWritesNothing(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
-	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(ended, pending())
+	New(t.Context(), testOptions(t, dispatch, model, machine)).run(ended, pending())
 
 	applied, logged := machine.rows()
 	if len(applied) != 0 || len(logged) != 0 {
@@ -628,7 +620,7 @@ func TestARunWhoseContextEndsWritesNothing(t *testing.T) {
 func TestAnIssueWithNoSpecIsShownOnItsKeyTitleAndStatus(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	dispatch.specStatus = http.StatusNotFound
-	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
+	New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), pending())
 
 	data := model.data(t)
 	if data.Issue == nil || data.Issue.Key != testIssue || data.Issue.Title != "The broker's model judge" || data.Issue.Status != "doing" {
@@ -651,7 +643,7 @@ func TestSkipChecksAsksTheModelAboutARequestACheckWouldHaveStopped(t *testing.T)
 	options.SkipChecks = true
 	request := pending()
 	request.LifetimeSeconds = new(3600)
-	New(t.Context(), options).consider(t.Context(), request)
+	New(t.Context(), options).run(t.Context(), request)
 
 	if model.asked() != 1 {
 		t.Fatalf("the model got %d requests; want the switch to put the request to it anyway", model.asked())
@@ -822,7 +814,7 @@ func TestASlowProjectReadStillWritesItsJudgedRow(t *testing.T) {
 	machine.projectTakes = 900 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), requests.JudgeRowReserve+300*time.Millisecond)
 	defer cancel()
-	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(ctx, citedPending())
+	New(t.Context(), testOptions(t, dispatch, model, machine)).run(ctx, citedPending())
 
 	row := theOneRow(t, machine)
 	if failed := failedCheck(t, row); failed != checkProject {
@@ -850,40 +842,32 @@ func TestARunEndsWellInsideTheJudgesHold(t *testing.T) {
 	}
 }
 
-// TestARequestThatIsNoLongerPendingIsNeverPutToTheModel: the run reads the request's state again
-// immediately before the model call, and asks nothing about a request that has gone — cancelled
-// by its session, decided, or expired while the run was reading Dispatch. The row says so and
-// names no failed check: nothing was wrong with the request, there is simply no request left to
-// decide. A state that could not be read at all is the same answer, since the model call is what
-// a run that guessed wrong would be paying for.
+// TestARequestThatIsNoLongerPendingIsNeverPutToTheModel: the run reads the request's state before
+// anything else (consider), and for a request that has gone — cancelled by its session, decided,
+// or expired — it runs no check, asks the model nothing and writes no result and no handover:
+// nothing was wrong with the request, there is simply no request left to decide. A state that
+// could not be read at all is the same answer, since the model call is what a run that guessed
+// wrong would be paying for.
 func TestARequestThatIsNoLongerPendingIsNeverPutToTheModel(t *testing.T) {
 	for _, c := range []struct {
 		name, state string
 		err         error
-		want        string
 	}{
-		{name: "its session cancelled it", state: "cancelled", want: "the request is no longer pending: it is cancelled"},
-		{name: "it was decided", state: "granted", want: "the request is no longer pending: it is granted"},
-		{name: "its pending window passed", state: "expired", want: "the request is no longer pending: it is expired"},
-		{
-			name: "its state could not be read", err: errors.New("the request is gone"),
-			want: "the request's state could not be read: the request is gone",
-		},
+		{name: "its session cancelled it", state: "cancelled"},
+		{name: "it was decided", state: "granted"},
+		{name: "its pending window passed", state: "expired"},
+		{name: "its state could not be read", err: errors.New("the request is gone")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 			machine.state, machine.stateErr = c.state, c.err
-			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
+			New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), pending())
 
 			if model.asked() != 0 {
 				t.Errorf("the model got %d requests; want none for a request that is no longer pending", model.asked())
 			}
-			row := theOneRow(t, machine)
-			if row["not_pending"] != c.want || row["asked"] != false {
-				t.Errorf("the row reads not_pending %q, asked %v; want %q and the model never asked", row["not_pending"], row["asked"], c.want)
-			}
-			if failed := failedCheck(t, row); failed != "" {
-				t.Errorf("the row names %q as a failed check; want every check passed: the request itself was fine", failed)
+			if len(machine.results) != 0 || machine.handovers != 0 || len(machine.policyAsked) != 0 {
+				t.Fatalf("a terminal or unread parent produced later results, notices or checks: %+v", machine)
 			}
 		})
 	}
@@ -893,6 +877,6 @@ func TestARequestThatIsNoLongerPendingIsNeverPutToTheModel(t *testing.T) {
 func runAgainstTheModel(t *testing.T, reply string) *fakeRequests {
 	t.Helper()
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, reply), newRequests()
-	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
+	New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), pending())
 	return machine
 }

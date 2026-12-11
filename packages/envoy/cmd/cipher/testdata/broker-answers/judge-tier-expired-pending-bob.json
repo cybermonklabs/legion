@@ -1,0 +1,37 @@
+{
+  "pending": [
+    {
+      "approve_url": "http://127.0.0.1:9/approve/57a4bf298ef9d89b8f166bb97d893021ede5ef12f17c0be89ed4c48b94dac577",
+      "decision_mode": "per-key",
+      "dispatch_scopes": null,
+      "expires_at": "2026-12-09T06:09:04.352394Z",
+      "identifiers": [
+        "EXAMPLE_EXPIRED"
+      ],
+      "keys": [
+        {
+          "actionable": false,
+          "approver": "bob@example.com",
+          "controller": "person",
+          "error": "the model run ended in malformed: aisdk: no object generated: aisdk: invalid output text: schema: unmarshaling data for validation: invalid character 'm' looking for beginning of value: \"malformed model text for the example expiry\"",
+          "handed_over_at": "2026-12-09T06:09:05.344903Z",
+          "handover_reason": "EXAMPLE_EXPIRED: the model run ended in malformed: aisdk: no object generated: aisdk: invalid output text: schema: unmarshaling data for validation: invalid character 'm' looking for beginning of value: \"malformed model text for the example expiry\"",
+          "lifetime_seconds": 900,
+          "model": "claude-opus-4-6",
+          "name": "EXAMPLE_EXPIRED",
+          "result": "pending",
+          "verdict": "none"
+        }
+      ],
+      "kind": "agent_secret",
+      "reason": "Run the example release job for capture",
+      "record_id": "57a4bf298ef9d89b8f166bb97d893021ede5ef12f17c0be89ed4c48b94dac577",
+      "requested_at": "2026-12-09T06:09:05.318695Z",
+      "session": {
+        "enrollment": null,
+        "request": null
+      },
+      "state": "expired"
+    }
+  ]
+}

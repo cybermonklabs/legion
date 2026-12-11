@@ -581,6 +581,27 @@ approval page, which the approver's Dispatch Inbox links to. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) page has the full
 table.
 
+A `tier=judge` key requires nonblank `guidance` of at most 2,000 Unicode code points.
+It also requires an explicit `max-grant` from `1s` through `15m`, including fractional durations such as `1.5s`.
+That cap applies to both a model grant and a person's grant after handover.
+The broker chooses the model judge only when every key needing approval is judge tier and the broker runs a configured judge.
+A request that also names a key needing approval that is not judge tier uses the whole-request person route.
+Such a key is a human-tier key, or an agent-tier key this session does not get at once, such as another owner's, a group's that does not list the session's person, or one withheld from the session.
+A broker without a judge uses the same person route.
+Numeric `judge` tags and guidance alone select no route.
+
+For a judge-tier request, each key keeps its own result and authorized approver.
+The broker page and Inbox show an owner only their admitted keys.
+An owner sees one-key model diagnostics for their admitted keys.
+Request-wide check, admission and handover text appears only in complete-key views, including the requester's status and the operator's grant view; the audit retains the original evidence.
+Older diagnostic text whose scope was not recorded is treated as request-wide.
+Only unresolved keys handed to people offer Approve and Deny; completed decisions are not asked again.
+The broker page signs the exact printed key scopes, so an old form cannot decide keys handed over later.
+`request` and `status` print each key's controller, result and actor, and `grant list` prints each admitted key's approver and actor separately.
+An owner's revoke records revocations only for their admitted keys and stops that one aggregate grant atomically.
+It neither changes another owner's positive decision nor withholds their keys or ends their other grants.
+The requesting session's operator retains the whole-grant revoke and automatic-source withholding behavior.
+
 `--reason` is necessary wherever a person approves: a request naming a secret that goes to
 someone for approval, and carrying no reason, is denied whole, and the session reads
 `<NAME>: a reason is necessary; ask again with --reason` and exits 77. Write what the
@@ -615,8 +636,10 @@ agent-secrets-helper sessions
 ```
 
 `machine list` shows your machines' logins and your pods' logins, `grant list` your live grants
-(each grant, on any session, whose recorded approver is you or a group that lists you, and each
-grant of a session that acts for you now), and `agent-secrets-helper sessions` the sessions this
+(each grant, on any session, whose recorded approver is you or a group that lists you, each
+per-key grant with a granted key whose approver is you or one of your groups, and each grant of a
+session that acts for you now; a shared key, whose approver is `anyone`, lists its per-key grant
+only to the person whose session holds it), and `agent-secrets-helper sessions` the sessions this
 machine's helper holds.
 `grant revoke` takes a grant's id, whether or not `grant list` shows it: from your own shell it is
 the operator's revoke, which the broker allows by the same rule as **Revoke** on Dispatch's **Live
@@ -650,6 +673,7 @@ agent-secrets secret list
 agent-secrets secret show NAME
 agent-secrets secret create NAME --owner me --tier agent
 agent-secrets secret create NAME --owner group:approvers@example.com --tier human
+agent-secrets secret create DEMO_RELEASE_KEY --owner me --tier judge --guidance "Grant the release job named in the reason" --max-grant 15m
 agent-secrets secret set NAME
 agent-secrets secret retag NAME --tier human
 agent-secrets secret delete NAME
@@ -668,6 +692,40 @@ check whether an entry naming a service is one your deployment registers: this C
 of registered services, so only the broker knows. The reread that follows the write is what
 catches an unregistered name — the broker's refusal prints with its reason and the command exits
 1, with the tag already written — so correct the name with another `secret retag`.
+
+`secret create` and `secret retag` check the whole resulting metadata before any store write.
+This includes the metadata a retag keeps and the tags it removes.
+A judge-tier key cannot lose its guidance or cap while it remains judge tier.
+First change it to another tier in a separate retag, then remove either tag with `--guidance none` or `--max-grant none`.
+The existing store limits still apply.
+AWS Secrets Manager restricts each tag value to 256 characters from its allowed character set.
+GCP annotations and the memory store accept guidance up to the policy's 2,000-code-point bound.
+
+`secret show` keeps stored and effective metadata separate.
+`max_grant`, `max_grant_source` and `max_grant_from` describe the explicit stored cap and its source key.
+`effective_tier` is the tier the broker serves the key at, and `effective_max_grant`, `effective_max_grant_source` and `effective_max_grant_from` are the cap the broker holds a grant of the key to and where it comes from: the key itself (`source`) or a profile's own `maxGrant` (`profile`).
+For a key the broker's `judge_keys` lists, they are that entry's.
+For any other key, the effective tier is its stored tier, at agent or human tier beside any broker and at judge tier on a broker that runs no judge, and the cap comes from the key's own `max-grant` tag.
+A key with none prints `effective_max_grant: none` and a `default_lifetime` line: how long a request for it alone that names no `--ttl` lasts, `15m0s` at human or judge tier, `12h0m0s` at agent tier, and `session` with `default-grant=session`.
+The cap comes from the tag only beside a broker whose settings carry `judge`, and for a judge-tier key only where that broker runs no judge; neither the tier nor the cap comes from tags the broker would refuse.
+Where the broker reports no effective tier or cap, `effective_tier` and `effective_max_grant` say why after `not reported:`, and `effective_max_grant_source` and `effective_max_grant_from` print `-`: an entry of a broker from before the effective fields, a broker whose settings are from before `judge`, tags the broker would refuse, and a judge-tier key that a broker which runs a judge does not list, which it serves only through a profile.
+The broker's settings name a profile only at judge tier, so a key it serves only through profiles of other names, or narrowed by a profile of its own name, can have a cap these lines do not show.
+On a broker that runs no judge, a judge-tier key's `decides` line names its person, on the broker page, with a human-tier key's lifetime selection; so does the `decides` line of a judge-tier key that `judge_keys` do not list on a broker that runs a judge, which says the broker reports no effective metadata for the key.
+Beside settings from before `judge`, a judge-tier key's `decides` line says why after `not reported:` and names no controller.
+Each judged profile prints on a separate row, sorted by name, with its own cap, origin and guidance.
+A requested judge profile resolves its source through the broker's settings before the command reads store metadata.
+A name that is no stored secret of the store and that `judge_keys` does not list, such as a profile that is not judge tier, exits 1 saying so, and that `secret show` of a profile's source prints the source's policy.
+The command never reads the credential value.
+Text guidance stays on one data line, with control characters escaped.
+
+For `show --json`, `effective` holds the broker's entry without changes to its guidance string.
+`effective_max_grant`, `effective_max_grant_source`, `effective_max_grant_from` and `default_lifetime` hold what those lines print, each absent where a line says why the broker reports no value or prints `-`.
+`judged_profiles` holds the sorted profile entries, and `decides` says who decides.
+A requested profile also has a `source` member naming its stored source.
+An older broker may report only `seconds`, `guidance` and `source`.
+The client may display those reported seconds, but it does not infer an effective tier, duration cap or origin.
+A `judged_profile` row prints `unknown` for each field an older broker's entry does not report.
+A failed settings read still fails the command, with no cached settings or credential fallback.
 
 `agent-secrets --help` and `agent-secrets-helper --help` list every form and environment variable.
 

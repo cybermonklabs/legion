@@ -20,7 +20,8 @@ import (
 // Secret Manager listing answers (gcp.Store): the source a Secret Manager secret is read by is its
 // resource name, projects/<number>/secrets/<id>. Over the memory store, whose own sources are
 // memory:<name>, it gives these rows the sources a GCP deployment freezes, and Read takes that
-// name, which the memory store answers by name.
+// resource name and reads the memory secret of that full name (memory.Source), so a release
+// reads the value the policy serves as a Secret Manager deployment's would.
 type resourceNamed struct{ secretstore.Store }
 
 func (r resourceNamed) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
@@ -37,6 +38,10 @@ func (r resourceNamed) Describe(ctx context.Context, id string, opts secretstore
 		listing.Source = listing.ID
 	}
 	return listing, err
+}
+
+func (r resourceNamed) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	return r.Store.Read(ctx, memory.Source(source), opts)
 }
 
 // The three Secret Manager prefixes of these rows, in one placeholder project: the one the broker

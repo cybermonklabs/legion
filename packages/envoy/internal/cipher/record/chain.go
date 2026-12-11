@@ -51,7 +51,7 @@ func TerminalEventNames() []string {
 // built from it is used again; re-verifying it proves provenance, not freshness — and the record
 // must carry exactly one terminal decision, an approval by a login the record's rule admits: its
 // approver, or, for a service's machine login, any login — or, for an approval the model judge
-// made, one the keys' judge tags let the judge make at all (MayJudge).
+// made, one the keys' effective judge tier and max-grant let the judge make at all (MayJudge).
 //
 // store.Store.ChainVerifier builds the one enroll.AuthenticateLauncher and requests.Machine's own
 // chain check each use, by record kind, through these narrow func fields, so this package needs no
@@ -80,8 +80,8 @@ type ChainVerifier struct {
 	// to that), so a second is a row something other than the broker wrote.
 	FetchDecisions func(ctx context.Context, recordID string) ([]TerminalEvent, error)
 
-	// JudgeSeconds is the bound a key's judge tag puts on the lifetime the model judge may decide
-	// for it (policy.Set.JudgeSeconds of the policy the caller holds the chain to, read at each
+	// JudgeSeconds is the bound a judge-tier key's effective max-grant puts on the lifetime the
+	// model judge may decide for it (policy.Set.JudgeSeconds of the policy the caller holds the chain to, read at each
 	// call: the live one, or the set a release or a reuse captured), which MayJudge
 	// holds a judge's approval to. It is a func field for the same reason MayJudge takes one:
 	// this package must not import policy. A verifier that leaves it nil never admits a judge's
@@ -104,6 +104,14 @@ type ChainVerifier struct {
 	// admits no group's member, which is what enroll.NewChainVerifier does, a machine login's
 	// approver never being a group.
 	Groups Groups
+
+	// FetchKeyState reads the explicitly per-key request and its frozen rows.
+	// It is required by VerifyAggregate; legacy projections are never authority.
+	FetchKeyState func(ctx context.Context, parentRecordID string) (KeyState, error)
+
+	// Revoked checks appended revocations, independently of positive decisions.
+	// A missing reader refuses v2 verification rather than ignoring revocations.
+	Revoked func(ctx context.Context, recordID string) (bool, error)
 }
 
 // Verify re-derives recordID's full issuance chain and returns its parsed Body once every link
@@ -159,7 +167,7 @@ func (c *ChainVerifier) Verify(ctx context.Context, recordID string) (Body, erro
 			}
 		}
 		if err := MayJudge(body, obj, c.JudgeSeconds, decided); err != nil {
-			return Body{}, fmt.Errorf("%w: approved by the model judge %q, which its keys' judge tags do not admit: %w", ErrChainBroken, modelID, err)
+			return Body{}, fmt.Errorf("%w: approved by the model judge %q, which its keys' effective judge tier and cap do not admit: %w", ErrChainBroken, modelID, err)
 		}
 	} else if err := CheckDecider(c.Kind, body.Approver, obj.Service(), decisions[0].Login, c.Groups); err != nil {
 		var lapsed ApproverNotAdmittedError

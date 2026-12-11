@@ -7,6 +7,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
@@ -742,8 +743,37 @@ func TestAPendingRequestWithoutABrokerPageNamesItsApproverAlone(t *testing.T) {
 		{"a person", &person, "waiting for ada@example.com to approve it on the secrets broker"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := waitingOn(cipheraddr.New("https://broker.example"), row.approver, "", false); got != row.want {
+			if got := waitingOn(cipheraddr.New("https://broker.example"), "", row.approver, "", false); got != row.want {
 				t.Errorf("waitingOn = %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
+// TestAPerKeyRequestWaitsOnEachKeysPerson: status and request word a pending per-key request
+// (decision_mode per-key), whose answer names no approver, as waiting on each unresolved key's
+// authorized person on the broker's page, and still word a pending request decided whole whose
+// answer names no approver as the broker not saying whose.
+func TestAPerKeyRequestWaitsOnEachKeysPerson(t *testing.T) {
+	// Not parallel: forgedBroker sets the process's environment (t.Setenv), and run sets a package variable the package's other tests read (main.loadClientConfig's clientConfig).
+	const page = "https://broker.example/approve/r-1"
+	for _, c := range []struct{ name, mode, want string }{
+		{"per-key", "per-key", "waiting for each unresolved key's authorized person on the secrets broker: " + page},
+		{"decided whole", "", "waiting for approval on the secrets broker: " + page + "; the broker does not say whose"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			answer := map[string]any{"request_id": "req-1", "state": "pending", "approver": nil, "approve_url": page}
+			if c.mode != "" {
+				answer["decision_mode"] = c.mode
+				answer["keys"] = []any{map[string]any{"name": "SOME_SECRET", "approver": "ada@example.com", "controller": "person", "result": "pending"}}
+			}
+			forgedBroker(t, map[string]any{"POST /v1/requests": answer, "GET /v1/requests/": answer})
+			for _, args := range [][]string{{"status", "req-1"}, {"request", "--reason", "need it", "SOME_SECRET"}} {
+				var stdout, stderr bytes.Buffer
+				run(args, &stdout, &stderr)
+				if !strings.Contains(stdout.String(), c.want+"\n") {
+					t.Errorf("%v printed %q (stderr %q); want the line %q", args, stdout.String(), stderr.String(), c.want)
+				}
 			}
 		})
 	}

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `dispatch inbox` names each key of a secret request that the secrets broker decides key by key,
+  after the request's secrets: each key the broker shows you, with its result and who decides it
+  now, as `<NAME>: pending (person)`, and `pending` or `person` where the broker leaves either out.
+  A request decided whole prints as before.
+time: 2026-12-09T09:53:28Z
+custom:
+  Issue: judge-tier-per-key

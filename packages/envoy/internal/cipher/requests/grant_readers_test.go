@@ -32,7 +32,9 @@ import (
 // literals with their expiry tests, grantAndEnrollmentLive("g", "e"), credentialColumns and
 // holdsForItsSession written out, so a later edit of a helper cannot move the oracle. Both
 // select the issuer columns the code reads (e.issuer, and enr.issuer through credentialColumns),
-// so their rows compare with the code's.
+// so their rows compare with the code's. The two grant lists that read a request's decision
+// mode (ProxyGrantsOfEnrollment, GrantsForApprover) have that column appended here as their
+// statements answer it, so each of the reference's columns is still compared.
 
 // mainLiveGrantsQuery is LiveGrants' statement on main.
 const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from grants g
@@ -43,7 +45,7 @@ const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from gr
 // them: with g.id alone the rows of one grant tie, and two plans can answer them in two orders.
 const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service, r.decision_mode='per-key'
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
@@ -54,13 +56,14 @@ const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_a
 		order by g.id, p.name, p.slot`
 
 // frozenGrantsForApproverQuery is GrantsForApprover's statement, which selects a person's grants
-// by three relationships alone: the grant's approver is $1, the person, or one of $2, the person's
+// by three relationships: the grant's approver is $1, the person, or one of $2, the person's
 // group approvers, or its enrollment records $1 as its operator. It selects e.issuer and
-// enr.issuer among its columns. grantsForApproverQuery is the same text; grants_live_expiry is the
-// index that serves its expiry test.
+// enr.issuer among its columns. grantsForApproverQuery is the same text but for its per-key
+// approver arm, which no request of this fixture takes; grants_live_expiry is the index that
+// serves its expiry test.
 const frozenGrantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, e.issuer, r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}')
+		coalesce(e.projects, '{}'), e.subject, e.issuer, r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}'), r.decision_mode
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id

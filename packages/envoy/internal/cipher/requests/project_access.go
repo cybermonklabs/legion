@@ -323,10 +323,11 @@ func (l *logThrottle) due(key string) bool {
 // their own, since nothing reads Dispatch after them; a context with no deadline gets no limit
 // here, only the client's own. A read it ends is one Dispatch did not answer, which limits the
 // token to no channel, as during an outage, and what is left is the one transaction that records
-// the release (auditGrantUsed): it takes the grant's row for share, which can wait on a revoke or
-// an adoption committing, reads that the grant and its enrollment are still live, and writes the
-// grant.used row, without which no value leaves the broker. It takes milliseconds on a database
-// that answers, and the reserve holds it on one that is slow.
+// the release (auditGrantUsed): it takes the grant's row for no key update, which can wait on a
+// revoke, an adoption or another release's record of the same grant committing, reads that the
+// grant and its enrollment are still live, and writes the grant.used row, without which no value
+// leaves the broker. It takes milliseconds on a database that answers, and the reserve holds it
+// on one that is slow.
 const channelReadReserve = 2 * time.Second
 
 // channelLimit is the channels a grant's credential may post to, and whether it is limited at
@@ -577,16 +578,16 @@ func privateProjects(secrets []SecretProject) []string {
 
 // JudgeDispatchBound is how long the model judge may wait on Dispatch at one point of a run: its
 // reads before the ask together — the policy check's (JudgePolicy), the project check's
-// (JudgeProject) and the issue read's two GETs, which package judge's Dispatch phase holds under
-// one JudgeDispatchOn, on the judge's clock — and, at the decision, the reads its approval makes
-// before its transaction (applyDecisionAttempt). The ask read the reason may cite has a bound of
-// its own of the same length (judge's dispatchBound), on the run's context. A read it cuts short
-// hands the request to its person.
+// (JudgeProject) and the issue read's GETs, which package judge's Dispatch phase holds under
+// one JudgeDispatchOn, on the judge's clock — and, at a key's decision, the reads its result makes
+// before its transaction (ApplyJudgeKeyResult's keyedFacts). The ask read the reason may cite has
+// a bound of its own of the same length (judge's dispatchBound), on the run's context. A read it
+// cuts short hands the request to its person.
 const JudgeDispatchBound = 5 * time.Second
 
 // JudgeRowReserve is the part of a judge run's time no read of Dispatch may spend: JudgeDispatchOn
 // ends that long before the run's end, so a read Dispatch is slow to answer fails while there is
-// still time to write the run's request.judged row (judge.Runner.write).
+// still time to write the key's result (judge.Runner.writeKey).
 const JudgeRowReserve = time.Second
 
 // judgeDispatchKey marks a context JudgeDispatchOn made.

@@ -103,6 +103,9 @@
 # control that swaps one in sets DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 as well: with it, set to
 # any non-empty value, the profiles file is written without the namespaces list and without
 # github.demo.app, the profile of the App's own token.
+# DEV_BROKER_BINARIES names a directory holding all six canonical binary names.
+# A complete bundle is copied instead of built and needs no Go executable. The
+# control override DEV_BROKER_BROKER_BIN still replaces its broker.
 #
 # The broker's approval routes, and its introspection route, take the calling service's own
 # Kubernetes ServiceAccount token (BROKER_API_ACCOUNTS, verified against BROKER_K8S_OIDC_ISSUER),
@@ -215,7 +218,7 @@
 # below is served, since they are the memory store's. Unset, the stack is the memory one above.
 # One set without the other is a usage error (exit 2).
 #
-# Needs bash, go, curl and jq, and a Postgres server. With DEV_BROKER_POSTGRES_URL it reaches
+# Needs bash, curl and jq, go unless DEV_BROKER_BINARIES is set, and a Postgres server. With DEV_BROKER_POSTGRES_URL it reaches
 # that server through psql, which is given the URL without its password and the password in
 # PGPASSWORD (scripts/lib/pg-url.sh), and without it, it starts the dispatch-pg container through
 # dev-postgres.sh, which needs Docker. It builds the memory secrets file and the profiles file
@@ -266,6 +269,27 @@ fi
 if [ -n "${DEV_BROKER_BROKER_BIN:-}" ] && { [ ! -f "$DEV_BROKER_BROKER_BIN" ] || [ ! -x "$DEV_BROKER_BROKER_BIN" ]; }; then
   echo "dev-broker: DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN) is no executable file" >&2
   exit 2
+fi
+
+# As dev-stack.sh's --binaries does, validate the whole bundle before creating
+# a directory or database. A missing helper is an input error, never a build.
+BINARY_ENTRIES=(broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=dev-proxy-stands
+  agent-secrets=cipher agent-secrets-helper=cipher-helper agent-secrets-devrelay=cipher-devrelay)
+if [ -n "${DEV_BROKER_BINARIES:-}" ]; then
+  unusable=()
+  for entry in "${BINARY_ENTRIES[@]}"; do
+    file="$DEV_BROKER_BINARIES/${entry%%=*}"
+    if [ ! -e "$file" ]; then
+      unusable+=("  $file: missing")
+    elif [ ! -f "$file" ] || [ ! -x "$file" ]; then
+      unusable+=("  $file: not an executable file")
+    fi
+  done
+  if [ "${#unusable[@]}" -gt 0 ]; then
+    echo "dev-broker: refused: DEV_BROKER_BINARIES ($DEV_BROKER_BINARIES) must hold all six binaries, each an executable file:" >&2
+    printf '%s\n' "${unusable[@]}" >&2
+    exit 2
+  fi
 fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-secrets-dev.XXXXXX")"
@@ -480,20 +504,31 @@ DISPLAY_URL="$(pg_url_without_password "$POSTGRES_URL")"
 
 # --- Build the broker, the local issuer, the stand-ins, and the clients a second shell drives it
 # with. Each entry is <binary>=<command directory under cmd/>. ---
-echo "dev-broker: building broker, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper and agent-secrets-devrelay..." >&2
+if [ -n "${DEV_BROKER_BINARIES:-}" ]; then
+  echo "dev-broker: copying six binaries from $DEV_BROKER_BINARIES..." >&2
+else
+  echo "dev-broker: building broker, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper and agent-secrets-devrelay..." >&2
+fi
 mkdir -p "$BIN_DIR"
-for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=dev-proxy-stands \
-  agent-secrets=cipher agent-secrets-helper=cipher-helper agent-secrets-devrelay=cipher-devrelay; do
+for entry in "${BINARY_ENTRIES[@]}"; do
   # DEV_BROKER_BROKER_BIN stands in for the broker's build.
   if [ "${entry%%=*}" = broker ] && [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
     cp "$DEV_BROKER_BROKER_BIN" "$BROKER_BIN"
     continue
   fi
-  ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
+  if [ -n "${DEV_BROKER_BINARIES:-}" ]; then
+    cp "$DEV_BROKER_BINARIES/${entry%%=*}" "$BIN_DIR/${entry%%=*}"
+  else
+    ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
+  fi
 done
 # The end of the build, which github-profile-check.sh waits for under a bound of its own: on a
 # cold build cache the six builds take far longer than the start of what they built.
-if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
+if [ -n "${DEV_BROKER_BINARIES:-}" ]; then
+  # Keep the build-ready prefix consumed by github-profile-check.sh, while
+  # stating that these binaries were supplied, not compiled by this run.
+  echo "dev-broker: built binaries supplied by DEV_BROKER_BINARIES ($DEV_BROKER_BINARIES) copied into $BIN_DIR" >&2
+elif [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
   echo "dev-broker: built five into $BIN_DIR, and the broker is a copy of DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN)" >&2
 else
   echo "dev-broker: built all six into $BIN_DIR" >&2

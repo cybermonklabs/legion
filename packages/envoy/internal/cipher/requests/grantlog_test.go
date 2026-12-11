@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -425,6 +426,116 @@ func TestGrantLogLogsOneLinePerAuditRowAndNotOnePerTransaction(t *testing.T) {
 	logged := loggedRows(auditTrail(t, m))
 	if got := linedRows(t, lines); !reflect.DeepEqual(got, logged[len(logged)-2:]) {
 		t.Fatalf("the two lines are %v, want the two audit rows the revoke wrote, in the table's order: %v", got, logged[len(logged)-2:])
+	}
+}
+
+// TestEveryPerKeyRowLogsOneGrantLogLineOnceItCommits: a per-key request writes its decisions in
+// rows of its own: the model judge's request.judged row for each answer, a key's hand-over to its
+// person (request.key-handed-over), that person's decision (request.key-decided), a key's revoke
+// by its approver (request.key-revoked), and the request's request.granted or request.denied. The
+// broker logs one grant-log line for each of them, as it does for a whole request's decision, in
+// the order the audit table holds them, and only once the transaction that wrote the row has
+// committed: no line is written while a per-key transaction still holds its rows (testHoldCommit,
+// which counts the committed rows from outside it), and a transaction rolled back there writes
+// none. The flow is a judge's grant of a request's one key, first rolled back and then applied; a
+// judge's refusal; and a no-verdict answer followed by the hand-over of both keys, which their two
+// people approve, and the revoke of one of them by its approver. The granted and denied lines, and
+// a judged one, carry what the grant-log route reads back for the same row.
+func TestEveryPerKeyRowLogsOneGrantLogLineOnceItCommits(t *testing.T) {
+	t.Parallel()
+	m, enr, key := newScopedFixture(t)
+	capture := captureRecords(m)
+	nameSession(t, m, enr, "sess-per-key")
+	ctx := t.Context()
+	since := time.Now().Add(-time.Hour)
+	held, refuse := 0, false
+	errRefused := errors.New("the test rolls this transaction back")
+	m.testHoldCommit = func(uint32) error {
+		held++
+		committed := len(loggedRows(auditTrail(t, m)))
+		if lines := len(loggedLines(t, capture, store.GrantLogMessage)); lines != committed {
+			t.Errorf("the broker had logged %d grant-log lines while %d logged rows were committed: a line was written before its transaction committed", lines, committed)
+		}
+		if refuse {
+			refuse = false
+			return errRefused
+		}
+		return nil
+	}
+
+	granted := scopedPending(t, m, enr, key, "DEEL_API_KEY")
+	claim := keyClaim(t, m, granted, "DEEL_API_KEY")
+	before, rows := len(loggedLines(t, capture, store.GrantLogMessage)), len(auditTrail(t, m))
+	refuse = true
+	if _, err := m.ApplyJudgeKeyResult(ctx, claim, JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"}); !errors.Is(err, errRefused) {
+		t.Fatalf("ApplyJudgeKeyResult whose transaction the test rolls back = %v; want the test's refusal", err)
+	}
+	if after, trail := len(loggedLines(t, capture, store.GrantLogMessage)), len(auditTrail(t, m)); after != before || trail != rows {
+		t.Fatalf("a rolled-back judge's grant left %d new grant-log lines and %d new audit rows; want neither", after-before, trail-rows)
+	}
+	if d := keyResult(t, m, claim, "grant"); d.State != "granted" {
+		t.Fatalf("the judge's grant of the request's one key = %+v; want the request granted", d)
+	}
+
+	denied := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey)
+	if d := keyResult(t, m, keyClaim(t, m, denied, "DEEL_API_KEY"), "deny"); d.State != "denied" {
+		t.Fatalf("the judge's refusal = %+v; want the request denied", d)
+	}
+
+	handed := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey)
+	if _, err := m.ApplyJudgeKeyResult(ctx, keyClaim(t, m, handed, secondJudgeKey), JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Error: "the model did not answer"}); err != nil {
+		t.Fatalf("a no-verdict answer: %v", err)
+	}
+	if _, err := m.HandOverJudgeKeys(ctx, *handed.RecordID, nil, "no verdict", false); err != nil {
+		t.Fatal(err)
+	}
+	var handedGrant string
+	for _, person := range []struct{ login, name string }{{fixtureOperator, "DEEL_API_KEY"}, {otherPerson, secondJudgeKey}} {
+		session, err := m.signInToThePage(ctx, person.login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := m.ApplyPersonKeyDecision(ctx, *handed.RecordID, personScopes(t, m, handed, person.name), true, session)
+		if err != nil {
+			t.Fatalf("%s's approval of %s: %v", person.login, person.name, err)
+		}
+		handedGrant = d.GrantID
+	}
+	if s := keyState(t, m, handed); s.State != "granted" || handedGrant == "" {
+		t.Fatalf("the handed-over request after both people approved = %s, grant %q; want granted", s.State, handedGrant)
+	}
+	// The key's own approver, no operator of the session, revokes their key of it: the key's
+	// request.key-revoked row and the grant's end.
+	if err := m.RevokeByApprover(ctx, handedGrant, otherPerson, record.HumanActor(otherPerson)); err != nil {
+		t.Fatalf("%s's revoke of their key of %s: %v", otherPerson, handedGrant, err)
+	}
+	if held == 0 {
+		t.Fatal("no per-key transaction ran its hold before commit: the test is blind")
+	}
+
+	machineLines := loggedLines(t, capture, store.GrantLogMessage)
+	want := loggedRows(auditTrail(t, m))
+	if got := linedRows(t, machineLines); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the broker logged\n%v\nwant one line per audit row of a logged kind, in the table's own order:\n%v", got, want)
+	}
+	for _, kind := range []string{"request.judged", "request.granted", "request.denied", "request.key-handed-over", "request.key-decided", "request.key-revoked", "grant.revoked"} {
+		if !slices.ContainsFunc(want, func(row [3]string) bool { return row[0] == kind }) {
+			t.Fatalf("the flow wrote no %s row: every per-key row has to be exercised", kind)
+		}
+	}
+	events := readGrantLog(t, m, since)
+	for _, tc := range []struct{ kind, request string }{
+		{"request.judged", granted.ID}, {"request.granted", granted.ID}, {"request.denied", denied.ID},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			line := lineFor(t, machineLines, tc.kind, tc.request)
+			route := routeLine(t, capture, eventFor(t, events, tc.kind, tc.request))
+			for key, got := range line.attrs {
+				if want, ok := route.attrs[key]; !ok || !sameAttr(got, want) {
+					t.Fatalf("the line carries %s=%v and the route's event %v (carried: %t) for the same audit row", key, got, want, ok)
+				}
+			}
+		})
 	}
 }
 

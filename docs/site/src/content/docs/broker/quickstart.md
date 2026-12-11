@@ -96,7 +96,7 @@ The page prints the broker's own record of the request:
 | Secrets | The secrets asked for: `DEMO_API_KEY` |
 | Requested by (verified by the broker) | The enrollment asking, as kind, operator and runtime id: `session · example-host-build:2150654:335907311 · ada@example.com` |
 | Reason | The `--reason` the agent gave: Deploy the example service |
-| Lasts once approved | How long a grant would last: the `--ttl` the agent asked for; with none, 15 minutes when any secret is human tier and 12 hours otherwise, or until the session ends for a secret tagged `default-grant=session` |
+| Lasts once approved | How long a grant would last: the `--ttl` the agent asked for; with none, 15 minutes when any secret is human or judge tier and 12 hours otherwise, or until the session ends for a secret tagged `default-grant=session` |
 | Requested, Expires | When it was asked, and when it [expires](/legion/broker/concepts/#approvals) undecided |
 | Approver | `ada@example.com` |
 | State | pending, or how it was decided, by whom and when |
@@ -105,14 +105,16 @@ and two buttons, **Approve** and **Deny**. The broker records the decision under
 approver signed in to the broker as; [approving a request](/legion/broker/guides/approve-a-request/)
 covers the page in full.
 
-Some requests never reach that page. Where the deployment configures a model judge, a request for
-keys whose own `judge` tag lets the judge decide goes to a model in the background instead, and
-nobody sees it while the judge decides. The judge grants it or refuses it for good, each key against
-its owner's guidance; a request it cannot decide comes to this page once, as any other does. A
-judged grant's **State** line names `judge:<model id>` as the decider, as
-`agent-secrets status <request id>` then does under `decided_by`
-([Concepts](/legion/broker/concepts/#the-model-judge)). The local stack this page
-uses runs no judge; the airlock stack does ([let the judge decide a
+Some requests never reach that page. Where the deployment configures a model judge, a request whose
+keys that need approval are all judge tier (`tier=judge`) goes to a model in the background
+instead, and nobody sees it while the judge decides. The judge decides each key in a call of its
+own, against that key owner's guidance. It grants the request once every key is granted, or
+refuses it for good; a key it cannot decide comes to this page once, as any other request does. On
+a judged key's page, the key's **Key decision by** row names `judge:<model id>`, and so does the
+**State** line when every key you see in the request has that actor. `agent-secrets status
+<request id>` prints `decided_by: broker:aggregate` for a granted request, and each key's actor on
+its own `key:` line ([Concepts](/legion/broker/concepts/#the-model-judge)). The local stack this
+page uses runs no judge; the airlock stack does ([let the judge decide a
 request](/legion/broker/guides/run-locally/#let-the-judge-decide-a-request)).
 
 ## 3. The command runs

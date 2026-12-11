@@ -931,11 +931,10 @@ func TestWithholdingAProfileWithholdsEachNameOfItsSource(t *testing.T) {
 // TestTheJudgeSettlesNoProfileOfAWithheldSource pins the judge's own guard on the same rule: the
 // decision transaction refuses the judge's approval of a profile whose source the session's
 // operator withheld, as it refuses a name withheld directly (TestTheJudgeSettlesNoWithheldName).
-// The judge tag is the source's, which its profile APP_KEY_ADA is decided by.
+// The source was obtained automatically before its judge-tier metadata was set.
 func TestTheJudgeSettlesNoProfileOfAWithheldSource(t *testing.T) {
 	t.Parallel()
 	m, enr, key := sourceFixture(t)
-	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "APP_KEY", 900, "")
 	m.Judge = func(PendingRequest) {}
 	source, err := m.Create(t.Context(), enr, signRequest(t, m, key, "the source's own name", "APP_KEY"), "")
 	if err != nil || source.GrantID == nil {
@@ -944,11 +943,15 @@ func TestTheJudgeSettlesNoProfileOfAWithheldSource(t *testing.T) {
 	if err := m.RevokeByApprover(t.Context(), *source.GrantID, fixtureOperator, record.HumanActor(fixtureOperator)); err != nil {
 		t.Fatalf("RevokeByApprover: %v", err)
 	}
-	req := pendingJudgeable(t, m, enr, key, "ACME-1353 wants it", 600, "APP_KEY_ADA")
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
-	if !errors.Is(err, record.ErrNotApprover) {
+	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "APP_KEY", 900, "")
+	req := keyedPendingJudgeable(t, m, enr, key, "ACME-1353 wants it", 600, "APP_KEY_ADA")
+	claim := keyClaim(t, m, req, "APP_KEY_ADA")
+	result := JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"}
+	dec, err := m.ApplyJudgeKeyResult(t.Context(), claim, result)
+	if !errors.Is(err, record.ErrNotApprover) || dec.GrantID != "" {
 		t.Fatalf("the judge's approval of a profile of a withheld source = %+v, %v; want record.ErrNotApprover", dec, err)
 	}
+	saveRejectedKeyAnswer(t, m, claim, result, err)
 	if got := readDecided(t, m, *req.RecordID); got.events != 0 || got.state != "pending" {
 		t.Fatalf("after the refusal = %+v; want the request untouched and pending", got)
 	}

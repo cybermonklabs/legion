@@ -20,29 +20,21 @@ import (
 
 type reviewedRequests struct {
 	*requests.Machine
-	beforeScope func()
-	// atScope runs as the run reads its scope, before the machine reads it.
+	// atScope runs as the run reads its scope, after the checks before the model and before the
+	// machine reads the scope.
 	atScope   func()
 	scopeRead atomic.Bool
 	digest    string
 }
 
-func (m *reviewedRequests) JudgeRequestState(ctx context.Context, id string) (string, error) {
-	state, err := m.Machine.JudgeRequestState(ctx, id)
-	if m.beforeScope != nil {
-		m.beforeScope()
-	}
-	return state, err
-}
-
-func (m *reviewedRequests) RecordScope(ctx context.Context, id string) (*policy.Set, string, error) {
+func (m *reviewedRequests) KeyScope(ctx context.Context, id, name string) (*policy.Set, requests.KeyScope, error) {
 	if m.atScope != nil {
 		m.atScope()
 	}
-	set, digest, err := m.Machine.RecordScope(ctx, id)
+	set, shown, err := m.Machine.KeyScope(ctx, id, name)
 	m.scopeRead.Store(true)
-	m.digest = digest
-	return set, digest, err
+	m.digest = shown.Digest
+	return set, shown, err
 }
 
 func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing.T) {
@@ -77,11 +69,13 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 			}
 			reviewed := &reviewedRequests{Machine: m}
 			if name == "reads_scope_before_model" {
-				reviewed.beforeScope = func() {
+				// KeyScope runs on the key's own goroutine (consider), so the hook reports a
+				// failed refresh with t.Error.
+				reviewed.atScope = func() {
 					secret.Tags[policy.TagGuidance] = "guidance captured after the checks"
 					local.Put(secret)
 					if err := cur.Refresh(t.Context()); err != nil {
-						t.Fatal(err)
+						t.Error(err)
 					}
 				}
 			}
@@ -93,7 +87,7 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 			handler := model.server.Config.Handler
 			model.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if !reviewed.scopeRead.Load() {
-					t.Error("model called before RecordScope read the reviewed digest")
+					t.Error("model called before KeyScope read the reviewed digest")
 				}
 				if name == "deny_after_profile_change" {
 					m.Policy = policytest.Roll(t, m.Policy, local, st, policytest.ProfilesFile(strings.Replace(profile, "cloud-platform.read-only", "cloud-platform", 1)))
@@ -127,11 +121,11 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 			}
 			var state string
 			var held bool
-			if err := st.Pool.QueryRow(t.Context(), `select state,coalesce(judge_until>now(),false) from requests where id=$1`, req.ID).Scan(&state, &held); err != nil {
+			if err := st.Pool.QueryRow(t.Context(), `select state,exists(select 1 from request_secrets k where k.request_id=requests.id and k.key_controller='judge' and k.key_result='pending' and requests.judge_until>now()) from requests where id=$1`, req.ID).Scan(&state, &held); err != nil {
 				t.Fatal(err)
 			}
 			var events, grants, decisions, handovers int
-			if err := st.Pool.QueryRow(t.Context(), `select (select count(*) from credential_request_events where record_id=$1),(select count(*) from grants where request_id=$2),(select count(*) from audit where request_id=$2 and kind in ('request.granted','request.denied')),(select count(*) from audit where request_id=$2 and kind='request.judged' and detail->>'verdict'=$3)`, p.RecordID, req.ID, requests.JudgedHandedOver).Scan(&events, &grants, &decisions, &handovers); err != nil {
+			if err := st.Pool.QueryRow(t.Context(), `select (select count(*) from credential_request_events where record_id=$1),(select count(*) from grants where request_id=$2),(select count(*) from audit where request_id=$2 and kind in ('request.granted','request.denied')),(select count(*) from audit where request_id=$2 and kind='request.key-handed-over')`, p.RecordID, req.ID).Scan(&events, &grants, &decisions, &handovers); err != nil {
 				t.Fatal(err)
 			}
 			if state != "pending" || held || events != 0 || grants != 0 || decisions != 0 || handovers != 1 {
@@ -192,14 +186,14 @@ func TestAJudgeDenialWhoseRequestersTagChangedAfterItsChecksWritesNothing(t *tes
 	}
 	var state string
 	var held bool
-	if err := st.Pool.QueryRow(t.Context(), `select state,coalesce(judge_until>now(),false) from requests where id=$1`, req.ID).Scan(&state, &held); err != nil {
+	if err := st.Pool.QueryRow(t.Context(), `select state,exists(select 1 from request_secrets k where k.request_id=requests.id and k.key_controller='judge' and k.key_result='pending' and requests.judge_until>now()) from requests where id=$1`, req.ID).Scan(&state, &held); err != nil {
 		t.Fatal(err)
 	}
 	var events, decisions, handovers int
 	var policyCheck string
-	if err := st.Pool.QueryRow(t.Context(), `select (select count(*) from credential_request_events where record_id=$1),(select count(*) from audit where request_id=$2 and kind in ('request.granted','request.denied')),(select count(*) from audit where request_id=$2 and kind='request.judged' and detail->>'verdict'=$3),
-		coalesce((select c->>'detail' from audit a, jsonb_array_elements(a.detail->'checks') c where a.request_id=$2 and a.kind='request.judged' and c->>'check'=$4), '')`,
-		p.RecordID, req.ID, requests.JudgedHandedOver, checkPolicy).Scan(&events, &decisions, &handovers, &policyCheck); err != nil {
+	if err := st.Pool.QueryRow(t.Context(), `select (select count(*) from credential_request_events where record_id=$1),(select count(*) from audit where request_id=$2 and kind in ('request.granted','request.denied')),(select count(*) from audit where request_id=$2 and kind='request.key-handed-over'),
+		coalesce((select c->>'detail' from audit a, jsonb_array_elements(a.detail->'checks') c where a.request_id=$2 and a.kind='request.judged' and c->>'check'=$3), '')`,
+		p.RecordID, req.ID, checkPolicy).Scan(&events, &decisions, &handovers, &policyCheck); err != nil {
 		t.Fatal(err)
 	}
 	if state != "pending" || held || events != 0 || decisions != 0 || handovers != 1 {

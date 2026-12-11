@@ -43,7 +43,10 @@
 #   - a proxy mutant with `# fails in: http/1.1` is caught when only the patched HTTP/1.1
 #     run fails. The unpatched copy still runs both protocols;
 #   - an invalid protocol or two `# fails in:` lines are refused;
-#   - a deadline of 30s or an invalid duration is refused.
+#   - a deadline of 30s or an invalid duration is refused;
+#   - a patch with stale context (needing fuzz) or a context-free mid-file hunk is rejected as
+#     not applying (FAIL, exit 1) rather than applied or counted caught;
+#   - missing GNU patch or missing git exits 3 as UNKNOWN, with no git-only fallback.
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -339,6 +342,71 @@ check "a proxy mutant naming h3 is refused" 1 \
 out="$(run "" proxy-fixture-duplicate)"
 check "a proxy mutant with two fails-in lines is refused" 1 \
 	"FAIL: proxy-fixture-duplicate — the patch header has more than one '# fails in:' line" "$out" $?
+
+# Stale context: a patch whose surrounding context drifted would apply under default fuzz,
+# but --fuzz=0 must reject it as not applying rather than mutate or count it caught.
+printf 'package proxy\n\n// context-line-1\n// http/1.1=pass\n// h2=pass\n// context-line-2\n' >"$proxy/fixture.go"
+cat >"$proxy/testdata/mutants/proxy-fixture-stale-context.patch" <<'EOF'
+# proxy-fixture-stale-context: context drifted on line 3.
+# must fail: TestFixtureProxy
+
+--- a/packages/envoy/internal/cipher/proxy/fixture.go
++++ b/packages/envoy/internal/cipher/proxy/fixture.go
+@@ -2,5 +2,5 @@
+ 
+ // context-line-STALE
+-// http/1.1=pass
+-// h2=pass
++// http/1.1=fail
++// h2=fail
+ // context-line-2
+EOF
+out="$(run "" proxy-fixture-stale-context)"
+check "a mutant whose context drifted is rejected under --fuzz=0 rather than applied" 1 \
+	"FAIL: proxy-fixture-stale-context — the patch does not apply" "$out" $?
+
+# Context-free hunk in the middle of a file: GNU patch --fuzz=0 accepts it by line number,
+# but git apply --check refuses it, so the dual check must reject it as not applying.
+cat >"$proxy/testdata/mutants/proxy-fixture-no-context.patch" <<'EOF'
+# proxy-fixture-no-context: zero-context hunk in the middle of the file.
+# must fail: TestFixtureProxy
+
+--- a/packages/envoy/internal/cipher/proxy/fixture.go
++++ b/packages/envoy/internal/cipher/proxy/fixture.go
+@@ -4,2 +4,2 @@
+-// http/1.1=pass
+-// h2=pass
++// http/1.1=fail
++// h2=fail
+EOF
+out="$(run "" proxy-fixture-no-context)"
+check "a context-free mid-file mutant is rejected by the dual check" 1 \
+	"FAIL: proxy-fixture-no-context — the patch does not apply" "$out" $?
+printf 'package proxy\n\n// http/1.1=pass\n// h2=pass\n' >"$proxy/fixture.go"
+
+# Missing required tools: missing GNU patch or missing git must exit 3 as UNKNOWN, with no
+# git-only fallback when patch is absent.
+run_without_tool() { # <tool to hide> <args...>
+	local hide="$1" dir="$work/path-without-$1" cmd
+	shift
+	rm -rf "$dir"
+	mkdir -p "$dir"
+	for cmd in bash go git patch timeout cp rm mktemp cat grep sed awk tr wc head tail cut sort basename dirname env mkdir; do
+		[ "$cmd" = "$hide" ] && continue
+		if [ -x "$work/bin/$cmd" ]; then
+			ln -sf "$work/bin/$cmd" "$dir/$cmd"
+		elif command -v "$cmd" >/dev/null 2>&1; then
+			ln -sf "$(command -v "$cmd")" "$dir/$cmd"
+		fi
+	done
+	PATH="$dir" BROKER_TEST_DATABASE_URL="" bash "$envoy/scripts/airlock-mutants.sh" "$@" 2>&1
+}
+out="$(run_without_tool patch proxy-fixture-caught)"
+check "missing GNU patch exits 3 as UNKNOWN with no git-only fallback" 3 \
+	"UNKNOWN: GNU patch is not on PATH" "$out" $?
+out="$(run_without_tool git proxy-fixture-caught)"
+check "missing git exits 3 as UNKNOWN" 3 \
+	"UNKNOWN: git is not on PATH" "$out" $?
 
 if [ "$failures" -gt 0 ]; then
 	printf '%d check(s) of airlock-mutants.sh failed\n' "$failures"

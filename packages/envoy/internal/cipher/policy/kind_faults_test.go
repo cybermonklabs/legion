@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -263,6 +264,91 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 	}
 	if got := set.Secrets["SESSION_KEY"]; !got.SessionDefault {
 		t.Errorf("SESSION_KEY = %+v; want its default-grant read as a session's, so the row checks that field", got)
+	}
+}
+
+// TestTheLoadAndTheProfilesCheckRefuseTheSameTagsAlike: SecretOfTags, which `envoy-broker profiles
+// check` reads a store's secrets through, refuses each secret the load refuses for its tier,
+// requesters, admin, scopes or guidance tag with the load's own reason, and reads each one the
+// load serves with the load's tier, requesters, admin flag, scopes, guidance and cap: the two read
+// those tags through one reader each (tierTag, ruledTags). The rows refuse for each of those tags'
+// own faults and for each TagRules reason they reach, among them a tier tag that is there and
+// empty, which the load refuses as malformed (only an omitted one stays unknown to the check), and
+// guidance of control characters alone. The test fails, rather than passing on nothing, where the
+// load answers a row other than the row names.
+func TestTheLoadAndTheProfilesCheckRefuseTheSameTagsAlike(t *testing.T) {
+	tagged := func(s memory.Secret, tags map[string]string) memory.Secret {
+		for k, v := range tags {
+			s.Tags[k] = v
+		}
+		return s
+	}
+	human := func(name string) memory.Secret { return policytest.Secret(name, appOwner, policy.TierHuman, "v1") }
+	judged := func(name string) memory.Secret {
+		return tagged(policytest.Secret(name, appOwner, policy.TierJudge, "v1"), map[string]string{policy.TagGuidance: "grant for the release job", policy.TagMaxGrant: "10m"})
+	}
+	rows := []struct {
+		secret memory.Secret
+		reason string
+	}{
+		{tagged(human("TIER_EMPTY_KEY"), map[string]string{policy.TagTier: ""}), policy.ReasonTierTagMalformed},
+		{tagged(human("TIER_BAD_KEY"), map[string]string{policy.TagTier: "root"}), policy.ReasonTierTagMalformed},
+		{policytest.Secret("SERVICE_HUMAN_KEY", daemonService, policy.TierHuman, "v1"), policy.ReasonServiceOwnerHumanTier},
+		{tagged(judged("SERVICE_JUDGE_KEY"), map[string]string{policy.TagOwner: daemonService}), policy.ReasonServiceOwnerHumanTier},
+		{tagged(human("REQUESTERS_BAD_KEY"), map[string]string{policy.TagRequesters: appOwner + "," + other}), policy.ReasonRequestersMalformed},
+		{tagged(human("ADMIN_BAD_KEY"), map[string]string{policy.TagAdmin: "yes"}), policy.ReasonAdminMalformed},
+		{tagged(human("SCOPES_BAD_KEY"), map[string]string{policy.TagScopes: "cloud-platform,drive"}), policy.ReasonScopesMalformed},
+		{tagged(human("SCOPES_TYPE_KEY"), map[string]string{policy.TagScopes: "cloud-platform"}), policy.ReasonScopesType},
+		{tagged(policytest.Secret("ADMIN_TIER_KEY", appOwner, policy.TierAgent, "v1"), map[string]string{policy.TagAdmin: policy.AdminTrue}), policy.ReasonAdminTier},
+		{tagged(human("ADMIN_REQUESTERS_KEY"), map[string]string{policy.TagAdmin: policy.AdminTrue, policy.TagMaxGrant: "1h"}), policy.ReasonAdminRequesters},
+		{func() memory.Secret {
+			// TypeSecret gives a federation secret the fixture's max-grant; the row is one with none.
+			s := policytest.TypeSecret("FED_CAP_KEY", appOwner, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation))
+			delete(s.Tags, policy.TagMaxGrant)
+			return s
+		}(), policy.ReasonMaxGrantRequired},
+		{tagged(judged("JUDGE_CAP_KEY"), map[string]string{policy.TagMaxGrant: "20m"}), policy.ReasonJudgeMaxGrantRequired},
+		{tagged(judged("GUIDANCE_BLANK_KEY"), map[string]string{policy.TagGuidance: "\x1b \x00\t\x7f"}), policy.ReasonGuidanceRequired},
+		{tagged(judged("GUIDANCE_LONG_KEY"), map[string]string{policy.TagGuidance: strings.Repeat("é", policy.MaxGuidanceRunes+1)}), policy.ReasonGuidanceTooLong},
+		{judged("JUDGED_KEY"), ""},
+		{tagged(human("ADMIN_KEY"), map[string]string{policy.TagAdmin: policy.AdminTrue, policy.TagRequesters: appOwner, policy.TagMaxGrant: "1h"}), ""},
+	}
+	profiles := policytest.Profiles(t, policytest.KindsFile(), daemonService)
+	secrets := make([]memory.Secret, len(rows))
+	for i, row := range rows {
+		secrets[i] = row.secret
+	}
+	loader := policytest.Loader(memory.New(secrets...), daemonService)
+	loader.Profiles = profiles
+	set, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		name := policy.SlugToName(row.secret.Name[len(policytest.Prefix):])
+		got, reason, detail := profiles.SecretOfTags(name, memory.Source(row.secret.Name), row.secret.Tags)
+		if row.reason != "" {
+			refusal := set.Refused[row.secret.Name]
+			if refusal.Reason != row.reason {
+				t.Fatalf("the load refuses %s %+v; want %s, so the row compares that refusal", name, refusal, row.reason)
+			}
+			if reason != refusal.Reason || detail != refusal.Detail {
+				t.Errorf("SecretOfTags(%s) = %q, %q; the load refuses it %q, %q", name, reason, detail, refusal.Reason, refusal.Detail)
+			}
+			continue
+		}
+		served, ok := set.Secrets[name]
+		if !ok {
+			t.Fatalf("the load refuses %s (%+v), so the row of a served secret compares nothing", name, set.Refused[row.secret.Name])
+		}
+		if reason != "" {
+			t.Errorf("SecretOfTags(%s) refuses it %q, %q; the load serves it", name, reason, detail)
+			continue
+		}
+		if got.Tier != served.Tier || got.Requesters != served.Requesters || got.Admin != served.Admin || got.Scopes != served.Scopes ||
+			got.Guidance != served.Guidance || got.MaxGrant != served.MaxGrant {
+			t.Errorf("SecretOfTags(%s) = %+v; the load serves %+v", name, got, served)
+		}
 	}
 }
 

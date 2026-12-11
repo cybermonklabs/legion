@@ -129,3 +129,47 @@ for (const operator of [""]) {
     }
   });
 }
+
+test("native grants show scoped actors and use the server's revoke scope rather than the placeholder", async () => {
+  const native: ApproverGrantResp = {
+    ...operated,
+    approver: "broker:per-key",
+    decided_by: "broker:aggregate",
+    decision_mode: "per-key",
+    enrollment: { ...operated.enrollment, operator: "" },
+    granted: "approval",
+    keys: [
+      {
+        actionable: false,
+        actor: "judge:model",
+        approver: "ada@example.com",
+        controller: "judge",
+        name: "OWN_KEY",
+        result: "granted",
+      },
+    ],
+    names: ["OWN_KEY"],
+    revoke_names: ["OWN_KEY"],
+  };
+  for (const revocable of [true, false]) {
+    const list = spyOn(api, "getCredentialGrants").mockResolvedValue({
+      grants: [{ ...native, revoke_names: revocable ? native.revoke_names : [] }],
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <GrantsSection />
+        </QueryClientProvider>
+      );
+      const section = within(await screen.findByRole("region", { name: "Live grants" }));
+      expect(await section.findByText("OWN_KEY: granted by judge:model")).toBeDefined();
+      expect(section.queryByText("Approved by broker:aggregate")).toBeNull();
+      expect(section.queryByRole("button", { name: "Revoke" }) !== null).toBe(revocable);
+    } finally {
+      cleanup();
+      queryClient.clear();
+      list.mockRestore();
+    }
+  }
+});
