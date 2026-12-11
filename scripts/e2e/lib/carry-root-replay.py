@@ -648,7 +648,9 @@ class Cases:
                      "missing prerequisite: selected module/workspace differs: " + module)
                 for name in ENVIRONMENT:
                     if name != "GOWORK":
-                        need(field(go_env, name, str) == runner.env[name],
+                        # `go env` prints GOENV's settings-file path, which is empty when GOENV=off.
+                        expected = "" if name == "GOENV" and runner.env[name] == "off" else runner.env[name]
+                        need(field(go_env, name, str) == expected,
                              "missing prerequisite: effective Go policy differs: " + name)
                 unit["selected_blobs"] = dict(loaded["blobs"])
                 unit["dependencies"] = self.command(
