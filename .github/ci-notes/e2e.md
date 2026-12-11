@@ -46,3 +46,9 @@ issue-pod-start-kind.sh, and issue-pod-start-small-kind.sh) keep `main`'s job li
 14 main runs read for the Round 94 measurement sample, so they are reported as unmeasured; their
 `run_timeout_minutes` stand one minute below `timeout_minutes` (74 and 119 minutes) as
 `.github/scripts/select-e2e-proofs.sh` requires.
+
+## The forward-count control's proof limit
+
+The forward-count-control.sh row has no hosted-run measurement in the budget sample.
+Its proof step uses the existing unmeasured-row allowance, `55 - 1 = 54` minutes.
+Its job ceiling stays 55 minutes.
