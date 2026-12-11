@@ -786,10 +786,12 @@ func (p *LeasePool) detachStoppedPasses() {
 // record is allowed, five times the hold's one second between renewals.
 const outboxPoolSize = 2
 
-// registryPoolSize bounds the pool the registry of live server processes stamps this process's row
-// through: processes.Register opens it from this pool's configuration with MaxConns 1, outside the
-// pools above, so it is counted here rather than by a method of Pool.
+// registryPoolSize bounds the pool a server process opens to register and stamp its own row.
+// The pool is separate from the shared pool but counts toward ConnectionsPerProcess.
 const registryPoolSize = 1
+
+// RegistryPoolSize returns the maximum number of connections in the server process registry's pool.
+func RegistryPoolSize() int32 { return registryPoolSize }
 
 // listenerConnections is how many connections the listener pool dials and hands off at once in
 // production: the events outbox's LISTEN on dispatch_events and dispatch_duty_holds
