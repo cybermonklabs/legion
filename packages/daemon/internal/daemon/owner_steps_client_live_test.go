@@ -360,7 +360,8 @@ const contractScript = "scripts/daemon-contract.sh"
 
 // olderClient builds the plugin of the release before: the commit releaseBefore names, taken with
 // `git archive` into a directory of the run's own and given node_modules of its own with
-// `bun install --frozen-lockfile`, as busy-relaunch-delivery.sh builds its base tree.
+// `bun install --frozen-lockfile --ignore-scripts`, as busy-relaunch-delivery.sh builds its base
+// tree.
 func (l *ownerStepsClientLive) olderClient() {
 	t := l.t
 	t.Helper()
@@ -369,7 +370,7 @@ func (l *ownerStepsClientLive) olderClient() {
 	l.run(l.root, "git", "archive", "-o", archive, commit)
 	tree := t.TempDir()
 	l.run(tree, "tar", "-xf", archive)
-	l.run(tree, "bun", "install", "--frozen-lockfile")
+	l.run(tree, "bun", "install", "--frozen-lockfile", "--ignore-scripts")
 	l.oldTree, l.oldContract = tree, contract
 	l.note("the plugin of the release before: %s (%s), at contract %d, the newest commit below contract %d on the first-parent line of %s; its tree in %s with its own bun install",
 		commit, l.run(l.root, "git", "log", "-1", "--format=%cs %s", commit), contract, api.DaemonAPIVersion(), ref, tree)

@@ -11,6 +11,6 @@
 -- former heads to the new name.
 --
 -- Its own migration, so the transaction holds pull_request_former_heads' SHARE ROW EXCLUSIVE alone,
--- for the catalog write, which the census admits as catalog-only. The census answers 0.
+-- for the catalog write.
 create trigger check_states_owe_former_head after insert or delete on pull_request_former_heads
   for each row execute function check_states_owe_former_head();

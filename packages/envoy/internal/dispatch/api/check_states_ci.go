@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -30,7 +31,7 @@ import (
 // is no check of this subject's CI (R3).
 type checkStateHead struct {
 	repo, sha    string
-	checks       []model.CheckBlock
+	checks       []displaymodel.CheckBlock
 	pullRequests []checkStatePullRequest
 }
 
@@ -50,7 +51,7 @@ type checkStatePullRequest struct {
 // the role `ci`.
 type checkStateCI struct {
 	ci     *model.CheckCI
-	result *model.CheckResult
+	result *displaymodel.CheckResult
 }
 
 // ciExpiry is when the records a read of a subject found leave the CI bucket, by pull request
@@ -102,7 +103,7 @@ type prExpiry struct {
 // after it.
 func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, ciExpiry, error) {
 	type provedCheck struct {
-		check model.CheckBlock
+		check displaymodel.CheckBlock
 		name  string
 	}
 	var proved []provedCheck

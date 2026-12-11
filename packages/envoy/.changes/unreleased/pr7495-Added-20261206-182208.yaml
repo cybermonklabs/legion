@@ -30,8 +30,8 @@ body: |-
   records nothing; the keyed layer stores that answer under the request's `Idempotency-Key`, the one
   5xx it stores, so a repeat under the key is refused the same way. `GET
   /api/v1/issues/{key}/results` still reads CI from GitHub, so where GitHub and the record differ it
-  and an event can name two states of one check at one head, and the event follows the record. Each
-  census answers `0`, and the release before this one rolls beside this one.
+  and an event can name two states of one check at one head, and the event follows the record. The
+  release before this one rolls beside this one.
 time: 2026-12-06T18:22:08Z
 custom:
   Issue: pr7495

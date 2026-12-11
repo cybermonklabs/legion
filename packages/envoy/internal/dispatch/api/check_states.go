@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -301,9 +302,9 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 // its marks here too, so it waits for exactly the marks a settle deletes. A mark due later, such
 // as the one a settle leaves to read a record again once it leaves the bucket, is no mark of
 // either until it falls due.
-func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, int, error) {
+func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, int64, error) {
 	var marks []int64
-	var failures int
+	var failures int64
 	if err := pool.QueryRow(ctx, `
 		select coalesce(array_agg(id), '{}'), coalesce(max(failures), 0)
 		from check_states_owed where issue_key = $1 and due_at <= now()`, issue).Scan(&marks, &failures); err != nil {
@@ -383,7 +384,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	var checks []model.CheckBlock
+	var checks []displaymodel.CheckBlock
 	if held {
 		computed.artifact = &artifact.ID
 		if checks, err = c.beforeMergeChecks(ctx, artifact); err != nil {
@@ -409,11 +410,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	// subject's own state takes its own run alone, so another repository's pass at the commit
 	// never makes a subject whose own run has not ended yes.
 	type subjectCI struct {
-		checks []model.CheckBlock
+		checks []displaymodel.CheckBlock
 		cis    map[string]checkStateCI
 	}
 	reads := make([]subjectCI, len(subjects))
-	derived := map[string]map[string][]model.CheckResult{} // check block id, then commit
+	derived := map[string]map[string][]displaymodel.CheckResult{} // check block id, then commit
 	for index, subject := range subjects {
 		scoped := placement.checksAt(subject.repo, checks)
 		reads[index].checks = scoped
@@ -430,7 +431,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				continue
 			}
 			if derived[block] == nil {
-				derived[block] = map[string][]model.CheckResult{}
+				derived[block] = map[string][]displaymodel.CheckResult{}
 			}
 			derived[block][subject.head] = append(derived[block][subject.head], placedDerived(*read.result))
 		}
@@ -463,7 +464,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 // meet at the commit (passAndFailCommits) over every result that stands there, the results each
 // subject's run at the commit derived (derivedThere) among them, and a commit where they meet is
 // unknown for pass_and_fail naming the newest of each, whichever subject's run derived it.
-func stateAtSubject(check model.CheckBlock, subject checkStateSubject, read checkStateCI, proved bool, derivedThere []model.CheckResult) checkStateAt {
+func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
 	met := check
 	met.Results = append(slices.Clone(check.Results), derivedThere...)
 	conflicted := passAndFailCommits(met)
@@ -494,7 +495,7 @@ func stateAtSubject(check model.CheckBlock, subject checkStateSubject, read chec
 // placedDerived is result, a result a run derived at a subject's commit, placed at that commit
 // against the check's words now, as the results route places it at the head it was read at
 // (comparison.derivedAt).
-func placedDerived(result model.CheckResult) model.CheckResult {
+func placedDerived(result displaymodel.CheckResult) displaymodel.CheckResult {
 	moved := false
 	result.CommitStands, result.CheckWordsMoved = &model.ResultCommitStands{Answer: model.CommitAtBasis}, &moved
 	return result
@@ -520,7 +521,7 @@ func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifac
 // version its words last changed in and their digest from the block index, and its results with
 // their retractions, as the results route loads them (checkBlocksOf, loadCheckResults,
 // loadCheckResultRetractions). A check of another `when` has no state.
-func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]model.CheckBlock, error) {
+func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, error) {
 	markdown, err := c.docs.Text(ctx, artifact.ID)
 	if err != nil {
 		return nil, fmt.Errorf("read the Verification document %s: %w", artifact.ID, err)
@@ -560,7 +561,7 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 	if err != nil {
 		return nil, err
 	}
-	checks := make([]model.CheckBlock, 0, len(all))
+	checks := make([]displaymodel.CheckBlock, 0, len(all))
 	for _, check := range all {
 		if check.When != docs.CheckWhenBeforeMerge {
 			continue
@@ -570,7 +571,7 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 		}
 		check.Results = recorded[check.BlockID]
 		if check.Results == nil {
-			check.Results = []model.CheckResult{}
+			check.Results = []displaymodel.CheckResult{}
 		}
 		for index := range check.Results {
 			if retraction, held := retracted[check.Results[index].ID]; held {
@@ -707,7 +708,7 @@ func (p checkStatesPlacement) canonical(repo string) string {
 }
 
 // resultRepo is the repository result's commit is taken to be of.
-func (p checkStatesPlacement) resultRepo(result model.CheckResult) string {
+func (p checkStatesPlacement) resultRepo(result displaymodel.CheckResult) string {
 	if result.CommitRepo == nil {
 		return p.ownRepo
 	}
@@ -716,15 +717,15 @@ func (p checkStatesPlacement) resultRepo(result model.CheckResult) string {
 
 // at reports whether result stands at repo's head: its commit is head, and its repository repo
 // where ownRepo is known.
-func (p checkStatesPlacement) at(result model.CheckResult, repo, head string) bool {
+func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head string) bool {
 	return result.CommitSHA == head && (p.ownRepo == "" || p.resultRepo(result) == repo)
 }
 
 // place is checks with each result placed, by block id: for the subjects open pull requests are
 // at where former is nil, and for the former head former alone otherwise. Each result also says
 // whether the check's words moved since it was recorded (checkWordsMoved).
-func (p checkStatesPlacement) place(checks []model.CheckBlock, former *checkStateSubject) map[string]model.CheckBlock {
-	placed := make(map[string]model.CheckBlock, len(checks))
+func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
+	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
 		results := slices.Clone(check.Results)
 		for index := range results {
@@ -750,8 +751,8 @@ func (p checkStatesPlacement) place(checks []model.CheckBlock, former *checkStat
 // checksAt is the checks of checks that have a state at a subject of repo: every one but a check
 // CI proves whose `ci_repo` names another repository, whose subjects are that repository's heads
 // alone (R3, ciRepoScopeOf).
-func (p checkStatesPlacement) checksAt(repo string, checks []model.CheckBlock) []model.CheckBlock {
-	at := make([]model.CheckBlock, 0, len(checks))
+func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckBlock) []displaymodel.CheckBlock {
+	at := make([]displaymodel.CheckBlock, 0, len(checks))
 	for _, check := range checks {
 		if validCICheck(check, len(check.Results) > 0) {
 			scope := docs.CheckAttributesOfBlock(check).CIRepo
@@ -853,7 +854,7 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // loop's next pass reads when (nextDue). Only the settler writes check_states and
 // check_state_sets, under the issue's lease, so the rows it reads here are the newest published.
 // It answers the events, which the caller publishes once the transaction has committed.
-func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int, computed checkStatesComputed) ([]model.Event, error) {
+func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin the settle of %s: %w", issue, err)
@@ -984,7 +985,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 
 // retryAfter is how long the mark a failed read of the CI record leaves waits: retry, doubled for
 // each failure the marks it replaces counted, at most retryMax.
-func (c *checkStatesSettler) retryAfter(failures int) time.Duration {
+func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 	wait := c.schedule.retry
 	for range failures {
 		if wait >= c.schedule.retryMax {

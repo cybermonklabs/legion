@@ -274,7 +274,7 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	if got := statesCursor(t, pool, "ACME-2"); got != 21 {
 		t.Fatalf("ACME-2's cursor after the boot = %d, want 21", got)
 	}
-	if got := board.logReads("ACME-3"); len(got) != 0 {
+	if got := board.issueLogReads("ACME-3"); len(got) != 0 {
 		t.Fatalf("the boot read ACME-3's log %v, want no read of a done issue", got)
 	}
 	if got := heldStates(t, pool, "ACME-3", statesHeadThree); len(got) != 0 || statesCursor(t, pool, "ACME-3") != 0 {
@@ -426,7 +426,7 @@ func TestATestingMoveReadsTheStatesOfAnIssueTheWorkflowRecordedAfterThem(t *test
 	if got, want := heldStates(t, pool, "ACME-2", statesHeadTwo), []string{"k1=yes", "k2=yes"}; !slices.Equal(got, want) {
 		t.Fatalf("the states ACME-2 holds once its move decided = %v, want %v: those its first two events carry", got, want)
 	}
-	if got, want := board.logReads("ACME-2"), []string{"ACME-2>0"}; !slices.Equal(got, want) {
+	if got, want := board.issueLogReads("ACME-2"), []string{"ACME-2>0"}; !slices.Equal(got, want) {
 		t.Fatalf("the reads of ACME-2's log = %v, want %v: once, from its cursor", got, want)
 	}
 	testwait.Eventually(t, "ACME-2's cursor at 22, the last sequence of its log", func() bool { return statesCursor(t, pool, "ACME-2") == 22 })
@@ -434,7 +434,7 @@ func TestATestingMoveReadsTheStatesOfAnIssueTheWorkflowRecordedAfterThem(t *test
 	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Testing {
 		t.Fatalf("ACME-1 stands in %s before its serial 2 arrives, want testing: its move waits for that event", got)
 	}
-	if got, want := board.logReads("ACME-1"), []string{"ACME-1>0"}; !slices.Equal(got, want) {
+	if got, want := board.issueLogReads("ACME-1"), []string{"ACME-1>0"}; !slices.Equal(got, want) {
 		t.Fatalf("the reads of ACME-1's log = %v, want %v: its boot's alone, since it holds serial 1", got, want)
 	}
 	live("ACME-1", unsent)

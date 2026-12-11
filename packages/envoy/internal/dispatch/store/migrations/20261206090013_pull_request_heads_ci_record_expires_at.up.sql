@@ -16,10 +16,11 @@
 --                         ci_record_expires_at = 'infinity', which says only that the bucket keeps
 --                         records for ever. Null on every row this migration finds.
 --
--- pull_request_heads_ci_expiry holds exactly the rows the reconcile reads for an expired or
--- unread record: the open rows it has not given up on that hold a deadline or a stamp of their
--- current head, by deadline. A row leaves it when its pull request closes or merges, or when the
--- reconcile gives its head up.
+-- Migration 20261210230405_pull_request_heads_ci_expiry builds the index
+-- pull_request_heads_ci_expiry over these columns concurrently, outside the runner's transaction.
+-- It holds exactly the rows the reconcile reads for an expired or unread record: the open rows it
+-- has not given up on that hold a deadline or a stamp of their current head, by deadline. A row
+-- leaves it when its pull request closes or merges, or when the reconcile gives its head up.
 --
 -- The trigger pull_request_heads_ci_record_expiry clears ci_record_expires_at on each update that
 -- moves head_sha to another commit, since the time is of a head the row no longer holds. Postgres
@@ -35,22 +36,16 @@
 -- the writes of the reconcile and of the settler that set them mark no issue, and the trigger's
 -- clear adds no mark to the one the head's move itself makes.
 --
--- Two added nullable columns, an index, a function and a trigger: the release before this one
--- neither reads nor writes the columns, and a push it writes clears the time through the trigger,
--- so it serves beside this one unchanged (cmd/dispatch/README.md, "Database migrations"). The
--- columns take no default, so the alter writes no row; the index is built in the runner's one
--- transaction over the open rows alone, under the ACCESS EXCLUSIVE lock the alter holds to the
--- commit, as 20261130021129 builds pull_request_heads_ci_unread. `create function` locks no table,
--- and `create trigger` takes SHARE ROW EXCLUSIVE on pull_request_heads, a weaker lock than the
--- ACCESS EXCLUSIVE one the transaction already holds; neither reads a row. The census answers 0:
--- the migration refuses no row.
+-- Two added nullable columns, a function and a trigger: the release before this one neither
+-- reads nor writes the columns, and a push it writes clears the time through the trigger, so it
+-- serves beside this one unchanged (cmd/dispatch/README.md, "Database migrations"). The columns
+-- take no default, so the alter writes no row; it holds the ACCESS EXCLUSIVE lock it takes to the
+-- commit, and no statement here scans the table. `create function` locks no table, and
+-- `create trigger` takes SHARE ROW EXCLUSIVE on pull_request_heads, a weaker lock than the
+-- ACCESS EXCLUSIVE one the transaction already holds; neither reads a row.
 alter table pull_request_heads
   add column ci_record_expires_at timestamptz,
   add column ci_gave_up_sha text;
-
-create index pull_request_heads_ci_expiry on pull_request_heads (ci_record_expires_at, repo, number)
-    where state = 'open' and ci_gave_up_sha is distinct from head_sha
-      and (ci_record_expires_at is not null or ci_read_sha = head_sha);
 
 create function pull_request_heads_ci_record_expiry() returns trigger language plpgsql as $$
 begin

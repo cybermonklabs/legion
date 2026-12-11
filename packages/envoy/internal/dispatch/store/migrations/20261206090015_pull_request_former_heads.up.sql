@@ -29,10 +29,12 @@
 -- and the release before this one neither reads nor writes the table, so it rolls beside this one
 -- (cmd/dispatch/README.md, "Database migrations"). The foreign key and the trigger take SHARE ROW
 -- EXCLUSIVE on pull_request_heads to the commit, so a write of a head row waits for that moment
--- while a read does not; the primary key (repo, number) the foreign key references exists. The
--- census answers 0.
+-- while a read does not; the primary key (repo, number) the foreign key references exists.
 create table pull_request_former_heads (
     repo text not null,
+    -- number stays integer: it references pull_request_heads (repo, number), whose number is
+    -- integer, and is passed to check_states_owe_pull_request(text, integer).
+    -- squawk-ignore prefer-bigint-over-int
     number integer not null,
     head_sha text not null,
     event_at timestamptz,

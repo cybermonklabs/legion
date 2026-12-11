@@ -8,7 +8,7 @@
 -- the URL or the issue moved.
 --
 -- Its own migration, so the transaction holds issue_external_links' SHARE ROW EXCLUSIVE alone, for
--- the catalog write, which the census admits as catalog-only. The census answers 0.
+-- the catalog write.
 create trigger check_states_owe_external_link_write after insert or delete on issue_external_links
   for each row execute function check_states_owe_external_link();
 create trigger check_states_owe_external_link_update after update on issue_external_links
