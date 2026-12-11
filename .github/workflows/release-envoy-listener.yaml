@@ -31,6 +31,7 @@ on:
       - "scripts/go-third-party-notices.sh"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
+      - ".github/scripts/check-intake-processor-image.sh"
       - ".github/scripts/check-intake-receiver-image.sh"
       - ".github/agent-secrets-client-targets.json"
   workflow_dispatch:
@@ -430,8 +431,8 @@ jobs:
     steps: *push_steps
 
   # The processor's image (packages/envoy/docker/intake-processor.Dockerfile), one leg per platform
-  # on a runner of its own, as the merge window worker's: each leg starts its image with --help,
-  # then hands it over as an OCI archive, which intake_processor_push pushes on main.
+  # on a runner of its own, as the receiver's: each leg checks its image's files, entrypoint and
+  # --help output, then hands it over as an OCI archive, which intake_processor_push pushes on main.
   intake_processor_docker:
     name: intake processor docker (${{ matrix.arch }})
     strategy: *image_platforms
@@ -447,9 +448,7 @@ jobs:
     steps:
       - *image_checkout
       - *image_buildx
-      # Loaded into the runner's Docker for the --help test alone; the archive's build below
-      # reuses its layers.
-      - name: Build the processor image the --help test starts
+      - name: Build the processor image for its smoke check
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           BUILDX_METADATA_PROVENANCE: disabled
@@ -461,15 +460,9 @@ jobs:
           provenance: false
           build-args: LEGION_COMMIT=${{ github.sha }}
           tags: ${{ env.INTAKE_PROCESSOR_IMAGE }}
-      - name: Start the processor's image with --help
-        run: |
-          docker run --rm "$INTAKE_PROCESSOR_IMAGE" --help > "$RUNNER_TEMP/processor-usage.txt"
-          cat "$RUNNER_TEMP/processor-usage.txt"
-          if [ "$(head -n 1 "$RUNNER_TEMP/processor-usage.txt")" != "usage: envoy-intake-processor" ]; then
-            echo "::error::$INTAKE_PROCESSOR_IMAGE --help printed no usage of envoy-intake-processor"
-            exit 1
-          fi
-      - name: Build the processor's image
+      - name: List files and check the processor entrypoint
+        run: .github/scripts/check-intake-processor-image.sh "$INTAKE_PROCESSOR_IMAGE"
+      - name: Export the tested processor image with provenance
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           BUILDX_METADATA_PROVENANCE: disabled

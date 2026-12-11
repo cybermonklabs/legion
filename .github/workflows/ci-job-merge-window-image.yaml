@@ -102,9 +102,10 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: intake-images
-      # The image target runs `docker buildx build --load --provenance=false` for the processor
-      # image on this runner's own platform, tagged INTAKE_PROCESSOR_IMAGE.
-      - name: Build the processor's image
+      # why: .github/ci-notes/ci.md#the-intake-processors-image
+      # The target checks the normal image before adding the canonical Bazel receiver to a
+      # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
+      - name: Check the processor image and actual-receiver image control
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -112,41 +113,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: processor-amd64
           flags: --test_env=INTAKE_PROCESSOR_IMAGE
-      # Fails on any envoy-* or agent-secrets* file, or file of /usr/local/bin, beside the one
-      # binary, on another entrypoint, and on a --help that prints no usage of the binary.
-      - &check_processor_image
-        name: List the processor image's files, print its entrypoint and start it with --help
-        env:
-          IMAGE: ${{ env.INTAKE_PROCESSOR_IMAGE }}
-          BINARY: envoy-intake-processor
-        run: |
-          set -o pipefail
-          files="$RUNNER_TEMP/image-files.txt"
-          usage="$RUNNER_TEMP/image-usage.txt"
-          docker create --name image-files "$IMAGE" > /dev/null
-          docker export image-files | tar -t | sort > "$files"
-          docker rm image-files > /dev/null
-          echo "::group::The $(wc -l < "$files") files of $IMAGE"
-          cat "$files"
-          echo "::endgroup::"
-          held=$(grep -E '(^|/)(envoy-|agent-secrets)[^/]*$|^usr/local/bin/.' "$files" || true)
-          echo "Envoy binaries and files of /usr/local/bin: ${held:-none}"
-          if [ "$held" != "usr/local/bin/$BINARY" ]; then
-            echo "::error::$IMAGE must hold usr/local/bin/$BINARY and no other Envoy binary or file of /usr/local/bin; it holds: ${held//$'\n'/, }"
-            exit 1
-          fi
-          entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$IMAGE")
-          echo "entrypoint: $entrypoint"
-          if [ "$entrypoint" != "[\"/usr/local/bin/$BINARY\"]" ]; then
-            echo "::error::$IMAGE's entrypoint is $entrypoint, not [\"/usr/local/bin/$BINARY\"]"
-            exit 1
-          fi
-          docker run --rm "$IMAGE" --help > "$usage"
-          cat "$usage"
-          if [ "$(head -n 1 "$usage")" != "usage: $BINARY" ]; then
-            echo "::error::$IMAGE --help printed no usage of $BINARY"
-            exit 1
-          fi
       - &intake_report
         name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -171,7 +137,10 @@ jobs:
     steps:
       - *checkout
       - *intake_setup_bazel
-      - name: Build the processor's image
+      # why: .github/ci-notes/ci.md#the-intake-processors-image
+      # The target checks the normal image before adding the canonical Bazel receiver to a
+      # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
+      - name: Check the processor image and actual-receiver image control
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -179,7 +148,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: processor-arm64
           flags: --test_env=INTAKE_PROCESSOR_IMAGE
-      - *check_processor_image
       - *intake_report
 
   intake-images-amd64:

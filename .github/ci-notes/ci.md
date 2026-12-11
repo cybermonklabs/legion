@@ -4494,3 +4494,25 @@ Measured selected-event frequency and rounded job minutes determine gross daily 
 Standard hosted runners on this public repository have a net GitHub bill of $0, not a gross resource cost of $0.
 
 The receiver and merge-window image jobs share `ci-job-merge-window-image.yaml`, selected by its `job` input, so the router adds no reusable workflow.
+
+## The intake processor's image
+
+The `intake-images` job also builds `packages/envoy/docker/intake-processor.Dockerfile` on native amd64 and arm64 standard runners.
+Its `intake_processor_image` Bazel target declares each Dockerfile input and the command's transitive `go_srcs`.
+The target also builds `//packages/envoy/cmd/intake-receiver:intake-receiver` through Bazel's existing cache.
+The router selects it through Bazel, with no second path selector.
+The target's normal check exports and lists the normal image's files, requires `usr/local/bin/envoy-intake-processor` as its only Envoy binary and only file under `/usr/local/bin/`, checks its exact entrypoint, and verifies that `--help` prints `usage: envoy-intake-processor` without service configuration.
+The target first checks the normal image, then copies that actual receiver executable into `/usr/local/bin/envoy-intake-receiver` in a disposable processor container.
+It commits the changed container as a local image without publishing it.
+It exports that image's real file list and compares its receiver bytes with the Bazel executable.
+The same `check-intake-processor-image.sh IMAGE` command must reject the changed image with exit 65 and its `processor-image-check: unexpected Envoy binaries` diagnostic.
+Tool failures, a wrong entrypoint, a failed normal check, or a different rejecting exit fail the target.
+The receiver is not executed.
+The target removes only its own containers, images and scratch directory on success or failure.
+The `bazel-bep-intake-images-processor-amd64-1` (amd64) and `bazel-bep-intake-images-processor-arm64-1` (arm64) artifacts each keep separate `normal/checker.log` and `control/checker.log` files and their exact `checker.exit` values.
+Each artifact's test outputs also keep `control/files.txt`, both image descriptions, and the canonical receiver's target, path and SHA-256.
+Run `bazel test --config=ci --test_env=INTAKE_PROCESSOR_IMAGE=legion-intake-processor:local //packages/envoy:intake_processor_image` on a native Docker runner.
+`INTAKE_PROCESSOR_IMAGE` supplies a tag prefix to the native test; the release workflow runs `check-intake-processor-image.sh IMAGE` directly on each native leg before exporting the OCI archive.
+This target requires Docker and does not run in an issue pod.
+Its result is a dependency of `ci-ok`.
+It pushes nothing.
