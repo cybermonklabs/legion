@@ -1139,6 +1139,7 @@ func (s *server) uploadAgentArtifactV2(recovery recoveryHandle[uploadRecovery]) 
 // holds carries no approval, and an artifact it found only the versions before it.
 func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) {
 	body := v2Body[jsonArtifactUpload](r)
+	warnOfALoneCR(r, "name", body.Name)
 	var input artifactUploadInput
 	var err error
 	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {

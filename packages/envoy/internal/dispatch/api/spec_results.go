@@ -145,6 +145,8 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// What the job observed is stored with line feeds alone and cut to its bound
+	// (specresults.CutObserved), as Dispatch's read of a CI-results run stores it.
 	row := specresults.Row{
 		Project: project, Check: input.Check, ProcedureDigest: check.Digest, Job: job, Leg: leg,
 		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(input.Observed),

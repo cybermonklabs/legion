@@ -646,7 +646,10 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 // project writes the snapshot, replaces the source's own components and their
 // dependency edges, records when each was made and last changed, and updates
 // the source row — one transaction, so a reader never sees a half-projected
-// model. Every other source's components stay.
+// model. Every other source's components stay. The snapshot keeps each file
+// as committed; the components' rows, their digests and their display trees
+// all take the prose with its lone carriage returns read as line feeds
+// (proseLineFeeds).
 func (i *Importer) project(
 	ctx context.Context,
 	source loadedSource,
@@ -655,6 +658,7 @@ func (i *Importer) project(
 	files map[string][]byte,
 	parsed notes.Model,
 ) (model.ArchitectureSource, error) {
+	parsed.Components = proseLineFeeds(parsed.Components)
 	encoded, err := json.Marshal(snapshotFiles(files))
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("encode architecture snapshot: %w", err)
@@ -808,6 +812,24 @@ func (i *Importer) storeComponentTrees(ctx context.Context, project string, pars
 	if err := texttrees.StoreFor(ctx, i.store, pmdoc.DisplayLatest, prose...); err != nil {
 		slog.Warn("dispatch: store architecture component display trees failed", "project", project, "error", err)
 	}
+}
+
+// proseLineFeeds is components with each prose's lone carriage returns written as line feeds
+// (pmdoc.LoneCRLineFeeds): components itself where no prose holds one, and otherwise a copy made
+// once, as only prose changes, so the caller's model stays as notes.Parse read it.
+func proseLineFeeds(components []notes.Component) []notes.Component {
+	out, copied := components, false
+	for index := range components {
+		prose := pmdoc.LoneCRLineFeeds(components[index].Prose)
+		if prose == components[index].Prose {
+			continue
+		}
+		if !copied {
+			out, copied = slices.Clone(components), true
+		}
+		out[index].Prose = prose
+	}
+	return out
 }
 
 // recordComponentFacts records, in the import's transaction, when each component of parsed was

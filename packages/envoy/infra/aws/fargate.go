@@ -41,11 +41,11 @@ func serviceTags(baseTags map[string]string, service string) pulumi.StringMap {
 	return pulumi.ToStringMap(tags)
 }
 
-// newLogGroup registers <name>-log-group, the log group groupName kept retentionDays days.
-func newLogGroup(ctx *pulumi.Context, name, groupName string, retentionDays int, tags pulumi.StringMap,
+// newLogGroup registers logical, the log group groupName kept retentionDays days.
+func newLogGroup(ctx *pulumi.Context, logical, groupName string, retentionDays int, tags pulumi.StringMap,
 	child []pulumi.ResourceOption,
 ) (*cloudwatch.LogGroup, error) {
-	return cloudwatch.NewLogGroup(ctx, name+"-log-group", &cloudwatch.LogGroupArgs{
+	return cloudwatch.NewLogGroup(ctx, logical, &cloudwatch.LogGroupArgs{
 		Name:            pulumi.String(groupName),
 		RetentionInDays: pulumi.Int(retentionDays),
 		Tags:            tags,
