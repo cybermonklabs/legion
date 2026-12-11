@@ -1938,7 +1938,7 @@ services_up() {
     docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
       -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:f945a5e17d1f4d0bd7c2e79cefc90930734536a57e95a0e56cedad7389323948 \
-      -c max_connections="$needs" >>"$S/containers"
+      -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
     # The hub's nats-server (lib/nats-image.sh reads testnats.HubImage): the listener and the daemon
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
