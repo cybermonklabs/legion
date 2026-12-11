@@ -266,7 +266,7 @@ func actors(t *testing.T, st *store.Store, pause int64) (by, ended store.PauseAc
 // the issue each is queued on.
 func controllerNotices(t *testing.T, st *store.Store) ([]string, []record.ControllerNotice) {
 	t.Helper()
-	rows, err := st.Pool().Query(context.Background(), `select issue, payload from outbox where kind = $1 order by id`,
+	rows, err := st.Pool().Query(context.Background(), `select issue, payload, lane from outbox where kind = $1 order by id`,
 		string(record.OutboxKindControllerNotice))
 	if err != nil {
 		t.Fatalf("read the controller notices: %v", err)
@@ -276,8 +276,12 @@ func controllerNotices(t *testing.T, st *store.Store) ([]string, []record.Contro
 	var notices []record.ControllerNotice
 	for rows.Next() {
 		row := record.OutboxRow{Kind: record.OutboxKindControllerNotice}
-		if err := rows.Scan(&row.Issue, &row.Payload); err != nil {
+		var lane *string
+		if err := rows.Scan(&row.Issue, &row.Payload, &lane); err != nil {
 			t.Fatal(err)
+		}
+		if lane == nil || *lane != "board" {
+			t.Fatalf("controller notice of %s has lane %v, want board", row.Issue, lane)
 		}
 		payload, err := record.DecodeOutboxPayload(row)
 		if err != nil {
@@ -349,15 +353,19 @@ func TestTheControllersPauseAndResumeSetAndClearTheFlag(t *testing.T) {
 		t.Fatalf("project_pauses says pause %d was made by %+v, want the controller's session", pause.ID, by)
 	}
 
-	rows, err := r.st.Pool().Query(ctx, `select issue, payload from outbox where kind = 'supervise' order by id`)
+	rows, err := r.st.Pool().Query(ctx, `select issue, payload, lane from outbox where kind = 'supervise' order by id`)
 	if err != nil {
 		t.Fatalf("read the stop rows: %v", err)
 	}
 	var stops []record.OutboxRow
 	for rows.Next() {
 		row := record.OutboxRow{Kind: record.OutboxKindSupervise}
-		if err := rows.Scan(&row.Issue, &row.Payload); err != nil {
+		var lane *string
+		if err := rows.Scan(&row.Issue, &row.Payload, &lane); err != nil {
 			t.Fatal(err)
+		}
+		if lane == nil || *lane != "lifecycle" {
+			t.Fatalf("pause stop of %s has lane %v, want lifecycle", row.Issue, lane)
 		}
 		stops = append(stops, row)
 	}

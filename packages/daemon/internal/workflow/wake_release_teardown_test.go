@@ -106,7 +106,7 @@ func TestAWakeTakenBeforeTheTeardownLeavesTheRoleInOneTrueState(t *testing.T) {
 			if err != nil {
 				return store.IdleReleaseRow{}, err
 			}
-			return store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
+			return store.IdleReleaseRow{Kind: string(row.Kind), Lane: string(record.LaneOf(row.Kind)), Payload: row.Payload}, nil
 		}
 		if _, err := st.CancelIssueRelease(context.Background(), wakeProjectToken(t), "LEGION-208", resume, record.OutOfWorkflow,
 			store.ReleaseCancelPause{At: time.Now()}); err != nil {

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    New outbox rows carry their execution lane in a nullable database column.
+time: 2026-12-11T04:11:22Z
+custom:
+    Issue: outbox-stored-lane

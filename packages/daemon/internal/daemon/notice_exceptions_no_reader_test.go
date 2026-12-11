@@ -52,8 +52,8 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", "LEGION-1", store.IdleReleaseDecline{At: rig.clock, Role: claim.RoleArchitect,
 		Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a", NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
 			Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}); err != nil || !told {
+			Architect:  idleReleaseRow(architect, false),
+			Controller: idleReleaseRow(controller, false)}}); err != nil || !told {
 		t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
 	}
 	rig.row = rig.observed(t).Architect.OutboxID

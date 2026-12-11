@@ -202,6 +202,7 @@ func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOf
 // queued while it runs still cancels the whole release.
 type IdleReleaseRow struct {
 	Kind     string
+	Lane     string
 	Payload  []byte
 	Boundary bool
 }
@@ -646,9 +647,12 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 	if !claim.KeyOfProject(project, issue) {
 		return 0, fmt.Errorf("queue the %s row of %s for project %s: %w", row.Kind, issue, project, claim.ErrKeyOfAnotherProject)
 	}
+	if row.Lane == "" {
+		return 0, fmt.Errorf("queue the %s row of %s: it names no lane", row.Kind, issue)
+	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
-		values ($1, $2, $3, 0, now(), '', '') returning id`, row.Kind, issue, string(row.Payload)).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lane)
+		values ($1, $2, $3, 0, now(), '', '', $4) returning id`, row.Kind, issue, string(row.Payload), row.Lane).Scan(&id); err != nil {
 		return 0, fmt.Errorf("queue the %s row of %s: %w", row.Kind, issue, err)
 	}
 	return id, nil

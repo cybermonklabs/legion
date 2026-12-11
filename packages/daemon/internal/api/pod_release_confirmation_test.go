@@ -67,8 +67,8 @@ func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Tim
 		}
 		decline.NoReader = &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
 			Evidence:   []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}
+			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Lane: string(record.LaneOf(architect.Kind)), Payload: architect.Payload},
+			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Lane: string(record.LaneOf(controller.Kind)), Payload: controller.Payload}}
 	}
 	if _, err := h.store.DeclineLeftPodClose(context.Background(), testProject, issue, decline); err != nil {
 		t.Fatalf("decline the close of %s's pod %s for %s: %v", issue, pod, reason, err)

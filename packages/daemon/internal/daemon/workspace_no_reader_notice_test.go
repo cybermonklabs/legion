@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -72,8 +73,8 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			if told, err := st.DeclineLeftPodClose(ctx, "legion", "LEGION-1", store.IdleReleaseDecline{At: clock, Role: claim.RoleArchitect,
 				Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a", NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
 					Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
-					Architect:  store.IdleReleaseRow{Kind: string(architectRow.Kind), Payload: architectRow.Payload},
-					Controller: store.IdleReleaseRow{Kind: string(controllerRow.Kind), Payload: controllerRow.Payload}}}); err != nil || !told {
+					Architect:  idleReleaseRow(architectRow, false),
+					Controller: idleReleaseRow(controllerRow, false)}}); err != nil || !told {
 				t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
 			}
 			observed := func() store.NoReaderObservation {
@@ -127,5 +128,34 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 				t.Fatalf("the architect's record after the controller's row = %+v, want it as the architect's row left it: %+v", done.Architect, got.Architect)
 			}
 		})
+	}
+}
+
+func TestAWorkspaceNoReaderDeclineStoresItsNoticesOnTheBoardLane(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	noticeTree(t, pool, record.NewStore(), false)
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	decline, err := noReaderDecline("LEGION-1", claim.RoleArchitect, store.PodReleaseLeftPodClose, time.Now().UTC(),
+		&runtime.NoWorkspaceReaderError{Issue: "LEGION-1", PodUID: "pod-a", Evidence: []string{"no workspace reader"}}, store.DeclinedWork{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if told, err := st.DeclineLeftPodClose(ctx, "legion", "LEGION-1", decline); err != nil || !told {
+		t.Fatalf("record the decline = %t, %v; want the two notices queued", told, err)
+	}
+	var architect, controller int
+	if err := pool.QueryRow(ctx, `select count(*) filter (where kind = 'notice' and lane = 'board'),
+		count(*) filter (where kind = 'controller_notice' and lane = 'board')
+		from outbox where issue = 'LEGION-1'`).Scan(&architect, &controller); err != nil {
+		t.Fatal(err)
+	}
+	if architect != 1 || controller != 1 {
+		t.Fatalf("board notices = %d architect, %d controller; want one each", architect, controller)
 	}
 }

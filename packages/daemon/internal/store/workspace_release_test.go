@@ -44,8 +44,8 @@ func noReaderDeclineOf(t *testing.T, issue, pod string, at time.Time, act PodRel
 	return IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineWorkspaceNoReader, PodUID: pod,
 		NoReader: &WorkspaceNoReader{Operation: act,
 			Evidence:   []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
-			Architect:  IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}
+			Architect:  IdleReleaseRow{Kind: string(architect.Kind), Lane: string(record.LaneOf(architect.Kind)), Payload: architect.Payload},
+			Controller: IdleReleaseRow{Kind: string(controller.Kind), Lane: string(record.LaneOf(controller.Kind)), Payload: controller.Payload}}}
 }
 
 // noReaderNotices is each queued row of rootIssue whose notice is of kind workspace-no-reader, as

@@ -1,0 +1,227 @@
+package record
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
+	t.Parallel()
+	_, file, _, _ := runtime.Caller(0)
+	root := filepath.Dir(filepath.Dir(testcheckout.Runfile(file)))
+	insert := regexp.MustCompile(`(?i)\binsert\s+into\s+outbox\s*\(`)
+	// Each entry names the writer exercised below; Enqueue has two insert branches.
+	writers := map[string]int{
+		"record/store.go:EnqueueGatedSteps":                1,
+		"record/store.go:EnqueueProjectController":         1,
+		"record/store.go:EnqueueDesignGates":               1,
+		"record/store.go:Enqueue":                          2,
+		"record/store.go:EnqueueID":                        1,
+		"record/store.go:EnqueueStart":                     1,
+		"store/idle.go:insertOutboxRow":                    1,
+		"store/left_sessions.go:enqueueLeftSessionRelease": 1,
+		"store/role_holders.go:EnqueueRoleHolders":         1,
+	}
+	seen := make(map[string]int)
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		for _, decl := range f.Decls {
+			name := "<package scope>"
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				name = fn.Name.Name
+			}
+			site := filepath.ToSlash(rel) + ":" + name
+			ast.Inspect(decl, func(n ast.Node) bool {
+				lit, ok := n.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					return true
+				}
+				text, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					return true
+				}
+				lower := strings.ToLower(text)
+				for loc := insert.FindStringIndex(lower); loc != nil; loc = insert.FindStringIndex(lower) {
+					lower = lower[loc[1]:]
+					end := strings.IndexByte(lower, ')')
+					if end < 0 {
+						t.Errorf("%s: incomplete outbox insert", fset.Position(lit.Pos()))
+						break
+					}
+					seen[site]++
+					if _, ok := writers[site]; !ok {
+						t.Errorf("%s: outbox writer has no behavior case", site)
+					}
+					found := false
+					for _, col := range strings.Split(lower[:end], ",") {
+						if strings.TrimSpace(col) == "lane" {
+							found = true
+						}
+					}
+					if !found {
+						t.Errorf("%s: outbox insert omits lane", fset.Position(lit.Pos()))
+					}
+					lower = lower[end+1:]
+				}
+				return true
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for site, want := range writers {
+		if seen[site] != want {
+			t.Errorf("%s: found %d inserts, want %d", site, seen[site], want)
+		}
+	}
+
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Now().UTC()
+	row := func(issue string) OutboxRow {
+		r, err := NewOutboxRow(issue, ClaimRelease{Session: "session"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	assert := func(issue string, kind OutboxKind) {
+		t.Helper()
+		var lane *string
+		if err := st.Pool().QueryRow(ctx, `select lane from outbox where issue = $1 and kind = $2 order by id desc limit 1`, issue, string(kind)).Scan(&lane); err != nil {
+			t.Fatal(err)
+		}
+		if lane == nil || *lane != string(LaneOf(kind)) {
+			t.Errorf("%s of %s lane = %v, want %q", kind, issue, lane, LaneOf(kind))
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.Enqueue(ctx, tx, row("LEGION-1001")))
+		r := row("LEGION-1002")
+		r.CreatedAt = now
+		must(t, records.Enqueue(ctx, tx, r))
+		_, err := records.EnqueueID(ctx, tx, row("LEGION-1003"))
+		must(t, err)
+		must(t, records.EnqueueStart(ctx, tx, owedStartRow(t, "LEGION-1004", "do work")))
+		must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepSpec}}, now))
+		must(t, records.EnqueueProjectController(ctx, tx, "LEGION", now))
+		must(t, records.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: "LEGION-1005", Gates: []DesignGateDocument{{Step: DesignStepSpec, ArtifactID: "artifact-spec"}}}, now))
+		_, err = store.EnqueueRoleHolders(ctx, tx, "legion", "LEGION-1006", now)
+		must(t, err)
+	})
+	for _, issue := range []string{"LEGION-1001", "LEGION-1002", "LEGION-1003"} {
+		assert(issue, OutboxKindClaimRelease)
+	}
+	assert("LEGION-1004", OutboxKindSupervise)
+	assert("LEGION", OutboxKindGatedStepsPublish)
+	assert("LEGION", OutboxKindProjectControllerPublish)
+	assert("LEGION-1005", OutboxKindDesignGatesPublish)
+	assert("LEGION-1006", OutboxKindRoleHoldersPublish)
+
+	const issue = "LEGION-1007"
+	if _, err := st.OpenTreeLifecycle(ctx, "legion", issue, "workflow"); err != nil {
+		t.Fatal(err)
+	}
+	st.ReleaseLeftSessionClaims(func(string) {})
+	c := supervise.Claim{Token: "legion-legion-legion-1007-tester", Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester, Generation: 1, State: supervise.StateRegistered, Session: "session-1"}
+	must(t, st.PutClaim(ctx, c))
+	c.Session = "session-2"
+	must(t, st.PutClaim(ctx, c))
+	assert(issue, OutboxKindClaimRelease)
+
+	const releaseIssue = "LEGION-1008"
+	if _, err := st.OpenTreeLifecycle(ctx, "legion", releaseIssue, "workflow"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $1, 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1)`, releaseIssue); err != nil {
+		t.Fatal(err)
+	}
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", releaseIssue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+		return store.IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []store.IdleReleaseRow{{Kind: string(OutboxKindIssueRelease), Lane: string(LaneOf(OutboxKindIssueRelease)), Payload: []byte(`{"tree":"LEGION-1008","generation":1,"treeGeneration":1}`), Boundary: true}}}, nil
+	}, nil)
+	if err != nil || !marked {
+		t.Fatalf("release = %t, %v", marked, err)
+	}
+	assert(releaseIssue, OutboxKindIssueRelease)
+}
+
+func TestEachGenericOutboxWriterStoresEveryLane(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Now().UTC()
+	kinds := []struct {
+		kind OutboxKind
+		lane string
+	}{
+		{OutboxKindSupervise, "lifecycle"},
+		{OutboxKindNotice, "board"},
+		{OutboxKindPhaseEnded, "role_message"},
+		{OutboxKindClaimRelease, "claim"},
+		{OutboxKindDesignChanges, "documents"},
+		{OutboxKindStepRecord, "record"},
+		{OutboxKindStateChange, "state"},
+	}
+	for writer := range 3 {
+		for i, tc := range kinds {
+			issue := fmt.Sprintf("LEGION-%d", 1100+writer*len(kinds)+i)
+			row := OutboxRow{Kind: tc.kind, Issue: issue, Payload: []byte(`{}`), NextAt: now}
+			inTx(t, st, func(tx pgx.Tx) {
+				switch writer {
+				case 0:
+					must(t, records.Enqueue(ctx, tx, row))
+				case 1:
+					row.CreatedAt = now
+					must(t, records.Enqueue(ctx, tx, row))
+				case 2:
+					_, err := records.EnqueueID(ctx, tx, row)
+					must(t, err)
+				}
+			})
+			var lane *string
+			if err := st.Pool().QueryRow(ctx, `select lane from outbox where issue = $1 and kind = $2`, issue, string(tc.kind)).Scan(&lane); err != nil {
+				t.Fatalf("writer %d, %s: read lane: %v", writer, tc.kind, err)
+			}
+			if lane == nil || *lane != tc.lane {
+				t.Errorf("writer %d, %s: lane = %v, want %q", writer, tc.kind, lane, tc.lane)
+			}
+		}
+	}
+}

@@ -194,7 +194,8 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 				return false, fmt.Errorf("encode the controller's notice of %s's kept pod: %w", issue, err)
 			}
 			decline.Role = claim.RoleController
-			decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
+			queued := idleReleaseRow(message, false)
+			decline.Message = &queued
 		}
 		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
 	}
@@ -208,7 +209,8 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 			return false, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
 		}
 		decline := declineOf(worker.Role, pod, at, read.work, read.err)
-		decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
+		queued := idleReleaseRow(message, false)
+		decline.Message = &queued
 		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
 	}
 	claims, err := s.supervisor.store.ClaimStatesIn(ctx, s.plan.project, issue)

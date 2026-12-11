@@ -364,7 +364,8 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			decline.Message = &store.IdleReleaseRow{Kind: string(told.Kind), Payload: told.Payload}
+			queued := idleReleaseRow(told, false)
+			decline.Message = &queued
 			rig.declines(decline)
 		}, read: findsWork, found: work},
 	} {
