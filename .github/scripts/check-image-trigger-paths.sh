@@ -388,6 +388,12 @@ def context_trees() -> tuple[list[str], list[re.Pattern]] | None:
         return None
 
 
+# Read once, here, before any workflow or Dockerfile: changing a warnings filter clears Python's
+# record of the warnings already printed, so a first read inside the build loop would let a warning
+# an earlier build printed print again.
+context_trees()
+
+
 def data_remedy(path: str) -> str:
     """The remedy of a refusal for `path`, a file an image target's data miss: the script for a file
     under a context tree whose path below the tree CONTEXT_EXCLUDED does not match, and the data

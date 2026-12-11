@@ -3125,6 +3125,32 @@ warned-rules|with bazel/go/defs.bzl whose parse warns of an invalid escape seque
 empty-trees|with CONTEXT_TREES=(), which names no directory|CONTEXT_TREES=()\n|real
 ROWS
 
+# Two builds whose .dockerignore patterns give one warning each, [[a] and [[b], from the same line
+# of workflow_paths.py: Python prints it once. The check's first read of the lists must not reset
+# that record between the builds, so the run prints it once as main does, beside both refusals.
+root=$(fixture context-lists-warning-across-builds)
+ci_router "$root"
+copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
+set_source "$root" bazel/go/defs.bzl absent
+printf '**/dist\n[[a]\n' > "$root/.dockerignore"
+cp "$root/docker/Dockerfile" "$root/docker/Secondfile"
+printf '**/dist\n[[b]\n' > "$root/docker/Secondfile.dockerignore"
+declare_also "$root" docker/Secondfile docker/Secondfile.dockerignore
+cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Secondfile
+YAML
+run_check "$root"
+check "two builds whose ignore patterns warn alike, with no bazel/go/defs.bzl, fail" "$(is "$status" 1)"
+check "  refusing the first build's file" \
+  "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main.go is' "$data_only_remedy")")"
+check "  and the second's" \
+  "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main.go is' "$data_only_remedy" | sed 's|(docker/Dockerfile|(docker/Secondfile|')")"
+check "  printing their shared warning once" \
+  "$(is "$(grep -c 'FutureWarning: Possible nested set at position 1' <<<"$out")" 1)"
+
 root=$(fixture bazel-undeclared-context-tree-nothing-excluded)
 ci_router "$root"
 copied_file "$root" packages/daemon packages/daemon/newpkg/main_test.go
