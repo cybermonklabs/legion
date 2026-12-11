@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The daemon reports live claims, plugin contract range, turns, wakes, and step handoff times.
+time: 2026-12-11T17:45:21Z
+custom:
+    Issue: INFRA-8377

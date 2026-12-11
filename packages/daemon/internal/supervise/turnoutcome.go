@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -176,9 +177,19 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 				"generation", r.Generation, "sequence", r.Sequence, "unprompted", r.Unprompted)
 		}
 	case r.Unprompted:
-		return m.unpromptedTurnEnded(ctx, r)
+		if err := m.unpromptedTurnEnded(ctx, r); err != nil {
+			return err
+		}
+		m.metrics().TurnRefused(metrics.Role(m.claim.Role))
+		return nil
 	}
-	return m.persist(ctx)
+	if err := m.persist(ctx); err != nil {
+		return err
+	}
+	if kept && r.Refused && r.Generation == m.claim.Generation {
+		m.metrics().TurnRefused(metrics.Role(m.claim.Role))
+	}
+	return nil
 }
 
 // newestTurnOutcome is whether o is the newest report the claim's window holds, in the order the

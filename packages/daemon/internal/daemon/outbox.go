@@ -4229,6 +4229,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
+		if r.supervisor.stepClock != nil {
+			r.supervisor.stepClock.started(issue.Key, payload.Role, r.now())
+		}
 		// A start whose wake carried an Envoy message marks its claim before it asks for the
 		// launch, so that launch waits in the pacing's message queue (dispatch://INFRA-5682 R1).
 		// The listener's report that raised the wake marked the claim in its own transaction

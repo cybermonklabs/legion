@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -288,6 +289,9 @@ func (m *Machine) endTurnPastBound(ctx context.Context, ev TurnPastBound) error 
 	case reached:
 		// Written once the end stands, so a take-back writes no second line for one end.
 		m.reportNotReplaced(session, endings, oldSession)
+	}
+	if end != EndNotMade {
+		m.metrics().Turn(metrics.Role(m.claim.Role), metrics.TurnPastBound, now.Sub(start))
 	}
 	m.log.Info("supervise: the end of the controller turn open past its bound", "end", end)
 	return err

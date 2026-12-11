@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -426,7 +427,11 @@ func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, ca
 	})
 	m.relaunch.until = until
 	m.awaitRecord(after)
-	return m.persist(ctx)
+	if err := m.persist(ctx); err != nil {
+		return err
+	}
+	m.metrics().Wake(metrics.WakeHeld)
+	return nil
 }
 
 // waitsOutLaunchFailures is whether the claim's launch is held for its failed launches

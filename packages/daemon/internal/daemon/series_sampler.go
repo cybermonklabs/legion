@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -18,7 +19,7 @@ type seriesRead struct {
 	every       time.Duration
 	read        func(context.Context) error
 	next        time.Time
-	lastWarning time.Time
+	lastWarning map[string]time.Time
 }
 
 type seriesSampler struct {
@@ -44,15 +45,33 @@ func (s *seriesSampler) sample(ctx context.Context, read *seriesRead) {
 	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), seriesReadBound)
 	defer cancel()
 	if err := read.read(ctx); err != nil {
-		now := time.Now()
-		if read.lastWarning.IsZero() || now.Sub(read.lastWarning) >= seriesWarningInterval {
-			logger := s.log
-			if logger == nil {
-				logger = slog.Default()
-			}
-			logger.Warn("daemon series read failed", "kind", read.name, "error", err)
-			read.lastWarning = now
+		s.warnRead(read, err, time.Now())
+	}
+}
+
+func (s *seriesSampler) warnRead(read *seriesRead, err error, now time.Time) {
+	if group, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, member := range group.Unwrap() {
+			s.warnRead(read, member, now)
 		}
+		return
+	}
+	kind := "other"
+	var classified interface{ SeriesFailureKind() string }
+	if errors.As(err, &classified) {
+		kind = classified.SeriesFailureKind()
+	}
+	if read.lastWarning == nil {
+		read.lastWarning = make(map[string]time.Time)
+	}
+	last := read.lastWarning[kind]
+	if last.IsZero() || now.Sub(last) >= seriesWarningInterval {
+		logger := s.log
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Warn("daemon series read failed", "kind", read.name, "failure_kind", kind, "error", err)
+		read.lastWarning[kind] = now
 	}
 }
 

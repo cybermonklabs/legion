@@ -119,7 +119,7 @@ func TestANumberBelowOneIsNoContract(t *testing.T) {
 			claimInPod("legion-legion-legion-208-implementer", statePodUID, 0),
 		}
 		for _, c := range none {
-			if recordsContract(c) {
+			if c.RecordsContract() {
 				t.Errorf("a claim recording 0 records a contract: %+v", c)
 			}
 		}
@@ -130,7 +130,7 @@ func TestANumberBelowOneIsNoContract(t *testing.T) {
 			t.Errorf("the caller of a pod whose claims record 0 is placed at %+v, want this daemon's own body %+v", placed, ownBody())
 		}
 		one := claimInPod("legion-legion-legion-208-planner", statePodUID, 1)
-		if !recordsContract(one) {
+		if !one.RecordsContract() {
 			t.Errorf("a claim recording 1 records no contract: %+v", one)
 		}
 		if lowest, highest, recorded := podContracts([]supervise.Claim{one}, statePodUID); lowest != 1 || highest != 1 || recorded != one.Token {

@@ -494,11 +494,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		log = slog.Default()
 	}
 	reg := newDaemonMetrics(cfg)
-	ctx = metrics.With(ctx, reg)
+	clock := newStepClock(reg)
+	ctx = withStepClock(metrics.With(ctx, reg), clock)
 	samplerCtx, stopSampler := context.WithCancel(ctx)
 	defer stopSampler()
 	sampler := &seriesSampler{log: log}
 	sampler.addLockWaits(reg)
+	sampler.add("step clock", 0, func(context.Context) error {
+		clock.sweep(time.Now())
+		return nil
+	})
 	go sampler.run(samplerCtx)
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the

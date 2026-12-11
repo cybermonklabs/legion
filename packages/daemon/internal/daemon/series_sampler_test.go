@@ -43,6 +43,29 @@ func TestSamplerKeepsTheLastValueWhenAReadFails(t *testing.T) {
 	}
 }
 
+type typedSeriesError string
+
+func (e typedSeriesError) Error() string             { return string(e) }
+func (e typedSeriesError) SeriesFailureKind() string { return string(e) }
+
+func TestSamplerRateLimitsByReadAndFailureKind(t *testing.T) {
+	var logs bytes.Buffer
+	s := &seriesSampler{log: slog.New(slog.NewTextHandler(&logs, nil))}
+	s.add("first", 0, func(context.Context) error {
+		return errors.Join(typedSeriesError("info"), typedSeriesError("oldest"), typedSeriesError("info"))
+	})
+	s.add("second", 0, func(context.Context) error { return typedSeriesError("info") })
+	now := time.Now()
+	s.tick(context.Background(), now)
+	if count := strings.Count(logs.String(), "level=WARN"); count != 3 {
+		t.Fatalf("first tick logged %d warnings, want three: %s", count, logs.String())
+	}
+	s.tick(context.Background(), now.Add(time.Second))
+	if count := strings.Count(logs.String(), "level=WARN"); count != 3 {
+		t.Fatalf("repeated failures logged %d warnings, want three: %s", count, logs.String())
+	}
+}
+
 func TestLockWaitSamplerRunsOnEveryTick(t *testing.T) {
 	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
 	s := &seriesSampler{}
