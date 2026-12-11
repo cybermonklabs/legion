@@ -4,6 +4,7 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -277,8 +278,60 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	if _, err := js.AddConsumer(Stream, config, natsgo.Context(ctx)); err != nil {
 		t.Fatalf("control: create %s: %v", name, err)
 	}
+	// Explicit INFO gives requests the shared parent and preserves this plain-pull bind's
+	// active validation and subscription state. Tolerated lookup errors retry until the parent
+	// ends instead of allowing the SDK's unvalidated fallback.
+	bindControl := func() (*natsgo.Subscription, error) {
+		var info *natsgo.ConsumerInfo
+		lookupErr := testwait.Until(t, "the same-name control's INFO for "+name, func() (error, bool) {
+			if err := ctx.Err(); err != nil {
+				return err, true
+			}
+			attempt, cancel := clock.WithShownTimeout(clock.Real(), ctx, 5*time.Second)
+			var err error
+			info, err = js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
+			attemptErr := attempt.Err()
+			cancel()
+			if err := ctx.Err(); err != nil {
+				return err, true
+			}
+			if err == nil {
+				err = attemptErr
+			}
+			retry := err == natsgo.ErrJetStreamNotEnabled || errors.Is(err, natsgo.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)
+			return err, !retry
+		})
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if info.Config.FilterSubject != "" && info.Config.FilterSubject != subject {
+			return nil, natsgo.ErrSubjectMismatch
+		}
+		if info.Config.DeliverSubject != "" {
+			return nil, natsgo.ErrPullSubscribeToPushConsumer
+		}
+		if info.Config.Durable != name {
+			return nil, fmt.Errorf("nats: configuration requests durable to be %v, but consumer's value is %v", name, info.Config.Durable)
+		}
+		opts := []natsgo.SubOpt{
+			natsgo.Bind(Stream, name),
+			natsgo.SkipConsumerLookup(),
+			natsgo.MaxAckPending(info.Config.MaxAckPending),
+			natsgo.IdleHeartbeat(info.Config.Heartbeat),
+		}
+		if info.Config.FlowControl {
+			opts = append(opts, natsgo.EnableFlowControl())
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return js.PullSubscribe(subject, name, opts...)
+	}
 	fetchAck := func(n int) {
-		sub, err := js.PullSubscribe(subject, name, natsgo.Bind(Stream, name))
+		sub, err := bindControl()
 		if err != nil {
 			t.Fatalf("control: bind %s: %v", name, err)
 		}
@@ -311,7 +364,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	if js, err = r.conn.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatal(err)
 	}
-	sub, err := js.PullSubscribe(subject, name, natsgo.Bind(Stream, name))
+	sub, err := bindControl()
 	if err != nil {
 		t.Fatalf("control: bind %s after the restart: %v", name, err)
 	}
