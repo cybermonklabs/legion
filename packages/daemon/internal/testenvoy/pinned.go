@@ -18,9 +18,9 @@ import (
 // lists beside it: PinnedRevision. PinnedRelease is the release tag at that commit, which
 // `gh api repos/cybermonklabs/legion/git/ref/tags/<release>` answers with PinnedRevision.
 const (
-	PinnedImage    = "ghcr.io/cybermonklabs/legion/envoy@sha256:632610d18e485816dc312e402a07354fa0d372adfa4231fac864184c44112f81"
-	PinnedRevision = "e9be8ea275d1d61de1133c044cb5fdb6effc3e22"
-	PinnedRelease  = "legion-envoy-v36.2.0"
+	PinnedImage    = "ghcr.io/cybermonklabs/legion/envoy@sha256:5c07f757184cb566e2f68617014a2b5a8085a683d953be4e32075a9d6ee52261"
+	PinnedRevision = "abc7d87cc9895afeb52951022a883f3075caaa26"
+	PinnedRelease  = "legion-envoy-v36.3.0"
 )
 
 // The envoy-infra release whose NATS grants production renders, which the rig's nats-server gives
