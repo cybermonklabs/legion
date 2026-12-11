@@ -258,8 +258,8 @@ func TestTheTranscriptsRowsDecideBetweenAnExactLineAndAnOlderClientsLine(t *test
 // an older client's line queued first leaves the exact line legacy_unknown and is written once,
 // and one that comes after the exact line is superseded once the read ends, never written. A row
 // of the exact UUID answers the exact line taken and supersedes the older client's line queued
-// before it. A first read that fails refuses both lines and counts neither written, and their
-// redeliveries are decided as before.
+// before it. A first read that fails decides neither line and counts neither written: both wait,
+// and the read rereadDelay later on the bridge's clock decides them as the first row does.
 func TestBeforeTheFirstReadNoOrderWritesAnExactLineBesideAnOlderClientsLine(t *testing.T) {
 	t.Run("the older client's line first", func(t *testing.T) {
 		r := newRig(t, "-p", "--resume", sessionID)
@@ -315,7 +315,8 @@ func TestBeforeTheFirstReadNoOrderWritesAnExactLineBesideAnOlderClientsLine(t *t
 		r.messageWrites(0, 0)
 	})
 	t.Run("the first read fails", func(t *testing.T) {
-		r := newRig(t, "-p", "--resume", sessionID)
+		clock := &stopClock{}
+		r := newRigOn(t, clock, "-p", "--resume", sessionID)
 		held := r.holdTranscriptIn("held")
 		old := r.dialInbox()
 		old.attemptLine("old", dispatchUUID, "", "say the message")
@@ -325,29 +326,13 @@ func TestBeforeTheFirstReadNoOrderWritesAnExactLineBesideAnOlderClientsLine(t *t
 		exact.attemptLine("exact", exactUUID, dispatchUUID, "say the message")
 		r.logged("Envoy delivery exact waits")
 		finishTranscript(t, reading, "{not a native row\n")
-		for _, client := range []struct {
-			id     string
-			client *inboxClient
-		}{{"old", old}, {"exact", exact}} {
-			var got stopWireAnswer
-			client.client.readLine(&got)
-			if got.ID != client.id || got.OK || got.Code != "" || !strings.HasPrefix(got.Error, "cannot reconcile this delivery with the native transcript") {
-				t.Fatalf("the line a failed first read could not reconcile was answered %+v, want %s refused", got, client.id)
-			}
-		}
+		r.logged("the read of the native transcript failed")
+		old.noAnswer()
+		exact.noAnswer()
 		r.quiet()
 		r.messageWrites(0, 0)
-		// Each client delivers its line again, the older one first, and the next read succeeds.
-		old.attemptLine("old", dispatchUUID, "", "say the message")
-		reading = r.transcriptRead(held)
-		r.waitFor("the older client's line to wait again", func() bool {
-			return strings.Count(r.log.String(), "Envoy delivery old waits") >= 2
-		})
-		exact.attemptLine("exact", exactUUID, dispatchUUID, "say the message")
-		r.waitFor("the exact line to wait again", func() bool {
-			return strings.Count(r.log.String(), "Envoy delivery exact waits") >= 2
-		})
-		finishTranscript(t, reading, "")
+		clock.raise(rereadDelay)
+		finishTranscript(t, r.transcriptRead(held), "")
 		exact.refusedAs("exact", "legacy_unknown")
 		r.expect("agent_start", nil)
 		old.deliveryAnswer("old", "", "")

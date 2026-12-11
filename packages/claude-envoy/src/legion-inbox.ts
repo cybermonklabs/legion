@@ -39,9 +39,12 @@ export type InboxRows = "attempt" | "message"
  *  whether the reads failed or one never ended. It gives each later Send of that row id the same
  *  answer, and refuses a card of that row id plainly, without writing either, until a read that
  *  started after that step's end succeeds: it wrote the original line, and no such read confirmed
- *  it. A line naming no Dispatch message, such as an agent's message or a card, gets a plain
- *  refusal at that bound instead. The bridge keeps it, writing it once where the first read that
- *  started after its step's end and succeeds finds no row of it. */
+ *  it. It also answers `transcript_unread` for a Send queued before its first read of the
+ *  transcript that succeeds, once no read has succeeded within 30 s of the Send's arrival: it
+ *  never wrote that Send, and never writes it or a later Send of that row id. A line naming no
+ *  Dispatch message, such as an agent's message or a card, gets a plain refusal at that bound
+ *  instead. The bridge keeps it, writing it once where the first read that succeeds finds no row
+ *  of it: one that started after its step's end, or, for a queued line, the read under way too. */
 export class InboxLegacyConflictError extends Error {
   override readonly name = "InboxLegacyConflictError"
 

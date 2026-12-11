@@ -200,19 +200,21 @@ func (b *bridge) takeWritten(p *turnStop) {
 // awaitsTranscript is whether settling p, whose result has come, must wait for a read of the
 // native transcript. It must where its result ended a delivery with a native UUID unechoed
 // (readFrom): the delivery is taken where the loaded snapshot records it once a read that started
-// after that result ends. It must also wait for the first read, the one under way while no
-// snapshot is loaded, where a delivery that read has yet to reconcile decides it: a captured
-// person's delivery, which the stop withdraws only where the transcript does not record it, or,
-// for a step of the bridge's that ended by itself, a queue of such deliveries alone, which is a
-// next step only where one of them is unwritten. Until that read ends, every queued delivery
-// with a native UUID is one it has yet to reconcile. Once a snapshot is loaded, each queued
-// delivery has been checked against it (answeredNatively), as deliver took it or as the read
-// that loaded it ended, so the stop waits for no later read.
+// after that result ends. It must also wait for the first read that succeeds, while no snapshot is
+// loaded, where a delivery that read has yet to reconcile decides it: a captured person's
+// delivery, which the stop withdraws only where the transcript does not record it, or, for a step
+// of the bridge's that ended by itself, a queue of such deliveries alone, which is a next step
+// only where one of them is unwritten. Until a read succeeds, every queued delivery with a native
+// UUID is one it has yet to reconcile, between a read that failed and the next too (rereadDelay):
+// an earlier process may have written it, so a read that fails decides none of them, and the stop
+// keeps waiting past it (reconciled). Once a snapshot is loaded, each queued delivery has been
+// checked against it (answeredNatively), as deliver took it or as the read that loaded it ended,
+// so the stop waits for no later read.
 func (b *bridge) awaitsTranscript(p *turnStop) bool {
 	if p.readFrom != 0 {
 		return true
 	}
-	if b.reading == nil || b.native != nil {
+	if b.native != nil {
 		return false
 	}
 	if slices.ContainsFunc(b.captured(p), func(d delivery) bool { return d.uuid != "" && d.message != "" }) {

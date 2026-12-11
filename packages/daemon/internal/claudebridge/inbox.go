@@ -76,7 +76,10 @@ const (
 	// native transcript decided it within unreadBound of that step's end, whether reads failed or
 	// the read under way never ended (expireUnechoed), and each later person's Send of its UUID
 	// until a read that started after that step's end succeeds: whether Claude Code wrote it is
-	// unknown. It is not written again, and the answer proves no write.
+	// unknown. It is not written again, and the answer proves no write. It also answers a person's
+	// Send that waited unreadBound from its arrival for a read to load the snapshot, which the
+	// bridge never wrote, and each later person's Send of its UUID (expireQueue): its reason says
+	// the bridge never wrote it, and the bridge never writes it afterwards.
 	codeTranscriptUnread = "transcript_unread"
 )
 

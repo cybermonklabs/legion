@@ -86,13 +86,14 @@ type event struct {
 // Code. readBound receives once the delivery has waited unreadBound for a read of the native
 // transcript, counted from when it began to: its step's end, where a step left it unechoed
 // (boundReads), and the deliveries one step ended share it; or, before the first snapshot loads,
-// its arrival (deliver), which a queued delivery keeps after that read has loaded the snapshot
+// its arrival (deliver), which a queued delivery keeps after a read has loaded the snapshot
 // until it is sent, though from then on no bound reads it (queueBound, sendQueued). It is nil for
 // a delivery that no step has left unechoed and that came after the first snapshot, and for one
 // kept to be written (expireUnechoed, expireQueue). rewrite marks a delivery refused at that bound
 // whose answer was owed and that names no Dispatch message, which waits in unechoed, owed no
-// answer, for a read that started after its step's end and succeeds to write it once where Claude
-// Code did not (expireUnechoed, answerUnechoed).
+// answer, for a read that succeeds to write it once where Claude Code did not: one that started
+// after its step's end, or, for one that waited for the first snapshot, the read under way too
+// (expireUnechoed, expireQueue, answerUnechoed).
 type delivery struct {
 	id        string
 	uuid      string
@@ -136,8 +137,9 @@ type bridge struct {
 	// whether Claude Code wrote it, and each redelivery of one of their UUIDs, behind it
 	// (answeredNatively); one that no read has decided within unreadBound of its step's end is
 	// refused instead, and one that names no Dispatch message waits on, owed no answer, to be
-	// written once (expireUnechoed). The first covered of them are the ones the read under way
-	// answers (answerUnechoed).
+	// written once (expireUnechoed). So does each delivery that names no Dispatch message and
+	// waited past its bound for a read to load the snapshot, which no step ended (expireQueue). The
+	// first covered of them are the ones the read under way answers (answerUnechoed).
 	unechoed []delivery
 	covered  int
 	// arrivals is how many deliveries the loop has queued, the next one's seq.
@@ -162,7 +164,12 @@ type bridge struct {
 	// read under way where that covered it and otherwise the next (expireUnechoed): a later
 	// delivery of one is refused the same way, never written (answeredNatively), until a read of
 	// that number or later succeeds (reconciled). A read that started before the step's end may
-	// have passed the row Claude Code wrote, so its success frees nothing.
+	// have passed the row Claude Code wrote, so its success frees nothing. One refused at its bound
+	// while it waited for a read to load the snapshot has the number of the read under way, or of
+	// the next where none is, and a later delivery of it is refused at the end of a read that fails,
+	// or at its own bound, too (reconciled, expireQueue); a person's Send refused so has
+	// math.MaxUint64, which no read reaches: the bridge never wrote it, and never writes it
+	// afterwards.
 	retryRead   <-chan time.Time
 	readFailure error
 	unread      map[string]uint64
@@ -621,17 +628,21 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // of a UUID already waiting, is answered and never queued, and one of a UUID whose step ended
 // without its echo joins the read that answers that one (answeredNatively). So is one of a UUID
 // refused because no read of the transcript decided it, which is refused the same way until a
-// read that started after the refused delivery's step ended succeeds (refuseUnread). An exact
-// line, one that names a legacy UUID, is checked against the lines of that UUID there too, and
-// where it claims the UUID, an unsent queued line of it is superseded (supersedeQueued). The
-// transcript is read apart from the loop at the first such delivery, again at the next one after
-// a read that failed, and after each step that ended without the echo of one (readNative). Until
-// the first read succeeds, each delivery with a UUID waits unread in its place in the queue, and
-// each delivery behind one waits behind it (sendable); reconciled answers them in order once it
-// ends. Each such delivery waits for that read no longer than unreadBound from its arrival on the
-// bridge's clock, a read that never ends included: at its bound it is refused unwritten, as a
-// failed first read refuses it, and a delivery with no UUID behind it goes on, while one with a
-// UUID waits on for the same read, within its own bound (expireQueue).
+// read that covers the refused delivery succeeds, and for good where it was a person's Send the
+// bridge never wrote (refuseUnread). An exact line, one that names a legacy UUID, is checked
+// against the lines of that UUID there too, and where it claims the UUID, an unsent queued line of
+// it is superseded (supersedeQueued). The
+// transcript is read apart from the loop at the first such delivery, again rereadDelay after a
+// read that failed while one waits, or at the next such delivery where that comes first, and
+// after each step that ended without the echo of one (readNative). Until a read succeeds, each
+// delivery with a UUID waits unread in its place in the queue, and each delivery behind one waits
+// behind it (sendable): a read that fails decides none of them, and reconciled answers them in
+// order once one succeeds. Each such delivery waits for it no longer than unreadBound from its
+// arrival on the bridge's clock, whether reads fail or one never ends (expireQueue): at its bound
+// a person's Send is refused codeTranscriptUnread, unwritten and never written afterwards, any
+// other delivery is refused and kept to be written once where a read that succeeds finds no row
+// of it, and a delivery with no UUID behind it goes on, while one with a UUID waits on, within its
+// own bound.
 // A line that names no legacy UUID waits so too where a queued exact line names its UUID as its
 // legacy UUID, and the loaded snapshot decides it as it decides a line that comes later: a row of
 // its own answers it taken, a line of its own queued ahead of the exact line has it refused as
