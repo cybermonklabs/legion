@@ -709,8 +709,8 @@ read -r -d '' clock_probe <<'SH' || true
 advance() {
   local step what
   case $BASH_COMMAND in
-    '_runner_shutdown_check_runs=$(gh_wait_reset retry_fetch'*) step=$CHECK_RUNS_ADVANCE what='the check-runs read' ;;
-    'annotations=$(gh_wait_reset retry_fetch'*) step=$ANNOTATIONS_ADVANCE what='an annotations read' ;;
+    'check_runs=$(_runner_shutdown_read'*) step=$CHECK_RUNS_ADVANCE what='the check-runs read' ;;
+    'annotations=$(_runner_shutdown_read'*) step=$ANNOTATIONS_ADVANCE what='an annotations read' ;;
     *) return 0 ;;
   esac
   SECONDS=$((SECONDS + step))
@@ -820,7 +820,7 @@ run_real_classes() {
   : > "$work/step-summary"
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-    HEAD_SHA=abc123 RUNNER_SHUTDOWN_READ_SECONDS= NEEDS=$needs_json EVENT=pull_request \
+    HEAD_SHA=abc123 RUNNER_SHUTDOWN_READ_SECONDS='' NEEDS=$needs_json EVENT=pull_request \
     SELECTED_BY="$(jq -c .selected_by <<<"$classes")" \
     PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
     MERGE_GROUP_ONLY="$(jq -c .merge_group_only <<<"$classes")" \

@@ -293,9 +293,10 @@ read_lists full commits history comments reviews threads
 # a review was submitted at 05:58:14Z, and a run of the same head passed at 05:59:34Z. So a list
 # whose items add up to other than its total is read again, whole, from its first page, since its
 # items are what the check scans, and is refused only when its third read still disagrees. The
-# waits are gh-read.sh's ladder: the second read GH_RETRY_SECONDS seconds (10 by default; the
-# tests set 0) after the first, the third twice as many after the second. That bound keeps a list
-# GitHub never answers whole refused by name, each such list waiting at most 30 s more.
+# waits between those reads are read_again's own, beside the ladder of each read's graphql call:
+# the second read starts GH_RETRY_SECONDS seconds (10 by default; the tests set 0) after the
+# first, the third twice as many after the second. That bound keeps a list GitHub never answers
+# whole refused by name, each such list waiting at most 30 s more.
 # read_again <read> <counts>: for a list whose read <read> (1, 2 or 3) found its <counts>
 # (`<total> <name> but listed <listed>`) disagree: after the third, refuses it, naming both counts;
 # before, says it is read again and waits for the next read.

@@ -117,6 +117,17 @@
 # shellcheck source=.github/scripts/gh-read.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
 
+# _runner_shutdown_read <what> <route> <jq>: one read of a REST route through retry_fetch, run
+# through gh_wait_reset, <what> naming it in the ladder's lines. The exact route is the private
+# refusal payload: the one _RUNNER_SHUTDOWN_REFUSED_ROUTE names is answered 77 at once, with no
+# request. It returns 0 with the read's output, 77 where the ladder ended on an answer no retry
+# changes, and 1 for any other failure. 30 s per attempt, the bound this repository's CI gives
+# one JSON read of a REST route (ci-ok-report.sh's job list says how that call measured).
+_runner_shutdown_read() {
+  [ "$2" != "${_RUNNER_SHUTDOWN_REFUSED_ROUTE:-}" ] || return 77
+  gh_wait_reset retry_fetch "$1" 30 -- gh api --paginate "$2" --jq "$3" || return $(( $? == 77 ? 77 : 1 ))
+}
+
 # _runner_shutdown_other_exit_code <annotations>: returns 0 when these failure annotations of one
 # check run name an exit code that is not 143. That is usually the job's own `Process completed
 # with exit code 1.`, which sits beside the runner's two lines whenever a step failed first and
@@ -170,7 +181,7 @@ _runner_shutdown_read_seconds=180
 
 runner_shutdown_kills() {
   local input job urls url annotations shutdown deadline budget read_jobs=0 stopped=false
-  local _runner_shutdown_check_runs route status
+  local check_runs route status
   local kills=()
   [ "$#" -gt 0 ] || return 0
   for input in GH_TOKEN HEAD_SHA GITHUB_REPOSITORY GITHUB_RUN_ID; do
@@ -179,31 +190,24 @@ runner_shutdown_kills() {
       return 1
     fi
   done
-  # Each read's route is the refusal payload: the one _RUNNER_SHUTDOWN_REFUSED_ROUTE names is
-  # answered 77 at once, with no request, and a read whose ladder ends with 77 prints its route.
+  # A read that ends 77 prints its route, the refusal payload _runner_shutdown_read names.
   route="repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?filter=all&per_page=100"
   status=0
-  if [ "$route" = "${_RUNNER_SHUTDOWN_REFUSED_ROUTE:-}" ]; then
-    status=77
-  else
-    # 30 s per attempt, the bound this repository's CI gives one JSON read of a REST route
-    # (ci-ok-report.sh's job list says how that call measured).
-    _runner_shutdown_check_runs=$(gh_wait_reset retry_fetch "the check runs on $HEAD_SHA" 30 -- gh api --paginate \
-      "$route" --jq '.check_runs[] | {name, url, details_url}') || status=$?
-  fi
+  check_runs=$(_runner_shutdown_read "the check runs on $HEAD_SHA" "$route" \
+    '.check_runs[] | {name, url, details_url}') || status=$?
   if [ "$status" -ne 0 ]; then
     echo "::warning::GitHub refused the check runs on $HEAD_SHA at every attempt, so no failure of this run can be read as a runner shutdown; every failure stands as a failure" >&2
     if [ "$status" -eq 77 ]; then printf '%s\n' "$route"; return 77; fi
     return 1
   fi
-  _runner_shutdown_check_runs=$(jq -s --arg run "/actions/runs/$GITHUB_RUN_ID/job/" \
-    'map(select((.details_url // "") | contains($run)))' <<<"$_runner_shutdown_check_runs")
+  check_runs=$(jq -s --arg run "/actions/runs/$GITHUB_RUN_ID/job/" \
+    'map(select((.details_url // "") | contains($run)))' <<<"$check_runs")
   budget=${RUNNER_SHUTDOWN_READ_SECONDS:-$_runner_shutdown_read_seconds}
   deadline=$((SECONDS + budget))
   for job in "$@"; do
     urls=$(jq -r --arg job "$job" \
       '.[] | select(.name == $job or (.name | startswith($job + " / "))) | .url' \
-      <<<"$_runner_shutdown_check_runs")
+      <<<"$check_runs")
     if [ -z "$urls" ]; then
       read_jobs=$((read_jobs + 1))
       continue
@@ -216,12 +220,8 @@ runner_shutdown_kills() {
       fi
       route="$url/annotations?per_page=100"
       status=0
-      if [ "$route" = "${_RUNNER_SHUTDOWN_REFUSED_ROUTE:-}" ]; then
-        status=77
-      else
-        annotations=$(gh_wait_reset retry_fetch "the annotations of $job" 30 -- gh api --paginate "$route" \
-          --jq '.[] | select(.annotation_level == "failure") | .message') || status=$?
-      fi
+      annotations=$(_runner_shutdown_read "the annotations of $job" "$route" \
+        '.[] | select(.annotation_level == "failure") | .message') || status=$?
       if [ "$status" -ne 0 ]; then
         echo "::warning::GitHub refused the annotations of $job at every attempt, so its failure cannot be read as a runner shutdown; it stands as a failure" >&2
         if [ "$status" -eq 77 ]; then printf '%s\n' "$route"; return 77; fi

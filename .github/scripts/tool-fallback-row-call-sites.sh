@@ -22,8 +22,7 @@
 set -euo pipefail
 
 # This script downloads nothing itself: `ci_tools_rows`, `ci_tools_digest` and `ci_tools_field`
-# read .github/ci-tools.yaml off this checkout, and the source lookups read this tree. The action
-# and rig scan stays outside the row loop, so those paths are walked once rather than per row.
+# read .github/ci-tools.yaml off this checkout, and the source lookups read this tree.
 # shellcheck source=.github/scripts/ci-tools.sh
 . .github/scripts/ci-tools.sh
 rows=$(ci_tools_rows)

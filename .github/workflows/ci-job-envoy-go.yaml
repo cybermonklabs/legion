@@ -309,7 +309,7 @@ jobs:
           sampler: "false"
       # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
-        timeout-minutes: 18 # 5 x (180 + 5) + 150 = 1075 s -> 18m; fits: other 496 s (run 47450933848) leaves 176m
+        timeout-minutes: 18 # 5 x (180 + 5) + 150 = 1075 s -> 18m; fits: other 496 s (run 47450933848) leaves 186m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -376,7 +376,7 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        timeout-minutes: 45 # ci-ok report 2635 s -> 45m; fits: other 503 s (run 47450933848) leaves 176m
+        timeout-minutes: 45 # ci-ok report 2635 s -> 45m; fits: other 503 s (run 47450933848) leaves 186m
         env:
           STEP_TIMEOUT_MINUTES: 45 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report

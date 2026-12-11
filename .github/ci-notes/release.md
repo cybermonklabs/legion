@@ -10,9 +10,12 @@ In the text moved here, "this workflow" refers to `.github/workflows/release.yam
 
 ## What the push paths name beside the packages
 
-Beside the packages' own manifests and directories, the push trigger's paths name four groups of
+Beside the packages' own manifests and directories, the push trigger's paths name five groups of
 files, each with the comment that stood above it in this workflow:
 
+- The tools module, the one module go.work uses outside the other paths here (packages/envoy/**
+  holds packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with
+  (tools/go.mod and tools/go.sum).
 - The two plugins' shared prepack, which stages each one's skills and writes its notices
   (scripts/pi-plugin-prepack.sh).
 - The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and

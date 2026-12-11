@@ -594,23 +594,30 @@ job_steps_test(
         "//:.github/workflows/dispatch-browser.yaml",
         "//.github/scripts:dispatch-browser-alone-record.sh",
         "//.github/scripts:dispatch-browser-alone-suite.sh",
+        "//.github/scripts:dispatch-browser-chromium.sh",
+        "//.github/scripts:dispatch-browser-connections.sh",
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
+        "//.github/scripts:dispatch-browser-go-modules.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
+        "//.github/scripts:dispatch-browser-place-binaries.sh",
         "//.github/scripts:dispatch-browser-place-dashboard.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
+        "//.github/scripts:dispatch-browser-retention-pair.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
         # The multiprocess job's step "Fetch main's history and the release tags, without their
         # files".
         "//.github/scripts:fetch-main-history.sh",
-        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
+        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile", and the
+        # multiprocess, embedder and visual jobs' steps "bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
-        # The multiprocess job's step "Find the retention pair the roll rows need".
+        # The multiprocess job's step "Find the retention pair the roll rows need", through
+        # .github/scripts/dispatch-browser-retention-pair.sh.
         "//packages/dispatch:e2e/tools/retention-pair.ts",
         "//packages/envoy:go.mod",
         # The multiprocess job's steps "Resolve the previous build's commit" and "Build the
@@ -633,8 +640,12 @@ job_steps_test(
         ":dispatch_browser_shard_suite",
         ":dispatch_browser_wait_for_store",
         "//:.github/workflows/dispatch-browser.yaml",
+        "//.github/scripts:dispatch-browser-chromium.sh",
+        "//.github/scripts:dispatch-browser-connections.sh",
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
+        "//.github/scripts:dispatch-browser-go-modules.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
+        "//.github/scripts:dispatch-browser-place-binaries.sh",
         "//.github/scripts:dispatch-browser-place-dashboard.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
@@ -642,7 +653,8 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
-        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
+        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile", and the
+        # embedder job's step "bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
         "//packages/envoy:go.mod",

@@ -710,7 +710,7 @@ echo "case: post-check-run.sh posts a neutral conclusion"
 jobs
 : > "$work/summary.md"
 set +e
-out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GH_RETRY_SECONDS=0 \
+out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r \
   HEAD_SHA=abc123 CHECK_NAME=quality-report CONCLUSION=neutral TITLE='A tool did not read some changed files' \
   SUMMARY_FILE="$work/summary.md" DETAILS_URL=https://github.com/o/r/actions/runs/41 \
   EXTERNAL_ID=quality-report:41 "$script_dir/post-check-run.sh" 2>&1)

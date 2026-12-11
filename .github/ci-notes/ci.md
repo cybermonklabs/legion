@@ -3455,7 +3455,7 @@ and once on each CPU, and its `continue-on-error: true` keeps a start that runs 
 from failing the job or its tests, since no test result may depend on the record. Each job keeps
 `main`'s ceiling (`.github/ci-budgets.md#the-budgets-note`), which counts those 3 minutes: 45 for
 `envoy-go-legs` and `envoy-go-skips`, 27 for `envoy-go-race-impossible`, 60 for
-`envoy-go-natslive`, 185 for `envoy-go-alone`, and 33 for `envoy-go-checks` (which runs no
+`envoy-go-natslive`, 195 for `envoy-go-alone`, and 33 for `envoy-go-checks` (which runs no
 `go test`, its report printing the usage line alone with `rows: "false"`). Each retried step in
 those jobs carries its own `timeout-minutes` fitted inside its job's limit less other measured
 work.

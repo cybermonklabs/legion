@@ -105,7 +105,8 @@ after_dispatch=()
 # proofs .github/e2e-scripts.json marks head_worker_image dispatches one build at most: of one
 # wave of their builds, a job can wait on at most 3 that get cancelled.
 MOVES_MAX=3
-# Seven reads WAIT_SECONDS apart span 180 s at the default 30 s interval.
+# Seven reads WAIT_SECONDS apart span 180 s at the default 30 s interval: over twice the 79 s
+# GitHub's list has lagged a run.
 MOVE_READS=7
 # The runs this script waited on, in turn: the reused or dispatched one, then each it moved to.
 followed=()

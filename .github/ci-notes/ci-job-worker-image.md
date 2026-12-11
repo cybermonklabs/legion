@@ -517,11 +517,5 @@ The holder's build need not hold the group: a `build` job queued for a runner ho
 From the next round the script reads the holder's jobs instead of the list, and the success of the holder's `build` job ends the wait with success, whatever the holder's own status, naming the holder and the job.
 That job's end without success, or jobs that list no `build` job, send the script back to the list.
 While the run's jobs list no `build` job, none waits in the group yet, and the script reads the run alone, to tell whether it ended.
-So each round reads the run's jobs and at most one more, the run, the list or the holder's jobs, except a round that reads the `build` job completed cancelled: that round reads the list again up to `MOVE_READS` times, `WAIT_SECONDS` apart, then the run it moves to once, if it moves to one.
-
-After a cancelled `build` job, the script leaves out every run it already waited on and reads the list up to seven times, 30 s apart by default.
-Those six pauses span 180 s.
-A listed success ends the wait immediately.
-Otherwise it takes the oldest run queued or in progress, verifies that run's `head_sha`, and waits on its build job instead without another dispatch.
-It moves at most three times: the fourth cancelled build ends the script without another list read.
+So each round reads the run's jobs and at most one more, the run, the list or the holder's jobs, except a round that reads the `build` job completed cancelled: after each of the first `MOVES_MAX` cancelled `build` jobs, that round reads the list again up to `MOVE_READS` times, `WAIT_SECONDS` apart, then the run it moves to once, if it moves to one, and after one more it reads the list no more.
 

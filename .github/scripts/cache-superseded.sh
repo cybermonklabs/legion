@@ -112,82 +112,17 @@ supersede() {
     <<<"$entries" | delete "$label" "which the new entry supersedes"
 }
 
-case "$mode" in
-  commit)
-    # The readers' key: the saved one without the commit the fill put at its end.
-    base=${KEEP%"-${SHA:?SHA must name the commit the fill saved under}"}
-    if [ "$base-$SHA" != "$KEEP" ]; then
-      echo "::error::the $family key this leg saved does not end in this run's commit, so nothing is deleted" >&2
-      exit 1
-    fi
-    # Newest first, by GitHub's own creation order, so the new entry is among the entries read
-    # however many older ones a failed run left behind.
-    list=(--ref "$REF" --sort created_at --order desc --limit 100)
-    name=$family
-    select=$SUPERSEDED
-    why="which the new entry supersedes"
-    ;;
-  commit-batch)
-    : "${SHA:?SHA must name the commit the fill saved under}"
-    mapfile -t bases
-    [ "${#bases[@]}" -gt 0 ] || exit 0
-    entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$family" --sort created_at --order desc --limit 1000 --json id,key,ref)
-    for base in "${bases[@]}"; do
-      [ -n "$base" ] || continue
-      supersede "$entries" "$base" "$base" "$base-$SHA"
-    done
-    exit 0
-    ;;
-  hash)
-    base=$family-
-    list=(--ref "$REF" --limit 100)
-    name=$family
-    select='def stripped: gsub("-[0-9a-f]{64}"; "");
-      .[] | select(.ref == $ref and (.key | startswith($base)) and .key != $keep
-                   and (.key | stripped) == ($keep | stripped)) | .id'
-    why="which the new entry supersedes"
-    ;;
-  version)
-    # The family, the OS, the architecture, the variant where there is one and the version, as
-    # .github/actions/setup-bun's bun-cache step writes them.
-    if ! [[ $KEEP == "$family"-* && ${KEEP#"$family"-} =~ ^[A-Za-z]+-[A-Za-z0-9]+(-[a-z]+)?-[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-      echo "::error::the kept key does not have the shape <family>-<OS>-<architecture>[-<variant>]-<version>, so nothing is deleted" >&2
-      exit 1
-    fi
-    # The family, OS, architecture and variant: the key without its version.
-    base=${KEEP%-*}-
-    list=(--ref "$REF" --limit 100)
-    name=$family
-    select='.[] | select(.ref == $ref and .key != $keep and (.key | startswith($base))
-                         and (.key | ltrimstr($base) | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .id'
-    why="which the kept version supersedes"
-    ;;
-  build)
-    : "${SHA:?"SHA must name this run's commit (github.sha)"}"
-    # KEEP's shape, which an entry's key needs for its last 40 hex to be the commit it built.
-    shape='^dispatch-(previous|first-rollout)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
-    shape+='[0-9a-f]{64}-[0-9a-f]{40}$'
-    if ! [[ $KEEP =~ $shape ]]; then
-      echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted" >&2
-      exit 1
-    fi
-    # The build, OS and architecture: the key without its script hash and commit.
-    base=${KEEP%-*}
-    base=${base%-*}-
-    # Every ref's entries, newest first by GitHub's creation order; gh pages past 100 up to the
-    # limit, far above what one build holds.
-    list=(--sort created_at --order desc --limit 1000)
-    name=$base
-    why="which this repository keeps no more"
-    ;;
-esac
+# The finders, of which the mode's arm below names one in finder: each sets found to the ids of
+# the list in entries to delete, one per line in the list's order.
+# find_selected: the ids the arm's jq program, select, picks.
+find_selected() {
+  found=$(jq -r --arg keep "$KEEP" --arg ref "$REF" --arg base "$base" "$select" <<<"$entries")
+}
 
-entries=$(gh_wait_reset retry_fetch "the $name entries" 30 -- \
-  gh cache list --key "$base" "${list[@]}" --json id,key,ref)
-kept "$entries" "$name" >&2 || exit 0
-if [ "$mode" = build ]; then
+# find_builds: build mode's ids, the rule the header gives that mode.
+find_builds() {
+  local own=false head keep_commit
   # Stale fills can save after a newer release; only the current main identity may prune main.
-  own=false
   if ! head=$(gh_wait_reset retry_fetch "main's head" 30 -- \
     gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha); then
     echo "::warning::main's head could not be read, so no entry is deleted" >&2
@@ -235,9 +170,86 @@ if [ "$mode" = build ]; then
           ;;
       esac
     done)
-else
-  found=$(jq -r --arg keep "$KEEP" --arg ref "$REF" --arg base "$base" "$select" <<<"$entries")
-fi
+}
+
+case "$mode" in
+  commit)
+    # The readers' key: the saved one without the commit the fill put at its end.
+    base=${KEEP%"-${SHA:?SHA must name the commit the fill saved under}"}
+    if [ "$base-$SHA" != "$KEEP" ]; then
+      echo "::error::the $family key this leg saved does not end in this run's commit, so nothing is deleted" >&2
+      exit 1
+    fi
+    # Newest first, by GitHub's own creation order, so the new entry is among the entries read
+    # however many older ones a failed run left behind.
+    list=(--ref "$REF" --sort created_at --order desc --limit 100)
+    name=$family
+    select=$SUPERSEDED
+    finder=find_selected
+    why="which the new entry supersedes"
+    ;;
+  commit-batch)
+    : "${SHA:?SHA must name the commit the fill saved under}"
+    mapfile -t bases
+    [ "${#bases[@]}" -gt 0 ] || exit 0
+    entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$family" --sort created_at --order desc --limit 1000 --json id,key,ref)
+    for base in "${bases[@]}"; do
+      [ -n "$base" ] || continue
+      supersede "$entries" "$base" "$base" "$base-$SHA"
+    done
+    exit 0
+    ;;
+  hash)
+    base=$family-
+    list=(--ref "$REF" --limit 100)
+    name=$family
+    select='def stripped: gsub("-[0-9a-f]{64}"; "");
+      .[] | select(.ref == $ref and (.key | startswith($base)) and .key != $keep
+                   and (.key | stripped) == ($keep | stripped)) | .id'
+    finder=find_selected
+    why="which the new entry supersedes"
+    ;;
+  version)
+    # The family, the OS, the architecture, the variant where there is one and the version, as
+    # .github/actions/setup-bun's bun-cache step writes them.
+    if ! [[ $KEEP == "$family"-* && ${KEEP#"$family"-} =~ ^[A-Za-z]+-[A-Za-z0-9]+(-[a-z]+)?-[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      echo "::error::the kept key does not have the shape <family>-<OS>-<architecture>[-<variant>]-<version>, so nothing is deleted" >&2
+      exit 1
+    fi
+    # The family, OS, architecture and variant: the key without its version.
+    base=${KEEP%-*}-
+    list=(--ref "$REF" --limit 100)
+    name=$family
+    select='.[] | select(.ref == $ref and .key != $keep and (.key | startswith($base))
+                         and (.key | ltrimstr($base) | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .id'
+    finder=find_selected
+    why="which the kept version supersedes"
+    ;;
+  build)
+    : "${SHA:?"SHA must name this run's commit (github.sha)"}"
+    # KEEP's shape, which an entry's key needs for its last 40 hex to be the commit it built.
+    shape='^dispatch-(previous|first-rollout)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
+    shape+='[0-9a-f]{64}-[0-9a-f]{40}$'
+    if ! [[ $KEEP =~ $shape ]]; then
+      echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted" >&2
+      exit 1
+    fi
+    # The build, OS and architecture: the key without its script hash and commit.
+    base=${KEEP%-*}
+    base=${base%-*}-
+    # Every ref's entries, newest first by GitHub's creation order; gh pages past 100 up to the
+    # limit, far above what one build holds.
+    list=(--sort created_at --order desc --limit 1000)
+    name=$base
+    finder=find_builds
+    why="which this repository keeps no more"
+    ;;
+esac
+
+entries=$(gh_wait_reset retry_fetch "the $name entries" 30 -- \
+  gh cache list --key "$base" "${list[@]}" --json id,key,ref)
+kept "$entries" "$name" >&2 || exit 0
+"$finder"
 ids=()
 [ -z "$found" ] || mapfile -t ids <<<"$found"
 # Three at most, in the list's order: the header says why three.
