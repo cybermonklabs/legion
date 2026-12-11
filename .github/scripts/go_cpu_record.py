@@ -35,7 +35,7 @@ that run's jobs. Leg n ran other packages than share n, so where the runs a comm
 pools hold both (the runs of spread, factors and roundtrips, gain's two arms, kept's base and head
 runs), each leg keeps its recorded name (group_across_runs): spread and factors give it a figure
 of its own, gain and roundtrips refuse it as missing evidence, and kept finds no base job of the
-share.
+share and refuses a `--head-job` that pairs a native leg with a share (exit 2).
 
 `spread` and `factors` read, through gh, each run (`gh api repos/cybermonklabs/legion/actions/
 runs/<id>`: its head_sha, run_attempt and created_at) and every page of 30 of the jobs of its
@@ -267,7 +267,8 @@ reference to its own run's commit, and a loopback port (`127.0.0.1:<port>`) in a
 changed shell harness case's words match despite a `mktemp` path (`/tmp/tmp.<10 characters>`).
 It also compares top-level Go test declarations in the two Git trees. Use the Bk runs among
 `--base-runs` for the skip counter's nested control events. `--head-job JOB=RUN:JOB` supplies a
-missing head job from another run at H; job names may be unambiguous names after ` / `.
+missing head job from another run at H; job names may be unambiguous names after ` / `, and a
+native leg kept apart is named by its recorded name.
 `--changes FILE` takes target, action and reason, separated by tabs. A target is `package:Test`
 (module-relative or full import path), a package for `moved:old->new`, or
 `harness:case:description:rank` (empty case if none). A removal or rename explains an absence;
@@ -368,7 +369,8 @@ HISTORICAL_JOB_NAMES = {
 }
 # Leg n ran the packages .github/go-legs.yaml gave it, and share n runs a contiguous slice of the
 # sorted reached targets (bazel/bazel-select.sh), so a leg and a share are different jobs.
-NATIVE_LEGS = frozenset(name for name, role in HISTORICAL_JOB_NAMES.items() if role in COUNTED_JOBS[:5])
+LEG_SHARES = frozenset(COUNTED_JOBS[:5])
+NATIVE_LEGS = frozenset(name for name, role in HISTORICAL_JOB_NAMES.items() if role in LEG_SHARES)
 SKIP_COUNTER_STEP = "Test the database skip counter"
 # The pg-stat run's invocation: its gotestsum file before the Bazel cutover; then the events
 # .github/actions/bazel-test wrote for the pg-stat unit's one target; then the events it wrote
@@ -2683,18 +2685,15 @@ class KeptCache:
     evidence: dict[int, tuple[KeptEvents | None, str | None]] = field(default_factory=dict)
     used_jobs: dict[tuple[int, str], dict] = field(default_factory=dict)
 
-    def load_run(self, run: int) -> dict[str, dict]:
-        if run not in self.jobs:
+    def load_runs(self, runs: list[int]) -> None:
+        """Loads all runs of a comparison, including head-job sources, and keys their jobs by
+        group across those runs, so a base job is compared only with a head job of its group."""
+        entries = []
+        for run in dict.fromkeys(runs):
             self.metadata[run] = gh_json(f"repos/{REPO}/actions/runs/{run}")
-            self.jobs[run] = jobs_by_name(run)
-        return self.jobs[run]
-
-    def group_runs(self) -> None:
-        """Keys every loaded run's jobs by their group across all the loaded runs
-        (group_across_runs), so a base job is compared only with a head job of its group."""
-        entries = [{"run": run, "name": name, "job": job} for run, jobs in self.jobs.items() for name, job in jobs.items()]
+            entries.extend({"run": run, "name": name, "job": job} for name, job in jobs_by_name(run).items())
         group_across_runs(entries)
-        for run in self.jobs:
+        for run in dict.fromkeys(runs):
             self.jobs[run] = {entry["group"]: entry["job"] for entry in entries if entry["run"] == run}
 
     def log_at(self, run: int, name: str, scratch: Path) -> tuple[KeptLog, str | None]:
@@ -2901,21 +2900,17 @@ def kept_command(args: argparse.Namespace) -> int:
         verdicts.excuse(verdicts.go_change(package, test), lambda name: (package, name) in new_source,
                         f"{package}:{test}", "removed from the source")
 
-    cache = KeptCache(module, changed, harnesses)
-    jobs = cache.jobs
-
-    base_jobs = defaultdict(list)
-    for run in (*args.base_runs, *args.head_run):
-        cache.load_run(run)
     sources = []
     for source in args.head_job:
         target, equal, rhs = source.partition("=")
         run, colon, name = rhs.partition(":")
         if not equal or not colon or not run.isdecimal() or not name:
             raise Failure(f"--head-job {source!r}: expected <job>=<run id>:<job>")
-        cache.load_run(int(run))
         sources.append((source, target, int(run), name))
-    cache.group_runs()
+    cache = KeptCache(module, changed, harnesses)
+    cache.load_runs([*args.base_runs, *args.head_run, *(run for _, _, run, _ in sources)])
+    jobs = cache.jobs
+    base_jobs = defaultdict(list)
     all_base_jobs = {}
     for run in args.base_runs:
         all_base_jobs.update(jobs[run])
@@ -2923,6 +2918,11 @@ def kept_command(args: argparse.Namespace) -> int:
     for source, target, run, name in sources:
         target = kept_job_name(all_base_jobs, target)
         source_name = kept_job_name(jobs[run], name)
+        target_job, source_job = all_base_jobs[target].get("name"), jobs[run][source_name].get("name")
+        if (target_job in NATIVE_LEGS and source_job in LEG_SHARES
+                or target_job in LEG_SHARES and source_job in NATIVE_LEGS):
+            raise Failure(f"--head-job {source!r}: {target_job} and {source_job} cannot be paired: "
+                          "a native leg ran other packages than a share")
         if not str(cache.metadata[run].get("head_sha", "")).startswith(args.head_sha):
             raise Failure(f"--head-job {source!r}: run {run} is not at H ({args.head_sha})")
         if target in head_sources:
@@ -2963,7 +2963,10 @@ def kept_command(args: argparse.Namespace) -> int:
                 head_events, why = cache.events_at(head_run, head_name, scratch)
                 proof_job = name in (SKIP_COUNTER_JOB, NATSLIVE_JOB, *RACE_FORCED_ORDER_JOBS)
                 if head_events is None:
-                    hint = "; use --head-job for a missing job" if head_missing else ""
+                    # No --head-job may give a share for a native leg, so a head run that holds
+                    # the share of the leg's number gets no hint.
+                    share_at_head = name in NATIVE_LEGS and HISTORICAL_JOB_NAMES[name] in jobs[head]
+                    hint = "; use --head-job for a missing job" if head_missing and not share_at_head else ""
                     verdicts.fail(f"head run {head}, {name}: no head evidence ({why}){hint}")
                     # Its proofs are in its log and its Bazel targets, not in its Go events, which
                     # the forced-order job of a Bazel run keeps none of: judge them still.
@@ -3438,7 +3441,7 @@ def read_trip_arms(runs: dict[str, list[dict]], packages: PostgresPackages, scra
 def arm_jobs(entries: list[dict]) -> dict[str, list[dict]]:
     jobs = defaultdict(list)
     for entry in entries:
-        jobs[entry["name"]].append(entry)
+        jobs[entry["group"]].append(entry)
     return jobs
 
 
