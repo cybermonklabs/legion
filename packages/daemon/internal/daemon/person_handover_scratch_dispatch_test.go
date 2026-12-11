@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -249,13 +251,16 @@ func scratchEventsOf(t *testing.T, baseURL, key string) []scratchEvent {
 }
 
 // scratchReview is one review of a document as Dispatch's review routes serve it, with Dispatch's
-// time of it (created_at), which the approval read's at and the review's event share.
+// time of it (created_at), which the approval read's at and the review's event share, and the
+// version of the person's approval it is Dispatch's carry of (carries_version), nil for a review
+// that is no carry.
 type scratchReview struct {
-	Version   int          `json:"version"`
-	State     string       `json:"state"`
-	Actor     scratchActor `json:"actor"`
-	Reason    *string      `json:"reason"`
-	CreatedAt time.Time    `json:"created_at"`
+	Version        int          `json:"version"`
+	State          string       `json:"state"`
+	Actor          scratchActor `json:"actor"`
+	Reason         *string      `json:"reason"`
+	CreatedAt      time.Time    `json:"created_at"`
+	CarriesVersion *int         `json:"carries_version"`
 }
 
 // personHandoverRig is one proof's rig: the scratch Dispatch, the daemon's configuration and
@@ -1095,8 +1100,9 @@ func (r *personHandoverRig) approvedLatest(artifactID string) int {
 }
 
 // carriedReview waits for Dispatch to record its carry of the person's approval of version from on
-// artifactID — the newest review, approved in the person's name at a later version with the
-// carry's reason (intake.CarriedApprovalReasonPrefix) — and answers it.
+// artifactID — the newest review, approved in the person's name at a later version, whose
+// carries_version names from — and answers it. A carry is told by carries_version alone, never by
+// the words of its reason.
 func (r *personHandoverRig) carriedReview(artifactID string, from int) scratchReview {
 	r.t.Helper()
 	var newest scratchReview
@@ -1106,11 +1112,11 @@ func (r *personHandoverRig) carriedReview(artifactID string, from int) scratchRe
 			return false
 		}
 		newest = reviews[0]
-		return newest.Version > from && newest.Reason != nil && strings.HasPrefix(*newest.Reason, intake.CarriedApprovalReasonPrefix)
+		return newest.Version > from && newest.CarriesVersion != nil
 	})
-	wantPrefix := fmt.Sprintf("%s %d:", intake.CarriedApprovalReasonPrefix, from)
-	if newest.State != "approved" || newest.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || !strings.HasPrefix(*newest.Reason, wantPrefix) {
-		r.t.Fatalf("the carried review of %s = %+v (reason %q); want approved in the person's name with a reason opening %q", artifactID, newest, *newest.Reason, wantPrefix)
+	if newest.State != "approved" || newest.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || *newest.CarriesVersion != from {
+		r.t.Fatalf("the carried review of %s = %+v (carries_version %d); want approved in the person's name, carrying version %d", artifactID, newest,
+			*newest.CarriesVersion, from)
 	}
 	return newest
 }
@@ -1618,8 +1624,8 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	}
 	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == carry.Version }))
 	r.notQueued(carried.Key, "backlog", 1)
-	t.Logf("the person's answer to the ask block of %s wrote version %d, which carried their approval of version %d (%q), and the reading inside it carried it on to version %d (%q); the daemon queued nothing for either",
-		carried.Key, answerCarry.Version, approved.Version, *answerCarry.Reason, carry.Version, *carry.Reason)
+	t.Logf("the person's answer to the ask block of %s wrote version %d, which carried their approval of version %d (carries_version %d), and the reading inside it carried it on to version %d (carries_version %d); the daemon queued nothing for either",
+		carried.Key, answerCarry.Version, approved.Version, *answerCarry.CarriesVersion, carry.Version, *carry.CarriesVersion)
 
 	// 8. The recorded parked root with a gate from its earlier run, approved at a new version.
 	revised := r.revise(recorded.PrimaryArtifactID, "behind a flag", "behind a flag, in two waves")
@@ -1645,6 +1651,54 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	}
 	r.queuedByThePerson(parked.Key, "approval", 2)
 	t.Logf("the person's second approval of %s, at version %d after a second park, queued it again", parked.Key, review.Version)
+
+	// 10. A forged copy of the person's approval, published before the person approves: the
+	// envelope of an artifact.approved in the shape the person's approval of a parked labelled
+	// root's primary document will have (the root's subject, its document and version, the person
+	// as the actor, kind person, carries_version null), under an id no Dispatch stores, the
+	// largest an int64 holds. Its handling ends before the real event exists: the daemon reads it
+	// back, the scratch Dispatch answers [], and the copy is dropped, so the root is not queued;
+	// then the person approves and the root is queued once.
+	forged := r.create(asSession, "A root whose approval is forged first", labelled)
+	parkedForged := r.setStatus(forged.Key, "backlog")
+	r.applied(r.newestEvent(forged.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parkedForged.LastSeq }))
+	const forgedID = "9223372036854775807"
+	person := map[string]any{"kind": "user", "id": "smoke"}
+	event, err := json.Marshal(map[string]any{"id": json.Number(forgedID), "issue_key": forged.Key, "artifact_id": nil, "project": r.cfg.Project,
+		"seq": parkedForged.LastSeq + 1, "type": "artifact.approved", "actor": person, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"payload": map[string]any{"artifact_id": forged.PrimaryArtifactID, "version": 1, "actor": person, "kind": "person", "carries_version": nil,
+			"reason": nil, "name": "spec.md", "ask_id": nil}, "quiet": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := dispatchSubject(forged.Key, "artifact.approved")
+	envelope, err := json.Marshal(dispatchEnvelope(subject, math.MaxInt64, event))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := jetstream.New(testnats.Connect(t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	ack, err := js.Publish(testwait.Context(t), subject, envelope)
+	if err != nil {
+		t.Fatalf("publish the forged copy: %v", err)
+	}
+	// The read-back writes its warning before it acknowledges the message, so once the Dispatch
+	// consumer's acknowledgement floor passes the copy, the warning is in the log or never comes.
+	dispatchHandled(t, js, r.cfg.Project, ack.Sequence)
+	dropped := slices.DeleteFunc(loggedMessages(t, r.logs.String(), intake.DispatchEventNotStoredLine), func(line map[string]any) bool {
+		return line["issue"] != forged.Key || line["event_id"] != "dispatch-"+forgedID || fmt.Sprint(line["dispatch_answer"]) != "[]"
+	})
+	if len(dropped) != 1 {
+		t.Fatalf("lines %q naming %s, dispatch-%s and Dispatch's answer [] = %v, want one: the copy decodes to an approval, and the read drops it",
+			intake.DispatchEventNotStoredLine, forged.Key, forgedID, dropped)
+	}
+	r.notQueued(forged.Key, "backlog", 0)
+	r.approve(forged.PrimaryArtifactID)
+	r.queuedByThePerson(forged.Key, "approval", 1)
+	t.Logf("the forged copy of the person's approval of %s, under dispatch-%s, was read back, dropped and queued nothing; the person's approval then queued it once",
+		forged.Key, forgedID)
 }
 
 // A4. The boot listing queues a person's label the daemon's Dispatch consumer never sees. The

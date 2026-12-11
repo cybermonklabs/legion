@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
   The `legion` tool's `sign_off`, `retry_or_escalate` and `request_backward_move` operations accept an optional `task` parameter naming the task of the issue's plan the call is of (daemon API contract entry `20261130093045`, `owner-acts-task`), omitting it from the request when absent and refusing a blank value before minting a grant or posting to the daemon.
-  The completion reports the phase the daemon names for the claim's run (`completionPhase`, contract entry `20261207105549_completion-phase`).
-  A late completion uses that reported phase instead of inferring a phase from the role and the issue.
+  `handoff_complete` reads the daemon's completion metadata for its claim (contract entry `20261207105549_completion-phase`): a completion with `plan_rating` and no `verdict` is sent as the report of a retro of no phase, with no handoff or commit, only where the record's `completionRetroReport` is true, and every other completion reports the handoff of the phase the record's `completionPhase` names.
+  Neither the issue's phase nor the role chooses either any more, a late completion included, and a record that names no `completionPhase` is refused before Dispatch or the workspace is read, naming the daemon's upgrade: this plugin needs a daemon from that entry.
 time: 2026-12-03T04:32:38Z
 custom:
     Issue: INFRA-4113

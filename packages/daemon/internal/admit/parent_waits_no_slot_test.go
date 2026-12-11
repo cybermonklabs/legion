@@ -291,13 +291,6 @@ type pnHeldStart struct {
 	cause  string
 }
 
-// pnArchitect is the claim of the architect of spParent's tree, which the architect's own
-// requests name (intake's BackwardMove.Request and SignOff.Request read it).
-func pnArchitect(t *testing.T) claim.Token {
-	t.Helper()
-	return pwRoleToken(t, spParent, claim.RoleArchitect)
-}
-
 // pnHeldStarts is every start a parent can hold (record.OpenChildHolds) on today's line: planning,
 // implementing, testing, reviewing and accepting. The rule holds step too, the phase of a role the
 // deployment defines, which today's line has none of; internal/workflow's

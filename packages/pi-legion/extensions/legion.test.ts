@@ -13,7 +13,7 @@ import {
   test,
 } from "bun:test";
 import { readFileSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
@@ -82,10 +82,12 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import {
+  memoryRoot,
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
@@ -450,8 +452,24 @@ const jjHomeDirectory = temporaryDirectory("legion-jj-home");
 
 /** The repository every workspace in this file is a copy of: one `jj git init` before the tests.
  * A copy spawns no process, so a test's workspace costs none of bun's 5 s test timeout, which a
- * `jj` process, whose run time is the machine's load, would otherwise spend. */
+ * `jj` process, whose run time is the machine's load, would otherwise spend. The template and its
+ * copies are made on the memory root (`memoryRoot`): "a resumed worker restores its phase"
+ * copies it seven times, and run alone in a 2-CPU cgroup it took 7.7-9.8 s with TMPDIR on a dev
+ * box's shared disk, timing out 1 run of 3, and 2.0-2.3 s on /dev/shm. */
 let jjTemplate = "";
+const jjWorkspaceRoot = memoryRoot();
+
+/** The jj binary this host's `jj` runs (`jjBinary`), which every jj of this file's own runs: the
+ * first `jj` on PATH can be a wrapper that finds its jj from the HOME and PATH it is given, which
+ * here are the test's, and may change what jj does. */
+let jjProgram = "";
+
+/** A directory holding `jj` as a link to `jjProgram`, which each row puts first on this process's
+ * PATH (the `beforeEach` below; `restoreEnvironment` puts the caller's PATH back after each row):
+ * the code under test starts `jj` by name, from this process's PATH, under the HOME `createPi`
+ * sets, where a wrapper first on the caller's PATH finds no jj (a mise shim says "jj is not a
+ * valid shim") or runs another one. */
+const jjBinDirectory = temporaryDirectory("legion-jj-bin");
 
 // The template the beforeAll below builds is `jj git init`'s, and every workspace a row here runs
 // in is a copy of it, so a host with no jj builds nothing and runs none of them. Read once, at
@@ -462,23 +480,20 @@ const skip = skipWithout("jj");
 
 beforeAll(async () => {
   if (skip) return;
-  jjTemplate = await mkdtemp(path.join(os.tmpdir(), "legion-omp-extension-template-"));
-  const child = Bun.spawn(["jj", "git", "init", jjTemplate], {
-    stdout: "ignore",
-    stderr: "pipe",
-    env: { PATH: process.env.PATH ?? "", ...versionControlEnvironment(jjHomeDirectory) },
-  });
-  const exitCode = await child.exited;
-  if (exitCode !== 0) {
-    // A spawn killed under the runner exits non-zero with nothing on stderr, so name the code and
-    // signal too: the empty stderr alone reads as jj refusing the command (LEGION-243).
-    const stderr = (await new Response(child.stderr as ReadableStream<Uint8Array>).text()).trim();
-    const signal = child.signalCode === null ? "" : `, signal ${child.signalCode}`;
-    throw new Error(
-      `jj git init exited ${exitCode}${signal}: ${stderr === "" ? "no stderr" : stderr}`
-    );
-  }
+  jjProgram = await jjBinary(jjHomeDirectory);
+  await symlink(jjProgram, path.join(jjBinDirectory, "jj"));
+  jjTemplate = await mkdtemp(path.join(jjWorkspaceRoot, "legion-omp-extension-template-"));
+  await runTool(
+    jjProgram,
+    jjHomeDirectory,
+    { PATH: process.env.PATH ?? "", ...versionControlEnvironment(jjHomeDirectory) },
+    ["git", "init", jjTemplate]
+  );
 }, COLD_LOAD_GUARD_MS);
+beforeEach(() => {
+  if (skip) return;
+  process.env.PATH = `${jjBinDirectory}:${process.env.PATH ?? ""}`;
+});
 
 afterAll(async () => {
   // The template was never built when the file skipped, and there is nothing to remove.
@@ -830,7 +845,7 @@ async function createSubagentTranscriptPaths(): Promise<{
   return { parentFile, childFile };
 }
 async function createJjWorkspace(): Promise<string> {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "legion-omp-extension-"));
+  const directory = await mkdtemp(path.join(jjWorkspaceRoot, "legion-omp-extension-"));
   temporaryPaths.push(directory);
   await cp(jjTemplate, directory, { recursive: true });
   return directory;
@@ -838,32 +853,34 @@ async function createJjWorkspace(): Promise<string> {
 
 /** `key` at repository scope for the repo `directory` belongs to, as `jj config list` prints it
  * (`user.name = "…"`), or `""` when the repository scope does not set it. `--repo` is the scope;
- * `-R` names the repo. `--include-overridden` (its `# ` marker stripped) keeps the answer the same
- * when the process running the tests — a Legion pane — carries `JJ_USER`/`JJ_EMAIL`, which would
- * otherwise hide the repository value. */
+ * `-R` names the repo, which is also where it runs. `--include-overridden` (its `# ` marker
+ * stripped) keeps the answer the same when the process running the tests — a Legion pane —
+ * carries `JJ_USER`/`JJ_EMAIL`, which would otherwise hide the repository value. It runs with the
+ * environment this process started with (`runTool` with no `env`), not `process.env`, whose HOME
+ * this file points at a directory that does not exist, where jj cannot read a repository's config. */
 async function jjRepoConfig(directory: string, key: string): Promise<string> {
-  const child = Bun.spawn(
-    ["jj", "config", "list", "--repo", "--include-overridden", "-R", directory, key],
-    { stdout: "pipe", stderr: "pipe" }
-  );
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout as ReadableStream<Uint8Array>).text(),
-    new Response(child.stderr as ReadableStream<Uint8Array>).text(),
+  const listed = await runTool(jjProgram, directory, undefined, [
+    "config",
+    "list",
+    "--repo",
+    "--include-overridden",
+    "-R",
+    directory,
+    key,
   ]);
-  if (exitCode !== 0) throw new Error(`jj config list failed: ${stderr}`);
-  return stdout.trim().replace(/^# /, "");
+  return listed.replace(/^# /, "");
 }
 
 async function setJjRepoConfig(directory: string, key: string, value: string): Promise<void> {
-  const child = Bun.spawn(
-    ["jj", "config", "set", "--repo", "-R", directory, key, JSON.stringify(value)],
-    { stdout: "ignore", stderr: "pipe" }
-  );
-  if ((await child.exited) !== 0) {
-    const stderr = await new Response(child.stderr as ReadableStream<Uint8Array>).text();
-    throw new Error(`jj config set failed: ${stderr}`);
-  }
+  await runTool(jjProgram, directory, undefined, [
+    "config",
+    "set",
+    "--repo",
+    "-R",
+    directory,
+    key,
+    JSON.stringify(value),
+  ]);
 }
 
 interface DaemonRequest {
@@ -1282,6 +1299,20 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       tree: "REPO-42",
       issue: "REPO-43",
     });
+    // A role of the deployment or of the issue's plan, `prober`, works a step as a phase worker
+    // does.
+    expect(
+      classifySession({
+        LEGION_ROLE: "prober",
+        LEGION_TREE: "REPO-42",
+        LEGION_ISSUE: "REPO-43",
+      })
+    ).toEqual({
+      kind: "phase-worker",
+      role: "prober",
+      tree: "REPO-42",
+      issue: "REPO-43",
+    });
     // A role of the deployment (the deployment roles' contract entry), `checker`, works a step as a
     // phase worker does.
     const checker = classifySession({
@@ -1292,18 +1323,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(checker).toEqual({
       kind: "phase-worker",
       role: "checker",
-      tree: "REPO-42",
-      issue: "REPO-43",
-    });
-    expect(
-      classifySession({
-        LEGION_ROLE: "prober",
-        LEGION_TREE: "REPO-42",
-        LEGION_ISSUE: "REPO-43",
-      })
-    ).toEqual({
-      kind: "phase-worker",
-      role: "prober",
       tree: "REPO-42",
       issue: "REPO-43",
     });
@@ -1389,8 +1408,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       injectedUserTurns: new Map(),
       bootstrappedSession: { file: undefined },
       startupTurn: undefined,
-      taskValues: { taker: undefined },
-      taskTurnPending: undefined,
     });
 
     test("a worker whose process has no Envoy plugin logs one line naming @sjawhar/pi-envoy, the version it needs and none, exits, and claims nothing", async () => {
@@ -2167,7 +2184,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         ensureOnDisk: options.ensureOnDisk,
         extraRoutes: (url, _body, init) => {
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
-            return Response.json(state.issues["REPO-43"]);
+            // A read for the claim, the one handoff_complete makes, carries the daemon's
+            // completion metadata for that claim: REPO-43's implementer, the one role here that
+            // completes, runs the retro REPO-43 stands in, and its claim serves no retro of no
+            // phase.
+            const claimed =
+              url.searchParams.has("claim") && (options.role ?? "implementer") === "implementer"
+                ? { completionPhase: "retro", completionRetroReport: false }
+                : {};
+            return Response.json({ ...state.issues["REPO-43"], ...claimed });
           }
           if (url.pathname === "/legion/v1/claims/owed") return owed(init);
           if (url.pathname === "/legion/v1/grants") {

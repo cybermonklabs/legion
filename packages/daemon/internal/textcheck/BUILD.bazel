@@ -1,8 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _GO_LIST_TESTS = [
-    "TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent",
-    "TestEveryReaderOfTheRunningStepsNamesItsTest",
     "TestNoTransactionOrStatementBypassesTheBoundary",
     "TestTheBoundaryGuardRefusesALoadOfNoPackage",
 ]
@@ -57,7 +55,6 @@ go_test(
         "merged_into_issue_base_way_back_doc_test.go",
         "merged_new_work_way_back_doc_test.go",
         "migration_entry_link_test.go",
-        "news_ledger_test.go",
         "operator_guides_pairs_test.go",
         "outbox_kinds_way_back_doc_test.go",
         "owner_does_a_step_way_back_doc_test.go",
@@ -70,7 +67,6 @@ go_test(
         "plan_rules_page_test.go",
         "production_checks_way_back_doc_test.go",
         "project_pause_way_back_doc_test.go",
-        "reader_inventory_test.go",
         "reclaim_doc_test.go",
         "rollback_sections_doc_test.go",
         "run_retros_way_back_doc_test.go",
@@ -93,6 +89,7 @@ go_test(
         "waiting_line_texts_test.go",
         "way_back_doc_test.go",
         "without_jit_test.go",
+        "workspace_no_reader_way_back_doc_test.go",
     ],
     # The tests that run the host's go (`go list -deps ./cmd/legion`, packages.Load) are
     # textcheck_go_list_test's, the claims walk of the daemon module's source is
@@ -108,6 +105,7 @@ go_test(
         "//docs/site:src/content/docs/legion/concepts.md",  # keep
         "//docs/site:src/content/docs/legion/running-legion.md",  # keep
         "//docs/site:src/content/docs/legion/troubleshooting.md",  # keep
+        "//docs/site:src/content/docs/legion/using-legion.md",  # keep
         "//docs/site:src/content/docs/legion/walkthrough.md",  # keep
         "//packages/claude-envoy:.changes/unreleased/pr2989-Changed-20261108-074111.yaml",  # keep
         "//packages/contracts:.changes/unreleased/pr2989-Added-20261108-074056.yaml",  # keep
@@ -146,7 +144,7 @@ go_test(
 )
 
 # The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
-# packages.Load of ./cmd/legion or the whole daemon module, which runs go list too), outside the
+# packages.Load of the packages that list names, which runs go list too), outside the
 # sandbox: go needs its module cache, its build cache and the network for a module the cache
 # lacks, which .bazelrc's ci config passes
 # through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles

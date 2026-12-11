@@ -1013,11 +1013,11 @@ func (p *PodRecords) OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue strin
 // wakes.
 func (p *PodRecords) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	var waits bool
-	if err := tx.QueryRow(ctx, waitsForSlotSQL, issue).Scan(&waits); err != nil {
+	if err := tx.QueryRow(ctx, string(waitsForSlotSQL), issue).Scan(&waits); err != nil {
 		return false, fmt.Errorf("read whether %s waits for its admission slot: %w", issue, err)
 	}
 	return waits, nil
 }
 
-var waitsForSlotSQL = `select exists (select 1 from outbox where issue = $1 and ` + slotWaitingStart + `
-	and ` + pods.QueuedStartStandsSQL("outbox") + `)`
+var waitsForSlotSQL = builtSQL(`select exists (select 1 from outbox where issue = $1 and ` + slotWaitingStart + `
+	and ` + pods.QueuedStartStandsSQL("outbox") + `)`)

@@ -90,7 +90,7 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 // whose owner-step notice is told and ended. A late end of attempt 0 and a late tell, end and forget
 // of its owner-step leave attempt 1 open with its notice marks as they were, and Run of attempt 0
 // still reads attempt 0, ended. Task b works on a branch of its own, whose pull request is not a's:
-// each run reads the pull request of its own stored branch, whole and row-only, and b's run keeps
+// each run reads the pull request it names (Run.PullRequest), whole and row-only, and b's run keeps
 // its pull request after b is given another branch with a pull request of its own.
 //
 // The fault it catches is a run write or read that reaches the latest run of a place or the task's

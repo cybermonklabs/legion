@@ -620,7 +620,7 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 	// wait began on. Then alice approves the version she reviewed.
 	runStart(t, pool, root)
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",
-		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(12)})
+		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(12), Actor: alice})
 	applySweep(t, pool, admission, "resume-lost-after-the-approval")
 
 	starts := architectStartsOf(t, pool, root)
@@ -704,10 +704,10 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 	}
 }
 
-// Every role of Legion's is inside the rule, read from claim.Roles so that a role added to Legion
-// fails this test until somebody decides where it stands. A deployment role is reached through its
-// running step (step_role_test.go). Five of Legion's are reached as the role of their phase
-// (record.TodaysRole, record.AtWork); the architect is
+// Every role of the daemon is inside the rule, read from claim.Roles so that a role added to the
+// daemon fails this test until somebody decides where it stands. A role of the deployment is
+// reached as the role of the running step at step, which step_role_test.go holds. Five of them are
+// reached as the role of the phase their issue stands in (record.TodaysRole, record.AtWork); the architect is
 // reached by a reading of its own, which is wider at admitted and narrower everywhere else
 // (workflow.ArchitectAtWork):
 //

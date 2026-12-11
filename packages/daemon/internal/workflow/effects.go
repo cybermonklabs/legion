@@ -270,14 +270,15 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 
 // RoundTask is task as role, the reviewer or a role of the deployment or of the plan
 // (NamesTheRound), is given it now on issue: task followed by the daemon's sentences of its review
-// round (namingTheReviewRound), read from the phase the issue stands in, the role's phases row and
-// stored, the plan in force of the issue's run, as tx holds them, with the issue's other rows,
-// which the commit of another agent's review on the task is read from. A caller that holds no plan
-// passes nil, and the plan is read here, only where the step's type decides a sentence
-// (stepTypeNamesTheRound). The queue names each such start it queues through it
-// (queuedRow, with the plan of the start's scope where its caller read one), and the daemon's start
-// executor names such a start queued for news alone through it, which carries no task for the queue
-// to name and is composed only when it runs (the daemon's newsForStart).
+// round (namingTheReviewRound), read from the phase the issue stands in, the role's row now and the
+// entry of its run now (the run whose start raised its highest entry, record.RoleEntryRun, and the
+// row of that run's step, record.RoleRowNow) and stored, the plan in force of the issue's run, as
+// tx holds them, with the issue's other rows, which the commit of another agent's review on the
+// task is read from. A caller that holds no plan passes nil, and the plan is read here, only where
+// the step's type decides a sentence (stepTypeNamesTheRound). The queue names each such start it
+// queues through it (queuedRow, with the plan of the start's scope where its caller read one), and
+// the daemon's start executor names such a start queued for news alone through it, which carries
+// no task for the queue to name and is composed only when it runs (the daemon's newsForStart).
 func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, role claim.Role, task string, stored *record.StoredPlan) (string, error) {
 	standing, err := store.Issue(ctx, tx, issue)
 	if err != nil {
@@ -1067,7 +1068,13 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		if work, err = e.resumeTaskFrom(ctx, tx, s, rows); err != nil {
 			return err
 		}
-		// Compose review history from the selected task's rows and the stored run's entry.
+		// The resume task of the reviewer, and of a review step of a role of the deployment or of
+		// the plan, names its round from its row where the task stands and the run's entry, as the
+		// queue would name it from a read of its own (queuedRow, RoundTask): the role's row and the
+		// phase the issue stands in as the record holds it, the type the plan of s, the plan in
+		// force, gives row's step, and the issue's phases rows, read once, for another agent's
+		// commit (roundRows). Each caller hands the scope of the step's task, which reads the phase
+		// that task stands at, so the record's phase is read here.
 		if NamesTheRound(role) {
 			standing, err := e.store.Issue(ctx, tx, s.issue.Key)
 			if err != nil {
@@ -1181,13 +1188,16 @@ type startMarks struct {
 	// repair and the silence repair of a claim level with the entry its run names
 	// (startSuspendedOwner, which booted and cutoverMergerRepair share, and repairSilence).
 	resumeTask bool
-	// roundNamed says the stored task already carries the applicable review-round sentences.
-	// The three starts that send the task their run keeps (record.RunEntry.Task), as enter
+	// roundNamed says the stored task already carries the daemon's applicable review-round
+	// sentences (record.SuperviseRequest.RoundNamed), so the queue adds none (queuedRow). The three
+	// starts that send the stored task of the entry they carry (record.RunEntry.Task), as enter
 	// stored it with the sentences, word for word as the record holds it, set it: a transition's
 	// start and the promotion's start of a mid-phase worker, each sending what enter answers
-	// (start, StartPromotedWorker), and the send of an owed entry (sendOwedEntry), keep them once.
-	// A composed resume names its history and entry from the selected task's row and run.
-	// Only NamesTheRound roles carry this mark.
+	// (start, StartPromotedWorker), and the send of an owed entry whose run stores a task
+	// (sendOwedEntry). The send of an owed entry whose run stores none sets it too, on the
+	// reviewer's resume task it names from that run and its row. A task composed for the start is
+	// given the sentences whatever its text holds. The reviewer and custom review steps can carry
+	// sentences; started keeps this mark for NamesTheRound roles alone.
 	roundNamed bool
 	// ruleResume says the start is the boot's start of a claim the daemon itself suspended, so the
 	// outbox finishes the row rather than retrying the claim it resumed when that claim spends its
@@ -1727,6 +1737,15 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	}
 	held, _ := record.RoleEntryRun(entries, issue.Key, role)
 	entry := max(held.Entry.Entry, record.PhaseRowsEntry(rows, role)) + 1
+	// The claim the step's run opens on, chosen before that run exists by the start's one rule
+	// (record.StepRunClaim, over the plan step at the place the task stands in, Walk.stepAt): a
+	// second agent of a role runs its step on its own numbered claim, and a keyed agent that works a
+	// step of another role runs it on that role's own claim. The run names that claim from the
+	// step's entry on, so every read of the worker on the step reaches it (StepWorker), and a
+	// completion from another claim of the role is no report of the step. The row the entry raises
+	// names it too, so the review history the row keeps is filed under that worker (stepRunRow).
+	// agent is the name of that claim's agent, under which the step's record of the design news is
+	// kept (agentOf).
 	works := s.workPhase()
 	place, placed := w.placeIn(works)
 	var planStep record.PlanStep
@@ -1756,6 +1775,9 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	if err != nil {
 		return 0, "", err
 	}
+	// The entry's sentence is named only while the run holds the task of that entry, as the run
+	// this start inserts does: its task is the text the worker is sent, given its sentences once.
+	// The step's type is read from the plan of s, the plan in force as the entry is raised.
 	var named int64
 	if sent != "" {
 		named = entry
@@ -1765,7 +1787,12 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		return 0, "", err
 	}
 	sent = namingTheReviewRound(sent, role, works, s.plan, row, other, named)
-	// A worker change republishes role holders after the new run starts.
+	// An entry that moves the role's worker to another claim republishes the issue's role holders,
+	// so Dispatch's fold, which picks the holder by works_step (record.RoleHolders, over the open
+	// runs), reaches the claim that now works the step: the publication putClaim queues on a role
+	// holder's change (store's roleHolder) does not see a works_step that the run this start opens
+	// alone moved. before is the role's worker as the open runs give it before that run opens
+	// (issueRoleWorker).
 	var before claim.Token
 	if before, err = issueRoleWorker(ctx, e.store, tx, issue, role); err != nil {
 		return 0, "", err
@@ -1797,8 +1824,12 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 // to the step (record.Store.MovePhaseToStep), so the role keeps one row. For a step's first run
 // (record.NoRowOfTheStep) it is now with no handoff (phaseHandoff), stamped with the step, so the
 // new row carries the record the role named last and the counts of its rounds, and the row of the
-// role's other step keeps its report. Reused rows retain review history under the stored worker,
-// while the entering worker takes its newest review of this task and role.
+// role's other step keeps its report. The role's row of no step a task that gives the role no place
+// reads (record.RowNow) is kept as it stands. Before an entry replaces the claim or number, a
+// reused row folds its legacy head under its stored worker. Every entering worker takes its newest
+// review on this task and role, even on a reused row; every other worker's history stays. A new
+// place inherits no map from now. Empty and explicit own claims compare as one
+// (record.ClaimOrOwn).
 func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, now record.PhaseRow,
 	role claim.Role, token claim.Token,
 ) (record.PhaseRow, error) {
@@ -2137,6 +2168,16 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 		if err != nil {
 			return "", err
 		}
+		pr, err := e.scopePullRequestRow(ctx, tx, s)
+		if err != nil {
+			return "", err
+		}
+		pull, links, err := e.pullRequestText(ctx, tx, s, pr)
+		if err != nil {
+			return "", err
+		}
+		at.pull = pull
+		at.links = links
 		return resumeText(s.issue, at), nil
 	}
 	work, err := e.resumeTaskOfStep(ctx, tx, s, rows)

@@ -58,7 +58,7 @@ func NotTheOwner(issue string, owner, by claim.Token) string {
 // one where one is open, the run's one retro, else the one that started last. Two open retros of one
 // run is an error.
 func (s *Postgres) RetroStepRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (Run, bool, error) {
-	runs, err := queryRuns(ctx, tx, `select distinct on (task) `+runColumns+` from step_starts
+	runs, err := queryRuns(ctx, tx, `select distinct on (task) `+string(runColumns)+` from step_starts
 		where issue = $1 and generation = $2 and kind = 'retro' order by task, starts desc`,
 		issue, int64(generation))
 	if err != nil {

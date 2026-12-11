@@ -102,9 +102,14 @@ func (r SlotRule) OrMain() SlotRule {
 // MainRule's list, the daemon's own, starts with admitted, where a root's architect writes its
 // design and a started child waits to be entered again; awaiting_person; the phases a step's
 // worker runs besides the owner's acceptance — planning, implementing, testing, reviewing, and
-// step, where a deployment or plan role works; and held, where the origin of a hold is unknown
-// (PlanTask.HoldOriginUnknown), never inferred as admitted. Accepting, retro and merging need a
-// live binding. Verifying, done and awaiting_children hold no slot; the children use their own.
+// step, where a role of the deployment or of the issue's plan works; and held, which is reached
+// here only where the record names no earlier phase for the hold (StandsAt): a hold an earlier
+// release left with no phase, whose origin the step-run upgrade keeps unknown
+// (PlanTask.HoldOriginUnknown), never read as admitted. It also lists accepting, retro and merging,
+// which require a live binding (KeepsSlotAt). Every other phase holds none, including verifying,
+// where a merged issue's close waits for its checks and for the issues beneath it; done, which has
+// finished; and awaiting_children, a parent waiting on its open children, which work under slots of
+// their own. A step after accepting whose phase keeps a slot waits for one (workflow.StartOrOwe).
 //
 // It is written as one list, in the rule value, so that a later change adds or removes one entry
 // and every reader of the rule moves with it. Two read it through KeepsSlotAt, and a difference

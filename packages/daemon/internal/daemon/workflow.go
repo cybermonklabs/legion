@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -140,7 +141,7 @@ type workflowRuntime struct {
 	// hears a repository runs — a fact that records an issue, a launch, the refresher's backfill —
 	// so no caller asks whether they are open. A test sets it to a stand-in, since consumers is the
 	// concrete *intake.Consumers: a test of the heard set's publication, which has to hold the call
-	// while it proves no transaction waits on it (INFRA-3169), and a test whose runtime opens no
+	// while it proves no transaction waits on it, and a test whose runtime opens no
 	// consumers and whose launch or backfill hears a repository (hearsNothing).
 	setRepositories func(ctx context.Context, repositories []ghrepo.Repository) error
 	// setRankProjects stands in for the Dispatch durable's filter update in reader tests.
@@ -163,7 +164,7 @@ type workflowRuntime struct {
 	// taskConfirmedApplied is overrides.taskConfirmedApplied, a test's seam after each
 	// confirmation of a task has been applied (taskConfirmed). nil runs nothing.
 	taskConfirmedApplied func(token claim.Token, delivery string, err error)
-	// pauses is the project's pause (projectPause, dispatch://INFRA-3759): the pause service the
+	// pauses is the project's pause (projectPause): the pause service the
 	// API's routes are handed, with the stop transaction, the let-out stamp and the after-commit
 	// steps the machines and the service call. run builds it once this runtime is open and before
 	// supervision, since a pause's stops run on this runtime's outbox; a runtime a test builds by
@@ -392,29 +393,30 @@ type workflowRuntime struct {
 	// and then their tasks (compareTaskReads), which is what makes a second completion of the same
 	// task, while the first is still queued, one read rather than two.
 	handedOff *wakeSet[taskRead]
-	// mergeStates is each issue a fact owes a read of GitHub's merge state (queueMergeState, the
-	// engine's Config.ReadMergeState: a review with unresolved GitHub state or a head move on an
+	// mergeStates is each pull request a fact owes a read of GitHub's merge state (queueMergeStateOf,
+	// the engine's Config.ReadMergeState: a review with unresolved GitHub state or a head move on an
 	// active issue), each the start read
 	// found GitHub still computing (readIssuesAtStart), and each a second read of a conflicting head
 	// left reading no answer (queueMergeStateFollow), that readMergeStates has not started a ladder
 	// for yet; mergeStateQueued is what each of them asked for, the pull request its ladder hands
 	// to the reads of its base, as the read that handed it over held it, or nil for a climb
-	// (queueMergeStateFollow); and mergeStateRunning each issue whose ladder is still climbing
-	// (mergeStateRun), which is why a second fact of an issue already being read starts no second
+	// (queueMergeStateRead); and mergeStateRunning each pull request whose ladder is still climbing
+	// (mergeStateRun), which is why a second fact of a pull request already being read starts no second
 	// ladder. mergeStateRetry is how long a ladder waits between reads of a state GitHub answers
 	// `unknown` for, the unit the reads after a ladder wait in, and how long the outbox's
 	// merge-queue read and second conflict read wait before they read again (mergeStateWait, which
 	// attach hands the outbox), mergeStateLadderWait when zero, which a test shortens
-	// (overrides.mergeStateRetry).
+	// (overrides.mergeStateRetry). mergeStateClock is the ladders' clock (ladderClock):
+	// nil means real; a test supplies a clocktest.Fake to choose when a wait ends.
 	//
 	// baseReads is each base of a repository whose owed pull requests the daemon reads in batches
 	// (merge_state_batches.go's baseRead): a push to that base owes them a read (queueBaseMergeStates,
 	// the engine's Config.ReadBaseMergeStates), or a ladder handed it a head GitHub still answers
-	// `unknown` for (followOnBase). baseReadOf is the base each owed issue is read under,
+	// `unknown` for (followOnBase). baseReadOf is the base each owed pull request is read under,
 	// baseWake the bases readBaseMergeStates has not started a batch ladder for yet, and baseAsks
 	// the number of the last request put in any batch (putLocked, baseOwed.asked): one count for
 	// the runtime, so a batch made again for a base whose last batch ended reuses no number a climb
-	// or a read still holds. All of it is guarded by mergeStateMu, so a request moves an issue
+	// or a read still holds. All of it is guarded by mergeStateMu, so a request moves a pull request
 	// between a ladder of its own and its base's batch under one lock. baseChunk is how many pull
 	// requests one query of a batch asks for, baseReadChunk when zero, which a test shortens.
 	mergeStates       *wakeSet[pullRead]
@@ -422,6 +424,7 @@ type workflowRuntime struct {
 	mergeStateQueued  map[pullRead]*record.PullRequest
 	mergeStateRunning map[pullRead]*mergeStateRun
 	mergeStateRetry   time.Duration
+	mergeStateClock   legionclock.Clock
 	baseWake          *wakeSet[string]
 	baseReads         map[string]*baseRead
 	baseReadOf        map[pullRead]string
@@ -499,8 +502,8 @@ type appCallBounds struct {
 // bound (appAttempt, rateLimits). Of that policy, a wait lasts at most an hour, the window of
 // GitHub's REST limit, so a spent counter is waited until its reset and a Retry-After longer than
 // that is not waited whole. All waits of one start end 70 minutes after the first, the hour and ten
-// minutes more: the refusals of 2026-11-14 and 2026-11-15 ended 5.6 to 13.9 minutes after the first
-// exit. A refusal that names no time waits a minute, the least GitHub's REST documentation gives.
+// minutes more: measured refusals end 5.6 to 13.9 minutes after the first exit.
+// A refusal that names no time waits a minute, the least GitHub's REST documentation gives.
 func productionAppCalls() appCallBounds {
 	return appCallBounds{
 		attempt:    15 * time.Second,
@@ -537,8 +540,7 @@ func appTransient(err error) bool {
 // (appTransient) is transient. So is an attempt that failed because its own bound ended while the
 // start's ctx is still alive: a request GitHub has not answered is GitHub's trouble, not the
 // App's, and it runs again within the start's retry (appCallBounds.retry) rather than refusing the
-// start (#1347). Any other
-// error is a refusal.
+// start. Any other error is a refusal.
 //
 // Under an App's JWT the next attempt of its installation read joins the shared read still in
 // flight (appauth.Manager.InstalledOwners), which appauth drops at its installationReadLimit
@@ -617,7 +619,7 @@ func bootLimit(err error) (*githubrest.Answer, bool) {
 	return refused.Answer, true
 }
 
-// rateLimitPolicy is how the start waits for GitHub's rate limit (dispatch://INFRA-2597/spec R4):
+// rateLimitPolicy is how the start waits for GitHub's rate limit:
 // Max, the longest one wait lasts, whatever GitHub names; Bound, how long after the start's first
 // such wait every one of them ends, none ending at all when it is zero; and NoTime, the wait for a
 // call's first refusal that names no time, doubled for each further one of the same call.
@@ -951,7 +953,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.MessageMarked = w.messageMarked
 	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	// The engine stamps its deadlines on the daemon's one clock, which the machines and this
-	// runtime's passes read too (dispatch://INFRA-3759).
+	// runtime's passes read too.
 	engineCfg.Clock = clock
 	engineCfg.ExperimentSource = source
 	// The status repair asks these locks whether a sign_off or a close_root is under way on an
@@ -1033,7 +1035,7 @@ func (w *workflowRuntime) useRankWake() {
 
 // recordBoot writes this boot's daemon_boot row and its marker (store.Store.RecordWorkflowBoot),
 // and in the same transaction, before those rows, the boot's reset after an earlier release's boot
-// (record.ResetGatesAfterEarlierRelease, dispatch://INFRA-6065 R2): where the project's newest
+// (record.ResetGatesAfterEarlierRelease): where the project's newest
 // earlier boot has no marker, an earlier release, or this release without the workflow, booted
 // since this release's last boot with it, and the reset puts the design gates of the project's
 // issues in version mode, ending no basis and telling nothing, and queues the gate seed of each
@@ -1119,11 +1121,10 @@ func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.T
 }
 
 // queueRecordedGatesPublish queues one design-gates publication for each recorded issue that
-// holds a gate and that Dispatch does not show as done. Every gate of this deployment was written
-// before the kind existed, so nothing has published any of them: without this pass Dispatch would
-// learn an issue's documents only once something moved that set again, which for a tree already
-// waiting on its approval is never. A boot that cannot write the rows fails the boot, as the
-// project's gated-steps publication does.
+// holds a gate and that Dispatch does not show as done. Dispatch may not yet know a recorded
+// gate, so this pass publishes it without waiting for its document set to change: a tree waiting
+// on approval may otherwise never change that set. A boot that cannot write the rows fails the
+// boot, as the project's gated-steps publication does.
 //
 // A done issue is left out, by the read itself (record.GatedIssues): Dispatch names a gate while
 // its issue is not done there (api.supersededApprovalGates), so a done issue's set is the one set
@@ -1153,7 +1154,7 @@ func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.T
 // the daemon was down or been dropped: each seed reads Dispatch's state of the ancestor's document
 // and issue (readBasis), which the workflow judges by its one verdict (workflow's judgeBasisRead),
 // so the person's approval of the version opens the step and a changes request, a newer version,
-// the request's close or the ancestor's leave ends its wait (dispatch://INFRA-3320, R1). The seeds
+// the request's close or the ancestor's leave ends its wait. The seeds
 // carry their roots' generations, which the pass reads once (record.ReadIssuesAndTreeRoots, the
 // read the gate seeds below share) where any step waits so or any gate reads closed, and not at all
 // otherwise, and run on each root's lifecycle lane once the outbox attaches. An issue Dispatch
@@ -1165,7 +1166,7 @@ func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.T
 // It queues as well one gate seed (record.GateSeed) for each registered step of a gated document
 // that reads closed (record.GateOpen false), carried copies and steps pending on an ancestor's
 // request among them, of each issue whose tree's root is in the workflow (record.InWorkflow), so
-// a verdict the intake lost is read again from Dispatch (R2 of dispatch://INFRA-6065). A boot
+// a verdict the intake lost is read again from Dispatch. A boot
 // after an earlier release's boot has queued the seed of every registered step already, open or
 // closed (recordBoot), and this queues none beside one still
 // pending. A gate open on the record is read before the starts it holds (the outbox's
@@ -1342,10 +1343,9 @@ func (w *workflowRuntime) queueBasisSeedsOfOtherProjects(ctx context.Context) {
 
 // roleHoldersPublishWindow is how far back the boot looks for a claim change that a release
 // before this one made and did not publish (queueRoleHoldersPublish): a claim whose last write is
-// older and that does not hold its role is not read. No plan gives the number a reason beyond
-// bounding the boot's read. Each issue inside it costs the boot one outbox row and its lane one
-// PUT, so a longer window costs a boot one more of each for every issue whose claims last changed
-// inside the longer span.
+// older and that does not hold its role is not read. The window bounds the boot's read.
+// Each issue inside it costs the boot one outbox row and its lane one PUT, so a longer window
+// costs a boot one more of each for every issue whose claims last changed inside the longer span.
 const roleHoldersPublishWindow = 7 * 24 * time.Hour
 
 // queueRoleHoldersPublish queues one role-holder publication for each issue of the project that has
@@ -1452,7 +1452,7 @@ func (w *workflowRuntime) wakeClaimRelease(issue string) {
 // than sent: Dispatch would refuse the whole record over it, and a space or a newline in it would
 // shift the columns of `dispatch steps` or forge a line of it.
 //
-// The session is named only while the claim holds it (plan E's t-e-54): a claim the boot could not
+// The session is named only while the claim holds it: a claim the boot could not
 // suspend can record another claim's session, or one no claim holds, and its step's record would
 // show that session as the one at work, as the role-holder publication would (RoleHolders,
 // which leaves it out). The check only reads. It asks the machine first (Machine.Admits: no lock,
@@ -1785,20 +1785,28 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	}
 	// servesNone is whether the live records the boot just read (heardAtBoot) name no repository,
 	// as a fresh install's do: the daemon then serves none until an issue names one, and says so
-	// once, at info, for an operator to read (dispatch://INFRA-4401 A2). It says it once the
+	// once, at info, for an operator to read. It says it once the
 	// consumers are open, so an attempt that fails after the read, whose next attempt reads the
 	// records again, says nothing.
 	servesNone := len(w.repositories.liveNames()) == 0
 	// The give-up bound takes intake's production values (ConsumerSpec's defaults), and a give-up's
 	// notice wakes its outbox lane through the records' own lane wake once it commits.
-	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
+	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		AckWait: cfg.WorkerRPCTimeout, NakDelay: time.Second, Logger: w.log,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
 		RankWatch:  w.admission.RankWatch,
-	})
+	}
+	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies
+	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent). A workflow with no
+	// client sets neither reader. OpenConsumers refuses it, naming the missing field.
+	if w.dispatch != nil {
+		spec.ReadDispatchEvent = w.dispatch.IssueEvent
+		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
+	}
+	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
 		conn.Close()
 		w.conn.Store(nil)
@@ -1830,9 +1838,15 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // is read by the run, never by the issue's phase: one role runs several phases — the implementer
 // runs implementing and retro, and the role the project's `production_check` named at the open
 // (record.ProductionCheck.Role) runs each look of the check — and a task written for the first is
-// not the work of the third; two tasks can stand at different steps at once, and each run keeps
-// its own stored role. A delivery carrying a generation or entry is fenced against the issue's
-// generation and the role's current stored-run entry (roleEntryTx).
+// not the work of the third; two tasks of one plan stand at two phases at once, each of its own
+// run. The run is compared too, against the issue's, because a re-admission can restart the
+// issue in the phase it stood in: an operator suspension keeps a claim's queued task (supervise's
+// settle), so without it the operator's resume would send the run that is over's task into the
+// new run, ahead of the new run's own. A task of no run (generation 0) is read at the issue's run.
+// A task that carries a phase entry (Delivery.Entry) is held to it as well: one of an entry below
+// the one its role stands on now (roleEntryTx, the entry of the run that raised the role's highest
+// entry, as the outbox's start fence reads it) is work a later entry has superseded, so it is
+// dropped, which closes the window between the outbox's start fence and the delivery.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the step its issue stands at: the operator asked for
@@ -1870,6 +1884,12 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil || !stands {
 			return err
 		}
+		// A task of an entry its role has left is dropped rather than sent, the rule the outbox's
+		// start fence judges a start of that entry by (entryHolds), under the same guard the fence
+		// reads it at (the outbox's start): only a task that carries an entry and names a phase is
+		// held to it, against the entry the role stands on now, read as the fence reads it
+		// (roleEntryTx). It closes the window between that fence's read and the delivery: a move
+		// that raises the entry between them leaves the task dropped.
 		if d.Entry > 0 && d.Phase != "" {
 			entry, _, err := roleEntryTx(ctx, tx, w.records, c.Issue, c.Role)
 			if err != nil {
@@ -1887,8 +1907,25 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 	return stands, nil
 }
 
-// stepStandsIn checks whether the claim's open run still stands on an active task at phase at,
-// preserving a closing retro's active turn when its entry is set.
+// stepStandsIn is the one rule of whether the step a task or a start of token's claim was queued
+// for, at phase at on run generation of issue, still stands, read in tx: the claim runs an open
+// run there whose task is neither held nor stopped (record.Store.StepStands). Its two judges are
+// the supervisor's, of a delivery and of a start under the machine's lock (workflowRuntime's
+// stepStands, supervise.Deps.StepStands), and the outbox's, of a start row before it acts
+// (outbox's supervise).
+//
+// The retro after the close, or beside the merge, of run generation (record.RunRetro.Open) keeps
+// its run open while the issue has left its phases, and decides a task of the retro phase on its
+// own: such a task stands where that retro was running at the close (its Entry set). The close
+// keeps that retro's turn and sends it no task of its own (workflow's retroAtClose, P4 of
+// dispatch://INFRA-5602), so this task is the retro's whole work: one the claim holds and no turn
+// has taken yet, its claim booting after a resume, queued behind a turn of the agent's own or in a
+// send's backoff, and one a provider error took back from the turn that had it, which goes again
+// on the ladder. Dropped, it would leave the retro to end at its bound with no rating; held, its
+// turn's completion is the retro's report (api's servedRetroRun, on the record's entry). A retro
+// the close or the move into merging opened instead (Entry 0) is sent its own task of no phase,
+// and a task of the retro phase does not stand, though that retro's run is open, so the agent is
+// not handed the retro twice.
 func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
 	if at == phase.Retro {
 		retro, err := records.RunRetro(ctx, tx, issue, generation)
@@ -1982,8 +2019,8 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 // phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's first
 // step that takes work (record.Issue.FirstOpenStep, which reads the running steps with the issue),
 // which the pod start gate puts first among the starts no request
-// raised — deaths, a roles container's restart, a pod an update round replaced
-// (dispatch://INFRA-5297/spec R3). An issue in a phase the architect works (admitted, accepting)
+// raised — deaths, a roles container's restart, a pod an update round replaced.
+// An issue in a phase the architect works (admitted, accepting)
 // has no phase worker, so the order falls back to claim.Roles there, and so does an issue the
 // daemon does not record, which has no phase: the answer is "" for both, as it is for an issue no
 // step of which takes work. The gate orders one role first, so of several running steps the first
@@ -2049,14 +2086,14 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // task where the task carried it (workflow.NarrowRootTask). An issue the record does not hold is
 // kept rather than dropped: a person's decision is never lost, and this answer drops one only
 // where the record says another tree is owed it. The start task names the roots that rest on the
-// root's approval apart from its decisions (workflow.ArchitectStart.Resting, dispatch://INFRA-3320
-// R8), so a task written again names them again, as the record shows them now
+// root's approval apart from its decisions (workflow.ArchitectStart.Resting),
+// so a task written again names them again, as the record shows them now
 // (workflow.ArchitectStartOf, workflow.NarrowRootTask), and a task left naming no decision still
 // names them. A task left naming nothing at all is retired rather than sent, and its delivery's
 // write releases whatever it still held.
 //
-// A task that also carries news of the approved design (supervise.Delivery.News: since #3711 a
-// root architect's entry start carries the kept decisions and the news it is owed) is narrowed in
+// A task that also carries news of the approved design (supervise.Delivery.News: a root
+// architect's entry start carries the kept decisions and the news it is owed) is narrowed in
 // the start's own text, the one the news follows (record.DeliveryNews.Task), and the narrowed text
 // and the news are rendered again by the one render every task of news goes through
 // (narrowedNews, designNews, renderNews). So the news it carries is exactly what its text names,
@@ -2399,9 +2436,10 @@ func (w *workflowRuntime) recordedIssue(ctx context.Context, key string) (*recor
 // a move a human made while the daemon was down carries its own event, which the durable stream
 // consumer still holds and delivers with the actor that made it, so nothing here re-derives one.
 // The listing is read first, then the notification stream's own current position (target), then
-// the Dispatch consumer's own: a message published between the listing and target would land in
-// the listing but go uncounted by target, and reading the consumer's position last catches it up
-// as far as this call can before deciding what a record behind target must still wait for.
+// the Dispatch consumer's own. Reading target before the listing could leave a message published
+// between them in the listing but uncounted by target. Reading the consumer's position last
+// catches it up as far as this call can before deciding what a record behind target must still
+// wait for.
 //
 // The listing reads every status, not only the workflow's own (todo through retro): Dispatch
 // already returns its complete project list in one call (HTTPClient.ListIssues filters it
@@ -2841,10 +2879,9 @@ type sweptFact struct {
 // (intake.Applied), and that read is the point of taking the batch rather than one fact at a
 // time. A sweep runs every minute over every claim, and a claim that is silent and stays silent
 // mints the same id at every sweep for ever, since the id is the claim token and a last step
-// that does not move. The reading this work was filed for found hundreds of claims with a last
-// step more than an hour old (dispatch://INFRA-3163), and without this read the pass would open
-// a transaction for each of them every minute on the one advisory lock every fact of the daemon
-// takes (intake.ApplyFact), each one only to be told the fact was applied already.
+// that does not move. Without this read the pass would open a transaction for each silent claim
+// every minute on the one advisory lock every fact of the daemon takes (intake.ApplyFact), each
+// one only to be told the fact was applied already.
 //
 // A failure of that read takes the whole sweep down with it, no fact of it applied, so it is
 // logged here in the register the failure of one apply below is logged in: its caller discards
@@ -2934,7 +2971,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	supervision.applySweepFacts = w.applySweepFacts
 	supervision.openRuns = w.openRuns
 	if w.pauses != nil {
-		// The flag is read again at each sweep (decision 18), so a pause made or ended through a
+		// The flag is read again at each sweep, so a pause made or ended through a
 		// daemon of an earlier release during an upgrade, which takes no project hold, reaches this
 		// daemon's machines within one sweep.
 		w.outbox.refreshPause = w.pauses.service.Refresh
@@ -3082,12 +3119,10 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 // admitted.
 //
 // Each budget counts from the moment its transaction holds a connection of the pool, and the wait
-// for that connection has replayAcquire of its own (store.BoundAfterAcquire). Counted from before
-// that wait, a budget was the pool queue's bound as well: the live failures of the restored claims
-// apply beside the replay, each on a connection of its own, and the replay's read waited behind
-// them for one of the pool's few connections until its budget ran out ("read which supervise facts
-// are applied: context deadline exceeded after 5.012s", TestAReplayOfHundredsOfUnappliedFacts
-// BesideLiveFailuresOutlastsItsBudget on main's CI).
+// for that connection has replayAcquire of its own (store.BoundAfterAcquire). A budget counted
+// before that wait would also bound the pool queue: live failures of restored claims apply beside
+// the replay on connections of their own, so the replay could spend its budget waiting for one of
+// the pool's few connections before its read began.
 func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, budget time.Duration) error {
 	var terminal []supervise.Claim
 	var ids []string
@@ -3220,10 +3255,10 @@ func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context, bootID in
 // repairCutoverMergers applies the boot's one-time repair of the mergers the `awaiting_merge`
 // cutover left stopped (intake.CutoverMergerRepair, workflow's cutoverMergerRepair), under the
 // one event id the project keeps for it, so processed_events records that it ran and a later
-// boot's apply is a duplicate that repairs nothing (dispatch://INFRA-3274/spec R2). run applies
+// boot's apply is a duplicate that repairs nothing. run applies
 // it after the listing's reconcile and the roots' catch-up and before the consumers start, so no
 // wake of the boot comes before it. A duplicate runs no handler, and the boot still writes its one
-// record of the repair (R2), so this logs it: the repair owed a start to no merger.
+// record of the repair, so this logs it: the repair owed a start to no merger.
 func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 	result, err := intake.ApplyFact(ctx, w.pool, "daemon", "cutover-merger-repair:"+w.dispatchProject, intake.CutoverMergerRepair{}, w.handlers...)
 	if err != nil {
@@ -3312,11 +3347,12 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 // serializer is free. That lock is a queue behind every fact, and intake gives a message at least
 // ten minutes for the same wait (intake.HandlerLimitFor), so a wait of tens of seconds is load and
 // not a fault; and an error here ends the workflow (w.failed) and with it the daemon, so a bound
-// would turn a slow queue into a restart, which is what started INFRA-3169. The wait still ends
-// when the real work ahead of it ends: every connection of the daemon's pool carries the idle
-// bound (internal/store's idleBound, 30 s), so a holder of the serializer that sits in its
-// transaction with no statement running loses its connection, and the lock with it — the
-// transaction nobody ended, which INFRA-3169 measured. The boot's bound stays the boot's own:
+// would turn a slow queue into a restart. The wait still ends
+// when the real work ahead of it ends. By default the pool's connections carry the idle bound
+// (internal/store's idleBound, 30 s), so a holder of the serializer that sits in its transaction
+// with no statement running loses its connection, and the lock with it. A DSN can override or
+// disable that default (store.Open).
+// The boot's bound stays the boot's own:
 // replayTerminal gives each fact it replays a budget (bootTimeout, daemon.go), since a boot that
 // waits on a Postgres that never answers would hang with nothing logged.
 //

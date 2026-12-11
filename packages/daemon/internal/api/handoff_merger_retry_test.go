@@ -124,7 +124,7 @@ func unreadMergeTaskHeld(t *testing.T, h *harness, handlers []intake.Handler, ge
 
 // unreadMergeTaskHeldAtTheMerge stands statusRoot at its merge (standAtTheMerge) on the status
 // harness h, and returns the merger's claim, which has served no run and holds the merging task of
-// generation and of entry 1, the entry the merger's row stands on, undelivered and unconfirmed
+// generation and of entry 1, the entry the merger's run stands on, undelivered and unconfirmed
 // (holdingTask). The supervisor drops a task whose step no longer stands, as the daemon wires it
 // (wireStepStands), from before the claim is made, so the claim's machine carries that rule. The claim
 // has no connection yet, so the task waits unsent and is not put to the rule.

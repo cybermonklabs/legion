@@ -586,6 +586,7 @@ func TestALinkedMergeOfASecondRepositoryOpensItsCheckBesideTheOwnMergesCheck(t *
 	clock := &checkClock{now: stepClock}
 	engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
 	own := ownMergedFact()
 	own.MergedAt = nine

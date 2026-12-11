@@ -13,16 +13,16 @@ import (
 // dueReviewRows is the from and where of the reads of due technical reviews, with the project as
 // $1, the reviewer's role as $2 and the latest completion as $3: of each reviewing issue, the
 // reviewer's row now (rowNowOrder, the row of the step of its run of the highest entry).
-var dueReviewRows = ` from (select distinct on (issue) * from phases
+var dueReviewRows = builtSQL(` from (select distinct on (issue) * from phases
 	where issue in (select member.key from issues member
 		where member.project = $1 and member.phase = 'reviewing'
 		and not exists (select 1 from issues root where root.key = member.tree and root.linger_until is not null))
 	and role = $2 order by issue, ` + rowNowOrder("phases") + `) phases
-	where completed_at <= $3 and decision ? 'deferredStuck'`
+	where completed_at <= $3 and decision ? 'deferredStuck'`)
 
 func (s *Postgres) HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) (bool, error) {
 	var due bool
-	if err := tx.QueryRow(ctx, `select exists(select 1`+dueReviewRows+`)`,
+	if err := tx.QueryRow(ctx, `select exists(select 1`+string(dueReviewRows)+`)`,
 		project, claim.RoleReviewer, completedBy).Scan(&due); err != nil {
 		return false, fmt.Errorf("check for due technical reviews: %w", err)
 	}
@@ -30,7 +30,7 @@ func (s *Postgres) HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project
 }
 
 func (s *Postgres) DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error) {
-	rows, err := tx.Query(ctx, `select `+phaseColumns+dueReviewRows+` order by issue`, project, claim.RoleReviewer, completedBy)
+	rows, err := tx.Query(ctx, `select `+phaseColumns+string(dueReviewRows)+` order by issue`, project, claim.RoleReviewer, completedBy)
 	if err != nil {
 		return nil, fmt.Errorf("list due technical reviews: %w", err)
 	}

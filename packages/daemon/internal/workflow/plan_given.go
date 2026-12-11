@@ -578,8 +578,9 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // changes the text of another task, or that replaces its task with a task of another id, gives it
 // no text of that other task. A held task that names no plan task, which a release before this
 // one queued, when every plan held one task, is read at this send as of the task that works on
-// the issue's own branch (record.StoredPlan.TaskOfBranch of claim.IssueBranch): the task of a plan
-// of one task, which takes that branch at its start and keeps it when a later version adds tasks.
+// the issue's own branch (record.StoredPlan.TaskOfBranch of claim.IssueBranch, for the issue the
+// plan is of, with no repository to weigh, since no pull request is read): the task of a plan of
+// one task, which takes that branch at its start and keeps it when a later version adds tasks.
 // A task whose own task stored no longer holds keeps the text its step was composed with, and so
 // does a task that holds no owner's part (HoldsTaskText): the task of an issue with no plan rows,
 // of the merge, an operator's own.
@@ -683,13 +684,14 @@ func laterVersionRefusal(issue string, held record.PlanVersion, next plan.Plan) 
 }
 
 // heldPlan is the plan in force of stored as its owner's blocks gave it, which a later version is
-// compared with (plan.ChangedTasks): each task's block as its row stores it (record.PlanTask.Block),
-// with the part, the parent and the owner read, the task of read of its id (intake.HeldPlan, the
-// version the route read from its document before the fact, which compareVersion holds to be the
-// version of stored), and the steps it names. A task read holds none of has no part, no parent and
-// no owner, as a task of version 0 of the default steps has. Its steps are its stored steps, but
-// for a block that named none (record.PlanTask.StepsByDefault), whose stored steps are the default
-// steps it runs, which a block naming them would differ from.
+// compared with (plan.ChangedTasks, plan.RunningChange): each task's block as its row stores it
+// (record.PlanTask.Block), with the part, the parent and the owner read, the task of read of its id
+// (intake.HeldPlan, the version the route read from its document before the fact, which
+// compareVersion holds to be the version of stored), and the steps it names, and each role it
+// defines. A task read holds none of has no part, no parent and no owner, as a task of version 0 of
+// the default steps has. Its steps are its stored steps, but for a block that named none
+// (record.PlanTask.StepsByDefault), whose stored steps are the default steps it runs, which a block
+// naming them would differ from.
 func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 	held := plan.Plan{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
 	for i := range stored.Tasks {

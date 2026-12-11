@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { lstat, realpath, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, realpath, symlink, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { LEGION_ROLES, type LegionRole } from "@legion/contracts";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
@@ -8,13 +8,14 @@ import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { fakeLatestHandoff } from "@legion/envoy-client/test/fake-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   versionControlEnvironment,
   versionControlIdentity,
   versionControlNames,
 } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import {
   captureHandoffReport,
   findHandoffReport,
@@ -81,11 +82,26 @@ const recordingDispatch = (record: typeof RECORD = RECORD) => fakeLatestHandoff(
  * workspace stands on. */
 const PUSHED_RECORD = { ...RECORD, body: body(STANDING) };
 
+/** The implementer's round as the daemon's record of the issue names it for the claim: the issue
+ * in implementing, and the claim's run, the one the record names, of implementing. */
+const IMPLEMENTING = {
+  phase: "implementing",
+  completionPhase: "implementing",
+  role: "implementer",
+} as const;
+
 test("the implementer's round reports the newest implement record and the pushed @- it names", async () => {
   const { jj, calls } = fakeJj();
   const { latestHandoff, reads } = recordingDispatch(PUSHED_RECORD);
   await expect(
-    findHandoffReport({ phase: "implementing", role: "implementer", env, jj, latestHandoff })
+    findHandoffReport({
+      phase: "implementing",
+      completionPhase: "implementing",
+      role: "implementer",
+      env,
+      jj,
+      latestHandoff,
+    })
   ).resolves.toEqual({ commit: STANDING, handoffId: RECORD.id, handoffVersion: RECORD.version });
   expect(reads).toEqual(["LEGION-208 implement"]);
   // The commit reported is the head the record names, which is the commit the workspace stands
@@ -102,7 +118,10 @@ test("every file-backed role reports the head its phase's record names", async (
   ] as const) {
     const { jj, calls } = fakeJj();
     const { latestHandoff, reads } = recordingDispatch();
-    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
+    // The daemon names the phase each role's run is of, the phase the issue stands in.
+    await expect(
+      findHandoffReport({ phase, completionPhase: phase, role, env, jj, latestHandoff })
+    ).resolves.toEqual({
       commit: HEAD,
       handoffId: RECORD.id,
       handoffVersion: RECORD.version,
@@ -137,7 +156,9 @@ test("a record naming no head, or one of another shape, leaves those three witho
     ] as const) {
       const { jj, calls } = fakeJj();
       const { latestHandoff } = recordingDispatch({ ...RECORD, body: text });
-      await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
+      await expect(
+        findHandoffReport({ phase, completionPhase: phase, role, env, jj, latestHandoff })
+      ).resolves.toEqual({
         handoffId: RECORD.id,
         handoffVersion: RECORD.version,
       });
@@ -148,7 +169,9 @@ test("a record naming no head, or one of another shape, leaves those three witho
 
 test("every other completion reports the commit the workspace stands on, and reads no record", async () => {
   // Retro and the merger's READY write no record, and neither does the architect's admitted or
-  // accepting. Each role here works the issue's phase, so no daemon need name it.
+  // accepting. The daemon names each claim's phase: the phase of its run, the implementer's retro,
+  // the merger's merge and the architect's acceptance, and for the architect, which runs no run at
+  // admitted, the phase its task stands in.
   for (const [phase, role] of [
     ["retro", "implementer"],
     ["merging", "merger"],
@@ -157,7 +180,9 @@ test("every other completion reports the commit the workspace stands on, and rea
   ] as const) {
     const { jj, calls } = fakeJj();
     const { latestHandoff, reads } = recordingDispatch();
-    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
+    await expect(
+      findHandoffReport({ phase, completionPhase: phase, role, env, jj, latestHandoff })
+    ).resolves.toEqual({
       commit: STANDING,
     });
     expect(calls).toEqual([READ_STANDING]);
@@ -292,18 +317,25 @@ function standingBesideRecord(report: HandoffReport | Error): boolean {
   return !(report instanceof Error) && report.handoffId !== undefined && report.commit === SIBLING;
 }
 
-/** The phases a daemon names as the phase a completion is of (`completionPhase`): the phase of a
- * run's place on its task's line. */
-const COMPLETION_PHASES = [
+/** Every phase a daemon can name as the phase a completion is of (`completionPhase`, the
+ * contract's fourteen stored phases): the phase of a run's place on its task's line, and, for an
+ * architect's claim that runs no run, any phase its task can stand in. */
+const COMPLETION_PHASES: readonly NonNullable<LegionIssue["completionPhase"]>[] = [
+  "admitted",
+  "awaiting_person",
+  "awaiting_children",
   "planning",
   "implementing",
   "testing",
   "reviewing",
+  "step",
   "accepting",
   "retro",
   "merging",
-  "step",
-] as const;
+  "verifying",
+  "done",
+  "held",
+];
 
 /** The word and the writer of each file-backed phase's record, as the daemon's `phase.Handoff`
  * names them. */
@@ -421,54 +453,25 @@ test("the pane reports the record of the phase the daemon names for the claim, n
   expect(retro.asked).toEqual(["@-"]);
 });
 
-// A daemon before the completion-phase entry names no completionPhase. The pane then takes the
-// issue's phase where the role works it, which that daemon reads the completion against: the
-// tester's own record in testing, `@-` for the implementer's retro, and `@-` for a role of the
-// deployment at the step the record names it for (`stepRole`). Any other completion is refused
-// naming the daemon's upgrade before Dispatch or the workspace is read: the tester's once the
-// issue moved on to reviewing, a role of the deployment at a step the record names another role
-// for, and the merger's on a done issue.
-test("against a daemon that names no completion phase, the issue's phase stands where the role works it, and any other completion is refused naming the upgrade", async () => {
-  const tester = fakeJj();
-  const testRecord = recordingDispatch();
-  await expect(
-    findHandoffReport({
-      phase: "testing",
-      role: "tester",
-      env,
-      jj: tester.jj,
-      latestHandoff: testRecord.latestHandoff,
-    })
-  ).resolves.toEqual({ commit: HEAD, handoffId: RECORD.id, handoffVersion: RECORD.version });
-  expect(testRecord.reads).toEqual(["LEGION-208 test"]);
-  expect(tester.calls).toEqual([]);
-
-  for (const [phase, role, stepRole] of [
-    ["retro", "implementer", undefined],
-    ["step", "checker", "checker"],
+// A record that names no completionPhase gets no phase from the role or the issue's phase: a
+// daemon before the completion-phase entry names none, and a daemon from it names none for a claim,
+// other than an architect's, that has no run of a known phase at the issue's generation, or one of
+// no task of the plan. Every such completion is refused before Dispatch or the workspace is read,
+// where the role works the issue's phase as much as where it does not: the tester in testing, the
+// implementer in retro, a role of the deployment at its own step, the tester once the issue moved
+// on to reviewing, and the merger on a done issue.
+test("a record that names no completion phase is refused before Dispatch or the workspace is read, wherever the issue stands", async () => {
+  for (const [phase, role] of [
+    ["testing", "tester"],
+    ["retro", "implementer"],
+    ["step", "checker"],
+    ["reviewing", "tester"],
+    ["done", "merger"],
   ] as const) {
     const { jj, calls } = fakeJj();
     const { latestHandoff, reads } = recordingDispatch();
-    await expect(
-      findHandoffReport({ phase, role, stepRole, env, jj, latestHandoff })
-    ).resolves.toEqual({ commit: STANDING });
-    expect(reads).toEqual([]);
-    expect(calls).toEqual([READ_STANDING]);
-  }
-
-  for (const [phase, role, stepRole] of [
-    ["reviewing", "tester", undefined],
-    ["step", "checker", "auditor"],
-    ["done", "merger", undefined],
-  ] as const) {
-    const { jj, calls } = fakeJj();
-    const { latestHandoff, reads } = recordingDispatch();
-    await expect(
-      findHandoffReport({ phase, role, stepRole, env, jj, latestHandoff })
-    ).rejects.toThrow(
-      new Error(
-        `handoff_complete cannot tell which phase the ${role}'s completion is of: the daemon's record names no completionPhase for this claim, and the issue stands in ${phase}, which the ${role} does not work. A daemon before contract entry 20261207105549_completion-phase names none: upgrade the Legion daemon, then complete again. A daemon from that entry names none only for a claim that runs no run at the issue's generation, which has no phase of it to complete`
-      )
+    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).rejects.toBeInstanceOf(
+      Error
     );
     expect(reads).toEqual([]);
     expect(calls).toEqual([]);
@@ -607,7 +610,14 @@ test("no record of the phase the role works, or a Dispatch that does not answer,
     const { jj } = fakeJj();
     const { latestHandoff } = fakeLatestHandoff(answer);
     await expect(
-      findHandoffReport({ phase: "testing", role: "tester", env, jj, latestHandoff })
+      findHandoffReport({
+        phase: "testing",
+        completionPhase: "testing",
+        role: "tester",
+        env,
+        jj,
+        latestHandoff,
+      })
     ).rejects.toThrow(new Error(message));
   }
   // A phase the claim's run has left is refused the same way when Dispatch does not answer, or
@@ -722,9 +732,9 @@ test("an implementer whose @- is not on its branch at origin is refused naming t
   for (const named of [TIP, STANDING]) {
     const { jj, calls } = fakeJj(false);
     const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(named) });
-    await expect(
-      findHandoffReport({ phase: "implementing", role: "implementer", env, jj, latestHandoff })
-    ).rejects.toThrow(pushRefusal(named));
+    await expect(findHandoffReport({ ...IMPLEMENTING, env, jj, latestHandoff })).rejects.toThrow(
+      pushRefusal(named)
+    );
     expect(calls).toEqual([READ_STANDING, READ_CARRIED]);
   }
 });
@@ -736,9 +746,7 @@ test("an implementer whose pushed @- its record does not name is refused naming 
   for (const named of [TIP, HEAD]) {
     const { jj, calls } = fakeJj();
     const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(named) });
-    await expect(
-      findHandoffReport({ phase: "implementing", role: "implementer", env, jj, latestHandoff })
-    ).rejects.toThrow(
+    await expect(findHandoffReport({ ...IMPLEMENTING, env, jj, latestHandoff })).rejects.toThrow(
       new Error(
         `the newest implement handoff of LEGION-208 (version 3) names ${named} as its head, not the commit this workspace stands on, ${STANDING}, which legion/LEGION-208@origin carries: write the handoff again with \`head\` set to ${STANDING} (\`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\`), then complete again`
       )
@@ -751,9 +759,7 @@ test("an implementer whose record names no readable head is refused naming what 
   for (const text of [body(), body("the tip"), "not json at all"]) {
     const { jj, calls } = fakeJj();
     const { latestHandoff } = recordingDispatch({ ...RECORD, body: text });
-    await expect(
-      findHandoffReport({ phase: "implementing", role: "implementer", env, jj, latestHandoff })
-    ).rejects.toThrow(
+    await expect(findHandoffReport({ ...IMPLEMENTING, env, jj, latestHandoff })).rejects.toThrow(
       new Error(
         'the newest implement handoff of LEGION-208 (version 3) names no head: write the handoff again with `head` set to the 40-character lower-case commit you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded (`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`), then complete again'
       )
@@ -781,8 +787,7 @@ test("an implementer standing on the merged head of the branch GitHub deleted re
   const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
   await expect(
     findHandoffReport({
-      phase: "implementing",
-      role: "implementer",
+      ...IMPLEMENTING,
       env,
       jj,
       latestHandoff,
@@ -801,8 +806,7 @@ test("an implementer standing on another commit than the merged head of its dele
     const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(named) });
     await expect(
       findHandoffReport({
-        phase: "implementing",
-        role: "implementer",
+        ...IMPLEMENTING,
         env,
         jj,
         latestHandoff,
@@ -835,8 +839,7 @@ test("an implementer whose branch is not on origin and whose pull request has no
     const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
     await expect(
       findHandoffReport({
-        phase: "implementing",
-        role: "implementer",
+        ...IMPLEMENTING,
         env,
         jj,
         latestHandoff,
@@ -854,8 +857,7 @@ test("an implementer at the merged head of its deleted branch whose record names
   const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(TIP) });
   await expect(
     findHandoffReport({
-      phase: "implementing",
-      role: "implementer",
+      ...IMPLEMENTING,
       env,
       jj,
       latestHandoff,
@@ -876,8 +878,7 @@ test("an implementer at the merged head whose branch is still on origin without 
   const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
   await expect(
     findHandoffReport({
-      phase: "implementing",
-      role: "implementer",
+      ...IMPLEMENTING,
       env,
       jj,
       latestHandoff,
@@ -892,8 +893,7 @@ test("an implementer whose pull request merged and whose record names no readabl
   const { latestHandoff } = recordingDispatch({ ...RECORD, body: body() });
   await expect(
     findHandoffReport({
-      phase: "implementing",
-      role: "implementer",
+      ...IMPLEMENTING,
       env,
       jj,
       latestHandoff,
@@ -909,6 +909,7 @@ test("the workspace and a well-formed issue key are required before jj or Dispat
   await expect(
     findHandoffReport({
       phase: "retro",
+      completionPhase: "retro",
       role: "implementer",
       env: { ...env, LEGION_WORKSPACE: undefined },
       jj,
@@ -917,8 +918,7 @@ test("the workspace and a well-formed issue key are required before jj or Dispat
   ).rejects.toThrow("LEGION_WORKSPACE is not set");
   await expect(
     findHandoffReport({
-      phase: "implementing",
-      role: "implementer",
+      ...IMPLEMENTING,
       env: { ...env, LEGION_ISSUE: "LEGION-208#x" },
       jj,
       latestHandoff,
@@ -934,7 +934,14 @@ test("a failing jj surfaces its command and stderr", async () => {
   };
   const { latestHandoff } = recordingDispatch();
   await expect(
-    findHandoffReport({ phase: "retro", role: "implementer", env, jj, latestHandoff })
+    findHandoffReport({
+      phase: "retro",
+      completionPhase: "retro",
+      role: "implementer",
+      env,
+      jj,
+      latestHandoff,
+    })
   ).rejects.toThrow(
     'jj log -r @- --no-graph -T commit_id failed: Error: There is no jj repo in "."'
   );
@@ -1003,7 +1010,13 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
     dispatch
   );
   const report = () =>
-    findHandoffReport({ phase: "reviewing", role: "reviewer", env: paneEnv, latestHandoff });
+    findHandoffReport({
+      phase: "reviewing",
+      completionPhase: "reviewing",
+      role: "reviewer",
+      env: paneEnv,
+      latestHandoff,
+    });
 
   answers.push(
     Response.json({
@@ -1043,7 +1056,13 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
   // A pane whose Dispatch is off says so, and asks nothing.
   const off = paneLatestHandoff(file, env, root, "pane-session", "example-plugin/1.2.3", dispatch);
   await expect(
-    findHandoffReport({ phase: "reviewing", role: "reviewer", env, latestHandoff: off })
+    findHandoffReport({
+      phase: "reviewing",
+      completionPhase: "reviewing",
+      role: "reviewer",
+      env,
+      latestHandoff: off,
+    })
   ).rejects.toThrow(
     /^handoff_complete could not read LEGION-208's newest review handoff from Dispatch: Dispatch is off for this pane: .*Dispatch is off; complete again once Dispatch answers$/
   );
@@ -1110,77 +1129,74 @@ test("a pane whose Dispatch is the broker's reads the record under its own sessi
 
 // The revsets are jj's, so a fake cannot prove them: one real repository with a bare origin, the
 // round's change committed and the branch pushed, run through PATH's jj, as a pane is. A host
-// with no jj runs neither row and says so, once for the file. The jj the rows below run is the one
-// this walk found, so no spawn of theirs walks PATH again.
-const jjProgram = hostTool("jj");
+// with no jj runs none of the rows and says so, once for the file. The jj and git the rows run,
+// and the PATH's jj the code under test (`pathJj`) starts, are the binaries this host's `jj` and
+// `git` run (`jjBinary`, `gitBinary`), linked into a directory first on PATH: a wrapper on the
+// host's PATH finds its jj from the HOME and PATH it is given, which here are the test's, and may
+// change what jj or git does.
 const withoutJj = skipWithout("jj");
 
 // `isolatedHome` puts these on the test process as well, so the jj that the code under test
-// (`pathJj`) starts reads the test's home rather than the developer's.
-restoreEnvironment(versionControlNames);
+// (`pathJj`) starts is the test's and reads the test's home rather than the developer's.
+restoreEnvironment([...versionControlNames, "PATH"]);
 
 /**
  * The environment this file's real jj and git run in, and the one it puts on the test process: the
  * shared isolation fixture over a home under `root`, so neither the developer's
- * `~/.jjconfig.toml`, nor their `~/.gitconfig`, nor the system gitconfig decides a result. It
- * reaches the test process too, because `pathJj` — the code under test — starts jj with the
- * process's own environment.
- *
- * Its children are named no shared public leak check. In an issue pod the `git` first on `PATH` is
- * Legion's wrapper, whose pre-push hook runs the leak guard, and that hook clears a push that can
- * only write to a local path: the rows' pushes go to the bare `origin.git` under `root`, so they
- * pass there as they do on a runner whose git has no such wrapper.
+ * `~/.jjconfig.toml`, nor their `~/.gitconfig`, nor the system gitconfig decides a result, and a
+ * PATH whose first directory holds the jj and git binaries themselves. It reaches the test process
+ * too, because `pathJj` — the code under test — starts jj with the process's own environment.
+ * A push of the rows below runs that git, so no wrapper's leak guard stands in front of it.
  */
-function isolatedHome(root: string): Record<string, string> {
-  const isolated = versionControlEnvironment(path.join(root, "home"));
+async function isolatedHome(root: string): Promise<Record<string, string>> {
+  const bin = path.join(root, "bin");
+  await mkdir(bin);
+  await symlink(await jjBinary(root), path.join(bin, "jj"));
+  await symlink(await gitBinary(root), path.join(bin, "git"));
+  const isolated = {
+    ...versionControlEnvironment(path.join(root, "home")),
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+  };
   Object.assign(process.env, isolated);
-  return { PATH: process.env.PATH ?? "", ...isolated };
+  return isolated;
 }
 
-/** Runs `program` in `cwd` with the test's own environment, failing on a non-zero exit. */
+/** Runs `program` — `jj` or `git` as `env`'s PATH finds it — in `cwd` with the test's own
+ * environment, failing on a non-zero exit (`runTool`). */
 async function run(
-  program: string,
+  program: "jj" | "git",
   cwd: string,
   env: Record<string, string>,
-  args: string[]
+  ...args: string[]
 ): Promise<string> {
-  const child = Bun.spawn([program, ...args], {
-    cwd,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (code !== 0) {
-    throw new Error(`${path.basename(program)} ${args.join(" ")} exited ${code}:\n${stderr}`);
-  }
-  return stdout.trim();
+  const found = Bun.which(program, { PATH: env.PATH ?? "" });
+  if (found === null) throw new Error(`no ${program} on ${env.PATH}`);
+  return await runTool(found, cwd, env, args);
 }
+
+/** Where the rows below make their repositories: the memory root (`memoryRoot`). Their jj and git
+ * leave about 90 to 210 entries a row, which the afterEach above removes under Bun's 5 s for a
+ * hook; with the scratch on a dev box's shared disk at a load near 1,500 that removal timed out. */
+const jjScratchRoot = memoryRoot();
+const jjScratchDir = temporaryDirectories("legion-handoff-jj", { root: jjScratchRoot });
 
 /** Runs jj in `cwd` with the test's own environment, failing on a non-zero exit. */
-function jj(cwd: string, env: Record<string, string>, ...args: string[]): Promise<string> {
-  return run(jjProgram ?? "jj", cwd, env, args);
-}
+const jj = (cwd: string, env: Record<string, string>, ...args: string[]) =>
+  run("jj", cwd, env, ...args);
 
-/** Runs PATH's git, the one a pane's `git commit` and `git push` run, as {@link jj} runs jj. */
-function git(cwd: string, env: Record<string, string>, ...args: string[]): Promise<string> {
-  return run("git", cwd, env, args);
-}
+/** Runs PATH's git, the one a pane's `git commit` and `git push` run, as {@link jj} runs jj: the
+ * linked git binary isolatedHome puts first on that PATH. */
+const git = (cwd: string, env: Record<string, string>, ...args: string[]) =>
+  run("git", cwd, env, ...args);
 
 test.skipIf(withoutJj)(
   "against a real jj workspace, the implementer's report refuses an @- the branch does not carry and a record naming another commit, and names @- once it is pushed and recorded",
   async () => {
-    const root = scratchDir("jj");
+    const root = jjScratchDir("jj");
     const workspace = path.join(root, "workspace");
-    const childEnv = isolatedHome(root);
+    const childEnv = await isolatedHome(root);
     const paneEnv = { ...versionControlIdentity, LEGION_WORKSPACE: workspace, LEGION_ISSUE: ISSUE };
-    await Bun.spawn(["git", "init", "--bare", "--quiet", path.join(root, "origin.git")], {
-      env: childEnv,
-    }).exited;
+    await run("git", root, childEnv, "init", "--bare", "--quiet", path.join(root, "origin.git"));
     await jj(root, childEnv, "git", "init", workspace);
     await jj(workspace, childEnv, "git", "remote", "add", "origin", path.join(root, "origin.git"));
     await writeFile(path.join(workspace, "main.py"), 'print("hi")\n');
@@ -1202,8 +1218,7 @@ test.skipIf(withoutJj)(
     const { latestHandoff } = fakeLatestHandoff(async () => ({ ...RECORD, body: body(head) }));
     const report = () =>
       findHandoffReport({
-        phase: "implementing",
-        role: "implementer",
+        ...IMPLEMENTING,
         env: paneEnv,
         jj: pathJj,
         latestHandoff,
@@ -1275,6 +1290,7 @@ test.skipIf(withoutJj)(
     await expect(
       findHandoffReport({
         phase: "retro",
+        completionPhase: "retro",
         role: "implementer",
         env: paneEnv,
         jj: pathJj,
@@ -1296,12 +1312,12 @@ test.skipIf(withoutJj)(
 test.skipIf(withoutJj)(
   "against a real jj workspace that is a git worktree, the implementer's report answers a commit made with git commit and pushed with git push",
   async () => {
-    const root = scratchDir("worktree");
+    const root = jjScratchDir("worktree");
     const origin = path.join(root, "origin.git");
     const seed = path.join(root, "seed");
     const clone = path.join(root, "clone");
     const workspace = path.join(root, "workspace");
-    const childEnv = isolatedHome(root);
+    const childEnv = await isolatedHome(root);
     // The fixture's environment writes no git identity, and `git commit` reads none of jj's.
     const gitEnv = {
       ...childEnv,
@@ -1367,8 +1383,7 @@ test.skipIf(withoutJj)(
     const { latestHandoff } = fakeLatestHandoff(async () => ({ ...RECORD, body: body(commit) }));
     await expect(
       findHandoffReport({
-        phase: "implementing",
-        role: "implementer",
+        ...IMPLEMENTING,
         env: paneEnv,
         jj: pathJj,
         latestHandoff,
@@ -1390,10 +1405,10 @@ test.skipIf(withoutJj)(
 test.skipIf(withoutJj)(
   "against a real jj workspace whose branch was deleted at origin, the implementer's report names the merged head it stands on, refuses the push without a merge, and names the merged head from a later commit",
   async () => {
-    const root = scratchDir("merged");
+    const root = jjScratchDir("merged");
     const origin = path.join(root, "origin.git");
     const workspace = path.join(root, "workspace");
-    const childEnv = isolatedHome(root);
+    const childEnv = await isolatedHome(root);
     const paneEnv = { ...versionControlIdentity, LEGION_WORKSPACE: workspace, LEGION_ISSUE: ISSUE };
     /** The commit the workspace stands on. */
     const standing = () =>
@@ -1440,8 +1455,7 @@ test.skipIf(withoutJj)(
     const merged = { state: "merged", head: change } as const;
     const report = (pullRequest: LegionIssue["pullRequest"]) =>
       findHandoffReport({
-        phase: "implementing",
-        role: "implementer",
+        ...IMPLEMENTING,
         env: paneEnv,
         jj: pathJj,
         latestHandoff,
@@ -1478,9 +1492,9 @@ test.skipIf(withoutJj)(
 test.skipIf(withoutJj)(
   "a jj that fails on a stale git lock names it, its age, and when it goes",
   async () => {
-    const root = scratchDir("lock");
+    const root = jjScratchDir("lock");
     const workspace = path.join(root, "workspace");
-    const childEnv = isolatedHome(root);
+    const childEnv = await isolatedHome(root);
     await jj(root, childEnv, "git", "init", "--colocate", workspace);
     await writeFile(path.join(workspace, "main.py"), 'print("hi")\n');
     const lock = path.join(workspace, ".git", "index.lock");

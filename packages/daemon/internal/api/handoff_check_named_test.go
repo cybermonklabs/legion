@@ -123,7 +123,7 @@ func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *
 }
 
 // The merger's held-task exception takes only its own unread merging task, of the issue's current
-// generation and of the entry its row stands on, and only while the issue is in verifying. A
+// generation and of the entry its run stands on, and only while the issue is in verifying. A
 // merger's held merging task of another entry is refused naming both entries. A task of another
 // generation, a task of another phase, another role's claim holding the merging task, and the
 // merger's own merging task while the issue is in implementing, after a move back, are each
@@ -181,12 +181,7 @@ func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused
 			}
 			mergedWithItsMergerAtWork(t, h, handlers, merger.token)
 			if tc.mergerEntry != 1 {
-				if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-					return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: statusRoot, Role: claim.RoleMerger, Claim: merger.token,
-						EntryTask: "Merge pull request #42.", Entry: tc.mergerEntry})
-				}); err != nil {
-					t.Fatalf("raise the merger's entry: %v", err)
-				}
+				seedEntryRun(t, h, statusRoot, claim.RoleMerger, record.RunEntry{Entry: tc.mergerEntry, Task: "Merge pull request #42."})
 			}
 			if tc.at != "" {
 				acceptPhase(t, h, statusRoot, tc.at)

@@ -150,9 +150,16 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		intoMerging(key, "retro-"+key)
 		sentBack(key)
 	}
-	// Unwind the run-owned schema first, as a rollback to the release before the sign-off
-	// migration does. It copies run entries back onto the phases rows the backfill reads, and drops
-	// the owner's steps' columns and version row, so the roll forward runs that migration again too.
+	// Unwind the run-owned schema first, newest first, as a rollback to the release before the
+	// sign-off migration does: the legacy reviewer runs' way back deletes its version row alone, and
+	// the step-run way back copies run entries back onto the phases rows and re-arms the owner's steps.
+	legacyWayBack, err := migrations.WayBack(legacyReviewerRunsMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, legacyWayBack); err != nil {
+		t.Fatalf("the legacy reviewer runs' way back: %v", err)
+	}
 	stepRunsWayBack, err := migrations.WayBack(20261207052831)
 	if err != nil {
 		t.Fatal(err)
@@ -175,8 +182,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, wayBack); err != nil {
 		t.Fatalf("the way back: %v", err)
 	}
-	if applied, err := r.st.Migrate(ctx); err != nil || applied != 3 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade and the owner's steps", applied, err)
+	if applied, err := r.st.Migrate(ctx); err != nil || applied != 4 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill, step runs, owner steps and legacy reviewer runs", applied, err)
 	}
 	reasons := map[string]string{}
 	for _, key := range unproved {

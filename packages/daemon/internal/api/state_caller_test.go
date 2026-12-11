@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -12,12 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -48,47 +43,13 @@ func stateServer(t *testing.T, state State, claims []supervise.Claim) http.Handl
 }
 
 // stateOptions is what that daemon answers from, apart so a test that reads the daemon's own
-// log takes them and adds its logger (narrowing_test.go's stateNarrowed). Its record store answers
-// the record route's caller that names askingClaim the completion phase each issue of state
-// carries (completionPhasesOf), and reads every other thing as the store does.
+// log takes them and adds its logger (narrowing_test.go's stateNarrowed).
 func stateOptions(state State, claims []supervise.Claim) Options {
 	return Options{
 		Steps: config.DesignGateRootIssues.Steps(),
 		State: fakeSource{state: state, claims: claims}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
-		Record:    runPhases{Store: record.NewStore(), phases: completionPhasesOf(state)},
 		CallerPod: fixturePodOf,
 	}
-}
-
-// askingClaim is the claim the shape gate's caller names on the record route (`?claim=`), as the
-// `legion` tool names its own before a handoff_complete (issueRecordRoute), so the record of the
-// issue record holds the `completionPhase` the route writes for such a caller.
-const askingClaim claim.Token = "legion-legion-legion-208-tester"
-
-// runPhases is a record store whose RunPhase, the read of the phase of the run a claim runs or
-// last ran at an issue's generation, answers from phases, by issue key and then by claim token,
-// and no run for a pair it does not hold; every other read is Store's.
-type runPhases struct {
-	record.Store
-	phases map[string]map[claim.Token]phase.Phase
-}
-
-func (r runPhases) RunPhase(_ context.Context, _ pgx.Tx, issue string, _ uint64, token claim.Token) (phase.Phase, bool, error) {
-	at, ran := r.phases[issue][token]
-	return at, ran, nil
-}
-
-// completionPhasesOf is the phase of askingClaim's run on each issue of state that carries a
-// completion phase (Issue.CompletionPhase): a state source writes none, so a fixture that carries
-// one says what the record route answers that claim, and the state server answers it so.
-func completionPhasesOf(state State) map[string]map[claim.Token]phase.Phase {
-	phases := map[string]map[claim.Token]phase.Phase{}
-	for key, issue := range state.Issues {
-		if issue.CompletionPhase != "" {
-			phases[key] = map[claim.Token]phase.Phase{askingClaim: issue.CompletionPhase}
-		}
-	}
-	return phases
 }
 
 // asked is a GET of target on handler, asked from remote with no credential of any kind, and

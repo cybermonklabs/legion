@@ -262,8 +262,11 @@ changes nothing. These reads share the implement App's hourly limit with the `gh
 implementer's and merger's pane. A rate-limit answer ends the start's reads there, and each issue's
 next handoff reads it. The
 implementer's completion of implementing reads its branch's open pull request with the implement
-App too, and is refused `HANDOFF_NO_PULL_REQUEST` when there is none and the record holds none
+App too, and is refused `HANDOFF_NO_PULL_REQUEST` when no eligible own pull request is open or recorded
 merged, or when the open pull request's head is not the completion's commit.
+For a next change after a retained merge, with no own pull request and only an external record corrected,
+the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
+The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
 lists for each App the daemon holds a key for (`GET /app/installations`), whichever owners the
@@ -979,16 +982,16 @@ What each part is for:
   refused: the daemon's own wake to an architect is a notice); and the words, as `prompt` in the
   key or as `prompt_file`, a path, never both and never neither. On `work_back` a hook may also
   name `moves`, the moves it counts, each written `<from>-<to>` of two workflow phases, which differ
-  but in `step-step` (`testing-implementing`, `reviewing-implementing`, `merging-implementing`, or
-  any other of the 41 moves back a task's line can make, such as `testing-reviewing` on a task
-  whose reviewer step comes before its tester step), or the word `any`,
-  which is also what a hook that leaves the key out takes.
-  A pair that no line makes as a move back is refused, since the hook would never
-  fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into
-  `retro` or `merging`, or from `retro` into `merging`, since the merge ends every line, with the
-  retro just before it on a run from before the retro moved beside the merge (`merging-retro` is a
-  move back and is taken), and a move from `implementing` to `testing`,
-  `reviewing` or `accepting`, whose steps come after the implementer's.
+  but in `step-step` (`testing-implementing`, `reviewing-implementing`, `merging-implementing`,
+  `step-implementing`, `step-step`, or any other of the 41 moves back a task's line can make, such
+  as `testing-reviewing` on a task whose reviewer step comes before its tester step), or the word
+  `any`, which is also what a hook that leaves the key out takes. A pair that no line makes as a
+  move back is refused, since the hook would never fire: a move from `planning`, `implementing`,
+  `testing`, `reviewing`, `accepting` or `step` into `retro` or `merging`, or from `retro` into
+  `merging`, since the merge ends every line, with the retro just before it on a run from before
+  the retro moved beside the merge (`merging-retro` is a move back and is taken), and a move from
+  `implementing` to `testing`, `reviewing` or `accepting`, whose steps come after the
+  implementer's.
   A hook fires
   when the move is one it counts and the counts of the moves it
   counts, added up, are then a whole multiple of its `every`
@@ -1464,8 +1467,9 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 ## Secrets and files
 
 - **The operator token** authenticates `legion controller start`, `legion claims`,
-  `legion project`, `legion intake` and `legion issue status <issue> <status> --sequence <last_seq>`
-  from an operator's shell. Make one long random string in a file only you can read:
+  `legion project`, `legion intake`, `legion issue status <issue> <status> --sequence <last_seq>`,
+  `legion issue confirm-pod-release` and `legion issue pod-release-records` from an operator's
+  shell. Make one long random string in a file only you can read:
 
   ```sh
   openssl rand -hex 32 > operator-token && chmod 0600 operator-token
@@ -2336,6 +2340,27 @@ refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 A root on the backlog or in icebox stops its tree: its agents are suspended and the slots
 its issues held go to the next issues in line. `todo` admits a labelled root again, as a new
 generation that starts from its architect.
+
+## Confirm the release of a pod no reader can read
+
+These two commands read the records of an issue pod whose workspace no reader can read, and
+record a person's confirmation that its workspace may go.
+[A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#a-pod-no-reader-can-read)
+says when the daemon keeps such a pod, what its notice and its records hold, what ends the hold,
+when to confirm, what each refusal means, and what ends a confirmation. Read it before you
+confirm. [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read)
+says how to find such a pod.
+
+```sh
+legion issue pod-release-records WIDGETS-12 --config legion.yaml --operator-token-file operator-token
+legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its work is pushed, so the pod may go' \
+  --confirmed-by '<person>' --source 'dispatch://WIDGETS-12/ask/<id>' \
+  --config legion.yaml --operator-token-file operator-token
+```
+
+`--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
+without it the record names `operator`. `--source` is the reference to that word, such as the
+answered ask.
 
 ## Replay or discard a message the intake gave up
 

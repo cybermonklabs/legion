@@ -545,8 +545,20 @@ left join lateral (select p.entry, p.entry_task, p.entry_given_task, p.entry_fro
   on true
 left join lateral (select plan.artifact_id, plan.version from issue_plans plan
     where plan.issue = w.issue and plan.generation = w.generation order by plan.version desc limit 1) given on true
-left join lateral (select pr.repo, pr.number from pull_requests pr
-    where w.generation = w.current and pr.issue = w.issue and pr.branch = w.branch) opened on true
+-- The own pull request of the run's branch in the issue's repository, linked or not, as record's
+-- ownOnBranch and pickOwnRow choose it: a merge as the task's own first; never an open row that
+-- follows a merge of its branch onto its base; then, of the rows not closed, the lowest number onto
+-- the issue's default branch, else the lowest number; where every row closed unmerged, the highest.
+left join lateral (select pr.repo, pr.number from pull_requests pr join issues i on i.key = pr.issue
+    where w.generation = w.current and pr.issue = w.issue and pr.branch = w.branch
+      and (coalesce(nullif(i.github_repo, ''), i.repo, '') = '' or lower(pr.repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo)))
+      and not (pr.state = 'open' and pr.base <> '' and exists (select 1 from pull_requests m
+        where m.issue = pr.issue and m.branch = pr.branch and m.base = pr.base and lower(m.repo) = lower(pr.repo)
+          and m.state = 'merged' and not m.merged_into_issue_base))
+    order by pr.merged_as_own desc, pr.state <> 'closed' desc,
+      (pr.state <> 'closed' and i.default_branch <> '' and pr.base = i.default_branch) desc,
+      case when pr.state <> 'closed' then pr.number end, pr.number desc
+    limit 1) opened on true
 where s.issue = w.issue and s.task = w.task and s.kind = w.kind and s.place = w.place;
 
 alter table step_starts

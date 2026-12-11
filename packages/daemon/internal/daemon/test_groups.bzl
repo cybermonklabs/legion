@@ -425,7 +425,7 @@ GROUPS = [
         "TestOutboxWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst",
         "TestPauseKeepsThePods",
         "TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratchDispatch",
-        "TestPhaseHoldsAnswersFromTheIssuesCurrentPhase",
+        "TestStepStandsAnswersFromTheClaimsOpenRun",
         "TestPluginManifestPathIsWhereOhMyPiResolvesItsPluginsRoot",
         "TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBound",
         "TestPodUpdateAskTheEarlierReleaseQueuedAndMarkedIsDeliveredOnceAfterTheCutover",

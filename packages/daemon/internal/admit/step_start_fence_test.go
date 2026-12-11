@@ -37,7 +37,7 @@ func TestAnOwedStartOfAnotherStepsRoleIsEnded(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 4)
 			seedSlotted(t, pool, "LEGION-100", "A")
-			capMember(t, pool, "LEGION-100", key, phase.Implementing, "in_progress", "A1")
+			capMember(t, pool, "LEGION-100", key, phase.Admitted, "in_progress", "A1")
 			inTx(t, pool, func(tx pgx.Tx) {
 				ctx, records := context.Background(), record.NewStore()
 				project, err := claim.ProjectToken(testProject)
@@ -76,6 +76,7 @@ func TestAnOwedStartOfAnotherStepsRoleIsEnded(t *testing.T) {
 				if err != nil || issue == nil {
 					t.Fatalf("read %s: %v", key, err)
 				}
+				issue.OwnState = record.IssueStateNone
 				if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Step}); err != nil {
 					t.Fatal(err)
 				}

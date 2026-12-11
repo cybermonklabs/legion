@@ -137,8 +137,8 @@ func TestALineOfATaskThatDoesNotMergeEndsAtItsLastStep(t *testing.T) {
 	}
 }
 
-// Each of Legion's own roles of a step is one of five, with the type of work it does and the phase
-// it runs as, on Oh My Pi.
+// Each role of a step in this release is one of Legion's five, with the type and the phase of
+// today's line that it runs as, on Oh My Pi.
 func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 	want := map[string]RoleDef{
 		"planner":     {Name: "planner", Type: TypePlanning, Phase: phase.Planning, Backend: "omp"},

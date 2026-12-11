@@ -409,12 +409,6 @@ func (r *deploymentRolesRig) seedAdmitted(title, rank string, seq int64) {
 	writePrompt(t, r.cfg, architect)
 }
 
-// deploymentPlanOf is the text of a plan.md with one task a, whose steps attribute names steps and
-// whose text is deploymentTaskText.
-func deploymentPlanOf(steps ...string) string {
-	return ":::plan_task{#a steps=\"" + strings.Join(steps, " ") + "\"}\n" + deploymentTaskText + "\n:::\n"
-}
-
 // document uploads markdown as the document name onto the walk's issue, as a person through
 // Dispatch's route, and answers its id. Dispatch stores it at version 1.
 func (r *deploymentRolesRig) document(name, markdown string) string {
@@ -511,22 +505,6 @@ func (r *deploymentRolesRig) restartWith(roles []config.Role, live ...string) {
 		}
 		c.reconnect()
 	}
-}
-
-// takeTask waits for the daemon's next task of c's claim, starts the turn that works it with its
-// model answering first, as stepClaimant.take does, and answers the task's text.
-func takeTask(c *stepClaimant) string {
-	c.r.t.Helper()
-	var prompt shimwire.Prompt
-	select {
-	case prompt = <-c.prompts:
-	case <-time.After(stepRecordsWait):
-		c.r.t.Fatalf("%s was prompted with no task within %s", c.token, stepRecordsWait)
-	}
-	c.answer()
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	c.waitState(supervise.StateWorking)
-	return prompt.Message
 }
 
 // deploymentStepWant is one record of a task's read: its kind, its place, its role and type, and,

@@ -1,9 +1,18 @@
-// Package reviewround writes the sentences that end a review task and reads them back.
-// A reviewer's task names its reviewed commit and the entry of its stored run.
-// A custom review step names its agent's reviewed commit, or another agent's commit on the task.
-// The workflow composes these through Sentences, CommitSentence and AnotherAgentsSentence.
-// Split reads the reviewer's pair or a custom step's own commit at the end of a task so news can
-// be inserted before them.
+// Package reviewround writes the sentences that end each task of a worker that reviews, and reads
+// them back. A reviewer's task ends with two (Sentences): the commit the reviewer's newest recorded
+// deciding review read, and the entry of its round. Two places write them, and both through
+// Sentences: the workflow, onto each task of the reviewer it queues (workflow's
+// namingTheReviewRound) and onto a reviewer's start queued for news alone, which the daemon's start
+// executor names when it composes that task (workflow.RoundTask, from the daemon's newsForStart);
+// and the claim's send of a task that no such queue named, a task the release before this one
+// queued or an operator wrote (supervise's Delivery.message), which names neither. Only the
+// workflow writes the commit a review step of a role of the deployment or of the plan names
+// (CommitSentence), and the newest commit another agent reviewed on the same task and role where
+// this agent has no review of its own (AnotherAgentsSentence); the claim's send writes neither.
+// Review history survives agent changes at the same place; a new generation clears it. One reads
+// the reviewer's two sentences, or a review step's commit alone, back off a task's end, through
+// Split: the daemon's render of a task that carries news of the approved design puts that news
+// before them so that they stay last.
 package reviewround
 
 import (
@@ -66,8 +75,15 @@ func Sentences(commit string, entry int64) string {
 	return CommitSentence(commit) + " " + EntryLabel + ": " + named + "."
 }
 
-// Split reads the reviewer's two sentences or a custom step's own commit sentence at task's end.
-// Any other text remains whole.
+// Split is task cut before the sentences that end it: body, the text before them, and sentences,
+// the sentences exactly as they stand, with named true. It reads only two forms, each at the
+// task's very end with nothing after its last period. One is the reviewer's two sentences as
+// Sentences writes them: a commit spelled as a head is (IsHead, the spelling a review's Legion
+// footer must give for the record to keep it) or `none`, then an entry above 0 in digits or
+// `none`. The other is the one sentence of a review step's commit alone, as CommitSentence writes
+// it, its commit spelled as a head is, never `none`. Any other task answers task whole, "" and
+// false, so a task whose earlier text quotes the words, a retry's reason among it, is never cut
+// there.
 func Split(task string) (body, sentences string, named bool) {
 	label := " " + CommitLabel + ": "
 	at := strings.LastIndex(task, label)

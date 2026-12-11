@@ -167,7 +167,7 @@ func TestARatingOnAProductionChecksReportIsRefused(t *testing.T) {
 }
 
 // The architect ends no phase: the phase its completion is of is the phase of the run its claim
-// last ran (record.Store.RunPhase), the owner's acceptance before the retro, and the route falls
+// last ran (record.Run.Phase), the owner's acceptance before the retro, and the route falls
 // back to the issue's phase only to read the handoff record. So an architect's completion while
 // its issue stands in retro is not the retro's, though the phase it falls back to is, and the
 // workflow refuses it of its own accord (ACCEPTANCE_IS_SIGN_OFF), rated or not: that refusal
@@ -471,7 +471,7 @@ func stepRecordPayloads(t *testing.T, h *harness, key string) []string {
 
 // The retro's completion the workflow takes moves the issue on to merging (TriggerRetroCompleted)
 // and writes its rating on the retro's record. The same completion sent again from there is still
-// the retro's, the late retro's (record.Store.RunPhase, the phase of the retro's run that ended),
+// the retro's, the late retro's (record.Run.Phase, the phase of the retro's run that ended),
 // so the workflow decides it: the implementer's retro already stands, so the first retry, rated
 // otherwise, is refused HANDOFF_NOT_CURRENT_PHASE, and
 // that refusal is recorded under the completion's key. The rating is left out of the key, as the
@@ -893,8 +893,8 @@ func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 }
 
 // runPhaseOf is the phase a completion of token on key is of as the record reads it now: the
-// phase of the run token runs, or last ran, at the issue's generation (record.Store.RunPhase), and
-// whether it runs or ran one there.
+// phase (record.Run.Phase) of the run token runs, or last ran, at the issue's generation
+// (record.Store.RunOfClaim), and whether it runs or ran one there whose phase is known.
 func runPhaseOf(t *testing.T, h *harness, key string, token claim.Token) (phase.Phase, bool) {
 	t.Helper()
 	var at phase.Phase
@@ -905,8 +905,12 @@ func runPhaseOf(t *testing.T, h *harness, key string, token claim.Token) (phase.
 		if err != nil || issue == nil {
 			return err
 		}
-		at, ran, err = records.RunPhase(ctx, tx, key, issue.Generation, token)
-		return err
+		run, found, err := records.RunOfClaim(ctx, tx, key, issue.Generation, token)
+		if err != nil || !found {
+			return err
+		}
+		at, ran = run.Phase()
+		return nil
 	}); err != nil {
 		t.Fatalf("read the phase of %s's run on %s: %v", token, key, err)
 	}

@@ -139,6 +139,9 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 	r.member(reconcileRoot, "", phase.Admitted)
 	token := r.stepToken(reviewStepRole)
 	r.inTx(func(tx pgx.Tx) error {
+		if err := r.records.DeleteTasks(r.ctx, tx, reconcileRoot, 1, []string{planwords.DefaultTask}); err != nil {
+			return err
+		}
 		version := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 		task := record.PlanTask{Issue: reconcileRoot, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work task a.", State: record.TaskWaiting}
@@ -147,11 +150,6 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 			{Issue: reconcileRoot, Generation: 1, Task: "a", Position: 2, Role: string(reviewStepRole), Type: planwords.TypeReview, AgentKey: "q", Agent: claim.Agent(reviewStepRole)},
 		}
 		if err := r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		id := storedTaskID(r.t, tx, r.records, reconcileRoot, 1, "a")
-		if err := r.records.MoveTask(r.ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 2},
-			record.TaskRunning); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,

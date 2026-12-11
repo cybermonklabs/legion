@@ -1281,9 +1281,22 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 }
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
-// givers, every task, step and plan role. Carried tasks keep their standing, unknown hold origin,
-// branch, counts and agent waits. A fresh generation resets those facts. A children-held start
-// belongs to the issue alone. Stored runs retain their own identities; no run is copied.
+// givers, every task, every step and every role it defines. carried is a hand-over that carries its
+// run, whose tasks go on where they stood, so each task keeps its state, its hold's reason and
+// whether its hold's origin is unknown (HoldOriginUnknown), its place, its counts, its branch, the
+// needs whose join conflicted, and the wait of its step for its agent since when (StepWait,
+// StepWaitSince) with what the start that found it waiting kept for the start after the wait
+// (WaitedStart), since a step that waits goes on waiting for an agent that still runs another
+// task's step; and to keeps every name from gave a task (AssignTaskBranch), since the run goes on
+// in those branches. A start the issue's open children hold is the issue's alone
+// (Issue.ChildrenWait), which the carried run keeps with its phase, so no task row carries one.
+// Without carried, the plan starts from its start: each task waits at no act with no hold, no
+// unknown origin of one, no step wait and no kept start, every count 0 and no branch, and to has
+// given no name yet, so the first of its tasks to start takes the issue's branch. Neither copies a
+// count of starts, which step_starts keeps for each run of a place. Where from has no plan rows it
+// writes nothing, so an issue that ran before plans goes on as it did; a generation to that holds a
+// plan already is refused. Names keys held (KeyNames) belong to the issue in every generation, so
+// the copy keeps them where they stand and writes none.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
 	if from == to {

@@ -54,8 +54,7 @@ func seedConflictIssue(t *testing.T, at phase.Phase, status string, pr record.Pu
 
 // seedConflictIssueOn is seedConflictIssue on the plan rows ownPlan writes into the pool once the
 // issue is recorded (standsInOn), the plan of a test of a line of other steps, which places its
-// task itself. Only roles with a place on that plan receive an entry.
-// With no ownPlan, the seed writes today's plan (standsIn).
+// task itself; and on today's plan, which the seed at at writes (standsIn), where ownPlan is nil.
 func seedConflictIssueOn(t *testing.T, at phase.Phase, status string, pr record.PullRequest, ownPlan func(pool *pgxpool.Pool)) *pgxpool.Pool {
 	t.Helper()
 	pool := migratedPool(t)
@@ -74,31 +73,11 @@ func seedConflictIssueOn(t *testing.T, at phase.Phase, status string, pr record.
 		return pool
 	}
 	raised := firstConflictRead.Add(-time.Hour)
-	roles := []claim.Role{claim.RoleImplementer}
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer})
+	seedStandingEntry(t, pool, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 1}, raised)
 	if worker := record.TodaysRole(at); worker != "" && worker != claim.RoleImplementer && worker != claim.RoleArchitect {
-		roles = append(roles, worker)
-	}
-	if ownPlan != nil {
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			ctx, engine := t.Context(), readsAfter(-time.Hour)
-			issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
-			if err != nil {
-				return err
-			}
-			scope, err := engine.standingScope(ctx, tx, *issue)
-			if err != nil {
-				return err
-			}
-			roles = slices.DeleteFunc(roles, func(role claim.Role) bool {
-				_, placed := scope.walk.runPlace(role)
-				return !placed
-			})
-			return nil
-		})
-	}
-	for _, role := range roles {
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role})
-		seedStandingEntry(t, pool, "LEGION-208", role, record.RunEntry{Entry: 1}, raised)
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: worker})
+		seedStandingEntry(t, pool, "LEGION-208", worker, record.RunEntry{Entry: 1}, raised)
 	}
 	return pool
 }
@@ -2415,11 +2394,14 @@ func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	}
 }
 
-// entryStands compares the stored entry run, which worker phase rows do not carry.
+// entryStands fails the test unless role's entry on LEGION-208 stands on the run and at the entry
+// before named (entryRunOf), as a fact that records nothing leaves it: a worker's entry is its
+// run's, which its phases row does not hold, so a check that its row stood compares its run too.
 func entryStands(t *testing.T, pool *pgxpool.Pool, role claim.Role, before record.Run, what string) {
 	t.Helper()
 	if after := entryRunOf(t, pool, role); after.Ref != before.Ref || after.Entry != before.Entry || !after.StartedAt.Equal(before.StartedAt) {
-		t.Fatalf("%s changed the %s's entry run from %+v to %+v", what, role, before, after)
+		t.Fatalf("%s took the %s's entry from the run %+v at %+v raised at %s to the run %+v at %+v raised at %s, want it as it stood",
+			what, role, before.Ref, before.Entry, before.StartedAt, after.Ref, after.Entry, after.StartedAt)
 	}
 }
 
@@ -2458,7 +2440,7 @@ func asksWhereItStands(t *testing.T, pool *pgxpool.Pool, why record.ConflictWhy)
 func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 	t.Parallel()
 	told := func(role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
-		return withChecks(record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: phase.Step, PullRequest: 42,
+		return withChecks(record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: phase.Step, Repo: "sjawhar/legion", PullRequest: 42,
 			Why: record.ConflictCheckNotGreen}, "ci")
 	}
 	coderDefined := map[string]plan.Type{"coder": plan.TypeImplementation}
@@ -2528,7 +2510,7 @@ func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *test
 	// Supply the compatibility ask in testing without a required-check read.
 	// Current conflict confirmation defers to the testing round and creates no ask here.
 	asked := record.MergeForwardMessage{Role: "coder", Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
-		Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen}
+		Phase: phase.Testing, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictCheckNotGreen}
 	pool := seedConflictIssueOn(t, phase.Testing, "testing", settledGreen("lint"), func(pool *pgxpool.Pool) {
 		steps := []record.PlanStep{
 			{Issue: "LEGION-208", Generation: 1, Task: "a", Position: 1, Role: "coder", AgentKey: "a", Type: plan.TypeImplementation},

@@ -201,7 +201,8 @@ func neededIDs(tasks []Task) map[string]bool {
 
 // RoleDef is a role a step can name: its name, its type, the phase of today's line it runs as in
 // this release, where each step is a phase, and the model and the harness its agent starts on.
-// How a step of the role runs is decided by its name alone (RunsAs).
+// How a step of the role runs is decided by its name alone (RunsAs), so a role of the deployment
+// leaves Phase empty and runs as phase.Step.
 type RoleDef struct {
 	Name  string
 	Type  Type
@@ -347,7 +348,10 @@ func RolesOf(p Plan, d Deployment) map[string]RoleDef {
 	return roles
 }
 
-// Defines says whether the deployment's role table holds role.
+// Defines says whether a step of the deployment can name role: whether its table (Roles) holds
+// it, one of Legion's own step roles or a role its settings define. A role it does not define is
+// one a daemon restarted without, whose step no role may start (the workflow's Walk.lostAt) and
+// whose claim no message reaches.
 func (d Deployment) Defines(role string) bool {
 	_, defined := d.Roles[role]
 	return defined
@@ -374,8 +378,14 @@ type Element struct {
 	Names []string
 }
 
-// BuiltinRoles returns Legion's five step roles with their types and default Oh My Pi harness,
-// in a fresh map. The architect, merger and controller are not step roles.
+// BuiltinRoles is Legion's own roles of a step, each with its type and the phase it runs as: the
+// planner, the implementer, the tester, the reviewer and acceptance, the owner's reading of the
+// finished work. Each runs on Oh My Pi, the harness of a role the settings put on no other
+// (config.Config.Deployment gives each the harness `worker_backends` names), so a deployment a
+// caller builds of them alone, as the API's and the workflow's defaults do, judges a key of a
+// Legion role and a role of a plan as one harness. The architect, the merger and the controller
+// are no roles of a step. The answer is a fresh map, so a caller that changes it leaves the next
+// caller's answer whole.
 func BuiltinRoles() map[string]RoleDef {
 	roles := make(map[string]RoleDef, len(builtinRoles))
 	for _, role := range builtinRoles {
@@ -384,19 +394,37 @@ func BuiltinRoles() map[string]RoleDef {
 	return roles
 }
 
-// BuiltinRolesInOrder is BuiltinRoles in the order of today's line, the order an architect is told
-// them in. The answer is a fresh slice, so a caller that changes it leaves the next caller's answer
-// whole.
-func BuiltinRolesInOrder() []RoleDef { return slices.Clone(builtinRoles) }
+// BuiltinRoleNames is the names of BuiltinRoles in byte order, the order builtinRoles lists them
+// in. The answer is the caller's own.
+func BuiltinRoleNames() []string {
+	names := make([]string, 0, len(builtinRoles))
+	for _, role := range builtinRoles {
+		names = append(names, role.Name)
+	}
+	return names
+}
 
-// builtinRoles is BuiltinRoles, listed in the order of today's line (BuiltinRolesInOrder). No
-// check reads the order: a task names its steps in any order (Supported).
+// BuiltinRolesInOrder is BuiltinRoles in the order of today's line (phase.Order), the order an
+// architect is told them in: builtinRoles lists them by name, so they are sorted by the phase each
+// runs as. The answer is a fresh slice, so a caller that changes it leaves the next caller's answer
+// whole.
+func BuiltinRolesInOrder() []RoleDef {
+	roles := slices.Clone(builtinRoles)
+	slices.SortFunc(roles, func(a, b RoleDef) int {
+		return slices.Index(phase.Order, a.Phase) - slices.Index(phase.Order, b.Phase)
+	})
+	return roles
+}
+
+// builtinRoles is BuiltinRoles, listed by name in byte order (BuiltinRoleNames); BuiltinRolesInOrder
+// gives them in the order of today's line. No other reader reads the order: a task names its steps
+// in any order (Supported).
 var builtinRoles = []RoleDef{
-	{Name: "planner", Type: TypePlanning, Phase: phase.Planning, Backend: planRoleBackend},
-	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing, Backend: planRoleBackend},
-	{Name: "tester", Type: TypeTesting, Phase: phase.Testing, Backend: planRoleBackend},
-	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing, Backend: planRoleBackend},
 	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting, Backend: planRoleBackend},
+	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing, Backend: planRoleBackend},
+	{Name: "planner", Type: TypePlanning, Phase: phase.Planning, Backend: planRoleBackend},
+	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing, Backend: planRoleBackend},
+	{Name: "tester", Type: TypeTesting, Phase: phase.Testing, Backend: planRoleBackend},
 }
 
 // IsLegionName is whether name is a name Legion holds already, which no role of a plan and no role

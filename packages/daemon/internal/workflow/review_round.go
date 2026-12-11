@@ -8,9 +8,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// namingTheReviewRound names the reviewer's recorded commit and stored-run entry, or a custom
-// review step's own or other-agent commit on its task. The plan in force decides the step's type;
-// a worker's phase-row copy never supplies the entry number.
+// namingTheReviewRound is task as role is given it, standing in phase at with row its phases row,
+// stored the plan in force of the issue's run, nil for a run with no plan rows, which gives the
+// step row runs its type (stepTypeOf), and entry the entry the task is of. For the reviewer it is
+// task followed by the daemon's two sentences of the review round (reviewround.Sentences), always
+// its last two, in each phase. In reviewing they name the commit the daemon last recorded for the
+// reviewer (record.PhaseRow.ReviewedHead), or `none` where the row holds none, as in the first
+// round of a generation, and then entry, the entry the reviewer's run stands at while the run holds
+// the task of that entry (roundEntry, record.RunEntry.Task), or `none` for 0, where it holds no
+// entry's task, as a run a clear emptied (record.Store.ClearGeneration) does until the next entry
+// is raised. Outside reviewing they name `none` for both: a wake queued there is no task of the
+// round, and the outbox can deliver it after the issue is back in reviewing, since a wake names no
+// phase (wakeRow). The entry's sentence is the task's last, the shape the reviewer reads it in.
+// For any other role it is task as it is, but for a review step of a role the deployment or the
+// issue's plan defines (below).
 //
 // The two sentences are the task's last two whatever the row holds, so no text of the task can
 // stand where one of the daemon's sentences stands: a retry's reason or a title that ends with the
@@ -21,7 +32,7 @@ import (
 //
 // It is one of the two places the sentences enter a task, and its two callers are the places every
 // reviewer's task this release composes passes: the queue, for every task it queues (queuedRow,
-// through RoundTask, which the daemon's start of a reviewer queued for news alone reads too),
+// through RoundTask, which the daemon's start of a role queued for news alone reads too),
 // and the raise of an entry, which stores its task through it (enter). The other is the claim's
 // send of a task no such queue named (supervise's Delivery.message), which names `none` for both.
 // So the reviewer reads the difference from the commit to the head, or the whole change for
@@ -36,15 +47,18 @@ import (
 //
 // A role the deployment or the issue's plan defines whose step at step is of the type review
 // is named its agent's newest reviewed commit on the same task and role, in its own sentence,
-// ` Last reviewed commit: <sha>.` (record.PhaseRow.ReviewedHead). Where it holds none, other is
-// the newest head another agent reviewed on that task and role (record.AnotherAgentsReview),
-// including the same place, named as ` Commit another agent's review read: <sha>.`.
+// ` Last reviewed commit: <sha>.` (record.PhaseRow.ReviewedHead), only where that commit is
+// spelled as a head (reviewround.IsHead). Where it holds none, other is the newest head another
+// agent reviewed on that task and role (record.AnotherAgentsReview), including the same place,
+// named as ` Commit another agent's review read: <sha>.`.
 // An agent with no review of its own reads the whole change. It gets no `none`: where it gets
 // neither sentence, no agent has reviewed this task yet. Such a step reports its verdict and
-// submits no GitHub review, so it gets no entry sentence. A step of any other type gets neither
-// sentence, though its row keeps the history earlier review steps wrote. Changing back to review
-// restores that agent's history; only a new generation clears it. The type is the one the plan
-// in force gives the step, never a type the row was written under.
+// submits no GitHub review, so it gets no entry sentence. Its commit sentence is the task's last,
+// as the reviewer's two are, and the daemon's render of a task that carries news of the approved
+// design reads it back (reviewround.Split) to put that news before it. A step of any other type
+// gets neither sentence, though its row keeps the history earlier review steps wrote. Changing
+// back to review restores that agent's history; only a new generation clears it. The type is the
+// one the plan in force gives the step, never a type the row was written under.
 func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, other string, entry int64) string {
 	if role != claim.RoleReviewer {
 		switch {
@@ -86,9 +100,9 @@ func otherReviewForRound(issue record.Issue, at phase.Phase, stored *record.Stor
 	return record.AnotherAgentsReview(project, rows, row)
 }
 
-// recordReview writes head as the commit the review of row's worker read at entry (from its
-// stored run, since worker phase rows carry no entry): into the row's history under that worker
-// (record.RecordReview) and as the row's own commit. An issue whose key names no claim
+// recordReview writes head as the commit the review of row's worker read at entry, the entry of its
+// run, since a worker's phases row keeps none (record.Store.PutPhase): into the row's history under
+// that worker (record.RecordReview) and as the row's own commit. An issue whose key names no claim
 // (recordsSteps) has no worker to file it under, and no entry of it reads the history, so it keeps
 // only the row's own commit.
 func recordReview(issue record.Issue, row *record.PhaseRow, entry int64, head string) error {

@@ -369,9 +369,10 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 
 // A move back to step does not say which step where more than one earlier step runs as step, so
 // it is refused naming the two nearest and who names one with returnTo, the role running the
-// task's phase, and nothing moves; with one earlier step that runs as step, the move starts it.
-// Earlier steps are counted before the task's standing place (Walk.placeIn); a held task has no
-// place of held, so no backward row serves that move.
+// task's phase, and nothing moves; with one earlier step that runs as step, the move goes there
+// and starts its role. The earlier steps are counted before where the task stands in the issue's
+// phase (Walk.placeIn), while the task of a held issue stands at no place of held, so no backward
+// row of held serves the move, which is the refusal it gets.
 func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	t.Parallel()
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are %s and %s, so a move back to " +

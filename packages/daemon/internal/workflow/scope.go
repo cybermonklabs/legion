@@ -577,9 +577,9 @@ func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Tok
 }
 
 // claimRunTask is the task of the run of issue that token runs (record.Store.RunOfClaim): its open
-// run, else, for a report that comes after its run ended, its latest run at the issue's
-// generation; and whether token runs one. A fact a claim reports names the claim and not its run,
-// and is of that run's task. No token runs none.
+// run at the issue's generation, else, for a report that comes after its run ended, its latest run
+// there; and whether token runs one. A fact a claim reports names the claim and not its run, and is
+// of that run's task. No token runs none.
 func claimRunTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (string, bool, error) {
 	run, ran, err := claimRun(ctx, store, tx, issue, token)
 	if err != nil || !ran {
@@ -603,8 +603,8 @@ func claimRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 
 // completionScope is the scope a completion (fact, intake.HandoffComplete) is read on: the task the
 // route named (fact.Task); for a fact that names none, the task of the run the claim runs
-// (claimRunTask: its open run, else its latest run at the issue's generation, a completion of a run
-// that ended), else the held or stopped task whose step at its place is the role's
+// (claimRunTask: its open run at the issue's generation, else its latest run there, a completion of
+// a run that ended), else the held or stopped task whose step at its place is the role's
 // (heldOrStoppedOf: the report of the run a stop ended), the claim read as factClaim reads it. A
 // completion of the role's own claim (claim.NewToken) that none of them reaches is of the plan's
 // merging task: the claim of a row raised before the plan, or of a step a later version took off

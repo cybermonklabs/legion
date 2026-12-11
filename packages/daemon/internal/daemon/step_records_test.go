@@ -537,13 +537,14 @@ func (r *stepRecordsRig) rollBackStepCommits() {
 // rollBackClaimTokens runs the ways back of the three migrations that mark a release's claims by
 // their tokens, key a pod resume by its claim and mark a claim's step suspension, as an operator
 // runs them with the daemon stopped, in that order, after the step commits' and the step runs'
-// (rollBackStepCommits, rollBackStepRuns), merge-forward own, plan roles, status write identities
-// and sign-off wake, and before the remaining ways back of the rollback, newest release first
+// (rollBackStepCommits, rollBackStepRuns) and the ways back of merge-forward own, the status write
+// identities and the sign-off wake, and before every other way back of the rollback, since their
+// releases reached main after every other release it undoes but those, whatever their stamps
 // (docs/kubernetes.md, and each one's rollback file under docs/rollbacks/): the release suspends
-// claims', in the header of the migration whose name ends _release_suspends_claims.up.sql, which
-// writes each mark in flight back as the role each of its tokens names and drops
-// pod_releases.claims; the pod resume claim's, in the header of the one whose name ends
-// _pod_resume_claim.up.sql, which keys an open resume by its role again and drops
+// claims', in the header of the migration whose name ends
+// _release_suspends_claims.up.sql, which writes each mark in flight back as the role each of its
+// tokens names and drops pod_releases.claims; the pod resume claim's, in the header of the one
+// whose name ends _pod_resume_claim.up.sql, which keys an open resume by its role again and drops
 // pod_resumes.claim; and the step suspension's, in the header of the one whose name ends
 // _step_suspension_and_delivery_agent.up.sql, which takes releaseResume off each queued supervise
 // row and drops claims.step_suspended and pending_task_deliveries.agent. Each deletes its version

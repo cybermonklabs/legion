@@ -101,16 +101,18 @@ var handoffWords = map[phase.Phase]string{
 	phase.Planning: "plan", phase.Implementing: "implement", phase.Testing: "test", phase.Reviewing: "review",
 }
 
-// rolePhases restates the supported role phases because this program runs against checkouts
-// before and after the daemon removed its role-to-phase table. Neither merging nor admitted
-// writes a handoff record.
+// rolePhases gives each supported role one phase: this program's second restatement of the daemon,
+// for the reason handoffWords is one. A merger works merging and an architect begins at admitted.
+// Neither phase writes a handoff record, so handoffWords gives each an empty word.
 var rolePhases = map[claim.Role]phase.Phase{
 	claim.RolePlanner: phase.Planning, claim.RoleImplementer: phase.Implementing, claim.RoleTester: phase.Testing,
 	claim.RoleReviewer: phase.Reviewing, claim.RoleMerger: phase.Merging, claim.RoleArchitect: phase.Admitted,
 }
 
-// ownsPlan is the owner's launch rule, shared by plan guidance and the deployment roles sentence.
-// testdata/daemon-pane_test.go holds this restatement to daemon.OwnsPlan.
+// ownsPlan is whether c's launch is an owner's, the launch whose prompt carries the roles of the
+// deployment (deploymentRolesLine) and the deployment's plan guidance: this program's own copy of
+// daemon.OwnsPlan, which a checkout before the plan guidance lacks. testdata/daemon-pane_test.go
+// holds it to the daemon's at this checkout.
 func ownsPlan(c supervise.Claim) bool {
 	return c.Role == claim.RoleArchitect
 }
