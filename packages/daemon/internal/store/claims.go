@@ -1217,15 +1217,24 @@ func (s *Store) IssueRunsElsewhere(ctx context.Context, project, issue, tree str
 	return running, nil
 }
 
-// HasLegacySandboxClaims is a raw JSON census used before the daemon start's read of every claim
-// (EveryClaimOfProject, scanClaim) decodes locators. A legacy per-claim Sandbox locator lacks
-// podUid/container/generation, so the normal strict locator decoder would refuse first without
-// naming the layout migration that is needed.
+// HasLegacySandboxClaims checks the live claims whose locators boot will decode.
+// Before the claims_reads migration, the state column supplies the same predicate.
 func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (bool, error) {
 	var legacy bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var hasRetired bool
+		if err := tx.QueryRow(ctx, `select exists (
+			select 1 from pg_attribute where attrelid = to_regclass($1)
+			and attname = 'retired' and not attisdropped
+		)`, "claims").Scan(&hasRetired); err != nil {
+			return err
+		}
+		predicate := "state <> 'retired'"
+		if hasRetired {
+			predicate = "not retired"
+		}
 		return tx.QueryRow(ctx, `select exists (
-			select 1 from claims where project = $1 and locator->>'runtime' = 'sandbox'
+			select 1 from claims where project = $1 and `+predicate+` and locator->>'runtime' = 'sandbox'
 			and (locator->'sandbox'->>'podUid' is null or locator->'sandbox'->>'container' is null
 				or locator->'sandbox'->>'generation' is null)
 		)`, project).Scan(&legacy)

@@ -56,7 +56,7 @@ internal/store Store.ConfirmPodRelease 1 same issue
 internal/store Store.EndLivePausePodHold 1 same issue
 internal/store Store.EveryClaimOfProjectTx 1 changed project
 internal/store Store.GrantClaim 1 changed issue
-internal/store Store.HasLegacySandboxClaims 1 same boot-database
+internal/store Store.HasLegacySandboxClaims 1 changed live
 internal/store Store.IdlePods 1 changed live
 internal/store Store.IssueClaimsTx 1 changed issue
 internal/store Store.IssueReleaseStop 1 same issue

@@ -500,11 +500,17 @@ func forgettable(state supervise.ClaimState) bool {
 // Machine.Claim, which waits out a start still running (dispatch://INFRA-5649 R4).
 func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 	token := claim.Token(r.PathValue("token"))
-	m, ok := s.supervisor.Machine(token)
+	m, release, ok, err := s.supervisor.MachineOf(r.Context(), token)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the claim to retry")
+		s.refuse(w, r, http.StatusInternalServerError, "the daemon could not read claim "+string(token))
+		return
+	}
 	if !ok {
 		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
 		return
 	}
+	defer release()
 	var req RetryRequest
 	if !s.readOptionalBody(w, r, &req) {
 		return

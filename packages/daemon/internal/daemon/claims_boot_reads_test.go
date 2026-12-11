@@ -230,8 +230,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	})
 }
 
-// A restart restores every project claim once; the stranded report reads shown claims once in its
-// own repeatable-read transaction. Retrying the retired claim resumes its recorded session.
+// A retry after restart loads the retired claim on demand and resumes its recorded session.
 func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -257,32 +256,21 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	trace := &claimsTrace{}
 	o := fakeRuntime(rt, &built{})
 	o.storeTracer = trace
-	reported := strandedReportDone(&o)
+	type bootResult struct {
+		supervisor *supervisor
+		reads      []claimsRead
+	}
+	booted := make(chan bootResult, 1)
+	o.bootSupervisor = func(s *supervisor) {
+		booted <- bootResult{s, claimsReads(t, trace.since(0))}
+	}
 	restarted := startDaemon(t, cfg, o)
-	testwait.Receive(t, "the restarted daemon's stranded report", reported)
-	reads := claimsReads(t, trace.since(0))
-	// The stranded report's transaction is repeatable read and read only (reportStranded), and
-	// pgx begins it with this statement (pgx.TxOptions).
-	const reportBegin = "begin isolation level repeatable read read only"
-	restore, report := 0, 0
-	for _, read := range reads {
-		switch {
-		case read.is("internal/store Store.EveryClaimOfProjectTx 1") && read.Begin != reportBegin:
-			restore++
-		case read.is("internal/store Store.EveryClaimOfProjectTx 1"):
-			t.Error("the stranded report read every project claim")
-		case read.is("internal/store Store.ShownClaimsTx 1") && read.Begin == reportBegin:
-			report++
-		}
+	boot := <-booted
+	if _, ok := boot.supervisor.Machine(retired); ok {
+		t.Fatalf("boot restored retired claim %s", retired)
 	}
-	if restore != 1 {
-		t.Errorf("the boot read every claim of the project in %d statements outside the stranded report's transaction, want one, the supervisor's restore", restore)
-	}
-	if report != 1 {
-		t.Errorf("the stranded report read shown claims in %d statements, want one", report)
-	}
-	if pages := countReads(reads, "internal/store Store.ClaimsPage 1"); pages != 0 {
-		t.Errorf("the boot read %d pages of the project's claims, want none", pages)
+	if live := countReads(boot.reads, "internal/store Store.LiveClaimsTx 1"); live != 1 {
+		t.Errorf("boot read live claims in %d statements, want one", live)
 	}
 	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/retry", nil, true); status/100 != 2 {
 		t.Fatalf("the retry of the retired reviewer after the restart = %d; body %s", status, body)

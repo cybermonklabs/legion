@@ -315,6 +315,23 @@ func TestTheBootsDatabaseReadsAreOneStatementEach(t *testing.T) {
 	}
 }
 
+func TestLegacySandboxCensusIgnoresRetiredClaims(t *testing.T) {
+	ctx := context.Background()
+	dsn := migratedStoreTemplate.Clone(t, "legion_store_retired_legacy")
+	seedDatabase(t, dsn, legacySeed)
+	st := meteredStore(t, dsn, pgplan.New(t, "claims"))
+	legacy, err := st.HasLegacySandboxClaims(ctx, "legion")
+	if err != nil || !legacy {
+		t.Fatalf("live legacy locator: found=%t err=%v, want true", legacy, err)
+	}
+	seedDatabase(t, dsn, `update claims set state = 'retired'
+		where token = 'legion-legion-legion-7-implementer'`)
+	legacy, err = st.HasLegacySandboxClaims(ctx, "legion")
+	if err != nil || legacy {
+		t.Fatalf("retired legacy locator: found=%t err=%v, want false", legacy, err)
+	}
+}
+
 // retiredDisagreements is how many claims hold a retired that is not state = 'retired'.
 func retiredDisagreements(t *testing.T, st *Store) int {
 	t.Helper()
