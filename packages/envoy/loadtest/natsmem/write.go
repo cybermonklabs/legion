@@ -23,8 +23,8 @@ type publisher struct {
 }
 
 // newPublisher opens a publisher on a JetStream context of its own, whose pending
-// acknowledgements no other writer shares.
-func (r *rig) newPublisher() (*publisher, error) {
+// acknowledgements no other writer shares. ctx bounds its drain and retries, not a pacing window.
+func (r *rig) newPublisher(ctx context.Context) (*publisher, error) {
 	js, err := jetstream.New(r.nc,
 		jetstream.WithPublishAsyncMaxPending(2*r.cfg.PublishWindow+2),
 		jetstream.WithPublishAsyncTimeout(ackWait))
@@ -32,7 +32,7 @@ func (r *rig) newPublisher() (*publisher, error) {
 		return nil, fmt.Errorf("open JetStream for a writer: %w", err)
 	}
 	p := &publisher{js: js, pending: make(chan jetstream.PubAckFuture, r.cfg.PublishWindow), done: make(chan struct{})}
-	go p.drain()
+	go p.drain(ctx)
 	return p, nil
 }
 
@@ -40,14 +40,19 @@ func (r *rig) newPublisher() (*publisher, error) {
 // header is idempotent under JetStream's duplicate window, so a transient ack timeout or leader
 // change during a large fill is retried synchronously rather than aborting the fill; expectStored
 // still verifies the exact stored message count afterward.
-func (p *publisher) drain() {
-	defer close(p.done)
+func (p *publisher) drain(ctx context.Context) {
+	defer func() {
+		if p.err == nil {
+			p.err = ctx.Err()
+		}
+		close(p.done)
+	}()
 	for future := range p.pending {
 		select {
 		case <-future.Ok():
 		case err := <-future.Err():
 			if msg := future.Msg(); msg != nil && msg.Header.Get(jetstream.MsgIDHeader) != "" && transientPublishErr(err) {
-				if retryErr := p.retryIdempotent(msg); retryErr == nil {
+				if retryErr := p.retryIdempotent(ctx, msg); retryErr == nil {
 					continue
 				} else {
 					err = retryErr
@@ -56,32 +61,44 @@ func (p *publisher) drain() {
 			if p.err == nil {
 				p.err = fmt.Errorf("publish on %s: %w", future.Msg().Subject, err)
 			}
+		case <-ctx.Done():
+			return
 		}
 	}
 }
 
 func transientPublishErr(err error) bool {
-	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, jetstream.ErrNoStreamResponse) || strings.Contains(err.Error(), "timeout waiting for ack")
+	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, jetstream.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrAsyncPublishTimeout)
 }
 
-func (p *publisher) retryIdempotent(msg *nats.Msg) error {
+func (p *publisher) retryIdempotent(ctx context.Context, msg *nats.Msg) error {
 	var err error
 	for attempt := range 5 {
 		if attempt > 0 {
-			time.Sleep(time.Second)
+			if err := wait(ctx, time.Second); err != nil {
+				return err
+			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), ackWait)
-		_, err = p.js.PublishMsg(ctx, msg)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ackCtx, cancel := context.WithTimeout(ctx, ackWait)
+		_, err = p.js.PublishMsg(ackCtx, msg)
 		cancel()
-		if err == nil {
-			return nil
+		if err == nil || !transientPublishErr(err) {
+			return err
 		}
 	}
 	return err
 }
 
-// publish sends msg, waiting while the window is full, until ctx ends.
+// publish sends msg until ctx ends. Once issued, its acknowledgement is queued even if the
+// pacing window ends; only cancellation of the publisher's run can abandon it.
 func (p *publisher) publish(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	future, err := p.js.PublishMsgAsync(msg, opts...)
 	if err != nil {
 		return fmt.Errorf("publish on %s: %w", msg.Subject, err)
@@ -89,12 +106,12 @@ func (p *publisher) publish(ctx context.Context, msg *nats.Msg, opts ...jetstrea
 	select {
 	case p.pending <- future:
 		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	case <-p.done:
+		return p.err
 	}
 }
 
-// close waits for every publish's acknowledgement and returns the first refusal.
+// close waits for every publish's acknowledgement or the run's cancellation, and returns its error.
 func (p *publisher) close() error {
 	close(p.pending)
 	<-p.done
