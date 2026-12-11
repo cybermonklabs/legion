@@ -167,6 +167,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [delivery-rank.sh](docs/delivery-rank.md)
 
+## [dispatch-floor.sh](docs/dispatch-floor.md)
+
 ## [admission-pass-load.sh](docs/admission-pass-load.md)
 
 ## [experiment.sh](docs/experiment.md)

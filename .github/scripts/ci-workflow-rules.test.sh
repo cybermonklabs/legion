@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # Workflow expressions and embedded scripts are literal test inputs.
 # Tests for rules 12 to 19 of `check-workflow-files.sh`, the rules of `ci_workflow_rules.py` that
 # hold ci.yaml's router and the workflows beside it: no push condition in a job or step condition of
 # ci.yaml or a file only ci.yaml calls (12), the re-run term in every job's `if:` (13), the cache
@@ -202,6 +203,112 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "and says what rules 12 to 19 held" \
   "$(contains "$out" '^.github/workflows/ci.yaml and the workflows it calls gate no job or step on a push')"
+
+# A read-only callee runs the proof without reporting scopes; a CI-only job reports its result.
+caller_owned_report() {
+  local root=$1
+  calls_workflow "$root"
+  replace "$root/.github/workflows/suite.yaml" '      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: suite
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}' ""
+  replace "$root/.github/workflows/ci.yaml" '    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}' ""
+  cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
+  suite-report:
+    needs: [changes, suite]
+    if: always() && needs.suite.result != 'skipped' && (needs.changes.outputs.suite == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1'))
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report the read-only suite result
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: suite
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ needs.suite.result }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}
+YAML
+  replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint, suite]" \
+    "    needs: [changes, app, image, lint, suite, suite-report]"
+}
+
+echo "case: a read-only callee has an accounted CI-only reporter"
+root=$(fixture caller-report-green)
+caller_owned_report "$root"
+run_check "$root"
+check "passes without a report or ci-ok payload in the callee" "$(is "$status" 0)"
+
+for broken in id status needs condition skipped step-condition exempt; do
+  echo "case: a caller-owned report with a broken $broken"
+  root=$(fixture "caller-report-$broken")
+  caller_owned_report "$root"
+  case $broken in
+    id)
+      replace "$root/.github/workflows/ci.yaml" "          job: suite" "          job: app"
+      ;;
+    status)
+      replace "$root/.github/workflows/ci.yaml" '          job-status: ${{ needs.suite.result }}' \
+        '          job-status: ${{ job.status }}'
+      ;;
+    needs)
+      replace "$root/.github/workflows/ci.yaml" "    needs: [changes, suite]" "    needs: changes"
+      ;;
+    condition)
+      replace "$root/.github/workflows/ci.yaml" "    if: always() && needs.suite.result" \
+        "    if: success() && needs.suite.result"
+      ;;
+    skipped)
+      replace "$root/.github/workflows/ci.yaml" "needs.suite.result != 'skipped'" \
+        "needs.suite.result == 'failure'"
+      ;;
+    step-condition)
+      replace "$root/.github/workflows/ci.yaml" "      - name: Report the read-only suite result
+        if: always()" "      - name: Report the read-only suite result
+        if: success()"
+      ;;
+    exempt)
+      replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
+        "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"suite-report\"]'"
+      ;;
+  esac
+  run_check "$root"
+  check "fails" "$(is "$status" 1)"
+  check "still requires the callee to report" \
+    "$(contains "$out" "which job suite calls, has no job whose last step is")"
+done
+
+echo "case: the CI-only reporter is missing from the final verdict"
+root=$(fixture caller-report-unjudged)
+caller_owned_report "$root"
+replace "$root/.github/workflows/ci.yaml" ", suite, suite-report]" ", suite]"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "requires the reporter in ci-ok's needs" \
+  "$(contains "$out" "job ci-ok does not need suite-report")"
+
+echo "case: the CI-only reporter does not report its own failure"
+root=$(fixture caller-report-no-self)
+caller_owned_report "$root"
+replace "$root/.github/workflows/ci.yaml" '          job-status: ${{ needs.suite.result }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}' '          job-status: ${{ needs.suite.result }}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "requires the reporter's own final report" \
+  "$(contains "$out" "job suite-report's last step is not")"
 
 echo "case: a ci.yaml with no changes job is no router"
 root=$(fixture no-router)

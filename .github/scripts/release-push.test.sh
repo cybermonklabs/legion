@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # Fixture scripts, GraphQL and Markdown are literal test inputs.
 # Tests for `release-push.sh version`, the one version step every build job
 # calls: the tag an earlier attempt pushed, the bump release-bump.sh computes
 # since the newest tag, the npm fallback for a first release, --expect and the
@@ -64,7 +65,12 @@
 # REST tag route's 404) are refused after that read alone, a read that fails
 # otherwise is a failed lookup, and an asset name the release holds, refused
 # by gh's own read or by GitHub's already_exists, exits 3, with --clobber
-# passed to gh by none of them. The
+# passed to gh by none of them.
+# `dispatch-floor` uses that upload unchanged and validates a refused asset's metadata:
+# the same pin and a canonical proof job URL for this repository succeed, keeping the first
+# record even when a re-run names a different job. Another pin, invalid metadata or a failed
+# download fails without replacement.
+# A yq that prints valid JSON and then fails must stop publication before any GitHub call. The
 # `release-section` cases drive that stub too: it answers `gh release view
 # --json body` with the body each case leaves it and keeps what an edit's
 # --notes-file held, so each case reads the body release-section would write,
@@ -983,6 +989,13 @@ case "$1 $2" in
         *) echo "unknown GH_TEST_RELEASE $GH_TEST_RELEASE" >&2; exit 3 ;;
       esac
     fi ;;
+  "release download")
+    if [ "${GH_TEST_FAIL:-}" = download ]; then
+      echo "HTTP 502: the test failed this download" >&2
+      exit 1
+    fi
+    cat "$GH_TEST_DIR/held-floor.json" > "${@: -1}"
+    ;;
   "release view")
     if [[ " $* " == *" --json name,body "* ]]; then
       cat "$GH_TEST_DIR/name.md" "$GH_TEST_DIR/body.md"
@@ -993,6 +1006,9 @@ case "$1 $2" in
       exit 3
     fi ;;
   "release upload" | "release edit" | "release create")
+    if [ "$2" = upload ] && [ "${GH_TEST_FLOOR_RUN:-}" = true ]; then
+      cp "$4" "$GH_TEST_DIR/requested-floor.json"
+    fi
     if [ "$GH_TEST_FAIL" = "$2" ]; then
       echo "HTTP 502: the test failed this $2" >&2
       exit 1
@@ -1166,6 +1182,117 @@ add_asset_run published "" pkg-v1.0.1 grant.json other.json
 check "two assets: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
 check "no add-asset case above passed --clobber to gh, and they did upload" \
   "$(is "$(contains "$add_asset_calls" '\[--clobber\]')|$(contains "$add_asset_calls" '^\[release\]\[upload\]')" 'false|true')"
+
+echo
+echo "Case 11c, dispatch-floor: publish the exact pin and proof URL, or retain a valid same-pin record"
+mkdir -p "$work/.github" "$work/floor-bin"
+cat > "$work/.github/dispatch-floor.yaml" <<'YAML'
+tag: legion-envoy-v35.126.0
+commit: 08971c64c94f37d10c6c4053c0f9ea267b6a97be
+YAML
+floor_yq=$(command -v yq)
+cat > "$work/floor-bin/yq" <<'YQ'
+#!/usr/bin/env bash
+if [ "${FLOOR_YQ_FAIL:-}" = true ]; then
+  printf '{"tag":"partial","commit":"partial"}\n'
+  echo 'the test failed yq after it printed JSON' >&2
+  exit 9
+fi
+exec "$FLOOR_REAL_YQ" "$@"
+YQ
+chmod +x "$work/floor-bin/yq"
+floor_job=https://github.com/example/repo/actions/runs/123/job/456
+floor_expected=$(jq -n --arg job "$floor_job" \
+  '{tag: "legion-envoy-v35.126.0", commit: "08971c64c94f37d10c6c4053c0f9ea267b6a97be", job: $job}')
+floor_run() {
+  local state=$1 fail=$2
+  : > "$work/calls"
+  : > "$work/rate-calls"
+  set +e
+  out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE="$state" \
+    GH_TEST_FAIL="$fail" GH_TEST_ASSETS="${held_assets:-}" GH_TEST_FLOOR_RUN=true \
+    FLOOR_REAL_YQ="$floor_yq" FLOOR_YQ_FAIL="${floor_yq_fail:-}" LEAK_REFUSE="$leak_refuse" \
+    PATH="$work/floor-bin:$work/bin:$PATH" "$release_push" dispatch-floor pkg-v1.0.1 "$floor_job" 2>&1)
+  rc=$?
+  set -e
+  calls=$(<"$work/calls")
+}
+held_assets=SHA256SUMS
+floor_run published ""
+check "a new floor asset succeeds with exactly the flat tag, commit and job strings" \
+  "$(is "$rc|$(<"$work/requested-floor.json")" "0|$floor_expected")"
+check "a new floor asset is uploaded, never downloaded or overwritten" \
+  "$(is "$(contains "$calls" '^\[release\]\[upload\]')|$(contains "$calls" '\[download\]|\[--clobber\]')" 'true|false')"
+cp "$work/requested-floor.json" "$work/held-floor.json"
+held_assets=$'SHA256SUMS\ndispatch-floor.json'
+floor_run published ""
+check "an identical existing asset succeeds after comparison, without overwrite" \
+  "$(is "$rc|$(contains "$calls" '^\[release\]\[download\]')|$(contains "$calls" '\[--clobber\]')" '0|true|false')"
+cp "$work/held-floor.json" "$work/first-floor.json"
+floor_job=https://github.com/example/repo/actions/runs/123/job/789
+floor_run published ""
+check "a whole-run rerun with the same pin and a different proof job succeeds without overwrite" \
+  "$(is "$rc|$(contains "$calls" '^\[release\]\[download\]')|$(contains "$calls" '\[--clobber\]')" '0|true|false')"
+while IFS='|' read -r floor_case floor_filter; do
+  jq "$floor_filter" "$work/first-floor.json" > "$work/held-floor.json"
+  floor_run published ""
+  check "an existing asset with $floor_case fails without replacement" \
+    "$(is "$rc|$(contains "$calls" '^\[release\]\[download\]')|$(contains "$calls" '\[--clobber\]')" '1|true|false')"
+done <<'FLOOR_INVALID'
+another tag|.tag = "legion-envoy-v35.127.0"
+another commit|.commit = "1111111111111111111111111111111111111111"
+a missing tag|del(.tag)
+a non-string tag|.tag = 35
+a missing commit|del(.commit)
+a non-string commit|.commit = ["08971c64c94f37d10c6c4053c0f9ea267b6a97be"]
+a missing job|del(.job)
+a null job|.job = null
+a non-string job|.job = 456
+a wrong-repository job URL|.job = "https://github.com/example/other/actions/runs/123/job/456"
+a noncanonical job host|.job = "https://githubXcom/example/repo/actions/runs/123/job/456"
+a noncanonical job path|.job = "https://github.com/example/repo/actions/runs/123/jobs/456"
+a non-numeric run ID|.job = "https://github.com/example/repo/actions/runs/not-a-run/job/456"
+a non-numeric job ID|.job = "https://github.com/example/repo/actions/runs/123/job/not-a-job"
+a leading-zero job ID|.job = "https://github.com/example/repo/actions/runs/123/job/0456"
+a trailing job URL suffix|.job += "?attempt=2"
+a trailing job URL newline|.job += "\n"
+FLOOR_INVALID
+printf '{"tag":\n' > "$work/held-floor.json"
+floor_run published ""
+check "malformed JSON fails without overwrite" \
+  "$(is "$rc|$(contains "$calls" '\[--clobber\]')" '1|false')"
+: > "$work/held-floor.json"
+floor_run published ""
+check "an empty existing asset fails without overwrite" \
+  "$(is "$rc|$(contains "$calls" '\[--clobber\]')" '1|false')"
+cat "$work/first-floor.json" "$work/first-floor.json" > "$work/held-floor.json"
+floor_run published ""
+check "multiple JSON proof records fail even when both records are valid" \
+  "$(is "$rc|$(contains "$calls" '\[--clobber\]')" '1|false')"
+printf '%s\n' '{"tag":"other","commit":"other","job":"other"}' > "$work/held-floor.json"
+floor_run published ""
+check "another floor pin with invalid proof metadata fails and the existing asset is not replaced" \
+  "$(is "$rc|$(contains "$calls" '\[--clobber\]')" '1|false')"
+floor_run published download
+check "a failed download fails the comparison without overwrite" \
+  "$(is "$rc|$(contains "$out" 'could not read pkg-v1\.0\.1.s existing dispatch-floor\.json for comparison')|$(contains "$calls" '\[--clobber\]')" '1|true|false')"
+held_assets=SHA256SUMS
+floor_run published upload
+check "another upload failure fails without attempting a comparison" \
+  "$(is "$rc|$(contains "$calls" '\[download\]')" '1|false')"
+floor_run draft ""
+check "the floor cannot upload to a draft release" "$(is "$rc|$calls" "1|$rest_view")"
+floor_run published read
+check "a failed release read is not treated as an existing asset" "$(is "$rc|$calls" "1|$rest_view")"
+leak_refuse=legion-envoy
+floor_run published ""
+check "the floor asset still passes add-asset's leak guard before upload" "$(is "$rc|$calls" "1|$rest_view")"
+leak_refuse=''
+floor_yq_fail=true
+floor_run published ""
+check "yq's failure after output propagates and publishes nothing" \
+  "$(is "$rc|$calls|$(contains "$out" 'the test failed yq after it printed JSON')" '9||true')"
+floor_yq_fail=''
 
 echo
 echo "Case 11a: release-section writes one section into the release's body, replacing the one it holds"
@@ -3195,4 +3322,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, dispatch-floor, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"

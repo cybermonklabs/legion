@@ -728,6 +728,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 

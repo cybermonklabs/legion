@@ -5,8 +5,8 @@
 # dependencies' code and holds no credential, and a publish job, which holds
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential` and `fold-notes` are the build job's;
-# `release`, `add-asset`, `release-section`, `restart` and `push-tag` the
-# publish job's;
+# `release`, `add-asset`, `dispatch-floor`, `release-section`, `restart` and
+# `push-tag` the publish job's;
 # `tag`, `tagged`, `pair-version`, `handed` and `legion-targets` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
@@ -147,6 +147,15 @@
 #            edits nothing. The read and gh's upload are separate requests, so
 #            a release made a draft between them can still get the asset, and
 #            stays a draft.
+# dispatch-floor: write dispatch-floor.json from this checkout's
+#            .github/dispatch-floor.yaml and <job-url>, then call add-asset
+#            for <tag>. On exit 3, download the existing asset and require its
+#            flat tag and commit strings to match this pin, and its job string
+#            to be a canonical proof job URL for $GITHUB_REPOSITORY. Keep that
+#            record even when a re-run has a different proof job URL.
+#            Invalid metadata, any failed read or any other upload error fails,
+#            with no overwrite. It runs yq, jq, the shell and add-asset's tools,
+#            never dependency code. Its GitHub download also uses gh_wait_reset.
 # release-section: write one section into the body of the GitHub release of
 #            <tag>, in $GITHUB_REPOSITORY: the <heading> line, a blank line and
 #            the bytes of <content-file>, which is '-' to read the content from
@@ -363,7 +372,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh dispatch-floor <tag> <job-url> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -470,8 +479,9 @@ leak_guard() {
       on_exit_remove "$dir"
       archive=$dir/gitleaks.tar.gz
       if [ -n "$cached" ] && { [ -e "$cached" ] || [ -L "$cached" ]; }; then
-        [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive" ||
+        if ! { [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive"; }; then
           fail_error "$setup the job's scanner archive could not be read"
+        fi
         reused=true
       else
         curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
@@ -1263,6 +1273,7 @@ case "$command" in
     # would meet the same budget: gh-read.sh has named it, and nothing is written.
     [ "$viewed" -ne 75 ] || exit 1
     if [ "$viewed" -ne 0 ]; then
+      # shellcheck disable=SC2016 # $owner, $name and $tag are GraphQL variables.
       is_draft=$(gh_wait_reset --stderr /dev/null gh api graphql \
         -f query='query($owner: String!, $name: String!, $tag: String!) { repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }' \
         -f owner="${repo%%/*}" -f name="${repo#*/}" -f tag="$tag" \
@@ -1318,6 +1329,44 @@ case "$command" in
         echo "::error::GitHub's release lookup for $tag answered $shown for isDraft, not true or false"
         exit 1
         ;;
+    esac
+    ;;
+  dispatch-floor)
+    if [ $# -ne 3 ]; then
+      echo 'usage: release-push.sh dispatch-floor <tag> <job-url>' >&2
+      exit 2
+    fi
+    tag=$2
+    repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
+    floor=$(mktemp -d)
+    on_exit_remove "$floor"
+    # Keep the yq read outside jq's pipeline, so a failed pin read cannot publish partial JSON.
+    pin=$(yq -o=json .github/dispatch-floor.yaml)
+    jq --arg job "$3" '{tag, commit, job: $job}' <<< "$pin" > "$floor/dispatch-floor.json"
+    uploaded=0
+    "${BASH_SOURCE[0]}" add-asset "$tag" "$floor/dispatch-floor.json" || uploaded=$?
+    case "$uploaded" in
+      0) ;;
+      3)
+        # shellcheck source=.github/scripts/gh-read.sh
+        source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
+        gh_wait_reset gh release download "$tag" --repo "$repo" --pattern dispatch-floor.json \
+          --output "$floor/existing.json" ||
+          fail_error "could not read $tag's existing dispatch-floor.json for comparison"
+        jq -se --argjson pin "$pin" --arg prefix "https://github.com/$repo/actions/runs/" '
+          length == 1 and (.[0] |
+            type == "object" and
+            (.tag | type == "string") and .tag == $pin.tag and
+            (.commit | type == "string") and .commit == $pin.commit and
+            (.job | if type == "string" then
+              startswith($prefix) and
+              (ltrimstr($prefix) | test("\\A[1-9][0-9]*/job/[1-9][0-9]*\\z"))
+            else false end))
+        ' "$floor/existing.json" > /dev/null ||
+          fail_error "$tag's dispatch-floor.json does not record this floor pin with a canonical proof job URL for $repo; nothing was replaced"
+        echo "$tag already holds dispatch-floor.json for this floor pin; nothing was replaced"
+        ;;
+      *) exit "$uploaded" ;;
     esac
     ;;
   add-asset)

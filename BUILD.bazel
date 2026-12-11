@@ -408,6 +408,16 @@ exports_files(
     ],
 )
 
+# The fixed Dispatch floor the live proof and the floor job read.
+# keep
+exports_files(
+    [".github/dispatch-floor.yaml"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
 # The shared cancellation contract read by the Go case-table tests and both shell harnesses.
 # The cancel-act harness also runs the removal workflow's step.
 # keep

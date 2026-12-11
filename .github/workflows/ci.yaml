@@ -155,6 +155,7 @@ jobs:
       dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_two_builds')) && steps.select.outputs.dispatch_two_builds || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-jobs-go-step-alone-behind-a-gate-of-its-own
       dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go }}
+      dispatch_floor: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_floor }}
       listener_server_change: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.listener_server_change }}
       broker_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.broker_multiprocess }}
       # why: .github/ci-notes/ci.md#the-formal-models-and-the-code-they-cover
@@ -184,34 +185,6 @@ jobs:
         id: ref
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci.md#scope-before-checkout
-      - name: Read whether this run selects every job
-        id: scope
-        timeout-minutes: 1
-        env:
-          IS_MAIN: ${{ steps.ref.outputs.is_main }}
-          EVERY_JOB: ${{ inputs.every-job }}
-          TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
-          FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
-        run: |
-          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
-          if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
-            echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
-            exit 1
-          fi
-          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$FORMAL_MODELS_DEEP" = true ] && d=true || d=
-          if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* ]]; then
-            echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
-            exit 1
-          fi
-          [ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
-          [ "$GITHUB_EVENT_NAME" != schedule ] || v=true
-          echo "every_job=$v" >> "$GITHUB_OUTPUT"
-          echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
-          echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
-          [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
-      # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
-      # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
@@ -222,6 +195,16 @@ jobs:
         timeout-minutes: 3
         with:
           persist-credentials: false
+      # why: .github/ci-notes/ci.md#scope-after-checkout
+      - name: Read whether this run selects every job
+        id: scope
+        timeout-minutes: 1
+        env:
+          IS_MAIN: ${{ steps.ref.outputs.is_main }}
+          EVERY_JOB: ${{ inputs.every-job }}
+          TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
+          FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
+        run: .github/scripts/ci-run-scope.sh
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
@@ -791,6 +774,47 @@ jobs:
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
       previous: ${{ inputs.two-builds-previous }}
 
+  # why: .github/ci-notes/ci.md#the-daemons-dispatch-floor
+  dispatch-floor:
+    needs: changes
+    if: needs.changes.outputs.dispatch_floor == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-job-plugin-pack.yaml
+    with:
+      job: dispatch-floor
+
+  dispatch-floor-report:
+    needs: [changes, dispatch-floor]
+    if: always() && needs.dispatch-floor.result != 'skipped' && (needs.changes.outputs.dispatch_floor == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1'))
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    env:
+      JOB_TIMEOUT_MINUTES: 10
+      BAZEL_UNIT: dispatch-floor-report/report
+      BAZEL_TARGETS: //.github/ci/jobs:dispatch-floor-report_steps
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: dispatch-floor
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ needs.dispatch-floor.result }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}
+
   # why: .github/ci-notes/ci.md#the-server-change-soak
   listener-server-change:
     needs: changes
@@ -1098,6 +1122,8 @@ jobs:
       - dispatch-memory
       - dispatch-multiprocess
       - dispatch-two-builds
+      - dispatch-floor
+      - dispatch-floor-report
       - listener-server-change
       - broker-multiprocess
       - formal-models

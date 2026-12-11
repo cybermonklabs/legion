@@ -630,6 +630,29 @@ job_steps_test(
     ],
 )
 
+# dispatch-floor: the read-only proof and its CI-only reporter. The proof targets hold the
+# daemon test driver's compile closure and the live harness; these are the steps' other reads.
+job_steps_test(
+    name = "dispatch-floor_steps",
+    data = [
+        ":action_bazel_test",
+        ":action_install_jj",
+        ":action_setup_bazel",
+        ":action_setup_bun",
+        ":pg_connection_ceiling",
+        "//:.github/dispatch-floor.yaml",
+        "//packages/daemon:go.mod",
+        "//packages/envoy/scripts:build-dispatch-build.sh",
+    ],
+)
+
+# The reporter has the same gate but no proof of its own. Its graph unit declares and checks
+# only the reporting action's inputs, never grants those scopes to the live proof.
+job_steps_test(
+    name = "dispatch-floor-report_steps",
+    data = [":action_ci_ok_report"],
+)
+
 # dispatch-memory: .github/workflows/ci-job-dispatch-memory.yaml, both its jobs: dispatch-memory
 # (unit dispatch-memory) and dispatch-memory-cistore (unit cistore), whose steps read no file the
 # first job's do not. The target is in the first unit's patterns, and its reach runs both whole.

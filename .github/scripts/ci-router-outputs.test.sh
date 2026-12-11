@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # Workflow expressions and scope-script controls are literal inputs.
 # Tests for the label terms of `.github/workflows/ci.yaml#changes` outputs, through ci_router_outputs.py, which
 # evaluates this repository's own ci.yaml as GitHub would, over the tool's answer (the outputs of
 # the changes job's select step, bazel/bazel-select.sh): on a pull request the slow suites' outputs
@@ -134,6 +135,15 @@ off_under() {
 baseline=$(outputs --event pull_request)
 mapfile -t held < <(held_of "$repo/.github/workflows/ci.yaml")
 
+echo "case: the router runs scripts from the workflow tree, not the caller's directory"
+check "outputs are unchanged from another directory" \
+  "$(is "$(cd "$work" && outputs --event pull_request)" "$baseline")"
+
+echo "case: the floor is graph-backed and needs no slow-suite label"
+check "a reached floor runs on an unlabelled pull request" "$(is "$(value "$baseline" dispatch_floor)" true)"
+got=$(outputs --event pull_request --verdict dispatch_floor=false)
+check "an unreached floor stays off" "$(is "$(value "$got" dispatch_floor)" false)"
+
 native_outputs=(test envoy_go envoy_go_race_docs)
 # A held-back output whose admission really reads the select step, unlike native fallbacks.
 graph_held=daemon_go_tests
@@ -219,23 +229,30 @@ got=$(outputs --event merge_group)
 check "by default bazel_units is {} and selector_failed false" \
   "$(is "$(value "$got" bazel_units)/$(value "$got" selector_failed)" "{}/false")"
 
-# copy_with <dir> <file> <text> <replacement> [<text> <replacement>]...: a copy of ci.yaml and
-# the called workflows these cases evaluate, with each pair replaced in the named file.
-# It echoes the copied ci.yaml. Each text must occur exactly once and change the file, so a
-# mutation that no longer applies stops the harness instead of testing an unchanged copy.
+# copy_with <dir> <file> <text> <replacement> [<text> <replacement>]... copies ci.yaml, the called workflows
+# these cases evaluate, and their executable scope and Bazel scripts under <dir>.
+# It changes the named workflow or scope script and echoes the copied ci.yaml. Each text must
+# occur exactly once and differ from its replacement.
+# Controls change the script the reader actually runs, never a duplicate of its selection rules.
 copy_with() {
-  local dir=$1 file=$2
+  local dir=$1 file=$2 target
   shift 2
-  mkdir -p "$dir/.github/workflows"
+  mkdir -p "$dir/.github/workflows" "$dir/.github/scripts" "$dir/bazel"
   cp "$repo/.github/workflows/ci.yaml" "$repo/.github/workflows/ci-job-lint.yaml" \
     "$repo/.github/workflows/ci-job-dispatch-two-builds.yaml" "$repo/.github/workflows/ci-job-daemon-go.yaml" \
     "$repo/.github/workflows/ci-job-text-checks.yaml" "$repo/.github/workflows/dispatch-browser.yaml" \
     "$dir/.github/workflows/"
-  if [ ! -f "$dir/.github/workflows/$file" ]; then
-    echo "copy_with: $file is not one of the copied workflows, so there is nothing to change" >&2
+  cp "$script_dir/ci-run-scope.sh" "$dir/.github/scripts/"
+  cp "$repo/bazel/bazel-select.sh" "$dir/bazel/"
+  case "$file" in
+    ci-run-scope.sh) target="$dir/.github/scripts/$file" ;;
+    *) target="$dir/.github/workflows/$file" ;;
+  esac
+  if [ ! -f "$target" ]; then
+    echo "copy_with: $file is not a copied router workflow or scope script" >&2
     return 1
   fi
-  python3 - "$dir/.github/workflows/$file" "$@" <<'PY'
+  python3 - "$target" "$@" <<'PY'
 import sys
 path, pairs = sys.argv[1], sys.argv[2:]
 if not pairs or len(pairs) % 2:
@@ -526,8 +543,10 @@ echo "case: a run leaves no bytecode beside the script"
 # is in a fresh copy, which holds no bytecode yet, with PYTHONDONTWRITEBYTECODE unset for it alone,
 # so a harness started with bytecode off cannot pass the check for the script.
 bytecode_tree="$work/statement-no-bytecode"
-mkdir -p "$bytecode_tree/.github/workflows"
+mkdir -p "$bytecode_tree/.github/workflows" "$bytecode_tree/.github/scripts" "$bytecode_tree/bazel"
 cp "$ci_yaml" "$bytecode_tree/.github/workflows/"
+cp "$script_dir/ci-run-scope.sh" "$bytecode_tree/.github/scripts/"
+cp "$repo/bazel/bazel-select.sh" "$bytecode_tree/bazel/"
 left=$(unset PYTHONDONTWRITEBYTECODE
   statement_of "$bytecode_tree/.github/workflows/ci.yaml" pull_request
   echo "exit $said_status, $([ -e "$bytecode_tree/.github/scripts/__pycache__" ] && echo a || echo no) __pycache__")
@@ -722,7 +741,7 @@ broken=$(copy_with "$work/two-builds-no-go-term" ci.yaml \
   "steps.select.outputs.dispatch_two_builds_go")
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "no term on the Go output: the Go step's output is off" "$(is "$(on_of "$got")" "dispatch_two_builds ")"
-broken=$(copy_with "$work/two-builds-every-job" ci.yaml '[ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
+broken=$(copy_with "$work/two-builds-every-job" ci-run-scope.sh '[ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "a scope step that selects every job beside it: a release's tag then selects every job" "$(is "$(off_of "$got")" "")"
 
@@ -865,26 +884,26 @@ check "a group that reads no previous build fails it: a tag's two-build run and 
   "$(is "$(concurrency_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$new")" "group=ci-refs/tags/legion-envoy-v1.2.3 cancel-in-progress=true ")"
 
 echo "case: a scope step that reads no main fails the dispatch-of-main case"
-broken=$(copy_with "$work/scope-no-main" ci.yaml '[ "$IS_MAIN" = true ] || ' '')
+broken=$(copy_with "$work/scope-no-main" ci-run-scope.sh '[ "$IS_MAIN" = true ] || ' '')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/main --verdicts false)
 check "a dispatch of main then selects only its native baseline" \
   "$(is "$(selecting "$got")" "$(selecting "$native_baseline")")"
 
 echo "case: a scope step without its schedule arm fails the scheduled-run case"
-broken=$(copy_with "$work/scope-no-schedule" ci.yaml $'\n          [ "$GITHUB_EVENT_NAME" != schedule ] || v=true' '')
+broken=$(copy_with "$work/scope-no-schedule" ci-run-scope.sh $'\n[ "$GITHUB_EVENT_NAME" != schedule ] || v=true' '')
 got=$(outputs_of "$broken" --event schedule --verdicts false)
 check "a scheduled run then selects only its native baseline" \
   "$(is "$(selecting "$got")" "$(selecting "$native_baseline")")"
 
 echo "case: a scope step that reads no branch test fails the tag case"
-broken=$(copy_with "$work/scope-no-branch" ci.yaml ' || [[ $GITHUB_REF != refs/heads/* ]]' '')
+broken=$(copy_with "$work/scope-no-branch" ci-run-scope.sh ' || [[ $GITHUB_REF != refs/heads/* ]]' '')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/main --verdicts false)
 check "a dispatch of a tag named main then selects only its native baseline" \
   "$(is "$(selecting "$got")" "$(selecting "$native_baseline")")"
 
 echo "case: a scope step that writes every_job=false fails the branch case"
 # 'false' is a non-empty string, which an expression reads as true, so every output would turn on.
-broken=$(copy_with "$work/scope-writes-false" ci.yaml '&& v=true || v=' '&& v=true || v=false')
+broken=$(copy_with "$work/scope-writes-false" ci-run-scope.sh '&& v=true || v=' '&& v=true || v=false')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --verdicts false)
 check "a dispatch of a branch then selects every job" "$(is "$(off_of "$got")" "")"
 got=$(outputs_of "$broken" --event pull_request --verdicts false)

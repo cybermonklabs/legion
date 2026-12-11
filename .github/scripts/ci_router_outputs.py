@@ -30,7 +30,7 @@ It reads the expressions themselves rather than a copy of them, so a change to a
 is what the harness tests. It runs the `changes` job's steps in order the way the runner would:
 a step's `if:`, `env:` and `with:` are evaluated when it starts, over the outputs of the steps
 before it alone, a step whose `if:` is false is skipped and its outputs read as null, a `run:`
-step that carries an `id` runs in bash, from the root of this repository, with its `env:` and
+step that carries an `id` runs in bash, from the workflow's repository root, with its `env:` and
 GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA, GITHUB_OUTPUT, RUNNER_TEMP (a directory of its own) and
 GITHUB_EVENT_PATH set, and its outputs are what it wrote there. GITHUB_EVENT_PATH names the
 payload GitHub would write for the run (payload()), so the `event` step, which runs
@@ -680,9 +680,9 @@ def runs(holder, evaluator, where):
     return truthy(evaluator.evaluate(expression if expression is not None else text))
 
 
-# The root of this repository, where a `run:` step of the changes job runs, as the runner runs it
-# from the checkout's root: the event step runs this repository's bazel/bazel-select.sh.
-ROOT = Path(__file__).resolve().parent.parent.parent
+def repository_root(workflow):
+    """The checkout that holds the workflow, including a harness's copied control tree."""
+    return Path(workflow).resolve().parent.parent.parent
 
 
 def payload(context):
@@ -706,7 +706,7 @@ def payload(context):
     return body
 
 
-def run_step(step, env, context):
+def run_step(step, env, context, root):
     """A `run:` step's outputs: the script run by bash -e from the repository's root, as the
     runner's default shell runs it, with `env`, its `env:` as evaluated when it started, the
     run's payload at GITHUB_EVENT_PATH and a RUNNER_TEMP of its own, and the `name=value` lines it
@@ -721,7 +721,7 @@ def run_step(step, env, context):
         Path(env["GITHUB_EVENT_PATH"]).write_text(json.dumps(payload(context)))
         env["RUNNER_TEMP"] = os.path.join(scratch, "temp")
         os.mkdir(env["RUNNER_TEMP"])
-        done = subprocess.run(["bash", "-e", "-c", str(step["run"])], env=env, cwd=ROOT, capture_output=True, text=True)
+        done = subprocess.run(["bash", "-e", "-c", str(step["run"])], env=env, cwd=root, capture_output=True, text=True)
         if done.returncode != 0:
             raise Refused(f"step {step['id']} exited {done.returncode}: {done.stderr.strip()}")
         outputs = {}
@@ -743,7 +743,7 @@ def evaluated_env(step, evaluator):
 MODELLED_STEPS = ("select", "base", "plan", "setup", "affected")
 
 
-def run_steps(job, context, answer, base, given):
+def run_steps(job, context, answer, base, given, root):
     """Each step of the job in order, as the runner takes them, its outputs into
     context["steps"] under its `id`: a step given with --step-outputs has those outputs, the steps
     MODELLED_STEPS names are modelled as the docstring above says, and any other `run:` step runs.
@@ -773,7 +773,7 @@ def run_steps(job, context, answer, base, given):
         elif step_id in MODELLED_STEPS:
             outputs = {}
         elif "run" in step:
-            outputs = run_step(step, evaluated_env(step, evaluator), context)
+            outputs = run_step(step, evaluated_env(step, evaluator), context, root)
         else:
             raise Refused(f"step {step_id} uses {step.get('uses')}, whose outputs this reader does not model")
         context["steps"][step_id] = {"outputs": outputs, "outcome": "success" if ran else "skipped"}
@@ -822,7 +822,7 @@ def called_of(workflow, document, job_id, outputs, context, result):
     caller = (document.get("jobs") or {}).get(job_id)
     if not isinstance(caller, dict) or not str(caller.get("uses", "")).startswith("./"):
         raise Refused(f"job {job_id} of {workflow} calls no workflow of this repository")
-    called_path = Path(workflow).resolve().parent.parent.parent / str(caller["uses"])[2:]
+    called_path = repository_root(workflow) / str(caller["uses"])[2:]
     called = yaml.safe_load(called_path.read_text())
     context = dict(context, needs=Succeeded(changes={"result": result, "outputs": outputs}))
     evaluator = Evaluator(context)
@@ -1005,7 +1005,7 @@ def main():
             print(f"group={text_of(interpolate(concurrency.get('group', ''), evaluator))}")
             print(f"cancel-in-progress={text_of(truthy(interpolate(concurrency.get('cancel-in-progress', False), evaluator)))}")
             return 0
-        started = run_steps(changes, context, answer, args.base, given)
+        started = run_steps(changes, context, answer, args.base, given, repository_root(args.workflow))
         if args.step_env:
             print(json.dumps(step_env(started, lambda s: s.get("name") == args.step_env, f"step named {args.step_env!r}")))
             return 0
