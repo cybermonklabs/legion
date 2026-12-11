@@ -661,15 +661,17 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			if sha == behindHeadCommit {
 				return parityOpenPull(61, headCommit, issue)
 			}
-			// This answer would move 61 away and add 62 if applied. Attributing 62 also
-			// reads its empty commit-message page, although the entire fetch is discarded.
+			// This answer would move 61 away and add 62 if applied. A title mention does not end
+			// the walk before the commit trailers, so the writer's read pages three empty commit
+			// lists: 61's in the applied fetch, whose title names the issue, and 61's and 62's in
+			// this one, although the entire fetch is discarded.
 			return "[" + parityOpenPullTitled(61, newHeadCommit, issue+" moved") + "," +
 				parityOpenPullTitled(62, strayCommit, "Tidy the build") + "]"
 		})
 		read := pair.read(t, issue, "the read that discards an attributed fetch")
 		fromPull61(t, pair, read)
 		read.calls(t, parityPulls, 2)
-		read.calls(t, parityPullCommits, 1)
+		read.calls(t, parityPullCommits, 3)
 		want := map[string]bool{fmt.Sprintf("pull request head %s#61 at %s, base main, open, issue %s", parityRepo, headCommit, issue): true}
 		if got := parityRows(t, pair.writer.rig.database); !maps.Equal(got, want) {
 			t.Errorf("the writer left %v, want %v", got, want)

@@ -968,6 +968,13 @@ const maxCommitPages = 5
 // A page is read whole and only its messages are decoded (commitMessagePayload).
 const commitPageLimit = 16 << 20
 
+// errCommitPageUndecodable marks a page of a pull request's commits whose body does not decode as
+// GitHub's commit list: fetchCommitMessagesWithToken wraps it beside the decoder's error, and its
+// words open that error's text ("decode commits of PR #<n> page <p>: <the decoder's error>"). The
+// same read meets the same body again, so attributeHead counts it among the commit reads GitHub
+// refuses for good (commitReadRefusedForGood).
+var errCommitPageUndecodable = errors.New("decode commits")
+
 // fetchCommitMessages reads a pull request's commit messages, in commit order: what its session
 // trailers (sessionTrailers) and its commit-message issue keys (AttributionInputs.CommitKeys) are
 // read from. Shared by Intake and Reconcile (both complete a PR the same way; reconcile must read
@@ -1002,7 +1009,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		}
 		var commits []commitMessagePayload
 		if err := json.Unmarshal(body, &commits); err != nil {
-			return messages, page, fmt.Errorf("decode commits of PR #%d page %d: %w", number, page, err)
+			return messages, page, fmt.Errorf("%w of PR #%d page %d: %w", errCommitPageUndecodable, number, page, err)
 		}
 		for _, c := range commits {
 			messages = append(messages, c.Commit.Message)

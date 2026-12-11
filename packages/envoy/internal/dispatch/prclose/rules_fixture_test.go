@@ -336,6 +336,7 @@ type rulesGitHub struct {
 	repos              map[string]rulesRepo
 	noWriteOn          map[int64]bool
 	eventRefusal       int
+	commitRefusal      int // Answer every read of a pull request's commits with this status while it is set.
 	log                []rulesRequest
 	noWriteGrant       bool
 	noInstallation     bool
@@ -500,6 +501,10 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				"base": map[string]any{"ref": "main", "repo": map[string]any{"archived": pull.baseArchived}}})
 			return
 		case "GET " + pull.pullPath() + "/commits":
+			if f.commitRefusal != 0 {
+				w.WriteHeader(f.commitRefusal)
+				return
+			}
 			encodeFixture(f.t, w, []any{})
 			return
 		case "GET " + pull.eventsPath():

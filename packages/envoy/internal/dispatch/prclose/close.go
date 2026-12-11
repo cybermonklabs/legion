@@ -59,6 +59,7 @@ type pass struct {
 	appBot                                                                                                  string
 	appIdentityErr                                                                                          error
 	reads, eventReads, closes, rateLimits, missing, unreadable, githubRefusals, forks, unwritable, rejudged int
+	incomplete                                                                                              int
 }
 
 // ClosePass limits GitHub reads and writes during both the first sweep and later passes.
@@ -70,7 +71,7 @@ func (c *Closer) ClosePass(ctx context.Context, now time.Time) error {
 		slog.InfoContext(ctx, "dispatch pull request close: pass",
 			"candidates", len(rows), "fresh_reads", p.reads, "event_reads", p.eventReads, "closes", p.closes,
 			"rate_limit", p.rateLimits, "missing_grant", p.missing, "unreadable", p.unreadable, "github_refusal", p.githubRefusals,
-			"fork", p.forks, "unwritable", p.unwritable, "rejudge", p.rejudged)
+			"fork", p.forks, "unwritable", p.unwritable, "rejudge", p.rejudged, "incomplete", p.incomplete)
 	}()
 	if err != nil {
 		return err
@@ -177,6 +178,16 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 			return p.recordUnwritable(ctx, &row, startDropped)
 		}
 		return p.abandonAttempt(ctx, row)
+	}
+	// A head whose attribution did not read every source, as when GitHub failed or refused the
+	// read of its commits, does not say which issue the pull request belongs to: the read cleared
+	// its issue for want of the commit trailers, not for another issue. The step waits for a
+	// later pass to read the head again rather than abandon the attempt: a dropped attempt is never
+	// made again for its entry (candidates), so the pull request would stay open under a posted
+	// close comment.
+	if !head.AttributionComplete {
+		p.incomplete++
+		return nil
 	}
 	if head.IssueKey == nil || *head.IssueKey != row.issue {
 		p.rejudged++

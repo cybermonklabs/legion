@@ -702,6 +702,40 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.assertCloseCounts(1, key, 1, 1, 1)
 	})
 
+	t.Run("a commit read GitHub fails to answer after the comment: the attempt waits, and a later pass closes", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.github.mu.Lock()
+		r.github.patchRefusal = http.StatusForbidden
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertCloseCounts(1, key, 1, 1, 0)
+
+		// The title alone credits the pull request to key, so its attribution reads the commits,
+		// and a 503 there leaves the fresh head incomplete, with no issue.
+		r.github.mu.Lock()
+		r.github.commitRefusal = http.StatusServiceUnavailable
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
+		r.assertCloseCounts(1, key, 1, 1, 0)
+		var dropped bool
+		must(t, r.pool.QueryRow(r.ctx, `select dropped_at is not null from pull_request_closes where number = 1`).Scan(&dropped))
+		if dropped {
+			t.Error("the attempt was dropped after a commit read GitHub failed to answer")
+		}
+
+		r.github.mu.Lock()
+		r.github.commitRefusal = 0
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertGitHubState(1, "closed")
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodGet, http.MethodPatch)
+		r.assertCloseCounts(1, key, 1, 1, 1)
+	})
+
 	t.Run("the close is refused, a person closes the pull request, and the next pass appends no event", func(t *testing.T) {
 		t.Parallel()
 		r, key := done(t)

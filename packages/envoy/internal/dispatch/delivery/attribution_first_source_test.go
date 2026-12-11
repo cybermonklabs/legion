@@ -700,7 +700,7 @@ func TestACommitReadFailureDoesNotCreditAProvisionalMention(t *testing.T) {
 
 // TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass keeps the head stamped and the
 // merge window's retry delayed after a commit list GitHub refuses for good, here a page that does
-// not decode (commitReadUnanswered), unless a link overtakes the read.
+// not decode (commitReadRefusedForGood), unless a link overtakes the read.
 func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -763,106 +763,149 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 // AttributionRuleVersion credited to the issue its title mentions, whose commit carries a
 // Dispatch trailer of another issue of the same repository, is one the rule arm of
 // ListStalePullRequestHeads offers. A refresh whose read of the commits GitHub fails to answer,
-// here a 503, leaves the row incomplete and unread: it keeps its issue and its older rule, and
-// the next pass offers it again. Stamped under the current rule instead, the row would keep the
-// title's issue for good. The refresh after GitHub answers credits the trailer's issue, stamps
-// the current rule and records the move on both issues.
+// with a 503 or with a connection closed before any answer (a transport failure that is no
+// timeout, which readGitHubPage does not ask again for), leaves the row incomplete and unread: it
+// keeps its issue and its older rule, and the next pass offers it again. Stamped under the
+// current rule instead, the row would keep the title's issue for good. The refresh after GitHub
+// answers credits the trailer's issue, stamps the current rule and records the move on both
+// issues.
 func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issues := seedFirstSourceIssues(t, ctx, pool)
-	const number = 5823
-	pull := firstSourcePull{
-		title: issues.bystander + ": the work", branch: "topic",
-		commits: []string{"Do the work\n\nDispatch: " + issues.own},
-	}
-	fake := newFakeGitHub(t)
-	var commitAsks atomic.Int32
-	reads := serveFirstSourcePullWith(t, fake, number, &pull, func(w http.ResponseWriter) bool {
-		if commitAsks.Add(1) > 1 {
-			return false
-		}
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return true
-	})
-	client := fake.newTestClient()
-	broker := events.NewBroker()
-
-	// The row as the rule before this one left it: credited to the title's issue, read an hour ago.
-	read := time.Now().Add(-time.Hour)
-	if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
-		Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
-		State: "open", IssueKey: &issues.bystander, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
-		AttributionReason: issues.bystander + " mentioned in the title",
-		Title:             pull.title, URL: firstSourceURL(number), CheckedAt: &read,
-	}); err != nil {
-		t.Fatalf("store the row the rule before this one left: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = $2 where repo = 'acme/gadgets' and number = $1`,
-		number, AttributionRuleVersion-1); err != nil {
-		t.Fatalf("stamp the row with rule %d: %v", AttributionRuleVersion-1, err)
-	}
-	before := readHead(t, ctx, pool, "acme/gadgets", number)
-	offered := func() bool {
-		t.Helper()
-		stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
-		if err != nil {
-			t.Fatalf("list the stale heads: %v", err)
-		}
-		for _, head := range stale {
-			if head.Repo == "acme/gadgets" && head.Number == number {
-				return true
+	for _, tc := range []struct {
+		name   string
+		number int
+		// fail answers a read of the commits as GitHub fails to answer it.
+		fail func(t *testing.T, w http.ResponseWriter)
+	}{
+		{name: "a 503", number: 5823, fail: func(_ *testing.T, w http.ResponseWriter) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}},
+		{name: "a connection closed with no answer", number: 5824, fail: closeWithNoAnswer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issues := seedFirstSourceIssues(t, ctx, pool)
+			number := tc.number
+			pull := firstSourcePull{
+				title: issues.bystander + ": the work", branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + issues.own},
 			}
-		}
-		return false
-	}
-	if before.CheckedAt == nil || before.attributionRule != AttributionRuleVersion-1 {
-		t.Fatalf("the stored #%d is read at %v under rule %d, want it read under rule %d", number, before.CheckedAt, before.attributionRule, AttributionRuleVersion-1)
-	}
-	if !offered() {
-		t.Fatalf("#%d under rule %d is not offered before any refresh, want it offered by the rule arm", number, AttributionRuleVersion-1)
-	}
+			fake := newFakeGitHub(t)
+			// GitHub fails every read of the commits until the test turns failing off, after the
+			// first refresh. Go's transport sends a GET again on another connection when a reused
+			// one closes before any byte of its answer, so that refresh may ask more than once.
+			var failing atomic.Bool
+			failing.Store(true)
+			reads := serveFirstSourcePullWith(t, fake, number, &pull, func(w http.ResponseWriter) bool {
+				if !failing.Load() {
+					return false
+				}
+				tc.fail(t, w)
+				return true
+			})
+			client := fake.newTestClient()
+			broker := events.NewBroker()
 
-	if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
-		t.Fatalf("the refresh whose commit read GitHub answered 503: %v", err)
-	}
-	if got := reads.Load(); got != 1 {
-		t.Errorf("commit reads after the first refresh = %d, want 1", got)
-	}
-	after := readHead(t, ctx, pool, "acme/gadgets", number)
-	if creditedTo(after.IssueKey) != issues.bystander || after.AttributionSource != string(sourceTitleBody) ||
-		after.CheckedAt != nil || after.attributionRule != AttributionRuleVersion-1 {
-		t.Fatalf("after the refresh GitHub failed to answer #%d is credited to %q from %q, read at %v under rule %d; want %s from %q, unread, under rule %d",
-			number, creditedTo(after.IssueKey), after.AttributionSource, after.CheckedAt, after.attributionRule,
-			issues.bystander, sourceTitleBody, AttributionRuleVersion-1)
-	}
-	if !offered() {
-		t.Errorf("#%d is not offered after the refresh GitHub failed to answer, want the next pass to read it again", number)
-	}
-	if found := attributionEvents(t, ctx, pool, issues.own); len(found) != 0 {
-		t.Errorf("the refresh GitHub failed to answer recorded %d attribution events on %s, want none", len(found), issues.own)
-	}
+			// The row as the rule before this one left it: credited to the title's issue, read an hour ago.
+			read := time.Now().Add(-time.Hour)
+			if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
+				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
+				State: "open", IssueKey: &issues.bystander, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+				AttributionReason: issues.bystander + " mentioned in the title",
+				Title:             pull.title, URL: firstSourceURL(number), CheckedAt: &read,
+			}); err != nil {
+				t.Fatalf("store the row the rule before this one left: %v", err)
+			}
+			if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = $2 where repo = 'acme/gadgets' and number = $1`,
+				number, AttributionRuleVersion-1); err != nil {
+				t.Fatalf("stamp the row with rule %d: %v", AttributionRuleVersion-1, err)
+			}
+			before := readHead(t, ctx, pool, "acme/gadgets", number)
+			offered := func() bool {
+				t.Helper()
+				stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
+				if err != nil {
+					t.Fatalf("list the stale heads: %v", err)
+				}
+				for _, head := range stale {
+					if head.Repo == "acme/gadgets" && head.Number == number {
+						return true
+					}
+				}
+				return false
+			}
+			if before.CheckedAt == nil || before.attributionRule != AttributionRuleVersion-1 {
+				t.Fatalf("the stored #%d is read at %v under rule %d, want it read under rule %d", number, before.CheckedAt, before.attributionRule, AttributionRuleVersion-1)
+			}
+			if !offered() {
+				t.Fatalf("#%d under rule %d is not offered before any refresh, want it offered by the rule arm", number, AttributionRuleVersion-1)
+			}
 
-	if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
-		t.Fatalf("the refresh after GitHub answers: %v", err)
+			if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
+				t.Fatalf("the refresh whose commit read GitHub failed to answer with %s: %v", tc.name, err)
+			}
+			if got := reads.Load(); got < 1 {
+				t.Errorf("commit reads after the first refresh = %d, want at least 1", got)
+			}
+			after := readHead(t, ctx, pool, "acme/gadgets", number)
+			if creditedTo(after.IssueKey) != issues.bystander || after.AttributionSource != string(sourceTitleBody) ||
+				after.CheckedAt != nil || after.attributionRule != AttributionRuleVersion-1 {
+				t.Fatalf("after the refresh GitHub failed to answer #%d is credited to %q from %q, read at %v under rule %d; want %s from %q, unread, under rule %d",
+					number, creditedTo(after.IssueKey), after.AttributionSource, after.CheckedAt, after.attributionRule,
+					issues.bystander, sourceTitleBody, AttributionRuleVersion-1)
+			}
+			if !offered() {
+				t.Errorf("#%d is not offered after the refresh GitHub failed to answer, want the next pass to read it again", number)
+			}
+			if found := attributionEvents(t, ctx, pool, issues.own); len(found) != 0 {
+				t.Errorf("the refresh GitHub failed to answer recorded %d attribution events on %s, want none", len(found), issues.own)
+			}
+
+			failing.Store(false)
+			if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
+				t.Fatalf("the refresh after GitHub answers: %v", err)
+			}
+			head := readHead(t, ctx, pool, "acme/gadgets", number)
+			if creditedTo(head.IssueKey) != issues.own || head.AttributionSource != string(sourceCommitMessage) || head.attributionRule != AttributionRuleVersion {
+				t.Fatalf("after the refresh GitHub answered #%d is credited to %q from %q under rule %d, want %s from %q under rule %d",
+					number, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, issues.own, sourceCommitMessage, AttributionRuleVersion)
+			}
+			if offered() {
+				t.Errorf("#%d is still offered after the refresh GitHub answered, want its offer ended", number)
+			}
+			left := attributionEvents(t, ctx, pool, issues.bystander)
+			reached := attributionEvents(t, ctx, pool, issues.own)
+			if len(left) == 0 || len(reached) != 1 {
+				t.Fatalf("%s carries %d attribution events and %s %d, want the move on both", issues.bystander, len(left), issues.own, len(reached))
+			}
+			for _, event := range []attributionEvent{left[len(left)-1], reached[0]} {
+				if event.Payload.From == nil || *event.Payload.From != issues.bystander || event.Payload.To == nil || *event.Payload.To != issues.own ||
+					event.Payload.Reason == "" {
+					t.Errorf("the move's event = %+v, want it from %s to %s with a reason", event.Payload, issues.bystander, issues.own)
+				}
+			}
+		})
 	}
-	head := readHead(t, ctx, pool, "acme/gadgets", number)
-	if creditedTo(head.IssueKey) != issues.own || head.AttributionSource != string(sourceCommitMessage) || head.attributionRule != AttributionRuleVersion {
-		t.Fatalf("after the refresh GitHub answered #%d is credited to %q from %q under rule %d, want %s from %q under rule %d",
-			number, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, issues.own, sourceCommitMessage, AttributionRuleVersion)
+}
+
+// closeWithNoAnswer closes the connection a request came on before any byte of an answer, so the
+// client's read fails as on a reset or dropped connection: a failure with no status and no
+// timeout. The fake serves HTTP/1.1 (httptest.NewServer), whose ResponseWriter hands over its
+// connection (http.Hijacker).
+func closeWithNoAnswer(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		t.Errorf("the fake GitHub's response writer %T cannot hand over its connection", w)
+		return
 	}
-	if offered() {
-		t.Errorf("#%d is still offered after the refresh GitHub answered, want its offer ended", number)
+	conn, _, err := hijacker.Hijack()
+	if err != nil {
+		t.Errorf("take over the connection of a read of the commits: %v", err)
+		return
 	}
-	left := attributionEvents(t, ctx, pool, issues.bystander)
-	reached := attributionEvents(t, ctx, pool, issues.own)
-	if len(left) == 0 || len(reached) != 1 {
-		t.Fatalf("%s carries %d attribution events and %s %d, want the move on both", issues.bystander, len(left), issues.own, len(reached))
-	}
-	for _, event := range []attributionEvent{left[len(left)-1], reached[0]} {
-		if event.Payload.From == nil || *event.Payload.From != issues.bystander || event.Payload.To == nil || *event.Payload.To != issues.own ||
-			event.Payload.Reason == "" {
-			t.Errorf("the move's event = %+v, want it from %s to %s with a reason", event.Payload, issues.bystander, issues.own)
-		}
+	if err := conn.Close(); err != nil {
+		t.Errorf("close the connection of a read of the commits: %v", err)
 	}
 }

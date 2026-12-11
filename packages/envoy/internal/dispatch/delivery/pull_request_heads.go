@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
 // A pull request's head is what a recorded check result is measured against: a `before_merge`
@@ -228,11 +227,12 @@ func markHeadNotStored(err error) error {
 //
 // The reconcile's refresh (RefreshPullRequestHead) stamps every other read it makes, one whose
 // commit list GitHub refused for good included (a status that is no outage, a page past
-// commitPageLimit, a page that does not decode): such a row keeps the issue it holds, under the
-// current rule, and does not come back every pass. A commit list GitHub failed to return now (an
-// outage status or a timeout: commitReadUnanswered) leaves the row incomplete and unread instead,
-// keeping its issue and its rule, so the next pass reads it again, as the intake leaves an
-// envelope's row it could not complete (readPullRequestHead).
+// commitPageLimit, a page that does not decode, a repository the App cannot read:
+// commitReadRefusedForGood): such a row keeps the issue it holds, under the current rule, and
+// does not come back every pass. A commit list GitHub failed to return now (any failure but
+// those, such as an outage status, a timeout or a broken connection) leaves the row incomplete
+// and unread instead, keeping its issue and its rule, so the next pass reads it again, as the
+// intake leaves an envelope's row it could not complete (readPullRequestHead).
 // An event's copy no newer than the row that agrees with its state and its head keeps the row's
 // read time, complete or not. Keeping an earlier read's time over a write that carried none
 // instead kept that read's issue, or a state an envelope only guessed, on the row for good, since
@@ -1959,21 +1959,22 @@ func headInOwnRepository(repoFull, headRepo string) bool {
 // decide, and is the write's leave to replace a stored attribution: a missing head repository or
 // a refused commit read makes the attempt incomplete, which adds no issue and deletes none
 // (UpsertPullRequestHead). commitReadRefused says the commit read was wanted and GitHub refused
-// it, which a successful read of a pull request with no commits does not say. commitReadOutage
-// says GitHub failed to answer that read now (commitReadUnanswered) rather than refused it for
-// good: the reconcile's refresh then writes the attempt with no read time (readPullRequestHead),
-// as the intake and the read-through write every refused commit read.
+// it, which a successful read of a pull request with no commits does not say.
+// commitReadUnanswered says GitHub failed to return that list now, any failure but those it
+// refuses for good (commitReadRefusedForGood): the reconcile's refresh then writes the attempt
+// with no read time (readPullRequestHead), as the intake and the read-through write every refused
+// commit read.
 type headAttributionResult struct {
-	issueKey          *string
-	source            string
-	reason            string
-	rank              int
-	named             bool
-	messages          []string
-	ownHead           bool
-	complete          bool
-	commitReadRefused bool
-	commitReadOutage  bool
+	issueKey             *string
+	source               string
+	reason               string
+	rank                 int
+	named                bool
+	messages             []string
+	ownHead              bool
+	complete             bool
+	commitReadRefused    bool
+	commitReadUnanswered bool
 }
 
 // commitMessagesCanDecide reports whether reading commit trailers could change the answer.
@@ -1987,16 +1988,27 @@ func (r *headAttributionResult) refuseCommitRead() {
 	r.commitReadRefused = true
 }
 
-// commitReadUnanswered reports whether err, a failed read of a pull request's commits, is GitHub
-// failing to answer now rather than its lasting answer: the *githubapp.StatusError CheckResponse
-// made of a page carries an outage status (httpoutage.Is: a 5xx, a 408, or a 429 that is no rate
-// limit, since attributeHead returns a rate limit before it calls this), or a timeout is anywhere
-// in the chain (nettimeout.InChain), the caller's own deadline included. Asked again later, only such a
-// read can be answered. Every other failure (another status, a page past commitPageLimit, a page
-// that does not decode) is GitHub's lasting answer, which the same read meets again.
-func commitReadUnanswered(err error) bool {
-	var answered *githubapp.StatusError
-	return (errors.As(err, &answered) && httpoutage.Is(answered.Status)) || nettimeout.InChain(err)
+// commitReadRefusedForGood reports whether err, a failed read of a pull request's commits, is
+// GitHub's lasting answer, which the same read meets again: a *githubapp.StatusError
+// CheckResponse made of a page whose status is no outage (httpoutage.Is counts a 5xx, a 408 and a
+// 429, and attributeHead returns a rate limit before it calls this), a page past commitPageLimit
+// (*githubapp.ResponseTooLargeError), a page that does not decode (errCommitPageUndecodable), or
+// a repository the App cannot read (RepositoryUnreadable: githubapp.ErrNoInstallation or
+// githubapp.ErrRepositoryUnreadable, which the intake's token mint answers). Every other failure
+// is GitHub failing to return the list now, which a later read may answer: an outage status, a
+// timeout, the caller's own deadline included, and a transport failure that is no timeout, such
+// as a refused dial, a reset or closed connection, a GOAWAY, a DNS failure or a body cut off
+// mid-read, which readGitHubPage does not ask again for (retryGitHubPage).
+func commitReadRefusedForGood(err error) bool {
+	var refused *githubapp.StatusError
+	var tooLarge *githubapp.ResponseTooLargeError
+	switch {
+	case RepositoryUnreadable(err), errors.Is(err, errCommitPageUndecodable), errors.As(err, &tooLarge):
+		return true
+	case errors.As(err, &refused):
+		return !httpoutage.Is(refused.Status)
+	}
+	return false
 }
 
 // headAttribution resolves the issue a pull request belongs to from what GitHub said about it,
@@ -2087,15 +2099,16 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // say, which is headAttribution's own ownHead and not a second test here.
 //
 // A commit read GitHub refuses answers nobody with source "none", incomplete and marked as
-// refused so leaveUnreadIfOvertaken applies the same rule, and marked as an outage where GitHub
-// failed to answer it now, an outage status or a timeout (commitReadOutage,
-// commitReadUnanswered). The caller's write adds no issue and deletes none
-// (UpsertPullRequestHead). The intake and the read-through carry no read time on it, and neither
-// does the reconcile's refresh for an outage (readPullRequestHead): the row is left incomplete
-// and unread, keeping its issue and its rule, for the reconcile's next pass to read again. A
-// commit list GitHub refuses for good (another status, a page past commitPageLimit, a page that
-// does not decode) the refresh stamps under the current rule, keeping the row's issue, so the
-// row is not read again at every pass. A rate limit is returned rather than swallowed:
+// refused so leaveUnreadIfOvertaken applies the same rule, and marked as unanswered where GitHub
+// failed to return the list now, any failure but those it refuses for good
+// (commitReadUnanswered, commitReadRefusedForGood). The caller's write adds no issue and deletes
+// none (UpsertPullRequestHead). The intake and the read-through carry no read time on it, and
+// neither does the reconcile's refresh for an unanswered read (readPullRequestHead): the row is
+// left incomplete and unread, keeping its issue and its rule, for the reconcile's next pass to
+// read again. A commit list GitHub refuses for good (a status that is no outage, a page past
+// commitPageLimit, a page that does not decode, a repository the App cannot read) the refresh
+// stamps under the current rule, keeping the row's issue, so the row is not read again at every
+// pass. A rate limit is returned rather than swallowed:
 // the reconcile's refresh stops its batch on it, and the intake writes the envelope's row
 // incomplete (recordPullRequestHead), so no caller persists a weaker attribution and then stamps
 // the row read. The read given up is noted on the attempt ctx
@@ -2124,7 +2137,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 			"repo", facts.Repo, "number", number, "error", readErr)
 		githubreads.NoteFailuref(ctx, "attribute the head of %s PR #%d without its commit messages: %w", facts.Repo, number, readErr)
 		attributed.refuseCommitRead()
-		attributed.commitReadOutage = commitReadUnanswered(readErr)
+		attributed.commitReadUnanswered = !commitReadRefusedForGood(readErr)
 		return attributed, nil
 	}
 	facts.CommitMessages = read
@@ -2194,16 +2207,17 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 // name GitHub does not allow (refs.SplitGitHubRepo's refs.ErrNotGitHubRepo) is stamped the same
 // way, before any GitHub call, and comes back as that error, so the reconcile warns of the row on
 // the pass that stamps it and not on every pass; a rate limit remains available through
-// githubapp.AsRateLimit and stops the batch. A commit list GitHub fails to return now, an outage
-// status or a timeout (commitReadUnanswered), leaves the row incomplete and unread, keeping its
-// issue and its rule, so the next pass reads it again (ListStalePullRequestHeads), as the intake
-// leaves an envelope's row it could not complete; the refresh returns nil, since attributeHead
-// noted the failure on the pass's attempt, and the merge window gets only its delayed link read
-// for such an open row (freshPullRequestHead). A commit list GitHub refuses for good (another
-// status, a page past commitPageLimit, a page that does not decode) stamps the row under the
-// current rule, and that write, being incomplete, leaves the issue the row holds standing, so the
-// row is not read again at every pass; a later write that leaves it unread
-// (UpsertPullRequestHead), an event or a link change, has it read again.
+// githubapp.AsRateLimit and stops the batch. A commit list GitHub fails to return now, any
+// failure but those it refuses for good (commitReadRefusedForGood), such as an outage status, a
+// timeout or a broken connection, leaves the row incomplete and unread, keeping its issue and its
+// rule, so the next pass reads it again (ListStalePullRequestHeads), as the intake leaves an
+// envelope's row it could not complete; the refresh returns nil, since attributeHead noted the
+// failure on the pass's attempt, and the merge window gets only its delayed link read for such an
+// open row (freshPullRequestHead). A commit list GitHub refuses for good (a status that is no
+// outage, a page past commitPageLimit, a page that does not decode, a repository the App cannot
+// read) stamps the row under the current rule, and that write, being incomplete, leaves the issue
+// the row holds standing, so the row is not read again at every pass; a later write that leaves
+// it unread (UpsertPullRequestHead), an event or a link change, has it read again.
 //
 // repoFull is the key ListStalePullRequestHeads read off the row, which may be a name the
 // repository has been renamed away from, and every step here but the stamp works on the
@@ -2353,8 +2367,9 @@ func (a *Attributor) readPullRequestHead(
 	if err != nil {
 		return headRead{}, false, err
 	}
-	// A commit list GitHub failed to return now leaves the read with no read time, as the intake
-	// leaves an envelope's row it could not complete, so freshPullRequestHead writes the row
+	// A commit list GitHub failed to return now (commitReadUnanswered: any failure but those it
+	// refuses for good) leaves the read with no read time, as the intake leaves an envelope's row
+	// it could not complete, so freshPullRequestHead writes the row
 	// incomplete and unread: the upsert keeps the stored issue and, with no read time, the stored
 	// attribution_rule, a new row is inserted unread with no issue, and the next pass reads it
 	// again (UpsertPullRequestHead, ListStalePullRequestHeads). An open row of a merge window's
@@ -2362,9 +2377,9 @@ func (a *Attributor) readPullRequestHead(
 	// recheck applies the same refusal (leaveUnreadIfOvertaken), so it agrees with the write unless
 	// a source above the commit trailers overtook the read. attributeHead noted the failure on the
 	// pass's attempt (githubreads), so the read returns no error. A commit list GitHub refused for
-	// good is stamped at now.
+	// good (commitReadRefusedForGood) is stamped at now.
 	checkedAt := &now
-	if attributed.commitReadOutage {
+	if attributed.commitReadUnanswered {
 		checkedAt = nil
 	}
 	facts := payloadFacts(canonical, payload)
