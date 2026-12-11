@@ -2300,6 +2300,8 @@ copies:
   - {path: "packages/contracts/src/dispatch-tools.ts", symbol: "dispatchToolSpecs/arguments/literal", at: "arguments: (z) => ({#47", schema: "LensInvocationInput", child: "dispatch-copies"}
   - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/invokeLens", schema: "LensInvocationInput", child: "dispatch-copies"}
   - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/invokeLens", schema: "LensInvoked", child: "dispatch-copies"}
+  - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/invokeLens.author", schema: "ReasoningAuthor", child: "dispatch-copies"}
+  - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/invokeLens.findings", schema: "LensFinding", child: "dispatch-copies"}
   - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/writeNodeState.node", schema: "ReasoningEnd", child: "dispatch-copies"}
   - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/settleNode.node", schema: "ReasoningEnd", child: "dispatch-copies"}
 kept_names:

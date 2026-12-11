@@ -947,6 +947,8 @@ copies:
   - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/invokeLens", schema: "LensInvocationInput", child: "dispatch-copies"}
   - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/invokeLens", schema: "LensInvoked", child: "dispatch-copies"}
   - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/invokeLens", schema: "PremortemLens", child: "dispatch-copies"}
+  - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/invokeLens.author", schema: "ReasoningAuthor", child: "dispatch-copies"}
+  - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/invokeLens.findings", schema: "LensFinding", child: "dispatch-copies"}
   - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/invokeLens.findings", schema: "LensFindingInput", child: "dispatch-copies"}
   - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/issue", schema: "CreateIssueInput", child: "dispatch-copies"}
   - {path: "packages/envoy-client/src/dispatch-write-rows.ts", symbol: "WRITE_ROWS/issue", schema: "InboxIssue", child: "dispatch-copies"}
