@@ -1,0 +1,252 @@
+package freezetest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// Warm reads the persisted completion of every background fill that the seed leaves owed.
+// Health alone is not this barrier; its decisions counter must also be present, non-null and zero.
+func (h Harness) Warm(ctx context.Context, p Process, label string) error {
+	ticks := time.NewTicker(time.Second)
+	defer ticks.Stop()
+	for {
+		probes := map[string]any{}
+		ready := true
+		for _, probe := range []struct {
+			name string
+			read func(context.Context) (bool, error)
+		}{
+			{"embeddings_project_key", h.DB.EmbeddingProjectKeyFillDone},
+			{"search_items", h.DB.SearchItemsFillDone},
+			{"priority_members", h.DB.PriorityMembersFillDone},
+			{"priority_members_fields", h.DB.PriorityMembersFieldsFillDone},
+			{"priority_members_order", h.DB.PriorityMembersOrderFillDone},
+			{"issue_resolved", h.DB.IssueResolvedFillDone},
+		} {
+			done, err := probe.read(ctx)
+			if err != nil {
+				return err
+			}
+			probes[probe.name] = done
+			ready = ready && done
+		}
+		var cursors, queues, coverage, tree bool
+		if err := h.DB.Pool.QueryRow(ctx, `select
+			not exists(select from session_titles_backfill) and not exists(select from issue_sessions_fill),
+			not exists(select from refs_forms_owed) and not exists(select from refs_decisions_forms_owed)
+			and not exists(select from refs_decisions_forms_seed_owed) and not exists(select from refs_store_forms_owed)
+			and not exists(select from search_items_queue) and not exists(select from search_coverage_deltas),
+			exists(select from search_coverage_filled),
+			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&cursors, &queues, &coverage, &tree); err != nil {
+			return err
+		}
+		probes["boot_cursors_empty"], probes["four_refs_and_search_queues_empty"], probes["coverage_filled"], probes["current_display_tree_done"] = cursors, queues, coverage, tree
+		probes["display_tree_version"] = pmdoc.DisplayTreeVersionNow()
+		ready = ready && cursors && queues && coverage && tree
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.URL+"/healthz", nil)
+		if err != nil {
+			return err
+		}
+		response, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
+		if err != nil {
+			return err
+		}
+		var health struct {
+			Decisions *int64 `json:"decisions_step_owed"`
+		}
+		decoded := json.NewDecoder(response.Body).Decode(&health)
+		_, _ = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+		if decoded != nil {
+			return decoded
+		}
+		probes["decisions_step_owed"] = health.Decisions
+		probes["at"] = time.Now().UTC()
+		ready = ready && response.StatusCode == http.StatusOK && health.Decisions != nil && *health.Decisions == 0
+		if err := h.record(label+"-completion-probes", probes); err != nil {
+			return err
+		}
+		if ready {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("background fills still owe work: %v: %w", probes, ctx.Err())
+		case <-ticks.C:
+		}
+	}
+}
+
+type heapSize struct {
+	Table      string `json:"table"`
+	Frozen     string `json:"relfrozenxid"`
+	Age        int64  `json:"age"`
+	HeapPages  int64  `json:"heap_pages"`
+	ToastPages int64  `json:"toast_pages"`
+	Rows       int64  `json:"estimated_rows"`
+}
+
+func (h Harness) sizes(ctx context.Context) ([]heapSize, error) {
+	rows, err := h.DB.Pool.Query(ctx, `select format('%I.%I',n.nspname,c.relname), c.relfrozenxid::text, age(c.relfrozenxid)::bigint,
+		pg_relation_size(c.oid)/current_setting('block_size')::int,
+		case when c.reltoastrelid=0 then 0 else pg_relation_size(c.reltoastrelid)/current_setting('block_size')::int end,
+		c.reltuples::bigint from pg_class c join pg_namespace n on n.oid=c.relnamespace
+		where exists(select from pg_index i join pg_class idx on idx.oid=i.indexrelid join pg_am a on a.oid=idx.relam where i.indrelid=c.oid and a.amname='hnsw') order by n.nspname,c.relname`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (heapSize, error) {
+		var s heapSize
+		err := row.Scan(&s.Table, &s.Frozen, &s.Age, &s.HeapPages, &s.ToastPages, &s.Rows)
+		return s, err
+	})
+}
+func unchanged(before, after []heapSize) bool {
+	if len(before) != len(after) {
+		return false
+	}
+	for i := range before {
+		if before[i].Table != after[i].Table || before[i].Frozen != after[i].Frozen {
+			return false
+		}
+	}
+	return true
+}
+
+// Seed measures the checkout's unmodified --scale 1 fixture. The caller has already seeded it.
+// main starts the recorded main binary, not a mock or a switch in the product. All three
+// measurement arms reuse this one database serially, after its persisted fills owe nothing.
+func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err error) {
+	warm, err := h.start("seed-warm", 9223372036854775807, time.Second)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, warm.Stop()) }()
+	if err = h.Warm(ctx, warm, "seed-warm"); err != nil {
+		return err
+	}
+	if err = h.inventory(ctx, warm); err != nil {
+		return err
+	}
+	if len(lines(warm.Logs(), runMessage, "")) != 0 {
+		return failed("seed_high_threshold", "warm server ran a vacuum")
+	}
+	if err = warm.Stop(); err != nil {
+		return err
+	}
+	before, err := h.sizes(ctx)
+	if err != nil {
+		return err
+	}
+	if len(before) == 0 {
+		return failed("seed_fixture", "no HNSW heaps")
+	}
+	var embeddingsRows int64
+	if err = h.DB.Pool.QueryRow(ctx, `select count(*) from embeddings`).Scan(&embeddingsRows); err != nil {
+		return err
+	}
+	if err = h.record("seed-size", map[string]any{"heaps": before, "embeddings_rows": embeddingsRows}); err != nil {
+		return err
+	}
+	base, err := main()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, base.Stop()) }()
+	if err = h.Warm(ctx, base, "seed-main"); err != nil {
+		return err
+	}
+	if err = base.Stop(); err != nil {
+		return err
+	}
+	after, err := h.sizes(ctx)
+	if err != nil {
+		return err
+	}
+	if !unchanged(before, after) || len(lines(base.Logs(), runMessage, "")) != 0 {
+		return failed("seed_main_control", "main changed relfrozenxid or logged a freeze")
+	}
+	if err = h.record("seed-main-control", map[string]any{"before": before, "after": after, "freeze_lines": 0}); err != nil {
+		return err
+	}
+	head, err := h.start("seed-high-control", 9223372036854775807, time.Second)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, head.Stop()) }()
+	if err = h.Warm(ctx, head, "seed-high-control"); err != nil {
+		return err
+	}
+	if err = h.inventory(ctx, head); err != nil {
+		return err
+	}
+	if err = head.Stop(); err != nil {
+		return err
+	}
+	after, err = h.sizes(ctx)
+	if err != nil {
+		return err
+	}
+	if !unchanged(before, after) || len(lines(head.Logs(), runMessage, "")) != 0 {
+		return failed("seed_high_control", "high-threshold head changed relfrozenxid or logged a freeze")
+	}
+	if err = h.record("seed-high-control", map[string]any{"before": before, "after": after, "freeze_lines": 0}); err != nil {
+		return err
+	}
+	// The last high-threshold process rechecked all persisted fills and has stopped. Starting
+	// this arm can therefore begin no owed fill before the measured startup freeze.
+	low, err := h.start("seed-low", 1, time.Hour)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, low.Stop()) }()
+	if err = h.Warm(ctx, low, "seed-low"); err != nil {
+		return err
+	}
+	if err = h.inventory(ctx, low); err != nil {
+		return err
+	}
+	for _, heap := range before {
+		line, runErr := h.run(ctx, low, heap.Table, "done", 0)
+		if runErr != nil {
+			return runErr
+		}
+		if err = h.completed(ctx, line, heap.Table, true); err != nil {
+			return err
+		}
+		if err = h.record("seed-run-"+strconvName(heap.Table), map[string]any{"size_before": heap, "run": line}); err != nil {
+			return err
+		}
+	}
+	if err = low.Stop(); err != nil {
+		return err
+	}
+	after, err = h.sizes(ctx)
+	if err != nil {
+		return err
+	}
+	if unchanged(before, after) {
+		return failed("seed_low", "no frozen xid changed")
+	}
+	return h.record("seed-measurement", map[string]any{"before": before, "after": after, "embeddings_rows": embeddingsRows, "completed_runs": lines(low.Logs(), runMessage, "")})
+}
+
+func strconvName(name string) string {
+	out := []byte(name)
+	for i, c := range out {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
+			out[i] = '_'
+		}
+	}
+	return string(out)
+}

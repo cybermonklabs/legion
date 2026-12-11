@@ -67,6 +67,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [hnsw-freeze-scenarios.sh](docs/hnsw-freeze-scenarios.md)
+
+## [hnsw-freeze-seed.sh](docs/hnsw-freeze-seed.md)
+
 ## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
 
 ## [verification-results.sh](docs/verification-results.md)
@@ -228,6 +232,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/process-tree.sh](docs/lib/process-tree.md)
 
 ## [lib/two-builds.sh](docs/lib/two-builds.md)
+
+## [lib/hnsw-freeze.sh](docs/lib/hnsw-freeze.md)
 
 ## [lib/nats-image.sh](docs/lib/nats-image.md)
 

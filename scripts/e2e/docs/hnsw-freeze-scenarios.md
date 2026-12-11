@@ -1,0 +1,43 @@
+# hnsw-freeze-scenarios.sh
+
+This is `cf-scenarios`: seven cases against real `envoy-dispatch` processes and five wrong builds that must fail their assigned behavioral checks.
+Run it only in a builds Job, never in an issue pod.
+
+```bash
+DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" \
+  bash scripts/e2e/hnsw-freeze-scenarios.sh \
+  --base-commit <full-40-hex-main-commit> --output /work/freeze-scenarios
+```
+
+The scratch PostgreSQL must be version 18 with pgvector, a login that can create databases and extensions, and numeric loopback hosts or literal `localhost` in `DATABASE_URL`.
+Start that scratch server with `autovacuum_freeze_max_age=50010000` and `autovacuum_naptime=1s`.
+The resulting production threshold is 10000, so the proof exercises the real subtraction of 50000000 without consuming 150 million transaction IDs or changing a production flag.
+No threshold override is set in cases a–e and g.
+Case f sets an absolute threshold above every table's age.
+Allow at least two full-size Dispatch processes plus the proof's clients in `max_connections`; 1040 also supports the named Go tests.
+Use disk-backed PostgreSQL storage; the two slowed-autovacuum cases each build about 4000 heap pages and their HNSW index.
+
+The cases check:
+
+- a: two HNSW heaps with dead versions, including two indexes on one heap, freeze with zero index scans; a heap without HNSW does not change.
+- b: a heap created after the first completed pass is discovered by a later pass.
+- c: PostgreSQL cancels a slowed ordinary autovacuum when the freeze requests its lock; the worker exits without an autovacuum completion and the freeze completes.
+- d: a slowed wraparound autovacuum, forced with the table's `autovacuum_freeze_max_age=100000`, remains alive after the real 30-second lock timeout; a later pass succeeds after it finishes and the table is aged again.
+- e: a repeatable-read snapshot bounds the removable cutoff and actual frozen xid; another completed pass under that snapshot may omit the new-xid line.
+- f: a complete startup inventory arrives, but no table gets a run line when none qualifies.
+- g: one process queues its vacuum while a second process skips the normal duty lease; only one vacuum is active and one run completes.
+
+Each case also checks a completed startup inventory against the complete catalog class, including below-threshold tables.
+The fixed inventory regression in `cmd/dispatch` separately checks each sampled age against its catalog bounds without shortening the production hourly interval.
+The process tests reuse these cases with isolated `storetest` databases, `startDispatchProcessWith`, `testwait` and an absolute age threshold of 10000.
+
+The [shared build helper](lib/hnsw-freeze.md) builds head, asks the proof command to write the [wrong-build overlays](lib/hnsw-freeze.md#wrong-build-overlays), and builds their five server binaries.
+A control counts only when its process exits 1 and its durable verdict names the expected failed predicate: `index_scans`, `lock_timeout`, `rediscovery`, `threshold` or `cutoff`.
+Case e must also reject the deliberately wrong expectation that the frozen xid equals the current transaction ID while the old snapshot remains open.
+A build, migration, boot or fixture failure is not a rejected mutant.
+
+`--output` retains build logs, source and binary identities, each server's full log, each case's SQL-derived results, the exact mutant source and overlay, and per-case `verdict.json` files.
+The final `verdict.json` is written with `pass=true` only after every case and control has been checked.
+A missing result or any unexpected verdict makes the script exit nonzero.
+The driver drops only databases it created and only after successful cases; a failed case's database name remains in `database.json` for diagnosis until the scratch PostgreSQL ends.
+Use the builds runner's `--artifacts /work/freeze-scenarios` to retain this directory.

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,15 +40,11 @@ import (
 // commit. Across both processes the cancel logs one decision line for each run an event judged and
 // one outcome line for each event, and each process one request line for each request the fake
 // answered it as the cancel App, with the rate headers it answered with. Both processes start with
-// the lease pool's reservations exactly its 33 connections: a process whose reservations were not
-// (store.LeaseCallers.Complete) refuses to serve.
+// the lease pool's reservations complete: a process whose reservations do not match its
+// pool (store.LeaseCallers.Complete) refuses to serve.
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, groupCancelProcesses...)
-	if store.LeasePoolSize != 33 || store.ConnectionsPerProcess != 124 {
-		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want 33 and 124: the cancel's worker takes no lease",
-			store.LeasePoolSize, store.ConnectionsPerProcess)
-	}
 	for _, name := range groupCancelProcesses {
 		run.requireStarted(t, name)
 	}

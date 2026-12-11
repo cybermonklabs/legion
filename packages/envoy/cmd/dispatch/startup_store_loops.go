@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -146,6 +147,10 @@ func (startup *startupState) startStoreLoops() {
 	// reader to open it; the same pass drops the trees of every version before the two newest,
 	// which is what lets a rolling deploy and a rollback read each other's rows.
 	go texttreefill.Run(ctx, database.Pool, textTreeFillLeases)
+	// Freeze HNSW heaps before wraparound autovacuum is due, with no index pass.
+	// The worker owns one counted direct connection, not a shared request connection.
+	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
+		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep

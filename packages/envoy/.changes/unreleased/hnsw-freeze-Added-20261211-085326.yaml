@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Dispatch freezes each heap with an HNSW index once its transaction-ID age passes 50 million
+  below PostgreSQL's wraparound-vacuum threshold. An hourly leased pass starts at boot, discovers
+  the catalog afresh and runs VACUUM FREEZE with index cleanup off, outside a transaction and
+  with a 30-second lock timeout. Its log records the heap's raw VERBOSE report, removable cutoff,
+  actual frozen xid, optional reported new xid, index scans and duration; its first completed
+  inventory includes below-threshold heaps and their sampled ages. The VACUUM backend keeps a
+  separate advisory work lock so a successor cannot overlap work left running by a dead process.
+  The lease pool holds 34 connections and a process opens at most 126, including the one direct
+  work connection; envoy-infra counts the same ceiling. A 500-connection server with three
+  reserved slots permits three processes at that ceiling, not four. The live scenario and seeded
+  proof drivers preserve real-process logs, measurements and negative-control verdicts.
+time: 2026-12-11T08:53:26Z
+custom:
+  Issue: hnsw-freeze

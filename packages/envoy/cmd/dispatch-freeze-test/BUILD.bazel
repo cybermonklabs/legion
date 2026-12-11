@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "dispatch-freeze-test_lib",
+    srcs = [
+        "main.go",
+        "mutants.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/dispatch-freeze-test",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/dispatch/hnswfreeze/freezetest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_binary(
+    name = "dispatch-freeze-test",
+    embed = [":dispatch-freeze-test_lib"],
+    visibility = ["//visibility:public"],
+)

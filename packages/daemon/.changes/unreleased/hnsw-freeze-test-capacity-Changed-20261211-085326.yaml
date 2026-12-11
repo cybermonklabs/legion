@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The worker image's test PostgreSQL allows 1031 connections, accounting for the Dispatch HNSW
+  freeze lease and its separate direct work connection in each of the eight server processes a
+  test binary may start. Budgeted test pools still include the hooks' listener in their total.
+time: 2026-12-11T08:53:26Z
+custom:
+  Issue: hnsw-freeze-test-capacity

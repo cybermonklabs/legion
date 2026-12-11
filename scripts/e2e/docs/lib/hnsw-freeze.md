@@ -1,0 +1,57 @@
+# lib/hnsw-freeze.sh
+
+`hnsw-freeze-scenarios.sh` and `hnsw-freeze-seed.sh` execute this shared build route with their mode as its first argument.
+It requires `--base-commit` with a full 40-hex main commit, `--output` with an absolute evidence directory, `DATABASE_URL` and disk-backed `TMPDIR`.
+The output directory must be empty, so a new run cannot reuse an earlier successful verdict; the builds runner may create the empty directory before starting the command.
+It builds only in the builds Job that invoked it; there is no local or issue-pod build route.
+
+The helper builds `cmd/dispatch` and `cmd/dispatch-freeze-test` from the checkout and records the checkout commit and each binary's SHA-256.
+Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the five wrong server binaries.
+Seed mode archives the recorded main commit into its own scratch directory and builds that server, then builds the checkout's unmodified `cmd/dispatch-seed`.
+Builds are serial and each uses `-p 2`.
+Go's cache, module cache and temporary files stay under its own `TMPDIR` directory, which its trap removes by exact path.
+Evidence under `--output` is retained on success and failure.
+
+`dispatch-freeze-test` constructs the complete environment of each server instead of inheriting Dispatch, Envoy, NATS or cloud credentials.
+It adopts sockets through the existing `lib/held-port.py` helper, waits for the actual listening log and `/healthz`, and stops only its own processes.
+It creates isolated databases using `strategy file_copy` and `testdb.WithoutJIT` and records each database name without its connection string.
+The server login and PostgreSQL URL belong in environment inputs, never in a Job manifest or its arguments.
+The parsed PostgreSQL hosts must be numeric loopback addresses or literal `localhost`, as in the remote runner's `DISPATCH_TEST_DATABASE_URL`; other host names are not resolved to establish trust.
+
+For direct diagnosis after the binaries have been built:
+
+```bash
+DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" /work/freeze-scenarios/bin/freeze-test \
+  --mode scenarios --case e --binary /work/freeze-scenarios/bin/dispatch-head \
+  --root "$PWD" --output /work/freeze-case-e
+```
+
+The command's `--timeout` bounds the whole drive, not the product's VACUUM statement.
+The default is four hours for the scale-1 seed; scenario lock waits retain the product's real 30 seconds.
+A failed behavior is distinguished from a failed prerequisite in each `verdict.json`, so shell controls cannot accept an unrelated nonzero exit.
+
+## Wrong-build overlays
+
+The proof command's `mutants` mode writes five explicit wrong versions of `hnswfreeze/freeze.go` and their Go overlay maps.
+It requires only `--root` and `--output`: it needs no database, `DATABASE_URL` or `--binary`.
+
+```bash
+/work/freeze-scenarios/bin/freeze-test \
+  --mode mutants --root "$PWD" --output /work/freeze-mutants
+```
+
+The command reads the source under `--root` and never edits that checkout.
+Every substitution site and catalog-read boundary must match exactly once; a missing or repeated site stops generation rather than leaving a mutant equivalent to head.
+The output parent may exist, but each named per-mutant directory must be new; an existing one is refused.
+`identities.json` records the original and mutant SHA-256 hashes and each overlay's absolute path.
+Each overlay has absolute source and replacement paths in its `Replace` map.
+
+- `index-cleanup-on` changes only the VACUUM's `INDEX_CLEANUP OFF` to `ON`; case a must reject the reported index scan.
+- `no-lock-timeout` sets that statement's lock timeout to zero; case d must reject a wait beyond 30 seconds.
+- `cached-catalog` keeps the first catalog query, scan and error handling together inside a first-read branch, then reuses that inventory; case b must reject the missing newly created heap.
+- `server-limit` removes the 50000000 margin from the production threshold expression; case a must reject the absence of an owed vacuum.
+- `omitted-cutoff` removes the completed log's cutoff and cutoff-age fields; case e must reject their absence.
+
+The shell helper compiles these actual wrong sources and runs their assigned cases; no production switch pretends that work was done incorrectly.
+Each control preserves the full server log and must fail its specific behavioral predicate.
+

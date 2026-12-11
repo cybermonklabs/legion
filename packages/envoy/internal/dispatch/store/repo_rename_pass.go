@@ -65,7 +65,8 @@ import (
 // package's testHookLockNamespace), a conditional edit's admission's
 // (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
 // lockProjectIssueDependencies) and the deployment's own issue dependencies' (api's
-// lockDeploymentIssueDependencies), none of them this one.
+// lockDeploymentIssueDependencies) and the HNSW freeze backend's work guard
+// (hnswfreeze.WorkNamespace, "FRZE"), none of them this one.
 const repoRenameLockNamespace int32 = 0x524E414D
 
 // repoRenameLockTimeout is how long a statement of the pass waits for a lock: the advisory lock

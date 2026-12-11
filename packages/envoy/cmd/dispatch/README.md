@@ -2195,7 +2195,7 @@ What the two processes share, and what each keeps to itself:
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
-  The thirteen timer loops — the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the block index reconciliation, the reference forms drain (lease `refs-forms-store`, at the block index's pace, with one pass of each active queue per tick), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree fill (`texttreefill`, lease `text-tree-fill`)
+  The fourteen timer loops — the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the block index reconciliation, the reference forms drain (lease `refs-forms-store`, at the block index's pace, with one pass of each active queue per tick), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes, the display tree fill (`texttreefill`, lease `text-tree-fill`) and the HNSW freeze (lease `hnsw-freeze`, hourly with its first tick at startup)
   — also record each pass in `duty_passes` (migration `0115`), in a row per lease and period, so a process whose tick lands between another's passes
   — the ordinary case, since each ticker draws its phase at boot and a rolling update starts the second process minutes after the first
   — finds the period already served and logs the same skip: each runs once per period across the processes.
@@ -2210,7 +2210,7 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Twenty-five names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), the merge window reconcile (lease `merge-window-reconcile`, Merge window, above) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above), and the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
+  Twenty-six names are leased in all: the seventeen leased loops of the two items above, the CI reconcile and HNSW freeze among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), the merge window reconcile (lease `merge-window-reconcile`, Merge window, above) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above), and the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
@@ -2419,6 +2419,11 @@ Every change this build writes still notifies `dispatch_doc_changed`, which the 
 
 **Each process holds its own connections, so a second process doubles them.**
 The code fixes each pool's size (`internal/dispatch/store/pool.go`) and defines `store.ConnectionsPerProcess` as the most connections a process opens, as shown in the [pool sizes and total](https://cybermonklabs.github.io/legion/dispatch/reference/limits/).
+The HNSW freeze adds one lease reservation and one direct work connection, for 34 lease connections and 126 connections per process in all.
+The direct connection is one unscaled connection even in a budgeted test process; the lease pool's minimum stays four.
+Count serving, surge and terminating processes together when sizing a roll.
+A server with `max_connections=500` and three reserved slots permits three processes at this ceiling, not four (`4 * 126 = 504 > 497`).
+A server with 800 permits six (`6 * 126 = 756 <= 797`), not seven.
 
 Before the second process starts, size `max_connections` for the [connection limit for two processes (`2 * ConnectionsPerProcess`)](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) plus the connections of everything else that uses the database.
 The default Postgres limit of 100 is below the limit for both processes.
@@ -2832,6 +2837,33 @@ The leased woken loops take their lease with no period.
 A process that finds it held tries again
 — every 2 s for the excerpts, every 5 s for the edit notices, every 10 s for the Legion facts, plus up to a tenth again (`duty.WokenLoop.Retry`)
 — until a pass of its own runs, because the other process's pass may have read before the change that woke this one.
+
+**The HNSW freeze** (`internal/dispatch/hnswfreeze`) runs independently of NATS and the embedder.
+Its fixed hourly ticker starts at boot, under the normal `hnsw-freeze` duty lease.
+Each pass discovers every distinct heap with an HNSW index from `pg_index`, the index's `pg_class` row and `pg_am`, in every schema.
+It freezes only heaps strictly past `autovacuum_freeze_max_age - 50000000`, with `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction.
+The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze` and holds no shared request connection.
+Only the VACUUM has `lock_timeout=30s` and `statement_timeout=0`; following catalog reads use the connection's original settings.
+The login must own the table or have `MAINTAIN` on it.
+An ordinary autovacuum yields when PostgreSQL cancels it for the lock request; a wraparound autovacuum does not, and the job logs `lock_not_taken` and leaves the table to a later pass.
+No session is cancelled or terminated by the job.
+
+The VACUUM backend also takes a nonblocking session advisory work lock in the two-int namespace `FRZE` (`0x46525A45`), key zero, for the whole pass.
+This guard remains with a busy backend if a process dies before that backend ends, even if the idle backend holding the normal duty lease has exited.
+A successor that finds this guard held skips and retries only at a later normal pass.
+Cleanup unlocks on ordinary successful completion, then closes; cancellation and errors close without sending an unlock.
+The dial and cleanup each have a five-second bound; a running VACUUM has no statement deadline.
+
+Each qualifying heap gets `msg="dispatch: HNSW freeze"`, `table`, `age_before`, `outcome=done|lock_not_taken|error`, `duration` and `verbose` with the raw heap VERBOSE summary.
+A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
+`reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
+A successful unchanged freeze under an old snapshot can omit that report; the actual catalog value is still read and logged.
+The notice handler matches the exact heap, never its separate TOAST summary.
+The first successfully read pass also logs one INFO `dispatch: HNSW freeze inventory`, after its table attempts, with `threshold` and `tables` as a JSON string of `{"table":"schema.table","age":N}` entries sampled before vacuum.
+That inventory includes below-threshold heaps, deduplicates multiple indexes and is `[]` when empty; below-threshold heaps get no run line.
+`DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age, and `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` a positive interval no longer than one hour, only under the existing loopback-constrained `DISPATCH_TEST_HOOKS=1`.
+Neither is a deployment setting.
+The actual-server proofs and their controls are documented in `scripts/e2e/docs/hnsw-freeze-scenarios.md` and `scripts/e2e/docs/hnsw-freeze-seed.md`.
 
 **Boot passes** run at start:
 

@@ -87,9 +87,8 @@ func processConnections(budget int) int {
 // FullSizeServerConnections plus the reserve, the least .github/scripts/pg-connection-ceiling.sh
 // lets a CI lane's server allow.
 //
-// A threshold that did not count the hooks' listener would answer 0 at 1015, and eight processes
-// at production's sizes, 125 connections each with that listener, and the suite's 20 would need
-// 1020 of the 1012 the server leaves beside its reserve.
+// A threshold that did not count the hooks' listener would keep production's sizes on the pod
+// server despite each of its processes opening one more connection than its share allows.
 func TestAPodsTestServerScalesEachProcessByTheHooksListener(t *testing.T) {
 	const reserve = postgresSuperuserReserve
 	pod := ServerConnections + reserve
