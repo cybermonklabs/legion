@@ -367,3 +367,31 @@ func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T
 		t.Fatalf("marker stored at %d, want the stream's first message; a publish under the ended ctx was stored", marker.Sequence)
 	}
 }
+
+// A retained publish counts its Nats-Msg-Id in the physical size check (publishStoredRaw,
+// checkSend). Data that fits the limit alone, pushed past it by the header, is refused with
+// the header included in the diagnostic, as the listener's 413 answer carries it.
+func TestARetainedPublishRefusalNamesItsMessageIDHeader(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	limit := client.Connection().MaxPayload()
+	if limit <= 0 {
+		t.Fatalf("advertised payload limit = %d, want a positive limit", limit)
+	}
+	const subject, msgID = "notifications.legion.infra.agents.ses_retained_payload", "handoff.retained-payload"
+	headerBytes := (&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{msgID}}}).Size()
+	data := make([]byte, int(limit)-headerBytes+1)
+	if headerBytes <= 0 || int64(len(data)) > limit {
+		t.Fatalf("header-only overflow has data %d and headers %d against %d", len(data), headerBytes, limit)
+	}
+	ack, err := client.PublishRetained(testwait.Context(t), subject, data, msgID)
+	want := fmt.Sprintf("a message of %d bytes, its headers included, against the server's max payload of %d bytes", len(data)+headerBytes, limit)
+	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), want) || ack != (StoredAck{}) {
+		t.Fatalf("PublishRetained of %d bytes under a %d-byte Nats-Msg-Id header = %+v, %v; want ErrTooLarge naming %q, the data with its header",
+			len(data), headerBytes, ack, err, want)
+	}
+}
