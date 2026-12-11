@@ -11,14 +11,19 @@ import (
 // the scrub did not write is refused, naming the file and the field (scripts/scrub-github-fixture
 // says what the scrub writes).
 var (
-	// The authority of a URL: the scrub keeps the scheme, rewrites the host. It ends where the
-	// scrub's own host ends a URL in text, at `(`, `)`, `,` and `;` too, so `(https://example.invalid)`
-	// keeps no closing parenthesis in its host; `[` and `]` stay for an IPv6 host.
-	urlRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^/?#\s"'<>(),;]*)`)
-	// The userinfo of a URL, through its @: refused except ssh://git@, then read as git@
-	// so no later finding prints a URL's user or password. Userinfo can contain punctuation
-	// that ends a pathless URL in prose, so its match must extend through that punctuation.
-	userinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s"<>@]*@`)
+	// The scheme and authority of a URL whose userinfo the scan already read as git@: the scrub
+	// keeps the scheme, rewrites the host. The host is the scrub's own: it starts at a letter or
+	// digit and runs through letters, digits, `.` and `-` to its last letter or digit, or it is an
+	// IPv6 address in brackets; an optional :<port> follows. A character after it, such as the
+	// `.` that ends a sentence, a backtick or a closing `)` or `]`, is no part of the host: the
+	// bare-host and IPv4 checks read it with the rest of the string.
+	urlRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://((?:git@)?(?:\[[^\]\s]*\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::[0-9]+)?)`)
+	// The userinfo of a URL, through the last @ before its path, query or fragment, as URL
+	// parsers read it: refused except ssh://git@, then read as git@ so no later finding prints a
+	// URL's user or password, an email as the user and an @ in the password included. Userinfo
+	// can contain punctuation that ends a pathless URL in prose, so its match runs through that
+	// punctuation.
+	userinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s"<>]*@`)
 	// An email address, and the user@host of a git address.
 	emailRE = regexp.MustCompile(`([A-Za-z0-9._%+-]+(?:\[bot\])?)@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)`)
 	// A host outside a URL or an email: a name ending in a suffix the scrub refuses.
