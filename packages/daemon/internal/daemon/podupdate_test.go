@@ -519,7 +519,7 @@ func (r *podUpdateRig) worker() context.Context {
 // sees the sweep's path and not the list it is handed.
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
-	claims, err := r.st.EveryClaimOfProject(r.ctx, r.sup.project)
+	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}

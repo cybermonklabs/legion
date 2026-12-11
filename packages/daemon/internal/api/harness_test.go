@@ -58,6 +58,14 @@ func testStore(t *testing.T) *store.Store {
 	return testpg.CloneStore(t, "legion_api_test")
 }
 
+func snapshotClaims(ctx context.Context, st *store.Store, project string) ([]supervise.Claim, error) {
+	return testpg.ClaimSnapshot(ctx, st, project)
+}
+
+func snapshotClaimsTx(ctx context.Context, st *store.Store, tx pgx.Tx, project string) ([]supervise.Claim, error) {
+	return testpg.ClaimSnapshotTx(ctx, st, tx, project)
+}
+
 // stillClock is time that never moves: a machine's timers are armed and never fire, so a route
 // test sees only what its own requests did.
 type stillClock struct{}

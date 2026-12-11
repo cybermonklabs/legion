@@ -47,8 +47,8 @@ func readMeasuredPairs(t *testing.T) []measuredPair {
 			continue
 		}
 		fields := strings.Split(line, "\t")
-		if len(fields) < 3 || (fields[0] != "problem" && fields[0] != "changed" && fields[0] != "same") {
-			t.Fatalf("claims-measured.txt's line %q is not `problem|changed|same<TAB>now<TAB>main[<TAB>identifiers]`", line)
+		if len(fields) < 3 || (fields[0] != "problem" && fields[0] != "changed" && fields[0] != "same" && fields[0] != "removed") {
+			t.Fatalf("claims-measured.txt's line %q is not `problem|changed|same|removed<TAB>now<TAB>main[<TAB>identifiers]`", line)
 		}
 		pair := measuredPair{kind: fields[0], now: fields[1], main: fields[2]}
 		if len(fields) > 3 {
@@ -114,6 +114,28 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, mar
 	paired := map[string]bool{}
 	identified := map[string]bool{}
 	for _, pair := range pairs {
+		if pair.kind == "removed" {
+			if pair.now != "-" {
+				failures = append(failures, fmt.Sprintf("removed pair %s must have no current statement", pair.main))
+			}
+			old, exists := atMain[pair.main]
+			if !exists || len(old) == 0 {
+				failures = append(failures, fmt.Sprintf("removed pair names missing baseline %s", pair.main))
+			}
+			for key, texts := range now {
+				for _, text := range old {
+					if slices.Contains(texts, text) {
+						failures = append(failures, fmt.Sprintf("removed baseline %s is still sent by %s", pair.main, key))
+					}
+				}
+			}
+			for _, id := range problemIdentifiers {
+				if strings.Contains(pair.identifiers, id) {
+					identified[id] = true
+				}
+			}
+			continue
+		}
 		paired[pair.now] = true
 		if _, ok := now[pair.now]; !ok {
 			failures = append(failures, fmt.Sprintf("the pair of %s names a statement the walk does not find", pair.now))
@@ -299,7 +321,6 @@ analyze`
 type measuredRow struct {
 	pair      measuredPair
 	main, now pgplan.Measurement
-	noWorkers bool
 }
 
 // placeholderNumber matches a parameter of a statement's text.
@@ -504,7 +525,7 @@ type liveReadRow struct {
 }
 
 // measuredBlockBound holds the three measured exceptions to their absolute block counts.
-func measuredBlockBound(key string, mainTotal, growth int64) (int64, string) {
+func measuredBlockBound(key string, mainTotal int64) (int64, string) {
 	switch key {
 	case "internal/store recordedNames 1":
 		return 18840, "the recorded-names pin of 18840"
@@ -512,8 +533,6 @@ func measuredBlockBound(key string, mainTotal, growth int64) (int64, string) {
 		return 19760, "the recent-issues pin of 19760"
 	case "internal/store upsertClaim 1":
 		return 47, "the upsert pin of 47"
-	case "internal/store Store.EveryClaimOfProjectTx 1":
-		return mainTotal + growth, fmt.Sprintf("%d, serial main's %d plus the %d pages the migration adds to claims", mainTotal+growth, mainTotal, growth)
 	default:
 		return mainTotal, fmt.Sprintf("main's %d", mainTotal)
 	}
@@ -614,15 +633,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // main's texts, so the run never measures a form main sent as the new statement.
 // Three statements use their measured absolute pins; every other new
 // statement may not exceed main's blocks. A problem statement must be below main's, and the
-// migration must take under 30 seconds. A statement whose
-// answer is every claim of the seed is held instead to main's hits and reads plus the pages the
-// migration adds to claims, measured on the seed: the stored column retired that the migration
-// adds widens each row, and such a read's cost is the whole table. That pair is also measured in
-// both plan forms with max_parallel_workers_per_gather = 0, local to each measurement's own
-// transaction, and only these serial counts are bounded. main's 2-worker plan counted 17,993 and
-// 18,000 blocks in two runs of the same code. Both the ordinary measurements, without a bound,
-// and the serial measurements have their own rows in the table.
-// A migration that leaves claims fewer pages than main's fails it too.
+// migration must take under 30 seconds and leave claims no fewer pages than main's.
 //
 // The bounded reads use the live index or the issue-lifecycle index and scan no claims
 // sequentially. On a second seed of the same rows, whose live claims lie on every page of claims,
@@ -679,9 +690,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	roots := []string{"ALPHA-1", "ALPHA-201", "ALPHA-401", "ALPHA-601", "ALPHA-801"}
 	token := claim.Token("legion-alpha-alpha-7-implementer")
 	sweepAt := time.Now()
-	// The statement of each Tx read that a standalone read runs in a read-only transaction of its
-	// own (EveryClaimOfProject, ClaimOfProject, IssueClaims, IssuesClaims) is sent through that
-	// standalone read: the call the boot, the supervisor and the Sandbox runtime make.
+	// Each standalone claim read sends the same statement as its transactional form.
 	calls := map[string]func() error{
 		"internal/record Postgres.SessionClaimsTree 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			// The session of the tree's last claim in its index's order, a retired child's:
@@ -694,7 +703,10 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, _, err := records.ArchitectIssueOfSession(ctx, tx, "ALPHA-1", "ses-r115700")
 			return err
 		}),
-		"internal/store Store.EveryClaimOfProjectTx 1": func() error { _, err := nowStore.EveryClaimOfProject(ctx, "alpha"); return err },
+		"internal/store Store.HasLegacySandboxClaims 1": func() error {
+			_, err := nowStore.HasLegacySandboxClaims(ctx, "alpha")
+			return err
+		},
 		"internal/record Postgres.ProjectClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ProjectClaims(ctx, tx, "alpha", members)
 			return err
@@ -802,11 +814,13 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		pair pgplan.WritePair
 	}
 	var warmWrites []warmWriteRow
-	const everyClaimOfProject = "internal/store Store.EveryClaimOfProjectTx 1"
 	// measuredNow is the statement each pair's call sent, as the run measured it, by the pair.
 	measuredNow := map[string]*pgplan.Statement{}
 	pairs := readMeasuredPairs(t)
 	for _, pair := range pairs {
+		if pair.kind == "removed" {
+			continue
+		}
 		call, ok := calls[pair.now]
 		if !ok {
 			t.Errorf("the run measures no call of %s, a pair of claims-measured.txt", pair.now)
@@ -896,26 +910,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 				}
 			}
 		}
-		if pair.now == everyClaimOfProject {
-			settings := map[string]string{"max_parallel_workers_per_gather": "0"}
-			for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
-				mainSerial, err := mainMeter.MeasureWith(ctx, mainStore.pool.pool, mainSent[0], form, settings)
-				if err != nil {
-					t.Errorf("main's %s, %s plan with no workers: %v", pair.main, form, err)
-					continue
-				}
-				nowSerial, err := nowMeter.MeasureWith(ctx, nowStore.pool.pool, sent[0], form, settings)
-				if err != nil {
-					t.Errorf("%s, %s plan with no workers: %v", pair.now, form, err)
-					continue
-				}
-				if mainSerial.Workers != 0 || nowSerial.Workers != 0 {
-					t.Errorf("%s, %s plan with no workers: main's %s launched %d workers and the new statement launched %d, want zero for both",
-						pair.now, form, pair.main, mainSerial.Workers, nowSerial.Workers)
-				}
-				rows = append(rows, measuredRow{pair: pair, main: mainSerial, now: nowSerial, noWorkers: true})
-			}
-		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(calls)) {
 		if !slices.ContainsFunc(pairs, func(pair measuredPair) bool { return pair.now == key }) {
@@ -947,25 +941,13 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			main = "same"
 		}
 		plan := row.now.Form.String()
-		if row.noWorkers {
-			plan += ", no workers"
-		}
 		fmt.Fprintf(&table, "| %s | %s (%s) | %s | %d → %d | %d → %d | %d → %d | %d → %d | %d → %d | %.3f → %.3f |\n",
 			row.pair.kind, strings.TrimPrefix(row.pair.now, "internal/"), strings.TrimPrefix(main, "internal/"), plan,
 			mainBlocks.Hit, nowBlocks.Hit, mainBlocks.Read, nowBlocks.Read, row.main.RowsRead, row.now.RowsRead,
 			row.main.HeapRowsFetched, row.now.HeapRowsFetched, row.main.Workers, row.now.Workers,
 			row.main.ExecutionTime, row.now.ExecutionTime)
-		// The seed holds one project's claims, as a production database holds almost only its own
-		// project's claims. Its every-claim read answers main's whole read, so its bound is main's
-		// count plus the pages the migration adds, not below main's. Compare only their serial
-		// measurements: main's 2-worker plan counted 17,993 and 18,000 blocks in two runs of the
-		// same code. Keep the ordinary measurements in the table without a bound. Other pairs keep
-		// their usual bounds.
-		if row.pair.now == everyClaimOfProject && !row.noWorkers {
-			continue
-		}
 		mainTotal, nowTotal := mainBlocks.Hit+mainBlocks.Read, nowBlocks.Hit+nowBlocks.Read
-		bound, named := measuredBlockBound(row.pair.now, mainTotal, growth)
+		bound, named := measuredBlockBound(row.pair.now, mainTotal)
 		if exceedsBlockBound(nowTotal, bound) {
 			t.Errorf("%s, %s plan: %d shared blocks a call, above %s", row.pair.now, plan, nowTotal, named)
 			if row.pair.now == "internal/store upsertClaim 1" {
@@ -976,9 +958,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 				}
 			}
 		}
-		// The problem row everyClaimOfProject stands for is below main's through the reads its
-		// other callers make in its place (the live claims, one issue's, one tree's), each its own pair.
-		if row.pair.kind == "problem" && row.pair.now != everyClaimOfProject && nowTotal >= mainTotal {
+		if row.pair.kind == "problem" && nowTotal >= mainTotal {
 			t.Errorf("%s, %s plan: %d shared blocks a call, not below main's %d", row.pair.now, row.now.Form, nowTotal, mainTotal)
 		}
 	}

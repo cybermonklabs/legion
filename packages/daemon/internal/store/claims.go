@@ -844,23 +844,6 @@ func unfitInt4(columns []int4Column) (int4Column, bool) {
 // ClaimsPageLimit is the most claims one operator page holds (ClaimsPage).
 const ClaimsPageLimit = 1000
 
-// EveryClaimOfProject reads every claim of project with its pending delivery, in token order, in
-// one statement through claims_project: EveryClaimOfProjectTx through a read-only transaction of
-// its own. A stored locator that does not validate refuses the whole read, naming the claim: a
-// daemon that loaded it would believe in a process it has no way to act on.
-//
-// Only the boot calls this read.
-func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
-	return ReadOnly(ctx, s.pool, "read the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
-		return s.EveryClaimOfProjectTx(ctx, tx, project)
-	})
-}
-
-// EveryClaimOfProjectTx is the boot read through its read-only transaction.
-func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
-	return readClaims(ctx, tx, " where c.project = $1", project)
-}
-
 // ShownClaims reads live claims and retired claims of open or lingering trees.
 func (s *Store) ShownClaims(ctx context.Context, project, dispatchProject string, now time.Time) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read shown claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
@@ -1258,10 +1241,8 @@ func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervis
 	return s.claimWhere(ctx, "c.boot_token_hash = $1", hash)
 }
 
-// ReadClaim is the claim of token with its pending delivery, read as EveryClaimOfProject reads each
-// claim at a daemon start (claimSelect, scanClaim), and false with no error where no row holds
-// token: the read a machine makes after a claim write the store refused, to build itself again
-// over the row the store holds (supervise.Store.ReadClaim).
+// ReadClaim reads token's claim and pending delivery; a missing token returns found=false.
+// A machine uses it after the store refuses a claim write.
 func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	c, found, err := s.claimWhere(ctx, "c.token = $1", string(token))
 	if err != nil {
@@ -1270,9 +1251,7 @@ func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Cla
 	return c, found, nil
 }
 
-// claimWhere is the one claim, with its pending delivery, that the condition where holds for with
-// arg as its $1, read in a read-only transaction as EveryClaimOfProject reads each claim
-// (claimSelect, scanClaim), and false with no error where no row does.
+// claimWhere reads one claim with its pending delivery in a read-only transaction.
 func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervise.Claim, bool, error) {
 	var c supervise.Claim
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

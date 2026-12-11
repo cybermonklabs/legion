@@ -190,7 +190,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 			RefreshGate:    supervise.NewRefreshGate(0),
 		}
 		t.Cleanup(sup.stop)
-		claims, err := st.EveryClaimOfProject(ctx, "legion")
+		claims, err := snapshotClaims(ctx, st, "legion")
 		if err != nil {
 			t.Fatalf("read the stored claims: %v", err)
 		}

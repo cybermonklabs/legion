@@ -1226,7 +1226,7 @@ func (r *keptRun) restart() {
 // holds for it, as the boot reads them (store.Store.EveryClaimOfProject): a restart rebuilds the
 // machines from these alone.
 func (r *keptRun) storedClaims() []supervise.Claim {
-	stored, err := r.claims.EveryClaimOfProject(r.ctx, "legion")
+	stored, err := snapshotClaims(r.ctx, r.claims.Store, "legion")
 	if err != nil {
 		r.fatalf("read the stored claims: %v", err)
 	}

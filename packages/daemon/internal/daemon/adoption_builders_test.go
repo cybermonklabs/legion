@@ -186,7 +186,7 @@ func (r *adoptionRig) admitClaims(claims ...supervise.Claim) {
 // with its agent's connection.
 func (r *adoptionRig) restoreClaims() {
 	r.t.Helper()
-	claims, err := r.st.EveryClaimOfProject(r.ctx, "legion")
+	claims, err := snapshotClaims(r.ctx, r.st, "legion")
 	if err != nil {
 		r.t.Fatalf("read the seeded claims: %v", err)
 	}

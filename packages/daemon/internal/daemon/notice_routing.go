@@ -312,16 +312,8 @@ func holdsRole(held supervise.ClaimView) bool {
 	return supervise.HoldsRole(held.State, held.SuspendedBy) && !held.Stopping
 }
 
-// supervisedClaim is token's claim as this daemon supervises it, or the zero view, whose state is
-// "", when it does not supervise it. It is the machine's View, which never waits on a decision in
-// flight: the outbox runs one row at a time, and an architect's relaunch can hold its machine for
-// minutes while the runtime waits out its pods. It finds the machine without the supervisor's lock
-// (supervisor.supervisedMachine), so it never waits on a supervisor.Create either, which holds that
-// lock while its admission waits on the fact lock (intake.SerializeFacts). Two of its readers hold
-// the fact lock, and would wait on such a Create until PostgreSQL ended their transaction: the end
-// of a conflict notice (conflictRoleMessage) and the end of a merge-forward ask
-// (endMergeForwardAsk). Its other readers hold no fact lock, and would wait out the Create's store
-// write.
+// supervisedClaim returns the supervised machine's published view, or the zero view.
+// Callers that must distinguish an evicted claim use heldClaim.
 func (r *outbox) supervisedClaim(token claim.Token) supervise.ClaimView {
 	machine, ok := r.supervisor.supervisedMachine(token)
 	if !ok {

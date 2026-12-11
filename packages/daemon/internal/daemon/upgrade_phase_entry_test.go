@@ -662,7 +662,7 @@ func claimsByToken(t *testing.T, st *store.Store) map[claim.Token]supervise.Clai
 	if err != nil {
 		t.Fatal(err)
 	}
-	claims, err := st.EveryClaimOfProject(context.Background(), project)
+	claims, err := snapshotClaims(context.Background(), st, project)
 	if err != nil {
 		t.Fatalf("read the claims the upgrade left: %v", err)
 	}

@@ -194,7 +194,7 @@ func (r *controllerSweepLive) check(name string, body func()) {
 // supervisor reads them for a sweep.
 func (r *controllerSweepLive) known() []runtime.Known {
 	r.t.Helper()
-	claims, err := r.st.EveryClaimOfProject(r.ctx, r.project)
+	claims, err := snapshotClaims(r.ctx, r.st, r.project)
 	if err != nil {
 		r.t.Fatalf("read the claims: %v", err)
 	}

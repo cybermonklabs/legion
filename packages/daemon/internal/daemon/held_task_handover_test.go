@@ -547,7 +547,7 @@ func (r *heldTaskRig) storedDelivery() *supervise.Delivery {
 // alone, which is the restart path this rewrite has to say the same thing after.
 func (r *heldTaskRig) restoredPending() *supervise.Delivery {
 	r.t.Helper()
-	stored, err := r.trees.EveryClaimOfProject(r.ctx, "legion")
+	stored, err := snapshotClaims(r.ctx, r.trees, "legion")
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

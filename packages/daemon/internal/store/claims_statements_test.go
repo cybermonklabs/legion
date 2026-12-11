@@ -653,16 +653,6 @@ func projectRows() []planRow {
 			_, err := f.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
 			return err
 		}),
-		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.EveryClaimOfProject(ctx, "legion")
-			return err
-		}),
-		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := f.st.EveryClaimOfProjectTx(ctx, tx, "legion")
-				return err
-			})
-		}),
 		one("internal/store recordedNames 1", shown, func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION", time.Now().UTC())

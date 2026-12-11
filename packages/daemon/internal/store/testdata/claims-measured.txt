@@ -6,11 +6,11 @@
 # statement, one of the reads of claims that took the most statement time in production, its
 # identifiers there, each labelled with its source. A problem line is such a statement, by the
 # current code's read of the same answer where main no longer holds the text; a changed line is a
-# statement whose texts differ from main's; a same line retains a measured comparison against the
-# same statement at the integration base.
+# statement whose texts differ from main's; a same line retains a measured comparison; a removed
+# line names a baseline statement that no current statement sends.
 problem	internal/record Postgres.SessionClaimsTree 1	internal/record Postgres.SessionClaimsTree 1	pg_stat_statements 1107445273577531898
 problem	internal/record Postgres.ArchitectIssueOfSession 1	internal/record Postgres.ArchitectIssueOfSession 1	pg_stat_statements 1107445273577531898
-problem	internal/store Store.EveryClaimOfProjectTx 1	internal/store Store.Claims 1	pg_stat_statements -6680175974217491167, Query Insights 4833663105834479403
+removed	-	internal/store Store.Claims 1	pg_stat_statements -6680175974217491167, Query Insights 4833663105834479403
 problem	internal/record Postgres.ProjectClaims 1	internal/record Postgres.ProjectClaims 1	pg_stat_statements -4304069063966398636
 problem	internal/store readIdleView 1	internal/store readIdleView 1	pg_stat_statements 2006726308036502224, 8360108939776936437, 7392393869661768958, 6678610108224746173
 problem	internal/record Postgres.RoleHolders 1	internal/record Postgres.RoleHolders 1	pg_stat_statements 4177907504417738789
@@ -27,6 +27,7 @@ changed	internal/store Store.ClaimOfProjectTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.ShownClaimsPage 1	internal/store Store.Claims 1
 changed	internal/store Store.ShownClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.GrantClaim 1	internal/store Store.Claims 1
+changed	internal/store Store.HasLegacySandboxClaims 1	internal/store Store.HasLegacySandboxClaims 1
 changed	internal/store Store.IdlePods 1	internal/store Store.IdlePods 1
 changed	internal/store Store.IssueClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.IssuesClaimsTx 1	internal/store Store.ClaimsTx 1

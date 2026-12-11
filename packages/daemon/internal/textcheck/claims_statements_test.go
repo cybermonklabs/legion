@@ -7,6 +7,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -97,15 +101,6 @@ func readInventory(t *testing.T, path string) map[string]inventoryLine {
 var claimKinds = []string{"token", "upsert", "boot-hash", "issue", "issue-probe", "issues", "session", "tree",
 	"tree-live", "live", "shown", "project", "boot-database", "migration"}
 
-// The boot alone retains the full project read.
-var everyClaimReaders = []string{
-	"internal/daemon openSupervision",
-}
-
-// everyClaimStandalone is the one call of the two reads that everyClaimReaders does not name, as
-// package, function and method: store.EveryClaimOfProject's call of EveryClaimOfProjectTx, the
-// same read through a read-only transaction of its own, whose own callers the list holds.
-const everyClaimStandalone = "internal/store Store.EveryClaimOfProject EveryClaimOfProjectTx"
 
 // Every statement in packages/daemon that reads claims is a line of the inventory, and each line is
 // a statement the walk finds: a statement added with no line, or a line whose statement is gone,
@@ -128,8 +123,7 @@ const everyClaimStandalone = "internal/store Store.EveryClaimOfProject EveryClai
 // unread part of a text (claimwalk.Unread) never stands for a where clause, a token range or a
 // limit, since the code can send the text with that part empty
 // (TestTheClaimsRulesReadNoClauseInAnUnreadPart). A statement that can send several texts is held
-// to these rules in each. Neither Store.Claims, Store.ClaimsTx nor supervisor.Claims is declared,
-// and only the paths everyClaimReaders names read every claim of the project.
+// to these rules in each. The full-project claim readers are not declared or called.
 func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	result, err := claimsWalk()
 	if *dumpStatements != "" {
@@ -160,28 +154,55 @@ func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	}
 }
 
-// The boot's full restore and its legacy census are the only temporary
-// whole-project exceptions; all other whole answers use the shown set.
+// TestNoClaimStatementReadsTheWholeProject refuses full-project inventory entries and identifiers.
 func TestNoClaimStatementReadsTheWholeProject(t *testing.T) {
 	for key, line := range readInventory(t, filepath.Join(*claimsRoot, claimsInventory)) {
-		if line.kind == "project-page" ||
-			(line.kind == "project" && key != "internal/store Store.EveryClaimOfProjectTx 1") ||
-			(line.kind == "boot-database" && key != "internal/store Store.HasLegacySandboxClaims 1") {
+		if line.kind == "project" || line.kind == "project-page" || line.kind == "boot-database" {
 			t.Errorf("unexpected whole-project claim read %s (%s)", key, line.kind)
 		}
 	}
-	result, err := claimsWalk()
+	root, err := testcheckout.Path(*claimsRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, call := range result.Calls {
-		if call.Package+" "+call.Function+" "+call.Method == everyClaimStandalone {
-			continue
-		}
-		if call.Package != "internal/daemon" || call.Function != "openSupervision" {
-			t.Errorf("%s:%d: %s %s calls %s outside the boot", call.File, call.Line, call.Package, call.Function, call.Method)
-		}
+	names, err := forbiddenClaimIdentifiers(root)
+	if err != nil {
+		t.Fatal(err)
 	}
+	for _, name := range names {
+		t.Error(name)
+	}
+}
+
+func forbiddenClaimIdentifiers(root string) ([]string, error) {
+	var found []string
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path != root && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "testdata") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			if id, ok := node.(*ast.Ident); ok && (id.Name == "EveryClaimOfProject" || id.Name == "EveryClaimOfProjectTx") {
+				found = append(found, fmt.Sprintf("%s: forbidden identifier %s", fset.Position(id.Pos()), id.Name))
+			}
+			return true
+		})
+		return nil
+	})
+	return found, err
 }
 
 // inventoryFailures is each way result breaks inventory and the rules of the walk. The rules read a
@@ -231,27 +252,20 @@ func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[stri
 		}
 	}
 	for _, declaration := range result.Declarations {
-		if (declaration.Package == "internal/store" && declaration.Receiver == "Store" && (declaration.Name == "Claims" || declaration.Name == "ClaimsTx")) ||
+		if (declaration.Package == "internal/store" && declaration.Receiver == "Store" &&
+			(declaration.Name == "Claims" || declaration.Name == "ClaimsTx" || declaration.Name == "EveryClaimOfProject" || declaration.Name == "EveryClaimOfProjectTx")) ||
 			(declaration.Package == "internal/daemon" && declaration.Receiver == "supervisor" && declaration.Name == "Claims") {
 			failures = append(failures, fmt.Sprintf("%s declares %s.%s, the read of every claim, which no package may declare", declaration.Package, declaration.Receiver, declaration.Name))
 		}
 	}
 	for _, call := range result.Calls {
-		if call.Package+" "+call.Function+" "+call.Method == everyClaimStandalone {
-			continue
-		}
-		if !slices.Contains(everyClaimReaders, call.Package+" "+call.Function) {
-			failures = append(failures, fmt.Sprintf("%s:%d: %s %s calls %s, which only %v may call",
-				call.File, call.Line, call.Package, call.Function, call.Method, everyClaimReaders))
-		}
+		failures = append(failures, fmt.Sprintf("%s:%d: %s %s calls %s, which no package may call",
+			call.File, call.Line, call.Package, call.Function, call.Method))
 	}
 	return failures
 }
 
-// The walk finds each form a statement that reads claims takes, and the rules fail a planted
-// statement with no where and a planted caller of EveryClaimOfProject outside the paths
-// everyClaimReaders names; they pass the store's EveryClaimOfProject that calls
-// EveryClaimOfProjectTx, and fail that call made by another method of the store.
+// The walk finds each form a statement takes and refuses full-project declarations and calls.
 func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 	planted := "package store\n\n" +
 		"const fragment = `select c.token " + "from claims c where c.issue = $1`\n\n" +
@@ -302,14 +316,12 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 		inventory[key] = inventoryLine{pkg: fields[0], function: fields[1], order: fields[2], changed: "same", kind: kind}
 	}
 	failures := strings.Join(inventoryFailures(t, result, inventory), "\n")
-	for _, wanted := range []string{"internal/store forms 1 reads claims with no where", "declares Store.Claims", "reader calls EveryClaimOfProject",
-		"Store.IssueClaims calls EveryClaimOfProjectTx"} {
+	for _, wanted := range []string{"internal/store forms 1 reads claims with no where", "declares Store.Claims",
+		"declares Store.EveryClaimOfProject", "reader calls EveryClaimOfProject",
+		"Store.EveryClaimOfProject calls EveryClaimOfProjectTx", "Store.IssueClaims calls EveryClaimOfProjectTx"} {
 		if !strings.Contains(failures, wanted) {
 			t.Errorf("the rules do not report %q:\n%s", wanted, failures)
 		}
-	}
-	if strings.Contains(failures, "Store.EveryClaimOfProject calls") {
-		t.Errorf("the rules report the store's EveryClaimOfProject, which calls EveryClaimOfProjectTx alone:\n%s", failures)
 	}
 	delete(inventory, "internal/store forms 9")
 	inventory["internal/store gone 1"] = inventoryLine{pkg: "internal/store", function: "gone", order: "1", changed: "same", kind: "token"}
@@ -318,6 +330,23 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 		if !strings.Contains(failures, wanted) {
 			t.Errorf("the rules do not report %q:\n%s", wanted, failures)
 		}
+	}
+}
+
+func TestForbiddenClaimIdentifiersFindsDeclarationsAndSkipsTests(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "source.go"), []byte("package p\nfunc EveryClaimOfProject() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "fixture_test.go"), []byte("package p\nfunc EveryClaimOfProjectTx() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	names, err := forbiddenClaimIdentifiers(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 1 || !strings.Contains(names[0], "EveryClaimOfProject") || strings.Contains(names[0], "EveryClaimOfProjectTx") {
+		t.Fatalf("forbidden identifiers = %v, want only the production declaration", names)
 	}
 }
 

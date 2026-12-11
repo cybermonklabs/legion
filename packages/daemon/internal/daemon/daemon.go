@@ -382,6 +382,8 @@ type overrides struct {
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	// bootSupervisor exposes the boot's supervisor to tests, including without a workflow.
 	bootSupervisor func(*supervisor)
+	// keepRetiredMachines disables eviction for parity tests.
+	keepRetiredMachines bool
 	// streamWaitBegan runs, naming the claim, once an agent's request has queued its mark on the
 	// worker stream and begins to wait for the claim's machine to handle what the stream read
 	// before it (supervision.awaitStreamWithin); nil, in production, is nothing. It is the seam a
@@ -847,6 +849,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
+	s.supervisor.keepRetiredMachines = o.keepRetiredMachines
 	if o.bootSupervisor != nil {
 		o.bootSupervisor(s.supervisor)
 	}

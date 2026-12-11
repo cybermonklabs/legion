@@ -123,7 +123,7 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 // readBack is token's claim as the store reads it back, as a daemon's boot reads every claim.
 func readBack(t *testing.T, ctx context.Context, st *store.Store, token claim.Token) supervise.Claim {
 	t.Helper()
-	claims, err := st.EveryClaimOfProject(ctx, "legion")
+	claims, err := testpg.ClaimSnapshot(ctx, st, "legion")
 	if err != nil {
 		t.Fatalf("read the stored claims: %v", err)
 	}

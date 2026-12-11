@@ -53,6 +53,7 @@ type supervisor struct {
 
 	mu      sync.RWMutex
 	stopped bool
+	keepRetiredMachines bool // parity tests only; set before supervision starts
 	feeding sync.WaitGroup
 	// members and issues contain only machines still supervised. Readers use immutable snapshots
 	// so a decision holding a machine lock never takes mu.
@@ -402,7 +403,7 @@ func (s *supervisor) evict(machine *supervise.Machine) {
 }
 
 func (s *supervisor) evictLocked(token claim.Token, held *member) {
-	if held.pins != 0 || !held.machine.Evict() {
+	if s.keepRetiredMachines || held.pins != 0 || !held.machine.Evict() {
 		return
 	}
 	s.members.Delete(token)
@@ -738,14 +739,8 @@ func (s *supervisor) supervised() []*supervise.Machine {
 	return nil
 }
 
-// supervisedMachine is the claim's machine, read without mu from members (supervisedMember),
-// for the readers that must not wait on a Create: every read of a claim through the outbox's
-// supervisedClaim, and the engine's reads of a step's agent and of its agents' totals (stepAgent,
-// readTotals). Create holds mu across the store's AdmitClaim, which waits on the fact lock
-// (intake.SerializeFacts), so a reader holding that lock and waiting on mu would wait on a Create
-// that waits on it, which nothing in PostgreSQL can see or break. A reader outside a fact's
-// transaction would wait out the Create's store write. A claim whose Create has not added its
-// machine yet is not found, as it was not found before that Create began.
+// supervisedMachine reads the current member without taking the supervisor lock.
+// A concurrent eviction can remove that member immediately after this read.
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {
 	m, ok := s.supervisedMember(token)
 	if !ok {
