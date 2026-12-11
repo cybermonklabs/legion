@@ -25,6 +25,7 @@ import {
   asSession,
   compactInboxLink,
   expectSidebarInboxCount,
+  holdReadMarks,
   replyRowId,
   seedAgentThread,
   seedCommentThread,
@@ -81,6 +82,11 @@ const repliesList = stubbed(async () => {
 repliesList(
   "the old Replies address opens the Inbox on its Reply rows, under one Inbox count @pr",
   async ({ page, scene }) => {
+    // The reading pane picks a Reply row and draws its thread, whose newest reply a second on
+    // screen marks read (`useMarkThreadRead`), which would take one of the three unread threads
+    // out of the count this row reads. The marks are held (`holdReadMarks`), before the load, so
+    // a slow run counts what a fast one does; they are the subject of `inbox-read-state.e2e.ts`.
+    await holdReadMarks(page);
     await page.goto("/replies");
 
     // The address is the Inbox narrowed to its Reply rows, and the filter says so in a token.
