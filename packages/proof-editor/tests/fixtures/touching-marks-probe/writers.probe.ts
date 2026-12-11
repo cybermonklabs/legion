@@ -1,4 +1,5 @@
-// The browser writers' half of the probe. run-writers.sh copies it into a scratch copy as
+// The browser writers' half of the touching-marks probe (docs/touching-marks-probe.md).
+// `scripts/touching-marks-probe/run.sh writers` copies it into a scratch copy as
 // packages/proof-editor/tests/touching-marks-probe/runner/writers.test.ts, three directories
 // below the package as here, so its imports resolve in both places, and runs from
 // <copy>/packages/proof-editor:

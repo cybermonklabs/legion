@@ -3,7 +3,9 @@
  * Holds each writing to its tree's reading, per writer, reader and label, and exits 1 when the
  * head fails the check.
  *
- *   bun compare.ts <out> <head-label> [<base-label>]
+ *   bun scripts/touching-marks-probe/compare.ts <out> <head-label> [<base-label>]
+ *
+ * Run it in packages/proof-editor.
  *
  * The expected reading is the tree the head's headless engine builds (js-<head-label>-*.json,
  * `built`): its paragraph's text, a hard break as a line feed, another inline node as <type>, and
@@ -63,7 +65,9 @@ const BLOCKS = new Map<Block, readonly string[]>([
 
 const [outArg, headArg, base, ...extra] = process.argv.slice(2);
 if (outArg === undefined || headArg === undefined || extra.length > 0) {
-  console.error("usage: bun compare.ts <out> <head-label> [<base-label>]");
+  console.error(
+    "usage: bun scripts/touching-marks-probe/compare.ts <out> <head-label> [<base-label>]"
+  );
   process.exit(2);
 }
 const out: string = outArg;

@@ -9,7 +9,7 @@ The readers are the browser engine's `parseMarkdown` and Go's `pmdoc.Parse`.
 
 ## The trees
 
-`gen-trees.ts` writes the trees as a JSON array, each `{name, block, doc, params}`.
+`scripts/touching-marks-probe/gen-trees.ts` writes the trees as a JSON array, each `{name, block, doc, params}`.
 `doc` is a ProseMirror document's JSON, and `block` is the block the paragraph stands in: none, a list item or a quote.
 The shapes are:
 
@@ -29,7 +29,7 @@ The kinds are S\* and S\_ (strong held with `*` or `_`), E\* and E\_ (emphasis l
 The junction characters are the list `C` in the script.
 The random shapes draw from a copy of CPython's `random.Random(8766)`, so the trees are the ones the counts below were measured over.
 
-`bun gen-trees.ts <out>/trees.json` prints `24058`, and the file it writes has this sha256:
+`bun scripts/touching-marks-probe/gen-trees.ts <out>/trees.json`, run in `packages/proof-editor`, prints `24058`, and the file it writes has this sha256:
 
 ```text
 848ee0ddbbabf9f5fbeb0cdfb54070344f5f5c4dd5f24e51d980395adc86854d
@@ -52,50 +52,51 @@ ln -s <checkout>/packages/proof-editor/node_modules "$copy/packages/proof-editor
 The linked `node_modules` resolve every package the editor imports in the checkout, not in the copy: the browser writers and reader read the checkout's `@legion/contracts` and third-party packages (the forked editor's tarball among them), whatever the commit.
 The Go writer and reader build from the copy's `packages/envoy`, with their third-party modules from Go's module cache.
 
-The runners copy their test files into the copy, under `packages/envoy/internal/dispatch/pmdoc/` and `packages/proof-editor/tests/touching-marks-probe/`, and remove them when they end.
-A runner refuses to start where one of those files already exists.
+`scripts/touching-marks-probe/run.sh` copies its runners from `tests/fixtures/touching-marks-probe/` into the copy, under `packages/envoy/internal/dispatch/pmdoc/` and `packages/proof-editor/tests/touching-marks-probe/`, and removes them when it ends.
+It refuses to start where one of those files already exists.
 
 ## Running it
 
-Run the commands from this directory, one at a time.
-Every output goes to a directory `<out>` outside this one, which each command takes; nothing is written here.
-Each `go test` and `bun test` the runners start has a timeout of 175 s, so that none runs past three minutes on a shared machine.
-On a machine with two CPUs, `run-writers.sh` takes about two and a half minutes for one commit, `run-readers.sh` about two and a half minutes for three labels (the engine reads 50,000 Markdowns a `bun test`, about 30 s each), and the other steps a few seconds each.
+Run the commands from `packages/proof-editor`, one at a time.
+Every output goes to a directory `<out>` outside the repository, which each command takes; nothing is written into the checkout.
+Each `go test` and `bun test` that `run.sh` starts has a timeout of 175 s, so that none runs past three minutes on a shared machine.
+On a machine with two CPUs, `run.sh writers` takes about two and a half minutes for one commit, `run.sh readers` about two and a half minutes for three labels (the engine reads 50,000 Markdowns a `bun test`, about 30 s each), and the other steps a few seconds each.
 
-1. `bun gen-trees.ts <out>/trees.json` writes the trees and prints `24058`.
+1. `bun scripts/touching-marks-probe/gen-trees.ts <out>/trees.json` writes the trees and prints `24058`.
    Check the file's sha256 against the one above.
-   `run-writers.sh` writes the trees itself when `<out>` has none, and prints their sha256.
+   `run.sh writers` writes the trees itself when `<out>` has none, and prints their sha256.
 
-2. `runner/run-writers.sh <copy> <label> <out>` writes every tree with the three writers at the copy's commit.
+2. `bash scripts/touching-marks-probe/run.sh writers <copy> <label> <out>` writes every tree with the three writers at the copy's commit.
    `<label>` names the commit, such as `head`, `prev` or `main`.
    Without `<out>`, the script makes a fresh directory with `mktemp -d` and prints its path.
 
-   - `<out>/go-<label>.json`: `pmdoc.Render`'s Markdown of each tree, through `runner/touching_marks_probe_test.go.txt`, which the script copies into `pmdoc/` as a Go test file.
+   - `<out>/go-<label>.json`: `pmdoc.Render`'s Markdown of each tree, through `tests/fixtures/touching-marks-probe/touching_marks_probe_test.go.txt`, which the script copies into `pmdoc/` as a Go test file.
 
-   - `<out>/js-<label>-<from>.json`, 8,000 trees a file: through `runner/writers.probe.ts`, which the script copies into the copy's `tests/` as a Bun test file.
+   - `<out>/js-<label>-<from>.json`, 8,000 trees a file: through `tests/fixtures/touching-marks-probe/writers.probe.ts`, which the script copies into the copy's `tests/` as a Bun test file.
      Each entry has `built` (the headless engine's tree), `headless` (`serializeMarkdown`), `live` (`getMarkdown()`) and `liveHeld` (the live editor's tree).
 
    Run it once per commit, with the same `<out>`.
 
-3. `bun collect.ts <out> <label>...` writes `<out>/allmd.json`, every writer's Markdown at every label, and `<out>/allmd-index.json`, where each writer's and label's Markdown starts.
+3. `bun scripts/touching-marks-probe/collect.ts <out> <label>...` writes `<out>/allmd.json`, every writer's Markdown at every label, and `<out>/allmd-index.json`, where each writer's and label's Markdown starts.
 
-4. `runner/run-readers.sh <copy> <out>` reads every Markdown of `allmd.json` with both readers at the copy's commit.
-   It writes `<out>/go-read.json` (`pmdoc.Parse`) and `<out>/engine-read.json` (`parseMarkdown`, through `runner/reader.probe.ts`).
+4. `bash scripts/touching-marks-probe/run.sh readers <copy> <out>` reads every Markdown of `allmd.json` with both readers at the copy's commit.
+   It writes `<out>/go-read.json` (`pmdoc.Parse`) and `<out>/engine-read.json` (`parseMarkdown`, through `tests/fixtures/touching-marks-probe/reader.probe.ts`).
    The engine reads 50,000 Markdowns a `bun test`, whatever the number of labels, and the script joins the parts into `engine-read.json`.
 
-5. `bun compare.ts <out> <head> [<base>]` compares each reading with the tree the head's headless engine builds.
+5. `bun scripts/touching-marks-probe/compare.ts <out> <head> [<base>]` compares each reading with the tree the head's headless engine builds.
    For each writer and reader it prints the failing trees at each label, the head's failures by kind (`backslash-ref`, `surrogate-ref`, `mark-lost-literal`, `marks`, `text-other`, `structure`) and by shape, how many of the head's failing trees with U+000B or U+0085 the check excuses and each it refuses, the head's failures outside the exceptions, and, given a base, the regressions and fixes against it.
    It writes `<out>/failures-<head>.json` and exits 1 when the check fails.
 
 For example, with copies of a pull request's head and of `main`:
 
 ```bash
+cd packages/proof-editor
 out=$(mktemp -d)
-runner/run-writers.sh "$head_copy" head "$out"
-runner/run-writers.sh "$main_copy" main "$out"
-bun collect.ts "$out" head main
-runner/run-readers.sh "$head_copy" "$out"
-bun compare.ts "$out" head main
+bash scripts/touching-marks-probe/run.sh writers "$head_copy" head "$out"
+bash scripts/touching-marks-probe/run.sh writers "$main_copy" main "$out"
+bun scripts/touching-marks-probe/collect.ts "$out" head main
+bash scripts/touching-marks-probe/run.sh readers "$head_copy" "$out"
+bun scripts/touching-marks-probe/compare.ts "$out" head main
 ```
 
 ## The check

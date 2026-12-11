@@ -1,9 +1,10 @@
 package pmdoc
 
-// The Go half of the probe. It is kept as a .txt file so that no Go build of this repository
-// reads it and Gazelle writes no rule for it; run-writers.sh and run-readers.sh copy it into a
-// scratch copy as packages/envoy/internal/dispatch/pmdoc/zz_touching_marks_probe_test.go and run
-// it from <copy>/packages/envoy:
+// The Go half of the touching-marks probe (packages/proof-editor/docs/touching-marks-probe.md).
+// It is kept as a .txt file so that no Go build of this repository reads it and Gazelle writes no
+// rule for it; both subcommands of packages/proof-editor/scripts/touching-marks-probe/run.sh copy
+// it into a scratch copy as packages/envoy/internal/dispatch/pmdoc/zz_touching_marks_probe_test.go
+// and run it from <copy>/packages/envoy:
 //   PROBE_TREES=<trees.json> PROBE_OUT=<out.json> GOWORK=off \
 //     go test -count=1 -run '^TestTouchingMarksProbeRender$' ./internal/dispatch/pmdoc/
 //   PROBE_IN=<markdowns.json> PROBE_OUT=<out.json> GOWORK=off \

@@ -2,7 +2,9 @@
 /**
  * Writes the 24,058 probe trees of touching and nested strong, emphasis and strikethrough marks.
  *
- *   bun gen-trees.ts <out.json>
+ *   bun scripts/touching-marks-probe/gen-trees.ts <out.json>
+ *
+ * Run it in packages/proof-editor.
  *
  * Each entry is {name, block, doc, params}: the tree's name, the block its paragraph stands in
  * (null, "list_item" or "blockquote"), the paragraph as a ProseMirror document's JSON (the shape
@@ -12,8 +14,9 @@
  * strikethrough. A text node may carry at most one strong and one emphasis; a combination that
  * would hold two is dropped (its random draws are still made, so the sequence is fixed). The
  * random shapes draw from `PythonRandom(8766)`, which makes the draws of CPython's
- * `random.Random(8766)`, so these are the trees the README's counts were measured over. The
- * draws happen in the order below; changing the order changes every tree after it.
+ * `random.Random(8766)`, so these are the trees the counts in docs/touching-marks-probe.md were
+ * measured over. The draws happen in the order below; changing the order changes every tree after
+ * it.
  *
  * The output path is required, so that 12 MB of trees never land in the working copy by default.
  */
@@ -431,7 +434,7 @@ function generate(): Tree[] {
 
 const out = process.argv[2];
 if (out === undefined || process.argv.length !== 3) {
-  console.error("usage: bun gen-trees.ts <out.json>");
+  console.error("usage: bun scripts/touching-marks-probe/gen-trees.ts <out.json>");
   process.exit(2);
 }
 const trees = generate();

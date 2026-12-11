@@ -31,7 +31,10 @@ export interface ProbeTree {
   readonly doc: DocNode;
 }
 
-/** One tree's entry of js-<label>-<from>.json (runner/writers.probe.ts). */
+/**
+ * One tree's entry of js-<label>-<from>.json, which
+ * tests/fixtures/touching-marks-probe/writers.probe.ts writes.
+ */
 export interface Writings {
   readonly name: string;
   readonly built?: DocNode;

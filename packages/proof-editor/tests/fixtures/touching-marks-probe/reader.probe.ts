@@ -1,4 +1,5 @@
-// The engine reader's half of the probe. run-readers.sh copies it into a scratch copy as
+// The engine reader's half of the touching-marks probe (docs/touching-marks-probe.md).
+// `scripts/touching-marks-probe/run.sh readers` copies it into a scratch copy as
 // packages/proof-editor/tests/touching-marks-probe/runner/reader.test.ts, three directories
 // below the package as here, so its imports resolve in both places, and runs from
 // <copy>/packages/proof-editor:

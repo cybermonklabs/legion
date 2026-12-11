@@ -2,7 +2,9 @@
 /**
  * Gathers every writer's Markdown of the labels' runs into one array for the two readers.
  *
- *   bun collect.ts <out> <label>...
+ *   bun scripts/touching-marks-probe/collect.ts <out> <label>...
+ *
+ * Run it in packages/proof-editor.
  *
  * Reads <out>/trees.json, <out>/go-<label>.json and <out>/js-<label>-<from>.json, and writes
  * <out>/allmd.json, a JSON array of Markdown strings (null where a writer wrote none), and
@@ -23,7 +25,7 @@ import {
 
 const [out, ...labels] = process.argv.slice(2);
 if (out === undefined || labels.length === 0) {
-  console.error("usage: bun collect.ts <out> <label>...");
+  console.error("usage: bun scripts/touching-marks-probe/collect.ts <out> <label>...");
   process.exit(2);
 }
 const trees = readJson<ProbeTree[]>(join(out, "trees.json"));

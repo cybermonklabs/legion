@@ -43,3 +43,9 @@ There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite com
   It needs `go` on the `PATH`, because it builds pmdoc's test binary to put to Go each document whose reading the bound changes.
   It needs a network to install the unpatched packages under the oracle directory, unless a tree at the same versions is already there.
   It needs `curl` and a network to download the CommonMark examples into `$TMPDIR`, unless an earlier run left them there.
+
+- The touching-marks probe, run in `packages/proof-editor`, writes 24,058 paragraphs of touching and nested strong, emphasis and strikethrough marks from a fixed seed with Go's writer and both browser writers at the commit a scratch copy holds, and reads each back with both readers.
+  `bun scripts/touching-marks-probe/gen-trees.ts <out>/trees.json` writes the paragraphs.
+  `bash scripts/touching-marks-probe/run.sh writers <copy> <label> <out>` writes them at one commit, and `bash scripts/touching-marks-probe/run.sh readers <copy> <out>` reads what `bun scripts/touching-marks-probe/collect.ts <out> <label>...` gathered.
+  `bun scripts/touching-marks-probe/compare.ts <out> <head> [<base>]` holds each reading to its paragraph, and exits 1 when the check fails.
+  `docs/touching-marks-probe.md` says how to make the copy, what each step writes and what the check allows.
