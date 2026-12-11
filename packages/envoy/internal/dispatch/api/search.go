@@ -679,9 +679,10 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 
 // The short answer has no project filter when the question names none. Filter the owners by
 // the credential's project scope before ranking or paging: the covered bm25 read
-// (goingCoveredBM25Read) takes its candidates and the count its matches from the covered
-// projects alone, and the meaning statement also filters within each candidate limit, so a
-// hidden match cannot take a visible match's place in either list.
+// (goingCoveredBM25Read) takes its candidates from the covered projects alone, the covered
+// statement's own filters (goingCoveredBM25Params) count only their matches, and the meaning
+// statement also filters within each candidate limit, so a hidden match cannot take a visible
+// match's place in either list or move the count.
 // An issue-owned row's project is read from its key, as scanSearchRows reads an issue owner's:
 // an issue's key is its project's key, a hyphen and its number (createIssue), a project's key
 // holds no hyphen (contracts.ProjectKeyPattern), every issue_key an arm carries references an
@@ -690,8 +691,9 @@ const goingSearchOwnerProject = `case when arms.issue_key is not null then
 	split_part(arms.issue_key, '-', 1) else arms.owner_project end`
 
 // goingCoveredKeywordScopeParam and goingCoveredMeaningScopeParam are where the covered
-// statements bind their author's scope: after the bm25 read's four arrays, the last parameters
-// a statement of the present binds (searchBM25ParamsFor, searchBM25StatementArguments).
+// statements bind their author's scope: after the bm25 read's four arrays, the last parameter a
+// statement of the present binds, which searchBM25StatementArguments appends from the read
+// (searchBM25Read.scope).
 const (
 	goingCoveredKeywordScopeParam = searchSeenParam + 8
 	goingCoveredMeaningScopeParam = searchMeaningSeenParam + 8
@@ -3147,12 +3149,11 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil
 	statement := statements.keyword
 	arguments := searchQueryArguments(parameters)
-	covered := false
 	switch {
 	case parameters.versions != nil:
 		statement = searchAsOfQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)
 	case parameters.goingScope != "":
-		statement, covered = goingCoveredKeywordSearch, true
+		statement = goingCoveredKeywordSearch
 	case several && until:
 		statement = statements.keywordSeveralUntil
 	case several:
@@ -3166,11 +3167,6 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 		arguments = searchBM25StatementArguments(arguments, read)
-	}
-	if covered {
-		// The covered statement binds the author's scope after the bm25 read's answer
-		// (goingCoveredKeywordScopeParam).
-		arguments = append(arguments, parameters.goingScope)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
@@ -3217,7 +3213,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	arguments := searchMeaningQueryArguments(parameters, vector, s.deps.Embedder.Identity())
 	var statement, shape string
-	covered := false
 	switch {
 	case parameters.versions != nil:
 		// The flag is read only where it can change the statement, a search naming one project,
@@ -3225,7 +3220,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filled := parameters.project != "" && embeddingProjectKeysFilled(ctx, tx)
 		statement, shape = meaningStatementAtACut(parameters, filled)
 	case parameters.goingScope != "":
-		statement, covered = goingCoveredMeaningSearch, true
+		statement = goingCoveredMeaningSearch
 	default:
 		// Each flag is read only where it can change the statement: a filtered search runs the
 		// joined one whatever the fill has reached, and a search naming no project runs the
@@ -3256,11 +3251,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 		arguments = searchBM25StatementArguments(arguments, read)
-	}
-	if covered {
-		// The covered statement binds the author's scope after the bm25 read's answer
-		// (goingCoveredMeaningScopeParam).
-		arguments = append(arguments, parameters.goingScope)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {

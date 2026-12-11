@@ -613,12 +613,14 @@ func TestAScopedRunsMeaningSearchFindsAPublicIssuePastAHiddenCrowd(t *testing.T)
 	}
 }
 
-// A scoped run's keyword search takes its candidates and its count from the projects its
-// author's scope covers alone (goingCoveredBM25Read), so a private project the author does not
-// name cannot take them: contracts.SearchKindDepth+1 issues of HIDDEN, one more than the bm25 read
-// keeps of a kind in each of its lists and every one scored above OTHER-2, of a public project,
-// leave OTHER-2 found. The control is the same search by an author scoped to no project, whose
-// answer the crowd fills, as the scoped search's would were its scope applied above the read alone.
+// A scoped run's keyword search takes its candidates from the projects its author's scope covers
+// alone (goingCoveredBM25Read) and counts only their matches (goingCoveredBM25Params), so a
+// private project the author does not name can neither take them nor be counted:
+// contracts.SearchKindDepth+1 issues of HIDDEN, one more than the bm25 read keeps of a kind in
+// each of its lists and every one scored above OTHER-2, of a public project, leave OTHER-2 found
+// and the one match counted. The control is the same search by an author scoped to no project,
+// whose answer the crowd fills and whose count holds it, as the scoped search's would were its
+// scope applied above the read alone.
 func TestAScopedRunsKeywordSearchFindsAPublicIssuePastAHiddenCrowd(t *testing.T) {
 	t.Parallel()
 	const query = "quadrantix"

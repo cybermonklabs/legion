@@ -799,10 +799,14 @@ func searchBM25AnyWord(text string) string {
 // searchBM25Read is the bm25 read's answer: each candidate's list, kind, id and written time, in the
 // read's order (searchBM25ReadSQL), which a statement of the present binds as four arrays, and the
 // query's reading (readSearchEngine), whose ranked words and conditions the statement binds too.
+// scope is the author's scope of a command-bar run's covered search, which read it through the
+// covered read (searchBM25CoveredReadSQL) and whose statement binds it last; empty for every other
+// search.
 type searchBM25Read struct {
 	lists, kinds, ids []string
 	written           []time.Time
 	engine            searchEngine
+	scope             string
 }
 
 // searchBM25ReadArguments is the bm25 read's arguments, in searchBM25ReadParams' order, with the
@@ -878,6 +882,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
 		return searchBM25Read{}, err
 	}
+	read.scope = parameters.goingScope
 	return read, nil
 }
 
@@ -924,14 +929,20 @@ const (
 
 // searchBM25StatementArguments is a statement of the present's whole argument list: its own
 // arguments, then the ranked words and the conditions the capped count reads (the read's
-// searchEngine), then the bm25 read's answer as four arrays (searchBM25ParamsFor). A read that
-// found nothing binds four empty arrays.
+// searchEngine), then the bm25 read's answer as four arrays (searchBM25ParamsFor), and last, for a
+// covered statement, the author's scope its read took (searchBM25Read.scope,
+// goingCoveredKeywordScopeParam and goingCoveredMeaningScopeParam). A read that found nothing binds
+// four empty arrays.
 func searchBM25StatementArguments(arguments []any, read searchBM25Read) []any {
 	lists, kinds, ids, written := read.lists, read.kinds, read.ids, read.written
 	if lists == nil {
 		lists, kinds, ids, written = []string{}, []string{}, []string{}, []time.Time{}
 	}
-	return append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written)
+	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written)
+	if read.scope != "" {
+		arguments = append(arguments, read.scope)
+	}
+	return arguments
 }
 
 // searchItemsNotFilledRefusal is the refusal of a search of the present asked while the fill of

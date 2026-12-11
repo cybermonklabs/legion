@@ -22,7 +22,7 @@ import (
 )
 
 // updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
-// nine tests here write files the repository commits, in eight places:
+// ten tests here write files the repository commits, in nine places:
 // TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live),
 // TestTheGoingFrameFixturesAreWhatTheServerWrites (packages/contracts/fixtures/going),
 // TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers
