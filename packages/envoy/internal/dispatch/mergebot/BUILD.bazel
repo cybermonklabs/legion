@@ -112,6 +112,7 @@ go_test(
         "staging_recovery_test.go",
         "staging_restart_test.go",
         "staging_resume_test.go",
+        "staging_setup_conclusions_test.go",
         "staging_setup_test.go",
         "staging_stage_queue_test.go",
         "staging_stalled_test.go",

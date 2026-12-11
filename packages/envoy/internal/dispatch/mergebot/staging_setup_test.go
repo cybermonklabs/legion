@@ -66,7 +66,12 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 	}
 	jobs := []any{job(501, "setup shard", setupStep), job(503, "ci-ok", "Judge every job of this run"), map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"}}
 	if testFailure != "" && testFailure != "outside_cancel" {
-		jobs = append(jobs, job(502, "test shard", mergebot.FailedTargetsStep))
+		testJob := job(502, "test shard", mergebot.FailedTargetsStep)
+		if conclusion, changed := strings.CutPrefix(testFailure, "conclusion:"); changed {
+			testJob["conclusion"] = conclusion
+			testJob["steps"] = []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": conclusion}}
+		}
+		jobs = append(jobs, testJob)
 	}
 	if testFailure == "unexplained" {
 		jobs = append(jobs, job(504, "unexplained test shard", mergebot.FailedTargetsStep))
@@ -90,7 +95,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		case strings.HasSuffix(req.URL.Path, "/artifacts"):
 			var artifacts []any
 			for _, id := range []int{501, 502} {
-				if id == 501 && !setupFile || id == 502 && (testFailure == "" || testFailure == "outside_cancel") {
+				if id == 501 && !setupFile || id == 502 && (testFailure == "" || testFailure == "outside_cancel" || strings.HasPrefix(testFailure, "conclusion:")) {
 					continue
 				}
 				artifacts = append(artifacts, map[string]any{"id": id, "name": fmt.Sprintf("bazel-failed-%d", id), "size_in_bytes": zipped.Len(), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped.Bytes()))})

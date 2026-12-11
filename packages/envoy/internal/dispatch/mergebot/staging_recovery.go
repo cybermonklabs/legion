@@ -23,7 +23,11 @@ func recoveryOf(jobs []RunJob, setupOnly map[int]string) Recovery {
 		if job.Conclusion == "cancelled" || lostStagingRunner(job) {
 			restart = true
 		}
-		if job.Conclusion != "failure" || job.Name == CIOKCheck || lostStagingRunner(job) {
+		if job.Name == CIOKCheck || lostStagingRunner(job) {
+			continue
+		}
+		switch job.Conclusion {
+		case "", "success", "neutral", "skipped", "cancelled":
 			continue
 		}
 		knownSetup := false
