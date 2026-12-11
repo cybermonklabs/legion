@@ -270,7 +270,7 @@ func TestAliveIsFalseForAReapedPid(t *testing.T) {
 	if err := done.Run(); err != nil {
 		t.Fatalf("run /bin/true: %v", err)
 	}
-	if Alive(done.Process.Pid) {
+	if Alive(Entry{PID: done.Process.Pid}) {
 		t.Fatalf("pid %d is reported alive after it exited and was reaped", done.Process.Pid)
 	}
 }
@@ -279,7 +279,7 @@ func TestAliveIsTrueForARunningLegion(t *testing.T) {
 	// A process named legion, which is what the registry's pids point at: the binary the proof
 	// script builds to `$work/legion` and the one `legion restart` re-execs.
 	pid := startProbe(t, filepath.Join(t.TempDir(), "legion"))
-	if !Alive(pid) {
+	if !Alive(Entry{PID: pid}) {
 		t.Fatalf("pid %d is reported dead while the legion runs", pid)
 	}
 }
@@ -288,7 +288,7 @@ func TestAliveIsTrueForARunningLegion(t *testing.T) {
 // legion — `legion stop` and `legion restart` signal that pid.
 func TestAliveIsFalseForAPidAnotherProcessReused(t *testing.T) {
 	pid := startProbe(t, filepath.Join(t.TempDir(), "other-probe"))
-	if Alive(pid) {
+	if Alive(Entry{PID: pid}) {
 		t.Fatalf("pid %d belongs to another process and is reported as a live legion", pid)
 	}
 }
@@ -299,7 +299,7 @@ func TestAliveIsFalseForAPidAnotherProcessReused(t *testing.T) {
 // `legion stop` sends.
 func TestAliveIsFalseForAProcessWhosePathMerelyContainsLegion(t *testing.T) {
 	pid := startProbe(t, filepath.Join(t.TempDir(), "src", "legion", "other-probe"))
-	if Alive(pid) {
+	if Alive(Entry{PID: pid}) {
 		t.Fatalf("pid %d is reported as a live legion because %q is in its path", pid, "legion")
 	}
 }

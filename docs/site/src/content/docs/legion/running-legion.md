@@ -1591,6 +1591,9 @@ speak this daemon's contract and load with its Envoy plugin,
 every agent's model must resolve, and every model key must work. Nothing restarts the daemon on its
 own, so run it under a process supervisor you trust. `legion stop --config legion.yaml` stops it,
 and `legion legions` lists the daemons registered on the machine.
+The daemon holds a lock on its state directory until it exits. Stop and restart check its identity
+through a local control socket; if it does not answer, the commands signal no process. To stop a
+daemon from the previous release, use its supervisor once.
 
 The `legion` binary the daemon runs and the worker image must come from the same commit. The
 image carries that binary, which embeds Legion's role prompts, at `/opt/legion/bin/legion` and

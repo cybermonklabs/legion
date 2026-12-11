@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/control"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/statelock"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -500,11 +502,7 @@ func reservedUnder(request, limit string) string {
 	return request + " under " + limit
 }
 
-// start runs a legion in this process until its context is done. The registry entry is this
-// process's one claim on the team on this host — there is no second record on the host to
-// disagree with it — so `legion stop`, `legion status` and `legion legions` read one answer and
-// not the daemon's own opinion of itself. The daemon's claim on the project in its database is
-// the store's hold, which daemon.Run takes once its store opens.
+// start runs a daemon in this process until its context is done.
 //
 // Every error start writes to stderr passes the URL rule the log's handler applies to every
 // record (printRefusal).
@@ -557,10 +555,21 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		printRefusal(stderr, "legion start: resolve "+configPath, err)
 		return 1
 	}
-	// The state directory is where the worker stream socket, the panes' secret files, and their
-	// home live; the registry refuses a second live legion on it, which only holds if every
-	// start names it the same way. The load makes it absolute (config's resolve), so every start
-	// names it so.
+	processStart, err := registry.ProcessStart(os.Getpid())
+	if err != nil {
+		printRefusal(stderr, "legion start", err)
+		return 1
+	}
+	lock, err := statelock.Acquire(cfg.StateDir, statelock.Holder{PID: os.Getpid(), ProcessStart: processStart, Project: cfg.Project})
+	if err != nil {
+		printRefusal(stderr, "legion start", err)
+		return 1
+	}
+	defer func() {
+		if err := lock.Release(); err != nil {
+			printRefusal(stderr, "legion start: release state lock", err)
+		}
+	}()
 	legions, err := registryPath()
 	if err != nil {
 		printRefusal(stderr, "legion start", err)
@@ -571,13 +580,16 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	// would both pass a separate check, and the loser's release would delete the winner's entry,
 	// leaving that daemon serving with nothing to stop or read it by.
 	held, claimed, err := registry.Claim(legions, registry.Entry{
-		Team:       cfg.Project,
-		ConfigPath: absoluteConfig,
-		PID:        os.Getpid(),
-		Port:       cfg.Port,
-		Bind:       cfg.Bind,
-		StateDir:   cfg.StateDir,
-		StartedAt:  time.Now().UTC(),
+		Team:         cfg.Project,
+		ConfigPath:   absoluteConfig,
+		PID:          os.Getpid(),
+		Port:         cfg.Port,
+		Bind:         cfg.Bind,
+		StateDir:     cfg.StateDir,
+		StartedAt:    time.Now().UTC(),
+		ProcessStart: processStart,
+		Control:      filepath.Join(cfg.StateDir, control.SocketName),
+		Revision:     revision,
 	})
 	if err != nil {
 		printRefusal(stderr, "legion start", err)
@@ -593,6 +605,26 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 			printRefusal(stderr, "legion start", err)
 		}
 	}()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	id := control.Identity{Project: cfg.Project, PID: os.Getpid(), ProcessStart: processStart, StateDir: cfg.StateDir, Revision: revision}
+	server, err := control.Listen(cfg.StateDir, id, cancel)
+	if err != nil {
+		printRefusal(stderr, "legion start", err)
+		return 1
+	}
+	defer func() {
+		if err := server.Close(); err != nil {
+			printRefusal(stderr, "legion start: close control endpoint", err)
+		}
+	}()
+	executable, err := os.Executable()
+	if err != nil {
+		printRefusal(stderr, "legion start", err)
+		return 1
+	}
+	log.Info("legiond holds its state directory", "binary", filepath.Base(executable), "revision", revision, "state_dir", cfg.StateDir, "lock", filepath.Join(cfg.StateDir, statelock.FileName), "control", filepath.Join(cfg.StateDir, control.SocketName))
 
 	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease()); err != nil {
 		printRefusal(stderr, "legion start", err)
@@ -673,7 +705,7 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 
 	// A daemon that died without cleaning up leaves an entry naming a pid nothing holds: the
 	// stop is that record's repair, not an error.
-	if !registry.Alive(entry.PID) {
+	if !registry.Alive(entry) {
 		legions, err := registryPath()
 		if err != nil {
 			fmt.Fprintf(stderr, "legion stop: %v\n", err)
@@ -687,8 +719,8 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 			cfg.Project, entry.PID)
 		return 0
 	}
-	if err := stopProcess(entry.PID); err != nil {
-		fmt.Fprintf(stderr, "legion stop: %v\n", err)
+	if err := stopRegistered(context.Background(), entry); err != nil {
+		_, _ = fmt.Fprintf(stderr, "legion stop: %s: %v\n", cfg.Project, err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "legion %s: stopped (pid %d)\n", cfg.Project, entry.PID)
@@ -1883,7 +1915,7 @@ func runStatus(ctx context.Context, team string, stdout, stderr io.Writer) int {
 	}
 	// The registry says which process; the process says whether it is still there; /healthz says
 	// whether it is still serving. A legion is all three.
-	if !found || !registry.Alive(entry.PID) {
+	if !found || !registry.Alive(entry) {
 		fmt.Fprintf(stdout, "legion %s: not running\n", team)
 		return 0
 	}
@@ -1920,6 +1952,9 @@ func newRestartCommand(stderr io.Writer) *cobra.Command {
 	}
 }
 
+// startRestartedDaemon lets the restart test observe which configuration is started.
+var startRestartedDaemon = start
+
 func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 	entry, found, err := findLegion(team)
 	if err != nil {
@@ -1930,29 +1965,38 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "legion restart: no legion is registered for %s\n", team)
 		return 1
 	}
-	if registry.Alive(entry.PID) {
-		if err := stopProcess(entry.PID); err != nil {
+	if registry.Alive(entry) {
+		if err := stopRegistered(ctx, entry); err != nil {
 			fmt.Fprintf(stderr, "legion restart: %v\n", err)
 			return 1
 		}
 	}
 	// The restarted legion is this process, started from the configuration the stopped one
 	// recorded: a restart changes the process, never the deployment.
-	return start(ctx, entry.ConfigPath, stderr)
+	return startRestartedDaemon(ctx, entry.ConfigPath, stderr)
 }
 
-// stopProcess asks a daemon to stop and waits until it is gone, so what follows a stop — a
-// status, a start of the same team — sees the box as the stop left it.
-func stopProcess(pid int) error {
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("signal pid %d: %w", pid, err)
+func stopRegistered(ctx context.Context, entry registry.Entry) error {
+	if entry.ProcessStart == "" {
+		return fmt.Errorf("pid %d belongs to a daemon of the previous release; stop it through its supervisor; legion stop signals no process", entry.PID)
+	}
+	want := control.Identity{Project: entry.Team, PID: entry.PID, ProcessStart: entry.ProcessStart, StateDir: entry.StateDir, Revision: entry.Revision}
+	if err := control.Stop(ctx, entry.Control, want); err != nil {
+		if errors.Is(err, control.ErrNotAnswering) {
+			return fmt.Errorf("pid %d is running and its control endpoint %s does not answer; legion stop signals no process", entry.PID, entry.Control)
+		}
+		return err
 	}
 	deadline := time.Now().Add(stopTimeout)
-	for registry.Alive(pid) {
+	for registry.Alive(entry) {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("pid %d is still running %s after SIGTERM", pid, stopTimeout)
+			return fmt.Errorf("pid %d is still running %s after control stop", entry.PID, stopTimeout)
 		}
-		time.Sleep(aliveInterval)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(aliveInterval):
+		}
 	}
 	return nil
 }

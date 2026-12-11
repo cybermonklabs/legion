@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  `legion stop` and `legion restart` use the daemon's local control socket and never signal a
+  process from its registry entry. To stop a daemon from the previous release, use its supervisor
+  once; the new commands report that its control socket is unavailable.

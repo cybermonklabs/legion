@@ -23,14 +23,8 @@ import (
 // FileName is the registry's name under `<state home>/legion/`.
 const FileName = "legions.json"
 
-// Entry is one running legion: the team it coordinates, the configuration it was started from —
-// which is what `legion restart` starts it again with — the address and process to reach or
-// signal, and the state directory it owns. It is the daemon's whole claim on the team and on the
-// directory on this host: there is no second record on the host (no pid file, no lock file) that
-// could disagree with it, the way the shipped daemon's pid file did before LEGION-35
-// (docs/solutions/daemon/instance-lock-is-a-kernel-flock-not-a-pid-file.md). A daemon on another
-// host, or under another state home, reads another file; the daemon's claim on its project in its
-// database is the store's hold (store.ProjectLock), which the boot takes once its store opens.
+// Entry records one daemon and the identity of the process that registered it.
+// The state directory is also protected by a lock held by that process.
 type Entry struct {
 	Team       string `json:"team"`
 	ConfigPath string `json:"configPath"`
@@ -39,8 +33,11 @@ type Entry struct {
 	Bind       string `json:"bind"`
 	// StateDir is the absolute, cleaned state directory: the worker stream socket, the panes'
 	// secret files, and their home all live under it, so two live legions never share one.
-	StateDir  string    `json:"stateDir"`
-	StartedAt time.Time `json:"startedAt"`
+	StateDir     string    `json:"stateDir"`
+	StartedAt    time.Time `json:"startedAt"`
+	ProcessStart string    `json:"processStart,omitempty"`
+	Control      string    `json:"control,omitempty"`
+	Revision     string    `json:"revision,omitempty"`
 }
 
 // Path is where the registry lives: `$XDG_STATE_HOME/legion/legions.json`, and
@@ -105,10 +102,7 @@ func Find(path, team string) (Entry, bool, error) {
 // A live legion of another team on the same state directory is refused with an error naming both
 // teams and the directory: the directory is where a legion's worker stream socket, its panes'
 // secret files, and their home live, so a second daemon on it would take over the first's socket
-// and prune the files its panes read. This is the host's lock on a team and a state directory, and
-// the registry's claim is the whole of it. A daemon of the team on another host or under another
-// state home sees no entry here; on the same database, the store's hold on the project
-// (store.ProjectLock) makes its boot wait for the live daemon and then stop.
+// and prune the files its panes read. A daemon on the same database also holds its project there.
 //
 // The read-modify-write is inlined rather than delegated: `withLock` is a flock per call and
 // flock is per open file description, so a Claim that took the lock and called another locking
@@ -122,7 +116,7 @@ func Claim(path string, entry Entry) (Entry, bool, error) {
 			return err
 		}
 		for _, e := range entries {
-			if e.PID == entry.PID || !Alive(e.PID) {
+			if e.PID == entry.PID || !Alive(e) {
 				continue
 			}
 			if e.Team == entry.Team {
@@ -162,27 +156,28 @@ func RemoveIf(path, team string, pid int) error {
 	})
 }
 
-// Alive answers whether the process an entry names is still the legion that wrote it. A pid
-// outlives the process that held it — Linux hands the number out again — and `legion stop` and
-// `legion restart` signal that pid, so a live process that is not a legion reads as dead. Where
-// there is no /proc to ask (a kernel without it, or a process another user owns), the signal is
-// the whole answer, as it is in the shipped daemon (legions-registry.ts:14-29).
-func Alive(pid int) bool {
+// Alive reports whether the process still matches the identity in the entry.
+func Alive(entry Entry) bool {
+	pid := entry.PID
 	if pid <= 0 {
 		return false
 	}
 	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
 		return false
 	}
+	if entry.ProcessStart != "" {
+		start, err := ProcessStart(pid)
+		return err == nil && start == entry.ProcessStart
+	}
+	// kept for one release: registry-legacy-process-identity
 	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
 	if err != nil {
 		return true
 	}
-	// argv[0]'s own name, not the whole command line: this checkout is /home/ubuntu/src/legion,
-	// so a `go build`, an editor or a jj invocation carries "legion" in its arguments, and a
-	// recycled pid belonging to one of them would take the SIGTERM `legion stop` sends.
+	// The legacy rule checks argv[0], not another argument or a directory name.
 	argv0, _, _ := bytes.Cut(cmdline, []byte{0})
-	return filepath.Base(string(argv0)) == "legion"
+	name := filepath.Base(string(argv0))
+	return name == "legion" || name == "legiond"
 }
 
 // write replaces the registry by rename, so a reader sees the whole file or the previous one,

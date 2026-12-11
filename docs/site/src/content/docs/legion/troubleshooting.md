@@ -253,7 +253,7 @@ The daemon logs each refusal once, so a launch with no new line carries the same
 
 ## The daemon stops
 
-On SIGTERM (`legion stop`, a rollout, a node drain) the daemon logs `legion daemon stopping`, with
+When `legion stop`, SIGTERM, a rollout or a node drain stops the daemon, it logs `legion daemon stopping`, with
 `deciding` naming each claim whose decision is in flight and its event. It cuts short every
 relaunch and suspension it started itself and, once it is ready, the boot steps still
 running. A request in flight from the operator or an agent gets up to 8 seconds to finish, so a
