@@ -5,6 +5,7 @@ go_library(
     srcs = ["registry.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/registry",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/fault"],
 )
 
 go_test(

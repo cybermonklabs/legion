@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
@@ -128,7 +129,7 @@ func Configure(cmd *exec.Cmd) (killed func() bool) {
 	cmd.Cancel = func() error {
 		group := -cmd.Process.Pid
 		err := syscall.Kill(group, syscall.SIGTERM)
-		if errors.Is(err, syscall.ESRCH) {
+		if f := fault.ProcKillError(err); f != nil && f.Class == fault.Gone {
 			// The group was already gone by the time the signal reached it — cmd's own process
 			// exited in the race window between ctx firing and this call, and no child of it is
 			// left either. Nothing more is sent. exec's watchCtx goroutine treats any other error
@@ -161,7 +162,7 @@ func Configure(cmd *exec.Cmd) (killed func() bool) {
 // so the poll can only send fewer signals than the kill alone did.
 func groupOutlivedGrace(group int) bool {
 	for deadline := time.Now().Add(StopGraceNow()); ; time.Sleep(stopPoll) {
-		if errors.Is(syscall.Kill(group, 0), syscall.ESRCH) {
+		if f := fault.ProcKillError(syscall.Kill(group, 0)); f != nil && f.Class == fault.Gone {
 			return false
 		}
 		if !time.Now().Before(deadline) {

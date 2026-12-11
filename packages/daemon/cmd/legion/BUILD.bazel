@@ -80,6 +80,7 @@ go_library(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/daemon",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/ghroute",

@@ -674,7 +674,7 @@ func (m *Machine) suspendOverADeadProcess(ctx context.Context, request RequestSu
 	cause, at := m.claim.LastDeathCause, m.claim.LastDeathAt
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(m.goneDeath), m.deps.Clock.Now()
 	if method, err := m.takeBackInterrupted(ctx, "the process the task's turn ran on is gone", m.goneDeath.OutOfMemory); err != nil {
-		if SortClaimWriteFailure(err) == WriteOwed {
+		if writeFailureOf(err) == WriteOwed {
 			m.oweWrite(method, err)
 		} else {
 			m.claim.LastDeathCause, m.claim.LastDeathAt = cause, at

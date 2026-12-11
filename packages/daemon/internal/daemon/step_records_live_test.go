@@ -40,6 +40,7 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -215,9 +216,9 @@ func (l *stepRecordsLive) outage() {
 func (l *stepRecordsLive) waitEndedSteps(since time.Time, event string, want []stepWant) {
 	l.t.Helper()
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
-	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within
-	// one more lease.
-	within := record.RetryBackoffMost + outboxLease
+	// fault.BackoffMost, before it runs again, and the sweep finds a lease that lapsed within one
+	// more lease.
+	within := fault.BackoffMost + outboxLease
 	deadline := since.Add(within)
 	var last error
 	var lines []stepLine

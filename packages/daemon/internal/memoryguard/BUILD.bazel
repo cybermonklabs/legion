@@ -17,6 +17,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/memoryguard",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/termsafe",
         "@org_golang_x_sys//unix",

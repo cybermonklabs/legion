@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -197,9 +198,9 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 	r.merge()
 	want := stepRecordsSeven
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
-	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within
-	// one more lease.
-	within := record.RetryBackoffMost + outboxLease
+	// fault.BackoffMost, before it runs again, and the sweep finds a lease that lapsed within one
+	// more lease.
+	within := fault.BackoffMost + outboxLease
 	started := time.Now()
 	if !testwait.Holds(within, time.Second, func() bool { got, err := r.readSteps(); return err == nil && stepsHold(got, want) == nil }) {
 		got, err := r.readSteps()

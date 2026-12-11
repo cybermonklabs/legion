@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/volumestat",

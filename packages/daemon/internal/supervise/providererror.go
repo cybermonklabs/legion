@@ -3,12 +3,9 @@ package supervise
 import (
 	"context"
 	"fmt"
-	"net/http"
-	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -31,9 +28,9 @@ const (
 	providerErrorRunTold = 6
 )
 
-// The classes of a failed prompt (StreamPromptResult.Code, shimwire.PromptError.Code) and of a
-// refused turn's report (RequestTurnOutcome.Code) that decide something here. Oh My Pi declares
-// them on `RpcPromptError.code` (packages/coding-agent/src/modes/rpc/rpc-types.ts of
+// This code can arrive in a failed prompt (StreamPromptResult.Code, shimwire.PromptError.Code)
+// or in a refused turn's report (RequestTurnOutcome.Code). Oh My Pi declares it on
+// RpcPromptError.code (packages/coding-agent/src/modes/rpc/rpc-types.ts of
 // cybermonklabs/oh-my-pi at the pinned tag); pi-legion classifies a refused turn with the host's
 // own `isCyberPolicyRefusal`, the classifier that sets that code (packages/pi-legion/src/turn-outcome.ts).
 const (
@@ -53,24 +50,7 @@ const (
 	// decision. Migration 20261205174728_release_cyber_policy_holds released every claim so held:
 	// each is a claim failed under CauseProviderError, as the column already said, retried as any
 	// other.
-	codeCyberPolicy = claim.TurnCodeCyberPolicy
-	// codeCostCap is the session reaching Oh My Pi's `session.maxCost`: Oh My Pi sent no request,
-	// and every later one ends the same way until the cap is raised, which applies to the next
-	// request (cost-gate.ts there). It can clear, and a send that is refused costs nothing, so it
-	// goes on the ladder; it is named as the cause (classifyProviderError), so the controller's
-	// notice says what a person has to raise.
-	codeCostCap = "cost_cap"
-	// codeNoRoute is Oh My Pi's route stop for a turn that no model the session may use can serve,
-	// with none of them cooling: each is above the session's effort cap, or the turn holds it back
-	// (spent usage, a usage reserve that the `fail-closed` policy keeps). The run ends before its
-	// first request, with retryable false and no status. Only the result of the daemon's own prompt
-	// carries the code: the pinned Oh My Pi gives an extension no route stop, so pi-legion reports
-	// such a run as refused with no code (packages/pi-legion/src/turn-outcome.ts), and a turn that
-	// ran no prompt of the daemon's is named as a provider error. A usage limit or reserve clears
-	// with time, so it goes on the ladder and fails no claim; it is named as the cause
-	// (classifyProviderError), so the notice at providerErrorRunTold says that no model may serve
-	// the session.
-	codeNoRoute = "no_route"
+	codeCyberPolicy = fault.CyberPolicy
 )
 
 // promptRetryDelay is the wait before the attempt-th send of a task a provider error took back,
@@ -224,73 +204,19 @@ type providerErrorClass struct {
 	fails FailureCause
 }
 
-// classifyProviderError decides one provider error, once, from its HTTP status and Oh My Pi's
-// class alone: the words that name it and whether it fails the claim. A new class of error is
-// added here and nowhere else.
+// classifyProviderError maps the turn policy's class to a claim failure and
+// keeps its cause text for the claim, prompt and notice. Every transient turn
+// counts toward the run whose sixth turn tells the controller.
 //
-// The words are a cyber-policy refusal, the session's cost cap or a turn that no model may serve
-// by name, with the status when the refusal carried one, else the HTTP status the provider
-// answered, else nothing more than that a provider failed. A refusal's own explanation is itself
-// refused when it is sent back
-// (dispatch://INFRA-956/artifact/cause-evidence-md), so the provider's text reaches neither the
-// prompt they are written into nor the controller's notice. A content filter's refusal carries no
-// status, so it is the last of these.
-//
-// The error fails the claim for a client error, 400 to 499, that is neither a credential (401 or
-// 403) nor an outage (httpoutage.Is) nor OpenAI's cyber-policy refusal (codeCyberPolicy), under
-// the cause derived from runtime.OutcomeProviderError (failureCause: CauseProviderError). A
-// malformed request is the case it exists for. Every other error sends the task again:
-//
-//   - a cyber-policy refusal (codeCyberPolicy), whatever its status: the plugin has already moved
-//     the session to the next model of its chain, as for every refusal it falls back from, so the
-//     next prompt goes to another model, and the refused model's cooldown ends by its time alone;
-//   - an outage (httpoutage.Is), is the provider saying "not now", which the ladder waits out;
-//   - 401 and 403 are a credential, which is the fleet's and not this claim's work
-//     (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3). Failing every claim
-//     whose turn hits one is worse than sending the task again: the notice at
-//     providerErrorRunTold (tellOfProviderErrors) tells a person at six such turns in a row;
-//   - no status at all is a turn that ends with nothing but a message, four kinds among them.
-//     A content-filter refusal clears because the plugin has already moved the session down its
-//     model chain, so the next prompt goes to another model. A turn whose provider key could not
-//     be read (a `!command` apiKey that printed nothing, such as `!cat` of a token file not yet
-//     mounted, or, from Oh My Pi 18.18.6-sami.20261119-162325 on, stored credentials that cannot
-//     serve for a while) ends with the error of its last auto-retry, `retryable` and with no
-//     status; the plugin reads it as a provider error and moves nothing, and the key, like a
-//     401 or a 403, is the fleet's to restore, so the task goes again on the same model. A
-//     session past its cost cap (codeCostCap) clears when a person raises the cap. A turn that
-//     no model the session may use can serve (codeNoRoute) sent no request, and clears when the
-//     usage that held its models back resets or a person raises the effort cap. A Claude Code
-//     worker's bridge names a status only for a result Claude Code marked api_error
-//     (internal/claudebridge's result), so its statusless turns go again here too.
-//
-// A cyber-policy refusal is decided by its class before its status: a gateway relays one as a 503
-// or a 400, and a 400 alone would fail the claim. It is named by its class too, so a run of them
-// tells the controller which refusal it is made of.
+// A cyber-policy refusal (codeCyberPolicy) is transient whatever its status, a
+// 400 among them: the plugin has already moved the session to the next model of
+// its chain, and the refused model's cooldown ends by its time alone. It is
+// named by its class, so a run of them tells the controller which refusal it is
+// made of.
 func classifyProviderError(status int, code string) providerErrorClass {
-	withStatus := func(what string) string {
-		if status == 0 {
-			return what
-		}
-		return what + " (HTTP " + strconv.Itoa(status) + ")"
-	}
-	if code == codeCyberPolicy {
-		return providerErrorClass{cause: withStatus("OpenAI's cyber_policy refusal of this session's content")}
-	}
-	class := providerErrorClass{cause: withStatus("a provider error")}
-	switch code {
-	case codeCostCap:
-		class.cause = "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"
-	case codeNoRoute:
-		class.cause = "no model this session may use can serve its turn (no_route)"
-	}
-	if httpoutage.Is(status) {
-		return class
-	}
-	switch status {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return class
-	}
-	if status >= 400 && status <= 499 {
+	f := fault.ProviderTurn(status, code, nil)
+	class := providerErrorClass{cause: f.Err.Error()}
+	if f.Class == fault.Permanent {
 		class.fails = failureCause(runtime.OutcomeProviderError)
 	}
 	return class

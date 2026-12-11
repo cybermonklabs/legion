@@ -12,8 +12,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // The three guards the cache trimmer asks before it deletes anything: what the pod's processes
@@ -77,10 +78,14 @@ type usedPaths struct {
 // rather than dropped: a refused process is one whose open files are unknown, and the caller
 // decides what that is worth. The sweep deletes nothing when the first read of a sweep was
 // refused and ends at the next entry boundary when a later one was. A process that exited while
-// this pass read it is no refusal — its paths are gone with it — so ENOENT and ESRCH are passed
-// over. At most one refusal is recorded per process: a process whose /proc directory the kernel
-// refuses refuses every entry of it, and six lines would say one thing.
+// this pass read it is no refusal. Linux reports ENOENT or ESRCH. gVisor can report EACCES for a
+// dead or dying process, so the policy checks stat before counting that as a refusal. A process
+// whose /proc directory the kernel refuses can refuse every entry. Record at most one refusal.
 func readUsedPaths(procRoot string, under []string, own ...int) usedPaths {
+	return readUsedPathsWithClock(procRoot, under, fault.ProcReadClock{}, own...)
+}
+
+func readUsedPathsWithClock(procRoot string, under []string, clock fault.ProcReadClock, own ...int) usedPaths {
 	used := usedPaths{}
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
@@ -97,7 +102,7 @@ func readUsedPaths(procRoot string, under []string, own ...int) usedPaths {
 		if err != nil || slices.Contains(own, pid) {
 			continue
 		}
-		process := procProcess{dir: filepath.Join(procRoot, entry.Name()), pid: pid, under: under, lines: lines}
+		process := procProcess{dir: filepath.Join(procRoot, entry.Name()), under: under, lines: lines, clock: clock}
 		process.read()
 		used.paths = append(used.paths, process.paths...)
 		used.held = append(used.held, process.held...)
@@ -166,21 +171,31 @@ func (u usedPaths) Holds(path string) bool {
 // of it the kernel refused. lines is the pass's one reader its maps are read through.
 type procProcess struct {
 	dir     string
-	pid     int
+	clock   fault.ProcReadClock
 	under   []string
 	lines   *bufio.Reader
 	paths   []string
 	held    []string
 	refusal string
+	exited  bool
 }
 
 // read fills the process's paths from its six /proc entries.
 func (p *procProcess) read() {
 	for _, name := range []string{"cwd", "exe", "root"} {
 		p.link(name, filepath.Join(p.dir, name))
+		if p.exited {
+			return
+		}
 	}
 	p.descriptors()
+	if p.exited {
+		return
+	}
 	p.mapped()
+	if p.exited {
+		return
+	}
 	p.threads()
 }
 
@@ -188,7 +203,7 @@ func (p *procProcess) read() {
 func (p *procProcess) link(what, path string) string {
 	target, err := os.Readlink(path)
 	if err != nil {
-		p.refuse(what, err)
+		p.recordReadError(what, err)
 		return ""
 	}
 	return p.add(target)
@@ -197,15 +212,16 @@ func (p *procProcess) link(what, path string) string {
 // descriptors adds every file the process has open, and keeps a descriptor on a root itself as
 // a hold of that root (Holds), once per root however many descriptors the process holds on it,
 // so held grows by at most one entry per root for each process. A descriptor closed between the
-// listing and the reading of its link is gone rather than refused (refuse).
+// listing and the reading of its link is gone rather than refused (fault.ProcReadError).
 func (p *procProcess) descriptors() {
 	dir := filepath.Join(p.dir, "fd")
-	if err := eachName(dir, func(name string) {
+	if err := eachName(dir, func(name string) bool {
 		if kept := p.link("fd/"+name, filepath.Join(dir, name)); slices.Contains(p.under, kept) && !slices.Contains(p.held, kept) {
 			p.held = append(p.held, kept)
 		}
+		return !p.exited
 	}); err != nil {
-		p.refuse("fd", err)
+		p.recordReadError("fd", err)
 	}
 }
 
@@ -227,7 +243,7 @@ func (p *procProcess) descriptors() {
 func (p *procProcess) mapped() {
 	file, err := os.Open(filepath.Join(p.dir, "maps"))
 	if err != nil {
-		p.refuse("maps", err)
+		p.recordReadError("maps", err)
 		return
 	}
 	defer func() { _ = file.Close() }()
@@ -244,7 +260,7 @@ func (p *procProcess) mapped() {
 		case errors.Is(err, io.EOF):
 			return
 		case err != nil:
-			p.refuse("maps", err)
+			p.recordReadError("maps", err)
 			return
 		}
 	}
@@ -282,15 +298,16 @@ func (p *procProcess) mappedLine(line []byte, cut bool) {
 // thread may chdir on its own, and a program's worker threads routinely do.
 func (p *procProcess) threads() {
 	dir := filepath.Join(p.dir, "task")
-	if err := eachName(dir, func(name string) {
+	if err := eachName(dir, func(name string) bool {
 		p.link("task/"+name+"/cwd", filepath.Join(dir, name, "cwd"))
+		return !p.exited
 	}); err != nil {
-		p.refuse("task", err)
+		p.recordReadError("task", err)
 	}
 }
 
-// eachName calls each for every name in dir, read procNamesBatch names at a time.
-func eachName(dir string, each func(name string)) error {
+// eachName calls each for names in dir until it returns false, reading procNamesBatch names at a time.
+func eachName(dir string, each func(name string) bool) error {
 	file, err := os.Open(dir)
 	if err != nil {
 		return err
@@ -299,7 +316,9 @@ func eachName(dir string, each func(name string)) error {
 	for {
 		names, err := file.Readdirnames(procNamesBatch)
 		for _, name := range names {
-			each(name)
+			if !each(name) {
+				return nil
+			}
 		}
 		switch {
 		case errors.Is(err, io.EOF):
@@ -341,14 +360,17 @@ func (p *procProcess) keepsBytes(path []byte) bool {
 	return false
 }
 
-// refuse records the first read of this process the kernel refused. A process that exited under
-// the pass is no refusal: the kernel answers ENOENT for its whole directory and ESRCH for a read
-// of a file in it, and its paths went with it.
-func (p *procProcess) refuse(what string, err error) {
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) || p.refusal != "" {
+// recordReadError keeps the first refusal the policy finds. Linux can say ENOENT or ESRCH for
+// an exited process. gVisor can say EACCES, which needs a stat read to tell exit from refusal.
+func (p *procProcess) recordReadError(what string, err error) {
+	if p.refusal != "" || p.exited {
 		return
 	}
-	p.refusal = fmt.Sprintf("process %d: %s: %v", p.pid, what, err)
+	if f := fault.ProcReadError(p.dir, err, p.clock); f.Class == fault.Permanent {
+		p.refusal = what + ": " + f.Err.Error()
+	} else if f.Class == fault.Gone && f.Code == "exited" {
+		p.exited = true
+	}
 }
 
 // newestModTime is the newest modification time anywhere in name, which dir holds: name's own

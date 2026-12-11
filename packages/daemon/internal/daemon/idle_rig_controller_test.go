@@ -64,7 +64,7 @@ const (
 	idleRigControllerHeartbeat = 2 * time.Second
 	// idleRigControllerNoticeWait bounds a controller notice reaching the controller once its
 	// session holds the role: the outbox's sweep finds a row the rig's own engine wrote within
-	// outboxLease (30 s), and a row that has waited retries at most RetryBackoffMost (64 s) later,
+	// outboxLease (30 s), and a row that has waited retries at most 64 s later (fault.Backoff),
 	// so three minutes is twice the longest wait the daemon's own clock gives it.
 	idleRigControllerNoticeWait = 3 * time.Minute
 	// idleRigControllerSettle is how long the count is read again after the first copy arrived:

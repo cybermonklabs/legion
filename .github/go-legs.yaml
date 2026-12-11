@@ -282,7 +282,7 @@ packages/envoy:
       - internal/weborigin
       - loadtest/listenerclient
       - internal/envconf
-      - internal/tlsalert
+      - tlsalert
       - listenfd
       - internal/explaintest
       - internal/ghrename
@@ -326,7 +326,7 @@ packages/envoy:
       - internal/testpg/roundtrips
       - internal/tests3
       - internal/testsocks5
-      - internal/tlsalert/tlsalerttest
+      - tlsalert/tlsalerttest
       - sessiontiming
       - subjectforms
       - testnatsimages

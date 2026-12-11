@@ -2,14 +2,12 @@ package tmux
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -182,11 +180,8 @@ func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnat
 	return verdict{reason: reasonVerified}, nil
 }
 
-// processGone is a /proc read that failed because the process is gone: ENOENT once its directory
-// is reaped, ESRCH while the entry lingers. Anything else is a fault of this host, never evidence
-// about the process (runtime-tmux.ts:213-219).
 func processGone(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+	return fault.ProcError(fault.ProcAlive, err).Class == fault.Gone
 }
 
 // startTicks is pid's start ticks, or alive=false when the process is gone. A malformed stat line

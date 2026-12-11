@@ -1,7 +1,6 @@
 package subreaper
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -10,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"golang.org/x/sys/unix"
 )
 
@@ -102,8 +102,8 @@ func (g *Guard) pass() ([]int, error) {
 		// Go's os package makes to probe for pidfd support (CLONE_VFORK|CLONE_PIDFD, no exit
 		// signal, waited with WCLONE), is never one this reaps.
 		got, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
-		if err != nil && !errors.Is(err, syscall.ECHILD) && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EINTR) {
-			return reaped, fmt.Errorf("reap process %d: %w", pid, err)
+		if f := fault.ProcWaitError(err); f != nil && f.Class != fault.Gone {
+			return reaped, fmt.Errorf("reap process %d: %w", pid, f.Err)
 		}
 		if got == pid {
 			reaped = append(reaped, pid)

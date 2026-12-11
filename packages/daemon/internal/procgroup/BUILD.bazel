@@ -5,7 +5,10 @@ go_library(
     srcs = ["procgroup.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/procgroup",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/programbound"],
+    deps = [
+        "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/programbound",
+    ],
 )
 
 go_test(
