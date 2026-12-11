@@ -268,3 +268,45 @@ func TestNewIssueSettingsKeyedWritesSurviveLostAnswers(t *testing.T) {
 		})
 	}
 }
+
+func TestNewIssueSettingsWritesLogTheActor(t *testing.T) {
+	// Not parallel: captureLog replaces the process-wide logger.
+	handler := newTestHandler(t)
+	logged := captureLog(t)
+	for _, tc := range []struct {
+		version, method, actorKind, actorID string
+		bearer                              bool
+	}{
+		{"v1", http.MethodPut, "user", "alice", false},
+		{"v1", http.MethodDelete, "user", "alice", false},
+		{"v2", http.MethodPut, "session", "session-2", true},
+		{"v2", http.MethodDelete, "session", "session-2", true},
+	} {
+		t.Run(tc.version+"/"+tc.method, func(t *testing.T) {
+			body := map[string]any{"actor": map[string]string{"kind": "session", "id": "session-2"}}
+			if tc.method == http.MethodPut {
+				body["label"], body["session"] = "private-label", ""
+			}
+			before := len(logged.String())
+			path := "/api/" + tc.version + "/settings/new-issue"
+			var response *httptest.ResponseRecorder
+			if tc.bearer {
+				response = agentRequest(t, handler, tc.method, path, body, "agent-token")
+			} else {
+				response = dispatchRequest(t, handler, tc.method, path, body, "alice")
+			}
+			if response.Code != http.StatusOK && response.Code != http.StatusNoContent {
+				t.Fatalf("write: %d %s", response.Code, response.Body.String())
+			}
+			log := logged.String()[before:]
+			for _, want := range []string{"dispatch: request", "method=" + tc.method, "route=" + path, "caller_kind=" + tc.actorKind, "caller=" + tc.actorID} {
+				if !strings.Contains(log, want) {
+					t.Fatalf("audit log %q does not contain %q", log, want)
+				}
+			}
+			if strings.Contains(log, "private-label") {
+				t.Fatalf("audit log exposes the setting value: %q", log)
+			}
+		})
+	}
+}

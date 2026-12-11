@@ -2579,6 +2579,7 @@ GROUPS = [
         "TestNewIssueSettingsRefuseProjectScopedCredentials",
         "TestNewIssueSettingsRefuseUnavailableDatabase",
         "TestNewIssueSettingsWritesAreSharedAndValidateInput",
+        "TestNewIssueSettingsWritesLogTheActor",
         "TestNextExpiryIsMidnightWhenNothingLeavesSooner",
         "TestNextExpiryIsTheOldestMergeLeaving",
         "TestNoBrokerTokenGetsApprove",
