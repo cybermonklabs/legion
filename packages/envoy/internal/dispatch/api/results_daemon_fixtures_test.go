@@ -234,9 +234,8 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 
 // TestTheResultsReadOfEachLiveState holds the fixtures of each state of a live check as
 // TestTheResultsReadOfEachCodeState holds those of a check of code.
-//
-//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestTheResultsReadOfEachLiveState(t *testing.T) {
+	t.Parallel()
 	liveCheck := func(program string) string {
 		named := ""
 		if program != "" {
@@ -247,9 +246,7 @@ func TestTheResultsReadOfEachLiveState(t *testing.T) {
 	// live is a live check's issue, merged as #101 into main as afterMergeM, with a result at C1.
 	live := func(t *testing.T, rig *afterMergeRig, program string) string {
 		t.Helper()
-		restore := useTheNextReleasesManifest(t)
 		issue := rig.issue(t, "A running program", liveCheck(program))
-		restore()
 		writeKnownMergeOnBase(t, rig.database, "acme/widgets", 101, headCommit, issue, "main", afterMergeM)
 		rig.github.carry("main", afterMergeC0, afterMergeM, afterMergeC1, afterMergeC2)
 		rig.github.hold(afterMergeM, afterMergeC1, afterMergeC2)

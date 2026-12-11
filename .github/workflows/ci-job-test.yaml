@@ -157,6 +157,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/repo-paths.test.sh .github/scripts/repo-paths.test.sh
       - name: Test the worker-image dispatch (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-worker-image.test.sh .github/scripts/dispatch-worker-image.test.sh
+      - name: Test the worker image tag read (a stand-in docker)
+        run: .github/scripts/harness-pool.sh start .github/scripts/worker-image-keep-tag.test.sh .github/scripts/worker-image-keep-tag.test.sh
       - name: Test ci-ok's report and the check-run post (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-report.test.sh .github/scripts/ci-ok-report.test.sh
       - name: Test the reconciliation of this head's other ci-ok check runs (a stand-in gh)
