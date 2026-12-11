@@ -148,6 +148,9 @@ func (r *conflictNoTakeoverLive) seed() {
 // which hands the testing phase to the tester with an assignment of its own and starts it. The
 // tester registers, takes that task and works it: a claim working a delivery it confirmed, which is
 // the turn the conflict of the steps after it must leave alone.
+// The move into testing writes the conflict state at its entry: one line stamped with the move
+// line's time, naming the tester's entry the move raised and the pull request as the record holds
+// it after the move, with no conflict yet.
 func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	t := r.t
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
@@ -160,6 +163,11 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	r.note("drove POST /legion/v1/handoff/complete for the implementer at %s, naming its implement record, then its agent_end: 200", conflictTestedHead)
 	got := r.waitFor("the issue in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
 	r.note("read back: %s is in %s, status %s", r.key, got.Phase, got.Status)
+	entered := r.wantMoveEntry(phase.Implementing, phase.Testing, claim.RoleTester)
+	if entered.pr.ConflictingHead != "" || entered.pr.ConflictRead != nil || entered.pr.MergeForward != nil {
+		t.Fatalf("the record of #%d holds conflicting head %q, first read %+v and merge forward %+v at the move into testing, want no conflict before the push onto the base",
+			r.number, entered.pr.ConflictingHead, entered.pr.ConflictRead, entered.pr.MergeForward)
+	}
 
 	r.test = r.claimant(claim.RoleTester, "ses_tester")
 	prompt := r.test.takeTask("Phase: testing")
@@ -228,6 +236,11 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 // record holds the conflict at the head and no merge forward. The tester's connection is sent
 // nothing at all — no abort, no prompt — its claim stays working on the delivery it confirmed in
 // step 1, nothing is suspended, and the issue stays in testing.
+// The confirming read is the run's one evaluation of the conflict rule, and the daemon writes one
+// line for it: at the merge-state read in testing, naming the read's head, base and time as the
+// read's own line names them, the base's rules as GitHub's stand-in serves them, no check run, no
+// status and nothing green, the head held conflicting with no first read and no merge forward, the
+// record's read time and head checks, today's line, no reviewer, and no reason to merge.
 func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	t := r.t
 	bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
@@ -267,6 +280,19 @@ func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 		t.Fatalf("%s is in %s after the confirmed conflict, want testing: a conflict moves no issue", r.key, got.Phase)
 	}
 	r.heldOn("the second read")
+	evaluations, _ := r.oneRuleLinePerEvaluation(0)
+	if len(evaluations) != 1 {
+		t.Fatalf("the daemon wrote %d conflict rule lines for %s by the confirming read, want one: the confirming read's", len(evaluations), r.key)
+	}
+	at, _ := r.settledRecord()
+	if len(at.pr.CheckRuns) != 0 || len(at.pr.Statuses) != 0 || at.pr.CheckedHead != "" {
+		t.Fatalf("the record of #%d holds the check runs %+v and the statuses %+v of %q, want none: the seed recorded no CI run", r.number,
+			at.pr.CheckRuns, at.pr.Statuses, at.pr.CheckedHead)
+	}
+	r.wantReadRule("the conflict rule at the confirming read in testing", evaluations[0], at, readRuleWant{strict: true, why: "none"})
+	if readAt := evaluations[0].read.instant(t, "readAt"); !at.pr.StateReadAt.Equal(readAt.Truncate(time.Microsecond)) {
+		t.Fatalf("the record of #%d holds the read time %s, want the confirming read's %s", r.number, at.pr.StateReadAt, readAt)
+	}
 }
 
 // Step 4. The tester completes at the head it tested, in the turn its step 1 assignment began,
@@ -279,6 +305,11 @@ func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 // The conflict stays on the record at the head, with no merge forward, for a later step that needs
 // a head that merges; the ask a review may need and the merger's ask in merging are not driven
 // here.
+// The move into reviewing writes the conflict state at its entry, the conflict now on the record,
+// with the reviewer's entry the move raised, and evaluates the rule at no phase entry. A read of
+// the merge state after the move, for the review round, finds the head still conflicting and
+// evaluates the rule again in reviewing, with the reviewer's row, which holds no handoff yet, and
+// no reason to merge; the daemon writes one line for each such read.
 func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	t := r.t
 	r.published(r.key)
@@ -290,6 +321,9 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	r.note("drove POST /legion/v1/handoff/complete for the tester at %s from its step 1 turn, naming its test record, then its agent_end: 200", conflictTestedHead)
 	moved := r.waitFor("the issue in reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
 	r.note("read back: %s is in %s, status %s", r.key, moved.Phase, moved.Status)
+	if entered := r.wantMoveEntry(phase.Testing, phase.Reviewing, claim.RoleReviewer); entered.pr.ConflictingHead != conflictTestedHead {
+		t.Fatalf("the record of #%d holds conflicting head %q at the move into reviewing, want %s", r.number, entered.pr.ConflictingHead, conflictTestedHead)
+	}
 	launch := r.awaitLaunch(r.token(claim.RoleReviewer))
 	r.note("read back: the move started the reviewer, launch %d", launch.Generation)
 
@@ -318,6 +352,17 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 		t.Fatalf("the role topics of %s refused %v publishes on the move into reviewing, want %v as before it: nothing was sent to the reviewer", r.key, refused, r.refused)
 	}
 	r.note("read back over %s: the implementer's, the tester's and the reviewer's role topics took nothing on the move into reviewing, none refused a publish, and the architect took no checks-red notice", liveSettle)
+	evaluations, _ := r.oneRuleLinePerEvaluation(0)
+	reviewing, _ := r.settledRecord()
+	reviewer := record.PhaseRowOf(reviewing.phases, claim.RoleReviewer)
+	move, _ := r.moved(phase.Testing, phase.Reviewing)
+	for _, eval := range evaluations[1:] {
+		if eval.read.at < move.at {
+			t.Fatalf("the read %s evaluated the conflict rule between the confirming read and the move into reviewing, want none", eval.read.shown())
+		}
+		r.wantReadRule("the conflict rule at a read in reviewing", eval, reviewing, readRuleWant{strict: true, reviewer: &reviewer, why: "none"})
+	}
+	r.wantOneEntryPerMove()
 }
 
 // nothingAsked holds that the daemon asked no merge forward of issue over the whole run: it logged

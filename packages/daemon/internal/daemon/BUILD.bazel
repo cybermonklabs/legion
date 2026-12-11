@@ -349,6 +349,7 @@ go_test(
         "cutover_merger_repair_test.go",
         "cyber_policy_retry_test.go",
         "daemon_test.go",
+        "decision_lines_live_test.go",
         "decision_senders_kept_loops_test.go",
         "decision_senders_kept_rows_test.go",
         "decision_senders_test.go",

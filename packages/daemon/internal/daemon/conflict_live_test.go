@@ -66,6 +66,10 @@ type conflictLive struct {
 	// logged is the daemon's own log, kept in memory as it is written, which the steps read the
 	// daemon's decisions of a conflicting head from.
 	logged *recordingLog
+	// decisions is the same log as production's JSON handler writes it, beneath logged, which the
+	// steps read the conflict rule's lines and the conflict state at each move from
+	// (decision_lines_live_test.go).
+	decisions *decisionLog
 	// heard is how many messages each role topic of the issue had taken at the baseline a step set.
 	heard map[claim.Role]int
 	// refused is how many publishes the listener had refused on each role topic of the issue at
@@ -80,6 +84,8 @@ type conflictLive struct {
 // (noticeListener's refuseUnheldRoles), and records each such refusal (refusalsOn): a held message
 // waits until a session holds its role (the daemon's deliverHeld), and the holder the stand-in
 // names is the session liveIssueProof.register registered.
+// The recording log hands each record to decisionLog, which writes it as production's handler
+// does before it reaches the evidence file.
 func (r *conflictLive) bootLogged() {
 	r.t.Helper()
 	r.rt.InPod = true
@@ -87,7 +93,8 @@ func (r *conflictLive) bootLogged() {
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
-	r.logged = newRecordingLog(r.log())
+	r.decisions = newDecisionLog(r.log().Handler())
+	r.logged = newRecordingLog(slog.New(r.decisions))
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.logged))
 }
 

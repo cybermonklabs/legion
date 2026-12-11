@@ -5,6 +5,9 @@
 // and GitHub envelopes, using conflictLive's PostgreSQL, broker and external-service stand-ins.
 // Restoring a review request in mergeForwardLanded fails both proofs. No workflow transition is
 // called directly.
+// Each proof also reads the daemon's lines of its conflict decisions (decision_lines_live_test.go):
+// one conflict rule line for each evaluation, the confirming read's in reviewing and the one after
+// the reviewer's technical handoff among them, and the conflict state at each move.
 package daemon
 
 import (
@@ -63,6 +66,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		}
 		r.arch.endTurn()
 		r.waitFor("the issue in retro", func(got api.Issue) bool { return got.Phase == phase.Retro })
+		r.wantMoveEntry(phase.Accepting, phase.Retro, claim.RoleImplementer)
 		r.imp.takeTask("Phase: retro")
 		r.note("read back: the architect signed off and the implementer took its retro task")
 	}
@@ -76,6 +80,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		}
 		r.imp.endTurn()
 		r.waitFor("the issue in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
+		r.wantMoveEntry(phase.Implementing, phase.Testing, claim.RoleTester)
 		tester := r.claimant(claim.RoleTester, "ses_tester")
 		tester.takeTask("Phase: testing")
 		if status, failure := tester.complete("tested", afterReviewHead, "pass", tester.handoff("test")); status != http.StatusOK {
@@ -83,6 +88,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		}
 		tester.endTurn()
 		r.waitFor("the issue in reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
+		r.wantMoveEntry(phase.Testing, phase.Reviewing, claim.RoleReviewer)
 		reviewer = r.claimant(claim.RoleReviewer, "ses_reviewer")
 		reviewer.takeTask("Phase: reviewing")
 		r.published(r.key)
@@ -103,10 +109,19 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		if pr := r.pullRequestOf(r.key); pr.MergeForward != nil {
 			t.Fatalf("the active review has a merge request before its technical handoff: %+v", pr.MergeForward)
 		}
+		confirmed, _ := r.oneRuleLinePerEvaluation(0)
+		if len(confirmed) == 0 {
+			t.Fatalf("the daemon wrote no conflict rule line for %s by the confirming read, want the confirming read's", r.key)
+		}
+		beforeHandoff, _ := r.settledRecord()
+		reviewing := record.PhaseRowOf(beforeHandoff.phases, claim.RoleReviewer)
+		r.wantReadRule("the conflict rule at the confirming read in reviewing", confirmed[0], beforeHandoff,
+			readRuleWant{reviewer: &reviewing, why: "none"})
 		status, failure := reviewer.complete("technical review finished; required CI cannot run", afterReviewHead, "", reviewer.handoff("review"))
 		if status != http.StatusOK {
 			t.Fatalf("reviewer's technical completion = %d %+v, want 200", status, failure)
 		}
+		handedOff := r.mark()
 		bound = testwait.Bounded(t, time.Minute, time.Second)
 		asked := r.awaitLogged(conflictAskedLine, r.key, bound)
 		if asked.Attrs["phase"] != string(phase.Reviewing) || asked.Attrs["why"] != string(record.ConflictCheckNotGreen) {
@@ -114,11 +129,48 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		}
 		r.awaitHeard(claim.RoleImplementer, 1, bound)
 		r.awaitHeard(claim.RoleReviewer, 1, bound)
+		afterHandoff, _ := r.settledRecord()
+		reviewed := record.PhaseRowOf(afterHandoff.phases, claim.RoleReviewer)
+		if reviewed.HandoffCommit != afterReviewHead || reviewed.HandoffRecord == "" {
+			t.Fatalf("the reviewer's phases row holds the handoff %q at %q, want its technical handoff at %s", reviewed.HandoffRecord, reviewed.HandoffCommit, afterReviewHead)
+		}
+		evaluations, _ := r.oneRuleLinePerEvaluation(0)
+		var handoffRule *readRule
+		for i := range evaluations {
+			if evaluations[i].read.at >= handedOff {
+				handoffRule = &evaluations[i]
+				break
+			}
+		}
+		if handoffRule == nil {
+			t.Fatalf("the daemon wrote no conflict rule line for a read of %s after the reviewer's technical handoff", r.key)
+		}
+		// The technical handoff at the conflicting head left the reviewer's decision waiting for a
+		// decisive read of the merge state: its deferred notice, naming that handoff at that head on
+		// the pull request. The read that evaluates the rule consumes the wait after the evaluation, in
+		// its own transaction (finishDeferredReview), so the row read after it holds none.
+		if reviewed.Decision != nil && reviewed.Decision.DeferredStuck != nil {
+			t.Fatalf("the reviewer's phases row still holds the deferred notice %+v after the read that evaluated the rule", reviewed.Decision.DeferredStuck)
+		}
+		decision := record.ReviewDecision{}
+		if reviewing.Decision != nil {
+			decision = *reviewing.Decision
+		}
+		decision.DeferredStuck = &record.DeferredReviewStuck{Repo: afterHandoff.pr.Repo, Number: afterHandoff.pr.Number, Head: afterReviewHead,
+			HandoffRecord: reviewed.HandoffRecord, HandoffVersion: reviewed.HandoffVersion}
+		evaluated := reviewed
+		evaluated.Decision = &decision
+		r.wantReadRule("the conflict rule after the reviewer's technical handoff", *handoffRule, afterHandoff,
+			readRuleWant{reviewer: &evaluated, mergeForward: beforeHandoff.pr.MergeForward, why: fmt.Sprint(asked.Attrs["why"])})
 		r.note("read back: the second read ran %s after the first; after the technical handoff the implementer took the ask and the reviewer took its hold", second.at.Sub(first.at).Round(time.Second))
 		reviewer.endTurn()
 		r.publishReviewAs(r.number, "approved", afterReviewHead, legionFooter(reviewer.session, afterReviewHead), 1, 1)
 		r.waitFor("the approval moving the issue to accepting", func(got api.Issue) bool { return got.Phase == phase.Accepting })
 		r.note("read back: the review App's approval of %s moved %s to accepting before the implementer's merge landed", afterReviewHead, r.key)
+		accepted := r.wantMoveEntry(phase.Reviewing, phase.Accepting, "")
+		if m := accepted.pr.MergeForward; m == nil || m.Asked() != claim.RoleImplementer || m.Landed != "" {
+			t.Fatalf("the record of #%d holds merge forward %+v at the move into accepting, want the implementer's ask, not landed yet", r.number, accepted.pr.MergeForward)
+		}
 		if landing == phase.Retro {
 			signOff()
 		}
@@ -179,6 +231,10 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		}
 		r.imp.endTurn()
 		r.waitFor("the issue in merging", func(got api.Issue) bool { return got.Phase == phase.Merging })
+		merging := r.wantMoveEntry(phase.Retro, phase.Merging, claim.RoleMerger)
+		if m := merging.pr.MergeForward; m == nil || m.Asked() != claim.RoleImplementer || m.Landed != afterMergeHead {
+			t.Fatalf("the record of #%d holds merge forward %+v at the move into merging, want the implementer's, landed at %s", r.number, merging.pr.MergeForward, afterMergeHead)
+		}
 		r.merger = r.claimant(claim.RoleMerger, "ses_merger")
 		task := r.merger.takeTask("Phase: merging")
 		if _, _, namesHead := strings.Cut(task.Message, " Head "+afterMergeHead+" is a merge of "); !namesHead {
@@ -190,5 +246,9 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		if heard := r.heardOn(r.key); heard[claim.RoleReviewer] != r.heard[claim.RoleReviewer] {
 			t.Fatalf("the reviewer took %d messages after its approval, want none", heard[claim.RoleReviewer]-r.heard[claim.RoleReviewer])
 		}
+		// Every move after the ask entered a phase where the implementer still owed it, or followed
+		// the landing that moved the head off the conflicting one, so no entry evaluated the rule.
+		r.oneRuleLinePerEvaluation(0)
+		r.wantOneEntryPerMove()
 	})
 }
