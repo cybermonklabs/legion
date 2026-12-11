@@ -19,11 +19,20 @@
  * reads the same inventory and reads this writer's Markdown, the live editor's and Go's own with
  * Go's reader and the engine's; `packages/dispatch/e2e/inline-writer-boundaries.e2e.ts` drives the
  * live editor and a priority's save in a browser over it.
+ *
+ * A run whose words start or end with U+000B or U+0085, or that stands right beside either or
+ * beside a noncharacter outside the Basic Multilingual Plane such as U+1FFFE or U+10FFFF, is the
+ * other case: both readers decode a numeric reference to any of them as U+FFFD, so the writer
+ * writes the character itself, and the text survives where the mark cannot. The row `characters
+ * that decode as U+FFFD are written raw` holds this writer to writing no reference that either
+ * reader decodes as U+FFFD, and the browser row of the same name reads its Markdown, and the live
+ * editor's, with Go's reader too.
  */
 
 import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { decodeNumericCharacterReference } from "micromark-util-decode-numeric-character-reference";
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
@@ -108,7 +117,7 @@ function references(text: string): string {
     .join("");
 }
 
-/** The inventory the plan prescribes: every mark, character, edge and context, in that order. */
+/** The inventory: every mark, character, edge and context, in that order. */
 function prescribed(): Fixture[] {
   const out: Fixture[] = [];
   for (const mark of Object.keys(MARKS) as MarkName[]) {
@@ -181,7 +190,9 @@ beforeAll(async () => {
 });
 
 test("headless Unicode boundary fixtures retain text and marks", () => {
-  expect(fixtures, "the inventory the plan prescribes").toEqual(prescribed());
+  expect(fixtures, "the inventory of every mark, character, edge and context").toEqual(
+    prescribed()
+  );
 
   // Each seed first reads as its fixture, so a writer is held only to a paragraph the engine can
   // read back at all.
@@ -203,4 +214,265 @@ test("headless Unicode boundary fixtures retain text and marks", () => {
   expect(misread, "the headless writings the engine reads otherwise than their fixtures").toEqual(
     []
   );
+});
+
+/** The characters whose numeric character reference both readers decode as U+FFFD
+ *  (micromark-util-decode-numeric-character-reference, and Go's reader alike): a vertical tab and
+ *  the next-line control. */
+const REPLACED = [0xb, 0x85];
+
+/** `point` as `U+` and at least four upper-case hexadecimal digits. */
+function codePointName(point: number): string {
+  return `U+${point.toString(16).toUpperCase().padStart(4, "0")}`;
+}
+
+/** Whether `markdown` holds a numeric character reference, hexadecimal or decimal, that the
+ *  readers decode as U+FFFD (micromark-util-decode-numeric-character-reference). */
+function holdsReplacedReference(markdown: string): boolean {
+  return [...markdown.matchAll(/&#(?:[xX]([0-9A-Fa-f]{1,6})|([0-9]{1,7}));/g)].some(
+    ([, hex, decimal]) =>
+      decodeNumericCharacterReference(hex ?? decimal ?? "", hex === undefined ? 10 : 16) ===
+      "\uFFFD"
+  );
+}
+
+test("characters that decode as U+FFFD are written raw", () => {
+  const plain = (text: string): DocumentJSON => ({ type: "text", text });
+  const strong = (text: string): DocumentJSON => ({
+    type: "text",
+    text,
+    marks: [MARKS.strong.mark],
+  });
+  // Plain `Alpha`, the mark over the character and `text` (leading) or over the mark's word and
+  // the character (trailing), and plain `Omega`, built as the document: no Markdown spelling of
+  // such a run reads as this tree in both readers.
+  const inside = (Object.keys(MARKS) as MarkName[]).flatMap((mark) =>
+    REPLACED.flatMap((point) =>
+      (["leading", "trailing"] as const).map((edge) => {
+        const char = String.fromCodePoint(point);
+        const marked = MARKED[edge](char, MARKS[mark].leftWord);
+        return {
+          name: `${mark} ${codePointName(point)} ${edge}`,
+          char,
+          content: [
+            plain("Alpha"),
+            { type: "text", text: marked, marks: [MARKS[mark].mark] },
+            plain("Omega"),
+          ],
+          declared: {
+            text: `Alpha${marked}Omega`,
+            marks: [[MARKS[mark].mark.type, 5, 5 + [...marked].length]],
+          } satisfies Reading,
+        };
+      })
+    )
+  );
+  // The character right outside a strong run whose words start or end with punctuation, where a
+  // letter would be written as a reference: each of `REPLACED`, and U+1FFFE, which the writer
+  // meets one half of its surrogate pair at a time. And U+10FFFF right before a run whose words
+  // start with a no-break space, where both would be written as references.
+  const outside = [
+    ...REPLACED.flatMap((point) => {
+      const char = String.fromCodePoint(point);
+      return [
+        {
+          name: `${codePointName(point)} before strong`,
+          char,
+          content: [plain(`x${char}`), strong("!Zed"), plain(" y")],
+          declared: { text: `x${char}!Zed y`, marks: [["strong", 2, 6]] } satisfies Reading,
+        },
+        {
+          name: `${codePointName(point)} after strong`,
+          char,
+          content: [plain("y "), strong("Zed!"), plain(`${char}x`)],
+          declared: { text: `y Zed!${char}x`, marks: [["strong", 2, 6]] } satisfies Reading,
+        },
+      ];
+    }),
+    {
+      name: "U+1FFFE before strong",
+      char: "\u{1FFFE}",
+      content: [plain("a\u{1FFFE}"), strong("!x"), plain("b")],
+      declared: { text: "a\u{1FFFE}!xb", marks: [["strong", 2, 4]] } satisfies Reading,
+    },
+    {
+      name: "U+1FFFE after strong",
+      char: "\u{1FFFE}",
+      content: [plain("a"), strong("x!"), plain("\u{1FFFE}b")],
+      declared: { text: "ax!\u{1FFFE}b", marks: [["strong", 1, 3]] } satisfies Reading,
+    },
+    {
+      name: "U+10FFFF before strong U+00A0 leading",
+      char: "\u{10FFFF}",
+      content: [plain("Alpha\u{10FFFF}"), strong("\u00A0text"), plain("Omega")],
+      declared: {
+        text: "Alpha\u{10FFFF}\u00A0textOmega",
+        marks: [["strong", 6, 11]],
+      } satisfies Reading,
+    },
+  ];
+  const rows = [...inside, ...outside].map(({ name, char, content, declared }) => ({
+    name,
+    char,
+    declared,
+    doc: documentFromJSON(engine.schema, {
+      type: "doc",
+      content: [{ type: "paragraph", content }],
+    }),
+  }));
+
+  // Each input tree first reads as declared, so the writer is held only to the paragraph it is
+  // given.
+  const inputs = rows.flatMap(({ name, doc, declared }) => {
+    const reading = readingOf(doc);
+    return Bun.deepEquals(reading, declared, true) ? [] : [{ name, reading }];
+  });
+  expect(inputs, "the input trees that are not their declared paragraphs").toEqual([]);
+
+  // The mark may be lost: beside such a character as it is, a run may open or close for neither
+  // reader, or for one alone.
+  const changed = rows.flatMap(({ name, char, doc }) => {
+    const written = engine.serializeMarkdown(doc);
+    const reading = readingOf(engine.parseMarkdown(written));
+    const text = typeof reading === "string" ? "" : reading.text;
+    const held = {
+      reference: holdsReplacedReference(written),
+      character: [...text].filter((one) => one === char).length,
+      replacement: text.includes("\uFFFD"),
+    };
+    return Bun.deepEquals(held, { reference: false, character: 1, replacement: false }, true)
+      ? []
+      : [{ name, written, reading, held }];
+  });
+  expect(
+    changed,
+    "the headless writings that hold a reference a reader decodes as U+FFFD, or that the engine reads without the character once or with U+FFFD"
+  ).toEqual([]);
+});
+
+test("touching underscore marks keep both marks", () => {
+  // Words under strong or emphasis held with the marker `_` or `*`, built as the document: `Zed`
+  // under a first mark directly followed by `More` under a second, two marks of one kind and one
+  // marker being one mark over `ZedMore`; `b` alone under a mark held with `_`, between the
+  // letters `a` and `c`; and a mark held with `_` whose run cannot open or close where it stands,
+  // beside a literal `*` or a mark whose marker is `*`. The writer writes each mark with the
+  // marker it holds, and with `*` where a run of `_` could not open or close where it stands,
+  // save beside a mark of its own kind whose marker is `*`.
+  type Kind = "strong" | "emphasis";
+  const marked = (text: string, type: Kind, marker: string): DocumentJSON => ({
+    type: "text",
+    text,
+    marks: [{ type, attrs: { marker } }],
+  });
+  const plain = (text: string): DocumentJSON => ({ type: "text", text });
+  const touching: [Kind, string, Kind, string][] = [
+    ["strong", "_", "emphasis", "_"],
+    ["emphasis", "_", "strong", "_"],
+    ["strong", "_", "strong", "_"],
+    ["emphasis", "_", "emphasis", "_"],
+    ["strong", "_", "strong", "*"],
+    ["strong", "*", "strong", "_"],
+    ["emphasis", "_", "emphasis", "*"],
+    ["emphasis", "*", "emphasis", "_"],
+  ];
+  const rows = [
+    ...touching.map(([first, firstMarker, second, secondMarker]) => ({
+      name: `${first} ${firstMarker} then ${second} ${secondMarker}`,
+      content: [marked("Zed", first, firstMarker), marked("More", second, secondMarker)],
+      declared: {
+        text: "ZedMore",
+        marks:
+          first === second
+            ? [[first, 0, 7]]
+            : [
+                [first, 0, 3],
+                [second, 3, 7],
+              ],
+      } satisfies Reading,
+    })),
+    ...(["strong", "emphasis"] as const).map((kind) => ({
+      name: `${kind} _ alone`,
+      content: [plain("a"), marked("b", kind, "_"), plain("c")],
+      declared: { text: "abc", marks: [[kind, 1, 2]] } satisfies Reading,
+    })),
+    {
+      name: "emphasis _ after a literal *",
+      content: [plain("a*"), marked("b", "emphasis", "_"), plain("c")],
+      declared: { text: "a*bc", marks: [["emphasis", 2, 3]] } satisfies Reading,
+    },
+    {
+      name: "emphasis _ before strong *",
+      content: [plain("a"), marked("b", "emphasis", "_"), marked("c", "strong", "*")],
+      declared: {
+        text: "abc",
+        marks: [
+          ["emphasis", 1, 2],
+          ["strong", 2, 3],
+        ],
+      } satisfies Reading,
+    },
+    {
+      name: "emphasis _ after strong * before a letter",
+      content: [marked("Zed", "strong", "*"), marked("More", "emphasis", "_"), plain("x")],
+      declared: {
+        text: "ZedMorex",
+        marks: [
+          ["strong", 0, 3],
+          ["emphasis", 3, 7],
+        ],
+      } satisfies Reading,
+    },
+    {
+      name: "emphasis _ after a letter before strong *",
+      content: [plain("x"), marked("Zed", "emphasis", "_"), marked("More", "strong", "*")],
+      declared: {
+        text: "xZedMore",
+        marks: [
+          ["emphasis", 1, 4],
+          ["strong", 4, 8],
+        ],
+      } satisfies Reading,
+    },
+    {
+      name: "strong _ after emphasis _ before a letter",
+      content: [marked("Zed", "emphasis", "_"), marked("More", "strong", "_"), plain("x")],
+      declared: {
+        text: "ZedMorex",
+        marks: [
+          ["emphasis", 0, 3],
+          ["strong", 3, 7],
+        ],
+      } satisfies Reading,
+    },
+    {
+      name: "emphasis _ after emphasis * before a letter",
+      content: [marked("Zed", "emphasis", "*"), marked("More", "emphasis", "_"), plain("x")],
+      declared: { text: "ZedMorex", marks: [["emphasis", 0, 7]] } satisfies Reading,
+    },
+    {
+      name: "strong _ after a literal * before a letter",
+      content: [plain("see a*"), marked("Zed", "strong", "_"), plain("b here")],
+      declared: { text: "see a*Zedb here", marks: [["strong", 6, 9]] } satisfies Reading,
+    },
+  ].map(({ name, content, declared }) => ({
+    name,
+    declared,
+    doc: documentFromJSON(engine.schema, {
+      type: "doc",
+      content: [{ type: "paragraph", content }],
+    }),
+  }));
+
+  const inputs = rows.flatMap(({ name, doc, declared }) => {
+    const reading = readingOf(doc);
+    return Bun.deepEquals(reading, declared, true) ? [] : [{ name, reading }];
+  });
+  expect(inputs, "the input trees that are not their declared paragraphs").toEqual([]);
+
+  const misread = rows.flatMap(({ name, doc, declared }) => {
+    const written = engine.serializeMarkdown(doc);
+    const reading = readingOf(engine.parseMarkdown(written));
+    return Bun.deepEquals(reading, declared, true) ? [] : [{ name, written, reading }];
+  });
+  expect(misread, "the headless writings the engine reads otherwise than their rows").toEqual([]);
 });
