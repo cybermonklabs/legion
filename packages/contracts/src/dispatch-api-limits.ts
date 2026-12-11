@@ -259,6 +259,16 @@ export type SessionAnswerRelation = (typeof SESSION_ANSWER_RELATIONS)[number];
 export const DISPATCH_AS_OF_NOT_SERVED = "AS_OF_NOT_SERVED";
 
 /**
+ * The code of the `400` for a read at a past time (the cut, from `as_of` or from a token that
+ * carries one) whose answer would leave out the kind of an issue's document, sent by a client that
+ * reads such an answer wrong: a `User-Agent` that names a release of `pi-envoy` before 21.107.1, or
+ * of `claude-envoy` or `codex-envoy` before 6.110.1, a build of one from source, or Bun's default
+ * alone. The message names the plugin, its first fixed release and how to update it. Only `/api/v1`
+ * answers it, on the six reads that can leave out a document's kind.
+ */
+export const DISPATCH_AS_OF_CLIENT_NOT_SERVED = "AS_OF_CLIENT_NOT_SERVED";
+
+/**
  * The code of the `400` for an `as_of` that Dispatch cannot read: a value that is not an RFC 3339
  * time, a time later than the server's present time, or an `as_of` that the request sends more
  * than once.

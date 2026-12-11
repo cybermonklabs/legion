@@ -672,6 +672,20 @@ const ABSENT_FIELDS = join(
   "../../../envoy/internal/dispatch/asof/testdata/absent-fields.json"
 );
 
+let absentFieldPointerSet: ReadonlySet<string> | undefined;
+
+/** The pointers of `ABSENT_FIELDS`, each once, read at the first call: a file that does not read
+ *  fails each test that calls this, not the load of this file. */
+function absentFieldPointers(): ReadonlySet<string> {
+  if (absentFieldPointerSet === undefined) {
+    const byRoute: Record<string, readonly string[]> = JSON.parse(
+      readFileSync(ABSENT_FIELDS, "utf8")
+    );
+    absentFieldPointerSet = new Set(Object.values(byRoute).flat());
+  }
+  return absentFieldPointerSet;
+}
+
 /** The keys of `ABSENT_FIELD_WORDS` this reader words before the server leaves them out: the
  *  reader ships first, so the clients already deployed can read that server's answers. Remove a
  *  key once `AbsentFields` names it; the roster test fails until then. */
@@ -679,10 +693,7 @@ const READER_FIRST_WORDS = ["snippet_tree_task_comments"];
 
 describe("the words of the Left out at line", () => {
   test("name each field absent.go's AbsentFields can name, and no field it does not", () => {
-    const byRoute: Record<string, readonly string[]> = JSON.parse(
-      readFileSync(ABSENT_FIELDS, "utf8")
-    );
-    const pointers = [...new Set(Object.values(byRoute).flat())].sort();
+    const pointers = [...absentFieldPointers()].sort();
     // A key that starts with `/` is a whole pointer, any other a pointer's end.
     const namesAField = (end: string) =>
       pointers.some((pointer) =>
@@ -742,12 +753,7 @@ describe("the words of the Left out at line", () => {
   });
 
   test("word each pointer of the table the same with an array index in place of each `*`", () => {
-    const byRoute: Record<string, readonly string[]> = JSON.parse(
-      readFileSync(ABSENT_FIELDS, "utf8")
-    );
-    const patterns = [...new Set(Object.values(byRoute).flat())]
-      .filter((pointer) => pointer.includes("*"))
-      .sort();
+    const patterns = [...absentFieldPointers()].filter((pointer) => pointer.includes("*")).sort();
     expect({
       some: patterns.length > 0,
       differing: patterns.filter(

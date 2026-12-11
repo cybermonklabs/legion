@@ -7256,6 +7256,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
   In both cases the answer leaves out its `kind`, and its `role` and its `approval` where it has them, which a document can hold and a file cannot, and the approval of the approval gate's line that copies it, in the issue read and the inbox.
   It also names in `Dispatch-As-Of-Absent` the `token` of each version that stores a SHA256, which that version carries as a file's: the answer reads the artifact as the document its row is now, so it gives no version a token.
   An issue's spec, and a document whose version 1 stores markdown, read with their kind at every cut.
+  A client whose release reads such an answer wrong is refused it, `400 AS_OF_CLIENT_NOT_SERVED` (below).
 
 - The restore of a decided ask's wording (`docs.Service.RestoreDecidedWordings`) writes its question, options, `multiple` and urgency with no event.
   So these four are left out at a cut where the wording of the ask's newest event at the cut is not the wording just after it by the record: the previous wording of its next edit, the wording of its next other event, or the row's (`asof.AsksWordingUnknownStatement`).
@@ -7311,6 +7312,18 @@ A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it an
 - `400 AS_OF_NOT_SERVED` (`contracts.DispatchAsOfNotServed`): an `as_of` sent to a route that does not answer it, with the message `as_of: <route> holds no history; it answers the present only`.
   A route of kind answers gives the same code for a filter that the records at the cut cannot evaluate, and names that filter: `route_status` and `pinned` on `GET /api/v1/issues`, whatever their value, and `at` on `GET /api/v1/issues/{key}/results`.
   `GET /api/v1/issues/{key}/asks`, `GET /api/v1/issues/{key}/comments` and `GET /api/v1/issues/{key}/messages` give it for `order`, whatever its value, because a page of threads (`?order=activity`) is answered at the present only (`refuseThreadPageAtCut`).
+
+- `400 AS_OF_CLIENT_NOT_SERVED` (`contracts.DispatchAsOfClientNotServed`): a read at a cut, from `as_of` or from a token, whose answer would leave out the kind of an issue's document (the members above that `asof.ArtifactKindsNotGivenStatement` decides), sent by a client that reads such an answer wrong (`refuseOldClientAtCut`, `internal/dispatch/api/as_of_client_refusal.go`).
+  Only the six reads that can give such an answer refuse it: `GET /api/v1/artifacts/{id}`, `GET /api/v1/issues/{key}/artifacts/{slug}`, `GET /api/v1/issues/{key}/artifacts`, `GET /api/v1/projects/{key}/artifacts`, `GET /api/v1/issues/{key}` and `GET /api/v1/inbox`.
+  Its description in the OpenAPI document names the code on those six alone.
+  The refusal carries neither `Dispatch-As-Of` nor `Dispatch-As-Of-Absent`, though a read can name members it leaves out before it refuses, as the issue read does.
+  The refused clients are read from the request's `User-Agent` (`asOfClientOf`): a release before `pi-envoy` 21.107.1, `claude-envoy` 6.110.1 or `codex-envoy` 6.110.1, as the plugin names itself (`<plugin>/<release>`), as its hooks do (`claude-envoy-hooks/<release>`, `codex-envoy-hooks/<release>`) or as its `dispatch` command does (`dispatch/<release> (@sjawhar/<plugin>)`); a build from source, which names its manifest's version in each of those forms (`claude-envoy/1.0.0`, `codex-envoy/1.0.0`, `pi-envoy/16.12.1`), or is the `dispatch` command run from a checkout (`dispatch/0.0.0-dev (source)`); and Bun's default, `Bun/<version>` alone, which every plugin release sent before the plugins named themselves.
+  A release compares by its first three numbers, each up to its first character that is no digit, as the listener compares a plugin's version, and a release that does not hold three such numbers is served.
+  Every other client is served as before: the web app, a `dispatch` command that names its release, an empty header, and any other name.
+  The message names the plugin, its first fixed release and the commands that update it, and all three plugins for `Bun/…` and `dispatch/0.0.0-dev (source)`, which name none.
+  `/api/v2` never answers the code: no `/api/v2` row answers a cut.
+  Each refusal is counted in `envoy_dispatch_as_of_client_refusals_total`, labelled `client` (`pi-envoy`, `claude-envoy`, `codex-envoy` or `unnamed`) and `form` (`plugin`, `hooks`, `dispatch`, `bun` or `source`; a build from source is `source` in every form), and logged at INFO (`dispatch: a read at a past time that leaves out the kind of a document was refused to an old client`) with its route, its client, its form and its `User-Agent`, cut as the request's line cuts it.
+  The request's line names its `cut`, since the refusal comes once the read runs at the cut.
 
 - `403 AS_OF_TOKEN_NOT_SERVED`: a read-only token that carries a cut, on `GET /ws/live` or on a read that holds no past answer other than the two identity reads and caller-introspection routes (above).
 

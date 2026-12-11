@@ -255,8 +255,9 @@ func backfillPinned(approval *model.ArtifactApproval) bool {
 //     (model.StateFileTokens): read as a document, the answer gives no version a token;
 //   - what approvalAtTheCut leaves out of an approval the answer gives.
 //
-// It answers the ids of the documents whose kind no record at the cut gives. A request at no cut
-// leaves out nothing.
+// Before it names any of them, it refuses a client that reads such a document wrong
+// (refuseOldClientAtCut). It answers the ids of the documents whose kind no record at the cut
+// gives. A request at no cut leaves out nothing.
 func (s *server) documentsAtTheCut(ctx context.Context, reads []artifactRead, at func(index int) string) (map[string]bool, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
@@ -275,12 +276,18 @@ func (s *server) documentsAtTheCut(ctx context.Context, reads []artifactRead, at
 			return nil, fmt.Errorf("read which documents' kind no record gives at the cut: %w", err)
 		}
 	}
+	if err := s.refuseOldClientAtCut(ctx, kindUnknown); err != nil {
+		return nil, err
+	}
 	for index := range reads {
-		artifact, place := &reads[index].Artifact, at(index)
+		artifact := &reads[index].Artifact
 		if !kindUnknown[artifact.ID] {
-			approvalAtTheCut(ctx, artifact.Approval, place)
+			if artifact.Approval != nil {
+				approvalAtTheCut(ctx, artifact.Approval, at(index))
+			}
 			continue
 		}
+		place := at(index)
 		leaveOut(ctx, place+"/kind")
 		if artifact.Kind != "doc" {
 			// It held bytes then: a file's or an image's role, approval and tokens are given.

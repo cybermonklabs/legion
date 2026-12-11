@@ -36,6 +36,7 @@ package asof
 // api/comment_delete.go), and a post deleted after the cut reads at the cut as deleted, with no
 // part of its body (decision 14).
 func artifactsShadow(cut string) string {
+	evidence := kindEvidence(cut)
 	return `select a.id as id,
 		a.issue_key as issue_key,
 		a.slug as slug,
@@ -44,7 +45,7 @@ func artifactsShadow(cut string) string {
 			where r.type = 'artifact.renamed' and r.payload->'artifact'->>'id' = a.id::text
 				and r.created_at > ` + cut + `
 			order by r.id limit 1), a.name) as name,
-		case ` + kindEvidence(cut) + `
+		case ` + evidence + `
 			when 'file' then 'file' when 'image' then 'image' when 'bytes' then 'file'
 			else a.kind end as kind,
 		a.is_primary as is_primary,
@@ -58,7 +59,7 @@ func artifactsShadow(cut string) string {
 		case
 			when retirement.artifact_id is null and a.role is null then null
 			when retirement.retired_at <= ` + cut + ` then null
-			when ` + kindEvidence(cut) + ` in ('file', 'image', 'bytes') then null
+			when ` + evidence + ` in ('file', 'image', 'bytes') then null
 			when retirement.artifact_id is null then a.role
 			else (select nullif(e.payload->>'role', '') from ` + documentRetiredOnOwner("", "seq") + `
 				order by e.seq limit 1) end as role

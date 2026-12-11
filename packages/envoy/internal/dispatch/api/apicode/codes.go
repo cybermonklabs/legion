@@ -827,9 +827,12 @@ var (
 	// /api/v2 stands at main's freeze
 	// (dispatch://INFRA-4071/spec R2). InvalidAsOf is an as_of the gate cannot read, one sent more
 	// than once, or a cut later than the database's present time (asOfGate); AsOfSearchNotFilled
-	// is a search at a cut that the keyword table's fill has not reached (writeSearchNotFilled).
+	// is a search at a cut that the keyword table's fill has not reached (writeSearchNotFilled);
+	// AsOfClientNotServed is a read at a cut whose answer would leave out the kind of an issue's
+	// document, sent by a client that reads such an answer wrong (refuseOldClientAtCut).
 	InvalidAsOf         = v1Only(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
 	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
+	AsOfClientNotServed = v1Only(contracts.DispatchAsOfClientNotServed, http.StatusBadRequest)
 
 	// The refusals of POST /api/v1/projects/{key}/results, a CI job's write of the result of a
 	// check of the spec files (spec_results.go): a route a merge on main added after /api/v2's

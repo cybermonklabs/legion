@@ -38,6 +38,9 @@ type pastAnswer struct {
 	http.ResponseWriter
 	route string
 	cut   asof.Cut
+	// userAgent is the request's User-Agent, by which refuseOldClientAtCut tells a client that
+	// reads an answer that leaves out the kind of a document wrong.
+	userAgent string
 	// misnamed reports an answer that names a member it may not leave out. It is misnamedAbsent,
 	// which panics only in an opted-in test binary.
 	// TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed replaces it, so that it sees the
@@ -66,10 +69,12 @@ type pastAnswer struct {
 // serveAtCut runs next under cut as the answer of the route named route ("<method> <pattern>").
 // It records where the cut came from on the request's line (accesslog.NoteCut). The store binds
 // every statement next sends to the cut (asof.WithCut), and every answer next writes carries the
-// headers of a past-time answer with the members it left out taken out.
+// headers of a past-time answer with the members it left out taken out. The answer keeps the
+// request's User-Agent, so a cut from as_of and one from a token refuse an old client alike
+// (refuseOldClientAtCut).
 func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.Cut, source accesslog.CutSource, next http.HandlerFunc) {
 	accesslog.NoteCut(r.Context(), source)
-	(&pastAnswer{ResponseWriter: w, route: route, cut: cut, misnamed: misnamedAbsent}).serve(r, next)
+	(&pastAnswer{ResponseWriter: w, route: route, cut: cut, userAgent: r.UserAgent(), misnamed: misnamedAbsent}).serve(r, next)
 }
 
 // serve runs next under the answer's cut, behind the answer, and ends the answer once next

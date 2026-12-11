@@ -104,7 +104,8 @@ func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
 // (asof.ArtifactKindsNotGivenStatement), each document once, and none is sent where no such line
 // gives an approval. Only a criteria line can name such a document: it names the issue's
 // Verification document, and every other line names the issue's spec, which is a document at
-// every cut, so the statement never names it.
+// every cut, so the statement never names it. Where the statement answers a document, a client
+// that reads such a document wrong is refused before any member is named (refuseOldClientAtCut).
 func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
@@ -125,6 +126,9 @@ func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool)
 		if kindUnknown, err = s.idsReadAtTheCut(ctx, asof.ArtifactKindsNotGivenStatement, slices.Compact(gated), cut); err != nil {
 			return fmt.Errorf("read which documents of the inbox's approval gates have no kind at the cut: %w", err)
 		}
+	}
+	if err := s.refuseOldClientAtCut(ctx, kindUnknown); err != nil {
+		return err
 	}
 	asks := make([]model.Ask, len(rows))
 	threads := make([]*askThread, len(rows))

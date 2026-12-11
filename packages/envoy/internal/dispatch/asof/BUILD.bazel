@@ -32,6 +32,7 @@ go_test(
         "payload_shapes_test.go",
         "send_request_keys_test.go",
         "shadows_closed_reopen_test.go",
+        "shadows_documents_kind_test.go",
         "shadows_seed_test.go",
         "shadows_test.go",
         "undated_writes_test.go",
@@ -45,6 +46,7 @@ go_test(
     deps = [
         ":asof",
         "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/refs",

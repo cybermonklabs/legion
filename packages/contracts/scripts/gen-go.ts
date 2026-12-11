@@ -18,6 +18,7 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   DISPATCH_APPROVE_ONLY_TOKEN,
   DISPATCH_AS_OF_ABSENT_HEADER,
+  DISPATCH_AS_OF_CLIENT_NOT_SERVED,
   DISPATCH_AS_OF_FILLED_THROUGH_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_AS_OF_NOT_SERVED,
@@ -1037,6 +1038,14 @@ const IdempotencyRunLimit = ${IDEMPOTENCY_RUN_LIMIT_MS} * time.Millisecond
 // that time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
 // packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
 const DispatchAsOfNotServed = ${JSON.stringify(DISPATCH_AS_OF_NOT_SERVED)}
+
+// DispatchAsOfClientNotServed is the code of the 400 for a read at a past time whose answer would
+// leave out the kind of an issue's document, sent by a client whose User-Agent names a release that
+// reads such an answer wrong, a build from source, or Bun's default alone. The message names the
+// plugin, its first fixed release and how to update it. Generated from
+// DISPATCH_AS_OF_CLIENT_NOT_SERVED in packages/contracts so the server's refusal and every client's
+// reading of it cannot drift apart.
+const DispatchAsOfClientNotServed = ${JSON.stringify(DISPATCH_AS_OF_CLIENT_NOT_SERVED)}
 
 // DispatchInvalidAsOf is the code of the 400 for an as_of that Dispatch cannot read: a value that
 // is not an RFC 3339 time, a time later than the server's present time, or an as_of that the

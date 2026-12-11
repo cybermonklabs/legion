@@ -89,6 +89,13 @@ const (
 	reasonBroadened = "Broadening reads search_term_stats, which counts only the present text. A past-time search does not broaden."
 )
 
+// ReasonArtifactKind is the reason AbsentFields gives each member that an answer at a cut leaves
+// out of an issue's document whose kind at the cut no record gives, and the approval that an
+// approval gate's line copies from such a document (reasonArtifactKind). api refuses an answer
+// that would leave such a member out to a client that reads it wrong, and its tests find by this
+// reason the routes that can give such an answer.
+func ReasonArtifactKind() string { return reasonArtifactKind }
+
 // AbsentFields is, by route ("<method> <pattern>" as in api/routes_table.go), each member that a
 // past-time answer of the route can leave out. It holds the plan's list "Absent fields, by
 // route", and beside it the members that the list does not name for a field the records at the
