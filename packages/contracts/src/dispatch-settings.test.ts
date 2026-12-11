@@ -347,8 +347,11 @@ function gatedStepsWritesNeedingSettings(v1: OpenApiPaths, v2: OpenApiPaths): st
 
 test("every write of a declared setting needs the settings scope, in v1 and v2, and gated steps do not", () => {
   const read = (file: string) =>
-    (JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as { paths: OpenApiPaths })
-      .paths;
+    (
+      JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as {
+        paths: OpenApiPaths;
+      }
+    ).paths;
   const v1 = read("dispatch-openapi.json");
   const v2 = read("dispatch-openapi-v2.json");
   expect(settingsWritesWithoutScope(v1, v2)).toEqual([]);
@@ -373,7 +376,9 @@ test("every write of a declared setting needs the settings scope, in v1 and v2, 
       ...v2[patchPath],
       patch: {
         ...patch,
-        "x-authorities": patch?.["x-authorities"]?.filter((rule) => rule.name !== "default_assignee"),
+        "x-authorities": patch?.["x-authorities"]?.filter(
+          (rule) => rule.name !== "default_assignee"
+        ),
       },
     },
   };
