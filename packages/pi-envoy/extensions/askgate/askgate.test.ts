@@ -28,6 +28,12 @@ import {
   UPLOAD_MATRIX_NAMES,
   UPLOAD_MATRIX_PATHS,
 } from "@legion/envoy-client/test/upload-type-matrix";
+import {
+  moduleBase,
+  moduleDirectory,
+  shellQuote,
+  wordDirectory,
+} from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -1555,10 +1561,9 @@ describe("fail-open", () => {
   test("timeout (test 8): the call runs within the deadline, the model call is aborted, and what it billed is recorded", async () => {
     enterRow();
     // The deadline is the gate's own timer, so the row holds the clock: the model call still runs
-    // a millisecond short of the 50 ms the gate armed, and is aborted at them. The waits' one
-    // bound is the row's deadline, read before the clock is held.
+    // a millisecond short of the 50 ms the gate armed, and is aborted at them. The waits end at
+    // the row's deadline, read in real time.
     const ownRow = rowCheck();
-    const boundMs = Math.floor(timeLeft());
     jest.useFakeTimers();
     try {
       const signals: AbortSignal[] = [];
@@ -1574,7 +1579,7 @@ describe("fail-open", () => {
         answer.result = result;
         answer.done = true;
       });
-      await turnsUntil(() => signals.length > 0, "the gate's model call to start", { boundMs });
+      await turnsUntil("the gate's model call to start", () => signals.length > 0);
       stillOn(ownRow, "moving the test's clock to a millisecond short of the gate's deadline");
       jest.advanceTimersByTime(49);
       await turn();
@@ -1583,9 +1588,7 @@ describe("fail-open", () => {
       stillOn(ownRow, "moving the test's clock to the gate's deadline");
       jest.advanceTimersByTime(1);
       expect(signals[0].aborted).toBe(true);
-      await turnsUntil(() => answer.done, "the gate to answer the call it gave up on", {
-        boundMs,
-      });
+      await turnsUntil("the gate to answer the call it gave up on", () => answer.done);
       expect(answer.result?.block).toBeUndefined();
       expect(answer.result?.additionalContext).toContain("The call ran unreviewed.");
       expect(g.entries).toMatchObject([
@@ -1595,7 +1598,7 @@ describe("fail-open", () => {
       if (ownRow()) jest.useRealTimers();
     }
     // What can hang is a model call that never starts or a gate that never answers the call it
-    // gave up on; each wait ends at the row's deadline (`boundMs`), naming what it waited for.
+    // gave up on; each wait ends at the row's deadline, naming what it waited for.
   });
   test("three consecutive failures halt the gate for the session with one notice", async () => {
     enterRow();
@@ -2275,7 +2278,10 @@ describe("dispatch CLI calls", () => {
   // A stand-in for the plugin's `dispatch`: under --dry-run it prints the arguments its flags name as
   // JSON (a `-file` flag reads its path, `-` reads stdin). A real call can record the arguments it
   // would post under ASKGATE_POSTED, so the gate tests compare reviewed content with sent content.
-  const work = temporaryDirectory("askgate-cli");
+  // The stand-in's shebang is bun, and the rows below write this directory's paths as unquoted
+  // words of commands whose form the grammar reads (an absolute program word, a leading `cd`, an
+  // absolute `--path`), so its path holds no blank, `'`, `?` or `\` (test-paths.ts).
+  const work = wordDirectory(import.meta.dir, "askgate-cli-");
   const bin = path.join(work, "bin");
   beforeAll(() => {
     fs.mkdirSync(bin);
@@ -2837,7 +2843,7 @@ console.log(JSON.stringify(args, null, 2));
     const marker = path.join(work, "heredoc-marker");
     fs.rmSync(marker, { force: true });
     await expectUnread(
-      `dispatch ask --issue X-1 --question-file - <<E\\\nOF\n$(printf marker > ${marker}; printf reviewed)\nEOF`
+      `dispatch ask --issue X-1 --question-file - <<E\\\nOF\n$(printf marker > ${shellQuote(marker)}; printf reviewed)\nEOF`
     );
     expect(fs.existsSync(marker)).toBe(false);
   });
@@ -3343,9 +3349,12 @@ console.log(JSON.stringify(args, null, 2));
   // cost it its marker. Every row below is run through real bash with a stand-in `dispatch` that
   // prints the argv it got and its standard input.
   describe("the override comment, wherever the command's line ends", () => {
-    const argvBin = temporaryDirectory("argv-dispatch");
-    /** Where a rebuttal that ran would leave its mark; no row may create one. */
-    const sentinels = temporaryDirectory("sentinel");
+    // The stand-in's shebang is bun, so its directory's path holds no '?' (test-paths.ts).
+    const argvBin = moduleDirectory(import.meta.dir, "argv-dispatch-");
+    /** Where a rebuttal that ran would leave its mark; no row may create one. Each rebuttal shape
+     * writes the path as an unquoted word inside its own quotes, so it holds no blank, `'`, `?`
+     * or `\` (test-paths.ts): quoting it would turn a rebuttal into another of the shapes below. */
+    const sentinels = wordDirectory(import.meta.dir, "sentinel-");
     beforeAll(() => {
       fs.writeFileSync(
         path.join(argvBin, "dispatch"),
@@ -4062,13 +4071,12 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     // `exec` turns into it, to a pidfile `childPidFiles` holds: a kill that reaches bash at any
     // moment leaves no `sleep` unrecorded.
     // The clock moves only once that pid is written, so the kill finds the `sleep` in the group.
-    // The waits' one bound is the row's deadline, read before the clock is held.
+    // The waits end at the row's deadline, read in real time.
     const ownRow = rowCheck();
     const pidFile = path.join(fs.mkdtempSync(path.join(tmpdir(), "dry-run-kill-")), "pid");
     childPidFiles.push(pidFile);
     const pidWritten = () =>
       fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").trim() !== "";
-    const boundMs = Math.floor(timeLeft());
     jest.useFakeTimers();
     try {
       const ran: { result?: core.DryRunResult } = {};
@@ -4081,10 +4089,10 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
         .then((result) => {
           ran.result = result;
         });
-      await turnsUntil(pidWritten, "the dry run's `sleep` to record its pid", { boundMs });
+      await turnsUntil("the dry run's `sleep` to record its pid", pidWritten);
       stillOn(ownRow, "moving the test's clock to the dry run's limit");
       jest.advanceTimersByTime(100);
-      await turnsUntil(() => ran.result !== undefined, "the dry-run's child to end", { boundMs });
+      await turnsUntil("the dry-run's child to end", () => ran.result !== undefined);
       // Bun reports exitCode null (signalCode "SIGKILL") for a group killed at the limit, and a
       // number for a child that exits on its own: this is the kill, not an exit of bash's own.
       expect(ran.result).toMatchObject({ timedOut: true, exitCode: null });
@@ -4682,9 +4690,10 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     /**
      * A stand-in `dispatch` of its own, which consumes the marker for the argv bash hands it, as
      * the CLI does: it parses its own flags into the arguments the marker binds, reads `-` from
-     * standard input, and prints both the argv it got and what `consumeMarker` answered.
+     * standard input, and prints both the argv it got and what `consumeMarker` answered. Its
+     * shebang is bun, so its directory's path holds no '?' (test-paths.ts).
      */
-    const consumingBin = temporaryDirectory("consuming-dispatch");
+    const consumingBin = moduleDirectory(import.meta.dir, "consuming-dispatch-");
     beforeAll(() => {
       fs.writeFileSync(
         path.join(consumingBin, "dispatch"),
@@ -5750,7 +5759,8 @@ describe("the literal grammar, widened to forms with no expansion", () => {
   // the CLI would receive for each form. The directory's path is reserved here and the fixture is
   // staged in the `beforeAll` below, which Bun runs after the one the reservation registered: a
   // run that selects no row of this describe makes none of it.
-  const root = temporaryDirectory("askgate-argv");
+  // The stand-in's shebang is bun, so the directory's path holds no '?' (test-paths.ts).
+  const root = moduleDirectory(import.meta.dir, "askgate-argv-");
   const bin = path.join(root, "bin");
   // A home of the test's own: no child here reads the caller's.
   const home = path.join(root, "home");
@@ -6140,7 +6150,9 @@ describe("eval cells that run the dispatch CLI (A1)", () => {
 });
 
 describe("sessions", () => {
-  const makeDirectory = temporaryDirectories("askgate");
+  // A row below writes a stand-in whose shebang is bun, so the directories hold no '?'
+  // (test-paths.ts).
+  const makeDirectory = temporaryDirectories("askgate", { root: moduleBase(import.meta.dir) });
 
   test("a halt in one session does not carry into the next", async () => {
     enterRow();
@@ -8900,7 +8912,6 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       test(`a lookup that reads no signal and never settles holds the gate ${budgetMs} ms${timeoutMs === undefined ? "" : ` under a ${timeoutMs} ms deadline`}, and its file is refused with no marker`, async () => {
         enterRow();
         const ownRow = rowCheck();
-        const boundMs = Math.floor(timeLeft());
         jest.useFakeTimers();
         try {
           const signals: AbortSignal[] = [];
@@ -8920,7 +8931,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
               answer.result = result;
               answer.done = true;
             });
-          await turnsUntil(() => signals.length > 0, "the gate's lookup to start", { boundMs });
+          await turnsUntil("the gate's lookup to start", () => signals.length > 0);
           stillOn(ownRow, "moving the test's clock to a millisecond short of the lookups' budget");
           jest.advanceTimersByTime(budgetMs - 1);
           await turn();
@@ -8929,7 +8940,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
           stillOn(ownRow, "moving the test's clock to the lookups' budget");
           jest.advanceTimersByTime(1);
           expect(signals[0].aborted).toBe(true);
-          await turnsUntil(() => answer.done, "the gate to answer at the budget", { boundMs });
+          await turnsUntil("the gate to answer at the budget", () => answer.done);
           expect(answer.result?.block).toBe(true);
           expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
           expect(markersIn(g.store)).toEqual([]);
@@ -8940,7 +8951,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
           if (ownRow()) jest.useRealTimers();
         }
         // What can hang is a lookup the gate never starts or a gate that never answers at the
-        // budget; each wait ends at the row's deadline (`boundMs`).
+        // budget; each wait ends at the row's deadline.
       });
 
     // An override reaches no CLI: the gate removes it and puts it back as a shell comment. So a

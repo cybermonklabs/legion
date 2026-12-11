@@ -9,6 +9,10 @@ go_library(
 
 go_test(
     name = "logging_test",
-    srcs = ["logging_test.go"],
+    srcs = [
+        "byte_log_helpers_test.go",
+        "logging_test.go",
+    ],
     embed = [":logging"],
+    deps = ["//packages/envoy/internal/logtest"],
 )

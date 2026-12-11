@@ -15,9 +15,10 @@
 -- The release before reads no told_pod and writes its rows without it, which the column's null
 -- takes, so a rollback to that release needs nothing of this migration. A rollback to a release
 -- before 20261123050533, whose way back drops idle_release_declines, runs this way back first
--- (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace"): it drops the
--- column and deletes this migration's version row, so a roll forward runs this file again.
+-- in the grouped transaction of docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md.
+-- It drops the column and deletes this migration's version row, so a roll forward runs it again.
 --
+-- -- Only in a rollback past 20261123050533_idle_release_keeps_no_workspace, not to contract 217.
 -- alter table public.idle_release_declines drop column if exists told_pod;
 -- delete from public.schema_version where version = 20261125023041;
 alter table idle_release_declines add column if not exists told_pod text;
