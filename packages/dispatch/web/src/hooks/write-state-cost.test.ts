@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import {
   hashKey,
@@ -11,8 +11,8 @@ import { act, render } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { signedInClient } from "../__tests__/reloaded-write";
-import { ApiError } from "../api/client";
-import { heldSends, useHeldSendsUnder } from "../features/conversation/held-sends";
+import { ApiError, api } from "../api/client";
+import { heldSends, useHeldSendsTo, useHeldSendsUnder } from "../features/conversation/held-sends";
 import { useBoardMoves } from "../features/project/board-moves";
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
 import { plainWrite, type Write, type Writes, writesOf } from "../features/writes/write-store";
@@ -22,8 +22,9 @@ import { useSending } from "./useSending";
 // the app's write store (`features/writes/write-store.ts`) costs the store's readers. The holders
 // are the app's own write hooks, each written as a surface writes it: options built inline, so each
 // render hands the hook a new options object, new functions and a new `mutationKey` array of the
-// same hash. The readers are the app's own: its reader of pending writes (`useSending`), and the
-// reader of held comment edits each thread card has (`useHeldSendsUnder`).
+// same hash. The readers are the app's own: its reader of pending writes (`useSending`), the
+// reader of held comment edits each thread card has (`useHeldSendsUnder`), and each session's
+// reader of its held sends (`useHeldSendsTo`).
 //
 // The file imports only modules that a build whose readers search the whole cache
 // (`MutationCache.findAll`) has too, so it measures such a build unchanged: the index those
@@ -510,8 +511,8 @@ function expectCostGrowsWithN(readers: string, small: ChangeCost, large: ChangeC
   expect(ratio).toBeLessThanOrEqual(2.5);
 }
 
-/** The write of the store the last two rows change: the first holder's subject's, and the save
- *  under the prefix, the first write made. */
+/** The write of the store the change rows change: the first holder's subject's, the save under
+ *  the prefix, and the first session's send. */
 const CHANGED = 0;
 
 /** Dispatch's verdict on a write, which it is not tried again after: it stays, refused. */
@@ -717,4 +718,97 @@ test("one write-store change with N readers of one key prefix and N writes, one 
   const small = await costOfPrefixChange(500);
   const large = await costOfPrefixChange(1000);
   expectCostGrowsWithN("readers of the comment-edit prefix", small, large);
+});
+
+const sessionOf = (index: number): string => `write-state-cost-session-${index}`;
+
+/** Each session reads its own held sends, through the same hook as `useSessionSends`. */
+function SessionReader({
+  index,
+  readings,
+}: {
+  index: number;
+  readings: (readonly string[])[];
+}): null {
+  readings[index] = useHeldSendsTo(sessionOf(index)).map((send) => send.status);
+  return null;
+}
+
+function SessionReaders({
+  count,
+  readings,
+}: {
+  count: number;
+  readings: (readonly string[])[];
+}): ReactNode {
+  return Array.from({ length: count }, (_, index) =>
+    createElement(SessionReader, { index, key: index, readings })
+  );
+}
+
+/** Sends one message to each session, draws a reader of each session's sends, then has Dispatch
+ *  refuse the first message. Counts what the readers read through the resulting React commit. */
+async function costOfSessionChange(count: number): Promise<ChangeCost> {
+  const client = signedInClient();
+  const writes = writesOf(client);
+  const held = heldSends(client);
+  const first = Promise.withResolvers<never>();
+  const unanswered = Promise.withResolvers<never>().promise;
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation((sessionId) =>
+    sessionId === sessionOf(CHANGED) ? first.promise : unanswered
+  );
+  const refused = Promise.withResolvers<void>();
+  const stopHearing = writes.onOutcome((outcome) => {
+    if (outcome.kind === "refused") refused.resolve();
+  });
+  const readings: (readonly string[])[] = [];
+  let readers: { readonly unmount: () => void } | undefined;
+  try {
+    for (let index = 0; index < count; index += 1) {
+      expect(
+        held.send(["agent-composer", sessionOf(index)], {
+          anchor: undefined,
+          ask: { multiple: false, options: [], urgency: "med" },
+          draft: { body: `Message ${index}`, replacement: "" },
+          edit: undefined,
+          kind: "comment",
+          owner: { kind: "session", sessionId: sessionOf(index) },
+          plainDelivery: "steer",
+          replyTo: null,
+          sendKey: `send-session-${index}`,
+        })
+      ).toBe(true);
+    }
+    const allOut = () => createAgentMessage.mock.calls.length === count;
+    await until("every session's message is out", allOut);
+    readers = render(createElement(SessionReaders, { count, readings }), {
+      wrapper: withClient(client),
+    });
+    expect(readings).toEqual(Array.from({ length: count }, () => ["sending"]));
+    const counted = countStoreReads(writes);
+    try {
+      await act(async () => {
+        first.reject(verdict);
+        await refused.promise;
+      });
+    } finally {
+      counted.stop();
+    }
+    expect(readings).toEqual(
+      Array.from({ length: count }, (_, index) => [index === CHANGED ? "refused" : "sending"])
+    );
+    return { count, reads: counted.reads };
+  } finally {
+    stopHearing();
+    readers?.unmount();
+    writes.clear();
+    client.clear();
+    createAgentMessage.mockRestore();
+  }
+}
+
+test("one composer-send change with N readers of N sessions and N composer sends, one to each session, makes the readers read at most 2.5 times as many write records at N = 1,000 as at N = 500", async () => {
+  const small = await costOfSessionChange(500);
+  const large = await costOfSessionChange(1000);
+  expectCostGrowsWithN("readers of their own session's sends", small, large);
 });
