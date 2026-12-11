@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1134,4 +1135,211 @@ func TestCorrelatedCleanupKeepsTheDropConfirmationBoundary(t *testing.T) {
 			}
 		})
 	}
+}
+
+// At commit PostgreSQL clears a backend's local transaction id (ProcArrayEndTransaction) before
+// LockReleaseAll releases its locks and calls VirtualXactLockTableCleanup, so one pg_locks read
+// can show a concurrent drop's last transaction with every row's virtualtransaction at <slot>/0
+// while its own granted virtualxid ExclusiveLock's target still names it. The fixed input is such
+// a read of a drop of messages_body, an index of the every-page table messages: that target alone
+// names the transaction the drop audit recorded, so the hold it confirms stays on the index. The
+// negative controls keep the read's rows on their raw cleared track, where the hold stays on
+// messages: a target missing, in another slot, of another mode, waiting or cleared; two targets,
+// or a non-cleared row of another transaction, on the backend; and a drop audit of another
+// transaction.
+func TestClearedDropTransactionResolvesFromVirtualXIDLockTag(t *testing.T) {
+	t.Parallel()
+	const (
+		pid                 = int32(766)
+		messagesOID         = uint32(16410)
+		messagesBodyOID     = uint32(22835)
+		schemaMigrationsOID = uint32(16389)
+	)
+	cat := catalog{byOID: map[uint32]relationInfo{
+		messagesOID:         {OID: messagesOID, Name: "messages", Kind: "r"},
+		messagesBodyOID:     {OID: messagesBodyOID, Name: "messages_body", Kind: "i", Parent: messagesOID},
+		schemaMigrationsOID: {OID: schemaMigrationsOID, Name: versionTable, Kind: "r"},
+	}}
+	clock := func(nanosecond int) time.Time { return time.Date(2026, 12, 11, 16, 51, 37, nanosecond, time.UTC) }
+	xactStart := clock(660457000)
+	commitStart := clock(670000000)
+	// fixture is the drop's last transaction read once in commit cleanup, the read after it, which
+	// no longer sees the backend, and the audit rows: the drop audit's record of that transaction's
+	// hold and the version commit of the runner's next transaction.
+	fixture := func() ([]observation, []auditRow) {
+		dropped := relationRow(pid, "766/0", messagesBodyOID, "AccessExclusiveLock", true)
+		dropped.DropTargetState = dropTargetLive
+		poll0 := observation{Start: clock(660000000), End: clock(666680000),
+			Backends: []backendState{{PID: pid, XactStart: &xactStart}},
+			Locks: []lockRow{
+				{PID: pid, Transaction: "766/0", VirtualXID: "766/23", LockType: "virtualxid", Mode: "ExclusiveLock", Granted: true},
+				relationRow(pid, "766/0", messagesOID, "ShareUpdateExclusiveLock", true),
+				dropped,
+			}}
+		poll1 := observation{Start: clock(676000000), End: clock(676985000)}
+		audit := []auditRow{
+			{At: clock(663000000), PID: pid, Transaction: "766/23", Relation: messagesBodyOID,
+				Mode: "AccessExclusiveLock", Granted: true, LockType: dropHoldAudit, Object: "public.messages_body"},
+			{At: clock(672000000), PID: pid, Transaction: "766/28", XactStart: &commitStart, Version: 20261211165137,
+				Relation: schemaMigrationsOID, Mode: "RowExclusiveLock", Granted: true, LockType: "relation"},
+		}
+		return []observation{poll0, poll1}, audit
+	}
+	judged := func(polls []observation, audit []auditRow) ([]reducedTransaction, []observedTransaction, report) {
+		reduced := reduceTimeline(polls, audit, "")
+		named := nameTransactions("concurrent_index_drop", reduced, cat, nil, nil, messagesBodyOID)
+		return reduced, named, judge(judgement{
+			Migration: "concurrent_index_drop.up.sql",
+			Statements: []pgmigrate.StatementLock{statementOf("drop index concurrently if exists messages_body",
+				"messages", "ShareUpdateExclusiveLock", pgmigrate.IndexBuildLockTimeout)},
+			RunnerTimeout: pgmigrate.LockTimeout,
+			Kept:          map[string]bool{"messages": true},
+			List:          everyPageList{"messages": {Relation: "messages", Source: "test"}},
+			Transactions:  named,
+		})
+	}
+	everyVerdictPassed := func(t *testing.T, r report) {
+		t.Helper()
+		for _, v := range r.verdicts() {
+			if !v.Verdict.passed() {
+				t.Errorf("%s failed: %+v", v.Rule, *v.Verdict)
+			}
+		}
+	}
+	confirmedOnTheIndex := func(t *testing.T, reduced []reducedTransaction, named []observedTransaction, end time.Time) {
+		t.Helper()
+		tx := transactionOf(t, reduced, "766/23")
+		hold := lockOf(t, reduced, "766/23", messagesBodyOID, "AccessExclusiveLock")
+		if tx.Committed || !tx.EndObserved || !tx.End.Equal(end) || !hold.Granted || !hold.DropHoldConfirmed ||
+			!hold.GrantAfter.Equal(xactStart) || hold.Hold != end.Sub(xactStart) {
+			t.Errorf("the drop's last transaction %+v holds %+v; want its audited hold confirmed, from its start to the read that no longer saw it", tx, hold)
+		}
+		if slices.ContainsFunc(reduced, func(r reducedTransaction) bool { return clearedTransaction(r.Transaction) }) {
+			t.Errorf("a cleared track survived the virtualxid lock target: %+v", reduced)
+		}
+		var got []observedLock
+		for _, n := range named {
+			if n.Transaction == "766/23" {
+				got = append(got, n.Locks...)
+			}
+		}
+		if !slices.ContainsFunc(got, func(l observedLock) bool {
+			return l.Relation == "messages_body" && l.Object == "" && l.Mode == "AccessExclusiveLock" && l.Granted
+		}) || slices.ContainsFunc(got, func(l observedLock) bool {
+			return l.Relation == "messages" && l.Mode == "AccessExclusiveLock"
+		}) {
+			t.Errorf("the drop's named locks %+v; want its confirmed ACCESS EXCLUSIVE on messages_body, none on messages", got)
+		}
+	}
+
+	t.Run("virtualxid_locktag_confirms_window1_drop", func(t *testing.T) {
+		t.Parallel()
+		polls, audit := fixture()
+		live := liveVirtualTransactions(polls[0].Locks)
+		for i, row := range polls[0].Locks {
+			if got := observedTransactionID(row, live); got != "766/23" {
+				t.Errorf("row %d reads as transaction %q, want the virtualxid lock target 766/23", i, got)
+			}
+		}
+		if aliases := (transactionIdentities{}).read(polls[0]); len(aliases) != 0 {
+			t.Errorf("rows the same read identifies were aliased: %+v", aliases)
+		}
+		reduced, named, r := judged(polls, audit)
+		confirmedOnTheIndex(t, reduced, named, polls[1].End)
+		everyVerdictPassed(t, r)
+		for i, row := range polls[0].Locks {
+			if row.Transaction != "766/0" {
+				t.Errorf("row %d's raw transaction was rewritten to %q", i, row.Transaction)
+			}
+		}
+	})
+
+	t.Run("mixed_fastpath_and_main_table_rows", func(t *testing.T) {
+		t.Parallel()
+		polls, audit := fixture()
+		polls[0].Locks[0].Transaction = "766/23"
+		reduced, named, r := judged(polls, audit)
+		confirmedOnTheIndex(t, reduced, named, polls[1].End)
+		everyVerdictPassed(t, r)
+		if polls[0].Locks[1].Transaction != "766/0" || polls[0].Locks[2].Transaction != "766/0" {
+			t.Errorf("the mixed read's cleared rows were rewritten: %+v", polls[0].Locks)
+		}
+	})
+
+	for _, row := range []struct {
+		name string
+		edit func(polls []observation, audit []auditRow)
+	}{
+		{"missing_virtualxid", func(polls []observation, _ []auditRow) { polls[0].Locks[0].VirtualXID = "" }},
+		{"slot_mismatch", func(polls []observation, _ []auditRow) { polls[0].Locks[0].VirtualXID = "767/23" }},
+		{"share_lock_virtualxid", func(polls []observation, _ []auditRow) { polls[0].Locks[0].Mode = "ShareLock" }},
+		{"waiting_virtualxid", func(polls []observation, _ []auditRow) { polls[0].Locks[0].Granted = false }},
+		{"cleared_virtualxid", func(polls []observation, _ []auditRow) { polls[0].Locks[0].VirtualXID = "766/0" }},
+		{"conflicting_virtualxids", func(polls []observation, _ []auditRow) {
+			polls[0].Locks = append(polls[0].Locks, lockRow{PID: pid, Transaction: "766/0", VirtualXID: "766/24",
+				LockType: "virtualxid", Mode: "ExclusiveLock", Granted: true})
+		}},
+		{"conflicting_non_cleared_transaction", func(polls []observation, _ []auditRow) {
+			polls[0].Locks = append(polls[0].Locks, relationRow(pid, "766/24", messagesOID, "AccessShareLock", true))
+		}},
+		{"audit_names_other_transaction", func(_ []observation, audit []auditRow) { audit[0].Transaction = "766/24" }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			polls, audit := fixture()
+			row.edit(polls, audit)
+			reduced, _, r := judged(polls, audit)
+			for _, v := range []ruleVerdict{{ruleEveryPageList, &r.EveryPageList}, {ruleWriteBound, &r.WriteBound}} {
+				if v.Verdict.passed() || !slices.ContainsFunc(v.Verdict.Failures, func(d diagnostic) bool {
+					return d.Relation == "messages" && d.Mode == "ACCESS EXCLUSIVE"
+				}) {
+					t.Errorf("%s = %+v; want it failed for ACCESS EXCLUSIVE on messages: %+v", v.Rule, *v.Verdict, reduced)
+				}
+			}
+			if row.name != "audit_names_other_transaction" {
+				if hold := lockOf(t, reduced, "766/0", messagesBodyOID, "AccessExclusiveLock"); hold.DropHoldConfirmed {
+					t.Errorf("the raw cleared track's live reading confirmed its own hold: %+v", hold)
+				}
+			}
+		})
+	}
+
+	t.Run("end_after_sees_window1_transaction", func(t *testing.T) {
+		t.Parallel()
+		// The commit audit alone records this transaction's lock; the read after it still sees the
+		// transaction through its virtualxid lock target, so the transaction ends with the next read.
+		audit := []auditRow{{At: at(5), PID: pid, Transaction: "766/23", XactStart: atPointer(2), Version: 1,
+			Relation: messagesOID, Mode: "ShareUpdateExclusiveLock", Granted: true, LockType: "relation"}}
+		polls := []observation{
+			syntheticPoll(0, 1),
+			syntheticPoll(10, 11, lockRow{PID: pid, Transaction: "766/0", VirtualXID: "766/23",
+				LockType: "virtualxid", Mode: "ExclusiveLock", Granted: true}),
+			syntheticPoll(20, 21),
+		}
+		reduced := reduceTimeline(polls, audit, "")
+		tx := transactionOf(t, reduced, "766/23")
+		lock := lockOf(t, reduced, "766/23", messagesOID, "ShareUpdateExclusiveLock")
+		if len(reduced) != 1 || !tx.Committed || !tx.EndObserved || !tx.End.Equal(at(21)) ||
+			lock.Source != "commit audit" || !lock.GrantAfter.Equal(at(2)) || lock.Hold != 19*time.Millisecond {
+			t.Errorf("transaction %+v, lock %+v; want one committed transaction that ends with the read at 21 ms, after the read that still saw it, its audited lock held 19 ms: %+v", tx, lock, reduced)
+		}
+	})
+
+	t.Run("decode_observation_reads_virtualxid_and_null", func(t *testing.T) {
+		t.Parallel()
+		locks := `[{"pid":766,"transaction":"766/0","virtualxid":"766/23","locktype":"virtualxid","relation":null,"mode":"ExclusiveLock","granted":true,"waitstart":null},
+			{"pid":766,"transaction":"766/0","virtualxid":null,"locktype":"relation","relation":22835,"mode":"AccessExclusiveLock","granted":true,"waitstart":null,"drop_target_state":"live"}]`
+		o, err := decodeObservation(at(0), at(1), []byte(`[]`), []byte(locks), []byte(`[]`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(o.Locks) != 2 || o.Locks[0].VirtualXID != "766/23" || o.Locks[1].VirtualXID != "" {
+			t.Errorf("decoded %+v; want the virtualxid row's target 766/23 and none on the relation row", o.Locks)
+		}
+		sql := observerSQL("app", []int32{99}, messagesBodyOID)
+		if !strings.Contains(sql, "with locks as materialized") || !strings.Contains(sql, "'virtualxid'") ||
+			strings.Count(sql, "pg_locks") != 1 {
+			t.Errorf("the observer statement does not read pg_locks once, materialized, with each virtualxid lock's target:\n%s", sql)
+		}
+	})
 }

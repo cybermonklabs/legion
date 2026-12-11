@@ -809,14 +809,16 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			if p != nil {
 				aliases = identities.read(sample)
 			}
+			live := liveVirtualTransactions(sample.Locks)
 			for i, row := range sample.Locks {
-				key := transactionKey{row.PID, row.Transaction}
+				key := transactionKey{row.PID, observedTransactionID(row, live)}
 				if identity, ok := aliases[i]; ok {
 					key = identity
 				}
 				present[key] = true
-				// A cleared key that no earlier observation identifies stands for no transaction,
-				// so it starts no probes of its own; the reducer still judges its locks.
+				// A cleared key that neither its own observation's virtualxid lock target nor an
+				// earlier observation identifies stands for no transaction, so it starts no probes
+				// of its own; the reducer still judges its locks.
 				identified := !clearedTransaction(key.transaction)
 				if !row.Granted {
 					if w.waitAt.IsZero() {

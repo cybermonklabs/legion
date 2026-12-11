@@ -147,14 +147,16 @@ Each added migration gets five verdicts for four rules, since the read bound has
 - `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer probe, whose own `lock_timeout` is 500 ms, times out, also while the migration holds a granted lock until its transaction ends.
 
 PostgreSQL can clear a transaction's local id before releasing its last locks, leaving `pg_locks.virtualtransaction` rows ending in `/0`.
-The observer and hold reducer read a granted cleanup row as part of the preceding identified transaction only for a lock that transaction was observed holding granted, with the same relation, lock type and mode.
+`observerSQL` materializes `pg_locks` once per observation and reads each backend's granted `virtualxid` `ExclusiveLock` target (`pg_locks.virtualxid`), which identifies `<slot>/0` rows from that same snapshot when the backend slot matches unambiguously without conflicting live identities on that backend.
+Samples taken after `virtualxid` cleanup keep the existing continuous-identity and raw-drop-track rules.
+The observer and hold reducer read a remaining granted cleanup row as part of the preceding identified transaction only for a lock that transaction was observed holding granted, with the same relation, lock type and mode.
 Its backend pid, backend slot and nonempty `xact_start` must match across consecutive observations.
 A sample that mixes the transaction's own valid virtual transaction with its cleanup rows is read the same way, including locks its own valid rows show granted in that sample.
 A different real virtual transaction or conflicting identities prevent correlation.
 The transaction's end includes eligible cleanup, and its held locks and acquisition waits stay measured.
 Distinct real virtual transactions remain separate even when they share a backend or statement start.
 Every unmatched cleanup row keeps its raw key and conservative lock evidence; it starts no probe stream as an independent attempt.
-Cleared relation `ACCESS EXCLUSIVE` rows and drop-target evidence are never correlated, including readings whose drop-target state is unknown.
+Unresolved cleared relation `ACCESS EXCLUSIVE` rows and drop-target evidence are never correlated across observations, including readings whose drop-target state is unknown.
 
 The rules read a lock on an index, a TOAST table or an owned sequence as a lock on its table.
 One hold is read on the index instead: a marked concurrent drop's `ACCESS EXCLUSIVE` on its own target index, in one transaction of one backend (its pid and virtual transaction), once that hold is confirmed.

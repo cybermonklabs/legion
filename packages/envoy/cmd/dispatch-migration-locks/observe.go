@@ -26,16 +26,19 @@ const queryPrefixLength = 256
 // observerSQL is the one statement each observation sends: on one connection of its own, in a
 // transaction of its own, with the simple protocol. It reads statement_timestamp() first and
 // clock_timestamp() last, which bracket the instant pg_locks and pg_stat_activity were read. It
-// reads each backend of application that holds store.MigrationLockKey (the runner's, never its
-// lock watch's or holders' diagnosis, which connect under the same name but never take the key),
-// with its transaction's start and its query's; each such backend's relation locks in this
-// database, its transaction's virtualxid, which marks the transaction as open, and every
-// lock it waits for; and which of probes, the probes' backends, wait for a lock (lockwaittest's
-// predicate, read here for each pid, since a command imports no test support). For the admitted
-// concurrent-drop target alone, its ACCESS EXCLUSIVE rows carry the index's catalog state as this
-// statement's snapshot read it, a snapshot taken before the statement reads pg_locks: a granted
-// row read dead or absent confirms its hold, and a live one can be a snapshot taken before the
-// drop committed the index dead (unconfirmedDropHold), never a reading to excuse by a later lookup.
+// materializes pg_locks once so the migration filter, lock list and waiting-probe check read one
+// snapshot of the lock table. It reads each backend of application that holds
+// store.MigrationLockKey (the runner's, never its lock watch's or holders' diagnosis, which connect
+// under the same name but never take the key), with its transaction's start and its query's; each
+// such backend's relation locks in this database, its transaction's virtualxid lock row with its
+// virtualxid target, which marks the transaction as open and preserves its live virtual transaction
+// id while commit cleanup clears virtualtransaction to <slot>/0, and every lock it waits for; and
+// which of probes, the probes' backends, wait for a lock (lockwaittest's predicate, read here for
+// each pid, since a command imports no test support). For the admitted concurrent-drop target
+// alone, its ACCESS EXCLUSIVE rows carry the index's catalog state as this statement's snapshot
+// read it, a snapshot taken before the statement reads pg_locks: a granted row read dead or absent
+// confirms its hold, and a live one can be a snapshot taken before the drop committed the index
+// dead (unconfirmedDropHold), never a reading to excuse by a later lookup.
 func observerSQL(application string, probes []int32, droppedOID uint32) string {
 	pids := "'{}'::int[]"
 	if len(probes) > 0 {
@@ -52,24 +55,30 @@ func observerSQL(application string, probes []int32, droppedOID uint32) string {
 				then coalesce((select case when i.indislive then 'live' else 'dead' end
 					from pg_index i where i.indexrelid = l.relation), 'absent') end`, droppedOID)
 	}
-	return fmt.Sprintf(`with migration as (
+	return fmt.Sprintf(`with locks as materialized (
+	select l.pid, l.locktype, l.database, l.relation, l.classid, l.objid, l.objsubid, l.virtualxid,
+		l.virtualtransaction, l.mode, l.granted, l.waitstart
+	from pg_locks l
+),
+migration as (
 	select a.pid, a.xact_start, a.query_start, left(a.query, %d) as query, a.state
 	from pg_stat_activity a
 	where a.application_name = '%s'
-		and exists (select from pg_locks k where k.pid = a.pid and k.locktype = 'advisory' and k.granted
+		and exists (select from locks k where k.pid = a.pid and k.locktype = 'advisory' and k.granted
 			and k.classid = %d and k.objid = %d and k.objsubid = 1)
 )
 select statement_timestamp(),
 	coalesce((select json_agg(m order by m.pid) from migration m), '[]'),
 	coalesce((select json_agg(json_build_object('pid', l.pid, 'transaction', l.virtualtransaction,
+			'virtualxid', case when l.locktype = 'virtualxid' then l.virtualxid end,
 			'locktype', l.locktype, 'relation', l.relation::bigint, 'mode', l.mode, 'granted', l.granted,
-			'waitstart', l.waitstart%s) order by l.pid, l.virtualtransaction, l.locktype, l.relation, l.mode)
-		from pg_locks l join migration m on m.pid = l.pid
+			'waitstart', l.waitstart%s) order by l.pid, l.virtualtransaction, l.locktype, l.relation, l.mode, l.virtualxid)
+		from locks l join migration m on m.pid = l.pid
 		where (l.locktype = 'virtualxid' and l.granted)
 			or (l.locktype = 'relation' and l.relation >= 16384
 				and l.database = (select oid from pg_database where datname = current_database()))
 			or not l.granted), '[]'),
-	coalesce((select json_agg(distinct l.pid) from pg_locks l where l.pid = any(%s) and not l.granted), '[]'),
+	coalesce((select json_agg(distinct l.pid) from locks l where l.pid = any(%s) and not l.granted), '[]'),
 	clock_timestamp()`,
 		queryPrefixLength, strings.ReplaceAll(application, "'", "''"), store.MigrationLockKey>>32, store.MigrationLockKey&0xffffffff, targetState, pids)
 }
@@ -93,13 +102,17 @@ const (
 
 // lockRow is one pg_locks row of the runner's backend.
 type lockRow struct {
-	PID         int32      `json:"pid"`
-	Transaction string     `json:"transaction"`
-	LockType    string     `json:"locktype"`
-	Relation    uint32     `json:"relation"`
-	Mode        string     `json:"mode"`
-	Granted     bool       `json:"granted"`
-	WaitStart   *time.Time `json:"waitstart"`
+	PID         int32  `json:"pid"`
+	Transaction string `json:"transaction"`
+	// VirtualXID is the target of a virtualxid lock (pg_locks.virtualxid), empty on every other
+	// row: the backend's own granted ExclusiveLock on it keeps the virtual transaction's id after
+	// commit cleanup has cleared virtualtransaction to <slot>/0 (liveVirtualTransactions).
+	VirtualXID string     `json:"virtualxid,omitempty"`
+	LockType   string     `json:"locktype"`
+	Relation   uint32     `json:"relation"`
+	Mode       string     `json:"mode"`
+	Granted    bool       `json:"granted"`
+	WaitStart  *time.Time `json:"waitstart"`
 
 	// The zero value is unknown, including captures made without a concurrent-drop target.
 	DropTargetState dropTargetState `json:"drop_target_state"`
@@ -309,6 +322,67 @@ func clearedTransaction(tx string) bool {
 	return tx == "" || strings.HasSuffix(tx, "/0")
 }
 
+// liveVirtualTransactions maps each backend pid to its virtual transaction as one observation's
+// single pg_locks read names it on the backend's own granted virtualxid ExclusiveLock: that lock's
+// target (lockRow.VirtualXID). At commit, PostgreSQL clears the backend's local transaction id
+// (ProcArrayEndTransaction), from which point pg_locks reads every row of that backend with
+// virtualtransaction <slot>/0, before LockReleaseAll releases that lock
+// (VirtualXactLockTableCleanup); until then its target still names the transaction those rows
+// belong to. A pid is left out, ambiguous, where its granted virtualxid ExclusiveLock rows name
+// two non-cleared targets, or where any of its rows names a non-cleared virtual transaction other
+// than its target.
+func liveVirtualTransactions(locks []lockRow) map[int32]string {
+	var found map[int32]string
+	var ambiguous []int32
+	for _, row := range locks {
+		if row.LockType != "virtualxid" || !row.Granted || row.Mode != "ExclusiveLock" || clearedTransaction(row.VirtualXID) {
+			continue
+		}
+		if known, ok := found[row.PID]; ok && known != row.VirtualXID {
+			ambiguous = append(ambiguous, row.PID)
+		}
+		if found == nil {
+			found = map[int32]string{}
+		}
+		found[row.PID] = row.VirtualXID
+	}
+	if found == nil {
+		return nil
+	}
+	for _, row := range locks {
+		if vxid, ok := found[row.PID]; ok && !clearedTransaction(row.Transaction) && row.Transaction != vxid {
+			ambiguous = append(ambiguous, row.PID)
+		}
+	}
+	for _, pid := range ambiguous {
+		delete(found, pid)
+	}
+	return found
+}
+
+// observedTransactionID is the virtual transaction row belongs to, read from row's own
+// observation (live, its liveVirtualTransactions): row's own virtualtransaction where that is not
+// cleared, else its backend's live virtual transaction where that is in the same backend slot as
+// row's <slot>/0, else row's raw cleared id, which keeps its raw track. It never changes row.
+func observedTransactionID(row lockRow, live map[int32]string) string {
+	if !clearedTransaction(row.Transaction) {
+		return row.Transaction
+	}
+	slot, cleared := strings.CutSuffix(row.Transaction, "/0")
+	if !cleared || slot == "" {
+		return row.Transaction
+	}
+	vxid, ok := live[row.PID]
+	if !ok {
+		return row.Transaction
+	}
+	vxidSlot, _, hasSlash := strings.Cut(vxid, "/")
+	if !hasSlash || vxidSlot != slot {
+		return row.Transaction
+	}
+	return vxid
+}
+
 type transactionIdentity struct {
 	key        transactionKey
 	start      time.Time
@@ -321,15 +395,19 @@ type transactionIdentity struct {
 type transactionIdentities map[int32]transactionIdentity
 
 // read returns aliases by row index for granted /0 cleanup locks the identified transaction
-// already held, never for relation ACCESS EXCLUSIVE or drop-target rows. The same pid's nonempty
-// xact_start must continue without a gap and the backend slot must match. A mixed sample's single
-// real identity may continue the preceding one, but a different identity or conflicting identities
-// prevent aliases. Unmatched rows keep their raw identity and evidence; observations are never rewritten.
+// already held, never for relation ACCESS EXCLUSIVE or drop-target rows. It reads each row under
+// observedTransactionID first, so a <slot>/0 row that its own observation's virtualxid lock
+// target names is that transaction's row, as a non-cleared row is, and needs no alias. For a row
+// that stays cleared, the same pid's nonempty xact_start must continue without a gap and the
+// backend slot must match. A mixed sample's single real identity may continue the preceding one,
+// but a different identity or conflicting identities prevent aliases. Unmatched rows keep their
+// raw identity and evidence; observations are never rewritten.
 func (previous transactionIdentities) read(o observation) map[int]transactionKey {
 	if len(o.Locks) == 0 {
 		clear(previous)
 		return nil
 	}
+	live := liveVirtualTransactions(o.Locks)
 	current := map[int32]transactionIdentity{}
 	for _, b := range o.Backends {
 		if b.XactStart != nil {
@@ -337,11 +415,12 @@ func (previous transactionIdentities) read(o observation) map[int]transactionKey
 		}
 	}
 	for _, row := range o.Locks {
+		tx := observedTransactionID(row, live)
 		id, ok := current[row.PID]
-		if !ok || clearedTransaction(row.Transaction) {
+		if !ok || clearedTransaction(tx) {
 			continue
 		}
-		key := transactionKey{row.PID, row.Transaction}
+		key := transactionKey{row.PID, tx}
 		if id.key.transaction != "" && id.key != key {
 			id.ambiguous = true
 		}
@@ -359,7 +438,7 @@ func (previous transactionIdentities) read(o observation) map[int]transactionKey
 	// while reading fast-path, virtualxid and main-table locks during transaction cleanup.
 	for _, row := range o.Locks {
 		id := current[row.PID]
-		if id.ambiguous || id.key.transaction == "" || !row.Granted || clearedTransaction(row.Transaction) {
+		if id.ambiguous || id.key.transaction == "" || !row.Granted || clearedTransaction(observedTransactionID(row, live)) {
 			continue
 		}
 		if id.held == nil {
@@ -375,8 +454,8 @@ func (previous transactionIdentities) read(o observation) map[int]transactionKey
 		if id.ambiguous || id.key.transaction == "" {
 			continue
 		}
-		if clearedTransaction(row.Transaction) {
-			slot, cleared := strings.CutSuffix(row.Transaction, "/0")
+		if tx := observedTransactionID(row, live); clearedTransaction(tx) {
+			slot, cleared := strings.CutSuffix(tx, "/0")
 			previousSlot, _, _ := strings.Cut(id.key.transaction, "/")
 			if !id.continuous || !cleared || slot != previousSlot || row.DropTargetState != "" ||
 				(row.LockType == "relation" && row.Mode == "AccessExclusiveLock") ||
@@ -416,11 +495,15 @@ type lockKey struct {
 //     the last observation that saw it waiting, and it keeps its wait.
 //   - a request that waited records pg_locks' waitstart and the end of the first observation that
 //     no longer saw it waiting.
-//   - granted /0 cleanup rows for locks an identified transaction already held continue it under
-//     transactionIdentities.read's continuous pid, backend slot and xact_start evidence, including
-//     mixed samples of its real identity and cleanup. Its end includes that cleanup; relation
-//     ACCESS EXCLUSIVE rows, drop-target rows, distinct real virtual transactions and unmatched
-//     cleared evidence stay separate.
+//   - a /0 cleanup row whose own observation reads its backend's granted virtualxid ExclusiveLock
+//     target, in the same backend slot and unambiguous (liveVirtualTransactions), is a row of that
+//     target's virtual transaction (observedTransactionID), in its tracks, its end and its drop
+//     confirmation alike; the observation itself is never rewritten.
+//   - granted /0 cleanup rows that stay cleared, for locks an identified transaction already held,
+//     continue it under transactionIdentities.read's continuous pid, backend slot and xact_start
+//     evidence, including mixed samples of its real identity and cleanup. Its end includes that
+//     cleanup; relation ACCESS EXCLUSIVE rows, drop-target rows, distinct real virtual
+//     transactions and unmatched cleared evidence stay separate.
 //   - a hold, one transaction's lock in one relation and mode, is confirmed (DropHoldConfirmed)
 //     by a drop audit row of that pid, virtual transaction, relation and mode, granted, or by an
 //     observation that saw it granted with the drop's target dead or absent. A drop audit row is
@@ -464,8 +547,9 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 		}
 		seen := map[transactionKey]map[lockKey]lockRow{}
 		aliases := identities.read(p)
+		live := liveVirtualTransactions(p.Locks)
 		for rowIndex, row := range p.Locks {
-			key := transactionKey{row.PID, row.Transaction}
+			key := transactionKey{row.PID, observedTransactionID(row, live)}
 			if identity, ok := aliases[rowIndex]; ok {
 				key = identity
 			}
@@ -548,7 +632,10 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 			if !p.Start.After(at) {
 				continue
 			}
-			if !slices.ContainsFunc(p.Locks, func(row lockRow) bool { return row.PID == key.pid && row.Transaction == key.transaction }) {
+			live := liveVirtualTransactions(p.Locks)
+			if !slices.ContainsFunc(p.Locks, func(row lockRow) bool {
+				return row.PID == key.pid && observedTransactionID(row, live) == key.transaction
+			}) {
 				return p.End, true
 			}
 		}
